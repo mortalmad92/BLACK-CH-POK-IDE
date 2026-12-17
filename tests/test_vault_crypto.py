@@ -151,6 +151,38 @@ class VaultCryptoTests(unittest.TestCase):
                 self.assertFalse(restored._save_sync())
                 self.assertEqual(path.read_bytes(), damaged)
 
+    def test_segmented_history_rejects_swapped_or_replayed_frames(self):
+        import struct
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_SEGMENT_TARGET_BYTES", 128):
+                store = chats.ChatStore(path, wallet_storage=wallet)
+                store.create("fixture")
+                store.append("user", "original")
+                store.append("assistant", "reply")
+                self.assertTrue(store.flush())
+            original = path.read_bytes()
+            pos = len(chats._SEGMENT_MAGIC) + 16
+            header = original[:pos]
+            frames = []
+            while pos < len(original):
+                size = struct.unpack(">I", original[pos:pos + 4])[0]
+                frames.append(original[pos:pos + 4 + size])
+                pos += 4 + size
+            self.assertGreaterEqual(len(frames), 3)
+            for invalid in ([frames[1], frames[0], *frames[2:]],
+                            [frames[0], *frames],
+                            frames[:-2] + frames[-1:]):
+                damaged = header + b"".join(invalid)
+                path.write_bytes(damaged)
+                restored = chats.ChatStore(path, wallet_storage=wallet)
+                self.assertTrue(restored.storage_fault)
+                self.assertFalse(restored.flush())
+                self.assertEqual(path.read_bytes(), damaged)
+
     def test_segmented_history_atomic_failure_keeps_previous_snapshot(self):
         from blackchpok_ide import chat_store as chats
         with TemporaryDirectory() as folder:

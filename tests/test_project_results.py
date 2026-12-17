@@ -291,6 +291,28 @@ class ProjectResultTests(unittest.TestCase):
             self.assertEqual(writer.call_count, 2)
         self.assertEqual(ChatStore(store.path).active().title, "latest")
 
+    def test_chat_flush_follows_generation_replaced_while_waiting(self):
+        from blackchpok_ide.chat_store import ChatStore
+
+        store = ChatStore(self.root / "chats.json")
+        owner = store.create(title="before")
+        first = store._save_timer
+        first.cancel()
+        write_pending = store._write_pending
+
+        def replace_generation(timer):
+            if timer is first:
+                owner.title = "latest"
+                store.save()
+                store._save_timer.cancel()
+            return write_pending(timer)
+
+        with patch.object(store, "_write_pending", side_effect=replace_generation) as writer:
+            self.assertTrue(store.flush())
+            self.assertEqual(writer.call_count, 2)
+        self.assertIs(store._saved_timer, store._save_timer)
+        self.assertEqual(ChatStore(store.path).active().title, "latest")
+
     def test_editor_veto_leaves_shutdown_retryable_without_teardown_or_prompt(self):
         from blackchpok_ide import main_window
 

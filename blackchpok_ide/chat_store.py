@@ -905,11 +905,17 @@ class ChatStore:
         if self._storage_fault:
             LOG.warning("Chat flush refused pending recovery")
             return False
-        timer = self._save_timer
-        if timer is None:
-            return True
-        timer.cancel()
-        return self._write_pending(timer)
+        while True:
+            timer = self._save_timer
+            if timer is None:
+                return not self._write_fault
+            timer.cancel()
+            if not self._write_pending(timer):
+                return False
+            # A new generation can arrive while flush waits for the writer.
+            # A stale timer's successful no-op is not a durable acknowledgement.
+            if self._save_timer is timer and self._saved_timer is timer:
+                return not self._write_fault
 
     # ── доступ ─────────────────────────────────────────────────────────────
 
