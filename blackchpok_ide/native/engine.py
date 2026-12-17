@@ -101,27 +101,15 @@ _CONTEXT_LADDER: tuple[int, ...] = (
 
 
 def _free_ram_bytes() -> int:
-    """Скільки вільної оперативної пам'яті (байти)."""
+    """Use the existing cross-platform available physical RAM probe."""
     try:
-        import ctypes
-
-        class Status(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong),
-                        ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong),
-                        ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong),
-                        ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong),
-                        ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-
-        status = Status()
-        status.dwLength = ctypes.sizeof(Status)
-        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
-        return int(status.ullAvailPhys)
-    except Exception:                                 # noqa: BLE001
-        return 0
+        from ..hardware import GB, _memory_gb
+        total, available = _memory_gb()
+        if math.isfinite(total) and math.isfinite(available) and total > 0:
+            return int(max(0.0, min(total, available)) * GB)
+    except Exception:
+        LOG.debug("Available RAM probe failed", exc_info=True)
+    return 0
 
 
 def _free_vram_bytes() -> int:
@@ -139,60 +127,55 @@ def _free_vram_bytes() -> int:
         return 0
 
 
-def _best_context(path: Path, *, gpu_layers: int = 0) -> int:
-    """Найбільший контекст, який справді вміщається в пам'ять.
+def _best_context(path: Path, *, gpu_layers: int = 0,
+                  cache_type_k: str = "q8_0", cache_type_v: str = "q8_0",
+                  offload_kqv: bool = False) -> int:
+    """Estimate automatic capacity for the selected placement and KV formats.
 
-    Навіщо. Типові 4096 токенів — це «щоб напевно влізло» для будь-якої
-    машини. На реальній (12 ГБ VRAM + 64 ГБ RAM) воно марнує ресурс:
-    заміряно, що 131 072 токени працюють, а вільної RAM лишається 33 ГБ.
-
-    ── ЧОМУ РАХУЄМО RAM, А НЕ ЛИШЕ VRAM (вимога 21.11.2026) ─────────────
-    Користувач обрав варіант «кеш у RAM»: «а з кешем у RAM — навіть 196 608,
-    цей варіант мені більше подобається».
-
-    Це справді краще:
-    * **відеокарта вільна** — 12 ГБ VRAM лишаються під саму модель та інші
-      програми, тож не буде «упритул» (заміряно: 11.9 із 12.3 ГБ — саме так
-      воно й падало з OOM);
-    * **контекст більший** — RAM дешева й велика (64 ГБ), тож 131 072–196 608
-      токенів цілком реальні (заміряно: 30.7 ГБ вільної RAM при 131 072);
-    * плата — трохи повільніше декодування (кеш у RAM, а не у VRAM), але для
-      агентської роботи це непомітно: завантаження 7.0 с проти 5.3 с.
-
-    Правило: беремо найбільший розмір із :data:`_CONTEXT_LADDER`, який
-    уміщається в RAM із запасом 25%. VRAM перевіряємо лише тоді, коли RAM
-    узагалі невідома.
+    This is advisory: model allocation is still the final authority.
+    Reserve memory for weights and runtime overhead before budgeting KV.
+    Never borrow VRAM for a CPU KV cache or assume GPU memory is additive.
     """
-    train = 0
+    from ..hardware import GB, RUNTIME_OVERHEAD_GB
+
     try:
         report = inspect_mod.inspect(Path(path))
-        train = int(getattr(report, "context_train", 0) or 0)
-    except Exception:                                 # noqa: BLE001
-        train = 0
-    # Більше за тренувальне вікно модель не вміє — це стеля.
-    ceiling = train if train > 0 else 32_768
-    ram = _free_ram_bytes()
-    vram = _free_vram_bytes()
-    if not ram and not vram:
-        return max(MIN_CTX, min(16_384, ceiling))
-    model_bytes = 0
+    except Exception:
+        report = inspect_mod.ModelReport()
+    ceiling = min(report.context_train or 32_768, _CONTEXT_LADDER[0])
+    ceiling = max(1, ceiling)
+    ram = _free_ram_bytes() / GB
+    vram = _free_vram_bytes() / GB if gpu_layers else 0.0
+    if not ram:
+        return min(4096, ceiling)
     try:
-        model_bytes = Path(path).stat().st_size
+        weights = Path(path).stat().st_size / GB
     except OSError:
-        model_bytes = 0
-    for candidate in _CONTEXT_LADDER:
+        weights = report.file_size_gb
+    # A positive offload request cannot imply more than all model layers.
+    # If GPU capacity or layer geometry is unknown, reserve full CPU weights.
+    share = (1.0 if gpu_layers == -1 else
+             min(1.0, gpu_layers / report.layer_count) if report.layer_count > 0 else 0.0)
+    if not vram:
+        share = 0.0
+    ram_budget = max(0.0, min(ram * 0.8, ram - 2.0))
+    gpu_budget = max(0.0, min(vram * 0.9, vram - 0.5))
+    cpu_weights = weights * (1.0 - share)
+    gpu_weights = weights * share
+    candidates = sorted({ceiling, *(_CONTEXT_LADDER), 2048, 1024, MIN_CTX},
+                        reverse=True)
+    for candidate in candidates:
         if candidate > ceiling:
             continue
-        # Кеш у RAM: q8_0 удвічі компактніший за f16 — саме його й ставимо.
-        need = candidate * KV_BYTES_Q8_PER_TOKEN
-        if ram and need * 1.25 <= ram:
+        kv = inspect_mod.kv_cache_gb(report, candidate, cache_type_k,
+                                     value_cache_type=cache_type_v)
+        gpu_kv = kv * share if offload_kqv else 0.0
+        ram_need = cpu_weights + kv - gpu_kv + RUNTIME_OVERHEAD_GB
+        gpu_need = gpu_weights + gpu_kv + (RUNTIME_OVERHEAD_GB if share else 0.0)
+        if ram_need <= ram_budget and gpu_need <= gpu_budget:
             return candidate
-        # Запасний шлях: кеш на відеокарті (f16) — коли RAM невідома.
-        if not ram and vram:
-            gpu_need = model_bytes + candidate * KV_BYTES_F16_PER_TOKEN
-            if gpu_need * 1.25 <= vram:
-                return candidate
-    return max(MIN_CTX, min(8_192, ceiling))
+    # A minimal native attempt is retained; failure must not be reported as fit.
+    return min(MIN_CTX, ceiling)
 
 
 class EngineError(RuntimeError):
@@ -887,7 +870,9 @@ class NativeEngine:
         # контекст, який справді вміщається, замість «4096 навмання».
         if settings.n_ctx <= 0:
             settings.n_ctx = _best_context(
-                target, gpu_layers=settings.n_gpu_layers)
+                target, gpu_layers=settings.n_gpu_layers,
+                cache_type_k=settings.cache_type_k, cache_type_v=settings.cache_type_v,
+                offload_kqv=settings.offload_kqv)
             LOG.info("Контекст підібрано за пам'яттю: %s токенів", settings.n_ctx)
         if not settings.n_threads:
             settings.n_threads = max(1, min(os.cpu_count() or 4, 16))

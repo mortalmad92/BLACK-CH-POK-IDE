@@ -76,6 +76,53 @@ class NativeMemoryPredictionTests(unittest.TestCase):
         self.assertAlmostEqual(kv_cache_gb(report, 1024, "q8_0"),
                                4 * 2 * (64 + 128) * 1024 * (34 / 32) / 1024**3)
 
+    def test_auto_context_accounts_for_weights_geometry_and_cache_placement(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide.native import engine
+        report = ModelReport(file_size_gb=8, layer_count=48, context_train=131072,
+                             head_count=32, head_count_kv=8, embedding_length=4096)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            path.touch()
+            # Simulate the model size without allocating a real model file.
+            with (patch.object(engine.inspect_mod, "inspect", return_value=report),
+                  patch.object(engine, "_free_ram_bytes", return_value=16 * 1024**3),
+                  patch.object(engine, "_free_vram_bytes", return_value=12 * 1024**3),
+                  patch.object(Path, "stat", return_value=type("Stat", (), {"st_size": 8 * 1024**3})())):
+                cpu = engine._best_context(path)
+                gpu = engine._best_context(path, gpu_layers=-1)
+                f16 = engine._best_context(path, gpu_layers=-1,
+                                           cache_type_k="f16", cache_type_v="f16")
+                gpu_kv = engine._best_context(path, gpu_layers=-1, offload_kqv=True)
+            self.assertLess(cpu, gpu)
+            self.assertLess(f16, gpu)
+            self.assertLess(gpu_kv, gpu)
+            self.assertGreaterEqual(cpu, engine.MIN_CTX)
+
+    def test_auto_context_unknown_ram_and_small_training_window(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from blackchpok_ide.native import engine
+        report = ModelReport(context_train=777)
+        with (patch.object(engine.inspect_mod, "inspect", return_value=report),
+              patch.object(engine, "_free_ram_bytes", return_value=0),
+              patch.object(engine, "_free_vram_bytes", return_value=64 * 1024**3)):
+            self.assertEqual(engine._best_context(Path("fixture"), gpu_layers=-1), 777)
+
+    def test_auto_ram_probe_uses_cross_platform_available_memory(self):
+        from unittest.mock import patch
+        from blackchpok_ide.native import engine
+        with patch("blackchpok_ide.hardware._memory_gb", return_value=(64.0, 9.0)):
+            self.assertEqual(engine._free_ram_bytes(), 9 * 1024**3)
+
+    def test_mixed_key_value_cache_formats(self):
+        report = ModelReport(layer_count=4, head_count=8, head_count_kv=2,
+                             embedding_length=1024, key_length=64, value_length=128)
+        self.assertAlmostEqual(kv_cache_gb(report, 1024, "q8_0", value_cache_type="f16"),
+                               4 * 2 * (64 * (34 / 32) + 128 * 2) * 1024 / 1024**3)
+
     def test_full_offload_remains_gpu(self):
         report = predict(ModelReport(file_size_gb=2, layer_count=12,
                                      context_train=4096), profile(), ctx=4096)

@@ -198,7 +198,8 @@ def inspect(path: str | Path, *, profile: HardwareProfile | None = None,
     return report
 
 
-def kv_cache_gb(report: ModelReport, ctx: int, cache_type: str = "f16") -> float:
+def kv_cache_gb(report: ModelReport, ctx: int, cache_type: str = "f16",
+                *, value_cache_type: str | None = None) -> float:
     """Estimate dense KV storage, including quantization block overhead."""
     if ctx <= 0:
         return 0.0
@@ -208,8 +209,9 @@ def kv_cache_gb(report: ModelReport, ctx: int, cache_type: str = "f16") -> float
     head_dim = (report.embedding_length / heads) if report.embedding_length else 128
     k = report.key_length or head_dim
     v = report.value_length or head_dim
-    elements = layers * kv_heads * (k + v)
-    return elements * ctx * KV_BYTES.get(cache_type, 2.0) / GB
+    key_bytes = KV_BYTES.get(cache_type, 4.0)
+    value_bytes = KV_BYTES.get(value_cache_type or cache_type, 4.0)
+    return layers * kv_heads * (k * key_bytes + v * value_bytes) * ctx / GB
 
 
 def _ctx_candidates(context_train: int, want: int) -> list[int]:
