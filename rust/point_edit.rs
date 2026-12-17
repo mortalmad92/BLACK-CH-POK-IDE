@@ -1,0 +1,345 @@
+//! Pure byte-preserving Point Edit candidate. No filesystem, network or FFI.
+//! The Python implementation remains authoritative until acceptance.
+#![forbid(unsafe_code)]
+
+pub const MAX_FILE: usize = 8 * 1024 * 1024;
+pub const MAX_REPLACEMENT: usize = 256 * 1024;
+pub const BOM: &[u8] = b"\xef\xbb\xbf";
+type EditResult<T> = Result<T, &'static str>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub start: usize,
+    pub end: usize,
+    pub replacement: Vec<u8>,
+}
+
+fn validate(data: &[u8], limit: usize) -> EditResult<()> {
+    if data.len() > limit || data.contains(&0) {
+        return Err("Invalid bounded text bytes");
+    }
+    std::str::from_utf8(data).map_err(|_| "Invalid bounded text bytes")?;
+    Ok(())
+}
+
+fn first_eol(data: &[u8]) -> Option<(usize, usize)> {
+    let i = data.iter().position(|&b| b == b'\r' || b == b'\n')?;
+    let n = if data[i] == b'\r' && data.get(i + 1) == Some(&b'\n') {
+        2
+    } else {
+        1
+    };
+    Some((i, i + n))
+}
+
+fn range(base: &[u8], start: usize, end: usize) -> EditResult<(usize, usize, usize)> {
+    if start == 0 || start > end {
+        return Err("Invalid line range");
+    }
+    validate(base, MAX_FILE)?;
+    let mut cursor = if base.starts_with(BOM) { BOM.len() } else { 0 };
+    let mut number = 1;
+    let mut left = 0;
+    while cursor < base.len() {
+        let (body, right) = match first_eol(&base[cursor..]) {
+            Some((a, b)) => (cursor + a, cursor + b),
+            None => (base.len(), base.len()),
+        };
+        if number == start {
+            left = cursor;
+        }
+        if number == end {
+            return Ok((left, body, right));
+        }
+        cursor = right;
+        number += 1;
+    }
+    Err("Line range outside current revision")
+}
+
+pub fn line_span(base: &[u8], start: usize, end: usize) -> EditResult<(usize, usize)> {
+    let (left, _, right) = range(base, start, end)?;
+    Ok((left, right))
+}
+
+fn line_style(base: &[u8], left: usize, right: usize) -> &[u8] {
+    if let Some((a, b)) = first_eol(&base[left..right]) {
+        return &base[left + a..left + b];
+    }
+    if let Some((a, b)) = first_eol(&base[right..]) {
+        return &base[right + a..right + b];
+    }
+    match base[..left].iter().rposition(|&b| b == b'\n' || b == b'\r') {
+        Some(i) if base[i] == b'\n' && i > 0 && base[i - 1] == b'\r' => &base[i - 1..i + 1],
+        Some(i) => &base[i..i + 1],
+        None => b"\n",
+    }
+}
+
+fn normalize(data: &[u8], style: &[u8]) -> Vec<u8> {
+    // Callers bound the input; the largest possible expansion is 2x.
+    let mut result = Vec::with_capacity(data.len());
+    let mut cursor = 0;
+    while let Some((a, b)) = first_eol(&data[cursor..]) {
+        result.extend_from_slice(&data[cursor..cursor + a]);
+        result.extend_from_slice(style);
+        cursor += b;
+    }
+    result.extend_from_slice(&data[cursor..]);
+    result
+}
+
+fn check_size(size: usize) -> EditResult<()> {
+    if size > MAX_FILE {
+        Err("Edited file exceeds size limit")
+    } else {
+        Ok(())
+    }
+}
+
+pub fn line_change(base: &[u8], start: usize, end: usize, value: &str) -> EditResult<Change> {
+    let (left, body, right) = range(base, start, end)?;
+    validate(value.as_bytes(), MAX_REPLACEMENT)?;
+    let style = line_style(base, left, right);
+    let mut replacement = normalize(value.as_bytes(), style);
+    if !replacement.is_empty() {
+        if replacement.ends_with(style) {
+            replacement.truncate(replacement.len() - style.len());
+        }
+        replacement.extend_from_slice(&base[body..right]);
+    }
+    validate(&replacement, MAX_REPLACEMENT)?;
+    check_size(base.len() - (right - left) + replacement.len())?;
+    Ok(Change { start: left, end: right, replacement })
+}
+
+pub fn append_text(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
+    validate(base, MAX_FILE)?;
+    validate(value.as_bytes(), MAX_REPLACEMENT)?;
+    if value.as_bytes().iter().all(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 11 | 12)) {
+        return Err("Empty append");
+    }
+    let style = line_style(base, base.len(), base.len());
+    let raw = normalize(value.as_bytes(), style);
+    validate(&raw, MAX_REPLACEMENT)?;
+    let separator = if !base.is_empty() && base != BOM && !base.ends_with(b"\r") && !base.ends_with(b"\n") {
+        style
+    } else {
+        b""
+    };
+    let tail = if raw.ends_with(style) { b"" } else { style };
+    let size = base.len() + separator.len() + raw.len() + tail.len();
+    check_size(size)?;
+    let mut result = Vec::with_capacity(size);
+    for part in [base, separator, raw.as_slice(), tail] {
+        result.extend_from_slice(part);
+    }
+    Ok(result)
+}
+
+/// Streaming KMP on canonical newlines. The ring stores source byte offsets
+/// only for the bounded preimage, not a second copy of the whole file.
+pub fn exact_changes(base: &[u8], old: &str, new: &str, replace_all: bool) -> EditResult<Vec<Change>> {
+    validate(base, MAX_FILE)?;
+    validate(old.as_bytes(), MAX_REPLACEMENT)?;
+    validate(new.as_bytes(), MAX_REPLACEMENT)?;
+    if old.is_empty() {
+        return Err("A nonempty exact preimage is required");
+    }
+    let needle = normalize(old.as_bytes(), b"\n");
+    let n = needle.len();
+    let mut prefix = vec![0usize; n];
+    let mut matched = 0;
+    for i in 1..n {
+        while matched > 0 && needle[i] != needle[matched] {
+            matched = prefix[matched - 1];
+        }
+        if needle[i] == needle[matched] {
+            matched += 1;
+        }
+        prefix[i] = matched;
+    }
+    let mut ring = vec![0usize; n];
+    let mut cursor = if base.starts_with(BOM) { BOM.len() } else { 0 };
+    let mut index = 0usize;
+    matched = 0;
+    let mut spans = Vec::new();
+    while cursor < base.len() {
+        let start = cursor;
+        let b = match base[cursor] {
+            b'\r' => {
+                cursor += if base.get(cursor + 1) == Some(&b'\n') { 2 } else { 1 };
+                b'\n'
+            }
+            b => {
+                cursor += 1;
+                b
+            }
+        };
+        ring[index % n] = start;
+        index += 1;
+        while matched > 0 && b != needle[matched] {
+            matched = prefix[matched - 1];
+        }
+        if b == needle[matched] {
+            matched += 1;
+        }
+        if matched == n {
+            spans.push((ring[(index - n) % n], cursor));
+            if spans.len() > 256 || (spans.len() > 1 && !replace_all) {
+                return Err("Ambiguous or excessive matches; narrow the fragment");
+            }
+            matched = 0; // same nonoverlapping semantics as Python finditer
+        }
+    }
+    if spans.is_empty() {
+        return Err("Exact preimage not found; read the current fragment");
+    }
+    let mut changes = Vec::with_capacity(spans.len());
+    let mut size = base.len();
+    for (start, end) in spans {
+        let replacement = if first_eol(new.as_bytes()).is_some() {
+            normalize(new.as_bytes(), line_style(base, start, end))
+        } else {
+            new.as_bytes().to_vec()
+        };
+        validate(&replacement, MAX_REPLACEMENT)?;
+        size = size - (end - start) + replacement.len();
+        check_size(size)?;
+        changes.push(Change { start, end, replacement });
+    }
+    Ok(changes)
+}
+
+pub fn apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
+    validate(base, MAX_FILE)?;
+    if changes.is_empty() || changes.len() > 256 {
+        return Err("Invalid edit count");
+    }
+    let mut cursor = 0;
+    let mut size = base.len();
+    for change in changes {
+        let (start, end) = (change.start, change.end);
+        if !(cursor <= start && start < end && end <= base.len()) {
+            return Err("Invalid or overlapping edit");
+        }
+        if base.starts_with(BOM) && start < BOM.len() {
+            return Err("Cannot change the file BOM");
+        }
+        for offset in [start, end] {
+            if offset < base.len() && base[offset] & 0xc0 == 0x80 {
+                return Err("Edit splits UTF-8 character");
+            }
+            if offset > 0 && offset < base.len() && &base[offset - 1..offset + 1] == b"\r\n" {
+                return Err("Edit splits CRLF terminator");
+            }
+        }
+        validate(&change.replacement, MAX_REPLACEMENT)?;
+        size = size - (end - start) + change.replacement.len();
+        cursor = end;
+    }
+    check_size(size)?;
+    let mut result = Vec::with_capacity(size);
+    cursor = 0;
+    for change in changes {
+        result.extend_from_slice(&base[cursor..change.start]);
+        result.extend_from_slice(&change.replacement);
+        cursor = change.end;
+    }
+    result.extend_from_slice(&base[cursor..]);
+    // A concatenation of valid UTF-8 boundary-aligned slices is valid UTF-8.
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_eol_bom_and_unicode() {
+        let base = b"\xef\xbb\xbfa\r\n\xd1\x97\nz";
+        assert_eq!(line_span(base, 2, 2), Ok((6, 9)));
+        let change = line_change(base, 2, 3, "new\nlast\n").unwrap();
+        assert_eq!(apply_changes(base, &[change]).unwrap(), b"\xef\xbb\xbfa\r\nnew\nlast");
+        assert_eq!(append_text(base, "d\ne").unwrap(), b"\xef\xbb\xbfa\r\n\xd1\x97\nz\nd\ne\n");
+    }
+
+    #[test]
+    fn exact_nonoverlapping_and_newline_boundaries() {
+        let changes = exact_changes(b"aaaaa", "aa", "x", true).unwrap();
+        assert_eq!(apply_changes(b"aaaaa", &changes).unwrap(), b"xxa");
+        assert!(exact_changes(b"a\r\nb", "\n\n", "x", false).is_err());
+        assert!(exact_changes(b"aaaaa", "aa", "x", false).is_err());
+        assert!(exact_changes(&vec![b'x'; 257], "x", "y", true).is_err());
+    }
+
+    #[test]
+    fn limits_and_invalid_offsets() {
+        assert!(line_span(b"\xff", 1, 1).is_err());
+        assert!(line_span(BOM, 1, 1).is_err());
+        assert!(line_change(b"x\r\n", 1, 1, &"x\n".repeat(MAX_REPLACEMENT / 2)).is_err());
+        assert!(append_text(b"x\r\n", &"x\n".repeat(MAX_REPLACEMENT / 2)).is_err());
+        let base = vec![b'x'; MAX_FILE - 3];
+        assert_eq!(append_text(&base, "y").unwrap().len(), MAX_FILE);
+        assert!(append_text(&base, "yy").is_err());
+        assert!(apply_changes(b"a\r\nb", &[Change { start: 2, end: 3, replacement: vec![] }]).is_err());
+        assert!(apply_changes("ї".as_bytes(), &[Change { start: 1, end: 2, replacement: vec![] }]).is_err());
+        assert!(apply_changes(BOM, &[Change { start: 0, end: 3, replacement: vec![] }]).is_err());
+    }
+
+    fn hex(data: &[u8]) -> String {
+        data.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("")
+    }
+
+    fn unhex(data: &str) -> Vec<u8> {
+        assert_eq!(data.len() % 2, 0);
+        (0..data.len()).step_by(2)
+            .map(|i| u8::from_str_radix(&data[i..i + 2], 16).unwrap()).collect()
+    }
+
+    fn encoded(changes: &[Change]) -> String {
+        changes.iter().map(|c| format!("{}:{}:{}", c.start, c.end, hex(&c.replacement)))
+            .collect::<Vec<_>>().join(",")
+    }
+
+    #[test]
+    fn python_differential() {
+        let path = match std::env::var_os("POINT_EDIT_FIXTURES") {
+            Some(path) => path,
+            None => {
+                assert!(std::env::var_os("CI").is_none(), "CI requires Python oracle fixtures");
+                eprintln!("No oracle fixture supplied; run the differential workflow");
+                return;
+            }
+        };
+        let fixtures = std::fs::read_to_string(path).unwrap();
+        let mut count = 0usize;
+        for line in fixtures.lines() {
+            let f: Vec<_> = line.split('\t').collect();
+            let base = unhex(f[1]);
+            let value = |i: usize| String::from_utf8(unhex(f[i])).unwrap();
+            let number = |i: usize| f[i].parse::<usize>().unwrap();
+            let result = match f[0] {
+                "span" => line_span(&base, number(2), number(3)).map(|(a,b)| format!("{a}:{b}")),
+                "line" => line_change(&base, number(2), number(3), &value(4)).map(|c| encoded(&[c])),
+                "append" => append_text(&base, &value(2)).map(|b| hex(&b)),
+                "exact" => exact_changes(&base, &value(2), &value(3), f[4] == "1").map(|c| encoded(&c)),
+                "apply" => {
+                    let changes = if f[2].is_empty() { vec![] } else {
+                        f[2].split(',').map(|part| {
+                            let p: Vec<_> = part.split(':').collect();
+                            Change { start: p[0].parse().unwrap(), end: p[1].parse().unwrap(), replacement: unhex(p[2]) }
+                        }).collect()
+                    };
+                    apply_changes(&base, &changes).map(|b| hex(&b))
+                }
+                _ => panic!("Unknown fixture operation"),
+            };
+            let observed = result.unwrap_or_else(|_| "!".to_owned());
+            assert_eq!(observed, f[f.len() - 1], "fixture {}", count + 1);
+            count += 1;
+        }
+        assert!(count >= 1000, "insufficient differential coverage: {count}");
+        println!("Python/Rust differential cases: {count}");
+    }
+}

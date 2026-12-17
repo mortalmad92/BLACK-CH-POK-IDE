@@ -207,5 +207,60 @@ def benchmark_point_edit():
                       "results": results}, sort_keys=True))
 
 
+def write_rust_oracle(path):
+    """Synthetic Python reference fixtures for the isolated Rust candidate."""
+    from itertools import product
+    from pathlib import Path
+
+    rows = []
+    def changes_text(changes):
+        return ",".join(f"{a}:{b}:{raw.hex()}" for a, b, raw in changes)
+
+    def emit(op, base, args, call, encode):
+        try:
+            expected = encode(call())
+        except (ValueError, UnicodeError):
+            expected = "!"
+        rows.append("\t".join([op, base.hex(), *args, expected]))
+
+    def span_text(pair):
+        return f"{pair[0]}:{pair[1]}"
+
+    def hex_text(value):
+        return value.encode("utf-8").hex()
+
+    for size in range(4):
+        for symbols in product((b"a", b"\r", b"\n", "ї".encode()), repeat=size):
+            for bom in (b"", pe.BOM):
+                base = bom + b"".join(symbols)
+                for start, end in ((0, 1), (1, 1), (1, 2), (2, 2), (3, 1)):
+                    emit("span", base, [str(start), str(end)],
+                         lambda: pe.line_span(base, start, end), span_text)
+                    for value in ("", "new\nlast\n", "ї\r"):
+                        emit("line", base, [str(start), str(end), hex_text(value)],
+                             lambda: pe.line_change(base, start, end, value),
+                             lambda change: changes_text([change]))
+                for value in ("", " \t", "x", "x\r\ny", "ї\n"):
+                    emit("append", base, [hex_text(value)],
+                         lambda: pe.append_text(base, value), bytes.hex)
+                for old in ("", "a", "aa", "\n", "\n\n", "a\n", "ї"):
+                    for all_matches in (False, True):
+                        value = "x\ny"
+                        emit("exact", base, [hex_text(old), hex_text(value), str(int(all_matches))],
+                             lambda: pe.exact_changes(base, old, value, replace_all=all_matches),
+                             changes_text)
+                for changes in ([], [(0, 1, b"x")], [(1, 2, b"")],
+                                [(0, len(base), b"y")], [(0, 1, b"x"), (0, 1, b"y")]):
+                    emit("apply", base, [changes_text(changes)],
+                         lambda: pe.apply_changes(base, changes), bytes.hex)
+
+    for base in (b"\xff", b"x\0", b"a\r\nb"):
+        emit("span", base, ["1", "1"], lambda: pe.line_span(base, 1, 1), span_text)
+        emit("append", base, ["78"], lambda: pe.append_text(base, "x"), bytes.hex)
+        emit("apply", base, ["2:3:"], lambda: pe.apply_changes(base, [(2, 3, b"")]), bytes.hex)
+    Path(path).write_text("\n".join(rows) + "\n", encoding="ascii")
+    print(f"Python oracle cases: {len(rows)}")
+
+
 if __name__ == "__main__":
     unittest.main()
