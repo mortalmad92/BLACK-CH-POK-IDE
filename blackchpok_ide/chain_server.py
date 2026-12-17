@@ -221,7 +221,11 @@ def main(argv=None,*,parent_stop=None) -> int:
             return 2
     engine = None
     try:
-        chain_process.claim_chain_directory(directory)
+        try:
+            chain_process.claim_chain_directory(directory)
+        except PermissionError:
+            print(json.dumps({"status": "START_BLOCKED", "code": "CHAIN_SESSION_UNAVAILABLE"}), flush=True)
+            return 2
         report = ledger_audit.audit_file(directory / "chpok_ledger.json")
         if report["status"] != "PASS":
             print(json.dumps({"status": "START_BLOCKED", "code": report["code"]}))

@@ -1085,7 +1085,10 @@ class ContextEvictionBoundaryTests(unittest.TestCase):
                     {"role":"assistant","content":"two"},
                     {"role":"user","content":"three"}]
             session.messages=batch+suffix
-            runner=SimpleNamespace(session=session,_archive_evicted_context=Mock())
+            runner=agent.AgentRunner.__new__(agent.AgentRunner)
+            runner.session=session
+            runner.state=SimpleNamespace(private=False)
+            runner._archive_evicted_context=Mock(return_value=True)
             self.assertEqual(agent.AgentRunner._evict_oldest_for_compact(runner,share=.05),batch)
             self.assertEqual(session.messages,suffix)
             runner._archive_evicted_context.assert_called_once_with(batch)
@@ -1099,7 +1102,10 @@ class ContextEvictionBoundaryTests(unittest.TestCase):
             suffix=[target]+self.batch()+[{"role":"assistant","content":"working"}]
             session.messages=[old]+suffix
             session._image_target=target
-            runner=SimpleNamespace(session=session,_archive_evicted_context=Mock())
+            runner=agent.AgentRunner.__new__(agent.AgentRunner)
+            runner.session=session
+            runner.state=SimpleNamespace(private=False)
+            runner._archive_evicted_context=Mock(return_value=True)
             self.assertEqual(agent.AgentRunner._evict_oldest_for_compact(runner,share=.9),[old])
             self.assertEqual(session.messages,suffix)
 
@@ -1110,23 +1116,36 @@ class ContextEvictionBoundaryTests(unittest.TestCase):
             old={"role":"user","content":"old"}
             batch=self.batch()
             session.messages=[old]+batch
-            runner=SimpleNamespace(session=session,state=SimpleNamespace(private=False),
-                                   _archive_turn_context=Mock(),_emit=Mock())
-            self.assertEqual(agent.AgentRunner.turn_reset(runner,keep=1),1)
-            self.assertEqual(session.messages,batch)
-            runner._archive_turn_context.assert_called_once_with([old])
+            runner=agent.AgentRunner.__new__(agent.AgentRunner)
+            runner.session=session
+            runner.state=SimpleNamespace(private=False)
+            runner._archive_turn_context=Mock(return_value=True)
+            runner._emit=Mock()
+            # The only user request belongs to the active tool batch.
+            self.assertEqual(runner.turn_reset(keep=1),0)
+            self.assertEqual(session.messages,[old]+batch)
+            runner._archive_turn_context.assert_not_called()
+            earlier=[{"role":"user","content":"previous"},{"role":"assistant","content":"done"}]
+            session.messages=earlier+[old]+batch
+            self.assertEqual(runner.turn_reset(keep=1),2)
+            self.assertEqual(session.messages,[old]+batch)
+            runner._archive_turn_context.assert_called_once_with(earlier)
 
     def test_direct_archive_paths_remove_provider_metadata(self):
         from blackchpok_ide import agent
         message={"role":"assistant","content":"","tool_calls":[
             {"id":"a","_chpok_gemini_scope":"process",
              "extra_content":{"google":{"thought_signature":"private"}}}]}
-        runner=SimpleNamespace(state=SimpleNamespace(private=False,goal="fixture"),
-                               digest=Mock(),agent_settings=SimpleNamespace(long_chat=True),
-                               memory_bridge=Mock(),_archive_to_rag=Mock())
+        runner=agent.AgentRunner.__new__(agent.AgentRunner)
+        runner.state=SimpleNamespace(private=False,goal="fixture")
+        runner.digest=Mock()
+        runner.agent_settings=SimpleNamespace(long_chat=True)
+        runner.memory_bridge=Mock()
+        runner._archive_to_rag=Mock(return_value=True)
+        runner._emit=Mock()
         for archive in (agent.AgentRunner._archive_evicted_context,
                         agent.AgentRunner._archive_turn_context):
-            archive(runner,[message])
+            self.assertTrue(archive(runner,[message]))
             stored=runner._archive_to_rag.call_args.args[0][0]["tool_calls"][0]
             self.assertEqual(stored,{"id":"a"})
         self.assertIn("extra_content",message["tool_calls"][0])

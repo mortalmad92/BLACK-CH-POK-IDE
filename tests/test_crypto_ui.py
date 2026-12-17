@@ -674,28 +674,21 @@ class OwnerActivationDialogTests(MemberActivationDialogTests):
 
 
 class IndependentChainStatusTests(unittest.TestCase):
+    def make_ui(self, main_window, health):
+        ui = SimpleNamespace(swarm_node=None, _chain_session_unavailable=True,
+                             _chain_supervisor=Mock(), _ui_call=Mock(),
+                             _timer_alive=lambda: True)
+        ui._chain_supervisor.snapshot.return_value = health
+        ui._chain_financial_view = main_window.BlackChpokIDE._chain_financial_view.__get__(ui)
+        ui._open_chain_account = main_window.BlackChpokIDE._open_chain_account.__get__(ui)
+        return ui
+
     def test_wallet_button_does_not_open_second_chain_when_server_owns_it(self):
-        from blackchpok_ide import main_window, chain_client
+        from blackchpok_ide import main_window, chain_control
         health = {"status": "RUNNING", "mode": "LOCAL_RELAY", "authenticated": False,
                   "audit": {"status": "PASS", "code": "OK", "block_count": 5}}
-        ui = SimpleNamespace(swarm_node=None, _chain_session_unavailable=True,
-                             _chain_supervisor=Mock())
-        ui._chain_supervisor.snapshot.return_value=health
-        ui._chain_financial_view=main_window.BlackChpokIDE._chain_financial_view.__get__(ui)
-        with patch.object(chain_client, "read_chain_health") as network, patch.object(
-                main_window, "messagebox") as messages, patch.object(
-                wallet_dialog, "WalletCabinetDialog") as dialog:
-            main_window.BlackChpokIDE.open_wallet_cabinet(ui)
-            messages.showinfo.assert_called_once()
-            network.assert_not_called()
-            dialog.assert_not_called()
-
-    def test_wallet_button_reports_unavailable_server_without_creating_wallet(self):
-        from blackchpok_ide import main_window, chain_client
-        ui = SimpleNamespace(swarm_node=None, _chain_session_unavailable=True,
-                             _chain_supervisor=Mock())
-        ui._chain_supervisor.snapshot.return_value={"status":"UNAVAILABLE"}
-        with patch.object(chain_client, "read_chain_health") as network, patch.object(
+        ui = self.make_ui(main_window, health)
+        with patch.object(chain_control, "secure_status") as network, patch.object(
                 main_window, "messagebox") as messages, patch.object(
                 wallet_dialog, "WalletCabinetDialog") as dialog:
             main_window.BlackChpokIDE.open_wallet_cabinet(ui)
@@ -703,27 +696,64 @@ class IndependentChainStatusTests(unittest.TestCase):
             network.assert_not_called()
             dialog.assert_not_called()
 
+    def test_wallet_button_reports_unavailable_server_without_creating_wallet(self):
+        from blackchpok_ide import main_window, chain_control
+        ui = self.make_ui(main_window, {"status": "UNAVAILABLE"})
+        with patch.object(chain_control, "secure_status") as network, patch.object(
+                main_window, "messagebox") as messages, patch.object(
+                wallet_dialog, "WalletCabinetDialog") as dialog:
+            main_window.BlackChpokIDE.open_wallet_cabinet(ui)
+            messages.showwarning.assert_called_once()
+            network.assert_not_called()
+            dialog.assert_not_called()
+
+    def test_owned_wallet_dispatches_only_authenticated_account_request(self):
+        from blackchpok_ide import main_window, chain_control
+        health = dict(status="RUNNING", mode="LOCAL_RELAY", authenticated=True, owned=True,
+                      audit=dict(status="PASS", code="OK", block_count=1))
+        ui = self.make_ui(main_window, health)
+        ui._chain_supervisor.port = 39930
+        ui._ui_call = lambda callback, *args: callback(*args)
+        with patch.object(chain_control, "secure_status", return_value={
+                "status": "ACCOUNT_UI_QUEUED", "authenticated": True}) as network, patch.object(
+                main_window, "threading") as threads, patch.object(
+                main_window, "messagebox") as messages, patch.object(
+                wallet_dialog, "WalletCabinetDialog") as dialog:
+            threads.Thread.side_effect = lambda **kw: SimpleNamespace(start=kw["target"])
+            main_window.BlackChpokIDE.open_wallet_cabinet(ui)
+            network.assert_called_once_with(39930, account_view="wallet")
+            messages.showwarning.assert_not_called()
+            dialog.assert_not_called()
+            self.assertFalse(ui._chain_account_pending)
+
     def test_owned_financial_cabinet_dispatches_only_explicit_read_only_choice(self):
-        from blackchpok_ide import main_window, chain_client
+        from blackchpok_ide import main_window, chain_control
         finance=dict(wallet="chpok1"+"a"*38,height=1,tip="b"*64,
             local_balance_atomic=1,finality_verified=False,available_atomic=None,
             reserved_atomic=None,spent_ai_atomic=None,earned_ai_atomic=None,
             refunded_atomic=None,pending_atomic=None)
         health=dict(status="RUNNING",mode="LOCAL_RELAY",authenticated=True,owned=True,
                     audit=dict(status="PASS",code="OK",block_count=1),financial=finance)
-        ui=SimpleNamespace(swarm_node=None,_chain_session_unavailable=True,
-            _chain_supervisor=Mock(),_request_member_transfer_quote=Mock(),
-            _reconcile_member_review_quote=Mock())
-        ui._chain_supervisor.snapshot.return_value=health
-        ui._chain_financial_view=main_window.BlackChpokIDE._chain_financial_view.__get__(ui)
-        with patch.object(chain_client,"read_chain_health") as network, patch.object(
+        ui=self.make_ui(main_window,health)
+        ui._request_member_transfer_quote=Mock()
+        ui._reconcile_member_review_quote=Mock()
+        with patch.object(chain_control,"secure_status") as network, patch.object(
                 main_window,"messagebox") as messages, patch.object(wallet_dialog,"WalletCabinetDialog") as dialog:
             for choice in (None,True,False):
                 messages.askyesnocancel.return_value=choice
-                main_window.BlackChpokIDE.open_wallet_cabinet(ui)
+                main_window.BlackChpokIDE._show_chain_finance(ui)
             ui._request_member_transfer_quote.assert_called_once_with()
             ui._reconcile_member_review_quote.assert_called_once_with()
             network.assert_not_called()
+            dialog.assert_not_called()
+
+    def test_missing_chain_never_opens_local_wallet(self):
+        from blackchpok_ide import main_window
+        ui=SimpleNamespace(swarm_node=None)
+        with patch.object(main_window,"messagebox") as messages, patch.object(
+                wallet_dialog,"WalletCabinetDialog") as dialog:
+            main_window.BlackChpokIDE.open_wallet_cabinet(ui)
+            messages.showwarning.assert_called_once()
             dialog.assert_not_called()
 
 

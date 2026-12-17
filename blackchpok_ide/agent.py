@@ -2085,7 +2085,7 @@ class AgentRunner:
             if not end or any(item is pin for item in remaining[:end]):
                 break
             evicted.extend(remaining[:end])
-        if not evicted or not self._archive_evicted_context(evicted):
+        if not evicted or self._archive_evicted_context(evicted) is not True:
             return []
         del self.session.messages[:len(evicted)]
         return evicted
@@ -2846,7 +2846,7 @@ class AgentRunner:
         # У пам'ять іде РІВНО те, що зникає з вікна — і лише після того, як
         # архів справді прийняв дані. Інакше контекст губився б назавжди.
         try:
-            if not self._archive_turn_context(to_archive):
+            if self._archive_turn_context(to_archive) is not True:
                 return 0
         except Exception:                            # noqa: BLE001
             LOG.warning("Хід не перенесено в пам'ять — лишаю контекст",

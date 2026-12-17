@@ -2138,32 +2138,10 @@ class BlackChpokIDE(tk.Tk):
         if getattr(self, "_chain_supervisor", None) is not None:
             self._open_chain_account("wallet")
             return
-        if getattr(self, "swarm_node", None) is None and getattr(self, "_chain_session_unavailable", False) is True:
-            supervisor=getattr(self,"_chain_supervisor",None)
-            health=supervisor.snapshot() if supervisor is not None else {"status":"UNAVAILABLE"}
-            if health.get("status")=="RUNNING":
-                audit=health["audit"]
-                authenticated=health.get("authenticated") is True
-                _title,finance=self._chain_financial_view()
-                show_quote=messagebox.askyesnocancel if health.get("financial") else messagebox.showinfo
-                choice=show_quote("BlackChpok Chain",
-                    f"Chain: {health['mode']}\\n"
-                    f"Audit: {audit['status']} ({audit['code']})\\n"
-                    f"Blocks: {audit['block_count']}\\n"
-                    f"Authenticated status: {authenticated}\\n\\n"
-                    "Transfer signing through the separate process is not available yet. / "
-                    "Підпис переказу через окремий процес ще недоступний.\n\n"+finance
-                    + ("\n\nYes: calculate / Так: розрахувати\nNo: reconcile saved quote / Ні: звірити збережений розрахунок"
-                       if health.get("financial") else ""),parent=self)
-                if health.get("financial"):
-                    if choice is True:
-                        self._request_member_transfer_quote()
-                    elif choice is False:
-                        self._reconcile_member_review_quote()
-            else:
-                messagebox.showwarning("BlackChpok Chain",
-                    f"Chain: {health.get('status','UNAVAILABLE')}\\n"
-                    "Local IDE remains available. / Локальна IDE працює.",parent=self)
+        if getattr(self, "swarm_node", None) is None:
+            messagebox.showwarning("BlackChpok Chain",
+                "Chain: UNAVAILABLE\nLocal IDE remains available. / Локальна IDE працює.",
+                parent=self)
             return
         existing = getattr(self, "_wallet_cabinet_win", None)
         if existing is not None and existing.winfo_exists():
