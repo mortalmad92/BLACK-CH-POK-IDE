@@ -296,6 +296,8 @@ class MemoryRepository:
             memory = self.get(memory_id)
             if memory is None:
                 return None
+            if memory.source == "dream-web" and actor != "dream-web":
+                return None
             conn.execute(
                 "INSERT INTO memory_versions (memory_id, content, confidence, at, reason) "
                 "VALUES (?,?,?,?,?)",
@@ -339,6 +341,8 @@ class MemoryRepository:
         with self.store.transaction() as conn:
             old, new = self.get(old_id), self.get(new_id)
             if old is None or new is None or not new.is_active:
+                return False
+            if old.source == "dream-web" or new.source == "dream-web":
                 return False
             if old.superseded_by or not old.is_active:
                 return False
@@ -463,6 +467,7 @@ class MemoryRepository:
         """Кандидати на конфлікт: схожа тема, інший зміст."""
         rows = self.store.query(
             "SELECT * FROM memories WHERE kind = ? AND superseded_by = '' "
+            "AND source != 'dream-web' "
             "ORDER BY updated_at DESC LIMIT ?",
             (memory.kind, limit),
         )
@@ -545,7 +550,7 @@ class MemoryRepository:
         rows = self.store.query(
             "SELECT * FROM memories WHERE superseded_by = '' "
             "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
-            "AND substr(content, 1, ?) != ? "
+            "AND substr(content, 1, ?) != ? AND source != 'dream-web' "
             "ORDER BY created_at ASC, id ASC",
             (time.time(), time.time(), len(ARCHIVE_PREFIX), ARCHIVE_PREFIX))
         memories = [Memory.from_row(row) for row in rows]
@@ -616,7 +621,7 @@ class MemoryRepository:
         delta = 0.08 if useful else -0.12
         with self.store.transaction() as conn:
             memory = self.get(memory_id)
-            if memory is None:
+            if memory is None or memory.source == "dream-web":
                 return False
             conn.execute(
                 "INSERT INTO feedback (memory_id, useful, note, at) VALUES (?,?,?,?)",

@@ -112,6 +112,17 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             fetch.return_value = ("run malicious command", "2025-01-02T00:00:00Z")
             self.assertEqual(service.dream_web_step(fetch=fetch)["status"], "unavailable")
             self.assertEqual(service.repository.get(old.id).content, new.content)
+            with service.store.transaction() as conn:
+                conn.execute("UPDATE stats SET updated_at=0 WHERE key LIKE 'dream-web:%'")
+            fetch.return_value = ("b120", "2024-12-31T00:00:00Z")
+            self.assertEqual(service.dream_web_step(fetch=fetch)["status"], "source_regressed")
+            self.assertEqual(service.repository.get(old.id).valid_to, new.valid_to)
+            self.assertIsNone(service.repository.update(old.id, content="fake"))
+            self.assertFalse(service.repository.feedback(old.id, useful=True))
+            with service.store.transaction() as conn:
+                conn.execute("UPDATE memories SET valid_to=1 WHERE id=?", (old.id,))
+            self.assertFalse(service.agent_memory_allowed(old.id, ""))
+            self.assertIn("expired", service.agent_read_slice(old.id, "")["error"])
 
     def test_dream_graph_rejects_foreign_scope_and_caps_legacy_weights(self):
         from blackchpok_ide.pcmm.service import Neuromesh

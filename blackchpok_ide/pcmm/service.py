@@ -383,8 +383,8 @@ class Neuromesh:
         memory = self.repository.get(memory_id)
         if memory is None:
             return False
-        if mutate and (memory.source == "dream-web" or memory.task.startswith("dream-web:")):
-            return False
+        if memory.source == "dream-web" or memory.task.startswith("dream-web:"):
+            return not mutate and memory.is_active
         archival = (_historical_archive(memory.content, memory.source)
                     or memory.task.startswith("chat-v1:"))
         return not archival or (not mutate and bool(scope) and memory.task == scope)
@@ -430,6 +430,8 @@ class Neuromesh:
             if memory is None or (_archive_record(memory) and
                     (not scope or memory.task != scope)):
                 return None
+            if memory.source == "dream-web" and not memory.is_active:
+                return {"error": "Public release metadata has expired; refresh from its official source."}
             digest = text_revision(memory.content)
             if revision and revision != digest:
                 return {"error": "Memory revision changed; search again."}
@@ -682,8 +684,16 @@ class Neuromesh:
                                 or old.superseded_by):
                             return {"status": "conflict"}
                         if old.content != text:
-                            self.repository.update(ident, content=text, confidence=0.6,
-                                                   reason="public release refresh", actor="dream-web")
+                            # A replayed older publication cannot silently renew a
+                            # newer observation. Leave the previous expiry intact.
+                            match = re.search(r"; published (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z);", old.content)
+                            if match and published < match.group(1):
+                                status = "source_regressed"
+                                return {"status": status}
+                            if self.repository.update(ident, content=text, confidence=0.6,
+                                                      reason="public release refresh",
+                                                      actor="dream-web") is None:
+                                raise StoreError("Dream record changed during publication")
                     else:
                         self.repository.save(Memory(
                             id=ident, content=text, kind="fact", source="dream-web",
