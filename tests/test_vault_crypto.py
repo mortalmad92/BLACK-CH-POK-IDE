@@ -77,6 +77,55 @@ class VaultCryptoTests(unittest.TestCase):
                     self.assertFalse(unavailable.flush())
                     self.assertEqual(path.read_bytes(), protected)
 
+    def test_desktop_history_reopens_same_wallet_after_checkpoint_change(self):
+        from blackchpok_ide import chat_store as chats, device_key_store as device
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            secret = "a" * 64
+            address = mesh.address_from_pubkey(mesh.generate_ed25519_keypair(secret)[1])
+            wallet = {"address": address, "secret": secret}
+            checkpoint = [("revision1", "checkpoint1")]
+            selected = [(address, None)]
+
+            def open_wallet(*args, expected_checkpoint, **kwargs):
+                if expected_checkpoint != checkpoint[0]:
+                    raise PermissionError("stale checkpoint")
+                return wallet
+
+            with (patch.object(mesh, "default_chain_dir", return_value=root),
+                  patch.object(mesh, "find_desktop_gdrive_vault", return_value=root),
+                  patch.object(device, "load_startup_policy", side_effect=lambda _: selected[0]),
+                  patch.object(device, "load_checkpoint", side_effect=lambda _: checkpoint[0]),
+                  patch.object(device, "open_pinned_wallet_data", side_effect=open_wallet)):
+                store = chats.ChatStore.open_desktop_history(path)
+                owner = store.create("fixture")
+                store.append("user", "original")
+                self.assertTrue(store.flush())
+                old = store._wallet_storage
+                checkpoint[0] = ("revision2", "checkpoint2")
+                store.append("assistant", "after rotation")
+                self.assertTrue(store.flush())
+                self.assertTrue(old.closed)
+                self.assertIsNot(store._wallet_storage, old)
+                self.assertEqual(store.read_committed_page(owner.id, 0)[-1].text, "after rotation")
+                before = path.read_bytes()
+                selected[0] = ("different wallet", None)
+                store.append("user", "pending")
+                self.assertFalse(store.flush())
+                self.assertTrue(store.wallet_access_fault)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(owner.messages[-1].text, "pending")
+                selected[0] = (address, None)
+                self.assertTrue(store.retry_wallet_history())
+                self.assertTrue(store.flush())
+                self.assertFalse(store.wallet_access_fault)
+                self.assertEqual(chats.ChatStore.open_desktop_history(path).active().messages[-1].text,
+                                 "pending")
+                store.close_wallet_session()
+                self.assertFalse(store.retry_wallet_history())
+                self.assertFalse(store.flush())
+
     def test_desktop_history_unverified_policy_does_not_open_legacy(self):
         from blackchpok_ide import chat_store as chats, device_key_store as device
         with TemporaryDirectory() as folder:

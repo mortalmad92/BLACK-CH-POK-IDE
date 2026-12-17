@@ -644,11 +644,12 @@ class _ColdTranscript(Sequence):
         page = bisect_right(self.ends, index)
         slot = f"{self.chat_id}:{page}"
         ref = self.refs[page]
-        if self.store.storage_fault or self.store._incremental_slots.get(slot) != ref:
+        if (self.store.storage_fault or self.store._wallet_session_closed
+                or self.store._incremental_slots.get(slot) != ref):
             raise OSError("Cold history page revision unavailable")
         key = (slot, ref)
         cached = self.store._cold_page_cache
-        if cached is None or cached[0] != key:
+        if cached is None or cached[0] != key or self.store.wallet_access_fault:
             rows = self.store.read_committed_page(self.chat_id, page, _expected=ref)
             start = self.ends[page - 1] if page else 0
             if len(rows) != self.ends[page] - start:
@@ -733,6 +734,9 @@ class ChatStore:
             if type(wallet_storage) is not EncryptedWalletStorage:
                 raise TypeError("Expected verified local wallet storage")
         self._wallet_storage = wallet_storage
+        self._desktop_wallet_binding = None
+        self._wallet_access_fault = False
+        self._wallet_session_closed = False
         if incremental_history and wallet_storage is None:
             raise PermissionError("Incremental history requires a verified wallet")
         self._incremental_requested = incremental_history is True
@@ -790,12 +794,14 @@ class ChatStore:
             if store.storage_fault:
                 wallet.close()
                 return store
+            store._desktop_wallet_binding = (address, local.resolve(), cloud.resolve())
             if store._legacy_history:
                 if not callable(confirm_legacy) or confirm_legacy(address) is not True:
                     # No implicit migration, no silent downgrade of protected data.
                     # Keep the already verified legacy snapshot unchanged.
                     wallet.close()
                     store._wallet_storage = None
+                    store._desktop_wallet_binding = None
                     store._incremental_requested = False
                     store._cold_history = store._active_cold_history = False
                     return store
@@ -812,9 +818,95 @@ class ChatStore:
             LOG.warning("Desktop history wallet unavailable; original history retained")
             return cls(path, _blocked=True)
 
+    def _wallet_for_io(self):
+        """Reopen only the originally selected wallet and authenticate its history.
+
+        The caller serializes this with the existing save lock. No pending
+        messages, references, context or digest are replaced on recovery.
+        A different wallet or changed committed manifest requires a restart
+        and explicit recovery; never create a replacement profile.
+        """
+        wallet = self._wallet_storage
+        if self._wallet_session_closed:
+            raise PermissionError("History session closed")
+        binding = self._desktop_wallet_binding
+        if binding is None:
+            return wallet
+        from . import device_key_store as device, swarm_mesh
+        from .encrypted_wallet_storage import EncryptedWalletStorage
+        candidate = None
+        try:
+            address, local, cloud = binding
+            policy = device.load_startup_policy(local)
+            if policy is None or policy[0] != address:
+                raise PermissionError("Selected history wallet changed")
+            checkpoint = device.load_checkpoint(address)
+            if wallet is not None and wallet.matches_checkpoint(checkpoint):
+                self._wallet_access_fault = False
+                return wallet
+            self._cold_page_cache = None
+            vault = swarm_mesh.find_desktop_gdrive_vault()
+            if vault is None or vault.resolve() != cloud:
+                raise PermissionError("Selected history vault changed")
+            if self._protected_history and self._incremental_manifest_hash is None:
+                raise PermissionError("Legacy encrypted history requires restart")
+            candidate = EncryptedWalletStorage(address, local, cloud, consent=True)
+            if self._incremental_manifest_hash is not None:
+                db = self._incremental_connection(self.path, readonly=True)
+                try:
+                    db.execute("BEGIN")
+                    cipher = self._record_blob(db, "manifest")
+                    if hashlib.sha256(cipher).hexdigest() != self._incremental_manifest_hash:
+                        raise OSError("Committed history changed; reopen required")
+                    candidate.open_profile_data("chat-history", _INCREMENTAL_MANIFEST, cipher)
+                finally:
+                    db.close()
+            else:
+                # A fresh profile must still be the same on-disk snapshot.
+                self._check_snapshot_revision()
+            if (device.load_startup_policy(local) != policy
+                    or not candidate.matches_checkpoint(device.load_checkpoint(address))):
+                raise PermissionError("Wallet selection changed during reopen")
+            self._wallet_storage = candidate
+            candidate = None
+            if wallet is not None:
+                wallet.close()
+            self._wallet_access_fault = False
+            return self._wallet_storage
+        except Exception:
+            if candidate is not None:
+                candidate.close()
+            if wallet is not None:
+                wallet.close()
+            self._wallet_access_fault = True
+            self._cold_page_cache = None
+            raise
+
+    @property
+    def wallet_access_fault(self) -> bool:
+        return self._wallet_access_fault
+
+    def retry_wallet_history(self) -> bool:
+        """Schedule one recovery attempt using the ordinary debounced writer."""
+        if (self._desktop_wallet_binding is None or self._wallet_session_closed
+                or self._storage_fault or not self._wallet_access_fault):
+            return False
+        if not self._save_lock.acquire(blocking=False):
+            return False
+        try:
+            if self._save_timer is not None and self._save_timer.is_alive():
+                return False
+            self.save()
+            return True
+        finally:
+            self._save_lock.release()
+
     def close_wallet_session(self) -> None:
         """Release wallet authority and decrypted cache at final host teardown."""
         with self._save_lock:
+            self._wallet_session_closed = True
+            if self._save_timer is not None:
+                self._save_timer.cancel()
             self._cold_page_cache = None
             if self._wallet_storage is not None:
                 self._wallet_storage.close()
@@ -1196,9 +1288,11 @@ class ChatStore:
         if type(page) is not int or page < 0:
             raise ValueError("Invalid history page")
         with self._save_lock:
-            wallet = self._wallet_storage
-            if (wallet is None or self._storage_fault
-                    or self._incremental_manifest_hash is None):
+            if (self._wallet_storage is None or self._storage_fault
+                    or self._incremental_manifest_hash is None or self._wallet_session_closed):
+                raise PermissionError("Committed incremental history unavailable")
+            wallet = self._wallet_for_io()
+            if wallet is None:
                 raise PermissionError("Committed incremental history unavailable")
             entry = self._incremental_slots.get(f"{chat_id}:{page}")
             if _expected is not None and entry != _expected:
@@ -1224,6 +1318,11 @@ class ChatStore:
                         or any(not isinstance(row, dict) for row in rows)):
                     raise ValueError("Invalid history page")
                 return [ChatMessage.from_dict(row) for row in rows]
+            except Exception:
+                if self._desktop_wallet_binding is not None and wallet.closed:
+                    self._wallet_access_fault = True
+                    self._cold_page_cache = None
+                raise
             finally:
                 db.close()
 
@@ -1428,6 +1527,8 @@ class ChatStore:
     def protection_status(self) -> str:
         if self._storage_fault:
             return "read_fault"
+        if self._wallet_access_fault or self._wallet_session_closed:
+            return "wallet_unavailable"
         if self._write_fault:
             return "write_blocked"
         if self._protected_history:
@@ -1438,11 +1539,12 @@ class ChatStore:
 
     def _save_sync(self) -> bool:
         """Persist only if the existing history was successfully loaded."""
-        if self._storage_fault:
+        if self._storage_fault or self._wallet_session_closed:
             LOG.warning("Chat write refused pending recovery")
             return False
         tmp = None
         try:
+            self._wallet_for_io()
             if self.path.is_symlink():
                 raise PermissionError("Linked history destination")
             if self._wallet_storage is not None:
@@ -1509,6 +1611,10 @@ class ChatStore:
             return True
         except Exception:
             self._write_fault = True
+            if (self._desktop_wallet_binding is not None
+                    and self._wallet_storage is not None and self._wallet_storage.closed):
+                self._wallet_access_fault = True
+                self._cold_page_cache = None
             LOG.warning("Chat history save refused or failed; recovery may be required")
             return False
         finally:
@@ -1535,6 +1641,8 @@ class ChatStore:
 
     def save(self) -> None:
         """Debounce UI updates without blocking Tk on a running disk write."""
+        if self._wallet_session_closed:
+            return
         if self._save_timer is not None:
             self._save_timer.cancel()
         timer = threading.Timer(0.25, lambda: self._write_pending(timer))
@@ -1544,7 +1652,7 @@ class ChatStore:
 
     def flush(self) -> bool:
         """Finish pending saves; never report damaged history as saved."""
-        if self._storage_fault:
+        if self._storage_fault or self._wallet_session_closed:
             LOG.warning("Chat flush refused pending recovery")
             return False
         while True:

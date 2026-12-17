@@ -83,6 +83,16 @@ class EncryptedWalletStorage:
             raise PermissionError("Trusted checkpoint missing.")
         self.read()
 
+    @property
+    def closed(self) -> bool:
+        with self._lock:
+            return self._closed
+
+    def matches_checkpoint(self, checkpoint) -> bool:
+        """Compare only public checkpoint identity; never expose root material."""
+        with self._lock:
+            return not self._closed and checkpoint is not None and self._checkpoint == checkpoint
+
     def _require_open(self) -> None:
         if self._closed:
             raise PermissionError("Encrypted storage session closed; reopen required.")

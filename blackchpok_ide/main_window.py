@@ -5938,7 +5938,8 @@ class BlackChpokIDE(tk.Tk):
         """Fail closed unless the chat, window, runner and registry agree."""
         from .workspace_binding import workspace_matches
 
-        if getattr(self.chat_store, "storage_fault", False) is True:
+        if (getattr(self.chat_store, "storage_fault", False) is True
+                or getattr(self.chat_store, "wallet_access_fault", False) is True):
             self.set_status("Chat history unavailable; recover the wallet or history and restart. "
                             "Історія недоступна: відновіть гаманець або сховище й перезапустіть IDE.")
             return False
@@ -5989,6 +5990,9 @@ class BlackChpokIDE(tk.Tk):
                     and not getattr(self, "_planning", False)
                     and not getattr(self, "_plan_step_active", False)):
                 store = getattr(self, "chat_store", None)
+                retry = getattr(store, "retry_wallet_history", None)
+                if callable(retry):
+                    retry()
                 compact = getattr(store, "release_active_messages", None)
                 release = getattr(store, "release_inactive_messages", None)
                 if callable(compact):
