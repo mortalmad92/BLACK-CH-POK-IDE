@@ -404,6 +404,29 @@ class Neuromesh:
             result["count"] = len(result["hits"])
             return result
 
+    def agent_read_slice(self, memory_id: str, scope: str, *,
+                         offset: int = 0, max_chars: int = 600,
+                         revision: str = "") -> dict[str, Any] | None:
+        """Read one exact, authorized memory range, without traversing links."""
+        from ..memory_bridge import text_revision
+        if (type(offset) is not int or offset < 0 or type(max_chars) is not int
+                or not 1 <= max_chars <= 1200):
+            return None
+        with self._lock:
+            memory = self.repository.get(memory_id)
+            if memory is None or (_archive_record(memory) and
+                    (not scope or memory.task != scope)):
+                return None
+            digest = text_revision(memory.content)
+            if revision and revision != digest:
+                return {"error": "Memory revision changed; search again."}
+            if offset > len(memory.content):
+                return {"error": "Memory offset is outside the record."}
+            end = min(len(memory.content), offset + max_chars)
+            return {"id": memory.id, "kind": memory.kind, "confidence": memory.confidence,
+                    "text": memory.content[offset:end], "offset": offset, "end": end,
+                    "total": len(memory.content), "revision": digest}
+
     def recall(self, memory_id: str) -> dict[str, Any] | None:
         memory = self.repository.get(memory_id)
         if memory is None:
@@ -477,7 +500,9 @@ class Neuromesh:
     def _project_context(self, *, query: str, window: int, task: str,
                          files: Sequence[str], kinds: Sequence[str] | None,
                          max_share: float, archive_scope: str = "") -> ContextBundle:
+        from ..memory_bridge import item_chars
         governor = self.governor()
+        cap = item_chars(window)
         policy = choose_policy(query, vectors_ready=self.retriever.vectors_ready)
         # ``None`` — типове значення «лише знання»; ``()`` — «усе».
         effective_kinds: Sequence[str] | None = (
@@ -529,18 +554,20 @@ class Neuromesh:
             if not accept(hit.memory):
                 continue
             pieces.append(BudgetGovernor.memory_piece(
-                hit.memory, score=hit.score, reason=hit.explanation))
+                hit.memory, score=hit.score, reason=hit.explanation,
+                query=query, max_chars=cap))
         for hit in prediction.memories:
             if hit.memory.id in known or not accept(hit.memory):
                 continue
             pieces.append(BudgetGovernor.memory_piece(
-                hit.memory, score=hit.score * 0.8, reason=hit.explanation))
+                hit.memory, score=hit.score * 0.8, reason=hit.explanation,
+                query=query, max_chars=cap))
         if archive_scope:
             for hit in self.retriever.chat_archive(query, archive_scope, limit=4):
                 # This is untrusted evidence, never a critical rule or fact.
                 pieces.append(BudgetGovernor.memory_piece(
                     hit.memory, score=min(0.45, hit.score * 0.45),
-                    reason=hit.explanation))
+                    reason=hit.explanation, query=query, max_chars=cap))
         report = governor.fit(pieces, window=window, max_share=max_share)
         # Скільки токенів зекономлено: те, що не влізло, не пішло в промпт.
         saved = sum(piece.tokens for piece in report.dropped)

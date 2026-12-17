@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections import Counter, deque
 import logging
 import os
 from pathlib import Path
@@ -281,6 +282,64 @@ def _is_relevant_to_query(query: str, memory_text: str) -> bool:
     return True
 
 
+def text_revision(text: str) -> str:
+    """Exact revision, not the normalized semantic deduplication hash."""
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def passage_bounds(text: str, query: str, limit: int) -> tuple[int, int]:
+    """Find a contiguous, query-centered source range in original coordinates.
+
+    A sliding window favors distinct query terms over repeated keywords.
+    No summary is generated and no text is rewritten. With no lexical match,
+    retain the leading passage (semantic matches can still be useful).
+    """
+    limit = max(0, int(limit))
+    if not limit or len(text) <= limit:
+        return 0, min(len(text), limit)
+    terms = list(dict.fromkeys(
+        word.casefold() for word in _re_rel.findall(r"\w{3,}", (query or "")[:4096])
+        if word.casefold() not in _STOPWORDS_REL and len(word) <= 128))[:24]
+    if not terms:
+        return 0, limit
+    pattern = _re_rel.compile("|".join(_re_rel.escape(word)
+                                      for word in sorted(terms, key=len, reverse=True)),
+                              _re_rel.IGNORECASE)
+    recent = deque()
+    counts = Counter()
+    best = None
+    best_score = (0, 0)
+    for match in pattern.finditer(text):
+        if match.end() - match.start() > limit:
+            continue
+        term = match.group().casefold()
+        recent.append((match.start(), match.end(), term))
+        counts[term] += 1
+        while match.end() - recent[0][0] > limit:
+            _, _, old = recent.popleft()
+            counts[old] -= 1
+            if not counts[old]:
+                del counts[old]
+        score = (len(counts), min(3 * len(counts), len(recent)))
+        if score > best_score:
+            best_score = score
+            best = (recent[0][0], match.end())
+    if best is None:
+        return 0, limit
+    first, last = best
+    start = max(0, last - limit, min(first - limit // 4, len(text) - limit))
+    return start, min(len(text), start + limit)
+
+
+def focused_text(text: str, query: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    if limit < 3:
+        return text[:max(0, limit)]
+    start, end = passage_bounds(text, query, limit - 2)
+    return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+
+
 def recall_limit(window: int) -> int:
     """Скільки спогадів давати моделі з таким вікном.
 
@@ -304,7 +363,7 @@ def item_chars(window: int) -> int:
 
 def format_memories(hits: Iterable[Mapping[str, Any]], *,
                     limit: int = DEFAULT_LIMIT,
-                    max_chars: int = DEFAULT_ITEM_CHARS) -> list[str]:
+                    max_chars: int = DEFAULT_ITEM_CHARS, query: str = "") -> list[str]:
     """Перетворити результати пошуку пам'яті в людські рядки.
 
     Пам'ять повертає структуровані спогади; моделі ж потрібні речення.
@@ -324,7 +383,7 @@ def format_memories(hits: Iterable[Mapping[str, Any]], *,
             continue
         content = " ".join(content.split())
         if len(content) > cap:
-            content = content[: cap - 1] + "…"
+            content = focused_text(content, query, cap)
         source = str(memory.get("source") or "").strip()
         kind = str(memory.get("kind") or "").strip()
         suffix_bits = [item for item in (kind, source) if item]
@@ -479,8 +538,13 @@ class MemoryBridge:
                 if not text.strip() or len(text) > 16384:
                     dropped += 1
                     continue
-            elif len(text) > available:
-                text = text[:available - 1] + "…"
+            else:
+                # The governor already paid for this excerpt. Never expand
+                # it back to the original full memory from the payload.
+                approved = payload.get("excerpt")
+                if isinstance(approved, str):
+                    text = approved
+                text = focused_text(text, query, available)
             body = text + suffix
             if is_rule:
                 constraints.append(body)
@@ -564,7 +628,7 @@ class MemoryBridge:
             item = hit.get("memory") if isinstance(hit.get("memory"), Mapping) else hit
             return not _historical_archive(item.get("content", ""), item.get("source", ""))
         memories = format_memories((hit for hit in hits if safe_hit(hit)),
-                                  limit=limit, max_chars=max_chars)
+                                  limit=limit, max_chars=max_chars, query=query)
         return MemorySnapshot(memories=memories,
                               note="" if memories else "нічого релевантного")
 

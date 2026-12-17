@@ -215,7 +215,8 @@ class BudgetGovernor:
 
     # ── готові блоки ──────────────────────────────────────────────────────
     @staticmethod
-    def memory_piece(memory: Any, *, score: float, reason: str) -> ContextPiece:
+    def memory_piece(memory: Any, *, score: float, reason: str,
+                     query: str = "", max_chars: int = 0) -> ContextPiece:
         """Фрагмент контексту зі спогаду PCMM."""
         from .models import Memory
 
@@ -223,11 +224,17 @@ class BudgetGovernor:
             label = f"{memory.kind}:{memory.id[-6:]}"
             source = f" ({memory.provenance or memory.source})" if (
                 memory.provenance or memory.source) else ""
-            text = f"[{memory.kind}]{source} {memory.content}"
             critical = memory.kind in {"constraint", "preference"}
+            payload = memory.to_dict()
+            body = memory.content
+            if max_chars > 0 and not critical:
+                from ..memory_bridge import focused_text
+                body = focused_text(body, query, max_chars)
+                payload["excerpt"] = body
+            text = f"[{memory.kind}]{source} {body}"
             return ContextPiece(text=text, label=label, score=score,
                                 kind="memory", critical=critical, reason=reason,
-                                payload=memory.to_dict())
+                                payload=payload)
         raise TypeError("Очікується Memory")
 
     @staticmethod

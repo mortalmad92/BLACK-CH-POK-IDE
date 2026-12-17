@@ -535,6 +535,27 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             self.assertNotIn("alpha fixture", tools.call("memory_search", args))
             self.assertIn("alpha fixture", service.recall(first["id"])["memory"]["content"])
 
+    def test_point_memory_recall_reads_exact_slice_and_rejects_stale_revision(self):
+        from blackchpok_ide.memory_bridge import passage_bounds, text_revision
+        from blackchpok_ide.pcmm.service import Neuromesh
+        from blackchpok_ide.pcmm.tools import MemoryTools
+        with closing(Neuromesh(self.path.with_name("point-read.db"))) as service:
+            content = "padding " * 100 + "migration PORT=4711"
+            memory = service.remember(content, with_vector=False)["memory"]
+            actual = service.repository.get(memory["id"]).content
+            start, end = passage_bounds(actual, "migration PORT", 300)
+            tools = MemoryTools(service)
+            search = tools.call("memory_search", {"query": "migration PORT"})
+            self.assertIn("PORT=4711", search)
+            self.assertIn(f"chars={start}:{end}/{len(actual)}", search)
+            with patch.object(service, "recall", side_effect=AssertionError("graph read")):
+                result = tools.call("memory_recall", {"memory_id": memory["id"],
+                    "offset": start, "max_chars": 50, "revision": text_revision(actual)})
+            self.assertTrue(result.endswith(actual[start:start+50]))
+            service.update(memory["id"], content=actual + " changed")
+            self.assertTrue(tools.call("memory_recall", {"memory_id": memory["id"],
+                "offset": start, "revision": text_revision(actual)}).startswith("✗"))
+
     def test_memory_tool_history_contains_malformed_file_metadata(self):
         from unittest.mock import Mock
         from blackchpok_ide.pcmm.tools import MemoryTools

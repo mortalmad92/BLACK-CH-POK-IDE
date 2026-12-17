@@ -236,6 +236,26 @@ class MemoryRecallTests(unittest.TestCase):
         self.assertLessEqual(len(snap.memories[0]), 220)
         self.assertNotIn("????", snap.prompt_block())
 
+    def test_point_memory_context_selects_late_passage_before_token_budget(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from contextlib import closing
+        from blackchpok_ide.pcmm.service import Neuromesh
+        from blackchpok_ide.memory_bridge import MemoryBridge, passage_bounds
+        body = "irrelevant filler " * 200 + "migration accepted PORT=4711 " + "tail " * 100
+        start, end = passage_bounds(body, "migration PORT", 120)
+        self.assertIn("PORT=4711", body[start:end])
+        self.assertLessEqual(end - start, 120)
+        with TemporaryDirectory() as folder, closing(Neuromesh(Path(folder) / "point.db",
+                                                               counter=len)) as service:
+            service.remember(body, kind="fact", with_vector=False)
+            bundle = service.project_context(query="migration PORT", window=8192)
+            self.assertIn("PORT=4711", bundle.text)
+            self.assertLess(len(bundle.text), 400)
+            snap = MemoryBridge(service).snapshot("migration PORT", window=8192)
+            self.assertIn("PORT=4711", snap.prompt_block())
+            self.assertLessEqual(snap.tokens, int(8192 * .15) - 256)
+
     def test_empty_governed_context_is_authoritative(self):
         from types import SimpleNamespace as NS
         from blackchpok_ide.memory_bridge import MemoryBridge
