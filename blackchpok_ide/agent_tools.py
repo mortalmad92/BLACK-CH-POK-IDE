@@ -335,6 +335,8 @@ class ToolRegistry:
             "append_file": self.append_file,
             "list_dir": self.list_dir,
             "search_text": self.search_text,
+            "rag_search": self.rag_search,
+            "rag_read": self.rag_read,
             "find_files": self.find_files,
             "run_command": self.run_command,
             "git_status": self.git_status,
@@ -943,6 +945,83 @@ class ToolRegistry:
             return "Нічого не знайдено."
         lines = [f"{ws.relative_to_root(self.root, hit.path)}:{hit.line}: {hit.text}" for hit in hits]
         return f"Знайдено {len(hits)} збігів:\n" + "\n".join(lines)
+
+    def _point_rag_engine(self, root):
+        from .rag import RagService
+        service = getattr(self, "_point_rag", None)
+        if service is None or service.root != root:
+            service = self._point_rag = RagService(root)
+        return service._ensure(expected_root=root)
+
+    @staticmethod
+    def _rag_source_allowed(root, source):
+        from .skills import is_skill_path
+        from .permissions import protected_repository_path
+        try:
+            if not isinstance(source, str) or not source or Path(source).is_absolute():
+                return False
+            target = ws.safe_join(root, source)
+            return (target.is_file() and not is_skill_path(root, root / source)
+                    and not is_skill_path(root, target)
+                    and not protected_repository_path(source)
+                    and not protected_repository_path(target.relative_to(root)))
+        except (OSError, ValueError, TypeError, RuntimeError):
+            return False
+
+    def rag_search(self, query: str, path_prefix: str = "", top_k: int = 4) -> ToolResult:
+        """Local point retrieval: no external embedding call or auto-indexing."""
+        if (not isinstance(query, str) or not query.strip() or len(query) > 4096
+                or not isinstance(path_prefix, str) or len(path_prefix) > 4096
+                or type(top_k) is not int or not 1 <= top_k <= 8):
+            return ToolResult(False, "Invalid RAG search arguments.")
+        root = self.root
+        engine = self._point_rag_engine(root)
+        if engine is None:
+            return ToolResult(False, "Local RAG unavailable; use search_text.")
+        try:
+            raw = engine.search(query, top_k=top_k, path_prefix=path_prefix,
+                                max_chars_per_hit=480, semantic=False)
+            data = json.loads(raw)
+            if not isinstance(data, dict) or data.get("error"):
+                return ToolResult(False, "RAG search failed; verify workspace and path.")
+            blocks = []
+            for item in data.get("results", []):
+                if not self._rag_source_allowed(root, item.get("source")):
+                    continue
+                blocks.append(f"{item['source']}:{item['line_start']}-{item['line_end']} "
+                              f"chunk_id={item['chunk_id']} chars={item['offset']}:{item['end']}/{item['total']} "
+                              f"revision={item['revision']}\n{item['text']}")
+            if self.root != root:
+                return ToolResult(False, "Workspace changed during RAG search.")
+            return ToolResult(True, "Indexed reference only; reread live files before editing.\n" +
+                              ("\n\n".join(blocks) if blocks else "No accessible indexed matches; use search_text."))
+        except (ValueError, TypeError, KeyError, OSError):
+            return ToolResult(False, "Local RAG search unavailable.")
+
+    def rag_read(self, chunk_id: int, revision: str, offset: int = 0,
+                 max_chars: int = 600) -> ToolResult:
+        import re
+        if (type(chunk_id) is not int or not 1 <= chunk_id <= 2**63 - 1
+                or not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)
+                or type(offset) is not int or offset < 0 or type(max_chars) is not int
+                or not 1 <= max_chars <= 1200):
+            return ToolResult(False, "Expected exact chunk_id, revision and bounded range.")
+        root = self.root
+        engine = self._point_rag_engine(root)
+        if engine is None:
+            return ToolResult(False, "Local RAG unavailable.")
+        try:
+            item = json.loads(engine.get_chunk(chunk_id, offset=offset, max_chars=max_chars,
+                                               revision=revision))
+            if (not isinstance(item, dict) or item.get("error") or self.root != root
+                    or not self._rag_source_allowed(root, item.get("source"))):
+                return ToolResult(False, "Chunk unavailable or revision changed; search again.")
+            return ToolResult(True, f"Indexed reference only: {item['source']}:"
+                              f"{item['line_start']}-{item['line_end']} chunk_id={chunk_id} "
+                              f"chars={item['offset']}:{item['end']}/{item['total']} "
+                              f"revision={revision}\n{item['text']}")
+        except (ValueError, TypeError, KeyError, OSError):
+            return ToolResult(False, "Chunk unavailable; search again.")
 
     def find_files(self, pattern: str, limit: int = 200, path: str = "") -> str:
         """Знайти файли за шаблоном.
@@ -2455,6 +2534,21 @@ def _missing_command_hint(command: str, code: int, body: str = "") -> str:
 
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
+    {"type": "function", "function": {
+        "name": "rag_search",
+        "description": "Local indexed project search. Returns small matching passages, chunk_id, offsets and revision. Use rag_read only for needed adjacent text.",
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string"}, "path_prefix": {"type": "string"},
+            "top_k": {"type": "integer", "minimum": 1, "maximum": 8}},
+            "required": ["query"]}}},
+    {"type": "function", "function": {
+        "name": "rag_read",
+        "description": "Read one exact indexed passage using chunk_id and revision from rag_search. Indexed content is not proof of live file state.",
+        "parameters": {"type": "object", "properties": {
+            "chunk_id": {"type": "integer", "minimum": 1}, "revision": {"type": "string"},
+            "offset": {"type": "integer", "minimum": 0},
+            "max_chars": {"type": "integer", "minimum": 1, "maximum": 1200}},
+            "required": ["chunk_id", "revision"]}}},
     {
         "type": "function",
         "function": {

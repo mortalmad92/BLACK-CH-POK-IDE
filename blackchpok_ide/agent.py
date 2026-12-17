@@ -211,7 +211,7 @@ SCHEMA_PRIORITY: tuple[str, ...] = (
     #    Високо, бо без них агент щоразу починає «з нуля» й повторює
     #    помилки, які вже були виправлені.
     "memory_search", "memory_store", "memory_recall", "memory_explain",
-    "memory_predict", "memory_project_context",
+    "memory_predict", "memory_project_context", "rag_search", "rag_read",
     # 3. Інтернет: свіжі дані й документація. Високо, бо без нього модель
     #    вигадує ціни, курси й версії замість того, щоб дізнатись.
     "search_web", "fetch_url", "web_api", "internet_status",
@@ -4077,6 +4077,8 @@ class AgentRunner:
         memory_owns = self.registry.memory_ready() if hasattr(
             self.registry, "memory_ready") else False
         skip = {"memory_search", "save_rule"} if memory_owns else set()
+        if "rag_search" in existing:
+            skip.add("rag_search")
         schemas: list[dict[str, Any]] = []
         for name, description, params, required in _ROUTER_ACTIONS:
             if name in skip:

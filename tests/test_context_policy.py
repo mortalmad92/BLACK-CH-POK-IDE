@@ -70,6 +70,49 @@ class MemoryRecallTests(unittest.TestCase):
                 self.assertEqual([x["source"] for x in result["results"]], ["part_1/file.py"])
                 self.assertEqual(len(json.loads(engine.search("needle"))["results"]), 3)
 
+    def test_rag_point_tools_read_late_excerpt_and_reject_stale_or_protected_source(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide.agent_tools import ToolRegistry
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "app.py").write_text("# live file", encoding="utf-8")
+            (root / ".env").write_text("private fixture", encoding="utf-8")
+            registry = ToolRegistry(root)
+            engine = registry._point_rag_engine(root)
+            body = "padding filler\n" * 100 + "migration PORT=4711\n" + "tail\n" * 20
+            with engine._db() as conn:
+                for i, path in enumerate(("app.py", ".env"), 1):
+                    conn.execute("INSERT INTO rag_documents VALUES (?,?,?,?,?,?)",
+                                 (path, "fixture", len(body), 0, "fixture", 1))
+                    conn.execute("INSERT INTO rag_chunks (id,path,chunk_index,start_line,end_line,"
+                                 "content,embedding,embedding_model) VALUES (?,?,?,?,?,?,?,?)",
+                                 (i,path,0,1,121,body,None,""))
+                    if engine._fts5_available:
+                        conn.execute("INSERT INTO rag_fts (rowid,path,content) VALUES (?,?,?)", (i,path,body))
+            with patch.object(engine, "_embed_batch", side_effect=AssertionError("external call")):
+                raw = json.loads(engine.search("migration PORT", semantic=False))
+                item = next(x for x in raw["results"] if x["source"] == "app.py")
+                self.assertIn("PORT=4711", item["text"])
+                self.assertLessEqual(len(item["text"]), 480)
+                self.assertEqual(item["text"], body[item["offset"]:item["end"]])
+                self.assertGreater(item["line_start"], 1)
+                report = registry.call("rag_search", {"query": "migration PORT"})
+                self.assertTrue(report.ok)
+                self.assertIn("PORT=4711", report.output)
+                self.assertNotIn(".env", report.output)
+                args = {"chunk_id": 1, "revision": item["revision"], "offset": item["offset"], "max_chars": 50}
+                read = registry.call("rag_read", args)
+                self.assertTrue(read.ok)
+                self.assertTrue(read.output.endswith(body[item["offset"]:item["offset"]+50]))
+                blocked = next(x for x in raw["results"] if x["source"] == ".env")
+                self.assertFalse(registry.call("rag_read", {"chunk_id": 2, "revision": blocked["revision"]}).ok)
+                with engine._db() as conn:
+                    conn.execute("UPDATE rag_chunks SET content=? WHERE id=1", (body + " changed",))
+                self.assertFalse(registry.call("rag_read", args).ok)
+
     def test_rag_archive_replay_skips_embedding_and_failed_insert_is_not_acknowledged(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

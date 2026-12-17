@@ -78,6 +78,10 @@ class RagHit:
     score: float = 0.0
     preview: str = ""
     chunk_id: int = 0
+    offset: int = 0
+    end: int = 0
+    total: int = 0
+    revision: str = ""
 
     @property
     def location(self) -> str:
@@ -327,6 +331,10 @@ def _parse_answer(raw: Any) -> RagAnswer:
                 preview=str(item.get("text") or item.get("preview")
                             or item.get("snippet") or item.get("content") or "")[:2000],
                 chunk_id=_as_int(item.get("chunk_id") or item.get("id")),
+                offset=_as_int(item.get("offset")),
+                end=_as_int(item.get("end")),
+                total=_as_int(item.get("total")),
+                revision=str(item.get("revision") or ""),
             ))
     return RagAnswer(hits=hits, message=str(data.get("message") or ""))
 
@@ -344,7 +352,9 @@ def format_for_prompt(answer: RagAnswer) -> str:
         body = hit.preview.strip()
         if not body:
             continue
-        chunks.append(f"--- {hit.location} ---\n{body}")
+        identity = (f" · indexed chunk={hit.chunk_id} chars={hit.offset}:{hit.end}/{hit.total}"
+                    f" revision={hit.revision}" if hit.revision else "")
+        chunks.append(f"--- {hit.location}{identity} ---\n{body}")
     return "\n\n".join(chunks)
 
 

@@ -1061,12 +1061,32 @@ class LocalRAG:
         subtree = prefix.rstrip("/") + "/"
         return " AND (path = ? OR substr(path, 1, ?) = ?)", [prefix, len(subtree), subtree]
 
-    def search(self, query: str, top_k: int = 8, path_prefix: str = "") -> str:
+    @staticmethod
+    def _chunk_passage(row, start: int, end: int) -> dict[str, Any]:
+        """Exact coordinates in the indexed snapshot, not the live file."""
+        raw = row["content"]
+        identity = json.dumps([row["path"], row["chunk_index"], row["start_line"],
+                               row["end_line"], raw], ensure_ascii=False, separators=(",", ":"))
+        revision = hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()
+        first = int(row["start_line"]) + raw.count("\n", 0, start)
+        last = first + raw[start:end].rstrip("\n").count("\n")
+        return {"chunk_id": int(row["id"]), "source": row["path"],
+                "chunk_index": int(row["chunk_index"]),
+                "line_start": first, "line_end": last,
+                "chunk_line_start": int(row["start_line"]),
+                "chunk_line_end": int(row["end_line"]),
+                "offset": start, "end": end, "total": len(raw),
+                "revision": revision, "text": raw[start:end]}
+
+    def search(self, query: str, top_k: int = 8, path_prefix: str = "", *,
+               max_chars_per_hit: int = 480, semantic: bool = True) -> str:
         """Hybrid retrieval using SQLite BM25 and optional semantic embeddings."""
         query = query.strip()
         if not query:
             return "Запит порожній."
+        from blackchpok_ide.memory_bridge import passage_bounds
         limit = self._safe_int(top_k, 8, 1, 20)
+        passage_cap = self._safe_int(max_chars_per_hit, 480, 80, 1200)
         terms = self._query_terms(query)
         if not terms:
             return "У запиті немає придатних пошукових слів."
@@ -1122,10 +1142,14 @@ class LocalRAG:
                                    heapq.nlargest(candidate_limit, keyword_scores())]
 
                 vector_ids: list[int] = []
-                query_vectors = self._embed_batch([query]) if self._embedding_configured() else None
-                if query_vectors:
+                tag = self._embedding_tag() if semantic else ""
+                eligible = tag and conn.execute(
+                    "SELECT 1 FROM rag_chunks WHERE embedding IS NOT NULL AND embedding_model=?" +
+                    scope + " LIMIT 1", [tag, *scope_args]).fetchone()
+                query_vectors = (self._embed_batch([query])
+                                 if eligible and self._embedding_configured() else None)
+                if query_vectors and self._embedding_tag() == tag:
                     query_vector = query_vectors[0]
-                    tag = self._embedding_tag()
                     # ЛИШЕ вектори ЦЬОГО простору: після зміни endpoint або
                     # моделі схожість із чужою геометрією — випадкове число,
                     # і воно підмішувало сміття в топ результатів.
@@ -1156,17 +1180,11 @@ class LocalRAG:
                     row = row_by_id.get(chunk_id)
                     if row is None:
                         continue
-                    results.append({
-                        "rank": rank,
-                        "chunk_id": int(row["id"]),
-                        "source": row["path"],
-                        "line_start": int(row["start_line"]),
-                        "line_end": int(row["end_line"]),
-                        "chunk_index": int(row["chunk_index"]),
-                        "score": round(fused[chunk_id], 6),
-                        "indexed_at": row["indexed_at"],
-                        "text": self._repair_text(row["content"]),
-                    })
+                    left, right = passage_bounds(row["content"], query, passage_cap)
+                    item = self._chunk_passage(row, left, right)
+                    item.update(rank=rank, score=round(fused[chunk_id], 6),
+                                indexed_at=row["indexed_at"])
+                    results.append(item)
                 mode = "hybrid BM25 + vector" if vector_ids else ("BM25/FTS5" if self._fts5_available else "keyword fallback")
                 return json.dumps({"query": query, "retrieval_mode": mode, "results": results}, ensure_ascii=False, indent=2)
         except Exception as exc:
@@ -1193,19 +1211,21 @@ class LocalRAG:
         ]
         used = sum(len(block) for block in blocks)
         for item in result["results"]:
-            label = f"[ДЖЕРЕЛО {item['rank']}] {item['source']}:{item['line_start']}-{item['line_end']} (chunk_id={item['chunk_id']})"
+            label = (f"[ДЖЕРЕЛО {item['rank']}] {item['source']}:{item['line_start']}-{item['line_end']} "
+                     f"(indexed chunk_id={item['chunk_id']}, chars={item['offset']}:{item['end']}/{item['total']}, "
+                     f"revision={item['revision']})")
             block = label + "\n" + item["text"]
-            if used + len(block) > max_chars:
-                remaining = max_chars - used
-                if remaining > len(label) + 80:
-                    blocks.append(block[:remaining] + "\n[контекст обрізаний за лімітом]")
-                break
+            if len("\n\n".join(blocks + [block])) > max_chars:
+                continue
             blocks.append(block)
-            used += len(block) + 2
-        return "\n\n".join(blocks)
+        return "\n\n".join(blocks)[:max_chars]
 
-    def get_chunk(self, chunk_id: int) -> str:
-        chunk_id = self._safe_int(chunk_id, 0, 1, 2**63 - 1)
+    def get_chunk(self, chunk_id: int, *, offset: int = 0, max_chars: int = 600,
+                  revision: str = "") -> str:
+        if (type(chunk_id) is not int or not 1 <= chunk_id <= 2**63 - 1
+                or type(offset) is not int or offset < 0 or type(max_chars) is not int
+                or not 1 <= max_chars <= 1200):
+            return json.dumps({"error": "Invalid RAG chunk range."})
         try:
             with self._db() as conn:
                 row = conn.execute(
@@ -1213,10 +1233,12 @@ class LocalRAG:
                 ).fetchone()
                 if row is None:
                     return f"Фрагмент із chunk_id={chunk_id} не знайдений."
-                return json.dumps({
-                    "chunk_id": row["id"], "source": row["path"], "chunk_index": row["chunk_index"],
-                    "line_start": row["start_line"], "line_end": row["end_line"], "text": row["content"],
-                }, ensure_ascii=False, indent=2)
+                if offset > len(row["content"]):
+                    return json.dumps({"error": "RAG offset outside indexed chunk."})
+                item = self._chunk_passage(row, offset, min(len(row["content"]), offset + max_chars))
+                if revision and revision != item["revision"]:
+                    return json.dumps({"error": "RAG index revision changed; search again."})
+                return json.dumps(item, ensure_ascii=False, indent=2)
         except Exception as exc:
             return f"Помилка читання RAG-фрагмента: {type(exc).__name__}: {exc}"
 
