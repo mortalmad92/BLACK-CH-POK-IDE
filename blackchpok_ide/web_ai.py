@@ -449,3 +449,71 @@ def memories_for(consensus: Consensus) -> list[str]:
     if len(body) > 1200:
         body = body[:1199] + "…"
     return [f"Відповідь безкоштовного ШІ ({source}): {body}"]
+
+
+# Public API lessons: outbound payload is exclusively a built-in public
+# question, never an agent-generated query or any local/private context.
+DREAM_API_TOPICS = {
+    "python-defaults": (
+        "In Python, are default argument expressions evaluated once at function definition or at every call? Reply with exactly: once or every call.",
+        "once",
+        "Python evaluates default argument expressions when a function is defined. Use None and initialize a fresh mutable object inside the function."),
+    "sqlite-rollback": (
+        "Which SQLite SQL command undoes an uncommitted transaction? Reply with the command name only.",
+        "rollback",
+        "SQLite ROLLBACK undoes an uncommitted transaction."),
+}
+
+
+def dream_api_answer(topic: str, *, should_stop=lambda: False) -> tuple[str, str]:
+    """Discover anonymous Kilo models, use only documented free model IDs."""
+    import http.client
+    import json
+    import ssl
+    from .skill_security import external_reference_findings
+
+    if topic not in DREAM_API_TOPICS or should_stop():
+        raise ValueError("Dream topic not admitted")
+    host = "ai-gateway.kilo.ai"
+    def request(method, path, payload=None):
+        if should_stop():
+            raise ValueError("Dream paused")
+        conn = http.client.HTTPSConnection(host, timeout=15,
+                                           context=ssl.create_default_context())
+        try:
+            conn.request(method, "/api/v1" + path, body=payload,
+                         headers={"Accept": "application/json",
+                                  "Content-Type": "application/json",
+                                  "User-Agent": "BlackChpokIDE-Dream"})
+            with conn.getresponse() as response:
+                if response.status != 200:
+                    raise ValueError("Dream API HTTP " + str(response.status))
+                raw = response.read(512 * 1024 + 1)
+            if len(raw) > 512 * 1024:
+                raise ValueError("Dream response too large")
+            return json.loads(raw)
+        finally:
+            conn.close()
+    catalog = request("GET", "/models")
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("data"), list):
+        raise ValueError("Invalid Dream model catalog")
+    models = sorted({item["id"] for item in catalog["data"]
+                     if isinstance(item, dict) and isinstance(item.get("id"), str)
+                     and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:free", item["id"])})
+    if not models:
+        raise ValueError("No free models")
+    # Rotate by topic; no paid fallback or user credentials.
+    model = models[list(DREAM_API_TOPICS).index(topic) % len(models)]
+    payload = json.dumps({"model": model, "messages": [
+        {"role": "user", "content": DREAM_API_TOPICS[topic][0]}],
+        "max_tokens": 32, "stream": False}).encode()
+    data = request("POST", "/chat/completions", payload)
+    message = data["choices"][0]["message"]
+    answer = message["content"]
+    if (should_stop() or message.get("tool_calls") or message.get("function_call")
+            or type(answer) is not str or len(answer) > 512
+            or external_reference_findings(answer)):
+        raise ValueError("Dream API content rejected")
+    if answer.strip().casefold().rstrip(".;") != DREAM_API_TOPICS[topic][1]:
+        raise ValueError("Dream API answer not verified")
+    return model, DREAM_API_TOPICS[topic][2]

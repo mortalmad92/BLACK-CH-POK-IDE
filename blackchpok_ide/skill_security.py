@@ -84,6 +84,24 @@ def skill_findings(text: str) -> tuple[str, ...]:
     return tuple(key for key, pattern in (*_SKILL_PATTERNS, *_DATA_RISK_PATTERNS) if pattern.search(value))
 
 
+def external_reference_findings(text: str) -> tuple[str, ...]:
+    """Untrusted web/AI ingress. A clean scan never grants execution authority."""
+    from . import endpoint_security, secrets
+    if type(text) is not str or not text.strip():
+        return ("external-invalid",)
+    findings = skill_findings(text)
+    if findings:
+        return findings
+    if secrets.redact(text) != text:
+        return ("external-sensitive",)
+    # Static rules catch common transfer and execution primitives even when
+    # embedded in prose, code fences or a remote tool-call imitation.
+    normalized = _normalize(text)
+    if re.search(r"\b(?:os\.environ|subprocess\.(?:run|popen)|os\.system|eval\s*\(|exec\s*\(|invoke-expression|document\.cookie|localstorage\.getitem)\b", normalized):
+        return ("external-dangerous-primitive",)
+    return endpoint_security.scan_findings(text)
+
+
 def skill_bundle_protection(review: str) -> tuple[str, tuple[str, ...]]:
     """Return a capability label and policy findings, never an antivirus verdict.
 

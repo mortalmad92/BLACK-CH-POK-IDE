@@ -168,6 +168,10 @@ class Neuromesh:
         self._dream_vector_cursor = 0
         self._dream_vector_status = {"last": "idle", "updated": 0}
         self._dream_web_status = {"last": "idle", "refreshed": 0}
+        self._dream_api_lock = threading.Lock()
+        self._dream_api_status = {"last": "idle", "verified": 0}
+        self._dream_api_retry = 0.0
+        self._dream_api_failures = 0
 
     # ── конфігурація ──────────────────────────────────────────────────────
     def attach_engine(self, engine: Any) -> None:
@@ -735,6 +739,63 @@ class Neuromesh:
             self._dream_web_status["last"] = status
             self._dream_web_lock.release()
 
+    def dream_api_step(self, *, should_stop=lambda: False, fetch=None):
+        """Store only independently checked, built-in public lessons."""
+        from ..web_ai import DREAM_API_TOPICS, dream_api_answer
+        if should_stop() or not self._dream_api_lock.acquire(blocking=False):
+            return {"status": "paused"}
+        status = "deferred"
+        try:
+            if time.monotonic() < self._dream_api_retry:
+                return {"status": status}
+            generation = self._dream_generation
+            with self.store.idle_access() as admitted:
+                if not admitted or should_stop():
+                    return {"status": status}
+                topic = next((key for key in DREAM_API_TOPICS
+                              if self.repository.get("dream-api:" + key) is None), None)
+            if topic is None:
+                status = "complete"
+                return {"status": status}
+            model, lesson = (fetch or dream_api_answer)(topic, should_stop=should_stop)
+            import re
+            if (not isinstance(model, str)
+                    or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:free", model)
+                    or lesson != DREAM_API_TOPICS[topic][2]):
+                raise ValueError("Unverified lesson")
+            if should_stop():
+                return {"status": status}
+            with self.store.idle_access() as admitted:
+                if not admitted or should_stop():
+                    return {"status": status}
+                with self.store.transaction():
+                    if generation != self._dream_generation or should_stop():
+                        return {"status": status}
+                    ident = "dream-api:" + topic
+                    if self.repository.get(ident) is None:
+                        self.repository.save(Memory(id=ident, kind="lesson",
+                            content=lesson, task=ident, source="dream-api",
+                            provenance="https://ai-gateway.kilo.ai/api/v1",
+                            confidence=0.6, tags=["public", "verified-exercise"]),
+                            check_duplicates=False, actor="dream-api")
+                    if should_stop():
+                        raise StoreError("Dream paused")
+            self._dream_api_failures = 0
+            self._dream_api_retry = 0
+            self._dream_api_status["verified"] += 1
+            status = "verified"
+            return {"status": status}
+        except Exception:
+            self._dream_api_failures += 1
+            # Only failure backoff; no normal-use quota. Never hammer an offline
+            # or rate-limited provider; provider-side limits still apply.
+            self._dream_api_retry = time.monotonic() + min(3600, 60 * 2 ** min(6, self._dream_api_failures - 1))
+            status = "unavailable"
+            return {"status": status}
+        finally:
+            self._dream_api_status["last"] = status
+            self._dream_api_lock.release()
+
     def dream_gpu_step(self, *, should_stop=lambda: False, gpu_available=None) -> dict[str, Any]:
         """Backfill one small vector on an already-loaded GPU model.
 
@@ -1149,6 +1210,7 @@ class Neuromesh:
             "kinds_available": list(KINDS),
             "dream": dict(self._dream_status),
             "dream_web": dict(self._dream_web_status),
+            "dream_api": dict(self._dream_api_status),
             "dream_vectors": dict(self._dream_vector_status),
             "last_context": self.last_context(),
             "events": self.repository.events(limit=10),
