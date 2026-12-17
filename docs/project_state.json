@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T22:55:49Z",
+  "updated_at": "2026-12-17T23:08:37Z",
   "last_code_sha": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
@@ -5970,7 +5970,7 @@
         "IDE-07",
         "QA-01"
       ],
-      "next_action": "Verify exact-head installer/runtime CI, official Windows ZIP and Linux/macOS TAR layout, real first-run/ABI/model GPU probe. Implement recoverable versioned upgrade and ownership fences before re-enabling updates; preserve existing runtime and Guardian fail closed.",
+      "next_action": "Verify exact-head installer/runtime CI, official Windows ZIP and Linux/macOS TAR layout, real first-run/ABI/model GPU probe. Implement recoverable versioned upgrade and ownership fences before re-enabling updates; preserve existing runtime and Guardian fail closed. Future hybrid packages must ship verified platform-specific native binaries with ABI and rollback checks, no end-user compiler; old-hardware Light Node builds remain a separate later gate.",
       "blocker": "Five prior isolated POSIX archive fixtures passed; Windows fresh-install staging and loader probe published, automatic upgrades disabled on all OS until safe recovery exists. Official archives and physical GUI/model/GPU/AMSI not accepted. Full checkout DNS unresolved.",
       "evidence_ids": [
         "installer182-source",
@@ -6152,7 +6152,7 @@
         "S6",
         "QA-01"
       ],
-      "next_action": "ST-00: verify exact-head CI and exhaustive caller/import audit; then ST-01 authenticated canonical wallet RPC on independent Chain, ST-02 state/finality, ST-03 local agent, ST-04 Light recovery, ST-05–09 remaining integrated acceptance. Follow §8.3; extend existing modules/tests, zero new code files by default.",
+      "next_action": "ST-00: verify exact-head CI and exhaustive caller/import audit; then ST-01 authenticated canonical wallet RPC on independent Chain, ST-02 state/finality, ST-03 local agent, ST-04 Light recovery, ST-05–09 remaining integrated acceptance. Follow §8.3; extend existing modules/tests, zero new code files by default. When the existing phase permits, evaluate one Rust headless core with optional Python dashboard, Ultra Light/Standard/Advanced budgets, maintained old-CPU/OS builds and physical 24h+ resource/recovery tests; no early migration or live rewards.",
       "blocker": "Full Git-tree inventory and selected core review complete; exhaustive line-level audit and runtime tests blocked/pending (local clone DNS, CI queued/cancelled). Fixed unclassified Chain supervisor test (67/67 modules now registered). Wallet RPC still status-only, canonical finality, WAN repair, durable all-subagent integration and physical acceptance open. release.yml lacks macOS build. AMSI gate remains.",
       "evidence_ids": [],
       "affected_paths": [
@@ -6451,7 +6451,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Point Edit only: confirm exact unchanged Python core f4b477f and 15 tests on all supported OS, verify local/scoped integration; collect repeatable public-API benchmark. On baseline acceptance, implement Rust equivalent and compare byte results plus same-machine adapter performance before rolling main publication.",
+      "next_action": "Point Edit only: confirm exact unchanged Python core f4b477f and 15 tests on all supported OS, verify local/scoped integration; collect repeatable public-API benchmark. On baseline acceptance, implement Rust equivalent and compare byte results plus same-machine adapter performance before rolling main publication. Keep effective Python/UI/SDK and native libraries; apply measured hybrid allocation after first puzzle.",
       "blocker": "Local exact source benchmark recorded; macOS and current candidate CI pending. Local rustc/Cargo absent. No accepted Rust replacement or measured Rust gain.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
@@ -6823,7 +6823,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "ac8a666bbcf79c6e17d97f8b42d5ad701fa7be67",
+    "expected_ref": "ca206fe5578ef13864828c2c4491f94f1aa9272a",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

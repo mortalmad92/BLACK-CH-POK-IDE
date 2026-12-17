@@ -9,6 +9,38 @@ round-trip latency. It does **not** join live consensus, relay traffic,
 validate headers or earn CHPOK yet. A bounded dual-stack (IPv4 + IPv6) DHT
 discovery experiment is available, with a separate test info hash.
 
+## Planned architecture — old hardware / старе обладнання
+
+The existing Python prototype remains the active implementation until the
+dependency-closed Rust replacement passes exact functional, security,
+platform and performance acceptance. No Rust service or new supported
+minimum specification is implemented by this note. The IDE, Chain and
+Light Node stay independently packaged. The future headless Rust service
+does not require an installed Python interpreter, GPU or Rust compiler;
+an optional Python dashboard may remain, using a bounded local API.
+
+| Profile | Host target | Node RSS target |
+|---|---|---|
+| Ultra Light (headless, Linux first) | 1 core, 512 MiB–1 GiB RAM | 10–30 MiB |
+| Standard | 2 cores, 2 GiB RAM | 30–80 MiB |
+| Advanced | 4+ cores, 4+ GiB RAM | 80–200 MiB |
+
+These are engineering goals only. One core, adjustable peer/queue/cache
+and storage budgets, same authenticated protocol, no automatic reward or
+public announcement. Idle CPU target below 1% of one logical core; actual
+RSS/CPU, disk, network, latency and crash/restart under load need physical
+tests. No mandatory AVX/AVX2/AVX-512; baseline CPU/ABI and runtime SIMD
+detection must match the tested target. Separate Windows/Linux/macOS builds;
+evaluate Linux i686, ARMv7/arm64 and ARMv6 only with supported dependencies,
+security-maintained OS and real hardware. Windows 7/8.1/XP/Vista are not
+production targets; Windows 10 requires applicable security coverage.
+No unsupported crypto pin for compatibility. Upstream cryptography 49.0.0
+removed 32-bit Windows and Intel macOS support; the current Python requirement
+does not guarantee either. See [upstream changelog](https://cryptography.io/en/51.0.1/changelog/),
+[Rust targets](https://doc.rust-lang.org/stable/rustc/platform-support.html)
+and the master roadmap. Preserve service identity and wallet data, recovery
+and existing safe launchers. No change to live network/financial policy.
+
 ## Windows: окрема папка / standalone folder
 
 Скопіюйте **лише папку `light_node`** на інший ПК. IDE, її userdata,
