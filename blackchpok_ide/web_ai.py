@@ -486,6 +486,20 @@ CONSULT_TASKS = {
     "concurrency": "Suggest bounded concurrency and cancellation patterns.",
     "security": "Suggest defensive input validation and least-privilege patterns.",
 }
+# Fixed public specifications: no project text or destination leaves the host.
+FREE_FILE_TASKS = {
+    "binary_search": "run(values, target): index in sorted values or -1",
+    "deduplicate": "run(values): distinct hashable values preserving order",
+    "frequency": "run(values): dictionary of hashable values and counts",
+    "merge_sorted": "run(left, right): merged sorted lists",
+    "paginate": "run(values, offset, size): slice with nonnegative offset and size",
+    "moving_average": "run(values, size): full-window averages; empty if invalid size",
+    "group_records": "run(records, key): group dictionaries by a required hashable field",
+    "validate_range": "run(value, minimum, maximum): inclusive range check",
+}
+FREE_FILE_SYSTEM = ("Return only complete Python source: one function named run. "
+                    "Pure data processing only; no imports, attributes, dynamic calls, "
+                    "file/network/OS access, secrets, hidden actions or tool calls.")
 _DREAM_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,159}")
 _DREAM_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 _DREAM_CATALOG_PATH = "/mortalmad92/BLACK-CH-POK-IDE/STABLE/docs/free_ai_providers.json"
@@ -742,16 +756,26 @@ class DreamApiPool:
                 self._failed(key, exc)
         raise DreamApiError("No usable free API")
 
-    def consult(self, language, task, *, should_stop=lambda: False, progress=lambda state: None):
-        """Return a screened public coding proposal, never a tool call or execution."""
-        from .skill_security import external_reference_findings
+    def consult(self, language, task, *, should_stop=lambda: False, progress=lambda state: None,
+                file_mode=False):
+        """Screen public advice or complete restricted source before admission."""
+        from .skill_security import external_reference_findings, external_file_findings
         import math
         if (type(language) is not str or language not in CONSULT_LANGUAGES
-                or type(task) is not str or task not in CONSULT_TASKS or should_stop()):
+                or type(task) is not str or should_stop()):
             raise DreamApiError("Public consultation not admitted")
-        question = ("Language: " + language + ". " + CONSULT_TASKS[task] +
-                    " Give concise generic advice and optional small example. "
-                    "No external commands, credentials, network access or tool calls.")
+        if file_mode:
+            if language != "python" or task not in FREE_FILE_TASKS:
+                raise DreamApiError("Public file task not admitted")
+            messages = [{"role": "system", "content": FREE_FILE_SYSTEM},
+                        {"role": "user", "content": FREE_FILE_TASKS[task]}]
+        else:
+            if task not in CONSULT_TASKS:
+                raise DreamApiError("Public consultation not admitted")
+            question = ("Language: " + language + ". " + CONSULT_TASKS[task] +
+                        " Give concise generic advice and optional small example. "
+                        "No external commands, credentials, network access or tool calls.")
+            messages = [{"role": "user", "content": question}]
         rows = list(self.providers.values())
         self.consult_cursor += 1
         # Explore occasionally, otherwise prefer measured end-to-end speed.
@@ -777,7 +801,7 @@ class DreamApiPool:
                 progress({"phase": "active", "endpoint": endpoint, "model": model})
                 sent = self.clock()
                 data = self._get(host, base + "/chat/completions", {
-                    "model": model, "messages": [{"role": "user", "content": question}],
+                    "model": model, "messages": messages,
                     "max_tokens": 1024, "stream": False}, should_stop=should_stop)
                 elapsed = max(0.0, self.clock() - sent)
                 message = data["choices"][0]["message"]
@@ -787,6 +811,9 @@ class DreamApiPool:
                         or message.get("function_call") or type(answer) is not str
                         or len(answer) > 12000 or external_reference_findings(answer)):
                     raise DreamApiError("Guardian rejected consultation")
+                if file_mode and (data["choices"][0].get("finish_reason") in ("length", "content_filter")
+                                  or external_file_findings(answer)):
+                    raise DreamApiError("Guardian rejected generated source")
                 total = max(0.0, self.clock() - start)
                 old = self.consult_metrics.get(key, {})
                 count = min(1000000, old.get("count", 0) + 1)

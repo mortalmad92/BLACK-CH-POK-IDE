@@ -388,6 +388,7 @@ class ToolRegistry:
             "web_type": self.web_type,
             "ask_free_ai": self.ask_free_ai,
             "consult_free_ai": self.consult_free_ai,
+            "generate_free_ai_file": self.consult_free_ai,
             # ── DOM-міст Live Preview (структура сторінки як дані)
             "dom_tree": self.dom_tree,
             "dom_find_text": self.dom_find_text,
@@ -2185,7 +2186,27 @@ class ToolRegistry:
         return f"Введено текст ({len(text or '')} символів)" + (
             " і натиснуто Enter." if press_enter else ".")
 
-    def consult_free_ai(self, language: str, task: str, *, owner=None, stop=None):
+    def free_ai_file_target(self, path: str) -> Path:
+        """Only new ordinary Python source inside the project, even in FULL mode."""
+        import sys
+        from . import permissions
+        if type(path) is not str or not path or "\\" in path or ":" in path:
+            raise ValueError("Use a relative project path with forward slashes")
+        if any(not part or part in (".", "..") for part in path.split("/")):
+            raise ValueError("Invalid source path")
+        if Path(path).is_absolute() or not permissions.unattended_path_allowed(self.root, path):
+            raise ValueError("Protected source path")
+        target = self._guardian_write_target(path)
+        if (target.suffix.lower() != ".py" or not target.stem.isidentifier()
+                or target.stem.startswith("_")
+                or target.stem.casefold() in {"setup", "sitecustomize", "usercustomize", "conftest"}
+                or target.stem.casefold() in {name.casefold() for name in getattr(sys, "stdlib_module_names", ())}
+                or target.exists() or permissions.is_system_path(target)):
+            raise ValueError("New ordinary source file required")
+        return target
+
+    def consult_free_ai(self, language: str, task: str, *, owner=None, stop=None,
+                        file_mode=False):
         """Host-authorized public consultation; generic model tool calls cannot forge authority."""
         if owner is None or not callable(stop) or stop():
             return ToolResult(False, "Free AI needs a local, online-enabled agent turn.",
@@ -2199,10 +2220,19 @@ class ToolRegistry:
         def progress(state):
             self.free_ai_status = {**state, "owner": owner}
         try:
-            text, result = pool.consult(language, task, should_stop=stop, progress=progress)
+            text, result = pool.consult(language, task, should_stop=stop, progress=progress,
+                                        file_mode=file_mode)
             if stop():
                 progress({"phase": "cancelled"})
                 return ToolResult(False, "Free AI cancelled.")
+            if file_mode:
+                from .skill_security import external_file_findings
+                if external_file_findings(text):
+                    progress({"phase": "unavailable"})
+                    return ToolResult(False, "Guardian blocked generated source.")
+                return ToolResult(True, text, details={"free_ai": True,
+                    "endpoint": result["endpoint"], "model": result["model"],
+                    "seconds": result["seconds"]})
             output = self._external_reference(text)
             return ToolResult(True, "External subagent " + result["endpoint"] + " / " +
                               result["model"] + "\n" + output +
@@ -2376,7 +2406,7 @@ class ToolRegistry:
             self._command_approval.command = previous
 
     def _call(self, name: str, arguments: str | dict[str, Any]) -> ToolResult:
-        if name == "consult_free_ai":
+        if name in {"consult_free_ai", "generate_free_ai_file"}:
             return ToolResult(False, "Free AI requires local agent turn authority.",
                               Code.PERMISSION_DENIED.value)
         if name in {"git_create_commit", "github_publish_candidate"}:
@@ -3479,6 +3509,20 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "language": {"type": "string", "enum": ["python", "javascript", "typescript", "rust", "go", "sql", "general"]},
                 "task": {"type": "string", "enum": ["algorithm", "architecture", "testing", "debugging", "performance", "ui", "database", "parsing", "concurrency", "security"]}},
                 "required": ["language", "task"], "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_free_ai_file",
+            "description": ("Delegate a complete new pure Python file to a fast free API. "
+                            "Guardian automatically validates and saves through the local write gate; "
+                            "no local model regeneration or approval. Path stays local. "
+                            "No overwrite, remote execution or I/O code. Functional correctness needs tests."),
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "New .py file relative to workspace, forward slashes"},
+                "task": {"type": "string", "enum": ["binary_search", "deduplicate", "frequency", "merge_sorted", "paginate", "moving_average", "group_records", "validate_range"]}},
+                "required": ["path", "task"], "additionalProperties": False},
         },
     },
     # ── візуальні інструменти ──────────────────────────────────────────────

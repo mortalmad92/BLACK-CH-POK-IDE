@@ -219,14 +219,14 @@ _READ_FILES = frozenset({
     "isolated_python_tests",
 })
 _WRITE_FILES = frozenset({
-    "write_file", "edit_file", "append_file", "delete_file", "create_file", "apply_patch",
+    "write_file", "edit_file", "append_file", "delete_file", "create_file", "apply_patch", "generate_free_ai_file",
     "self_repair", "create_skill", "create_tool", "index_project", "hub_download_model",
     "git_create_commit", "github_publish_candidate",
 })
 _COMMANDS = frozenset({"run_command", "terminal_run", "app_start", "app_stop",
                        "app_restart", "run_tests", "install_package", "isolated_python_tests", "git_create_commit", "github_publish_candidate"})
 _NETWORK = frozenset({
-    "search_web", "fetch_url", "web_open", "web_api", "ask_free_ai", "consult_free_ai", "internet_status",
+    "search_web", "fetch_url", "web_open", "web_api", "ask_free_ai", "consult_free_ai", "generate_free_ai_file", "internet_status",
     "hub_search_models", "hub_download_model", "publish_social", "git_publish", "github_review", "github_publish_candidate",
     "learn_from_web", "web_click", "web_type", "web_responsive", "web_audit",
 })

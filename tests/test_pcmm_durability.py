@@ -65,6 +65,49 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             self.assertEqual(external_reference_findings("Public reference"),
                              ("amsi-unavailable",))
 
+    def test_free_ai_file_automated_guardian_and_public_payload(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        from blackchpok_ide.skill_security import external_file_findings
+        code = "def run(value, minimum, maximum):\n    return minimum <= value <= maximum\n"
+        sent = []
+        response = [code]
+        def transport(host, path, payload, **kwargs):
+            if payload is None:
+                return {"data": [{"id": "fixture/model:free"}]}
+            sent.append(payload)
+            return {"model": "fixture/model:free", "choices": [{"message": {"content": response[0]}}]}
+        pool = DreamApiPool(transport=transport)
+        pool.providers = {"kilo": pool.providers["kilo"]}
+        with patch("blackchpok_ide.endpoint_security.scan_findings", return_value=()):
+            self.assertEqual(external_file_findings(code), ())
+            for unsafe in ("import os\n" + code,
+                           "def run(x):\n    return open(x)\n",
+                           "def run(x):\n    return x.__class__\n",
+                           "def run(len):\n    return len(1)\n",
+                           "def run(x=print(1)):\n    return x\n"):
+                self.assertTrue(external_file_findings(unsafe))
+            result, _ = pool.consult("python", "validate_range", file_mode=True)
+            self.assertEqual(result, code)
+            self.assertNotIn("tools", sent[0])
+            self.assertEqual(sent[0]["messages"][0]["role"], "system")
+            self.assertIn("inclusive range", sent[0]["messages"][1]["content"])
+            response[0] = "def run(x):\n    return open(x)\n"
+            with self.assertRaises(DreamApiError):
+                pool.consult("python", "validate_range", file_mode=True)
+
+    def test_free_ai_destination_is_create_only_and_protected(self):
+        from blackchpok_ide.agent_tools import ToolRegistry
+        root = self.path.parent
+        registry = ToolRegistry(root)
+        self.assertEqual(registry.free_ai_file_target("range_check.py"), root / "range_check.py")
+        (root / "range_check.py").write_text("existing", encoding="utf-8")
+        for path in ("range_check.py", "../outside.py", ".git/hooks/run.py",
+                     "sitecustomize.py", "os.py", "setup.py", "run.sh"):
+            with self.assertRaises((ValueError, RuntimeError)):
+                registry.free_ai_file_target(path)
+        self.assertFalse(registry.call("generate_free_ai_file", {
+            "path": "new_module.py", "task": "validate_range"}).ok)
+
     def test_free_ai_consultation_public_payload_metrics_and_guardian(self):
         from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
         now = [100.0]

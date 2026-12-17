@@ -490,6 +490,34 @@ def restricted_custom_code_findings(code: str) -> tuple[str, ...]:
         return ("native-restricted-invalid",)
 
 
+def external_file_findings(code: str) -> tuple[str, ...]:
+    """Fail closed for autonomous admission of restricted Python source."""
+    findings = external_reference_findings(code) or restricted_custom_code_findings(code)
+    if findings:
+        return findings
+    try:
+        tree = ast.parse(code)
+        entry = tree.body[0]
+        if (entry.args.defaults or any(x is not None for x in entry.args.kw_defaults)
+                or entry.args.vararg or entry.args.kwarg or entry.returns
+                or any(arg.annotation for arg in (*entry.args.posonlyargs, *entry.args.args,
+                                                  *entry.args.kwonlyargs))
+                or getattr(entry, "type_params", ())):
+            return ("external-file-signature",)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.arg) and node.arg in _RESTRICTED_CALLS | {"run"}:
+                return ("external-file-call-shadow",)
+            if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+                    and node.id in _RESTRICTED_CALLS | {"run"}):
+                return ("external-file-call-shadow",)
+            if isinstance(node, ast.AnnAssign):
+                return ("external-file-annotation",)
+        compile(tree, "<external-source>", "exec")
+        return ()
+    except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
+        return ("external-file-invalid",)
+
+
 def restricted_literal_findings(text: str) -> tuple[str, ...]:
     """Small literal-only alphabet for the trusted classic text-editor route."""
     if (type(text) is not str or not text.strip() or len(text) > 256

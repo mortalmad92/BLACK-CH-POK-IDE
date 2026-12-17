@@ -231,7 +231,7 @@ UNATTENDED_TOOLS = frozenset({
     "read_file", "list_dir", "search_text", "find_files", "project_tree",
     "git_branches", "git_read_revision", "git_prepare_commit", "git_create_commit", "github_publish_candidate", "github_review", "python_check", "isolated_python_tests",
     "write_file", "edit_file", "append_file",
-    "consult_free_ai", "find_tools", "load_tools", "run_tool", "request_context",
+    "generate_free_ai_file", "consult_free_ai", "find_tools", "load_tools", "run_tool", "request_context",
 })
 
 
@@ -318,6 +318,11 @@ def check_tool(
             return Decision(False, "Небезпечна команда дозволена лише в режимі "
                                    "«повний доступ».")
         return Decision(True, needs_confirmation=bool(confirm_commands))
+
+    if name == "generate_free_ai_file":
+        if active == READ_ONLY or not unattended_path_allowed(root, args.get("path")):
+            return Decision(False, "Guardian: generated source requires an allowed project destination.")
+        return Decision(True)
 
     if name in WRITE_TOOLS:
         if active == READ_ONLY:
