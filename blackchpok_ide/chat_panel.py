@@ -554,6 +554,7 @@ class ChatPanel(tk.Frame):
         self.on_feedback: Optional[Callable[[str], None]] = None
         self.on_pick_model: Optional[Callable[[], None]] = None
         self.on_export: Optional[Callable[[], None]] = None
+        self.on_history: Optional[Callable[[], None]] = None
         self.on_use_skill: Optional[Callable[[str], None]] = None
         self.on_model_pick: Optional[Callable[[str], None]] = None
         self.on_voice_query: Optional[Callable[[str], None]] = None
@@ -2368,7 +2369,7 @@ class ChatPanel(tk.Frame):
         try:
             if skipped:
                 self._note(f"Показано останні {len(items)} повідомлень із "
-                           f"{len(items) + skipped}. Старіші лишились у сховищі.")
+                           f"{len(items) + skipped}. Старіші: /історія або /history.")
             for message in items:
                 role = getattr(message, "role", "")
                 text = getattr(message, "text", "") or ""
@@ -2790,6 +2791,9 @@ class ChatPanel(tk.Frame):
         elif name == "експорт":
             if self.on_export:
                 self.on_export()
+        elif name == "історія":
+            if self.on_history:
+                self.on_history()
         elif name == "скіли":
             if self.on_open_skills:
                 self.on_open_skills()

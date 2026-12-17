@@ -291,6 +291,40 @@ class ProjectResultTests(unittest.TestCase):
             self.assertEqual(writer.call_count, 2)
         self.assertEqual(ChatStore(store.path).active().title, "latest")
 
+    def test_streamed_export_matches_legacy_format_and_preserves_destination_on_failure(self):
+        from blackchpok_ide.chat_store import ChatStore
+        store = ChatStore(self.root / "chats.json")
+        owner = store.create(title="stream")
+        store.append_many(owner.id, [("user", "first"), ("assistant", "second")])
+        self.assertTrue(store.flush())
+        target = self.root / "export.md"
+        expected = store.export_markdown(owner.id)
+        self.assertIn("first\n\n---\n\n", expected)
+        self.assertTrue(expected.endswith("second\n\n---\n"))
+        with patch.object(store, "export_markdown", side_effect=AssertionError("whole history copy")):
+            store.write_markdown(owner.id, target)
+        self.assertEqual(target.read_text(encoding="utf-8"), expected)
+
+        def failed(_chat_id):
+            yield "partial export"
+            raise OSError("fixture")
+        with patch.object(store, "iter_markdown", side_effect=failed):
+            with self.assertRaises(OSError):
+                store.write_markdown(owner.id, target)
+        self.assertEqual(target.read_text(encoding="utf-8"), expected)
+        self.assertEqual(list(self.root.glob(".chpok-export-*")), [])
+        original = store.path.read_bytes()
+        with self.assertRaises(OSError):
+            store.write_markdown(owner.id, store.path)
+        self.assertEqual(store.path.read_bytes(), original)
+
+    def test_history_slash_command_is_local(self):
+        from blackchpok_ide import slash_commands
+        for query in ("/history", "/історія"):
+            command, argument = slash_commands.parse(query)
+            self.assertEqual(command.name, "історія")
+            self.assertEqual(argument, "")
+
     def test_history_pages_have_stable_cursor_on_append(self):
         from blackchpok_ide.chat_store import ChatStore
         store = ChatStore(self.root / "chats.json")

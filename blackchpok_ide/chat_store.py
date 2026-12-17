@@ -1427,31 +1427,66 @@ class ChatStore:
         return self.create(workspace=workspace, model=model)
 
     # ── експорт і статистика ───────────────────────────────────────────────
-    def export_markdown(self, chat_id: str) -> str:
-        """Розмова у вигляді читабельного markdown-конспекту."""
+    def iter_markdown(self, chat_id: str) -> Iterable[str]:
+        """Stream a fixed transcript prefix without assembling a second history."""
         chat = self.get(chat_id)
         if chat is None:
-            return ""
-        lines = [f"# {chat.title.strip() or 'Без назви'}", ""]
+            return
+        messages = chat.messages
+        count = len(messages)
+        first = messages[0] if count else None
+        last = messages[count - 1] if count else None
+
+        def verify() -> None:
+            if (self.get(chat_id) is not chat or chat.messages is not messages
+                    or len(messages) < count or (count and
+                    (messages[0] is not first or messages[count - 1] is not last))):
+                raise OSError("Chat history changed during export")
+
+        yield f"# {chat.title.strip() or 'Без назви'}\n\n"
         if chat.workspace:
-            lines.append(f"- **Тека:** `{chat.workspace}`")
+            yield f"- **Тека:** `{chat.workspace}`\n"
         if chat.model:
-            lines.append(f"- **Модель:** {chat.model}")
-        lines.append(f"- **Створено:** {_format_time(chat.created_at)}")
-        lines.append(f"- **Повідомлень:** {chat.message_count}")
-        lines.append("")
-        for message in chat.messages:
+            yield f"- **Модель:** {chat.model}\n"
+        yield f"- **Створено:** {_format_time(chat.created_at)}\n"
+        yield f"- **Повідомлень:** {count}\n\n"
+        for pos in range(count):
+            verify()
+            message = messages[pos]
             label = ROLE_TITLES.get(message.role, (message.role or "повідомлення").upper())
-            lines.append(f"**{label}** · {_format_time(message.timestamp)}")
-            lines.append("")
-            lines.append(_as_text(message.text).strip() or "_(порожнє повідомлення)_")
-            lines.append("")
-            lines.append("---")
-            lines.append("")
-        if not chat.messages:
-            lines.append("_Розмова порожня._")
-            lines.append("")
-        return "\n".join(lines).rstrip() + "\n"
+            yield f"**{label}** · {_format_time(message.timestamp)}\n\n"
+            yield _as_text(message.text).strip() or "_(порожнє повідомлення)_"
+            yield "\n\n---\n" if pos == count - 1 else "\n\n---\n\n"
+        if not count:
+            yield "_Розмова порожня._\n"
+        verify()
+
+    def export_markdown(self, chat_id: str) -> str:
+        """Compatibility API; large file exports should use write_markdown."""
+        return "".join(self.iter_markdown(chat_id))
+
+    def write_markdown(self, chat_id: str, target: Path) -> None:
+        """Publish an explicitly requested plaintext export atomically."""
+        target = Path(target)
+        if self._storage_fault or self.get(chat_id) is None:
+            raise OSError("Chat history unavailable")
+        if (target.is_symlink() or target.resolve() == self.path.resolve()
+                or target.exists() and self.path.exists() and target.samefile(self.path)):
+            raise OSError("Refusing to overwrite chat storage or a linked destination")
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="",
+                    dir=target.parent, prefix=".chpok-export-", delete=False) as stream:
+                tmp = Path(stream.name)
+                for fragment in self.iter_markdown(chat_id):
+                    stream.write(fragment)
+                stream.flush()
+                os.fsync(stream.fileno())
+            durable_io.publish_staged(tmp, target, replace=True)
+            durable_io.sync_directory(target.parent)
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
 
     def counts(self) -> dict[str, int]:
         """Лічильники для підпису панелі: усього, архів, закріплено."""

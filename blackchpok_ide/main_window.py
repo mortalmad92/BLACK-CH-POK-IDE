@@ -1738,6 +1738,7 @@ class BlackChpokIDE(tk.Tk):
         self.chat.on_feedback = self._save_feedback
         self.chat.on_pick_model = self.show_model_selector
         self.chat.on_export = self.export_current_chat
+        self.chat.on_history = self.show_current_chat_history
         self.chat.on_use_skill = self._use_skill_by_name
         self.chat.on_model_pick = self._on_chat_model_pick
         # Пігулки над полем вводу: та сама тека й той самий режим, що й у
@@ -8575,6 +8576,67 @@ class BlackChpokIDE(tk.Tk):
                 unique.append(name)
         return unique
 
+    def show_current_chat_history(self) -> None:
+        """Read old pages without replacing the live feed or resetting the agent."""
+        owner = self.chat_store.active()
+        if owner is None:
+            self.set_status("Немає активної розмови.")
+            return
+        messages = owner.messages
+        count = len(messages)
+        first = messages[0] if count else None
+        last = messages[count - 1] if count else None
+        page_size = 30
+        window = tk.Toplevel(self)
+        window.title("Історія чату")
+        window.transient(self)
+        window.geometry("760x560")
+        bar = tk.Frame(window)
+        bar.pack(fill="x")
+        position = tk.Label(bar)
+        position.pack(side="left", padx=8)
+        body = tk.Frame(window)
+        body.pack(fill="both", expand=True)
+        scroll = tk.Scrollbar(body)
+        scroll.pack(side="right", fill="y")
+        box = tk.Text(body, wrap="word", yscrollcommand=scroll.set)
+        box.pack(side="left", fill="both", expand=True)
+        scroll.configure(command=box.yview)
+        cursor = count
+
+        def render(end: int) -> None:
+            nonlocal cursor
+            if (self.chat_store.active() is not owner or owner.messages is not messages
+                    or len(messages) < count or (count and
+                    (messages[0] is not first or messages[count - 1] is not last))):
+                window.destroy()
+                return
+            cursor = max(0, min(count, end))
+            rows, begin = self.chat_store.history_page(owner.id, before=cursor, limit=page_size)
+            position.configure(text=f"{begin + 1 if rows else 0}–{cursor} / {count}")
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            for row in rows:
+                label = chat_store.ROLE_TITLES.get(row.role, row.role)
+                text = row.text
+                box.insert("end", f"{label}\n{text[:16000]}\n")
+                if len(text) > 16000:
+                    box.insert("end", "[Повний текст доступний через /експорт]\n")
+                box.insert("end", "\n")
+            box.configure(state="disabled")
+            older.configure(state="normal" if begin else "disabled")
+            newer.configure(state="normal" if cursor < count else "disabled")
+            box.yview_moveto(0)
+
+        older = tk.Button(bar, text="Старіші", command=lambda: render(max(0, cursor - page_size)))
+        newer = tk.Button(bar, text="Новіші", command=lambda: render(min(count, cursor + page_size)))
+        newer.pack(side="right", padx=4)
+        older.pack(side="right", padx=4)
+        render(count)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        # Keep this read-only viewer attached to its current chat.
+        window.grab_set()
+
     def export_current_chat(self) -> None:
         """Експорт поточної розмови у Markdown."""
         chat = self.chat_store.active()
@@ -8594,8 +8656,7 @@ class BlackChpokIDE(tk.Tk):
         if not target:
             return
         try:
-            Path(target).write_text(self.chat_store.export_markdown(chat.id),
-                                    encoding="utf-8")
+            self.chat_store.write_markdown(chat.id, Path(target))
             self.set_status(f"Експортовано: {target}")
         except OSError as exc:
             self.set_status(f"Не вдалось зберегти: {exc}")
