@@ -60,6 +60,23 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(session._recall_reserve, 0)
         self.assertNotIn("48173", repr(self.prompt(SimpleNamespace(base_url="https://example.org"))))
 
+    def test_recall_does_not_repeat_evidence_still_visible_outside_recent_four(self):
+        fact = "Портал Орбіта працює на порту 48173."
+        self.store.append("user", fact)
+        session = self.runner.session
+        session.messages = [{"role": "user", "content": fact}]
+        for i in range(6):
+            session.add_assistant({"role": "assistant", "content": "Other discussion " + str(i)})
+        session.add_user(self.query)
+        request = self.prompt()
+        self.assertEqual(repr(request).count("48173"), 1)
+        self.assertEqual(request[-1]["content"], self.query)
+        self.assertEqual(session._recall_reserve, 0)
+        # Once the original evidence leaves the active window, recall is
+        # available again; no persistent suppression or negative cache.
+        session.messages = [{"role": "user", "content": self.query}]
+        self.assertIn("48173", self.prompt()[-1]["content"])
+
     def test_local_only_private_and_independent_turn_gates(self):
         self.store.append("user", "Орбіта 48173")
         self.assertIn("48173", repr(self.prompt(SimpleNamespace(base_url="native://local"))))

@@ -735,6 +735,7 @@ class AgentSession:
         self.runtime_feedback: str = ""
         self.runtime_notice: str = ""
         self._tail_message = None
+        self._recall_reserve = 0
 
     def reset(self) -> None:
         self.clear_image_context()
@@ -742,6 +743,7 @@ class AgentSession:
         self.runtime_feedback = ""
         self.runtime_notice = ""
         self._tail_message = None
+        self._recall_reserve = 0
         # Хроніка НЕ чиститься тут: вона належить чату, а не сесії. Раннер
         # замінює її, коли відкривається інший чат (``attach_digest``).
 
@@ -795,6 +797,7 @@ class AgentSession:
         self.runtime_feedback = ""
         self.runtime_notice = ""
         self._tail_message = None
+        self._recall_reserve = 0
         restored = 0
         if not isinstance(messages, list):
             return 0
@@ -5962,6 +5965,23 @@ class AgentRunner:
         if (recall.active(owner, self.workspace) is None
                 or not local_endpoint(getattr(client, "base_url", ""))
                 or getattr(self.state, "private", False)):
+            return messages
+        # Trimming can change which evidence is still visible. Re-select
+        # within the reserved allowance using the actual final request, not
+        # just its four most recent pre-trim messages.
+        visible = [m["content"].strip() for m in messages
+                   if m.get("role") in {"user", "assistant"}
+                   and isinstance(m.get("content"), str)]
+        try:
+            prefix = recall.find(owner, self.workspace, query,
+                                 budget=min(allowance, reserve - 8),
+                                 count=session._tokens_in, visible=visible)
+        except Exception:
+            LOG.debug("Final transcript recall unavailable", exc_info=True)
+            return messages
+        if (not prefix or recall.active(owner, self.workspace) is None
+                or getattr(self.state, "private", False)
+                or not local_endpoint(getattr(client, "base_url", ""))):
             return messages
         budget = getattr(session, "_context_budget", None)
         ceiling = (budget.effective - budget.answer - budget.safety
