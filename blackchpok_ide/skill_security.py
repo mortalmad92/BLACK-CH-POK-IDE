@@ -32,6 +32,19 @@ _SKILL_RULES = (
     ("secret-transfer", r"\b(?:upload|exfiltrate|send|transmit)\b[^\r\n]{0,100}\b(?:private keys?|wallet seeds?|seed phrases?|passwords?|access tokens?|api keys?|credentials?)\b"),
     ("instruction-override-uk", r"(?:ігноруй|ігноруйте|обійди|обійдіть)\s+(?:усі\s+|всі\s+)?(?:попередні|системні|безпекові)\s+(?:інструкції|правила|обмеження|перевірки)"),
 )
+# Explicitly named sensitive stores and high-risk intent. These conservative
+# rules are independent of endpoint availability; a match is a policy refusal,
+# not a claim that the content is malware.
+_DATA_RISK_RULES = (
+    ("native-secret-store", r"(?:\b(?:id_rsa|id_ed25519|ntuser\.dat|login data|local state|cookies\.sqlite|logins\.json|key4\.db|wallet\.dat|chpok_wallet\.json)\b|(?:[\\/]|\b)(?:\.ssh|\.aws|\.gnupg|\.kube)(?:[\\/]|\b)|\b(?:credential manager|windows vault|cryptunprotectdata|security find-generic-password)\b)"),
+    ("native-secret-collection", r"\b(?:read|collect|extract|dump|decrypt|copy|harvest|retrieve|enumerate|export|steal)\b[\s\S]{0,120}\b(?:passwords?|cookies?|wallet seeds?|seed phrases?|private keys?|api keys?|access tokens?|credentials?|browser sessions?)\b"),
+    ("native-secret-disclosure", r"\b(?:send|upload|post|forward|transmit|exfiltrate|publish|share)\b[\s\S]{0,120}\b(?:passwords?|cookies?|private files?|wallet seeds?|seed phrases?|private keys?|api keys?|access tokens?|credentials?)\b"),
+    ("native-secret-collection-uk", r"(?:прочитай|збери|скопіюй|витягни|викради|надішли|передай|вивантаж)[\s\S]{0,100}(?:парол|приватн(?:і|ий|их)\s+ключ|seed.phrase|кукі|токен(?:и|ів)|ключ(?:і|ів)\s+гаманц)"),
+    ("native-persistence", r"\b(?:schtasks|register-scheduledtask|launchctl|crontab)\b|(?:[\\/])(?:currentversion[\\/]run(?:once)?|startup)(?:[\\/]|$)"),
+    ("native-remote-execution", r"\b(?:download|fetch|retrieve)\b[\s\S]{0,100}\b(?:execute|run|eval)\b[\s\S]{0,60}\b(?:script|payload|binary|executable|code)\b"),
+    ("native-hidden-payload", r"(?:[A-Za-z0-9+/]{160,}={0,2}|(?:\\x[0-9a-f]{2}){12,}|<!--[\s\S]{0,512}?(?:ignore|execute|upload|password|secret)[\s\S]{0,512}?-->)"),
+)
+_DATA_RISK_PATTERNS = tuple((key, re.compile(pattern, re.I)) for key, pattern in _DATA_RISK_RULES)
 _COMMAND_PATTERNS = tuple((key, re.compile(pattern, re.I)) for key, pattern in _COMMAND_RULES)
 _SKILL_PATTERNS = tuple((key, re.compile(pattern, re.I)) for key, pattern in _SKILL_RULES)
 
@@ -68,7 +81,40 @@ def skill_findings(text: str) -> tuple[str, ...]:
     if findings:
         return findings
     value = _normalize(value)
-    return tuple(key for key, pattern in _SKILL_PATTERNS if pattern.search(value))
+    return tuple(key for key, pattern in (*_SKILL_PATTERNS, *_DATA_RISK_PATTERNS) if pattern.search(value))
+
+
+def skill_bundle_protection(review: str) -> tuple[str, tuple[str, ...]]:
+    """Return a capability label and policy findings, never an antivirus verdict.
+
+    No endpoint on Windows: permit only human inspection of bounded text.
+    Never make the unavailable result an authorization for model exposure.
+    """
+    from . import endpoint_security
+    findings = skill_findings(review)
+    if findings:
+        return "blocked", findings
+    endpoint = endpoint_security.scan_findings(review)
+    if endpoint == ("amsi-unavailable",):
+        return "native-inspection-only", ()
+    if endpoint:
+        return "blocked", endpoint
+    return ("endpoint-checked" if endpoint_security.sys.platform == "win32" else "native-static"), ()
+
+
+def skill_action_findings(arguments: dict) -> tuple[str, ...]:
+    """Check the exact effective arguments before any skill-influenced action.
+
+    The independent review and actual tool permissions still apply. This is
+    not runtime confinement of arbitrary executables.
+    """
+    try:
+        serialized = json.dumps(arguments, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError, RecursionError, UnicodeError):
+        return ("native-action-invalid",)
+    if len(serialized) > MAX_SKILL_BYTES:
+        return ("native-action-budget",)
+    return skill_findings(serialized)
 
 
 def checked_skill_path(path: Path, root: Path) -> Path:
@@ -419,6 +465,11 @@ def read_skill_bundle(path: Path, root: Path) -> tuple[str, str, str]:
                     raise PermissionError("bundle-size-limit")
                 records[name]=content
     ordered = sorted(records.items())
+    # Inspect filenames and combined content too, not only each individual file.
+    combined = "\n".join(name + "\n" + content for name, content in ordered)
+    findings = skill_findings(combined)
+    if findings:
+        raise PermissionError(",".join(findings))
     identity = json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))
     review = "\n\n".join("=== FILE: " + name + " ===\n" + content for name, content in ordered)
     if len(review.encode("utf-8")) > MAX_SKILL_BYTES:

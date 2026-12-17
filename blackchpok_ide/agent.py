@@ -4156,6 +4156,13 @@ class AgentRunner:
                 "list_skills", "read_skill", "find_tools", "load_tools", "run_tool"}:
             import json
             from .guardian_launch import record_block
+            from .skill_security import skill_action_findings
+            findings = skill_action_findings(data)
+            if findings:
+                record_block("skill-action", findings)
+                return ToolResult(False, "Guardian: potentially unsafe skill-influenced arguments blocked.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value,
+                                  details={"not_executed": True, "guardian_blocked": True})
             review = getattr(self.registry, "guardian_review", None)
             try:
                 snapshot = json.dumps({"tool": name, "arguments": data}, ensure_ascii=True,

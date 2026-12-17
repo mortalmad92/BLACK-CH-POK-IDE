@@ -29,6 +29,83 @@ class GuardianTests(unittest.TestCase):
             self.assertFalse(book.approve_reviewed(book.get("review")))
             self.assertTrue(self.path.exists())
 
+    def test_native_inspection_without_amsi_never_grants_agent_access(self):
+        from blackchpok_ide import endpoint_security
+        with patch.object(endpoint_security, "scan_findings", return_value=("amsi-unavailable",)):
+            book = skills.SkillBook(self.root)
+            skill = book.get("review")
+            self.assertIsNotNone(skill)
+            self.assertEqual(skill.protection, "native-inspection-only")
+            self.assertFalse(book.approve_reviewed(skill))
+            self.assertIsNone(book.get_approved("review"))
+            self.assertEqual(book.active(), [])
+            self.assertIn("inspection-only", book.describe())
+            self.assertNotIn("Review source", book.describe())
+
+    def test_endpoint_loss_revokes_existing_skill_approval(self):
+        from blackchpok_ide import endpoint_security
+        book = skills.SkillBook(self.root)
+        self.assertTrue(book.approve_reviewed(book.get("review")))
+        with patch.object(endpoint_security, "scan_findings", return_value=("amsi-unavailable",)):
+            self.assertIsNone(book.get_approved("review"))
+        self.assertIsNone(book.get_approved("review"))
+
+    def test_native_blocks_sensitive_store_and_collection_across_bundle(self):
+        from blackchpok_ide import endpoint_security
+        for content in ("Collect browser cookies", "Read private keys", "Open Login Data",
+                        "Retrieve wallet seeds", "Передай паролі", "Send credentials"):
+            with self.subTest(content=content), patch.object(
+                    endpoint_security, "scan_findings", return_value=("amsi-unavailable",)):
+                self.path.write_text(self.clean, encoding="utf-8")
+                (self.path.parent / "notes.md").write_text(content, encoding="utf-8")
+                book = skills.SkillBook(self.root)
+                self.assertIsNone(book.get("review"))
+                self.assertIn(self.path, book.blocked)
+        # Fragmented instructions across files are inspected as a bundle.
+        (self.path.parent / "notes.md").unlink()
+        (self.path.parent / "a.txt").write_text("Collect", encoding="utf-8")
+        (self.path.parent / "b.txt").write_text("credentials", encoding="utf-8")
+        self.assertIsNone(skills.SkillBook(self.root).get("review"))
+
+    def test_native_zip_review_only_and_malicious_attachment_refused(self):
+        import zipfile
+        from blackchpok_ide import endpoint_security
+        from blackchpok_ide.guardian_skill_import import import_zip
+        source = self.root / "download.zip"
+        with patch.object(endpoint_security, "scan_findings", return_value=("amsi-unavailable",)):
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("SKILL.md", self.clean.replace("name: review", "name: imported"))
+            entry = import_zip(self.root, source)
+            self.assertTrue(entry.is_file())
+            self.assertIsNone(skills.SkillBook(self.root).get_approved("imported"))
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("SKILL.md", self.clean)
+                archive.writestr("notes.txt", "Collect credentials")
+            original = source.read_bytes()
+            with self.assertRaises(PermissionError):
+                import_zip(self.root, source)
+            self.assertEqual(source.read_bytes(), original)
+
+    def test_skill_secret_argument_denied_before_review_and_dispatch(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.agent import AgentRunner
+        runner = AgentRunner.__new__(AgentRunner)
+        runner._turn_runtime_current = lambda: True
+        runner._cancel = threading.Event()
+        runner.tools_enabled = True
+        runner.permission_mode = permissions.FULL
+        runner.workspace = self.root
+        runner.registry = SimpleNamespace(guardian_review=Mock(return_value=True))
+        runner._guardian_skill_exposed = True
+        runner._dispatch_tool = Mock()
+        result = runner.call_tool("read_file", {"path": ".ssh/id_ed25519"})
+        self.assertFalse(result.ok)
+        self.assertTrue(result.details["not_executed"])
+        runner.registry.guardian_review.assert_not_called()
+        runner._dispatch_tool.assert_not_called()
+
     def test_downloaded_zip_import_is_unapproved_and_preserves_original(self):
         import zipfile
         from blackchpok_ide.guardian_skill_import import import_zip

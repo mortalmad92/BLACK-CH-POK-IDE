@@ -221,6 +221,11 @@ class SkillsPanel(tk.Frame):
         tk.Label(dialog, text=i18n.tr("guardian.review_notice"),
                  wraplength=700, justify="left").pack(fill="x", padx=12, pady=8)
         tk.Label(dialog, text="SHA-256: " + fresh.digest).pack(fill="x", padx=12)
+        inspection_only = fresh.protection == "native-inspection-only"
+        if inspection_only:
+            tk.Label(dialog, text="Guardian Native · AMSI unavailable / AMSI недоступний. "
+                     "Human inspection only; agent activation blocked. / Лише ручний перегляд; активацію заблоковано.",
+                     wraplength=700, justify="left").pack(fill="x", padx=12, pady=4)
         area = tk.Frame(dialog)
         area.pack(fill="both", expand=True, padx=12, pady=8)
         scroll = tk.Scrollbar(area)
@@ -238,7 +243,8 @@ class SkillsPanel(tk.Frame):
 
         actions = tk.Frame(dialog)
         actions.pack(fill="x", padx=12, pady=8)
-        tk.Button(actions, text=i18n.tr("guardian.approve_session"), command=approve).pack(side="right")
+        if not inspection_only:
+            tk.Button(actions, text=i18n.tr("guardian.approve_session"), command=approve).pack(side="right")
         tk.Button(actions, text=i18n.tr("guardian.reject"), command=dialog.destroy).pack(side="right", padx=8)
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
         dialog.bind("<Escape>", lambda _event: dialog.destroy())

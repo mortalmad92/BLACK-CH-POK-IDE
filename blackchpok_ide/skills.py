@@ -44,6 +44,7 @@ class Skill:
     source: str = ""
     digest: str = ""
     review_text: str = field(default="", repr=False)
+    protection: str = "unchecked"
 
     @property
     def folder(self) -> str:
@@ -105,9 +106,11 @@ def load_skill(path: Path, *, root: Optional[Path] = None,
     path = Path(path)
     try:
         text, review, identity = skill_security.read_skill_bundle(path, root if root is not None else path.parent)
-        from .endpoint_security import scan_findings
-        if scan_findings(review):
-            raise PermissionError("bundle-endpoint-blocked")
+        protection, findings = skill_security.skill_bundle_protection(review)
+        if findings:
+            from .guardian_launch import record_block
+            record_block("skill-discovery", findings)
+            raise PermissionError("bundle-security-blocked")
     except (OSError, ValueError, UnicodeError, RuntimeError):
         if blocked is not None and len(blocked) < 256:
             blocked.append(path)
@@ -120,7 +123,7 @@ def load_skill(path: Path, *, root: Optional[Path] = None,
         return None
     return Skill(name=name, description=description, body=body, path=path,
                  source=str(path), digest=hashlib.sha256(identity.encode("utf-8")).hexdigest(),
-                 review_text=review)
+                 review_text=review, protection=protection)
 
 
 #: Скільки символів інструкції вважаємо «змістовним скілом».
@@ -326,7 +329,8 @@ class SkillBook:
         return str(skill.path), skill.digest
 
     def is_approved(self, skill: Skill) -> bool:
-        return bool(skill.digest and self._identity(skill) in self._approved)
+        return bool(skill.protection in {"endpoint-checked", "native-static"}
+                    and skill.digest and self._identity(skill) in self._approved)
 
     def _apply_enabled(self) -> None:
         for skill in self.skills:
@@ -337,7 +341,8 @@ class SkillBook:
         blocked: list[Path] = []
         self.skills = discover_skills(self.root, blocked=blocked)
         self.blocked = blocked
-        self._approved.intersection_update(self._identity(skill) for skill in self.skills)
+        self._approved.intersection_update(self._identity(skill) for skill in self.skills
+                                           if skill.protection in {"endpoint-checked", "native-static"})
         self._apply_enabled()
         return self.skills
 
@@ -359,10 +364,10 @@ class SkillBook:
 
     def get_approved(self, name: str) -> Optional[Skill]:
         skill = self.get(name)
-        from .endpoint_security import scan_findings
         if skill is None or not self.is_approved(skill):
             return None
-        if scan_findings(skill.review_text):
+        protection, findings = skill_security.skill_bundle_protection(skill.review_text)
+        if findings or protection != skill.protection:
             self._approved.discard(self._identity(skill))
             self._apply_enabled()
             return None
@@ -376,8 +381,9 @@ class SkillBook:
         if (fresh is None or not fresh.digest or self._identity(fresh) != self._identity(reviewed)
                 or fresh.review_text != reviewed.review_text):
             return False
-        from .endpoint_security import scan_findings
-        if scan_findings(fresh.review_text):
+        protection, findings = skill_security.skill_bundle_protection(fresh.review_text)
+        if (findings or protection != fresh.protection or protection != reviewed.protection
+                or protection not in {"endpoint-checked", "native-static"}):
             return False
         self._approved.add(self._identity(fresh))
         self.enabled.add(fresh.name)
@@ -483,7 +489,10 @@ class SkillBook:
         """Текстовий перелік — його бачить агент через інструмент list_skills."""
         self.reload()
         approved = [skill for skill in self.skills if self.is_approved(skill)]
-        lines = [f"Guardian: {len(self.skills) - len(approved)} skills await human review; {len(self.blocked)} bundles blocked (display limit 256)."]
+        inspection = sum(skill.protection == "native-inspection-only" for skill in self.skills)
+        lines = [f"Guardian: {len(self.skills) - len(approved) - inspection} skills await human review; "
+                 f"{inspection} inspection-only (AMSI unavailable); "
+                 f"{len(self.blocked)} bundles blocked (display limit 256)."]
         if not approved:
             return lines[0] + " No approved skills are available."
         for skill in approved:

@@ -11,7 +11,7 @@ import tempfile
 import uuid
 import zipfile
 
-from . import skill_security, skills, endpoint_security
+from . import skill_security, skills
 from .guardian_dependencies import _portable_parts
 
 MAX_ZIP = 2 * 1024 * 1024
@@ -73,7 +73,8 @@ def import_zip(root: Path, source: Path) -> Path:
             if len(data) != member.file_size:
                 raise PermissionError("bundle-size-limit")
             text = data.decode("utf-8")
-            if skill_security.skill_findings(text) or endpoint_security.scan_findings(text):
+            _protection, findings = skill_security.skill_bundle_protection(text)
+            if findings:
                 raise PermissionError("bundle-content-blocked")
             records[tuple(original)] = data
         entries = [parts for parts in records if parts[-1] == skills.SKILL_FILE]
@@ -100,7 +101,8 @@ def import_zip(root: Path, source: Path) -> Path:
             skill = skills.load_skill(entry, root=bundle)
             if skill is None or not skills.is_meaningful(skill):
                 raise PermissionError("bundle-content-blocked")
-            if endpoint_security.scan_findings(skill.review_text):
+            protection, findings = skill_security.skill_bundle_protection(skill.review_text)
+            if findings or protection != skill.protection:
                 raise PermissionError("bundle-content-blocked")
             destination = skill_security.checked_skill_path(base / (slug + "-" + uuid.uuid4().hex), root)
             bundle.rename(destination)
