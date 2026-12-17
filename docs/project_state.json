@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-16T20:25:50Z",
-  "last_code_sha": "7a6bc3b266b852d2557e8790a6261c05ed8b4508",
-  "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
+  "updated_at": "2026-12-17T15:37:04Z",
+  "last_code_sha": "e235826f16700a461d255f9d6f03a568716155df",
+  "source_code_sha": "c6e4c971b530a9aa00bc1f69e72ac129475f0833",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
   "work_branch": "STABLE",
@@ -3375,6 +3375,107 @@
       "skips": null,
       "observed_at": "2026-12-16T20:25:50Z",
       "summary": "Additional read-only login/owner proof and dispatch regressions, optional window failure containment, startup diagnostics. Real Drive/TOTP/Windows acceptance not observed."
+    },
+    {
+      "id": "ci-amsi-c6e4c97",
+      "kind": "ci",
+      "subject_sha": "c6e4c971b530a9aa00bc1f69e72ac129475f0833",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50087121091",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Hosted Windows runner, disposable synthetic desktop, actual AMSI restored; not owner machine/GPU acceptance",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T15:27:04Z",
+      "summary": "Agent runtime verification all five matrix jobs passed. Runtime 965 tests (9 skipped); All 1883 (12 skipped); separate real AMSI text and buffer probe and UIA observe/type/click/scroll/capture passed 2/2. Other workflows not included.",
+      "checks": [
+        {
+          "name": "Runtime",
+          "platform": "Windows",
+          "tests": 965,
+          "skips": 9
+        },
+        {
+          "name": "All",
+          "platform": "Windows",
+          "tests": 1883,
+          "skips": 12
+        },
+        {
+          "name": "Actual WindowsDesktopSmoke",
+          "platform": "Windows",
+          "tests": 2,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "native-auto-context-6ffeee3",
+      "kind": "implementation",
+      "subject_sha": "6ffeee3ca9bf4b5c5b407d5160dab7051d36bbc3",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/6ffeee3ca9bf4b5c5b407d5160dab7051d36bbc3",
+      "scope": [
+        "S1",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and synthetic regression authoring; native allocation and hardware measurements not executed here",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T15:37:04Z",
+      "summary": "Automatic context now estimates available physical RAM across OSes, weight placement, model-specific K/V geometry and separate cache formats. Four new regressions; exact CI pending."
+    },
+    {
+      "id": "rag-workspace-e235826",
+      "kind": "implementation",
+      "subject_sha": "e235826f16700a461d255f9d6f03a568716155df",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e235826f16700a461d255f9d6f03a568716155df",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and synthetic regression authoring; no physical model acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T15:37:04Z",
+      "summary": "RAG workspace-bound search/context and archive admission; stale results rejected; removed broken implicit global memory concatenation, retained governed NEUROMESH path. Two new regressions; exact CI pending."
+    },
+    {
+      "id": "ci-runtime-e235826-pending",
+      "kind": "ci",
+      "subject_sha": "e235826f16700a461d255f9d6f03a568716155df",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50090395357",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Exact implementation head; workflow pending before matrix job enumeration",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T15:37:04Z",
+      "summary": "New native sizing and RAG workspace regressions await exact-head runtime verification. No acceptance claimed."
     }
   ],
   "requirements": [
@@ -3425,11 +3526,15 @@
     },
     {
       "id": "IDE-04",
-      "implementation": "legacy_unrevalidated",
-      "verification": "legacy_unrevalidated",
-      "integration": "legacy_unrevalidated",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "published",
       "acceptance": "open",
-      "evidence_ids": []
+      "evidence_ids": [
+        "ci-amsi-c6e4c97",
+        "rag-workspace-e235826",
+        "ci-runtime-e235826-pending"
+      ]
     },
     {
       "id": "IDE-05",
@@ -3443,7 +3548,11 @@
         "ci-codemesh-f898",
         "ci-windows-f898",
         "ci-security-f898",
-        "ci-i18n-f898"
+        "ci-i18n-f898",
+        "ci-amsi-c6e4c97",
+        "native-auto-context-6ffeee3",
+        "rag-workspace-e235826",
+        "ci-runtime-e235826-pending"
       ]
     },
     {
@@ -3506,11 +3615,13 @@
     },
     {
       "id": "SEC-01",
-      "implementation": "legacy_unrevalidated",
-      "verification": "legacy_unrevalidated",
-      "integration": "legacy_unrevalidated",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "published",
       "acceptance": "open",
-      "evidence_ids": []
+      "evidence_ids": [
+        "ci-amsi-c6e4c97"
+      ]
     },
     {
       "id": "SEC-02",
@@ -3867,7 +3978,11 @@
         "merge-pr29",
         "ci-source-f436",
         "ci-snapshot-a3a9",
-        "local-http-static-f436"
+        "local-http-static-f436",
+        "ci-amsi-c6e4c97",
+        "native-auto-context-6ffeee3",
+        "rag-workspace-e235826",
+        "ci-runtime-e235826-pending"
       ]
     }
   ],
@@ -3903,7 +4018,11 @@
         "merge-pr27",
         "ci-windows-be5",
         "ci-linux-be5",
-        "ci-snapshot-2689"
+        "ci-snapshot-2689",
+        "ci-amsi-c6e4c97",
+        "native-auto-context-6ffeee3",
+        "rag-workspace-e235826",
+        "ci-runtime-e235826-pending"
       ]
     },
     {
@@ -4488,14 +4607,25 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Immediately after local tool/chat fixes: trace NEUROMESH persistence and bounded retrieval, token budgeting, durable history, exact tool outcomes, chat/project isolation, repeated KV resets, safe idle unload/reload and RAM/VRAM/embedding release. Prove repeated 16k/32k context rollover, remembered constraints and early facts, changed decisions, crash/restart and real resource measurements; no wallet/Chain dependencies.",
-      "blocker": "",
+      "next_action": "Verify automatic native context sizing and workspace-bound RAG at e235826. Continue bounded encrypted transcript retrieval, per-chat/project memory provenance, safe idle KV/RAM/VRAM lifecycle; prove 16k/32k rollovers, early facts, changed decisions, crash/restart and actual hardware measurements. No wallet/Chain dependencies.",
+      "blocker": "Physical local model/GPU resource and long-chat acceptance unavailable here; exact new CI pending.",
       "evidence_ids": [
-        "local-transcript-c2b0d70"
+        "local-transcript-c2b0d70",
+        "ci-amsi-c6e4c97",
+        "native-auto-context-6ffeee3",
+        "rag-workspace-e235826",
+        "ci-runtime-e235826-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/model_verify.py",
-        "tests/test_model_readiness.py"
+        "tests/test_model_readiness.py",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/inspect.py",
+        "blackchpok_ide/rag.py",
+        "rag_engine.py",
+        "blackchpok_ide/main_window.py",
+        "tests/test_native_memory_prediction.py",
+        "tests/test_context_policy.py"
       ]
     },
     {
@@ -5035,15 +5165,17 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "FIRST: verify exact-head CI, fix regressions, reproduce raw JSON leakage across stream/final/history and verify real local tool discovery, exact schema, Global Point Edit/reread/check, cancel/restart/queue/Guardian. Then complete NEXT-MODEL-CONTEXT-EVIDENCE and local NEUROMESH/cache lifecycle (same phase) before wallet/Chain/subagents. Follow local-first roadmap.",
-      "blocker": "Actual local-model/GPU/Windows session unavailable here; latest CI pending; separate WindowsDesktopSmoke previously blocked by AMSI. No phase acceptance until live evidence.",
+      "next_action": "Verify exact-head runtime CI and new RAG/auto-context regressions. Hosted WindowsDesktopSmoke and actual AMSI now pass on c6e4c97; preserve Guardian fail-closed behavior. Continue real local tool discovery, point edit, chat stream/final/history, cancel/restart/queue and the same-phase NEUROMESH/cache acceptance before wallet/Chain/subagents.",
+      "blocker": "Hosted CI AMSI blocker resolved on c6e4c97. Owner Windows/Xlite scanner availability, local model/GPU and cross-platform physical session not verified; exact latest CI pending. No phase acceptance.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
         "native-tool-recovery-5f40a13",
         "native-tool-recovery-339122c",
         "regression-ci-01baa0a",
         "chat-regression-581dc04",
-        "health-e447eda"
+        "health-e447eda",
+        "ci-amsi-c6e4c97",
+        "ci-runtime-e235826-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/llm_client.py",
@@ -5270,10 +5402,24 @@
         "tests/test_chain_supervisor.py"
       ],
       "note": "b52f6a2/e447eda/7a6bc3b: read-only account window route and shared health diagnostics, no owner management/send or production authorization. Deferred by owner until local agent phase accepted."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/inspect.py",
+        "blackchpok_ide/rag.py",
+        "rag_engine.py",
+        "blackchpok_ide/main_window.py",
+        "tests/test_native_memory_prediction.py",
+        "tests/test_context_policy.py"
+      ],
+      "note": "6ffeee3 and e235826: resource estimation and RAG workspace boundaries published; new tests await exact CI. Real GPU/long-chat and full chat/project isolation not accepted."
     }
   ],
   "coordination": {
-    "expected_ref": "7a6bc3b266b852d2557e8790a6261c05ed8b4508",
+    "expected_ref": "e235826f16700a461d255f9d6f03a568716155df",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -5696,15 +5842,15 @@
     "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
-    "observed_at": "2026-12-13T09:41:24+00:00",
-    "successful_jobs": 13,
+    "subject_sha": "c6e4c971b530a9aa00bc1f69e72ac129475f0833",
+    "observed_at": "2026-12-17T15:27:04Z",
+    "successful_jobs": 5,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
     "pending_jobs": 0,
     "evidence_ids": [
-      "ci-pr31-merge"
+      "ci-amsi-c6e4c97"
     ],
-    "note": "Historical successful baseline only. CodeMesh baseline 01baa0a failed Linux full discovery (1733 tests, 1 error, 1 skip) and Linux/Windows window smoke; corrections published, exact-head CI pending. At 7a6bc3b Project handoff workflow passed, 9 workflows pending/queued. Local-first phase remains unaccepted; AMSI and actual local model/GPU gates open."
+    "note": "Historical Agent runtime verification matrix only: actual AMSI/UIA passed. Other workflows and newer product head e235826 are not fully verified. Exact-head runtime run 50090395357 pending; owner Windows/Xlite, real local model, GPU and cross-platform physical acceptance remain open."
   }
 }
