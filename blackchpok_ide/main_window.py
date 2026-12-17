@@ -407,7 +407,21 @@ class BlackChpokIDE(tk.Tk):
         self.mcp_watcher = mcp_watch.Watcher(
             self.mcp_manager,
             on_status=lambda text: self._ui_call(self.set_status, text))
-        self.chat_store = chat_store.ChatStore()
+        # Audit runs must not open native user-wallet credentials or migrate
+        # any persistent history. Normal startup uses the verified local
+        # wallet selection, not a remote RPC or a second chain instance.
+        if (os.environ.get("BLACKCHPOK_NO_SAVE", "").strip().lower() in {"1", "true", "yes"}
+                or os.environ.get("BLACKCHPOK_AUDIT_LIMIT") is not None):
+            self.chat_store = chat_store.ChatStore()
+        else:
+            self.chat_store = chat_store.ChatStore.open_desktop_history(
+                confirm_legacy=lambda address: messagebox.askyesno(
+                    "BlackChpok · Chat history / Історія чатів",
+                    "Encrypt all existing local chat history with this wallet?\n"
+                    "Підтвердьте, що всі наявні локальні чати належать цьому гаманцю. "
+                    "Історію буде зашифровано. Якщо відмовитися, поточна незашифрована "
+                    "історія залишиться без змін.\n\n" + address,
+                    parent=self, default=messagebox.NO))
         self.case_book = cases_panel.CaseBook()
         # RAG: наявний рушій rag_engine.py, підключений до IDE.
         self.rag_service = rag.RagService(root)
@@ -5924,6 +5938,10 @@ class BlackChpokIDE(tk.Tk):
         """Fail closed unless the chat, window, runner and registry agree."""
         from .workspace_binding import workspace_matches
 
+        if getattr(self.chat_store, "storage_fault", False) is True:
+            self.set_status("Chat history unavailable; recover the wallet or history and restart. "
+                            "Історія недоступна: відновіть гаманець або сховище й перезапустіть IDE.")
+            return False
         if getattr(self, "_model_restart_busy", False):
             self.set_status("Модель перезапускається — повтори запит після завершення.")
             return False
@@ -12177,6 +12195,9 @@ class BlackChpokIDE(tk.Tk):
                 self.after_cancel(self._queue_pump_after)
             except (tk.TclError, ValueError):
                 pass
+        close_wallet = getattr(self.chat_store, "close_wallet_session", None)
+        if callable(close_wallet):
+            close_wallet()
         try:
             self.destroy()
         except tk.TclError:

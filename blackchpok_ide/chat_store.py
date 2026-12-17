@@ -724,7 +724,7 @@ class ChatStore:
                  allow_legacy_migration: bool = False,
                  incremental_history: bool = False,
                  cold_history: bool = False,
-                 active_cold_history: bool = False) -> None:
+                 active_cold_history: bool = False, _blocked: bool = False) -> None:
         self.path: Path = Path(path) if path else chats_path()
         # The host must supply a trusted, authorized local wallet storage
         # session. Never obtain root material from a model or an RPC.
@@ -757,8 +757,67 @@ class ChatStore:
         self._checkpoint_lock = threading.Lock()
         self._save_timer: threading.Timer | None = None
         self._saved_timer: threading.Timer | None = None
-        self._storage_fault = False
-        self._load()
+        self._storage_fault = _blocked is True
+        if not self._storage_fault:
+            self._load()
+
+    @classmethod
+    def open_desktop_history(cls, path: Path | None = None, *, confirm_legacy=None):
+        """Use the native wallet selection, without starting a chain writer.
+
+        The wallet session is local and independent of the chain process.
+        Existing plaintext belongs to an unidentified local profile: only
+        explicit confirmation may associate it with the selected wallet.
+        A failed protected open never falls back to plaintext.
+        """
+        from . import device_key_store as device, swarm_mesh
+        from .encrypted_wallet_storage import EncryptedWalletStorage
+
+        path = Path(path) if path is not None else chats_path()
+        wallet = None
+        try:
+            local = swarm_mesh.default_chain_dir(create=False)
+            policy = device.load_startup_policy(local)
+            if policy is None:
+                return cls(path)
+            cloud = swarm_mesh.find_desktop_gdrive_vault()
+            if cloud is None:
+                raise PermissionError("Selected wallet vault unavailable")
+            address, _owner_pin = policy
+            wallet = EncryptedWalletStorage(address, local, cloud, consent=True)
+            store = cls(path, wallet_storage=wallet, incremental_history=True,
+                        cold_history=True, active_cold_history=True)
+            if store.storage_fault:
+                wallet.close()
+                return store
+            if store._legacy_history:
+                if not callable(confirm_legacy) or confirm_legacy(address) is not True:
+                    # No implicit migration, no silent downgrade of protected data.
+                    # Keep the already verified legacy snapshot unchanged.
+                    wallet.close()
+                    store._wallet_storage = None
+                    store._incremental_requested = False
+                    store._cold_history = store._active_cold_history = False
+                    return store
+                if device.load_startup_policy(local) != policy:
+                    raise PermissionError("Wallet selection changed")
+                store._allow_legacy_migration = True
+                if not store._save_sync():
+                    wallet.close()
+                    return cls(path, _blocked=True)
+            return store
+        except Exception:
+            if wallet is not None:
+                wallet.close()
+            LOG.warning("Desktop history wallet unavailable; original history retained")
+            return cls(path, _blocked=True)
+
+    def close_wallet_session(self) -> None:
+        """Release wallet authority and decrypted cache at final host teardown."""
+        with self._save_lock:
+            self._cold_page_cache = None
+            if self._wallet_storage is not None:
+                self._wallet_storage.close()
 
     # ── файл ───────────────────────────────────────────────────────────────
     @staticmethod

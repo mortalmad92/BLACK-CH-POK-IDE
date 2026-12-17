@@ -31,6 +31,67 @@ class VaultCryptoTests(unittest.TestCase):
         store.read = Mock(side_effect=lambda: (store._require_open(), wallet)[1])
         return store
 
+    def test_desktop_history_uses_native_wallet_and_explicit_legacy_migration(self):
+        from blackchpok_ide import chat_store as chats, device_key_store as device
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            secret = "a" * 64
+            address = mesh.address_from_pubkey(mesh.generate_ed25519_keypair(secret)[1])
+            wallet = {"address": address, "secret": secret}
+            legacy = chats.ChatStore(path)
+            legacy.create("legacy fixture")
+            legacy.append("user", "private fixture")
+            self.assertTrue(legacy.flush())
+            before = path.read_bytes()
+            with patch.object(mesh, "default_chain_dir", return_value=root), \\
+                    patch.object(mesh, "find_desktop_gdrive_vault", return_value=root), \\
+                    patch.object(device, "load_startup_policy", return_value=(address, None)), \\
+                    patch.object(device, "load_checkpoint", return_value=("revision", "checkpoint")), \\
+                    patch.object(device, "open_pinned_wallet_data", return_value=wallet):
+                declined = chats.ChatStore.open_desktop_history(path, confirm_legacy=lambda _: False)
+                self.assertEqual(declined.protection_status, "legacy")
+                self.assertEqual(path.read_bytes(), before)
+                confirm = Mock(return_value=True)
+                store = chats.ChatStore.open_desktop_history(path, confirm_legacy=confirm)
+                confirm.assert_called_once_with(address)
+                self.assertEqual(store.protection_status, "encrypted")
+                self.assertTrue(path.read_bytes().startswith(chats._INCREMENTAL_MAGIC))
+                self.assertNotIn(b"private fixture", path.read_bytes())
+                self.assertTrue(store._active_cold_history)
+                store.append("assistant", "new reply")
+                self.assertTrue(store.flush())
+                protected = path.read_bytes()
+                self.assertFalse(legacy._save_sync())
+                self.assertEqual(path.read_bytes(), protected)
+                confirm.reset_mock()
+                reopened = chats.ChatStore.open_desktop_history(path, confirm_legacy=confirm)
+                confirm.assert_not_called()
+                self.assertEqual(reopened.active().messages[-1].text, "new reply")
+                reopened.close_wallet_session()
+                with self.assertRaises(PermissionError):
+                    reopened.read_committed_page(reopened.active_id, 0)
+                with patch.object(mesh, "find_desktop_gdrive_vault", return_value=None):
+                    unavailable = chats.ChatStore.open_desktop_history(path)
+                    self.assertTrue(unavailable.storage_fault)
+                    self.assertFalse(unavailable.flush())
+                    self.assertEqual(path.read_bytes(), protected)
+
+    def test_desktop_history_unverified_policy_does_not_open_legacy(self):
+        from blackchpok_ide import chat_store as chats, device_key_store as device
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "chats.json"
+            legacy = chats.ChatStore(path)
+            legacy.create("legacy fixture")
+            self.assertTrue(legacy.flush())
+            before = path.read_bytes()
+            with patch.object(device, "load_startup_policy", side_effect=PermissionError("fixture")):
+                blocked = chats.ChatStore.open_desktop_history(path)
+                self.assertTrue(blocked.storage_fault)
+                self.assertEqual(blocked.chats, [])
+                self.assertFalse(blocked.flush())
+            self.assertEqual(path.read_bytes(), before)
+
     def test_profile_data_one_wallet_recovery_and_domain_separation(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
