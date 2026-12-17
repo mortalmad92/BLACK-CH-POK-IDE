@@ -74,6 +74,17 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertIn("target-only: 1", compare.output)
         self.assertFalse(registry.call("git_branches", {"base": "--all",
                                                        "target": "refs/heads/main"}).ok)
+        historical = registry.call("git_read_revision", {"ref": "refs/heads/base",
+            "path": "a.txt", "expected_commit": first})
+        self.assertTrue(historical.ok, historical.output)
+        self.assertIn("commit=" + first, historical.output)
+        self.assertTrue(historical.output.endswith("\none"))
+        for args in ({"ref": "refs/heads/main", "path": "a.txt", "expected_commit": first},
+                     {"ref": "HEAD~1", "path": "a.txt"},
+                     {"ref": "refs/heads/base", "path": "../a.txt"},
+                     {"ref": "refs/heads/base", "path": ".env"}):
+            self.assertFalse(registry.call("git_read_revision", args).ok)
+        self.assertEqual((self.root / "a.txt").read_text(), "two")
         self.assertEqual(git("rev-parse", "HEAD"), head)
         self.assertEqual(git("status", "--porcelain"), "")
 

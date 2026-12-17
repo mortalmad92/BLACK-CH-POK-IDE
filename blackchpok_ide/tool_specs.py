@@ -255,6 +255,13 @@ _NOTES: dict[str, dict[str, Any]] = {
         "failure_modes": ("використовуй точні refs з переліку",),
         "example": {"base": "refs/heads/main", "target": "refs/heads/dev"},
     },
+    "git_read_revision": {
+        "purpose": "прочитати обмежений фрагмент файлу з точної Git-ревізії",
+        "category": "exec", "risk": RISK_READ_ONLY,
+        "side_effects": "немає; лише локальні об'єкти Git",
+        "failure_modes": ("зміна ревізії → онови git_branches",),
+        "example": {"ref": "refs/heads/main", "path": "README.md"},
+    },
     "git_remote_info": {
         "purpose": "стан репозиторію й адреса GitHub (для питання користувачу)",
         "category": "exec", "risk": RISK_READ_ONLY,

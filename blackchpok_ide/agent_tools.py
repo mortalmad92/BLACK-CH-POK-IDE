@@ -339,6 +339,7 @@ class ToolRegistry:
             "git_status": self.git_status,
             "git_diff": self.git_diff,
             "git_branches": self.git_branches,
+            "git_read_revision": self.git_read_revision,
             "git_remote_info": self.git_remote_info,
             "git_publish": self.git_publish,
             "project_tree": self.project_tree,
@@ -1113,6 +1114,15 @@ class ToolRegistry:
         try:
             return git_repo.branch_report(self.root, base, target)
         except (git_repo.GitError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    def git_read_revision(self, ref: str, path: str, expected_commit: str = "",
+                          start_line: int = 1, end_line: int = 120) -> str:
+        from . import git_repo
+        try:
+            return git_repo.read_revision_file(self.root, ref, path,
+                expected_commit=expected_commit, start_line=start_line, end_line=end_line)
+        except (git_repo.GitError, OSError, UnicodeError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
 
     # ── git: публікація на GitHub ──────────────────────────────────────────
@@ -2529,6 +2539,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "base": {"type": "string", "description": "Exact full base ref"},
                 "target": {"type": "string", "description": "Exact full target ref"}
             }, "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "git_read_revision",
+            "description": "Read a bounded UTF-8 committed file from an exact local/cached branch ref, without checkout or network. Use commit ID from git_branches as expected_commit.",
+            "parameters": {"type": "object", "properties": {
+                "ref": {"type": "string"}, "path": {"type": "string"},
+                "expected_commit": {"type": "string"},
+                "start_line": {"type": "integer"}, "end_line": {"type": "integer"}
+            }, "required": ["ref", "path"], "additionalProperties": False},
         },
     },
     {

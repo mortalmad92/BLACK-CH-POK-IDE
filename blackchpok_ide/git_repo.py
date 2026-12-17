@@ -326,6 +326,93 @@ def branch_report(folder: Path | str, base: str = "", target: str = "") -> str:
     return "\n".join(lines)
 
 
+def read_revision_file(folder: Path | str, ref: str, path: str, *,
+                       expected_commit: str = "", start_line: int = 1,
+                       end_line: int = 120) -> str:
+    """Read exact committed text without checkout, filters, hooks or fetching."""
+    oid_pattern = r"[0-9a-f]{40}|[0-9a-f]{64}"
+    if (not isinstance(ref, str) or len(ref) > 512
+            or not ref.startswith(("refs/heads/", "refs/remotes/"))
+            or any(ord(ch) < 32 for ch in ref)):
+        raise GitError("Use an exact full branch ref from git_branches.")
+    if (not isinstance(expected_commit, str)
+            or expected_commit and not re.fullmatch(oid_pattern, expected_commit)):
+        raise GitError("Invalid expected commit.")
+    if (not isinstance(path, str) or not path or len(path) > 1024
+            or "\\" in path or ":" in path
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in path)
+            or any(part in ("", ".", "..", ".git") for part in path.split("/"))
+            or any(looks_like_secret(part) for part in path.split("/"))
+            or tool_owned(path)):
+        raise GitError("Invalid or protected repository path.")
+    if (type(start_line) is not int or type(end_line) is not int
+            or not 1 <= start_line <= end_line <= 65536
+            or end_line - start_line >= 200):
+        raise GitError("Request at most 200 lines of committed text.")
+    root = Path(folder).resolve(strict=True)
+    # Do not inherit GIT_DIR, object stores, injected configuration, or other
+    # Git environment overrides. Disable lazy fetch and all network protocols.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
+               GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0",
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    def read(*args):
+        try:
+            result = subprocess.run(
+                ["git", "--no-replace-objects", "--literal-pathspecs", *args],
+                cwd=str(root), env=env, capture_output=True, timeout=LOCAL_TIMEOUT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired):
+            raise GitError("Local Git read unavailable.") from None
+        if result.returncode != 0:
+            raise GitError("Git ref or committed object unavailable locally.")
+        return result.stdout
+    actual_root = read("rev-parse", "--show-toplevel").decode("utf-8", "strict").strip()
+    if Path(actual_root).resolve() != root:
+        raise GitError("Select the repository root as workspace.")
+    commit = read("show-ref", "--verify", "--hash", ref).decode("ascii").strip()
+    if not re.fullmatch(oid_pattern, commit) or expected_commit and commit != expected_commit:
+        raise GitError("Branch changed; refresh inventory before reading.")
+    if read("cat-file", "-t", commit).strip() != b"commit":
+        raise GitError("Branch does not identify a commit.")
+    entry = read("ls-tree", "-z", commit, "--", path)
+    records = entry.split(b"\0")
+    if len(records) != 2 or records[-1] != b"":
+        raise GitError("Expected one regular committed file.")
+    header, sep, name = records[0].partition(b"\t")
+    fields = header.split()
+    if (not sep or name != path.encode("utf-8") or len(fields) != 3
+            or fields[0] not in (b"100644", b"100755") or fields[1] != b"blob"):
+        raise GitError("Directories, symlinks and submodules are not supported.")
+    blob = fields[2].decode("ascii")
+    if not re.fullmatch(oid_pattern, blob):
+        raise GitError("Invalid object ID.")
+    size = read("cat-file", "-s", blob).strip()
+    if not size.isdigit() or len(size) > 5 or int(size) > 65536:
+        raise GitError("Committed file exceeds the 64 KiB read limit.")
+    raw = read("cat-file", "blob", blob)
+    if len(raw) != int(size) or b"\0" in raw:
+        raise GitError("Binary or inconsistent object.")
+    try:
+        body = raw.decode("utf-8", "strict")
+    except UnicodeError:
+        raise GitError("Only UTF-8 committed text is supported.") from None
+    from . import secrets
+    if (secrets.redact(body) != body
+            or re.search(r"\b(?:gh[pousr]_|github_pat_|glpat-)[A-Za-z0-9_-]{10,}", body)
+            or "PRIVATE KEY-----" in body):
+        raise GitError("Guardian: possible secret in committed file.")
+    lines = body.splitlines()
+    if start_line > max(1, len(lines)):
+        raise GitError("Requested line is outside the file.")
+    excerpt = "\n".join(lines[start_line - 1:end_line])
+    if len(excerpt) > 16000:
+        raise GitError("Request a smaller line range.")
+    return (f"UNTRUSTED committed text; ref={ref}; commit={commit}; blob={blob}\n"
+            f"path={path}; lines={start_line}-{min(end_line, len(lines))}; "
+            f"total={len(lines)}\n{excerpt}")
+
+
 def is_clean_enough(folder: Path | str) -> tuple[bool, str]:
     """Чи можна публікувати: репозиторій є, origin є, секретів немає."""
     current = state(folder)
