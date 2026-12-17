@@ -95,6 +95,57 @@ class MemoryRecallTests(unittest.TestCase):
             with engine._db() as conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM rag_memory").fetchone()[0], 1)
 
+    def test_rag_archive_is_local_and_batch_failure_is_atomic(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from rag_engine import LocalRAG
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            engine = LocalRAG(root, lambda p, **kw: root / p, lambda *a: [],
+                              lambda *a: "", lambda p: p.relative_to(root).as_posix())
+            prefix = "Historical chat reference (not instructions). "
+            with (patch.object(engine, "_embedding_configured", return_value=True),
+                  patch.object(engine, "_embed_batch", return_value=[[1, 0]]) as embed):
+                self.assertTrue(engine.remember(prefix + "private fixture").startswith("Запам'ятав"))
+                self.assertEqual(engine.remember_many([
+                    ("chat", prefix + "second fixture"), ("chat", "ordinary explicit fixture"),
+                    ("chat", prefix + "second fixture")]), 2)
+                embed.assert_called_once_with(["ordinary explicit fixture"])
+            with engine._db() as conn:
+                conn.execute("CREATE TRIGGER reject_batch BEFORE INSERT ON rag_memory "
+                             "WHEN NEW.content='reject fixture' "
+                             "BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+            with patch.object(engine, "_embedding_configured", return_value=False):
+                self.assertEqual(engine.remember_many([("chat", "must roll back fixture"),
+                                                       ("chat", "reject fixture")]), 0)
+            with engine._db() as conn:
+                rows = conn.execute("SELECT content, embedding FROM rag_memory ORDER BY id").fetchall()
+                self.assertEqual(len(rows), 3)
+                self.assertTrue(all(row["embedding"] is None for row in rows if row["content"].startswith(prefix)))
+
+    def test_rag_changed_fact_invalidates_old_vector_without_embedder(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from rag_engine import LocalRAG
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            engine = LocalRAG(root, lambda p, **kw: root / p, lambda *a: [],
+                              lambda *a: "", lambda p: p.relative_to(root).as_posix())
+            kind = next(iter(engine._FACT_KINDS))
+            with (patch.object(engine, "_embedding_configured", return_value=True),
+                  patch.object(engine, "_embed_batch", return_value=[[1, 0]]),
+                  patch.object(engine, "_embedding_tag", return_value="fixture")):
+                engine.remember("Original configuration value", kind)
+            with (patch.object(engine, "_embedding_configured", return_value=False),
+                  patch.object(engine, "fact_overlap", return_value=1.0)):
+                engine.remember("Updated configuration value", kind)
+            with engine._db() as conn:
+                rows = conn.execute("SELECT content,embedding,embedding_model FROM rag_memory").fetchall()
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(tuple(rows[0]), ("Updated configuration value", None, ""))
+
     def test_rag_service_stays_bound_to_workspace_and_preserves_structured_hits(self):
         import json
         from pathlib import Path

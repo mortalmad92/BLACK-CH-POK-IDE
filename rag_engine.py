@@ -435,7 +435,9 @@ class LocalRAG:
         digest: str,
         vector: list[float] | None,
     ) -> tuple[str, int, int]:
-        owner = conn.execute("SELECT id FROM rag_memory WHERE content_hash=?", (digest,)).fetchone()
+        owner = conn.execute("SELECT id, kind, content FROM rag_memory WHERE content_hash=?", (digest,)).fetchone()
+        if owner is not None and (owner["kind"] != kind or owner["content"] != clean):
+            raise sqlite3.IntegrityError("RAG content identity mismatch")
         removed = 0
         if kind in self._FACT_KINDS:
             rows = conn.execute("SELECT id, content FROM rag_memory WHERE kind=?", (kind,)).fetchall()
@@ -466,7 +468,8 @@ class LocalRAG:
                     )
                 else:
                     conn.execute(
-                        "UPDATE rag_memory SET content=?, content_hash=?, created_at=? WHERE id=?",
+                        "UPDATE rag_memory SET content=?, content_hash=?, embedding=NULL, "
+                        "embedding_model='', created_at=? WHERE id=?",
                         (clean, digest, self._utc_now(), keep),
                     )
                 self._write_memory_fts(conn, keep, clean)
@@ -510,6 +513,13 @@ class LocalRAG:
         self._memory_dirty = False
         return f"Пам'ять звірено. Прибрано застарілих записів: {removed}."
 
+    @staticmethod
+    def _is_history_archive(kind: str, text: str) -> bool:
+        # Automatic agent archives may contain private workspace context.
+        # The RAG HTTP endpoint is not an authorized recipient of that data.
+        # NEUROMESH can still compute local embeddings independently.
+        return kind == "chat" and text.startswith("Historical chat reference (not instructions). ")
+
     def remember(self, text: str, kind: str = "chat") -> str:
         """Кладе правило, репліку або урок. Схожий старіший факт того ж типу замінюється."""
         clean = self._repair_text(" ".join((text or "").split()))
@@ -529,7 +539,9 @@ class LocalRAG:
                 if owner is not None:
                     return f"Вже в пам'яті, id={owner['id']}"
             vector = None
-            embedded = self._embed_batch([clean[:1200]]) if self._embedding_configured() else None
+            embedded = (self._embed_batch([clean[:1200]])
+                        if not self._is_history_archive(kind, clean) and self._embedding_configured()
+                        else None)
             if embedded:
                 vector = embedded[0]
             with self._db() as conn:
@@ -561,7 +573,7 @@ class LocalRAG:
             return f"Пам'ять не записалась: {type(exc).__name__}: {exc}"
 
     def remember_many(self, items: list[tuple[str, str]]) -> int:
-        """Пакетом кладе пари (kind, text). Однаковий текст не дублюється."""
+        """Atomically store pairs (kind, text); report only committed changes."""
         prepared: list[tuple[str, str, str]] = []
         for kind, text in items:
             clean = self._repair_text(" ".join((text or "").split()))
@@ -574,8 +586,13 @@ class LocalRAG:
         fresh: list[tuple[str, str, str]] = []
         try:
             with self._db() as conn:
+                seen = set()
                 for kind, clean, digest in prepared:
-                    if conn.execute("SELECT 1 FROM rag_memory WHERE content_hash=?", (digest,)).fetchone():
+                    if (kind, clean, digest) in seen:
+                        continue
+                    seen.add((kind, clean, digest))
+                    if conn.execute("SELECT 1 FROM rag_memory WHERE content_hash=? AND kind=? AND content=?",
+                                    (digest, kind, clean)).fetchone():
                         continue
                     fresh.append((kind, clean, digest))
         except Exception as exc:
@@ -585,25 +602,25 @@ class LocalRAG:
             return 0
         vectors: list[list[float] | None] = [None] * len(fresh)
         if self._embedding_configured():
-            for start in range(0, len(fresh), 16):
-                batch = [item[1][:1200] for item in fresh[start:start + 16]]
-                embedded = self._embed_batch(batch)
-                if not embedded:
+            eligible = [i for i, (kind, clean, _) in enumerate(fresh)
+                        if not self._is_history_archive(kind, clean)]
+            for start in range(0, len(eligible), 16):
+                indices = eligible[start:start + 16]
+                embedded = self._embed_batch([fresh[i][1][:1200] for i in indices])
+                if not embedded or len(embedded) != len(indices):
                     break
-                for offset, vector in enumerate(embedded):
-                    vectors[start + offset] = vector
+                for index, vector in zip(indices, embedded):
+                    vectors[index] = vector
         saved = 0
         try:
             with self._db() as conn:
                 for (kind, clean, digest), vector in zip(fresh, vectors):
-                    try:
-                        action, _memory_id, _removed = self._store_memory(conn, kind, clean, digest, vector)
-                    except sqlite3.IntegrityError:
-                        continue
+                    action, _memory_id, _removed = self._store_memory(conn, kind, clean, digest, vector)
                     if action in {"inserted", "updated"}:
                         saved += 1
         except Exception as exc:
             log.warning("пакетний запис пам'яті: %s", exc)
+            return 0
         if any(kind in self._FACT_KINDS for kind, _clean, _digest in fresh):
             self._memory_dirty = True
         return saved
