@@ -860,6 +860,15 @@ class GuardianLaunchTests(unittest.TestCase):
                 self.assertTrue(guardian_integrity.protected_write(guardian_integrity._PACKAGE / name))
                 self.assertFalse(guardian_integrity.protected_write(self.root / name))
 
+    def test_live_git_and_task_admission_modules_are_protected(self):
+        from blackchpok_ide import guardian_integrity
+        for name in ("git_repo.py", "task_operations.py", "task_lifecycle.py", "autonomous.py",
+                     "queue_engine.py", "semantic_router.py", "tool_specs.py", "tool_lazy.py",
+                     "project_results.py", "file_evidence.py"):
+            with self.subTest(name=name):
+                self.assertTrue(guardian_integrity.protected_write(guardian_integrity._PACKAGE / name))
+                self.assertFalse(guardian_integrity.protected_write(self.root / name))
+
     def test_live_desktop_and_mcp_security_modules_are_protected(self):
         from blackchpok_ide import guardian_integrity
         for name in ("computer_use.py", "computer_use_agent.py", "computer_use_windows.py",

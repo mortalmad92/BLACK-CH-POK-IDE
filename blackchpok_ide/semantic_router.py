@@ -215,22 +215,22 @@ _READ_FILES = frozenset({
     "read_file", "search_text", "find_files", "list_dir", "project_tree",
     "project_search", "review_code", "db_schema", "python_check", "rag_search",
     "git_status", "git_diff", "git_remote_info", "self_diagnose", "index_project",
-    "git_branches", "git_read_revision", "git_prepare_commit", "git_create_commit", "github_review",
+    "git_branches", "git_read_revision", "git_prepare_commit", "git_create_commit", "github_publish_candidate", "github_review",
     "isolated_python_tests",
 })
 _WRITE_FILES = frozenset({
     "write_file", "edit_file", "append_file", "delete_file", "create_file", "apply_patch",
     "self_repair", "create_skill", "create_tool", "index_project", "hub_download_model",
-    "git_create_commit",
+    "git_create_commit", "github_publish_candidate",
 })
 _COMMANDS = frozenset({"run_command", "terminal_run", "app_start", "app_stop",
-                       "app_restart", "run_tests", "install_package", "isolated_python_tests", "git_create_commit"})
+                       "app_restart", "run_tests", "install_package", "isolated_python_tests", "git_create_commit", "github_publish_candidate"})
 _NETWORK = frozenset({
     "search_web", "fetch_url", "web_open", "web_api", "ask_free_ai", "internet_status",
-    "hub_search_models", "hub_download_model", "publish_social", "git_publish", "github_review",
+    "hub_search_models", "hub_download_model", "publish_social", "git_publish", "github_review", "github_publish_candidate",
     "learn_from_web", "web_click", "web_type", "web_responsive", "web_audit",
 })
-_PUBLISH = frozenset({"git_publish", "publish_social"})
+_PUBLISH = frozenset({"git_publish", "publish_social", "github_publish_candidate"})
 _OPAQUE = frozenset({
     "run_command", "terminal_run", "app_start", "app_restart", "app_stop",
     "app_click", "app_type", "app_key", "web_click", "web_type", "web_api",
@@ -261,7 +261,8 @@ def blocked_action(restrictions: frozenset[Restriction], name: str, *,
         (Restriction.NO_TESTS, is_test or name in {"run_tests", "isolated_python_tests"}),
         (Restriction.NO_READ_FILES, name in _READ_FILES),
         (Restriction.NO_WRITE_FILES, name in _WRITE_FILES),
-        (Restriction.NO_MODIFY_EXISTING, name in _WRITE_FILES and existing),
+        (Restriction.NO_MODIFY_EXISTING, name in _WRITE_FILES and
+         (existing or name == "github_publish_candidate")),
         (Restriction.NO_DELETE_EXISTING, name == "delete_file" or
          (name in {"write_file", "edit_file", "apply_patch"} and existing)),
         (Restriction.NO_NETWORK, name in _NETWORK),

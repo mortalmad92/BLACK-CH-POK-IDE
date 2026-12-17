@@ -50,6 +50,10 @@ _GITHUB_SHA = re.compile(r"[0-9a-f]{40}\Z")
 # Host-only startup grant. No token or model-selected identity; no ref movement.
 _GIT_COMMIT_CONFIG = tuple(os.environ.get("BLACKCHPOK_GIT_COMMIT_" + key, "")
                            for key in ("ROOT", "BRANCH", "AUTHOR_NAME", "AUTHOR_EMAIL"))
+# Independent, deliberately opt-in external-write grant. PATHS is an explicit
+# semicolon-separated set of exact paths or directory prefixes ending in "/".
+_GITHUB_PUBLISH_CONFIG = tuple(os.environ.get("BLACKCHPOK_GITHUB_PUBLISH_" + key, "")
+                               for key in ("ROOT", "REPO", "BRANCH", "PATHS"))
 
 #: Файли, які НЕ можна комітити навіть випадково: там ключі й паролі.
 SECRET_NAMES: frozenset[str] = frozenset({
@@ -840,6 +844,187 @@ def create_selected_commit(folder, branch, expected_head, files, plan_sha256, me
         if stop is not None and stop():
             raise GitError("Git candidate interrupted after object creation; no branch moved.")
         return details
+
+
+def _publish_paths():
+    from .permissions import protected_repository_path
+    raw = _GITHUB_PUBLISH_CONFIG[3]
+    paths = raw.split(";") if raw else []
+    if not 1 <= len(paths) <= 64 or len(raw) > 8192:
+        return ()
+    for path in paths:
+        parts = path.rstrip("/").split("/")
+        if (not path or path.startswith("/") or "\\" in path or ":" in path
+                or any(not part or part.startswith(".") or part.rstrip(" .") != part
+                       or re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_. -]*", part) is None for part in parts)
+                or protected_repository_path(path)):
+            return ()
+    return tuple(paths)
+
+
+def github_publish_available(folder, branch=None, token=None) -> bool:
+    root, repo, approved_branch, _ = _GITHUB_PUBLISH_CONFIG
+    try:
+        return bool(root and _REPO_NAME.fullmatch(repo) and repo.split("/")[1] not in {".", ".."}
+                    and approved_branch.startswith("refs/heads/")
+                    and re.fullmatch(r"refs/heads/[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}", approved_branch)
+                    and ".." not in approved_branch
+                    and all(part and not part.startswith(".") and not part.endswith((".", ".lock"))
+                            for part in approved_branch.split("/"))
+                    and (branch is None or branch == approved_branch)
+                    and _publish_paths()
+                    and Path(root).resolve(strict=True) == Path(folder).resolve(strict=True)
+                    and (token is None or type(token) is str and len(token) <= 512
+                         and re.fullmatch(r"github_pat_[A-Za-z0-9_]{20,}", token)))
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+_GITHUB_COMMIT_FIELDS = "oid tree { oid } parents(first: 2) { totalCount nodes { oid } }"
+_GITHUB_BRANCH_QUERY = """query CandidateBranch($owner:String!,$repo:String!,$ref:String!) {
+ repository(owner:$owner,name:$repo) { nameWithOwner ref(qualifiedName:$ref) {
+ name prefix target { ... on Commit { """ + _GITHUB_COMMIT_FIELDS + """ } } } } }"""
+_GITHUB_COMMIT_MUTATION = """mutation PublishCandidate($input:CreateCommitOnBranchInput!) {
+ createCommitOnBranch(input:$input) { clientMutationId commit { """ + _GITHUB_COMMIT_FIELDS + """
+ } ref { name prefix repository { nameWithOwner } target { oid } } } }"""
+
+
+def _github_graphql(document, variables, token):
+    """Only fixed, host-owned documents; never send a model-supplied query."""
+    import json
+    import urllib.request
+    if document not in (_GITHUB_BRANCH_QUERY, _GITHUB_COMMIT_MUTATION):
+        raise GitError("Unsupported GitHub operation.")
+    if (type(token) is not str or len(token) > 512
+            or re.fullmatch(r"github_pat_[A-Za-z0-9_]{20,}", token) is None):
+        raise GitError("GitHub publication requires a configured fine-grained credential.")
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+    payload = json.dumps({"query": document, "variables": variables}, ensure_ascii=True).encode("ascii")
+    if len(payload) > 512 * 1024:
+        raise GitError("GitHub request exceeds budget.")
+    request = urllib.request.Request("https://api.github.com/graphql", data=payload, method="POST",
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                 "Accept": "application/json", "User-Agent": "BlackChpokIDE"})
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        with opener.open(request, timeout=25) as response:
+            raw = response.read(512 * 1024 + 1)
+        if len(raw) > 512 * 1024:
+            raise ValueError("response budget")
+        response = json.loads(raw)
+        if type(response) is not dict or response.get("errors") or type(response.get("data")) is not dict:
+            raise ValueError("invalid GraphQL response")
+        return response["data"]
+    except (OSError, ValueError, RecursionError):
+        # Never log the response, request body, URL parameters or credential.
+        raise GitError("GitHub operation unavailable or outcome unconfirmed.") from None
+
+
+def _github_branch_target(data, repo, branch):
+    try:
+        repository = data["repository"]
+        ref = repository["ref"]
+        target = ref["target"]
+        if (repository["nameWithOwner"].casefold() != repo.casefold()
+                or ref["prefix"] != "refs/heads/" or ref["name"] != branch[11:]
+                or not _GITHUB_SHA.fullmatch(target["oid"])):
+            raise ValueError("identity")
+        return target
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise GitError("GitHub branch identity could not be verified.") from None
+
+
+def _verify_remote_commit(target, expected_head, expected_tree, commit=None):
+    try:
+        oid = target["oid"]
+        parents = target["parents"]
+        if (not _GITHUB_SHA.fullmatch(oid) or oid == expected_head
+                or (commit is not None and oid != commit)
+                or target["tree"]["oid"] != expected_tree
+                or type(parents["totalCount"]) is not int or parents["totalCount"] != 1
+                or parents["nodes"] != [{"oid": expected_head}]):
+            raise ValueError("postcondition")
+        return oid
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise GitError("GitHub commit postcondition could not be verified.") from None
+
+
+def publish_selected_candidate(folder, branch, expected_head, files, plan_sha256, message,
+                               commit, *, token, stop=None):
+    """Append exact selected bytes with GitHub's server-side expectedHeadOid CAS.
+
+    No local ref/index changes, force push, branch creation, deletions, shell,
+    hooks, or automatic retries. A lost mutation response is uncertain.
+    """
+    import base64
+    import hashlib
+    if not github_publish_available(folder, branch, token):
+        raise GitCommitRefused("No exact GitHub publication grant or fine-grained credential.")
+    if stop is not None and not callable(stop):
+        raise GitCommitRefused("Invalid cancellation callback.")
+    try:
+        root = Path(folder).resolve(strict=True)
+        if type(expected_head) is not str or not _GITHUB_SHA.fullmatch(expected_head):
+            raise GitCommitRefused("GitHub publication requires a SHA-1 base commit.")
+        _, repo, _, _ = _GITHUB_PUBLISH_CONFIG
+        plan = _candidate_plan(root, branch, expected_head, files, plan_sha256)
+        read = _local_object_reader(root)
+        origin = read("config", "--local", "--no-includes", "--get-all", "remote.origin.url").decode("utf-8", "strict").strip()
+        origins = {"https://github.com/" + repo, "git@github.com:" + repo,
+                   "ssh://git@github.com/" + repo}
+        if origin.casefold() not in {url.casefold() + suffix for url in origins for suffix in ("", ".git")}:
+            raise GitCommitRefused("Exact approved GitHub origin mismatch.")
+        candidate = _verify_commit_object(read, plan, commit, _candidate_message(message))
+        approved_paths = _publish_paths()
+        additions = []
+        for row in plan["files"]:
+            path = row["path"]
+            if (row["mode"] != "100644" or any(part.startswith(".") for part in path.split("/"))
+                    or not any(path.startswith(entry) if entry.endswith("/") else path == entry
+                               for entry in approved_paths)):
+                raise GitCommitRefused("Candidate contains a path or mode outside publication grant.")
+            raw = read("cat-file", "blob", row["candidate_blob"])
+            if len(raw) != row["size"] or hashlib.sha256(raw).hexdigest() != row["sha256"]:
+                raise GitCommitRefused("Candidate bytes could not be verified.")
+            additions.append({"path": path, "contents": base64.b64encode(raw).decode("ascii")})
+        owner, repository = repo.split("/")
+        variables = {"owner": owner, "repo": repository, "ref": branch}
+        current = _github_branch_target(_github_graphql(_GITHUB_BRANCH_QUERY, variables, token), repo, branch)
+        if current["oid"] != expected_head:
+            raise GitCommitRefused("Remote HEAD changed; no publication attempted.")
+        if stop is not None and stop():
+            raise GitCommitRefused("Canceled before GitHub mutation.")
+        _candidate_plan(root, branch, expected_head, files, plan_sha256)
+        if stop is not None and stop():
+            raise GitCommitRefused("Canceled before GitHub mutation.")
+    except GitCommitRefused:
+        raise
+    except (GitError, OSError, UnicodeError, ValueError, RuntimeError, TypeError):
+        raise GitCommitRefused("GitHub publication preflight refused.") from None
+
+    mutation_id = hashlib.sha256((plan_sha256 + commit).encode("ascii")).hexdigest()
+    data = _github_graphql(_GITHUB_COMMIT_MUTATION, {"input": {
+        "branch": {"repositoryNameWithOwner": repo, "refName": branch},
+        "expectedHeadOid": expected_head, "clientMutationId": mutation_id,
+        "message": {"headline": message}, "fileChanges": {"additions": additions}}}, token)
+    try:
+        result = data["createCommitOnBranch"]
+        remote = _verify_remote_commit(result["commit"], expected_head, candidate["git_tree"])
+        ref = result["ref"]
+        if (result["clientMutationId"] != mutation_id or ref["prefix"] != "refs/heads/"
+                or ref["name"] != branch[11:] or ref["repository"]["nameWithOwner"].casefold() != repo.casefold()
+                or ref["target"]["oid"] != remote):
+            raise ValueError("mutation identity")
+        # Even if canceled after dispatch, reconcile the effect before
+        # returning. Never turn cancellation into a claim of no side effect.
+        current = _github_branch_target(_github_graphql(_GITHUB_BRANCH_QUERY, variables, token), repo, branch)
+        _verify_remote_commit(current, expected_head, candidate["git_tree"], remote)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise GitError("GitHub publication outcome unconfirmed; review before retry.") from None
+    return {"git_remote_commit": remote, "git_tree": candidate["git_tree"], "git_parent": expected_head,
+            "git_plan_sha256": plan_sha256, "git_publication_verified": True}
 
 
 def is_clean_enough(folder: Path | str) -> tuple[bool, str]:

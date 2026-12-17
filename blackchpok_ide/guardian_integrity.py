@@ -19,7 +19,9 @@ _NAMES = ("skill_security.py", "endpoint_security.py", "guardian_sandbox.py",
           "codemesh_delivery_controller.py", "codemesh_delivery_host.py",
           "codemesh_delivery_recovery.py", "codemesh_provisioning.py",
           "operation_journal.py", "workspace.py", "point_edit.py",
-          "scoped_code_edit.py")
+          "scoped_code_edit.py", "git_repo.py", "task_operations.py", "task_lifecycle.py",
+          "autonomous.py", "queue_engine.py", "semantic_router.py", "tool_specs.py",
+          "tool_lazy.py", "project_results.py", "file_evidence.py")
 _PROTECTED = tuple(_PACKAGE / name for name in _NAMES)
 
 

@@ -269,6 +269,12 @@ _NOTES: dict[str, dict[str, Any]] = {
         "side_effects": "локальні Git objects; без змін HEAD, індексу чи публікації",
         "timeout": 180.0, "retries": 0,
     },
+    "github_publish_candidate": {
+        "purpose": "публікувати перевірений кандидат GitHub з атомарною перевіркою HEAD",
+        "category": "exec", "risk": RISK_EXTERNAL, "parallel_safe": False,
+        "side_effects": "один новий коміт у наявній явно дозволеній гілці GitHub",
+        "timeout": 180.0, "retries": 0,
+    },
     "github_review": {
         "purpose": "перевірити актуальний SHA гілки й статуси GitHub Actions дозволеного origin",
         "category": "exec", "risk": RISK_READ_ONLY, "parallel_safe": False,

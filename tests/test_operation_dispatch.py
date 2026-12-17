@@ -260,6 +260,25 @@ class OperationDispatchTests(unittest.TestCase):
             self.assertFalse(self.runner.call_tool("git_create_commit", args).ok)
             create.assert_called_once()
 
+    def test_github_publication_requires_task_evidence_and_never_replays_uncertain_write(self):
+        from blackchpok_ide import git_repo
+        args = {"branch": "refs/heads/main", "expected_head": "a" * 40,
+                "files": [{"path": "a.py", "sha256": "b" * 64}],
+                "plan_sha256": "c" * 64, "message": "fixture", "commit": "d" * 40}
+        with patch.object(git_repo, "github_publish_available", return_value=True), \
+             patch.object(git_repo, "publish_selected_candidate",
+                          side_effect=git_repo.GitError("lost response")) as publish:
+            self.assertFalse(self.runner.call_tool("github_publish_candidate", args).ok)
+            publish.assert_not_called()
+            with patch.object(self.runner, "_publication_evidence_matches", return_value=True):
+                result = self.runner.call_tool("github_publish_candidate", args)
+                self.assertFalse(result.ok)
+                self.assertEqual(result.details["operation_blocked"], "unresolved_operation")
+                self.reopen()
+                with patch.object(self.runner, "_publication_evidence_matches", return_value=True):
+                    self.assertFalse(self.runner.call_tool("github_publish_candidate", args).ok)
+                publish.assert_called_once()
+
     def test_unattended_full_alias_cannot_write_outside_workspace(self):
         self.runner._operation_context = replace(self.context, unattended=True)
         self.runner.permission_mode = "unrestricted"

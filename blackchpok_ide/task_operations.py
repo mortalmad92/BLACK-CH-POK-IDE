@@ -435,6 +435,20 @@ class TaskOperationSession:
                 known = known and after.state in {"present", "missing"} and after.path == permit._before.path
                 changed = after != permit._before
                 known = known and (ok is True or not changed)
+            elif permit._name == "github_publish_candidate":
+                if ok is True:
+                    keys = {"git_remote_commit", "git_tree", "git_parent",
+                            "git_plan_sha256", "git_publication_verified"}
+                    candidate = {key: details.get(key) for key in keys}
+                    known = (known and all(type(candidate[key]) is str
+                                and re.fullmatch(r"[0-9a-f]{40}", candidate[key])
+                                for key in ("git_remote_commit", "git_tree", "git_parent"))
+                             and type(candidate["git_plan_sha256"]) is str
+                             and _DIGEST.fullmatch(candidate["git_plan_sha256"]) is not None
+                             and candidate["git_publication_verified"] is True)
+                else:
+                    known = (known and details.get("not_executed") is True
+                             and code in {Code.INVALID_ARGUMENTS.value, Code.PERMISSION_DENIED.value})
             elif permit._name == "git_create_commit":
                 if ok is True:
                     keys = {"git_commit", "git_tree", "git_parent", "git_plan_sha256",
@@ -472,7 +486,8 @@ class TaskOperationSession:
             evidence = {
                 "version": 1, "operation": permit._operation, "binding": permit._binding,
                 "kind": ("file" if after is not None else "git_candidate"
-                         if candidate is not None else "generic"), "ok": ok, "code": code,
+                         if candidate is not None and permit._name == "git_create_commit"
+                         else "git_publication" if candidate is not None else "generic"), "ok": ok, "code": code,
                 "source_check": self._source_check(details), "changed": changed,
                 "before_state": permit._before.state if permit._before is not None else None,
                 "postcondition": self._postcondition(after) if after is not None else candidate,

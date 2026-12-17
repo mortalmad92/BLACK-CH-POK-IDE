@@ -3683,7 +3683,11 @@ class AgentRunner:
                         or git_repo.github_review_available(getattr(self, "workspace", None)))
                    and (schema["function"]["name"] != "git_create_commit"
                         or (getattr(self, "_operation_context", None) is not None
-                            and git_repo.selected_commit_available(getattr(self, "workspace", None))))]
+                            and git_repo.selected_commit_available(getattr(self, "workspace", None))))
+                   and (schema["function"]["name"] != "github_publish_candidate"
+                        or (getattr(self, "_operation_context", None) is not None
+                            and git_repo.github_publish_available(getattr(self, "workspace", None),
+                                token=getattr(getattr(self, "registry", None), "git_token", ""))))]
         if getattr(getattr(self, "_operation_context", None), "unattended", False) is True:
             # Do not enumerate remote or user-defined capabilities for a local
             # unattended turn. The dispatch gate remains authoritative.
@@ -4250,7 +4254,7 @@ class AgentRunner:
                 return ToolResult(False, "Guardian: unattended source path refused.",
                                   tool_protocol.Code.PERMISSION_DENIED.value,
                                   details={"not_executed": True, "guardian_blocked": True})
-        if name == "git_create_commit" and operation_context is None:
+        if name in {"git_create_commit", "github_publish_candidate"} and operation_context is None:
             return ToolResult(False, "Git candidate creation requires a durable queued task.",
                               tool_protocol.Code.PERMISSION_DENIED.value,
                               details={"not_executed": True})
@@ -4333,6 +4337,10 @@ class AgentRunner:
             self._emit("status", f"Пропущено на прохання користувача: {name}")
             return ToolResult(False, f"Користувач заборонив цю дію: {blocked}",
                               tool_protocol.Code.PERMISSION_DENIED.value)
+        if name == "github_publish_candidate" and not self._publication_evidence_matches(data):
+            return ToolResult(False, "GitHub publication requires current task-owned revisions and fresh isolated tests.",
+                              tool_protocol.Code.PERMISSION_DENIED.value,
+                              details={"not_executed": True})
         registry_confirms = name in permissions.EXEC_TOOLS and self.registry.confirm_commands
         operation_context = getattr(self, "_operation_context", None)
         approved_command = None
@@ -4527,6 +4535,33 @@ class AgentRunner:
         for artifact in verified:
             self._publish_project_artifact(artifact, emit=False)
 
+    def _publication_evidence_matches(self, data: dict) -> bool:
+        """Only current-turn trusted file effects and revision-bound tests grant dispatch."""
+        try:
+            files = data["files"]
+            if type(files) is not list or not 1 <= len(files) <= 32:
+                return False
+            selected = {}
+            for row in files:
+                if type(row) is not dict or set(row) != {"path", "sha256"} or row["path"] in selected:
+                    return False
+                selected[row["path"]] = row["sha256"]
+            artifacts = getattr(self, "_project_artifacts", {}) or {}
+            if set(selected) != set(artifacts):
+                return False
+            for path, digest in selected.items():
+                artifact = artifacts[path]
+                if (artifact.path != path or artifact.sha256 != digest
+                        or artifact.state != "present" or artifact.status != "current"
+                        or artifact.origin not in {"changed", "restored"}
+                        or artifact.source_check in {"failed", "unavailable"}):
+                    return False
+            evidence = task_lifecycle.collect(getattr(self, "_observations", ()) or ())
+            return (not evidence.unresolved and set(evidence.changed_paths) == set(selected)
+                    and evidence.isolated_tests_after_change > 0)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return False
+
     def _operation_has_effects(self, name: str) -> bool:
         if tool_lazy.is_control_tool(name) or name in permissions.READ_TOOLS:
             return False
@@ -4593,6 +4628,12 @@ class AgentRunner:
     def _dispatch_tool(self, name: str, data: dict[str, Any], *,
                        approved_command: str | None = None) -> ToolResult:
         """Dispatch an already permission-checked and, when needed, claimed action."""
+        if name == "github_publish_candidate":
+            if set(data) != {"branch", "expected_head", "files", "plan_sha256", "message", "commit"}:
+                return ToolResult(False, "Expected exact candidate publication arguments.",
+                                  tool_protocol.Code.INVALID_ARGUMENTS.value, details={"not_executed": True})
+            return self.registry.github_publish_candidate(**data,
+                stop=lambda: self._cancel.is_set() or not self._turn_runtime_current())
         if name == "git_create_commit":
             if set(data) != {"branch", "expected_head", "files", "plan_sha256", "message"}:
                 return ToolResult(False, "Expected exact commit plan arguments.",

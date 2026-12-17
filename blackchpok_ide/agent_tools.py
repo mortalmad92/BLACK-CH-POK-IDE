@@ -343,6 +343,7 @@ class ToolRegistry:
             "git_read_revision": self.git_read_revision,
             "git_prepare_commit": self.git_prepare_commit,
             "git_create_commit": self.git_create_commit,
+            "github_publish_candidate": self.github_publish_candidate,
             "github_review": self.github_review,
             "git_remote_info": self.git_remote_info,
             "git_publish": self.git_publish,
@@ -1173,6 +1174,22 @@ class ToolRegistry:
                               Code.EXECUTION_FAILED.value, details={"operation_exception": True})
         return ToolResult(True, "Verified Git commit object " + details["git_commit"] +
                           "; no branch/index movement or publication.", details=details)
+
+    def github_publish_candidate(self, branch: str, expected_head: str, files: list,
+                                 plan_sha256: str, message: str, commit: str, *, stop=None) -> ToolResult:
+        from . import git_repo
+        try:
+            details = git_repo.publish_selected_candidate(
+                self.root, branch, expected_head, files, plan_sha256, message, commit,
+                token=self.git_token, stop=stop)
+        except git_repo.GitCommitRefused as exc:
+            return ToolResult(False, str(exc), Code.PERMISSION_DENIED.value,
+                              details={"not_executed": True})
+        except (git_repo.GitError, OSError, ValueError, RuntimeError):
+            return ToolResult(False, "GitHub publication outcome unconfirmed; do not retry.",
+                              Code.EXECUTION_FAILED.value, details={"operation_exception": True})
+        return ToolResult(True, "Verified GitHub commit " + details["git_remote_commit"] +
+                          "; remote tree and parent verified. Local branch unchanged.", details=details)
 
     def github_review(self, branch: str, expected_commit: str = "") -> str:
         from . import git_repo
@@ -2651,6 +2668,21 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 }, "required": ["path", "sha256"], "additionalProperties": False}},
                 "plan_sha256": {"type": "string"}, "message": {"type": "string"}
             }, "required": ["branch", "expected_head", "files", "plan_sha256", "message"],
+                "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "github_publish_candidate",
+            "description": "Publish a verified selected-file candidate to the exact host-approved GitHub branch using expectedHeadOid. Requires current task-owned file evidence and successful isolated test snapshot. No branch creation, force push, deletions or local ref changes. Never retry an uncertain publication.",
+            "parameters": {"type": "object", "properties": {
+                "branch": {"type": "string"}, "expected_head": {"type": "string"},
+                "files": {"type": "array", "items": {"type": "object", "properties": {
+                    "path": {"type": "string"}, "sha256": {"type": "string"}
+                }, "required": ["path", "sha256"], "additionalProperties": False}},
+                "plan_sha256": {"type": "string"}, "message": {"type": "string"}, "commit": {"type": "string"}
+            }, "required": ["branch", "expected_head", "files", "plan_sha256", "message", "commit"],
                 "additionalProperties": False},
         },
     },

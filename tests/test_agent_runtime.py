@@ -344,6 +344,68 @@ class AgentRuntimeTests(unittest.TestCase):
             with self.assertRaises(git_repo.GitCommitRefused):
                 git_repo.create_selected_commit(*args)
 
+    def test_github_candidate_publication_uses_exact_server_cas_and_verified_tree(self):
+        import hashlib
+        from unittest.mock import patch
+        from blackchpok_ide import git_repo
+        head, candidate, tree, remote = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
+        branch, repo = "refs/heads/STABLE", "owner/project"
+        raw = b"x = 2\n"
+        digest = hashlib.sha256(raw).hexdigest()
+        files = [{"path": "src/a.py", "sha256": digest}]
+        plan = {"files": [{"path": "src/a.py", "sha256": digest, "mode": "100644",
+                           "candidate_blob": "e" * 40, "size": len(raw)}]}
+        def read(*args):
+            if args[0] == "config":
+                return b"https://github.com/owner/project.git"
+            if args[0] == "cat-file":
+                return raw
+            raise AssertionError(args)
+        def target(oid):
+            return {"oid": oid, "tree": {"oid": tree},
+                    "parents": {"totalCount": 1, "nodes": [{"oid": head}]}}
+        def branch_data(oid):
+            return {"repository": {"nameWithOwner": repo, "ref": {
+                "name": "STABLE", "prefix": "refs/heads/", "target": target(oid)}}}
+        def transport(document, variables, token):
+            if document == git_repo._GITHUB_BRANCH_QUERY:
+                return branch_data(remote if any(call.args[0] == git_repo._GITHUB_COMMIT_MUTATION
+                                                 for call in graphql.call_args_list) else head)
+            self.assertEqual(variables["input"]["expectedHeadOid"], head)
+            self.assertEqual(variables["input"]["branch"], {"repositoryNameWithOwner": repo, "refName": branch})
+            self.assertEqual(variables["input"]["fileChanges"],
+                {"additions": [{"path": "src/a.py", "contents": "eCA9IDIK"}]})
+            return {"createCommitOnBranch": {"clientMutationId": variables["input"]["clientMutationId"],
+                "commit": target(remote), "ref": {"prefix": "refs/heads/", "name": "STABLE",
+                    "repository": {"nameWithOwner": repo}, "target": {"oid": remote}}}}
+        args = (self.root, branch, head, files, "f" * 64, "Fixture", candidate)
+        with patch.object(git_repo, "_GITHUB_PUBLISH_CONFIG", (str(self.root), repo, branch, "src/")), \
+             patch.object(git_repo, "_candidate_plan", return_value=plan), \
+             patch.object(git_repo, "_local_object_reader", return_value=read), \
+             patch.object(git_repo, "_verify_commit_object", return_value={"git_tree": tree}), \
+             patch.object(git_repo, "_github_graphql", side_effect=transport) as graphql:
+            token = "github_pat_" + "X" * 30
+            result = git_repo.publish_selected_candidate(*args, token=token)
+            self.assertEqual(result["git_remote_commit"], remote)
+            self.assertTrue(result["git_publication_verified"])
+            self.assertEqual(graphql.call_count, 3)
+            graphql.reset_mock()
+            graphql.side_effect = None
+            graphql.return_value = branch_data(remote)
+            with self.assertRaises(git_repo.GitCommitRefused):
+                git_repo.publish_selected_candidate(*args, token=token)
+            self.assertEqual(graphql.call_count, 1)
+            graphql.reset_mock()
+            with patch.object(git_repo, "_GITHUB_PUBLISH_CONFIG", (str(self.root), repo, branch, "other/")):
+                with self.assertRaises(git_repo.GitCommitRefused):
+                    git_repo.publish_selected_candidate(*args, token=token)
+            graphql.assert_not_called()
+            graphql.side_effect = [branch_data(head), git_repo.GitError("lost response")]
+            with self.assertRaises(git_repo.GitError) as error:
+                git_repo.publish_selected_candidate(*args, token=token)
+            self.assertNotIsInstance(error.exception, git_repo.GitCommitRefused)
+            self.assertEqual(graphql.call_count, 2)
+
     def test_valid_sources_in_multiple_languages(self):
         self.write("main.py", "print('Привіт, 世界')\n")
         self.write("data.json", '{"message":"こんにちは"}')
