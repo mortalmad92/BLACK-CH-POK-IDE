@@ -1472,6 +1472,58 @@ class NativeLifetimeBoundaryTests(unittest.TestCase):
             context.free.assert_called_once()
             model.free.assert_called_once()
 
+    def test_isolated_embedding_context_preserves_primary_kv_and_frees_on_failure(self):
+        from blackchpok_ide.native import engine
+        rt = engine.NativeEngine()
+        rt._lib = Mock()
+        rt._lib.llama_model_n_embd.return_value = 2
+        rt._lib.llama_pooling_type.return_value = engine._abi.POOLING["none"]
+        rt._lib.llama_n_batch.return_value = 4
+        rt._lib.llama_get_embeddings_ith.return_value = [1.0, 0.0]
+        options = engine.LoadOptions(n_ctx=32, n_batch=4, n_ubatch=4)
+        tokenizer = SimpleNamespace(size=16, encode=Mock(return_value=[1, 2]))
+        rt.model = SimpleNamespace(handle=1, tokenizer=tokenizer)
+        primary = SimpleNamespace(handle=2, n_ctx=32, cache=Mock(length=12),
+                                  options=options, _lock=threading.RLock())
+        isolated = SimpleNamespace(handle=3, n_ctx=32, cache=Mock(length=0),
+                                   options=options, _lock=threading.RLock(),
+                                   reset_cancel=Mock(), cancel=Mock(), cancelled=False, free=Mock())
+        rt.context = primary
+        with (patch.object(rt, "_embedding_headroom", return_value=True),
+              patch.object(engine, "EngineContext", return_value=isolated) as create,
+              patch.object(rt, "_decode_all_outputs", return_value=True) as decode):
+            self.assertEqual(rt.embed(["fixture"]), [[1.0, 0.0]])
+            create.assert_called_once()
+            self.assertIs(create.call_args.args[0], rt.model)
+            self.assertTrue(create.call_args.kwargs["options"].embeddings)
+            self.assertIs(decode.call_args.args[0], isolated)
+            primary.cache.clear.assert_not_called()
+            isolated.free.assert_called_once()
+            self.assertIsNone(rt._embedding_context)
+            isolated.free.reset_mock()
+            decode.side_effect = engine.EngineError("fixture")
+            with self.assertRaises(engine.EngineError):
+                rt.embed(["fixture"])
+            isolated.free.assert_called_once()
+            primary.cache.clear.assert_not_called()
+            self.assertIsNone(rt._embedding_context)
+
+    def test_embedding_scope_falls_back_when_budget_unavailable_and_routes_cancel(self):
+        from blackchpok_ide.native import engine
+        rt = engine.NativeEngine()
+        primary = SimpleNamespace(cache=Mock(length=12), cancel=Mock())
+        rt.context = primary
+        with (patch.object(rt, "_embedding_headroom", return_value=False),
+              patch.object(engine, "EngineContext") as create):
+            with rt._embedding_scope(object(), primary, 0, None) as context:
+                self.assertIs(context, primary)
+            create.assert_not_called()
+        isolated = SimpleNamespace(cancel=Mock())
+        rt._embedding_context = isolated
+        self.assertTrue(rt.request_cancel())
+        isolated.cancel.assert_called_once()
+        primary.cancel.assert_not_called()
+
     def test_invalid_embedding_batch_does_not_clear_generation_cache(self):
         from blackchpok_ide.native import engine
         rt = engine.NativeEngine()

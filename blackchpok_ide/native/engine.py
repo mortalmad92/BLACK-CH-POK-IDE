@@ -475,10 +475,10 @@ class LoadedModel:
 class EngineContext:
     """Контекст декодування: KV-кеш, потоки, скасування."""
 
-    def __init__(self, model: LoadedModel) -> None:
+    def __init__(self, model: LoadedModel, *, options: LoadOptions | None = None) -> None:
         self.model = model
         self.lib = model.lib
-        self.options = model.options.validated()
+        self.options = (options if options is not None else model.options).validated()
         self.handle = 0
         self.cache: CacheManager | None = None
         self._lock = threading.RLock()
@@ -680,6 +680,8 @@ class NativeEngine:
         self._lib: LlamaLibrary | None = None
         self.model: LoadedModel | None = None
         self.context: EngineContext | None = None
+        # Temporary second context borrows the same loaded model weights.
+        self._embedding_context: EngineContext | None = None
         self._lock = threading.RLock()
         self._active_operation = ""
         self._cancel_epoch = 0
@@ -695,6 +697,7 @@ class NativeEngine:
         self._stats = {
             "loads": 0, "unloads": 0, "generations": 0,
             "tokens_generated": 0, "tokens_prompted": 0,
+            "embedding_isolated_batches": 0, "embedding_shared_batches": 0,
         }
         self.last_error = ""
 
@@ -747,7 +750,7 @@ class NativeEngine:
         """Cancel admitted work without waiting on the native lifetime lock."""
         with self._cancel_lock:
             self._cancel_epoch += 1
-            context = self.context
+            context = self._embedding_context or self.context
             if context is not None:
                 context.cancel()
             return context is not None
@@ -763,7 +766,7 @@ class NativeEngine:
                 return
             self._shutdown_requested.set()
             self._cancel_epoch += 1
-            context = self.context
+            context = self._embedding_context or self.context
             if context is not None:
                 context.cancel()
         # A request may own an RLock even when the caller is a reentrant
@@ -1540,6 +1543,86 @@ class NativeEngine:
             return self._embed_locked(texts, normalize=normalize, batch_size=batch_size,
                                       should_stop=lambda: self._request_stopped(ticket))
 
+    def _embedding_headroom(self, model: LoadedModel, context: EngineContext) -> bool:
+        """Conservative admission for an additional context, not another model."""
+        from ..hardware import detect, RUNTIME_OVERHEAD_GB
+
+        try:
+            report = model.report
+            options = context.options
+            if (report is None or not report.layer_count or not report.head_count
+                    or not report.embedding_length or report.error
+                    or any(name in (report.architecture or "").lower()
+                           for name in ("mamba", "rwkv", "qwen3next"))):
+                return False
+            profile = detect()
+            if profile.ram_available_known is not True:
+                return False
+            kv = inspect_mod.kv_cache_gb(report, context.n_ctx, options.cache_type_k,
+                                         value_cache_type=options.cache_type_v)
+            if not math.isfinite(kv) or kv <= 0:
+                return False
+            # Reserve twice the dense KV estimate for padding/architecture
+            # variation, plus scratch and compute buffers on each used device.
+            overhead = max(2.0, RUNTIME_OVERHEAD_GB)
+            layers = options.n_gpu_layers
+            share = 1.0 if layers == -1 else min(1.0, layers / report.layer_count)
+            gpu_kv = 2 * kv * share if options.offload_kqv else 0.0
+            ram_need = 2 * kv - gpu_kv + overhead
+            gpu_need = gpu_kv + (overhead if layers else 0.0)
+            if layers and (profile.best_gpu is None or not profile.vram_budget_gb):
+                return False
+            shared = profile.shared_memory_budget_gb
+            return (ram_need <= profile.ram_budget_gb and gpu_need <= profile.vram_budget_gb
+                    and (shared is None or ram_need + gpu_need <= shared))
+        except Exception:
+            LOG.debug("Cannot establish embedding context headroom", exc_info=True)
+            return False
+
+    @contextmanager
+    def _embedding_scope(self, model, context, pooling, should_stop):
+        """Use an isolated context only with verified budget and equal geometry.
+
+        Keep the existing embedding namespace: capacity, KV formats, offload,
+        batch geometry and pooling must match the primary context. Free the
+        extra allocation after every batch, including errors and cancellation.
+        """
+        isolated = None
+        if context.cache is not None and context.cache.length > 0:
+            if self._embedding_headroom(model, context):
+                try:
+                    options = replace(context.options, n_ctx=context.n_ctx,
+                                      embeddings=True).validated()
+                    isolated = EngineContext(model, options=options)
+                    if (isolated.n_ctx != context.n_ctx
+                            or self.lib.llama_pooling_type(isolated.handle) != pooling
+                            or self.lib.llama_n_batch(isolated.handle) !=
+                            self.lib.llama_n_batch(context.handle)):
+                        isolated.free()
+                        isolated = None
+                except (EngineError, NativeUnavailable, MemoryError, OSError):
+                    if isolated is not None:
+                        isolated.free()
+                        isolated = None
+                    LOG.debug("Isolated embedding allocation unavailable", exc_info=True)
+        if isolated is None:
+            self._stats["embedding_shared_batches"] += 1
+            if context.cache is not None and context.cache.length > 0:
+                LOG.info("Embeddings use shared KV: separate context budget unavailable")
+            yield context
+            return
+        try:
+            with self._cancel_lock:
+                self._embedding_context = isolated
+            if should_stop is not None and should_stop():
+                raise GenerationCancelled("Embeddings скасовано.")
+            self._stats["embedding_isolated_batches"] += 1
+            yield isolated
+        finally:
+            with self._cancel_lock:
+                self._embedding_context = None
+            isolated.free()
+
     def _embed_locked(self, texts: list[str], *, normalize: bool = True,
                       batch_size: int = 8, should_stop=None) -> list[list[float]]:
         """Локальні вектори тією самою моделлю (mean pooling).
@@ -1595,54 +1678,44 @@ class NativeEngine:
             token_batches.append(tokens)
         if should_stop is not None and should_stop():
             raise GenerationCancelled("Embeddings скасовано.")
-        # Кеш префікса (KV) розмови знищується embeddings-роботою: кожен
-        # текст декодується з позиції 0, інакше приховані стани прийшли б із
-        # чужого контексту. Це НЕМОЖЛИВО обійти в межах одного контексту,
-        # тому чесно попереджаємо викликача: наступний хід агента
-        # пере-прокладе весь промпт (prefill), а не перевикористає кеш.
-        # Раніше це відбувалось мовчки, і «раптове» падіння швидкості після
-        # запису в пам'ять виглядало незрозуміло.
-        had_cache = context.cache is not None and context.cache.length > 0
-        if had_cache:
-            LOG.info("Embeddings скидають KV-кеш: наступний хід пере-прочитає "
-                     "промпт (це очікувано)")
-        with context._lock:                            # noqa: SLF001
-            context.reset_cancel()
-            self.lib.llama_set_embeddings(context.handle, True)
-            try:
-                for tokens in token_batches:
-                    if context.cancelled or (should_stop is not None and should_stop()):
-                        raise GenerationCancelled("Embeddings скасовано.")
-                    if context.cache:
-                        context.cache.clear()
-                    if (not self._decode_all_outputs(context, tokens) or context.cancelled
-                            or (should_stop is not None and should_stop())):
-                        raise GenerationCancelled("Embeddings скасовано.")
-                    if pooling == _abi.POOLING["none"]:
-                        summed = [0.0] * dim
-                        for index in range(len(tokens)):
-                            if context.cancelled or (should_stop is not None and should_stop()):
-                                raise GenerationCancelled("Embeddings скасовано.")
-                            raw = self.lib.llama_get_embeddings_ith(context.handle, index)
-                            if not raw:
-                                raise EngineError("Native token embedding output missing")
-                            for position in range(dim):
-                                summed[position] += float(raw[position])
-                        vector = [value / len(tokens) for value in summed]
-                    else:
-                        raw = self.lib.llama_get_embeddings_seq(context.handle, 0)
-                        if not raw:
-                            raise EngineError("Native pooled embedding output missing")
-                        vector = [float(raw[position]) for position in range(dim)]
-                    if not all(math.isfinite(value) for value in vector):
-                        raise EngineError("Native model returned non-finite embedding")
-                    vectors.append(_normalise(vector) if normalize else vector)
-            finally:
+        with self._embedding_scope(model, context, pooling, should_stop) as context:
+            with context._lock:                            # noqa: SLF001
+                context.reset_cancel()
+                self.lib.llama_set_embeddings(context.handle, True)
                 try:
-                    self.lib.llama_set_embeddings(context.handle, bool(context.options.embeddings))
+                    for tokens in token_batches:
+                        if context.cancelled or (should_stop is not None and should_stop()):
+                            raise GenerationCancelled("Embeddings скасовано.")
+                        if context.cache:
+                            context.cache.clear()
+                        if (not self._decode_all_outputs(context, tokens) or context.cancelled
+                                or (should_stop is not None and should_stop())):
+                            raise GenerationCancelled("Embeddings скасовано.")
+                        if pooling == _abi.POOLING["none"]:
+                            summed = [0.0] * dim
+                            for index in range(len(tokens)):
+                                if context.cancelled or (should_stop is not None and should_stop()):
+                                    raise GenerationCancelled("Embeddings скасовано.")
+                                raw = self.lib.llama_get_embeddings_ith(context.handle, index)
+                                if not raw:
+                                    raise EngineError("Native token embedding output missing")
+                                for position in range(dim):
+                                    summed[position] += float(raw[position])
+                            vector = [value / len(tokens) for value in summed]
+                        else:
+                            raw = self.lib.llama_get_embeddings_seq(context.handle, 0)
+                            if not raw:
+                                raise EngineError("Native pooled embedding output missing")
+                            vector = [float(raw[position]) for position in range(dim)]
+                        if not all(math.isfinite(value) for value in vector):
+                            raise EngineError("Native model returned non-finite embedding")
+                        vectors.append(_normalise(vector) if normalize else vector)
                 finally:
-                    if context.cache:
-                        context.cache.clear()
+                    try:
+                        self.lib.llama_set_embeddings(context.handle, bool(context.options.embeddings))
+                    finally:
+                        if context.cache:
+                            context.cache.clear()
         return vectors
 
     def _decode_all_outputs(self, context: "EngineContext", tokens: list[int]) -> bool:
