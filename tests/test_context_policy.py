@@ -163,7 +163,8 @@ class ContextArchiveSafetyTests(unittest.TestCase):
         for result, expected in ((None, False), (False, False), ({}, False),
                                  ({"created": False, "duplicate": False}, False),
                                  ({"created": True}, True), ({"duplicate": True}, True)):
-            bridge = MemoryBridge(SimpleNamespace(remember=lambda *a, **kw: result))
+            bridge = MemoryBridge(SimpleNamespace(remember=lambda *a, **kw: result,
+                                                   search=lambda *a, **kw: []))
             self.assertEqual(bridge.remember_fact("archive content"), expected)
 
     def test_reset_does_not_remove_history_when_archive_fails(self):
@@ -183,6 +184,43 @@ class ContextArchiveSafetyTests(unittest.TestCase):
         runner._emit = lambda *a, **kw: None
         self.assertEqual(runner.turn_reset(keep=1), 4)
         self.assertEqual(runner.session.messages, original[-2:])
+
+
+    def test_idle_kv_clear_never_loads_a_missing_runtime(self):
+        from unittest.mock import patch
+        from blackchpok_ide.native import bridge
+        with patch.object(bridge, "_runtime", None), patch.object(bridge, "runtime") as create:
+            self.assertFalse(bridge.clear_idle_context("model.gguf"))
+            create.assert_not_called()
+
+    def test_idle_kv_clear_is_fenced_by_runtime_and_model(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        from threading import RLock
+        from contextlib import nullcontext
+        from blackchpok_ide.native.api import NativeRuntime
+        from blackchpok_ide.native.engine import NativeEngine, EngineError
+        runtime = NativeRuntime.__new__(NativeRuntime)
+        runtime._lock = RLock()
+        runtime._closing = False
+        runtime._pending = 0
+        engine = Mock(spec=NativeEngine)
+        engine.loaded = True
+        engine.model_path = "model.gguf"
+        engine.context = SimpleNamespace(cache=object(), clear_cache=Mock())
+        engine._model_access.return_value = nullcontext()
+        runtime.engine = engine
+        self.assertFalse(runtime.clear_idle_context("other.gguf"))
+        runtime._pending = 1
+        self.assertFalse(runtime.clear_idle_context("model.gguf"))
+        engine.context.clear_cache.assert_not_called()
+        runtime._pending = 0
+        engine._model_access.side_effect = EngineError("busy")
+        self.assertFalse(runtime.clear_idle_context("model.gguf"))
+        engine.context.clear_cache.assert_not_called()
+        engine._model_access.side_effect = None
+        self.assertTrue(runtime.clear_idle_context("model.gguf"))
+        engine.context.clear_cache.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

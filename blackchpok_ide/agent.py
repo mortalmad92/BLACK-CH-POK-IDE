@@ -6432,11 +6432,32 @@ class AgentRunner:
             # Режим ``full``: історію не чіпаємо.
             return 0
         try:
-            return self.turn_reset(keep=-1 if plan.depth.is_deep()
-                                   else plan.depth.keep)
+            removed = self.turn_reset(keep=-1 if plan.depth.is_deep()
+                                      else plan.depth.keep)
+            if removed:
+                self._release_native_context_after_archive()
+            return removed
         except Exception:                            # noqa: BLE001
             LOG.debug("Свіжий контекст не застосовано", exc_info=True)
             return 0
+
+    def _release_native_context_after_archive(self) -> bool:
+        """Optional idle KV cleanup after a confirmed history archive."""
+        selection = getattr(self, "_turn_runtime_selection", None)
+        if selection is None or not _is_embedded_base(str(selection.base_url or "")):
+            return False
+        from .runtime import RuntimeSelection
+        if RuntimeSelection.capture(self.llm_settings) != selection:
+            return False
+        try:
+            from .native import bridge
+            cleared = bridge.clear_idle_context(str(selection.model or ""))
+        except Exception:
+            LOG.debug("Idle native KV cleanup unavailable", exc_info=True)
+            return False
+        if cleared:
+            self._emit("status", "KV-контекст очищено; модель залишається завантаженою.")
+        return cleared
 
     def context_plan(self) -> Any:
         """План контексту на ЦЕЙ хід (глибина, пошук, запис у пам'ять).

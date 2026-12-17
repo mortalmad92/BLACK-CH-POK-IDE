@@ -169,6 +169,18 @@ def _dispatch_identity(rt,target):
         return str(Path(actual).resolve())
 
 
+def clear_idle_context(model: str) -> bool:
+    """Do not instantiate a runtime or load a model just to clear KV."""
+    with _runtime_lock:
+        rt = _runtime
+    if not isinstance(rt, NativeRuntime) or not model:
+        return False
+    try:
+        return rt.clear_idle_context(_resolve_target(rt, model))
+    except (EngineError, OSError, ValueError):
+        return False
+
+
 def prepare_context(model: str = "") -> int:
     """Load the selected local model before sizing an actual agent request."""
     rt = _ensure_loaded(model)

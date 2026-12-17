@@ -249,6 +249,30 @@ class NativeRuntime:
                  entry.key, options.n_ctx, options.n_gpu_layers)
         return info
 
+    def clear_idle_context(self, expected_model: str) -> bool:
+        """Clear reusable KV entries only with an idle, matching native model.
+
+        This releases logical context slots, not model weights or allocated VRAM.
+        Never wait for or cancel another caller's generation or embedding.
+        """
+        from .bridge import same_model
+        if not expected_model or not isinstance(self.engine, NativeEngine):
+            return False
+        with self._lock:
+            if self._closing or self._pending:
+                return False
+            try:
+                with self.engine._model_access("clear_context", wait=False):
+                    if not self.engine.loaded or not same_model(self.engine.model_path, expected_model):
+                        return False
+                    context = self.engine.context
+                    if context is None or context.cache is None:
+                        return False
+                    context.clear_cache()
+                    return True
+            except EngineError:
+                return False
+
     def unload_model(self) -> dict[str, Any]:
         with self._lifecycle_guard():
             had = self.engine.unload()
