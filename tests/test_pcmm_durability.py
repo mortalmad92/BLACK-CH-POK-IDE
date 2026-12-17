@@ -98,6 +98,29 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             pool.answer("python-defaults", should_stop=lambda: True)
         self.assertEqual(len(calls), before)
 
+    def test_dream_api_idle_probe_recovers_offline_route_without_generation(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        now = [1000.0]
+        calls = []
+        def transport(host, path, payload, **kwargs):
+            calls.append((host, path, payload))
+            if now[0] == 1000:
+                raise DreamApiError("HTTP 429", 600)
+            return {"data": [{"id": "example/new:free"}]}
+        pool = DreamApiPool(transport=transport, clock=lambda: now[0])
+        pool.providers = {"kilo": pool.providers["kilo"]}
+        pool.probe()
+        self.assertEqual(pool.status()["available_providers"], [])
+        self.assertEqual(pool.health["kilo"]["retry"], 1600)
+        now[0] = 1300
+        pool.probe()
+        self.assertEqual(len(calls), 1)
+        now[0] = 1600
+        pool.probe()
+        self.assertEqual(pool.status()["available_providers"], ["kilo"])
+        self.assertEqual(pool.health["kilo"]["last"], "catalog_ready")
+        self.assertTrue(all(payload is None for _, _, payload in calls))
+
     def test_dream_api_catalog_removes_obsolete_providers_and_rejects_bad_paths(self):
         from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
         row = {"key": "new", "host": "api.example.com", "base": "/v1", "rule": "suffix"}

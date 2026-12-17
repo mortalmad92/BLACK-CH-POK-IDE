@@ -759,6 +759,8 @@ class Neuromesh:
                 topic = next((key for key in DREAM_API_TOPICS
                               if self.repository.get("dream-api:" + key) is None), None)
             if topic is None:
+                if fetch is None:
+                    self._dream_api_pool.probe(should_stop=should_stop)
                 status = "complete"
                 return {"status": status}
             if fetch is None:

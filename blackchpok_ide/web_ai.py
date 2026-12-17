@@ -494,8 +494,10 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False):
     if should_stop() or not _DREAM_HOST.fullmatch(host) or not path.startswith("/"):
         raise DreamApiError("Network request not admitted")
     addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-    if not addresses or any(not ipaddress.ip_address(row[4][0]).is_global
-                            for row in addresses):
+    def public(row):
+        ip = ipaddress.ip_address(row[4][0])
+        return ip.is_global and not ip.is_multicast and not ip.is_reserved
+    if not addresses or not all(public(row) for row in addresses):
         raise DreamApiError("Non-public network target")
     context = ssl.create_default_context()
 
@@ -554,6 +556,8 @@ class DreamApiPool:
         self.candidates = ()
         self.next_discovery = 0
         self.next_catalog = 0
+        self.next_probe = 0
+        self.probe_cursor = 0
         self.cursor = 0
 
     def _get(self, host, path, payload=None, *, should_stop):
@@ -585,7 +589,7 @@ class DreamApiPool:
 
     def maintain(self, *, should_stop=lambda: False):
         """Refresh reviewed registry and find public integration candidates.
-        
+
         Cadences apply to metadata discovery, not inference quotas.
         """
         now = self.clock()
@@ -640,6 +644,41 @@ class DreamApiPool:
                 models.add(model)
         return sorted(models)[:128]
 
+    def _failed(self, key, exc):
+        state = self.health.get(key, {})
+        failures = min(16, state.get("failures", 0) + 1)
+        retry = max(getattr(exc, "retry_after", 0), min(3600, 30 * 2 ** failures))
+        self.health[key] = {"failures": failures, "retry": self.clock() + retry,
+                            "last": "offline", "models": 0}
+
+    def probe(self, *, should_stop=lambda: False):
+        """One idle catalog probe, including recovery of previously offline routes."""
+        now = self.clock()
+        if should_stop() or now < self.next_probe:
+            return
+        rows = list(self.providers.values())
+        if not rows:
+            return
+        self.next_probe = now + 300
+        offset = self.probe_cursor % len(rows)
+        self.probe_cursor += 1
+        for row in rows[offset:] + rows[:offset]:
+            key = row[0]
+            if now < self.health.get(key, {}).get("retry", 0):
+                continue
+            try:
+                models = self._models(row, should_stop)
+                if not models:
+                    raise DreamApiError("No free text models")
+                if not should_stop():
+                    # Catalog reachability is weaker than a verified completion.
+                    self.health[key] = {"failures": 0, "retry": 0,
+                                        "last": "catalog_ready", "models": len(models)}
+            except Exception as exc:
+                if not should_stop():
+                    self._failed(key, exc)
+            break
+
     def answer(self, topic, *, should_stop=lambda: False):
         from .skill_security import external_reference_findings
         if topic not in DREAM_API_TOPICS or should_stop():
@@ -681,15 +720,15 @@ class DreamApiPool:
             except Exception as exc:
                 if should_stop():
                     break
-                failures = min(16, state.get("failures", 0) + 1)
-                retry = max(getattr(exc, "retry_after", 0), min(3600, 30 * 2 ** failures))
-                self.health[key] = {"failures": failures, "retry": self.clock() + retry,
-                                    "last": "offline", "models": 0}
+                self._failed(key, exc)
         raise DreamApiError("No usable free API")
 
     def status(self):
-        return {"providers": {key: dict(self.health.get(key, {"last": "unknown", "models": 0}))
-                              for key in self.providers},
+        providers = {key: dict(self.health.get(key, {"last": "unknown", "models": 0}))
+                     for key in tuple(self.providers)}
+        return {"providers": providers,
+                "available_providers": [key for key, state in providers.items()
+                                        if state["last"] in ("online", "catalog_ready")],
                 "discovery_candidates": list(self.candidates)}
 
 
