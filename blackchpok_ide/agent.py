@@ -5983,8 +5983,12 @@ class AgentRunner:
                    if m.get("role") in {"user", "assistant"}
                    and isinstance(m.get("content"), str)]
         try:
+            # The recall service has a 96-token admission floor; a valid
+            # short prefix can cost less than that. Reuse the original
+            # allowance, not its actual first-pass cost as a new ceiling.
+            # The final request capacity check below still gates injection.
             prefix = recall.find(owner, self.workspace, query,
-                                 budget=min(allowance, reserve - 8),
+                                 budget=allowance,
                                  count=session._tokens_in, visible=visible)
         except Exception:
             LOG.debug("Final transcript recall unavailable", exc_info=True)

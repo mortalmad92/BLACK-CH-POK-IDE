@@ -60,6 +60,21 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(session._recall_reserve, 0)
         self.assertNotIn("48173", repr(self.prompt(SimpleNamespace(base_url="https://example.org"))))
 
+    def test_short_recall_is_not_rejected_by_second_pass_admission_floor(self):
+        from unittest.mock import patch
+        self.store.append("user", "Орбіта 48173")
+        recall = self.runner.transcript_recall
+        session = self.runner.session
+        def counter(text):
+            return max(1, (len(text) + 3) // 4)
+        with patch.object(session, "_tokens_in", side_effect=counter):
+            prefix = recall.find(self.chat.id, self.root, self.query,
+                                 budget=819, count=counter)
+            self.assertIn("48173", prefix)
+            self.assertLess(counter(prefix), 96)
+            self.assertIn("48173", self.prompt()[-1]["content"])
+        self.assertEqual(session._recall_reserve, 0)
+
     def test_recall_does_not_repeat_evidence_still_visible_outside_recent_four(self):
         fact = "Портал Орбіта працює на порту 48173."
         self.store.append("user", fact)
