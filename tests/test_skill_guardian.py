@@ -381,6 +381,7 @@ class GuardianTests(unittest.TestCase):
         from blackchpok_ide import endpoint_security
         tool = CustomTool(name="fixture", code="def run(**kwargs):\n    return sum([1, 2, 3])")
         with patch.object(endpoint_security, "scan_findings", return_value=("amsi-unavailable",)), \
+                patch("blackchpok_ide.guardian_sandbox.native_data_available", return_value=False), \
                 patch("blackchpok_ide.guardian_sandbox.run", return_value=(True, "6")) as sandbox:
             self.assertFalse(run_custom_tool(tool, review=lambda _: False)[0])
             sandbox.assert_not_called()
@@ -408,6 +409,39 @@ class GuardianTests(unittest.TestCase):
                 self.assertFalse(run_custom_tool(CustomTool(name="fixture", code="def run(**kwargs):\n    return 1"),
                                                  review=lambda _: True)[0])
                 sandbox.assert_not_called()
+
+    def test_native_data_tool_without_docker_has_no_execution_or_io(self):
+        from blackchpok_ide.extensions import CustomTool, run_custom_tool
+        from blackchpok_ide import endpoint_security, guardian_sandbox
+        tool = CustomTool(name="fixture", code="def run(**kwargs):\n    return sum([kwargs['x'], 2, 3])")
+        from unittest.mock import Mock
+        review = Mock(return_value=True)
+        with patch.object(endpoint_security, "scan_findings", return_value=("amsi-unavailable",)), \
+                patch.object(guardian_sandbox, "_CONFIG", ("", "", "")), \
+                patch.object(guardian_sandbox, "_UNCERTAIN", False), \
+                patch.object(guardian_sandbox, "run") as container, \
+                patch("subprocess.Popen") as spawn, patch("builtins.open") as file_open:
+            self.assertEqual(run_custom_tool(tool, {"x": 4}, review=review), (True, "9"))
+            self.assertIn("data-only interpreter", review.call_args.args[0])
+            self.assertFalse(run_custom_tool(tool, {"x": 4}, review=lambda _: False)[0])
+            self.assertFalse(run_custom_tool(tool, {"x": 4}, review=review, stop=lambda: True)[0])
+            container.assert_not_called()
+            spawn.assert_not_called()
+            file_open.assert_not_called()
+
+    def test_native_data_rejects_unbounded_and_unsupported_grammar(self):
+        from blackchpok_ide import guardian_sandbox
+        import json
+        with patch.object(guardian_sandbox, "_CONFIG", ("", "", "")), \
+                patch.object(guardian_sandbox, "_UNCERTAIN", False):
+            for expression in ("2 ** 1000000", "1 / 0", "range(1000000)", "open('fixture')",
+                               "kwargs['x'].__class__", "sum([1, 2]) * 9007199254740992"):
+                payload = json.dumps({"code": "def run(**kwargs):\n    return " + expression,
+                                      "arguments": {"x": 1}}).encode()
+                self.assertFalse(guardian_sandbox.run_native_data(payload)[0])
+            payload = json.dumps({"code": "def run(**kwargs):\n    return 1", "arguments": {}}).encode()
+            with patch.object(guardian_sandbox, "_UNCERTAIN", True):
+                self.assertFalse(guardian_sandbox.run_native_data(payload)[0])
 
     def test_no_sandbox_configuration_means_no_host_fallback(self):
         from blackchpok_ide import guardian_sandbox

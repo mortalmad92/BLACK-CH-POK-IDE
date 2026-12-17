@@ -572,13 +572,19 @@ def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
     if len(raw) > MAX_SKILL_BYTES:
         return False, "Guardian: custom tool payload too large for review."
     digest = hashlib.sha256(raw).hexdigest()
+    native_data = restricted and guardian_sandbox.native_data_available()
     mode = ("Guardian Native restricted: AMSI unavailable; static subset, not antivirus. / "
             "AMSI недоступний; обмежений статичний аналіз, не антивірус.\n" if restricted else "")
-    snapshot = mode + "SHA-256: " + digest + "\nIsolated container; no project mounts or network.\n\n" + payload
+    boundary = ("Native data-only interpreter: bounded numeric expressions; no Python execution, "
+                "filesystem, processes or network. / Лише обмежені числові вирази.\n\n" if native_data
+                else "Isolated container; no project mounts or network.\n\n")
+    snapshot = mode + "SHA-256: " + digest + "\n" + boundary + payload
     try:
         approved = review(snapshot) is True
     except Exception:
         approved = False
     if not approved:
         return False, "Guardian: custom tool execution not approved."
+    if native_data:
+        return guardian_sandbox.run_native_data(raw, timeout=timeout, stop=stop)
     return guardian_sandbox.run(raw, timeout=timeout, stop=stop)
