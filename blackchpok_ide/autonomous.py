@@ -596,6 +596,8 @@ class AutonomousEngine:
         target = Path(project)
         if not target.is_dir():
             return False, f"Тека не існує: {target}"
+        if self.state == STATE_STOPPING:
+            return False, "Спершу дочекайся завершення зупинки."
         if self.state == STATE_RUNNING and self.project is not None:
             if _same(target, self.project):
                 return False, "Автономний режим уже працює для цього проєкту."
@@ -621,6 +623,10 @@ class AutonomousEngine:
             if self.state == STATE_STOPPING:
                 return False, "Спершу дочекайся завершення зупинки."
             return False, reason
+        if self.queue.storage_fault or self.queue.set_paused(False) is False:
+            return False, "Автономний режим: сховище черги недоступне."
+        if self.queue.storage_fault or self.queue.paused:
+            return False, "Автономний режим: черга заблокована."
         self.project = target
         self.state = STATE_RUNNING
         self._stop_requested = False
@@ -629,7 +635,6 @@ class AutonomousEngine:
         self._seen.clear()
         self.plan = []
         self.focus = Focus()
-        self.queue.set_paused(False)
         self.log(f"Автономний режим увімкнено для «{target.name}».", kind="ok")
         self._status(f"Автономний режим: {target.name}")
         self._changed()

@@ -6010,6 +6010,7 @@ class AgentRunner:
                 raise computer_use_agent.DesktopTurnError("Local model not ready")
             guard()
             publish("status", tr("computer.turn_active"))
+            profile = model_profile.profile_for(runtime_selection.model, runtime_selection.base_url)
             outcome = computer_use_agent.run(
                 text, desktop, guard,
                 lambda messages, schemas: client.chat_stream(
@@ -6018,6 +6019,7 @@ class AgentRunner:
                 computer_use_agent.image_parts,
                 lambda name, success: publish("status", tr(
                     "computer.tool_ok" if success else "computer.tool_failed", tool=name)),
+                native_tools=profile.native_tools, vision=profile.vision,
             )
             summary = outcome.summary
             ok = outcome.ok

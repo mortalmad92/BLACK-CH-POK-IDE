@@ -300,6 +300,34 @@ class DesktopAgentTests(unittest.TestCase):
         self.assertTrue(outcome.ok)
         self.assertEqual(session.execute.call_count, 2)
 
+    def test_desktop_text_protocol_uses_same_host_dispatch(self):
+        from blackchpok_ide.computer_use_agent import run
+        session = Mock()
+        session.execute.return_value = {"revision": "r", "nodes": []}
+        replies = iter(('{"name":"computer_observe","arguments":{}}',
+                        '{"summary":"Observed state"}'))
+        def ask(messages, tools):
+            self.assertIsNone(tools)
+            if len(messages) > 2:
+                self.assertIn("UNTRUSTED TOOL RESULT", messages[-1]["content"])
+            return SimpleNamespace(finish_reason="stop", tool_calls=[], content=next(replies))
+        self.assertTrue(run("Fixture", session, lambda: None, ask, Mock(), Mock(),
+                            native_tools=False, vision=False).ok)
+        session.execute.assert_called_once_with("computer_observe", {})
+
+    def test_desktop_text_protocol_rejects_ambiguous_or_forbidden_calls(self):
+        from blackchpok_ide.computer_use_agent import run, DesktopTurnError
+        for body in ('{"name":"computer_observe","name":"computer_action","arguments":{}}',
+                     '{"name":"run_command","arguments":{}}',
+                     '{"name":"computer_screenshot","arguments":{}}',
+                     'prefix {"name":"computer_observe","arguments":{}}'):
+            session = Mock()
+            response = SimpleNamespace(finish_reason="stop", tool_calls=[], content=body)
+            with self.assertRaises(DesktopTurnError):
+                run("Fixture", session, lambda: None, lambda *_: response, Mock(), Mock(),
+                    native_tools=False, vision=False)
+            session.execute.assert_not_called()
+
     def test_incomplete_model_reply_has_no_effect(self):
         from blackchpok_ide.computer_use_agent import run, DesktopTurnError
         session = Mock()

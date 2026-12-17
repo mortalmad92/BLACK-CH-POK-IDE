@@ -18,7 +18,7 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
 - Остання база коду продукту: `7a6bc3b266b852d2557e8790a6261c05ed8b4508`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `5cba1fae0874d29715132a1f80d0e4d5a34b5fc4`.
-- Digest критеріїв §1–8.1: `f4ce3d8de48ff3dc98a3f7c4418fccfc6e2c43eabfc1bae3146643e4a085e23a`.
+- Digest критеріїв §1–8.1: `5269f88949183661de22396f1b95b70add9d31892047446f05cb9fcd7f76a5eb`.
 - [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51): `open`.
 
 CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-13T09:41:24+00:00`. Historical successful baseline only. CodeMesh baseline 01baa0a failed Linux full discovery (1733 tests, 1 error, 1 skip) and Linux/Windows window smoke; corrections published, exact-head CI pending. At 7a6bc3b Project handoff workflow passed, 9 workflows pending/queued. Local-first phase remains unaccepted; AMSI and actual local model/GPU gates open.

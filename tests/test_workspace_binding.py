@@ -33,6 +33,18 @@ class WorkspaceBindingTests(unittest.TestCase):
                 "blackchpok_ide.config.resource_dir", return_value=self.install):
             self.assertEqual(shared_memory_dir(), self.install / "userdata")
 
+    def test_autonomous_start_refuses_stopping_and_failed_queue_storage(self):
+        from blackchpok_ide import autonomous
+        queue = Mock(storage_fault=False, paused=False)
+        engine = autonomous.AutonomousEngine(queue=queue)
+        engine.state = autonomous.STATE_STOPPING
+        self.assertFalse(engine.start(self.a)[0])
+        queue.set_paused.assert_not_called()
+        engine.state = autonomous.STATE_OFF
+        queue.set_paused.return_value = False
+        self.assertFalse(engine.start(self.a)[0])
+        self.assertEqual(engine.state, autonomous.STATE_OFF)
+
     def test_no_argument_restores_active_project_not_stale_setting(self):
         self.assertEqual(startup_workspace(saved=self.b, chosen=True,
                          active_binding=self.a, installation=self.install), self.a)

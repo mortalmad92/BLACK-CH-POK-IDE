@@ -5546,12 +5546,14 @@ class BlackChpokIDE(tk.Tk):
         self.autonomous_panel.refresh()
         self.set_status(message)
         # Якщо агент зараз нічого не робить — завершуємо просто зараз.
-        if not self._agent_working():
+        if not (self._agent_working() or self.agent.busy or self.executor.busy):
             self._finish_autonomous_stop()
 
     def _finish_autonomous_stop(self) -> None:
         """Дописати файл (зберегти все) і вимкнути режим."""
         if not self.autonomous_engine.active or not self._autonomous_stop_pending:
+            return
+        if self._agent_working() or self.agent.busy or self.executor.busy:
             return
         self._autonomous_stop_pending = False
         saved = self._save_all_silently()
