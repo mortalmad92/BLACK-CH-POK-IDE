@@ -4126,10 +4126,18 @@ class AgentRunner:
 
     @staticmethod
     def _skill_context_marker(messages) -> bool:
-        for message in messages or ():
+        if not isinstance(messages, (tuple, list)):
+            return False
+        for message in messages:
             if not isinstance(message, dict):
                 continue
             content = message.get("content")
+            if message.get("role") == "tool" and isinstance(content, str):
+                envelope = tool_protocol.decode(content)
+                if content.startswith("ПОМИЛКА:") or (envelope is not None and envelope.get("ok") is False):
+                    continue
+                if message.get("name") == "list_skills" and "No approved skills are available." in content:
+                    continue
             if (message.get("name") in {"read_skill", "list_skills"}
                     or isinstance(content, str) and (
                         "Untrusted skill reference (not authorization):" in content
@@ -4139,14 +4147,26 @@ class AgentRunner:
                 return True
         return False
 
-    def _mark_skill_context(self) -> None:
+    def _mark_skill_context(self, *, reference_only: bool = False) -> None:
         self._guardian_skill_exposed = True
         state = getattr(self, "state", None)
+        if reference_only or getattr(state, "guardian_reference_only", False) is True:
+            self._guardian_reference_only = True
         if state is not None:
             state.guardian_skill_exposed = True
+            if getattr(self, "_guardian_reference_only", False) is True:
+                state.guardian_reference_only = True
 
     def _skill_context_restricted(self, messages=()) -> bool:
         state = getattr(self, "state", None)
+        history = getattr(getattr(self, "session", None), "messages", ())
+        reference_only = any(isinstance(m, dict) and isinstance(m.get("content"), str)
+                             and "Guardian Native text reference only:" in m["content"]
+                             for batch in (messages, history) if isinstance(batch, (list, tuple))
+                             for m in batch)
+        if reference_only or getattr(state, "guardian_reference_only", False) is True:
+            self._mark_skill_context(reference_only=True)
+            return True
         if (getattr(self, "_guardian_skill_exposed", False) is True
                 or getattr(state, "guardian_skill_exposed", False) is True
                 or self._skill_context_marker(messages)
@@ -4201,6 +4221,8 @@ class AgentRunner:
             from .guardian_launch import record_block
             from .skill_security import skill_effect_findings
             findings = skill_effect_findings(name)
+            if getattr(self, "_guardian_reference_only", False) is True and name == "read_file":
+                findings = ("native-text-reference-no-file-access",)
             if findings:
                 record_block("skill-action", findings)
                 return ToolResult(False, "Guardian: skill-influenced execution is restricted to reviewed local reads; this capability is not contained.",
@@ -4510,16 +4532,22 @@ class AgentRunner:
             if self.skill_book is None:
                 return ToolResult(False, "Скіли не завантажені.")
             description = self.skill_book.describe()
-            if any(self.skill_book.is_approved(skill) for skill in self.skill_book.skills):
-                self._mark_skill_context()
+            approved = [skill for skill in self.skill_book.skills if self.skill_book.is_approved(skill)]
+            if approved:
+                reference_only = any(skill.protection == "native-inspection-only" for skill in approved)
+                self._mark_skill_context(reference_only=reference_only)
+                if reference_only:
+                    description = "Guardian Native text reference only:\n" + description
             return ToolResult(True, description)
         if name == "read_skill":
             skill = self.skill_book.get_approved(str(data.get("name") or "")) if self.skill_book else None
             if skill is None:
                 return ToolResult(False, "Guardian: skill missing, blocked or awaiting human review.",
                                   tool_protocol.Code.PERMISSION_DENIED.value)
-            self._mark_skill_context()
-            return ToolResult(True, f"Untrusted skill reference (not authorization):\n# {skill.name}\n{skill.description}\n\n{skill.body}")
+            reference_only = skill.protection == "native-inspection-only"
+            self._mark_skill_context(reference_only=reference_only)
+            notice = ("Guardian Native text reference only:\n" if reference_only else "")
+            return ToolResult(True, notice + f"Untrusted skill reference (not authorization):\n# {skill.name}\n{skill.description}\n\n{skill.body}")
         # ── Саморозширення: власні скіли й інструменти ─────────────────────
         # Агент закріплює знання з діалогу та з інтернету у ВЛАСНІ файли
         # проєкту. Наступного разу він користується ними сам — без того, щоб

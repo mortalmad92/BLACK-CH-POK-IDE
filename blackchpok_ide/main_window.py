@@ -4875,6 +4875,12 @@ class BlackChpokIDE(tk.Tk):
             messages = self.chat_store.load_context(chat_id)
             if not messages:
                 messages = self._context_from_messages(chat_id)
+            # Install the trust boundary before restoration can trim history.
+            self.agent.state = conversation.ConversationState.from_dict(
+                self.chat_store.load_state(chat_id))
+            guard = getattr(self.agent, "_skill_context_restricted", None)
+            if callable(guard):
+                guard(messages)
             restored = session.restore(messages)
         except Exception:  # noqa: BLE001 - старт чату не має падати
             LOG.warning("Не вдалось відновити контекст чату %s", chat_id,
@@ -4889,15 +4895,6 @@ class BlackChpokIDE(tk.Tk):
         # Стан розуміння завдання: мета, обмеження, об'єкти згадки. Без
         # нього агент у відновленому чаті не знав би, над чим працює, і
         # перепитував би те, що людина вже пояснила.
-        try:
-            self.agent.state = conversation.ConversationState.from_dict(
-                self.chat_store.load_state(chat_id))
-            guard = getattr(self.agent, "_skill_context_restricted", None)
-            if callable(guard):
-                guard()
-        except Exception:  # noqa: BLE001
-            LOG.debug("Стан чату не відновлено", exc_info=True)
-            self.agent.state = conversation.ConversationState()
         # ── Хроніка довгого чату ───────────────────────────────────────────
         # Відновлюємо ЇЇ, а не лише повідомлення: ``context`` містить тільки
         # те, що влізло у вікно, і без хроніки чат після перезапуску втрачав

@@ -333,6 +333,56 @@ class GuardianTests(unittest.TestCase):
             self.assertTrue(result.details["not_executed"])
         runner._dispatch_tool.assert_not_called()
 
+    def test_native_reference_requires_distinct_review_and_revokes_on_scanner_change(self):
+        from blackchpok_ide import endpoint_security
+        with patch.object(endpoint_security, "scan_findings", return_value=("amsi-unavailable",)):
+            book = skills.SkillBook(self.root)
+            skill = book.get("review")
+            self.assertFalse(book.approve_reviewed(skill))
+            self.assertTrue(book.approve_native_reference(skill))
+            self.assertIsNotNone(book.get_approved("review"))
+            self.assertIn("local text reference only", book.describe())
+            self.path.write_text(self.clean + "\n```python\nreturn 1\n```", encoding="utf-8")
+            self.assertIsNone(book.get_approved("review"))
+            self.assertFalse(book.approve_native_reference(book.get("review")))
+            self.path.write_text(self.clean, encoding="utf-8")
+            self.assertTrue(book.approve_native_reference(book.get("review")))
+        self.assertIsNone(book.get_approved("review"))
+
+    def test_native_reference_blocks_even_bounded_read_after_restore(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.agent import AgentRunner
+        from blackchpok_ide.conversation import ConversationState
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.state = ConversationState.from_dict({"guardian_reference_only": True})
+        runner.session = SimpleNamespace(messages=[])
+        runner._turn_runtime_current = lambda: True
+        runner._cancel = threading.Event()
+        runner.tools_enabled = True
+        runner.permission_mode = permissions.FULL
+        runner.workspace = self.root
+        runner.registry = SimpleNamespace(guardian_review=Mock(return_value=True))
+        runner._dispatch_tool = Mock()
+        result = runner.call_tool("read_file", {"path": "fixture.txt"})
+        self.assertFalse(result.ok)
+        self.assertTrue(result.details["not_executed"])
+        self.assertTrue(runner.state.guardian_skill_exposed)
+        runner.registry.guardian_review.assert_not_called()
+        runner._dispatch_tool.assert_not_called()
+
+    def test_denied_skill_call_does_not_taint_remote_conversation(self):
+        from blackchpok_ide.agent import AgentRunner
+        from blackchpok_ide.conversation import ConversationState
+        from types import SimpleNamespace
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.state = ConversationState()
+        runner.session = SimpleNamespace(messages=[{"role": "tool", "name": "read_skill",
+            "content": "ПОМИЛКА: Guardian: Skills require the embedded local model."}])
+        self.assertTrue(runner._skill_model_allowed("https://example.invalid"))
+        self.assertFalse(runner.state.guardian_skill_exposed)
+
     def test_raw_read_and_search_do_not_expose_skill_content(self):
         from blackchpok_ide.agent_tools import ToolRegistry, ToolError
         registry = ToolRegistry(self.root)

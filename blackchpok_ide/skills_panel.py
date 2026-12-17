@@ -224,7 +224,7 @@ class SkillsPanel(tk.Frame):
         inspection_only = fresh.protection == "native-inspection-only"
         if inspection_only:
             tk.Label(dialog, text="Guardian Native · AMSI unavailable / AMSI недоступний. "
-                     "Human inspection only; agent activation blocked. / Лише ручний перегляд; активацію заблоковано.",
+                     "Optional local text reference only; no file or tool effects. / Лише локальна текстова довідка, без файлових дій та запуску інструментів.",
                      wraplength=700, justify="left").pack(fill="x", padx=12, pady=4)
         area = tk.Frame(dialog)
         area.pack(fill="both", expand=True, padx=12, pady=8)
@@ -238,12 +238,15 @@ class SkillsPanel(tk.Frame):
         accepted = {"value": False}
 
         def approve():
-            accepted["value"] = self.book.approve_reviewed(fresh)
+            accepted["value"] = (self.book.approve_native_reference(fresh) if inspection_only
+                                 else self.book.approve_reviewed(fresh))
             dialog.destroy()
 
         actions = tk.Frame(dialog)
         actions.pack(fill="x", padx=12, pady=8)
-        if not inspection_only:
+        if inspection_only:
+            tk.Button(actions, text="Local text only / Локальна довідка", command=approve).pack(side="right")
+        else:
             tk.Button(actions, text=i18n.tr("guardian.approve_session"), command=approve).pack(side="right")
         tk.Button(actions, text=i18n.tr("guardian.reject"), command=dialog.destroy).pack(side="right", padx=8)
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)

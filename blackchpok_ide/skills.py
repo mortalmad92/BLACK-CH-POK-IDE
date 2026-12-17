@@ -266,7 +266,7 @@ class SkillBook:
         #: переписував ручний вибір людини.
         self.auto: set[str] = set()
         # Session-local human approvals; workspace preferences never grant trust.
-        self._approved: set[tuple[str, str]] = set()
+        self._approved: set[tuple[str, str, str]] = set()
         self.blocked: list[Path] = []
         self.reload()
         self._load_state()
@@ -325,11 +325,12 @@ class SkillBook:
             LOG.debug("Вибір скілів не збережено", exc_info=True)
 
     @staticmethod
-    def _identity(skill: Skill) -> tuple[str, str]:
-        return str(skill.path), skill.digest
+    def _identity(skill: Skill) -> tuple[str, str, str]:
+        # A changed scanner capability requires a new human decision.
+        return str(skill.path), skill.digest, skill.protection
 
     def is_approved(self, skill: Skill) -> bool:
-        return bool(skill.protection in {"endpoint-checked", "native-static"}
+        return bool(skill.protection in {"endpoint-checked", "native-static", "native-inspection-only"}
                     and skill.digest and self._identity(skill) in self._approved)
 
     def _apply_enabled(self) -> None:
@@ -342,7 +343,7 @@ class SkillBook:
         self.skills = discover_skills(self.root, blocked=blocked)
         self.blocked = blocked
         self._approved.intersection_update(self._identity(skill) for skill in self.skills
-                                           if skill.protection in {"endpoint-checked", "native-static"})
+                                           if skill.protection in {"endpoint-checked", "native-static", "native-inspection-only"})
         self._apply_enabled()
         return self.skills
 
@@ -384,6 +385,24 @@ class SkillBook:
         protection, findings = skill_security.skill_bundle_protection(fresh.review_text)
         if (findings or protection != fresh.protection or protection != reviewed.protection
                 or protection not in {"endpoint-checked", "native-static"}):
+            return False
+        self._approved.add(self._identity(fresh))
+        self.enabled.add(fresh.name)
+        self._apply_enabled()
+        return True
+
+    def approve_native_reference(self, reviewed: Skill | None) -> bool:
+        """Separate human opt-in to local text only, never executable authority."""
+        if reviewed is None or reviewed.protection != "native-inspection-only":
+            return False
+        fresh = self.get(reviewed.name)
+        if (fresh is None or not fresh.digest or self._identity(fresh) != self._identity(reviewed)
+                or fresh.review_text != reviewed.review_text):
+            return False
+        protection, findings = skill_security.skill_bundle_protection(fresh.review_text)
+        if findings or protection != "native-inspection-only":
+            return False
+        if any(marker in fresh.review_text for marker in ("```", "~~~", "<!--")):
             return False
         self._approved.add(self._identity(fresh))
         self.enabled.add(fresh.name)
@@ -489,7 +508,8 @@ class SkillBook:
         """Текстовий перелік — його бачить агент через інструмент list_skills."""
         self.reload()
         approved = [skill for skill in self.skills if self.is_approved(skill)]
-        inspection = sum(skill.protection == "native-inspection-only" for skill in self.skills)
+        inspection = sum(skill.protection == "native-inspection-only" and not self.is_approved(skill)
+                         for skill in self.skills)
         lines = [f"Guardian: {len(self.skills) - len(approved) - inspection} skills await human review; "
                  f"{inspection} inspection-only (AMSI unavailable); "
                  f"{len(self.blocked)} bundles blocked (display limit 256)."]
@@ -500,6 +520,8 @@ class SkillBook:
             source = ""
             if skill.enabled:
                 source = " (авто)" if skill.name in self.auto else ""
+            if skill.protection == "native-inspection-only":
+                source += " (local text reference only)"
             lines.append(
                 f"{mark} {skill.name}{source} — "
                 f"{skill.description or 'без опису'}")
