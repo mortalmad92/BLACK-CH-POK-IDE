@@ -58,6 +58,14 @@ def _review_startup_file(parts: tuple[str, ...], data: bytes) -> None:
             raise PermissionError("wheel-direct-dependency")
 
 
+class WheelEndpointDenied(PermissionError):
+    """A policy refusal carrying rule identifiers, never inspected content."""
+
+    def __init__(self, code: str, findings: tuple[str, ...]):
+        super().__init__(code)
+        self.findings = findings
+
+
 def review_wheel(path: Path) -> str:
     """Return SHA-256 of the exact archive inspected or raise on denial."""
     path=Path(path)
@@ -68,8 +76,9 @@ def review_wheel(path: Path) -> str:
     raw=skill_security.read_bounded_bytes(path,path.parent,limit=MAX_WHEEL)
     if not raw or len(raw) > MAX_WHEEL:
         raise PermissionError("wheel-size-limit")
-    if endpoint_security.scan_findings(raw, container="zip"):
-        raise PermissionError("wheel-endpoint-block")
+    findings = endpoint_security.scan_findings(raw, container="zip")
+    if findings:
+        raise WheelEndpointDenied("wheel-endpoint-block", findings)
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         members = archive.infolist()
         if len(members) > MAX_MEMBERS:
@@ -116,8 +125,9 @@ def review_wheel(path: Path) -> str:
                 data = stream.read(MAX_MEMBER + 1)
             if len(data) != member.file_size or len(data) > MAX_MEMBER:
                 raise PermissionError("wheel-member-size-mismatch")
-            if data and endpoint_security.scan_findings(data):
-                raise PermissionError("wheel-member-endpoint-block")
+            findings = endpoint_security.scan_findings(data) if data else ()
+            if findings:
+                raise WheelEndpointDenied("wheel-member-endpoint-block", findings)
             _review_startup_file(key, data)
             suffix = PurePosixPath(name).suffix.lower()
             if suffix in _EXECUTABLE_TEXT:

@@ -802,6 +802,37 @@ class AgentRuntimeTests(unittest.TestCase):
             env_setup._managed_verify_slot(slot, self.root, files, lambda: True)
         self.assertEqual((slot / "module.py").read_bytes(), files["module.py"])
 
+    def test_managed_library_denial_reports_policy_rule_without_input_leak(self):
+        import hashlib
+        import io
+        import zipfile
+        from unittest.mock import patch
+        from blackchpok_ide import env_setup
+
+        archive_bytes = io.BytesIO()
+        with zipfile.ZipFile(archive_bytes, "w") as archive:
+            archive.writestr("packaging/__init__.py", "import subprocess\nsubprocess.run([])\n")
+        raw = archive_bytes.getvalue()
+        row = ("1.0", "MIT", "packaging-1.0-py3-none-any.whl",
+               hashlib.sha256(raw).hexdigest(), "https://files.pythonhosted.org/fixture")
+        with tempfile.TemporaryDirectory() as folder:
+            store = Path(folder).resolve()
+            with patch.object(env_setup, "_analyzer_store", return_value=store), \
+                    patch.dict(env_setup._MANAGED_WHEELS, {"packaging": row}):
+                denied = env_setup.install_managed_library(
+                    "packaging", self.root, download=lambda *args: raw)
+                self.assertFalse(denied.ok)
+                self.assertIn("wheel-member-endpoint-block:external-dangerous-primitive",
+                              denied.message)
+                self.assertEqual(list(store.iterdir()), [])
+                def failed(*args):
+                    raise PermissionError("private-path-or-credential-fixture")
+                failure = env_setup.install_managed_library(
+                    "packaging", self.root, download=failed)
+                self.assertFalse(failure.ok)
+                self.assertIn("policy-or-access-denied", failure.message)
+                self.assertNotIn("private-path-or-credential-fixture", failure.message)
+
     def test_managed_packaging_real_pinned_wheel_acceptance(self):
         """Opt-in live acceptance; never import or execute the downloaded wheel."""
         import os

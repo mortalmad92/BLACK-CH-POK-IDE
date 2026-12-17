@@ -1116,19 +1116,90 @@ def _managed_install_cached(store, name, row, stop, download):
     return state
 
 
+# Only host-defined diagnostic codes are exposed to the agent. Exception
+# messages may contain local paths, URLs or sensitive environment details.
+_MANAGED_DENIAL_CODES = frozenset({
+    "managed wheel redirect", "managed wheel origin", "managed wheel response",
+    "managed wheel canceled", "managed wheel size", "managed wheel hash",
+    "managed wheel review", "managed wheel layout", "managed wheel content",
+    "managed wheel executable metadata", "managed wheel metadata",
+    "managed wheel notices", "managed wheel cache rejected",
+    "managed slot unavailable", "managed installed directory",
+    "managed installed directory type", "managed installed revision",
+    "managed installed inventory", "managed install canceled",
+    "managed install canceled or raced", "linked analyzer store",
+    "invalid analyzer store", "analyzer candidate rejected",
+    "analyzer candidate changed", "analyzer stage changed",
+    "analyzer redirect", "analyzer catalog", "analyzer response",
+    "analyzer size", "analyzer hash",
+    "wheel-not-regular", "wheel-size-limit", "wheel-endpoint-block",
+    "wheel-member-limit", "wheel-unsafe-path", "wheel-duplicate-path",
+    "wheel-file-directory-conflict", "wheel-special-or-encrypted-entry",
+    "wheel-invalid-directory", "wheel-invalid-file", "wheel-expanded-size-limit",
+    "wheel-member-size-mismatch", "wheel-member-endpoint-block",
+    "wheel-script-encoding", "wheel-static-block", "wheel-python-startup-hook",
+    "wheel-pth-encoding", "wheel-active-pth", "wheel-metadata-limit",
+    "wheel-invalid-metadata", "wheel-direct-dependency",
+    "skill-outside-workspace", "skill-link", "skill-not-regular",
+    "skill-file-changed", "skill-file-size-changed", "file-size-limit",
+    "file-size-limit-or-changed",
+})
+
+
+def _managed_failure(stage, exc):
+    from urllib.error import URLError
+    from .guardian_dependencies import WheelEndpointDenied
+    from . import skill_security
+
+    reason = "unavailable"
+    if isinstance(exc, PermissionError):
+        reason = "policy-or-access-denied"
+        if len(exc.args) == 1 and type(exc.args[0]) is str and exc.args[0] in _MANAGED_DENIAL_CODES:
+            reason = exc.args[0].replace(" ", "-")
+        if isinstance(exc, WheelEndpointDenied):
+            allowed = {
+                key for key, _ in (*skill_security._COMMAND_RULES,
+                                   *skill_security._SKILL_RULES,
+                                   *skill_security._DATA_RISK_RULES,
+                                   *skill_security._EXTERNAL_RULES)
+            } | {"native-test-signature", "native-hidden-control",
+                 "native-scan-budget", "native-invalid-input",
+                 "native-invalid-container", "native-opaque-artifact",
+                 "native-scan-unavailable", "external-invalid",
+                 "external-sensitive", "external-hidden-control",
+                 "hidden-control-character", "command-scan-budget",
+                 "skill-invalid-or-too-large", "skill-too-large",
+                 "skill-invalid-encoding", "command-too-large", "invalid-command"}
+            reason += ":" + (",".join(sorted(set(exc.findings) & allowed)) or "unknown-rule")
+    elif isinstance(exc, URLError):
+        reason = "network-unavailable"
+    elif isinstance(exc, TimeoutError):
+        reason = "timeout"
+    elif isinstance(exc, SyntaxError):
+        reason = "source-syntax-invalid"
+    elif isinstance(exc, OSError):
+        reason = "filesystem-or-io-unavailable"
+    elif isinstance(exc, (ValueError, KeyError)):
+        reason = "invalid-artifact-or-metadata"
+    return "Guardian: managed component blocked or unavailable [" + stage + "/" + reason + "]."
+
+
 def install_managed_library(name, workspace, *, stop=lambda: False, download=None):
     """Host-owned, exact catalog install; no arbitrary installer command."""
     if type(name) is not str or name not in _MANAGED_FLAGS:
         return StepResult(str(name)[:40], False, "Guardian: library not in reviewed catalog.")
     if stop() or not _ANALYZER_LOCK.acquire(blocking=False):
         return StepResult(name, False, "Guardian: installation canceled or busy.")
+    stage = "store"
     try:
         store = _analyzer_store()
+        stage = "workspace"
         root = Path(workspace).resolve(strict=True)
         if store.is_relative_to(root) or root.is_relative_to(store):
             return StepResult(name, False, "Guardian: workspace overlaps managed store.")
         if name in _MANAGED_WHEELS:
             row = _MANAGED_WHEELS[name]
+            stage = "wheel-install"
             state = _managed_install_cached(store, name, row, stop,
                                             download or _managed_wheel_download)
             return StepResult(name, True, name + " " + row[0] + ": " + state +
@@ -1137,11 +1208,13 @@ def install_managed_library(name, workspace, *, stop=lambda: False, download=Non
         if not rows:
             return StepResult(name, False, "Guardian: no approved platform artifact.")
         row = rows[0]
+        stage = "analyzer-download"
         raw = (download or _analyzer_download)(row, stop)
+        stage = "analyzer-stage"
         _analyzer_stage_verified(store, row, raw, stop)
         return StepResult(name, False, name + " " + row[1] +
                           ": candidate staged; executable activation not yet supported.")
-    except Exception:
-        return StepResult(name, False, "Guardian: managed component blocked or unavailable.")
+    except Exception as exc:
+        return StepResult(name, False, _managed_failure(stage, exc))
     finally:
         _ANALYZER_LOCK.release()
