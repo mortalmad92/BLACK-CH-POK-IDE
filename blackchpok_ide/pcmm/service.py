@@ -160,6 +160,8 @@ class Neuromesh:
         self._dream_lock = threading.Lock()
         self._dream_cursor = 0
         self._dream_status = {"cycles": 0, "links_created": 0, "last": "idle"}
+        self._dream_web_lock = threading.Lock()
+        self._dream_web_status = {"last": "idle", "refreshed": 0}
 
     # ── конфігурація ──────────────────────────────────────────────────────
     def attach_engine(self, engine: Any) -> None:
@@ -380,6 +382,8 @@ class Neuromesh:
         from ..memory_bridge import _historical_archive
         memory = self.repository.get(memory_id)
         if memory is None:
+            return False
+        if mutate and (memory.source == "dream-web" or memory.task.startswith("dream-web:")):
             return False
         archival = (_historical_archive(memory.content, memory.source)
                     or memory.task.startswith("chat-v1:"))
@@ -608,6 +612,99 @@ class Neuromesh:
                                                  predicted_ids=predicted)
 
     # ── обслуговування ────────────────────────────────────────────────────
+    def dream_web_step(self, *, should_stop=lambda: False, fetch=None) -> dict[str, Any]:
+        """Refresh one public release record per hour, with durable attempt limits."""
+        from ..internet import DREAM_RELEASE_SOURCES, dream_release_metadata
+        from datetime import datetime
+        import re
+
+        if not self._dream_web_lock.acquire(blocking=False):
+            return {"status": "busy"}
+        status = "paused"
+        try:
+            if should_stop():
+                return {"status": status}
+            now = time.time()
+            selected = None
+            with self.store.idle_access() as admitted:
+                if not admitted or should_stop():
+                    return {"status": "busy"}
+                with self.store.transaction() as conn:
+                    last = conn.execute("SELECT updated_at FROM stats WHERE key = ?",
+                                        ("dream-web:attempt",)).fetchone()
+                    if last is not None and now - last[0] < 3600:
+                        return {"status": "cooldown"}
+                    due = []
+                    for label, repo in DREAM_RELEASE_SOURCES:
+                        row = conn.execute("SELECT updated_at FROM stats WHERE key = ?",
+                                           ("dream-web:attempt:" + repo,)).fetchone()
+                        stamp = float(row[0]) if row else 0.0
+                        if now - stamp >= 6 * 3600:
+                            due.append((stamp, label, repo))
+                    if not due or should_stop():
+                        return {"status": "not_due"}
+                    _, label, repo = min(due)
+                    selected = (label, repo)
+                    for key in ("dream-web:attempt", "dream-web:attempt:" + repo):
+                        conn.execute("INSERT INTO stats(key,value,updated_at) VALUES (?,1,?) "
+                                     "ON CONFLICT(key) DO UPDATE SET updated_at=excluded.updated_at",
+                                     (key, now))
+            # Do not hold the database or generation lock during network I/O.
+            if should_stop():
+                return {"status": status}
+            label, repo = selected
+            tag, published = (fetch or dream_release_metadata)(repo)
+            # Validate adapters too: no remotely supplied prose in prompts.
+            if (not isinstance(tag, str)
+                    or not re.fullmatch(r"[vb]?[0-9][A-Za-z0-9.+_-]{0,63}", tag)
+                    or not isinstance(published, str)
+                    or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", published)):
+                raise ValueError("Invalid Dream metadata")
+            release_time = datetime.strptime(published, "%Y-%m-%dT%H:%M:%SZ")
+            if release_time > datetime.utcnow():
+                raise ValueError("Future release timestamp")
+            if should_stop():
+                return {"status": status}
+            url = "https://github.com/" + repo + "/releases/latest"
+            ident = "dream-web:" + label
+            text = (f"Public release metadata (reference only): {label} latest stable "
+                    f"release {tag}; published {published}; source {url}. "
+                    "Not a compatibility or upgrade recommendation.")
+            with self.store.idle_access() as admitted:
+                if not admitted or should_stop():
+                    return {"status": "busy"}
+                with self.store.transaction() as conn:
+                    old = self.repository.get(ident)
+                    stamp = time.time()
+                    if old is not None:
+                        if (old.source != "dream-web" or old.task != ident
+                                or old.kind != "fact" or old.provenance != url
+                                or old.superseded_by):
+                            return {"status": "conflict"}
+                        if old.content != text:
+                            self.repository.update(ident, content=text, confidence=0.6,
+                                                   reason="public release refresh", actor="dream-web")
+                    else:
+                        self.repository.save(Memory(
+                            id=ident, content=text, kind="fact", source="dream-web",
+                            provenance=url, task=ident, confidence=0.6,
+                            tags=["інтернет", "release-metadata"],
+                            valid_to=stamp + 12 * 3600),
+                            check_duplicates=False, actor="dream-web")
+                    if should_stop():
+                        raise StoreError("Dream interrupted before publication")
+                    conn.execute("UPDATE memories SET updated_at=?, valid_to=?, confidence=0.6 "
+                                 "WHERE id=?", (stamp, stamp + 12 * 3600, ident))
+            status = "refreshed"
+            self._dream_web_status["refreshed"] += 1
+            return {"status": status, "source": repo}
+        except Exception:
+            status = "unavailable"
+            return {"status": status}
+        finally:
+            self._dream_web_status["last"] = status
+            self._dream_web_lock.release()
+
     def dream_step(self, *, should_stop=lambda: False) -> dict[str, Any]:
         """Prefer foreground work and yield after a short cooperative time slice."""
         with self.store.idle_access() as admitted:
@@ -927,6 +1024,7 @@ class Neuromesh:
             },
             "kinds_available": list(KINDS),
             "dream": dict(self._dream_status),
+            "dream_web": dict(self._dream_web_status),
             "last_context": self.last_context(),
             "events": self.repository.events(limit=10),
             "uptime_s": round(time.time() - self._started, 1),

@@ -96,6 +96,9 @@ class MemoryRepository:
               actor: str) -> StoreOutcome:
         if not memory.content.strip():
             raise StoreError("Порожній спогад зберігати немає сенсу.")
+        if (memory.source == "dream-web" or memory.task.startswith("dream-web:")
+                or memory.id.startswith("dream-web:")) and actor != "dream-web":
+            raise StoreError("Reserved Dream public metadata namespace")
         existing = None
         if check_duplicates:
             existing = self._find_duplicate(memory)
@@ -142,7 +145,7 @@ class MemoryRepository:
     def _find_duplicate(self, memory: Memory) -> Memory | None:
         """Знайти наявний спогад із тим самим змістом."""
         row = self.store.one(
-            "SELECT * FROM memories WHERE content_hash = ? AND kind = ? "
+            "SELECT * FROM memories WHERE content_hash = ? AND kind = ? AND source != 'dream-web' "
             "AND superseded_by = '' AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
             "ORDER BY created_at, id LIMIT 1",
             (memory.content_hash, memory.kind, time.time(), time.time()))
@@ -150,7 +153,7 @@ class MemoryRepository:
             return Memory.from_row(row)
         # Лексемний відбиток ловить перефразування з тим самим набором слів.
         rows = self.store.query(
-            "SELECT * FROM memories WHERE fingerprint = ? AND kind = ? "
+            "SELECT * FROM memories WHERE fingerprint = ? AND kind = ? AND source != 'dream-web' "
             "AND superseded_by = '' AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
             "ORDER BY created_at, id LIMIT 1",
             (memory.fingerprint, memory.kind, time.time(), time.time()),

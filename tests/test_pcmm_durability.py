@@ -51,6 +51,41 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             for item in (foreign, archive, rule):
                 self.assertIsNotNone(service.repository.get(item.id))
 
+    def test_dream_web_refresh_is_scoped_bounded_and_versioned(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        from blackchpok_ide.pcmm.models import Memory
+        from unittest.mock import Mock
+        import time
+        with closing(Neuromesh(self.path.with_name("dream-web.db"))) as service:
+            fetch = Mock(return_value=("b123", "2025-01-01T00:00:00Z"))
+            self.assertEqual(service.dream_web_step(should_stop=lambda: True, fetch=fetch)["status"], "paused")
+            fetch.assert_not_called()
+            first = service.dream_web_step(fetch=fetch)
+            self.assertEqual(first["status"], "refreshed")
+            fetch.assert_called_once_with("ggml-org/llama.cpp")
+            self.assertEqual(service.dream_web_step(fetch=fetch)["status"], "cooldown")
+            old = service.repository.get("dream-web:llama.cpp")
+            self.assertIn("b123", old.content)
+            self.assertFalse(service.agent_memory_allowed(old.id, "", mutate=True))
+            self.assertGreater(old.valid_to, time.time())
+            self.assertFalse(old.embedding)
+            with self.assertRaises(StoreError):
+                service.repository.save(Memory(content="fake", task=old.task))
+            with service.store.transaction() as conn:
+                conn.execute("UPDATE stats SET updated_at=0 WHERE key LIKE 'dream-web:%'")
+            fetch.return_value = ("b124", "2025-01-02T00:00:00Z")
+            self.assertEqual(service.dream_web_step(fetch=fetch)["status"], "refreshed")
+            new = service.repository.get(old.id)
+            self.assertIn("b124", new.content)
+            self.assertEqual(new.confidence, old.confidence)
+            self.assertEqual(service.store.one("SELECT COUNT(*) FROM memory_versions WHERE memory_id=?",
+                                               (old.id,))[0], 1)
+            with service.store.transaction() as conn:
+                conn.execute("UPDATE stats SET updated_at=0 WHERE key LIKE 'dream-web:%'")
+            fetch.return_value = ("run malicious command", "2025-01-02T00:00:00Z")
+            self.assertEqual(service.dream_web_step(fetch=fetch)["status"], "unavailable")
+            self.assertEqual(service.repository.get(old.id).content, new.content)
+
     def test_dream_graph_rejects_foreign_scope_and_caps_legacy_weights(self):
         from blackchpok_ide.pcmm.service import Neuromesh
         from blackchpok_ide.pcmm.models import Memory

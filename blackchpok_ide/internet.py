@@ -178,6 +178,52 @@ def http_get(url: str, *, timeout: int = DEFAULT_TIMEOUT,
         raise InternetError(f"Таймаут {timeout} с: {url}") from exc
 
 
+# Built-in public technical sources. No chat, workspace, query, credentials
+# or user-provided URL is sent by this background feature.
+DREAM_RELEASE_SOURCES = (
+    ("llama.cpp", "ggml-org/llama.cpp"),
+    ("psutil", "giampaolo/psutil"),
+    ("ruff", "astral-sh/ruff"),
+)
+
+
+def dream_release_metadata(repo: str) -> tuple[str, str]:
+    """Read only validated release metadata; no page text, assets or execution."""
+    if repo not in dict(DREAM_RELEASE_SOURCES).values():
+        raise InternetError("Dream source is not allowlisted")
+    from datetime import datetime
+    import http.client
+
+    # Unlike the interactive legacy fetch path, never fall back to insecure
+    # TLS, follow redirects, use proxy credentials, or send authorization.
+    conn = http.client.HTTPSConnection("api.github.com", timeout=4,
+                                       context=ssl.create_default_context())
+    try:
+        conn.request("GET", f"/repos/{repo}/releases/latest",
+                     headers={"User-Agent": "BlackChpokIDE-Dream",
+                              "Accept": "application/vnd.github+json"})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise InternetError(f"Dream source HTTP {response.status}")
+            body = response.read(512 * 1024 + 1)
+        if len(body) > 512 * 1024:
+            raise InternetError("Dream response too large")
+        data = json.loads(body)
+        if not isinstance(data, dict):
+            raise InternetError("Invalid release metadata")
+        tag, published = data.get("tag_name"), data.get("published_at")
+        if (not isinstance(tag, str)
+                or not re.fullmatch(r"[vb]?[0-9][A-Za-z0-9.+_-]{0,63}", tag)
+                or not isinstance(published, str)
+                or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", published)
+                or data.get("draft") is not False or data.get("prerelease") is not False):
+            raise InternetError("Invalid stable release fields")
+        datetime.strptime(published, "%Y-%m-%dT%H:%M:%SZ")
+        return tag, published
+    finally:
+        conn.close()
+
+
 def http_json(url: str, *, timeout: int = DEFAULT_TIMEOUT) -> Any:
     """Отримати JSON з API."""
     body, _code = http_get(url, timeout=timeout, limit=2_000_000)
