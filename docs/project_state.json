@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T22:33:59Z",
-  "last_code_sha": "55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b",
+  "updated_at": "2026-12-17T22:44:49Z",
+  "last_code_sha": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -4301,6 +4301,78 @@
       "skips": null,
       "observed_at": "2026-12-17T22:33:59Z",
       "summary": "Bound normalized append payload and check projected file length before final allocation; preserve original bytes and implicit newline semantics; add two regression methods. Three isolated reconstructed-function checks passed; exact repository CI and Rust not verified."
+    },
+    {
+      "id": "ci-point-full-18aa7dc",
+      "kind": "ci",
+      "subject_sha": "18aa7dcb3e2cb684e91be16cd2b8845210262a1d",
+      "subject_tree_sha": "7b8a0752ded0f086b6753300fb6e107349fd465a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50173306704/job/154727607516",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows hosted CI"
+      ],
+      "environment": "Exact equal-tree PR candidate; full isolated IDE suite",
+      "outcome": "passed",
+      "skips": 14,
+      "observed_at": "2026-12-17T22:44:49Z",
+      "summary": "1975 tests, 14 skips; all 12 Point Edit methods and 11 local/scoped cases passed. Other seven runtime jobs successful, macOS Point Edit queued; newer code is not covered.",
+      "checks": [
+        {
+          "name": "Full IDE",
+          "platform": "windows",
+          "tests": 1975,
+          "skips": 14
+        },
+        {
+          "name": "Point Edit",
+          "platform": "windows",
+          "tests": 12,
+          "skips": 0
+        },
+        {
+          "name": "Local/scoped edit",
+          "platform": "windows",
+          "tests": 11,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "point-append-fast-f4b477f",
+      "kind": "manual",
+      "subject_sha": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
+      "subject_tree_sha": "9ec82c8e66d2b4f5fdf0bd0fe90121ec4bc65b35",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Linux x86_64"
+      ],
+      "environment": "Isolated Python 3.13.5, exact Git blobs 7c731fdfeda755ad4c28a27c3b6a04a67b1aa720 and 014a79a29fd3b16b8b7653825ce02d65d46ed4d6; package core only, no real IDE or GPU",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-17T22:44:49Z",
+      "summary": "14/14 original and 15/15 optimized byte-level tests, 2730 deterministic append combinations. On 8388580 bytes of dense CRLF text, identical output; warmed seven-run median 426.319 ms before and 6.899 ms after (61.8x for this workload only). Exact local and published blobs match. Other OS and Rust not accepted.",
+      "checks": [
+        {
+          "name": "Optimized Point Edit",
+          "platform": "linux",
+          "tests": 15,
+          "skips": 0
+        }
+      ]
     }
   ],
   "requirements": [
@@ -6241,12 +6313,14 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Point Edit: verify 14 byte-level tests and local/scoped integration on exact candidate across Windows/Linux/macOS; preserve both local and network callers. After baseline acceptance only, implement a dependency-free Rust puzzle, differential tests, benchmarks and narrow adapter.",
-      "blocker": "Previous equal-tree PR candidate passed 12 tests on Linux and Windows; macOS and remaining runtime jobs pending at observation. New append boundary fix 55c4f1e CI not verified. Local Git DNS and Rust toolchain unavailable; no Rust acceptance or benchmark.",
+      "next_action": "Point Edit: confirm all 15 exact byte-level tests and local/scoped integration on Windows/Linux/macOS for f4b477f; reuse verified Linux baseline and benchmarks. After applicable Python acceptance, migrate the single puzzle to Rust and compare results and latency against pinned source. Publish only after exact rolling main acceptance.",
+      "blocker": "Exact optimized Python core and tests verified locally: 15/15 passed. Prior CI 1975 tests, 14 skips, eight jobs successful, macOS queued. Current all-platform CI and main candidate acceptance pending. No local rustc/Cargo; no Rust replacement or migration credit.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
-        "point-append-55c4f1e"
+        "point-append-55c4f1e",
+        "ci-point-full-18aa7dc",
+        "point-append-fast-f4b477f"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -6610,7 +6684,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "8596f068edc9e59d59e6358782888a17568dbebf",
+    "expected_ref": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -7034,15 +7108,16 @@
   },
   "ci_snapshot": {
     "subject_sha": "18aa7dcb3e2cb684e91be16cd2b8845210262a1d",
-    "observed_at": "2026-12-17T22:33:59Z",
-    "successful_jobs": 6,
+    "observed_at": "2026-12-17T22:44:49Z",
+    "successful_jobs": 8,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
-    "pending_jobs": 3,
+    "pending_jobs": 1,
     "evidence_ids": [
-      "ci-point-baseline-18aa7dc"
+      "ci-point-baseline-18aa7dc",
+      "ci-point-full-18aa7dc"
     ],
-    "note": "Agent runtime verification run 50173306704 only: Linux and Windows Point Edit, UI, runtime, CodeMesh and Linux Guardian isolation successful; macOS Point Edit queued, full and blockchain running. Later append fix 55c4f1e run 50174122079 not yet verified."
+    "note": "Agent runtime run 50173306704: eight successful, macOS Point Edit queued. New optimized code f4b477f run 50176029656 pending; local exact core tests passed separately."
   },
   "rolling_component": {
     "id": "workspace-authoritative-settings",
@@ -7065,8 +7140,8 @@
     {
       "id": "point-edit",
       "source_path": "blackchpok_ide/point_edit.py",
-      "source_sha": "55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b",
-      "source_blob": "c7290d7a6a141217dd137c118db80d5a4c1537d5",
+      "source_sha": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
+      "source_blob": "7c731fdfeda755ad4c28a27c3b6a04a67b1aa720",
       "status": "candidate"
     }
   ]

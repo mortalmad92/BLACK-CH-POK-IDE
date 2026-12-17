@@ -14,9 +14,9 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-17T22:33:59Z`.
+- Оновлено: `2026-12-17T22:44:49Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
-- Остання база коду продукту: `55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `f4b477f4619433736c92ddfb7a78d7e84e7ef3e3`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `0acd9ef6eac499012846d8e4b2d25705362420ec`.
 - Digest критеріїв §1–8.1: `86bc8ef3c62622b4adaf59c4b21d1a15971da9c5d8f3a8fd518971a51f619595`.
 - [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51): `open`.
@@ -46,7 +46,7 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 |---|---|---|
 | point-edit | `blackchpok_ide/point_edit.py` | candidate |
 
-CI snapshot `18aa7dcb3e2c`: 6 successful, 0 failed, 0 cancelled, 3 pending. Observed `2026-12-17T22:33:59Z`. Agent runtime verification run 50173306704 only: Linux and Windows Point Edit, UI, runtime, CodeMesh and Linux Guardian isolation successful; macOS Point Edit queued, full and blockchain running. Later append fix 55c4f1e run 50174122079 not yet verified.
+CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Observed `2026-12-17T22:44:49Z`. Agent runtime run 50173306704: eight successful, macOS Point Edit queued. New optimized code f4b477f run 50176029656 pending; local exact core tests passed separately.
 
 ## Продовження роботи
 
@@ -88,7 +88,7 @@ CI snapshot `18aa7dcb3e2c`: 6 successful, 0 failed, 0 cancelled, 3 pending. Obse
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
 | LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. | Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. |
-| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Point Edit: verify 14 byte-level tests and local/scoped integration on exact candidate across Windows/Linux/macOS; preserve both local and network callers. After baseline acceptance only, implement a dependency-free Rust puzzle, differential tests, benchmarks and narrow adapter. | Previous equal-tree PR candidate passed 12 tests on Linux and Windows; macOS and remaining runtime jobs pending at observation. New append boundary fix 55c4f1e CI not verified. Local Git DNS and Rust toolchain unavailable; no Rust acceptance or benchmark. |
+| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Point Edit: confirm all 15 exact byte-level tests and local/scoped integration on Windows/Linux/macOS for f4b477f; reuse verified Linux baseline and benchmarks. After applicable Python acceptance, migrate the single puzzle to Rust and compare results and latency against pinned source. Publish only after exact rolling main acceptance. | Exact optimized Python core and tests verified locally: 15/15 passed. Prior CI 1975 tests, 14 skips, eight jobs successful, macOS queued. Current all-platform CI and main candidate acceptance pending. No local rustc/Cargo; no Rust replacement or migration credit. |
 
 ### Rolling main candidate (not accepted)
 
@@ -441,13 +441,19 @@ CI snapshot `18aa7dcb3e2c`: 6 successful, 0 failed, 0 cancelled, 3 pending. Obse
 | ↳ Point Edit baseline | | linux | tests=12; skips=0 | |
 | ↳ Point Edit baseline | | windows | tests=12; skips=0 | |
 | [point-append-55c4f1e](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b) | `55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b` | S1, IDE-02, IDE-06, QA-01; source | recorded; skips=unknown | Bound normalized append payload and check projected file length before final allocation; preserve original bytes and implicit newline semantics; add two regression methods. Three isolated reconstructed-function checks passed; exact repository CI and Rust not verified. |
+| [ci-point-full-18aa7dc](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50173306704/job/154727607516) | `18aa7dcb3e2cb684e91be16cd2b8845210262a1d` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; Windows hosted CI | passed; skips=14 | 1975 tests, 14 skips; all 12 Point Edit methods and 11 local/scoped cases passed. Other seven runtime jobs successful, macOS Point Edit queued; newer code is not covered. |
+| ↳ Full IDE | | windows | tests=1975; skips=14 | |
+| ↳ Point Edit | | windows | tests=12; skips=0 | |
+| ↳ Local/scoped edit | | windows | tests=11; skips=0 | |
+| [point-append-fast-f4b477f](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f4b477f4619433736c92ddfb7a78d7e84e7ef3e3) | `f4b477f4619433736c92ddfb7a78d7e84e7ef3e3` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; Linux x86_64 | passed; skips=0 | 14/14 original and 15/15 optimized byte-level tests, 2730 deterministic append combinations. On 8388580 bytes of dense CRLF text, identical output; warmed seven-run median 426.319 ms before and 6.899 ms after (61.8x for this workload only). Exact local and published blobs match. Other OS and Rust not accepted. |
+| ↳ Optimized Point Edit | | linux | tests=15; skips=0 | |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `8596f068edc9e59d59e6358782888a17568dbebf`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `f4b477f4619433736c92ddfb7a78d7e84e7ef3e3`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
