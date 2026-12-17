@@ -998,6 +998,14 @@ class AgentRuntimeTests(unittest.TestCase):
             self.skipTest("explicit managed sandbox acceptance not requested")
         self.assertTrue(guardian_sandbox.project_tests_available(),
                         "real Guardian backend must be explicitly provisioned")
+        # First prove the actual backend can execute an isolated fixed
+        # fixture, so failure has a clear stage instead of a generic smoke error.
+        import json
+        ok, output = guardian_sandbox.run(json.dumps({
+            "code": "def run():\n    return 42\n", "arguments": {}
+        }).encode("utf-8"))
+        self.assertTrue(ok, output)
+        self.assertEqual(output, "42")
         before = tuple(sys.path)
         with tempfile.TemporaryDirectory() as folder:
             store = Path(folder).resolve()

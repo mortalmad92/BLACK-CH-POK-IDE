@@ -108,11 +108,11 @@ jobs:
         run: |
           set -euo pipefail
           # Provision only on the disposable runner, never from the IDE.
-          # Resolve the fixed official Python tag to an immutable repo digest
-          # and record both base and final local image identity for this run.
-          docker pull docker.io/library/python:3.12.12-slim-bookworm
-          base="$(docker image inspect --format '{{index .RepoDigests 0}}' docker.io/library/python:3.12.12-slim-bookworm)"
-          [[ "$base" =~ ^(python|docker.io/library/python)@sha256:[0-9a-f]{64}$ ]]
+          # Reuse the exact official Python base digest from the previous
+          # CI build and record both base and final local image identity.
+          # Immutable digest observed on the previous real CI image build.
+          base="docker.io/library/python@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c"
+          docker pull "$base"
           printf 'Reviewed CI base: %s\n' "$base"
           docker build --pull=false --network=none --build-arg "BASE_IMAGE=$base" -t blackchpok-guardian-ci:local tools/guardian_sandbox
           image="$(docker image inspect --format '{{.Id}}' blackchpok-guardian-ci:local)"

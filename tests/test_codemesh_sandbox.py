@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from blackchpok_ide.codemesh_sandbox import (
     DockerSandbox, SandboxProfile, BackendReleaseUncertain, SandboxResult,
+    SandboxPreflightDenied,
 )
 from blackchpok_ide.codemesh_container_gate import ContainerGate
 from blackchpok_ide.codemesh_verification import GateInput, GateSpec, VerificationPlan, verify_piece
@@ -40,6 +41,53 @@ class SandboxTests(unittest.TestCase):
             self.assertNotIn(flag,args)
         self.assertEqual(args[args.index("--network")+1],"none")
         self.assertEqual(args[args.index("--user")+1],"65534:65534")
+
+    def test_preflight_json_contract_and_strict_controller_checks(self):
+        import json
+        import subprocess
+        from types import SimpleNamespace
+        sandbox = self.sandbox()
+        info = {"OSType": "linux", "MemoryLimit": True, "SwapLimit": True,
+                "CpuCfsQuota": True, "PidsLimit": True,
+                "SecurityOptions": ["name=seccomp,profile=builtin"]}
+        image = {"Id": sandbox.profile.image, "Config": {"Volumes": None}}
+        def probe(engine=info, images=None):
+            with patch.object(sandbox, "_control", side_effect=[
+                SimpleNamespace(stdout=json.dumps(engine).encode()),
+                SimpleNamespace(stdout=json.dumps([image] if images is None else images).encode())
+            ]) as control:
+                sandbox.preflight()
+                self.assertEqual(control.call_args_list[0].args,
+                                 ("info", "--format", "{{json .}}"))
+                self.assertEqual(control.call_args_list[1].args,
+                                 ("image", "inspect", sandbox.profile.image))
+        probe()
+        for field, value, code in (
+            ("OSType", "windows", "linux-required"), ("MemoryLimit", 1, "memory-limit"),
+            ("SwapLimit", False, "swap-limit"), ("CpuCfsQuota", "true", "cpu-quota"),
+            ("PidsLimit", None, "pids-limit"),
+            ("SecurityOptions", ["name=seccomp-disabled"], "seccomp-required"),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(SandboxPreflightDenied, code):
+                probe({**info, field: value})
+        for images, code in (
+            ([{"Id": "sha256:" + P, "Config": {}}], "image-identity"),
+            ([{"Id": sandbox.profile.image, "Config": {"Volumes": {"/private": {}}}}],
+             "image-volumes"),
+            ([{"Id": sandbox.profile.image, "Config": {"Volumes": []}}], "image-volumes"),
+            ([{"Id": sandbox.profile.image}], "image-response"),
+        ):
+            with self.subTest(code=code), self.assertRaisesRegex(SandboxPreflightDenied, code):
+                probe(images=images)
+        with patch.object(sandbox, "_control",
+                          side_effect=subprocess.CalledProcessError(1, ["private-path-fixture"])):
+            with self.assertRaises(SandboxPreflightDenied) as denied:
+                sandbox.preflight()
+            self.assertEqual(str(denied.exception), "engine-query")
+        with patch.object(sandbox, "_control",
+                          return_value=SimpleNamespace(stdout=b'{"OSType":"linux","OSType":"linux"}')):
+            with self.assertRaisesRegex(SandboxPreflightDenied, "engine-response"):
+                sandbox.preflight()
 
     def test_uncertain_container_removal_blocks_future_jobs(self):
         sandbox=self.sandbox()

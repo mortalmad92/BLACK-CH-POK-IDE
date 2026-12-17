@@ -12,7 +12,8 @@ import os
 import sys
 from threading import Lock
 
-from .codemesh_sandbox import DockerSandbox, SandboxProfile, BackendReleaseUncertain
+from .codemesh_sandbox import (DockerSandbox, SandboxProfile, BackendReleaseUncertain,
+                               SandboxPreflightDenied)
 
 LOG = logging.getLogger(__name__)
 # Read once from the host environment; not from project files or tool arguments.
@@ -590,6 +591,11 @@ def run(payload: bytes, *, timeout: int = 60, stop=None) -> tuple[bool, str]:
     except BackendReleaseUncertain:
         _UNCERTAIN = True
         return False, "Guardian: sandbox cleanup uncertain; subsequent runs blocked."
+    except SandboxPreflightDenied as exc:
+        # Only a fixed allowlisted diagnostic is exposed. No daemon output,
+        # local paths or environment variables are included.
+        LOG.warning("Guardian sandbox preflight refused: %s", exc.code)
+        return False, "Guardian: sandbox preflight refused [" + exc.code + "]; no host fallback."
     except Exception:
         LOG.warning("Guardian sandbox unavailable or failed", exc_info=True)
         return False, "Guardian: isolated execution failed; no host fallback."
