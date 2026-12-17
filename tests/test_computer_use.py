@@ -130,6 +130,53 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.approve.call_count, 1)  # observation only
         self.assertNotIn("synthetic", repr(self.session.journal()))
 
+    def test_native_literal_route_requires_exact_target_and_human_approval(self):
+        self.backend.restricted_text_target = Mock(return_value=True)
+        self.backend.perform_restricted_text = Mock(side_effect=lambda binding, node, text, guard:
+            self.backend.perform(binding, node, "type", text, "", guard))
+        self.grant()
+        snap = self.observe()
+        with patch("blackchpok_ide.computer_use.guardian_launch.text_findings",
+                   return_value=("amsi-unavailable",)):
+            self.approve.return_value = False
+            with self.assertRaises(DesktopError):
+                self.action(snap, action="type", text="Synthetic content")
+            self.backend.perform_restricted_text.assert_not_called()
+            self.approve.return_value = True
+            snap = self.observe()
+            result = self.action(snap, action="type", text="Тест 123")
+            self.assertEqual(result["protection"], "guardian-native-restricted")
+            self.assertEqual(self.session.status()["protection"], "restricted")
+            self.assertEqual(self.backend.calls, 1)
+            self.assertIn("AMSI unavailable", self.approve.call_args.args[0])
+        self.assertNotIn("Тест 123", repr(self.session.journal()))
+
+    def test_native_literal_denies_scripts_and_untrusted_targets(self):
+        self.backend.restricted_text_target = Mock(return_value=False)
+        self.backend.perform_restricted_text = Mock()
+        self.grant()
+        with patch("blackchpok_ide.computer_use.guardian_launch.text_findings",
+                   return_value=("amsi-unavailable",)):
+            for text in ("ordinary text", "echo & example", "https://example.invalid", "a\\b"):
+                snap = self.observe()
+                with self.assertRaises(DesktopError):
+                    self.action(snap, action="type", text=text)
+        self.backend.perform_restricted_text.assert_not_called()
+        self.assertEqual(self.backend.calls, 0)
+
+    def test_manual_input_block_is_not_reported_as_completed(self):
+        from blackchpok_ide.computer_use import DesktopManualInput
+        from blackchpok_ide.computer_use_agent import run
+        session = Mock()
+        session.execute.side_effect = DesktopManualInput("fixture")
+        response = SimpleNamespace(finish_reason="tool_calls", content="", tool_calls=[
+            {"function":{"name":"computer_action","arguments":'{"action":"type","text":"fixture"}'}}])
+        notify = Mock()
+        outcome = run("Synthetic task", session, lambda: None, lambda *args: response, Mock(), notify)
+        self.assertFalse(outcome.ok)
+        self.assertIn("manually", outcome.summary)
+        notify.assert_called_once_with("computer_action", False)
+
     def test_changed_element_not_executed(self):
         self.grant()
         snap = self.observe()

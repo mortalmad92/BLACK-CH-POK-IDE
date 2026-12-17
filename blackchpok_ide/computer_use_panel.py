@@ -146,6 +146,8 @@ class ComputerPanel(tk.Toplevel):
             label = i18n.tr("computer." + state)
         if state == "stopped" and not status["busy"]:
             self._target_label = ""
+        if status.get("protection") == "restricted":
+            label += "\nGuardian Native restricted · AMSI unavailable / AMSI недоступний"
         if self._target_label:
             label += "\n" + self._target_label
         self.state.configure(text=label)

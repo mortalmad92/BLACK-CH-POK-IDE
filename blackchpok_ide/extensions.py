@@ -547,24 +547,38 @@ def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
     модель, і його помилка не має ламати IDE, а зациклення — вішати агента.
     """
     from . import guardian_sandbox, endpoint_security
-    from .skill_security import custom_code_findings, MAX_SKILL_BYTES
+    from .skill_security import custom_code_findings, restricted_custom_code_findings, MAX_SKILL_BYTES
     import hashlib
     code = tool.code
-    findings = custom_code_findings(code) or endpoint_security.scan_findings(code)
+    findings = custom_code_findings(code)
     if findings:
         return False, "Guardian: custom tool blocked (" + ", ".join(findings) + ")."
+    endpoint = endpoint_security.scan_findings(code)
+    restricted = endpoint == ("amsi-unavailable",)
+    if endpoint and not restricted:
+        return False, "Guardian: custom tool blocked (" + ", ".join(endpoint) + ")."
+    if restricted:
+        findings = restricted_custom_code_findings(code)
+        if findings:
+            return False, "Guardian Native restricted: blocked (" + ", ".join(findings) + ")."
     if not tool.enabled or not callable(review):
         return False, "Guardian: custom tool requires explicit human review."
-    payload = json.dumps({"code": code, "arguments": dict(arguments or {})},
-                         ensure_ascii=False)
-    if len(payload.encode("utf-8")) > MAX_SKILL_BYTES:
+    try:
+        payload = json.dumps({"code": code, "arguments": dict(arguments or {})},
+                             ensure_ascii=False, allow_nan=False)
+        raw = payload.encode("utf-8")
+    except (TypeError, ValueError, UnicodeError, RecursionError, OverflowError):
+        return False, "Guardian: invalid custom tool payload."
+    if len(raw) > MAX_SKILL_BYTES:
         return False, "Guardian: custom tool payload too large for review."
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    snapshot = "SHA-256: " + digest + "\nIsolated container; no project mounts or network.\n\n" + payload
+    digest = hashlib.sha256(raw).hexdigest()
+    mode = ("Guardian Native restricted: AMSI unavailable; static subset, not antivirus. / "
+            "AMSI недоступний; обмежений статичний аналіз, не антивірус.\n" if restricted else "")
+    snapshot = mode + "SHA-256: " + digest + "\nIsolated container; no project mounts or network.\n\n" + payload
     try:
         approved = review(snapshot) is True
     except Exception:
         approved = False
     if not approved:
         return False, "Guardian: custom tool execution not approved."
-    return guardian_sandbox.run(payload.encode("utf-8"), timeout=timeout, stop=stop)
+    return guardian_sandbox.run(raw, timeout=timeout, stop=stop)

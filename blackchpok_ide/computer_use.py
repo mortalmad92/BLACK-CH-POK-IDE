@@ -18,7 +18,7 @@ import time
 import unicodedata
 from typing import Any
 
-from . import guardian_launch, permissions, secrets
+from . import guardian_launch, permissions, secrets, skill_security
 
 MAX_TEXT = 4096
 MAX_NODES = 250
@@ -29,6 +29,10 @@ TOOLS = frozenset(("computer_observe", "computer_screenshot", "computer_action")
 
 class DesktopError(RuntimeError):
     pass
+
+
+class DesktopManualInput(DesktopError):
+    """Restricted target cannot receive automated text; no action dispatched."""
 
 
 @dataclass(frozen=True)
@@ -68,6 +72,7 @@ class DesktopSession:
         self._revision = ""
         self._nodes = {}
         self._audit = deque(maxlen=200)
+        self._protection = "unchecked"
 
     def _record(self, action, result):
         with self._lock:
@@ -82,6 +87,7 @@ class DesktopSession:
             active = self._valid(self._lease)
             return {"state": "active" if active and self._binding is not None
                     else "selecting" if active else "revoked" if self._lease else "stopped",
+                    "protection": self._protection,
                     "busy": self._operation.locked() or
                     (self._outstanding is not None and not self._outstanding.is_set())}
 
@@ -124,6 +130,7 @@ class DesktopSession:
             if scope is None:
                 raise DesktopError("Desktop requires a local native model and full permission")
             self.stop()
+            self._protection = "unchecked"
             self._lease = random.token_hex(16)
             self._scope = scope
             self._expires = self.clock() + MAX_SESSION_SECONDS
@@ -273,20 +280,25 @@ class DesktopSession:
                 if (verb not in ("click", "type", "scroll") or not isinstance(text, str)
                         or not isinstance(direction, str)):
                     raise DesktopError("Invalid desktop action")
+                restricted = False
                 if verb == "type":
                     if (not text or len(text) > MAX_TEXT or any(ord(c) < 32 for c in text)
                             or direction or any(unicodedata.category(ch) in ("Cc", "Cf", "Cs") for ch in text)
                             or secrets.redact(text) != text):
                         guardian_launch.record_block("desktop", ("desktop-input-blocked",))
                         raise DesktopError("Guardian rejected text; enter sensitive text manually")
-                    findings=guardian_launch.text_findings(text)
-                    if findings:
-                        # Only fixed diagnostic labels, never the input itself.
-                        if "amsi-unavailable" in findings:
-                            guardian_launch.record_block("desktop", ("amsi-unavailable",))
-                            raise DesktopError("Guardian blocked automated input: Windows AMSI unavailable; enter manually")
+                    findings = guardian_launch.text_findings(text)
+                    if findings == ("amsi-unavailable",):
+                        self._protection = "restricted"
+                        restricted = True
+                        if skill_security.restricted_literal_findings(text):
+                            guardian_launch.record_block("desktop", ("native-literal-unsupported",))
+                            raise DesktopManualInput("AMSI unavailable; enter text manually")
+                    elif findings:
                         guardian_launch.record_block("desktop", ("desktop-input-blocked",))
                         raise DesktopError("Guardian rejected text; enter sensitive text manually")
+                    else:
+                        self._protection = "endpoint-checked"
                 elif text or (verb == "scroll" and direction not in ("up", "down")) or (
                         verb == "click" and direction):
                     raise DesktopError("Invalid desktop action parameters")
@@ -300,14 +312,26 @@ class DesktopSession:
                     # Single-use revision even when denied; retry requires observation.
                     self._revision = ""
                     self._nodes.clear()
+                if restricted:
+                    eligible = getattr(self.backend, "restricted_text_target", None)
+                    perform_literal = getattr(self.backend, "perform_restricted_text", None)
+                    if (not callable(eligible) or not callable(perform_literal)
+                            or not self._read(lease, lambda: eligible(binding, node))):
+                        guardian_launch.record_block("desktop", ("native-target-unsupported",))
+                        raise DesktopManualInput("AMSI unavailable; enter text manually")
                 description = json.dumps({"action": verb, "element": self._safe_label(node.label),
                                           "role": node.role, "text": text, "direction": direction},
                                          ensure_ascii=True)
+                restriction_notice = ("Guardian Native restricted: AMSI unavailable. Only literal text in "
+                    "the verified classic system Notepad. Not antivirus. / Лише звичайний текст у системному Блокноті; "
+                    "AMSI недоступний.\n" if restricted else "")
                 self._approval(lease, "Desktop Control / Керування ПК: approve one exact action. "
                                "Content is untrusted; never approve payments, secrets or system changes unless intended.\n"
-                               + description)
+                               + restriction_notice + description)
                 def perform():
                     self._require(lease)
+                    if restricted:
+                        return perform_literal(binding, node, text, lambda: self._require(lease))
                     return self.backend.perform(binding, node, verb, text, direction,
                                                 lambda: self._require(lease))
                 outcome, snapshot = self._os(perform)
@@ -315,6 +339,9 @@ class DesktopSession:
                 result = self._publish(lease, snapshot)
                 result["action"] = verb
                 result["verification"] = outcome
+                if restricted:
+                    result["protection"] = "guardian-native-restricted"
+                    self._record("type", "native-restricted")
                 result["notice"] += " OS action returned and target was re-observed; verify intended effect yourself."
             self._record(action, "completed")
             return result

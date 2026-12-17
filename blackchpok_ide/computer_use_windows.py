@@ -28,6 +28,7 @@ class Choice:
     executable: str
     title: str
     browser: bool
+    image_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -63,13 +64,14 @@ def _identity(hwnd):
         buffer = ctypes.create_unicode_buffer(size.value)
         if not query(int(handle), 0, buffer, ctypes.byref(size)):
             raise DesktopError("Cannot verify process identity")
-        exe = PureWindowsPath(buffer.value).name.lower()
+        image_path = str(PureWindowsPath(buffer.value))
+        exe = PureWindowsPath(image_path).name.lower()
     finally:
         handle.Close()
     if not exe or exe in BLOCKED:
         raise DesktopError("System, shell or credential windows are not eligible")
     return Choice(hwnd, pid, created, exe, win32gui.GetWindowText(hwnd)[:240],
-                  exe in BROWSERS)
+                  exe in BROWSERS, image_path)
 
 
 def choices():
@@ -98,8 +100,10 @@ def _rid(element):
 
 
 def _same_choice(old, now):
-    return (old.hwnd, old.pid, old.created, old.executable, old.browser) == (
-        now.hwnd, now.pid, now.created, now.executable, now.browser)
+    return (old.hwnd, old.pid, old.created, old.executable, old.browser,
+            PureWindowsPath(old.image_path)) == (
+        now.hwnd, now.pid, now.created, now.executable, now.browser,
+            PureWindowsPath(now.image_path))
 
 
 class WindowsBackend:
@@ -211,7 +215,28 @@ class WindowsBackend:
         self._root(binding)
         return Snapshot(tuple(node for node, _ in rows), complete)
 
-    def perform(self, binding, expected, action, text, direction, guard):
+    def restricted_text_target(self, binding, expected):
+        """Only the classic system editor, never browser, shell or unknown app."""
+        import win32api
+        import win32gui
+        current = _identity(binding.choice.hwnd)
+        system_editor = PureWindowsPath(win32api.GetSystemDirectory()) / "notepad.exe"
+        if (not _same_choice(binding.choice, current) or current.browser
+                or current.executable != "notepad.exe"
+                or not current.image_path or PureWindowsPath(current.image_path) != system_editor
+                or win32gui.GetClassName(current.hwnd) != "Notepad"
+                or expected.role != "Edit" or expected.password or not expected.enabled):
+            return False
+        self._root(binding)
+        return True
+
+    def perform_restricted_text(self, binding, expected, text, guard):
+        from .skill_security import restricted_literal_findings
+        if restricted_literal_findings(text):
+            raise DesktopError("Restricted literal text denied")
+        return self.perform(binding, expected, "type", text, "", guard, restricted=True)
+
+    def perform(self, binding, expected, action, text, direction, guard, *, restricted=False):
         rows, complete = self._walk(self._root(binding))
         matches = [(n, e) for n, e in rows if n.key == expected.key]
         if not complete or len(matches) != 1:
@@ -234,6 +259,8 @@ class WindowsBackend:
                 raise DesktopError("Only non-password editable ValuePattern is supported")
             if element.CurrentIsPassword:
                 raise DesktopError("Protected field")
+            if restricted and not self.restricted_text_target(binding, node):
+                raise DesktopError("Restricted editor identity changed")
             guard()
             wrap.iface_value.SetValue(text)
             outcome = ("value verified" if wrap.iface_value.CurrentValue == text

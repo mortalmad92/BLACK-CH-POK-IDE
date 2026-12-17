@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import base64
 import json
 from . import permissions, secrets
-from .computer_use import TOOLS, DesktopError, schemas
+from .computer_use import TOOLS, DesktopError, DesktopManualInput, schemas
 
 MAX_STEPS = 24
 MAX_REQUEST = 8192
@@ -91,6 +91,9 @@ def run(request, session, guard, ask, image, notify):
         guard()
         try:
             result = session.execute(name, args)
+        except DesktopManualInput:
+            notify(name, False)
+            return Outcome(False, "Guardian Native restricted: AMSI unavailable. Enter text manually in the selected window, then observe again. / Введіть текст вручну та повторіть спостереження.")
         except DesktopError:
             notify(name, False)
             raise DesktopTurnError("Desktop action not confirmed") from None

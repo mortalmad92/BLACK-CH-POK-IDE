@@ -275,6 +275,63 @@ def custom_code_findings(code: str) -> tuple[str, ...]:
     return tuple(sorted(findings))
 
 
+# Restricted fallback is not a malware verdict. Custom code is still run
+# exclusively inside the separately approved, bounded Guardian container.
+_RESTRICTED_CALLS = frozenset({"abs", "all", "any", "bool", "dict", "enumerate",
+                              "float", "int", "len", "list", "max", "min",
+                              "range", "round", "set", "sorted", "str", "sum",
+                              "tuple", "zip"})
+_RESTRICTED_AST = (ast.Module, ast.FunctionDef, ast.arguments, ast.arg,
+                   ast.Return, ast.Assign, ast.AnnAssign, ast.Expr, ast.Pass,
+                   ast.If, ast.IfExp, ast.For, ast.Break, ast.Continue,
+                   ast.ListComp, ast.SetComp, ast.DictComp, ast.comprehension,
+                   ast.Name, ast.Constant, ast.List, ast.Tuple, ast.Dict,
+                   ast.Set, ast.Subscript, ast.Slice, ast.Call, ast.keyword,
+                   ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare,
+                   ast.operator, ast.unaryop, ast.boolop, ast.cmpop, ast.expr_context)
+
+
+def restricted_custom_code_findings(code: str) -> tuple[str, ...]:
+    """Admit a small data-processing subset, never arbitrary host code."""
+    findings = custom_code_findings(code)
+    if findings:
+        return findings
+    try:
+        tree = ast.parse(code)
+        if (len(tree.body) != 1 or type(tree.body[0]) is not ast.FunctionDef
+                or tree.body[0].name != "run" or tree.body[0].decorator_list):
+            return ("native-restricted-entrypoint",)
+        nodes = list(ast.walk(tree))
+        if len(nodes) > 2048:
+            return ("native-restricted-complexity",)
+        for node in nodes:
+            if not isinstance(node, _RESTRICTED_AST):
+                return ("native-restricted-syntax",)
+            if isinstance(node, ast.FunctionDef) and node is not tree.body[0]:
+                return ("native-restricted-entrypoint",)
+            if isinstance(node, (ast.Name, ast.arg)):
+                name = node.id if isinstance(node, ast.Name) else node.arg
+                if "__" in name:
+                    return ("native-restricted-name",)
+            if isinstance(node, ast.Call) and (
+                    not isinstance(node.func, ast.Name) or node.func.id not in _RESTRICTED_CALLS):
+                return ("native-restricted-call",)
+        return ()
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return ("native-restricted-invalid",)
+
+
+def restricted_literal_findings(text: str) -> tuple[str, ...]:
+    """Small literal-only alphabet for the trusted classic text-editor route."""
+    if (type(text) is not str or not text.strip() or len(text) > 256
+            or unicodedata.normalize("NFKC", text) != text):
+        return ("native-literal-invalid",)
+    if any(ch not in " .,!?-" and unicodedata.category(ch) not in
+           ("Lu", "Ll", "Lt", "Lm", "Lo", "Nd") for ch in text):
+        return ("native-literal-unsupported",)
+    return command_findings(text)
+
+
 # A skill is a bundle, not only its entry document. Executable and opaque
 # attachments are denied until a separately contained execution policy exists.
 _TEXT_ATTACHMENTS = frozenset({".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".csv"})

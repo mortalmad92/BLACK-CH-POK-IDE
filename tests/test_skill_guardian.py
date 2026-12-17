@@ -276,6 +276,39 @@ class GuardianTests(unittest.TestCase):
                                                 review=lambda _: True)[0])
                 runner.assert_not_called()
 
+    def test_native_restricted_custom_tool_requires_review_and_isolated_dispatch(self):
+        from blackchpok_ide.extensions import CustomTool, run_custom_tool
+        from blackchpok_ide import endpoint_security
+        tool = CustomTool(name="fixture", code="def run(**kwargs):\n    return sum([1, 2, 3])")
+        with patch.object(endpoint_security, "scan_findings", return_value=("amsi-unavailable",)), \
+                patch("blackchpok_ide.guardian_sandbox.run", return_value=(True, "6")) as sandbox:
+            self.assertFalse(run_custom_tool(tool, review=lambda _: False)[0])
+            sandbox.assert_not_called()
+            def approve(snapshot):
+                self.assertIn("Guardian Native restricted", snapshot)
+                self.assertIn("SHA-256:", snapshot)
+                return True
+            self.assertEqual(run_custom_tool(tool, review=approve), (True, "6"))
+            sandbox.assert_called_once()
+
+    def test_native_restricted_code_rejects_dynamic_operations_and_endpoint_denial(self):
+        from blackchpok_ide.extensions import CustomTool, run_custom_tool
+        from blackchpok_ide import endpoint_security
+        for code in ("import os\ndef run(**kwargs):\n    return 1",
+                     "def run(**kwargs):\n    return kwargs.get('x')",
+                     "def run(**kwargs):\n    return open('fixture')"):
+            with patch.object(endpoint_security, "scan_findings", return_value=("amsi-unavailable",)), \
+                    patch("blackchpok_ide.guardian_sandbox.run") as sandbox:
+                self.assertFalse(run_custom_tool(CustomTool(name="fixture", code=code),
+                                                 review=lambda _: True)[0])
+                sandbox.assert_not_called()
+        for finding in ("amsi-malware", "amsi-admin-block", "amsi-suspicious", "amsi-invalid-input"):
+            with patch.object(endpoint_security, "scan_findings", return_value=(finding,)), \
+                    patch("blackchpok_ide.guardian_sandbox.run") as sandbox:
+                self.assertFalse(run_custom_tool(CustomTool(name="fixture", code="def run(**kwargs):\n    return 1"),
+                                                 review=lambda _: True)[0])
+                sandbox.assert_not_called()
+
     def test_no_sandbox_configuration_means_no_host_fallback(self):
         from blackchpok_ide import guardian_sandbox
         with patch.object(guardian_sandbox, "_CONFIG", ("", "", "")), patch("subprocess.run") as spawn:
