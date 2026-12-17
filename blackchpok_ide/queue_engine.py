@@ -1211,7 +1211,7 @@ class TaskQueue:
             return False
 
     def next_recovery(self, *, chat_id: str) -> Optional[QueueTask]:
-        """Only a user-requeued, journal-bound recovery may cross the fence."""
+        """Only explicitly retried or verified empty-journal recovery may cross the fence."""
         with self._save_lock:
             self._hot_sync_disk()
             if not chat_id or self.paused or self.running_id or self._storage_fault:
@@ -1506,8 +1506,14 @@ class TaskQueue:
                 task.add_history("requeue", "повернено в чергу: старт не відбувся")
                 self._changed()
             else:
+                # Distinguish a vanished worker from an explicit user pause.
+                # An empty durable journal is still required before auto-retry.
                 task.recovery_required = True
-                self.mark_paused(task.id)
+                task.status = PAUSED
+                task.finished_at = time.time()
+                task.current_step = ""
+                task.add_history("interrupted", "Worker completion was not observed")
+                self._changed(strict=True)
         return task
 
     def move(self, task_id: str, delta: int) -> bool:

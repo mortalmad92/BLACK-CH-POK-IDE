@@ -266,6 +266,22 @@ class OperationDispatchBindingTests(unittest.TestCase):
         self.assertEqual(context.chat_id, "one")
         self.assertEqual(context.workspace, self.workspace.resolve())
 
+    def test_direct_dispatch_cannot_escape_active_autonomous_scope(self):
+        from blackchpok_ide import autonomous, queue_engine as q
+        engine = self.window.autonomous_engine
+        engine.chat_id = "foreign"
+        ok, reason = engine.start(self.workspace)
+        self.assertTrue(ok, reason)
+        self.assertIsNone(self.window.executor.start(self.task))
+        self.window.chat._send.assert_not_called()
+        self.assertEqual(self.task.status, q.PENDING)
+        self.assertEqual(self.task.operation_scope, "")
+        engine.chat_id = "one"
+        engine.state = autonomous.STATE_STOPPING
+        self.assertIsNone(self.window.executor.start(self.task))
+        self.window.chat._send.assert_not_called()
+        self.assertEqual(self.task.status, q.PENDING)
+
     def test_old_callback_cannot_complete_or_overwrite_new_dispatch(self):
         from blackchpok_ide.main_window import BlackChpokIDE
 

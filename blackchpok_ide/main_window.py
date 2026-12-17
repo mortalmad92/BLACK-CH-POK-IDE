@@ -6515,6 +6515,11 @@ class BlackChpokIDE(tk.Tk):
             return False
         if self.agent.busy:
             return False
+        engine = self.autonomous_engine
+        if engine.active and (engine.state != autonomous.STATE_RUNNING
+                or not engine.matches_scope(owner, self.settings.workspace)):
+            self.set_status("Автономний режим: запуск поза дозволеним сеансом заблоковано.")
+            return False
         if task.recovery_required and not task.operation_scope:
             self._pause_operation_task(task, i18n.tr("operation.legacy_recovery_unavailable"))
             return False
@@ -6531,8 +6536,8 @@ class BlackChpokIDE(tk.Tk):
         try:
             operation_context = self.task_queue.prepare_operation_context(
                 task.id, Path(self.settings.workspace), chat_id=owner or self._active_chat_id(),
-                unattended=self.autonomous_engine.state == autonomous.STATE_RUNNING
-                and self.autonomous_engine.matches_scope(owner, self.settings.workspace))
+                unattended=engine.state == autonomous.STATE_RUNNING
+                and engine.matches_scope(owner, self.settings.workspace))
         except Exception as exc:
             message = i18n.tr("operation.binding_mismatch" if isinstance(exc, ValueError)
                               else "operation.storage_unavailable")
@@ -6841,6 +6846,7 @@ class BlackChpokIDE(tk.Tk):
             # Заміряно ``tools/check_stability.py``: прогін 3 із 3 завмер
             # на 150 с із «active 1, pending 5».
             if (running_task is not None and not self.agent.busy
+                    and not self._agent_working()
                     and self.executor.current_id
                     and self.executor.current_id == running_task.id):
                 started = float(running_task.started_at or 0.0)
@@ -6851,7 +6857,7 @@ class BlackChpokIDE(tk.Tk):
                     self.executor.current_id = ""
                     self._plan_step_active = False
                     self._running_task_id = ""
-            if running_task is not None and not self.agent.busy:
+            if running_task is not None and not self.agent.busy and not self._agent_working():
                 started = float(running_task.started_at or 0.0)
                 stale_for = (now - started) if started else 0.0
                 if stale_for > self.STALE_STEP_SECONDS:

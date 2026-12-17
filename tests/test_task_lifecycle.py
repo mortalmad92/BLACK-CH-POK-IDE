@@ -531,6 +531,35 @@ class QueueOperationContextTests(unittest.TestCase):
             chat_id="one", workspace=self.workspace))
         self.assertEqual(again.get(self.task.id).status, q.PAUSED)
 
+    def test_stale_worker_recovery_requires_empty_journal_and_not_user_pause(self):
+        from blackchpok_ide import queue_engine as q
+        from blackchpok_ide.task_operations import TaskOperationSession
+        self.queue.mark_running(self.task.id)
+        context = self.prepare()
+        with TaskOperationSession(context):
+            pass
+        self.queue.requeue_running()
+        self.assertEqual(self.task.status, q.PAUSED)
+        self.assertTrue(self.queue.admit_empty_journal_recovery(
+            chat_id="one", workspace=self.workspace))
+        self.queue.mark_running(self.task.id)
+        self.queue.mark_paused(self.task.id)
+        self.assertFalse(self.queue.admit_empty_journal_recovery(
+            chat_id="one", workspace=self.workspace))
+
+    def test_stale_worker_with_claimed_effect_stays_paused(self):
+        from blackchpok_ide import queue_engine as q
+        from blackchpok_ide.task_operations import TaskOperationSession
+        self.queue.mark_running(self.task.id)
+        context = self.prepare()
+        with TaskOperationSession(context) as journal:
+            journal.begin("write_file", {"path": "a.txt", "content": "fixture"})
+        self.queue.requeue_running()
+        self.assertFalse(self.queue.admit_empty_journal_recovery(
+            chat_id="one", workspace=self.workspace))
+        self.assertEqual(self.task.status, q.PAUSED)
+        self.assertTrue(self.task.recovery_required)
+
     def test_unattended_capabilities_are_explicit_and_local(self):
         from blackchpok_ide import permissions
         self.assertTrue({"read_file", "edit_file", "python_check", "git_branches"}
