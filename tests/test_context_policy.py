@@ -254,6 +254,29 @@ class MemoryRecallTests(unittest.TestCase):
         self.assertTrue(snap.tokens_exact)
         self.assertGreater(snap.dropped, 0)
 
+    def test_archive_scope_is_stable_and_legacy_fallback_never_injects_history(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace as NS
+        from blackchpok_ide.memory_bridge import MemoryBridge, chat_archive_scope, ARCHIVE_PREFIX
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            other = root / "other"
+            other.mkdir()
+            scope = chat_archive_scope("chat-a", root)
+            self.assertTrue(scope.startswith("chat-v1:"))
+            self.assertEqual(scope, chat_archive_scope("chat-a", str(root)))
+            self.assertNotEqual(scope, chat_archive_scope("chat-b", root))
+            self.assertNotEqual(scope, chat_archive_scope("chat-a", other))
+            self.assertEqual(chat_archive_scope("", root), "")
+            rows = [{"memory": {"kind": "fact", "content": "migration current configuration"}},
+                    {"memory": {"kind": "task", "content": ARCHIVE_PREFIX + ". migration private fixture",
+                                "task": scope}}]
+            bridge = MemoryBridge(NS(search=lambda *a, **kw: {"hits": rows}))
+            snapshot = bridge.snapshot("migration configuration")
+            self.assertEqual(len(snapshot.memories), 1)
+            self.assertNotIn("private fixture", snapshot.prompt_block())
+
     def test_constraint_search_adapter_cannot_elevate_facts(self):
         from types import SimpleNamespace as NS
         from blackchpok_ide.memory_bridge import MemoryBridge

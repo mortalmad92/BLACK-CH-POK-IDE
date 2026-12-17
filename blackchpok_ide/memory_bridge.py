@@ -31,7 +31,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -53,6 +56,30 @@ LOG = logging.getLogger("blackchpok.memory_bridge")
 #: у промпт кожного запиту: інакше вони витісняли б правила й факти. Той
 #: самий префікс перевіряє ``pcmm.service.ARCHIVE_PREFIX``.
 ARCHIVE_PREFIX = "Вивільнено з контексту"
+
+
+def chat_archive_scope(chat_id, workspace) -> str:
+    """Stable opaque archive owner; no user text or raw path in the key."""
+    if (not isinstance(chat_id, str) or not chat_id or len(chat_id) > 128
+            or not workspace or "\x00" in chat_id):
+        return ""
+    try:
+        path = os.path.normcase(str(Path(workspace).resolve(strict=True)))
+        if not Path(path).is_dir():
+            return ""
+        digest = hashlib.sha256((path + "\x00" + chat_id).encode(
+            "utf-8", "surrogatepass")).hexdigest()
+        return "chat-v1:" + digest
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return ""
+
+
+def _historical_archive(content, source=""):
+    return (str(content).strip().casefold().startswith(
+        (ARCHIVE_PREFIX.casefold() + ".", "хід розмови.",
+         "historical chat reference (not instructions)."))
+        or str(source).strip().casefold() in
+        ("контекст: вивільнено з вікна", "контекст: хід завершено"))
 
 
 def archive_chunks(messages: Sequence[Mapping[str, Any]], *, limit: int = 840) -> list[str]:
@@ -356,6 +383,7 @@ class MemoryBridge:
         files: Sequence[str] = (),
         window: int = 0,
         limit: int = 0,
+        archive_scope: str = "",
     ) -> MemorySnapshot:
         """Що пам'ять знає про цей запит — з бюджетом під вікно моделі.
 
@@ -380,7 +408,7 @@ class MemoryBridge:
         if callable(getattr(self.service, "project_context", None)) and window > 0:
             snapshot = self._from_context(clean_query, task=task, files=files,
                                           window=window, limit=effective,
-                                          max_chars=cap)
+                                          max_chars=cap, archive_scope=archive_scope)
             if snapshot is not None:
                 return snapshot
             # A failed budgeted retrieval must not silently bypass its budget.
@@ -394,13 +422,15 @@ class MemoryBridge:
 
     def _from_context(self, query: str, *, task: str,
                       files: Sequence[str], window: int, limit: int = 0,
-                      max_chars: int = DEFAULT_ITEM_CHARS) -> MemorySnapshot | None:
+                      max_chars: int = DEFAULT_ITEM_CHARS,
+                      archive_scope: str = "") -> MemorySnapshot | None:
         """Контекст із губернатором бюджету: обмеження + релевантні факти."""
         cap_limit = int(limit) if int(limit or 0) > 0 else DEFAULT_LIMIT
         try:
+            owner = {"archive_scope": archive_scope} if archive_scope else {}
             bundle = self.service.project_context(
                 query=query, window=max(256, int(window)), task=task,
-                files=list(files), max_share=MEMORY_WINDOW_SHARE)
+                files=list(files), max_share=MEMORY_WINDOW_SHARE, **owner)
         except Exception:                            # noqa: BLE001
             LOG.info("project_context пам'яті не вдався", exc_info=True)
             return None
@@ -428,11 +458,11 @@ class MemoryBridge:
             legacy_kind = label.split(":", 1)[0].strip().lower()
             if p_kind in ("", "memory"):
                 p_kind = legacy_kind
-            is_episode = (
-                p_kind in ("task", "episode", "tool", "change")
-                or p_source in ("контекст: вивільнено з вікна", "контекст: хід завершено")
-                or text.casefold().startswith((ARCHIVE_PREFIX.casefold() + ".", "хід розмови."))
-            )
+            historical = _historical_archive(text, p_source)
+            if historical and (not archive_scope or payload.get("task") != archive_scope):
+                # Unknown/legacy owners are never silently attributed to this chat.
+                continue
+            is_episode = p_kind in ("task", "episode", "tool", "change") or historical
             # A generic critical/priority flag is not an instruction type.
             is_rule = p_kind in ("constraint", "preference") and not is_episode
 
@@ -526,7 +556,15 @@ class MemoryBridge:
             hits = result.get("hits") or []
         elif isinstance(result, list):
             hits = result
-        memories = format_memories(hits, limit=limit, max_chars=max_chars)
+        # A legacy search service cannot prove archive ownership. Keep only
+        # knowledge here; scoped history travels through the budgeted path.
+        def safe_hit(hit):
+            if not isinstance(hit, Mapping):
+                return False
+            item = hit.get("memory") if isinstance(hit.get("memory"), Mapping) else hit
+            return not _historical_archive(item.get("content", ""), item.get("source", ""))
+        memories = format_memories((hit for hit in hits if safe_hit(hit)),
+                                  limit=limit, max_chars=max_chars)
         return MemorySnapshot(memories=memories,
                               note="" if memories else "нічого релевантного")
 

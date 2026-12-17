@@ -520,6 +520,30 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
                     service.archive_many([first, second], task="chat-c")
             self.assertEqual(service.repository.count(), 3)
 
+    def test_same_chat_archive_recall_fences_owner_before_ranking(self):
+        from blackchpok_ide.memory_bridge import MemoryBridge, chat_archive_scope
+        from blackchpok_ide.pcmm.service import Neuromesh, ARCHIVE_PREFIX
+        root = self.path.parent
+        owner = chat_archive_scope("chat-a", root)
+        foreign = chat_archive_scope("chat-b", root)
+        with closing(Neuromesh(self.path.with_name("scoped-archive.db"))) as service:
+            service.archive_many([ARCHIVE_PREFIX + ". migration accepted early fixture"], task=owner)
+            for index in range(70):
+                service.archive_many([ARCHIVE_PREFIX + f". migration foreign fixture {index}"], task=foreign)
+            service.archive_many([ARCHIVE_PREFIX + ". migration legacy fixture"], task="migration")
+            hits = service.retriever.chat_archive("migration", owner)
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0].memory.task, owner)
+            self.assertEqual(service.retriever.chat_archive("migration", "migration"), [])
+            bridge = MemoryBridge(service)
+            snap = bridge.snapshot("migration", window=8192, archive_scope=owner)
+            self.assertIn("accepted early fixture", snap.prompt_block())
+            self.assertNotIn("foreign fixture", snap.prompt_block())
+            self.assertNotIn("legacy fixture", snap.prompt_block())
+            self.assertEqual(snap.memories, [])
+            self.assertEqual(len(snap.episodes), 1)
+            self.assertNotIn("accepted early fixture", bridge.snapshot("migration", window=8192).prompt_block())
+
     def test_archive_native_embeddings_are_batched_and_optional(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

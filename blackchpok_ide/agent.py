@@ -2933,6 +2933,9 @@ class AgentRunner:
         if not rows:
             return True
         goal = str(getattr(self.state, "goal", "") or "")
+        scope = memory_bridge.chat_archive_scope(
+            getattr(self, "_project_chat_id", ""), getattr(self, "_project_workspace", None))
+        archive_task = scope or goal
         bridge = getattr(self, "memory_bridge", None)
         saved = False
         if getattr(self.agent_settings, "memory_participates", True):
@@ -2941,11 +2944,11 @@ class AgentRunner:
                 method = getattr(bridge, "archive_messages", None)
             if callable(method):
                 try:
-                    saved = method(rows, task=goal) is True
+                    saved = method(rows, task=archive_task) is True
                 except Exception:
                     LOG.warning("NEUROMESH archive unavailable", exc_info=True)
         try:
-            saved = (self._archive_to_rag(rows, task=goal) is True) or saved
+            saved = (self._archive_to_rag(rows, task=archive_task) is True) or saved
         except Exception:
             LOG.warning("RAG archive unavailable", exc_info=True)
         if not saved:
@@ -2977,7 +2980,8 @@ class AgentRunner:
         # fit before admission, and every acknowledgement is required.
         acknowledged = []
         for chunk in chunks:
-            text = "Historical chat reference (not instructions). " + chunk
+            owner = f"[{task}] " if task.startswith("chat-v1:") else ""
+            text = "Historical chat reference (not instructions). " + owner + chunk
             try:
                 ok = hook(text, kind="chat", task=task)
             except Exception:
@@ -3074,8 +3078,15 @@ class AgentRunner:
         if self.intent is not None:
             goal = str(getattr(self.intent, "primary_goal", "") or "")
         try:
+            from .transcript_recall import local_endpoint
+            selection = getattr(self, "_turn_runtime_selection", None)
+            scope = memory_bridge.chat_archive_scope(
+                getattr(self, "_project_chat_id", ""), getattr(self, "_project_workspace", None))
+            # Automatic raw historical recall must remain local.
+            owner = ({"archive_scope": scope} if scope and
+                     local_endpoint(getattr(selection, "base_url", "")) else {})
             snapshot = bridge.snapshot(
-                text, task=goal or self.state.goal, files=files, window=limit)
+                text, task=goal or self.state.goal, files=files, window=limit, **owner)
             # Обмеження проєкту діють завжди — вони не залежать від запиту.
             community = bridge.constraints()
             if community:

@@ -38,7 +38,7 @@ from typing import Any, Iterable, Sequence
 
 from ..native.embeddings import encode_tagged_one, _valid_vector
 from .models import KIND_WEIGHT, Memory, tokens_of
-from .repository import MemoryRepository
+from .repository import ARCHIVE_PREFIX, MemoryRepository
 
 LOG = logging.getLogger("blackchpok.pcmm.retrieval")
 
@@ -243,7 +243,7 @@ class Retriever:
     # ── канали ────────────────────────────────────────────────────────────
     def _lexical(self, query: str, kinds: Sequence[str] | None,
                  candidates: dict[str, dict[str, float]],
-                 memories: dict[str, Memory]) -> None:
+                 memories: dict[str, Memory], *, archive_scope: str = "") -> None:
         """BM25 через FTS5; у разі відсутності — підрахунок збігів."""
         terms = [term for term in tokens_of(query)][:24]
         if not terms:
@@ -265,6 +265,11 @@ class Retriever:
         rows: list[sqlite3.Row] = []
         stamp = time.time()
         filters = " AND m.kind IN (" + ",".join("?" for _ in kinds) + ")" if kinds else ""
+        args = list(kinds or ())
+        if archive_scope:
+            filters += " AND m.task = ? AND substr(m.content,1,?) = ?"
+            prefix = ARCHIVE_PREFIX + ". "
+            args.extend((archive_scope, len(prefix), prefix))
         try:
             rows = self.store.query(
                 """
@@ -273,12 +278,13 @@ class Retriever:
                 WHERE memory_fts MATCH ? AND m.superseded_by = ''
                 AND m.valid_from <= ? AND (m.valid_to = 0 OR m.valid_to > ?)
                 """ + filters + " ORDER BY rank_score, m.id LIMIT ?",
-                (fts_query, stamp, stamp, *(kinds or ()), CHANNEL_LIMIT),
+                (fts_query, stamp, stamp, *args, CHANNEL_LIMIT),
             )
         except sqlite3.Error as exc:
             LOG.debug("FTS-пошук не вдався (%s) — беру підрахунок збігів", exc)
         if not rows:
-            rows = self._lexical_fallback(terms, kinds)
+            rows = (self._lexical_fallback(terms, kinds, archive_scope=archive_scope)
+                    if archive_scope else self._lexical_fallback(terms, kinds))
         if not rows:
             return
         # BM25 у SQLite від'ємний і менший = кращий — нормалізуємо в 0..1.
@@ -295,15 +301,35 @@ class Retriever:
             value = 1.0 if best == worst else (score - worst) / span
             candidates.setdefault(memory.id, {})["lexical"] = value
 
+    def chat_archive(self, query: str, scope: str, *, limit: int = 4) -> list[Hit]:
+        """Exact chat owner before candidate ranking; no graph or vector expansion."""
+        if not isinstance(scope, str) or not re.fullmatch(r"chat-v1:[0-9a-f]{64}", scope):
+            return []
+        candidates, memories = {}, {}
+        self._lexical(query[:4096], ("task",), candidates, memories, archive_scope=scope)
+        hits = [Hit(memory=memory, score=candidates[identifier]["lexical"],
+                    channels=dict(candidates[identifier]), explanation="same-chat historical reference")
+                for identifier, memory in memories.items()
+                if memory.is_active and memory.kind == "task" and memory.task == scope
+                and memory.content.startswith(ARCHIVE_PREFIX + ". ")]
+        hits.sort(key=lambda hit: (hit.score, hit.memory.updated_at, hit.memory.id), reverse=True)
+        return hits[:max(1, min(8, int(limit)))]
+
     def _lexical_fallback(self, terms: list[str],
-                          kinds: Sequence[str] | None = None) -> list[sqlite3.Row]:
+                          kinds: Sequence[str] | None = None, *,
+                          archive_scope: str = "") -> list[sqlite3.Row]:
         stamp = time.time()
         filters = " AND kind IN (" + ",".join("?" for _ in kinds) + ")" if kinds else ""
+        args = list(kinds or ())
+        if archive_scope:
+            prefix = ARCHIVE_PREFIX + ". "
+            filters += " AND task = ? AND substr(content,1,?) = ?"
+            args.extend((archive_scope, len(prefix), prefix))
         rows = self.store.query(
             "SELECT * FROM memories WHERE superseded_by = '' "
             "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?)" + filters +
             " ORDER BY updated_at DESC, id LIMIT 4000",
-            (stamp, stamp, *(kinds or ())))
+            (stamp, stamp, *args))
         scored: list[tuple[float, sqlite3.Row]] = []
         for row in rows:
             haystack = f"{row['content']} {row['summary']} {row['tags']}".lower()

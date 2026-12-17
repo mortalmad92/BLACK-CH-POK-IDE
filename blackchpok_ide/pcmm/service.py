@@ -421,7 +421,8 @@ class Neuromesh:
     def project_context(self, *, query: str, window: int, task: str = "",
                         files: Sequence[str] = (),
                         kinds: Sequence[str] | None = None,
-                        max_share: float = MEMORY_WINDOW_SHARE) -> ContextBundle:
+                        max_share: float = MEMORY_WINDOW_SHARE,
+                        archive_scope: str = "") -> ContextBundle:
         """Зібрати контекст зі спогадів під бюджет вікна моделі.
 
         ``kinds`` типово — :data:`PROMPT_KINDS`, тобто ЗНАННЯ без журналу
@@ -434,11 +435,12 @@ class Neuromesh:
         # Do not let restore split these across two database generations.
         with self._lock:
             return self._project_context(query=query, window=window, task=task,
-                                         files=files, kinds=kinds, max_share=max_share)
+                                         files=files, kinds=kinds, max_share=max_share,
+                                         archive_scope=archive_scope)
 
     def _project_context(self, *, query: str, window: int, task: str,
                          files: Sequence[str], kinds: Sequence[str] | None,
-                         max_share: float) -> ContextBundle:
+                         max_share: float, archive_scope: str = "") -> ContextBundle:
         governor = self.governor()
         policy = choose_policy(query, vectors_ready=self.retriever.vectors_ready)
         # ``None`` — типове значення «лише знання»; ``()`` — «усе».
@@ -497,6 +499,12 @@ class Neuromesh:
                 continue
             pieces.append(BudgetGovernor.memory_piece(
                 hit.memory, score=hit.score * 0.8, reason=hit.explanation))
+        if archive_scope:
+            for hit in self.retriever.chat_archive(query, archive_scope, limit=4):
+                # This is untrusted evidence, never a critical rule or fact.
+                pieces.append(BudgetGovernor.memory_piece(
+                    hit.memory, score=min(0.45, hit.score * 0.45),
+                    reason=hit.explanation))
         report = governor.fit(pieces, window=window, max_share=max_share)
         # Скільки токенів зекономлено: те, що не влізло, не пішло в промпт.
         saved = sum(piece.tokens for piece in report.dropped)
