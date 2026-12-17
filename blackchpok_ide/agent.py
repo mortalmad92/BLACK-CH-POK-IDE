@@ -985,6 +985,80 @@ class AgentSession:
         rows.reverse()
         return rows
 
+    def _model_history(self) -> list[dict[str, Any]]:
+        """Project repeated read evidence without modifying canonical history.
+
+        Only exact, complete successful observations in the same user turn
+        qualify. Keep the first visible full result, preserve every tool call
+        and outcome, and rebuild references after each eviction. Never reuse
+        execution results or replace mutation/failure/partial evidence.
+        """
+        import hashlib
+        eligible = {"read_file", "search_text", "rag_search", "rag_read",
+                    "memory_search", "memory_recall"}
+        seen = {}
+        calls = {}
+        projected = []
+        for message in self.messages:
+            role = message.get("role")
+            if role == "user":
+                seen.clear()
+                calls.clear()
+            elif role == "assistant":
+                for call in message.get("tool_calls") or ():
+                    if not isinstance(call, dict):
+                        continue
+                    function = call.get("function")
+                    call_id = call.get("id")
+                    if isinstance(call_id, str) and isinstance(function, dict):
+                        calls[call_id] = function
+            elif role == "tool":
+                call_id = message.get("tool_call_id")
+                name = message.get("name")
+                body = message.get("content")
+                call = calls.pop(call_id, None) if isinstance(call_id, str) else None
+                if (name in eligible and isinstance(body, str) and len(body) >= 320
+                        and call is not None and call.get("name") == name):
+                    payload = tool_protocol.decode(body)
+                    if (payload is not None and payload.get("ok") is True
+                            and payload.get("tool") == name
+                            and payload.get("call_id") == call_id
+                            and payload.get("truncated") is False
+                            and payload.get("rejected") is False
+                            and payload.get("retryable") is False
+                            and payload.get("cached") is False
+                            and payload.get("code") == "ok"):
+                        try:
+                            args = call.get("arguments")
+                            if isinstance(args, str):
+                                args = json.loads(args)
+                            if not isinstance(args, dict):
+                                raise ValueError("Invalid read arguments")
+                            if name == "read_file" and not tool_protocol.historical_revision(payload):
+                                raise ValueError("Missing file revision")
+                            identity = json.dumps(
+                                [name, args, payload["output"], payload.get("details")],
+                                ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+                            key = hashlib.sha256(identity.encode("ascii")).digest()
+                        except (ValueError, TypeError, RecursionError):
+                            key = None
+                        if key is not None:
+                            anchor = seen.get(key)
+                            if anchor is None:
+                                seen[key] = call_id
+                            else:
+                                compact = dict(payload)
+                                compact["output"] = (
+                                    "Exact same read evidence as earlier visible tool call "
+                                    + anchor + ". This call also succeeded; use the earlier "
+                                    "full output for content. This is not a new mutation.")
+                                encoded = tool_protocol.encode(compact, len(body))
+                                if len(encoded) < len(body):
+                                    projected.append(dict(message, content=encoded))
+                                    continue
+            projected.append(message)
+        return projected
+
     def trim(self) -> None:
         """Обмежити історію, лишивши системний промпт і останні обміни.
 
@@ -1022,7 +1096,7 @@ class AgentSession:
         budget = self._token_chars_budget()
         has_token_window = int(self.context_limit or 0) > 0
         limit = 10**9 if has_token_window else max(4000, self.settings.context_char_limit)
-        total = sum(len(str(m.get("content") or "")) for m in self.messages)
+        total = sum(len(str(m.get("content") or "")) for m in self._model_history())
         while (total > limit or self._estimate_tokens() > budget) and len(self.messages) > 4:
             # Ріжемо «блоком»: асистент із tool_calls і всі його результати.
             # Раніше різали рівно ``messages[1]``, і в історії лишався
@@ -1031,7 +1105,7 @@ class AgentSession:
             removed = self._drop_oldest_block()
             if not removed:
                 break
-            total -= removed
+            total = sum(len(str(m.get("content") or "")) for m in self._model_history())
         # Один величезний результат інструмента теж треба підрізати: інакше
         # він сам перевищує вікно, скільки б історії ми не викинули.
         self._clip_tool_results()
@@ -1206,7 +1280,7 @@ class AgentSession:
         запит, і без нього стискання недораховувало його токени.
         """
         total = 0
-        messages=[self.system_message(),*self.messages]
+        messages=[self.system_message(),*self._model_history()]
         tail=self.context_tail()
         if tail is not None:
             messages.append(tail)
@@ -1336,7 +1410,7 @@ class AgentSession:
     def build(self) -> list[dict[str, Any]]:
         self._tail_message = None
         self.trim()
-        messages = [self.system_message(), *self.messages]
+        messages = [self.system_message(), *self._model_history()]
         # ── Хвіст контексту ПІСЛЯ історії ─────────────────────────────────
         # Мінливі блоки (підказки, екстра-промпт, хроніка) ідуть останнім
         # «system»-повідомленням: їхня зміна не ламає KV-префікс голови
@@ -2284,7 +2358,9 @@ class AgentRunner:
             last_user = self.session._tokens_in(
                 body if isinstance(body, str) else str(body or ""))
             break
-        for message in getattr(self.session, "messages", []) or ():
+        history = getattr(self.session, "_model_history", None)
+        rows = history() if callable(history) else getattr(self.session, "messages", [])
+        for message in rows or ():
             body = message.get("content")
             total += self.session._tokens_in(
                 body if isinstance(body, str) else str(body or ""))

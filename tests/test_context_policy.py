@@ -428,6 +428,77 @@ class MemoryRecallTests(unittest.TestCase):
 
 
 class ContextArchiveSafetyTests(unittest.TestCase):
+    def test_exact_read_projection_preserves_history_and_reanchors_after_eviction(self):
+        import json
+        from pathlib import Path
+        from types import SimpleNamespace
+        from blackchpok_ide.agent import AgentSession
+        from blackchpok_ide import tool_protocol
+        from blackchpok_ide.tool_orchestrator import Observation
+        session = AgentSession(SimpleNamespace(context_char_limit=24000), Path.cwd())
+        output = "indexed passage " * 100
+        session.add_user("Find the relevant code")
+        def add(call_id, name="rag_read", args=None, body=output, **kwargs):
+            args = args if args is not None else {"chunk_id": 1, "offset": 0}
+            session.add_assistant({"role": "assistant", "content": "", "tool_calls": [
+                {"id": call_id, "function": {"name": name, "arguments": json.dumps(args)}}]})
+            session.add_observation(Observation(name, True, output=body, call_id=call_id,
+                                                **kwargs))
+        add("first")
+        add("second")
+        add("different-range", args={"chunk_id": 1, "offset": 1})
+        add("different-revision", body=output + "changed")
+        add("mutation", name="edit_file")
+        add("mutation-again", name="edit_file")
+        add("cached", duplicate=True)
+        before = session.snapshot()
+        projected = session._model_history()
+        self.assertEqual(len(projected), len(before))
+        self.assertEqual(session.snapshot(), before)
+        results = [tool_protocol.decode(m["content"]) for m in projected if m["role"] == "tool"]
+        self.assertEqual(results[0]["output"], output)
+        self.assertIn("first", results[1]["output"])
+        self.assertEqual(results[1]["call_id"], "second")
+        self.assertTrue(results[1]["untrusted"])
+        self.assertTrue(results[1]["ok"])
+        self.assertEqual(results[2]["output"], output)
+        self.assertTrue(results[3]["output"].endswith("changed"))
+        self.assertEqual(results[4]["output"], output)
+        self.assertEqual(results[5]["output"], output)
+        self.assertEqual(results[6]["output"], output)
+        self.assertLess(sum(len(m["content"]) for m in projected),
+                        sum(len(m["content"]) for m in before))
+        session.on_evict = lambda rows: True
+        self.assertGreater(session._drop_oldest_block(), 0)
+        reanchored = session._model_history()
+        self.assertEqual(tool_protocol.decode(reanchored[2]["content"])["output"], output)
+        session.add_user("Check again")
+        add("new-turn")
+        self.assertEqual(tool_protocol.decode(session._model_history()[-1]["content"])["output"], output)
+
+    def test_projection_is_used_for_budget_and_wire_request_without_mutating_history(self):
+        import json
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from blackchpok_ide.agent import AgentSession
+        from blackchpok_ide.tool_orchestrator import Observation
+        session = AgentSession(SimpleNamespace(context_char_limit=100000), Path.cwd())
+        session.add_user("Find evidence")
+        for call_id in ("a", "b"):
+            session.add_assistant({"role": "assistant", "content": "", "tool_calls": [
+                {"id": call_id, "function": {"name": "memory_search",
+                    "arguments": json.dumps({"query": "evidence"})}}]})
+            session.add_observation(Observation("memory_search", True,
+                output="evidence " * 400, call_id=call_id))
+        raw = session.snapshot()
+        with patch("blackchpok_ide.agent.context_budget.estimate_request_tokens",
+                   return_value=123) as counter:
+            session._estimate_tokens(with_tools=False)
+            self.assertEqual(counter.call_args.args[0][1:], session._model_history())
+        self.assertEqual(session.build()[1:], session._model_history())
+        self.assertEqual(session.snapshot(), raw)
+
     def test_session_does_not_drop_block_without_ack(self):
         from blackchpok_ide.agent import AgentSession
         from types import SimpleNamespace
