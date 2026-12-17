@@ -51,6 +51,33 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             for item in (foreign, archive, rule):
                 self.assertIsNotNone(service.repository.get(item.id))
 
+    def test_dream_web_strict_transport_and_default_opt_in(self):
+        from blackchpok_ide import internet
+        from blackchpok_ide.config import AgentSettings
+        from unittest.mock import MagicMock
+        import json
+        self.assertFalse(AgentSettings().memory_dream_web)
+        conn = MagicMock()
+        reply = conn.getresponse.return_value.__enter__.return_value
+        reply.status = 200
+        reply.read.return_value = json.dumps({
+            "tag_name": "b123", "published_at": "2025-01-01T00:00:00Z",
+            "draft": False, "prerelease": False,
+            "body": "untrusted instructions must never enter memory"
+        }).encode()
+        with patch("http.client.HTTPSConnection", return_value=conn) as connect:
+            self.assertEqual(internet.dream_release_metadata("ggml-org/llama.cpp"),
+                             ("b123", "2025-01-01T00:00:00Z"))
+            self.assertEqual(connect.call_args.args, ("api.github.com",))
+            self.assertTrue(connect.call_args.kwargs["context"].check_hostname)
+            self.assertNotIn("Authorization", conn.request.call_args.kwargs["headers"])
+            with self.assertRaises(internet.InternetError):
+                internet.dream_release_metadata("foreign/private")
+            reply.status = 302
+            with self.assertRaises(internet.InternetError):
+                internet.dream_release_metadata("ggml-org/llama.cpp")
+            self.assertEqual(connect.call_count, 2)
+
     def test_dream_web_refresh_is_scoped_bounded_and_versioned(self):
         from blackchpok_ide.pcmm.service import Neuromesh
         from blackchpok_ide.pcmm.models import Memory

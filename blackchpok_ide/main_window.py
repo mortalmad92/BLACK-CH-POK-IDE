@@ -6002,6 +6002,12 @@ class BlackChpokIDE(tk.Tk):
             try:
                 if not stopped() and dream_resources_available() and not stopped():
                     memory.dream_step(should_stop=stopped)
+                    def web_stopped():
+                        return stopped() or not getattr(self.settings.agent, "memory_dream_web", False)
+                    if (not web_stopped()
+                            and callable(getattr(memory, "dream_web_step", None))
+                            and dream_resources_available() and not web_stopped()):
+                        memory.dream_web_step(should_stop=web_stopped)
             except Exception:
                 LOG.debug("NEUROMESH idle association pass skipped", exc_info=True)
             finally:
