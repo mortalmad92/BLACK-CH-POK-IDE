@@ -103,6 +103,50 @@ class OperationDispatchTests(unittest.TestCase):
         self.assertEqual(result.details["operation_blocked"], "scope_mismatch")
         self.assertFalse((self.root / "notes.txt").exists())
 
+    def test_unattended_reads_and_wrappers_require_original_workspace(self):
+        self.runner._operation_context = replace(self.context, unattended=True)
+        other = self.root / "other"
+        other.mkdir()
+        for owner, field in ((self.runner, "workspace"), (self.runner.registry, "root")):
+            with self.subTest(field=field), patch.object(owner, field, other), \
+                    patch.object(self.runner, "_dispatch_tool") as dispatch:
+                for name, args in (
+                    ("read_file", {"path": "notes.txt"}),
+                    ("project_tree", {}),
+                    ("run_tool", {"name": "read_file", "arguments": {"path": "notes.txt"}}),
+                    ("write_file", {"path": "notes.txt", "content": "denied"}),
+                ):
+                    result = self.runner.call_tool(name, args)
+                    self.assertEqual(result.details["operation_blocked"], "scope_mismatch")
+                    self.assertTrue(result.details["not_executed"])
+                dispatch.assert_not_called()
+        self.assertEqual(self.runner._operation_session.summary()["confirmed"], 0)
+
+    def test_unattended_local_read_continues_after_denied_command_without_dialog(self):
+        self.runner._operation_context = replace(self.context, unattended=True)
+        self.runner.permission_mode = "unrestricted"
+        self.runner.agent_settings.confirm_commands = True
+        self.runner.registry.confirm_commands = True
+        guard = self.runner.registry.command_guard = Mock(return_value=True)
+        (self.root / "notes.txt").write_text("local fixture", encoding="utf-8")
+        result = self.runner.call_tool("run_command", {"command": "echo denied"})
+        self.assertEqual(result.code, "permission_denied")
+        self.assertTrue(result.details["not_executed"])
+        guard.assert_not_called()
+        read = self.runner.call_tool("read_file", {"path": "notes.txt"})
+        self.assertTrue(read.ok, read.output)
+        self.assertIn("local fixture", read.output)
+        self.assertEqual(self.runner._operation_session.summary()["confirmed"], 0)
+
+    def test_unattended_full_alias_cannot_write_outside_workspace(self):
+        self.runner._operation_context = replace(self.context, unattended=True)
+        self.runner.permission_mode = "unrestricted"
+        result = self.runner.call_tool("write_file", {
+            "path": "../outside.txt", "content": "denied"})
+        self.assertEqual(result.code, "permission_denied")
+        self.assertFalse((self.root.parent / "outside.txt").exists())
+        self.assertEqual(self.runner._operation_session.summary()["confirmed"], 0)
+
     def test_newer_file_is_not_overwritten_by_recorded_action(self):
         args = {"path": "notes.txt", "content": "first"}
         self.assertTrue(self.runner.call_tool("write_file", args).ok)

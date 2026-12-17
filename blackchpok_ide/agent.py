@@ -4209,6 +4209,20 @@ class AgentRunner:
             data = tool_specs.rename_aliases(data, {"path": {}})
         operation_context = getattr(self, "_operation_context", None)
         unattended = getattr(operation_context, "unattended", False) is True
+        if unattended:
+            # Reads and lazy wrappers must be bound to the same approved
+            # workspace as writes, before any registry or Guardian dispatch.
+            try:
+                approved_root = operation_context.workspace.resolve(strict=True)
+                scope_matches = (
+                    Path(self.workspace).resolve(strict=True) == approved_root
+                    and Path(self.registry.root).resolve(strict=True) == approved_root
+                    and approved_root.is_dir()
+                )
+            except (OSError, RuntimeError, TypeError, ValueError, AttributeError):
+                scope_matches = False
+            if not scope_matches:
+                return self._operation_blocked("scope_mismatch")
         if unattended and name not in permissions.UNATTENDED_TOOLS:
             return ToolResult(False,
                 "Unattended development: capability outside approved local scope. "
@@ -4269,7 +4283,8 @@ class AgentRunner:
                                   details={"not_executed": True, "guardian_blocked": True})
         decision = permissions.check_tool(
             name, data,
-            mode=(permissions.WORKSPACE if unattended and self.permission_mode == permissions.FULL
+            mode=(permissions.WORKSPACE if unattended and
+                  permissions.normalise_mode(self.permission_mode) == permissions.FULL
                   else self.permission_mode),
             root=self.workspace,
             confirm_commands=self.agent_settings.confirm_commands,
