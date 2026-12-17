@@ -134,6 +134,47 @@ class ContextArchiveSafetyTests(unittest.TestCase):
         self.assertGreater(session._drop_oldest_block(), 0)
         self.assertEqual(session.messages, original[1:])
 
+    def test_active_goal_survives_eviction_of_older_tool_batches(self):
+        from blackchpok_ide.agent import AgentSession
+        from types import SimpleNamespace
+        from pathlib import Path
+        session = AgentSession(SimpleNamespace(context_char_limit=24000), Path.cwd())
+        goal = {"role": "user", "content": "Do not change public APIs"}
+        first = {"role": "assistant", "content": "", "tool_calls": [{"id": "first"}]}
+        result = {"role": "tool", "tool_call_id": "first", "content": "old file fragment"}
+        second = {"role": "assistant", "content": "", "tool_calls": [{"id": "second"}]}
+        recent = {"role": "tool", "tool_call_id": "second", "content": "current revision"}
+        session.messages = [goal, first, result, second, recent]
+        seen = []
+        session.on_evict = lambda rows: seen.extend(rows) or False
+        self.assertEqual(session._drop_oldest_block(), 0)
+        self.assertEqual(session.messages, [goal, first, result, second, recent])
+        seen.clear()
+        session.on_evict = lambda rows: seen.extend(rows) or True
+        self.assertGreater(session._drop_oldest_block(), 0)
+        self.assertEqual(seen, [first, result])
+        self.assertEqual(session.messages, [goal, second, recent])
+        self.assertEqual(session._drop_oldest_block(), 0)
+        self.assertEqual(session.messages, [goal, second, recent])
+
+    def test_saved_context_preserves_latest_goal_and_complete_tool_batches(self):
+        from blackchpok_ide.chat_store import _clean_context, CONTEXT_KEEP
+        rows = [{"role": "user", "content": "active goal"}]
+        for i in range(CONTEXT_KEEP):
+            rows.extend([
+                {"role": "assistant", "content": "", "tool_calls": [{"id": str(i)}]},
+                {"role": "tool", "content": f"result {i}", "tool_call_id": str(i)},
+            ])
+        clean = _clean_context(rows)
+        self.assertEqual(clean, rows)
+        older = [{"role": "assistant", "content": "", "tool_calls": [{"id": "old"}]}]
+        older += [{"role": "tool", "content": str(i), "tool_call_id": "old"}
+                  for i in range(CONTEXT_KEEP)]
+        suffix = [{"role": "user", "content": "new goal"}]
+        clean = _clean_context(older + suffix)
+        self.assertNotEqual(clean[0]["role"], "tool")
+        self.assertEqual(clean[-1], suffix[0])
+
     def test_latest_turn_with_multiple_tool_batches_is_pinned(self):
         from blackchpok_ide.agent import AgentRunner
         rows = [{"role": role} for role in ("user", "assistant", "user", "assistant",

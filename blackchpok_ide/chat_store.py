@@ -170,7 +170,18 @@ def _clean_context(raw: Any) -> list[dict[str, Any]]:
             if isinstance(value, str) and value:
                 entry[key] = value
         cleaned.append(entry)
-    return cleaned[-CONTEXT_KEEP:]
+    # The stored model window is not the transcript. Keep a bounded suffix
+    # of older exchanges, but never silently cut the current user turn or
+    # start it with orphaned tool results. A long current turn may exceed the
+    # soft count limit; the separate durable history byte limit still applies.
+    cut = max(0, len(cleaned) - CONTEXT_KEEP)
+    latest_user = next((i for i in range(len(cleaned) - 1, -1, -1)
+                        if cleaned[i]["role"] == "user"), None)
+    if latest_user is not None:
+        cut = min(cut, latest_user)
+    while cut > 0 and cleaned[cut]["role"] == "tool":
+        cut -= 1
+    return cleaned[cut:]
 
 
 #: Скільки вузлів хроніки максимум зберігаємо в записі чату.

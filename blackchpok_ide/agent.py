@@ -1063,16 +1063,34 @@ class AgentSession:
         return end if len(messages)-end>=keep else 0
 
     def _drop_oldest_block(self) -> int:
-        """Evict one complete block, retaining the visual request and suffix."""
-        if not self.messages or self._visual_pin() is self.messages[0]:
+        """Evict a complete old block without losing the active user goal.
+
+        When only the current turn remains, archive its older completed tool
+        batches behind the pinned user message, retaining the newest batch.
+        Never split an assistant call from its tool results.
+        """
+        if not self.messages:
             return 0
-        end=self._oldest_block_end(self.messages)
-        if not end:
+        latest_user = next((item for item in reversed(self.messages)
+                            if item.get("role") == "user"), None)
+        pin = self._visual_pin()
+        start = 0
+        if self.messages[0] is latest_user or self.messages[0] is pin:
+            # Preserve the original current request. Only older complete
+            # assistant batches may move out of its active working context.
+            start = 1
+            if len(self.messages) <= start or self.messages[start].get("role") != "assistant":
+                return 0
+        count = self._oldest_block_end(self.messages[start:])
+        if not count:
             return 0
-        dropped=self.messages[:end]
+        end = start + count
+        dropped = self.messages[start:end]
+        if any(item is latest_user or item is pin for item in dropped):
+            return 0
         if not self._notify_evict(dropped):
             return 0
-        del self.messages[:end]
+        del self.messages[start:end]
         return sum(len(str(item.get("content") or "")) for item in dropped) or 1
 
     def _notify_evict(self, messages: list[dict[str, Any]]) -> bool:
