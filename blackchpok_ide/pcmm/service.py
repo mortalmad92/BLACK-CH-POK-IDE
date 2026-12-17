@@ -609,6 +609,15 @@ class Neuromesh:
 
     # ── обслуговування ────────────────────────────────────────────────────
     def dream_step(self, *, should_stop=lambda: False) -> dict[str, Any]:
+        """Prefer foreground work and yield after a short cooperative time slice."""
+        with self.store.idle_access() as admitted:
+            if not admitted:
+                return {"status": "busy", "links": 0, "scanned": 0}
+            deadline = time.monotonic() + 0.05
+            return self._dream_step(should_stop=lambda:
+                                    time.monotonic() >= deadline or should_stop())
+
+    def _dream_step(self, *, should_stop) -> dict[str, Any]:
         """Small CPU-only association pass; no generation, network or fact mutation.
 
         Scan at most 8 row IDs and 24 candidates from the same explicit
@@ -624,7 +633,8 @@ class Neuromesh:
                 status = "paused"
             else:
                 rows = self.store.query(
-                    "SELECT rowid AS cursor, id, kind, task, source, content "
+                    "SELECT rowid AS cursor, id, kind, task, source, "
+                    "substr(content,1,4097) AS content "
                     "FROM memories WHERE rowid > ? ORDER BY rowid LIMIT 8",
                     (self._dream_cursor,))
                 if not rows:
@@ -648,18 +658,21 @@ class Neuromesh:
                     if len(words) < 5:
                         continue
                     now = time.time()
+                    # Bound the raw index candidates before eligibility checks.
                     candidates = self.store.query(
-                        "SELECT id, source, content FROM memories "
-                        "WHERE task = ? AND kind = ? AND id != ? "
-                        "AND superseded_by = '' AND valid_from <= ? "
-                        "AND (valid_to = 0 OR valid_to > ?) "
-                        "AND length(content) <= 4096 LIMIT 24",
-                        (task, kind, row["id"], now, now))
+                        "SELECT id, kind, source, substr(content,1,4097) AS content, "
+                        "superseded_by, valid_from, valid_to FROM memories "
+                        "WHERE task = ? AND rowid > ? ORDER BY rowid LIMIT 24",
+                        (task, row["cursor"]))
                     for candidate in candidates:
                         if should_stop():
                             status = "paused"
                             break
-                        if _historical_archive(candidate["content"], candidate["source"]):
+                        if (candidate["kind"] != kind or candidate["superseded_by"]
+                                or candidate["valid_from"] > now
+                                or (candidate["valid_to"] and candidate["valid_to"] <= now)
+                                or len(candidate["content"]) > 4096
+                                or _historical_archive(candidate["content"], candidate["source"])):
                             continue
                         other = set(tokens_of(candidate["content"]))
                         union = words | other
@@ -688,13 +701,17 @@ class Neuromesh:
                                 (src, dst, src, dst)).fetchone()[0]
                             if degree >= 8:
                                 continue
+                            if should_stop():
+                                status = "paused"
+                                break
                             result = conn.execute(
                                 "INSERT OR IGNORE INTO memory_links "
                                 "(src,dst,relation,weight,created_at) VALUES (?,?,?,?,?)",
                                 (src, dst, "dream_related", round(score * 0.4, 3), stamp))
                             linked += max(0, result.rowcount)
-                        # One write attempt per seed, maximum eight per tick.
-                        break
+                        # An existing edge must not starve later candidates.
+                        if result.rowcount:
+                            break
             self._dream_status = {
                 "cycles": self._dream_status["cycles"] + 1,
                 "links_created": self._dream_status["links_created"] + linked,

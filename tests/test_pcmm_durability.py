@@ -60,6 +60,30 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             raise OSError("fixture")
         self.assertFalse(dream_resources_available(sampler=unavailable))
 
+    def test_dream_yields_to_foreground_storage_and_restores_timeout(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        from threading import Event, Thread
+        with closing(Neuromesh(self.path.with_name("dream-idle.db"))) as service:
+            entered, release = Event(), Event()
+            def foreground():
+                with service.store.transaction():
+                    entered.set()
+                    release.wait(5)
+            worker = Thread(target=foreground)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertEqual(service.dream_step()["status"], "busy")
+            finally:
+                release.set()
+                worker.join(5)
+            original = service.store.one("PRAGMA busy_timeout")[0]
+            with service.store.idle_access() as allowed:
+                self.assertTrue(allowed)
+                self.assertEqual(service.store.one("PRAGMA busy_timeout")[0], 25)
+            self.assertEqual(service.store.one("PRAGMA busy_timeout")[0], original)
+            self.assertEqual(service.dream_step()["status"], "sweep_complete")
+
     def test_dream_scan_is_bounded_and_cooperatively_pauses(self):
         from blackchpok_ide.pcmm.service import Neuromesh
         from blackchpok_ide.pcmm.models import Memory

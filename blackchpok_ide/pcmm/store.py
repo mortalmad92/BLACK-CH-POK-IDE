@@ -299,6 +299,26 @@ class MemoryStore:
                         f"Міграція до версії {version} не вдалась: {exc}") from exc
             return SCHEMA_VERSION
 
+    @contextmanager
+    def idle_access(self) -> Iterator[bool]:
+        """Do not queue optional work behind foreground access or external writers."""
+        if not self._lock.acquire(blocking=False):
+            yield False
+            return
+        try:
+            if self._closed or self._tx_depth:
+                yield False
+                return
+            conn = self._connection()
+            previous = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+            conn.execute("PRAGMA busy_timeout=25")
+            try:
+                yield True
+            finally:
+                conn.execute(f"PRAGMA busy_timeout={previous}")
+        finally:
+            self._lock.release()
+
     # ── транзакції ────────────────────────────────────────────────────────
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
