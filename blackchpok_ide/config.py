@@ -679,6 +679,8 @@ class AgentSettings:
     memory_dream: bool = True
     # Enabled by default; user may disable all background public web refresh.
     memory_dream_web: bool = True
+    # Download only reviewed inert analyzer candidates, never execute a new version automatically.
+    auto_stage_analyzers: bool = True
     #: Будувати план кроків із розуміння наміру (без запиту до моделі).
     #:
     #: Вимкнений для тих, кому заважає смуга етапів над полем вводу.

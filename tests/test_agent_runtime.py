@@ -646,6 +646,39 @@ class AgentRuntimeTests(unittest.TestCase):
         self.write("data.json", "{}")
         self.assertEqual(workspace_diagnostics(self.root, names), [])
 
+    def test_managed_analyzer_candidates_discover_languages_and_pin_release(self):
+        from blackchpok_ide import env_setup
+        self.write("example.py", "pass")
+        self.write("example.ts", "const x = 1;")
+        (self.root / "node_modules").mkdir()
+        self.assertEqual(env_setup.analyzer_candidates(self.root), ("biome", "ruff"))
+        for row in env_setup._ANALYZER_RELEASES:
+            self.assertEqual(len(row[5]), 64)
+            self.assertIn(row[2], ("win32", "linux", "darwin"))
+            self.assertIn(row[3], ("x64", "arm64"))
+        self.assertEqual(len(env_setup._ANALYZER_RELEASES), 12)
+
+    def test_managed_analyzer_corruption_or_cancel_never_publishes_candidate(self):
+        from unittest.mock import patch
+        from blackchpok_ide import env_setup
+        import hashlib
+        raw = b"fixture inert candidate"
+        row = ("ruff", "fixture", "linux", "x64", "fixture.tar.gz",
+               hashlib.sha256(raw).hexdigest(), len(raw), "https://github.com/fixture")
+        with patch.object(env_setup, "_ANALYZER_RELEASES", (row,)):
+            with self.assertRaises(PermissionError):
+                env_setup._analyzer_stage_verified(self.root, row, b"bad", lambda: False)
+            with self.assertRaises(PermissionError):
+                env_setup._analyzer_stage_verified(self.root, row, raw, lambda: True)
+            self.assertEqual(list(self.root.iterdir()), [])
+            self.assertEqual(env_setup._analyzer_stage_verified(self.root, row, raw, lambda: False), "staged")
+            slot = next(self.root.glob("*.candidate"))
+            self.assertEqual(slot.read_bytes(), raw)
+            slot.write_bytes(b"changed")
+            with self.assertRaises(PermissionError):
+                env_setup._analyzer_stage_verified(self.root, row, raw, lambda: False)
+            self.assertEqual(slot.read_bytes(), b"changed")
+
     def test_workspace_boundary(self):
         errors = workspace_diagnostics(self.root, ["../outside.py"])
         self.assertEqual(len(errors), 1)

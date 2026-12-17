@@ -309,6 +309,7 @@ _STRINGS.update({
     "studio.code_aggregate": {"uk": "Сесія публікує лише загальні лічильники. Граф фрагментів недоступний.", "en": "This session reports totals only. The piece graph is unavailable."},
     "settings.memory_participation": {"uk": "Пам’ять: факти NEUROMESH і пошук у збереженому чаті", "en": "Memory: NEUROMESH facts and saved chat search"},
     "settings.memory_dream": {"uk": "NEUROMESH Dream: навчання під час простою (вільний GPU, резерв CPU)", "en": "NEUROMESH Dream: idle learning (free GPU, CPU fallback)"},
+    "settings.auto_stage_analyzers": {"uk": "Автоматично завантажувати перевірені кандидати аналізаторів", "en": "Automatically download reviewed analyzer candidates"},
     "settings.memory_dream_web": {"uk": "Dream Online: автоматично оновлювати публічні знання з інтернету", "en": "Dream Online: automatically refresh public knowledge from the internet"},
     "chat.quick_memory": {"uk": "Пам'ять", "en": "Memory"},
     "chat.quick_dream": {"uk": "Dream", "en": "Dream"},

@@ -8,7 +8,7 @@
 
 [![Python 3.11 or newer](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](#system-requirements) [![Target platforms](https://img.shields.io/badge/Target-Windows%20%7C%20Linux%20%7C%20macOS-5865F2)](#system-requirements) [![Active development](https://img.shields.io/badge/Status-Active%20development-E59E36)](#roadmap-and-release-status) ![License not published](https://img.shields.io/badge/License-Not%20published-6B7280)
 
-[English](README.md) · [Українська](README_UA.md)
+[English](README.md) · [Українська](README_UA.md) · [Third-party software notices](docs/THIRD_PARTY_NOTICES.md)
 
 [Master roadmap and release gates (UA)](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) · [Light Node prototype](light_node/README.md) · [Security architecture](docs/SECURITY_ARCHITECTURE.md)
 
@@ -351,6 +351,10 @@ The [Master Roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE
 ### Licensing and pre-releases
 
 Package metadata (`pyproject.toml`) declares `Proprietary`. A standalone LICENSE file and public licensing terms have not been published; source availability does not grant an open-source license. Usage and distribution terms require the owner's decision. The first public pre-release should identify its exact commit, verified capabilities, setup steps and known limitations. Publishing a pre-release does not authorize network activation or real settlement.
+
+### Optional analyzer components
+
+The IDE uses its own Guardian Native security policy and is preparing optional Ruff (MIT) and Biome (MIT OR Apache-2.0) integrations. Reviewed release assets may be staged in the background; this revision does not automatically execute or activate them. See [third-party software notices](docs/THIRD_PARTY_NOTICES.md) for upstream attribution and remaining distribution requirements.
 
 ## Contributing
 

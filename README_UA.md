@@ -10,7 +10,7 @@
 
 [![Python 3.11 або новіший](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](#системні-вимоги) [![Цільові платформи](https://img.shields.io/badge/Target-Windows%20%7C%20Linux%20%7C%20macOS-5865F2)](#системні-вимоги) [![Активна розробка](https://img.shields.io/badge/Status-Active%20development-E59E36)](#дорожня-карта-та-стан-релізу) ![Ліцензія не опублікована](https://img.shields.io/badge/License-Not%20published-6B7280)
 
-[English](README.md) · [Українська](README_UA.md)
+[English](README.md) · [Українська](README_UA.md) · [Ліцензії сторонніх компонентів](docs/THIRD_PARTY_NOTICES.md)
 
 [Master Roadmap — дорожня карта та критерії релізу](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) · [Прототип Light Node](light_node/README.md) · [Архітектура безпеки](docs/SECURITY_ARCHITECTURE.md)
 
@@ -353,6 +353,10 @@ BLACKCHPOK IDE відокремлює роботу агента від інфе�
 ### Ліцензія та попередні релізи
 
 У метаданих пакета (`pyproject.toml`) зазначено `Proprietary`. Окремий файл LICENSE і публічні умови ліцензування ще не опубліковані; доступність вихідного коду не є відкритою ліцензією. Умови використання та поширення потребують рішення власника. Перший публічний попередній реліз має містити перелік реально перевірених можливостей, відповідний коміт, інструкції запуску й відомі обмеження. Публікація релізу не дозволяє активацію мережі або реальні розрахунки.
+
+### Додаткові аналізатори
+
+IDE використовує власний Guardian Native та готує опційні інтеграції Ruff (MIT) і Biome (MIT або Apache-2.0). Перевірені за хешем релізи можуть завантажуватися у фоновому режимі; ця ревізія не запускає і не активує їх автоматично. Див. [ліцензії сторонніх компонентів](docs/THIRD_PARTY_NOTICES.md) і вимоги до поширення.
 
 ## Участь у розробці
 

@@ -6033,6 +6033,45 @@ class BlackChpokIDE(tk.Tk):
             self._dream_busy = False
             raise
 
+    def _maybe_stage_analyzers(self) -> None:
+        """Independent idle maintenance; no model call, pip, or OS changes."""
+        if (getattr(self, "_closing", False)
+                or getattr(self, "_analyzer_stage_busy", False)
+                or not getattr(self.settings.agent, "auto_stage_analyzers", False)
+                or not getattr(self.settings.agent, "memory_dream_web", False)
+                or not self.has_project()):
+            return
+        runner = getattr(self, "agent", None)
+        root = str(self.settings.workspace)
+        def stopped():
+            return (getattr(self, "_closing", False)
+                    or not getattr(self.settings.agent, "auto_stage_analyzers", False)
+                    or not getattr(self.settings.agent, "memory_dream_web", False)
+                    or str(self.settings.workspace) != root
+                    or self._agent_working()
+                    or getattr(runner, "busy", False)
+                    or getattr(getattr(runner, "state", None), "private", False)
+                    or self.autonomous_engine.active)
+        now = time.monotonic()
+        if stopped() or now < getattr(self, "_analyzer_stage_retry", 0):
+            return
+        self._analyzer_stage_busy = True
+        self._analyzer_stage_retry = now + 300
+        def work():
+            try:
+                from .env_setup import stage_project_analyzers
+                if not stopped():
+                    self._analyzer_stage_status = stage_project_analyzers(Path(root), stop=stopped)
+            except Exception:
+                LOG.debug("Managed analyzer staging unavailable", exc_info=True)
+            finally:
+                self._analyzer_stage_busy = False
+        try:
+            threading.Thread(target=work, daemon=True, name="analyzer-candidates").start()
+        except Exception:
+            self._analyzer_stage_busy = False
+            raise
+
     def _idle_tick(self) -> None:
         """Раз на кілька секунд: чи не час віддати пам'ять відеокарти.
 
@@ -6095,6 +6134,7 @@ class BlackChpokIDE(tk.Tk):
                 threading.Thread(target=unload, daemon=True,
                                  name="idle-unload").start()
             self._maybe_dream()
+            self._maybe_stage_analyzers()
         except Exception as exc:  # noqa: BLE001 - фоновий тік не має ламати вікно
             LOG.debug("Тік простою впав: %s", exc, exc_info=True)
         try:

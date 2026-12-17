@@ -23,6 +23,11 @@ _NAMES = ("skill_security.py", "endpoint_security.py", "guardian_sandbox.py",
           "autonomous.py", "queue_engine.py", "semantic_router.py", "tool_specs.py",
           "tool_lazy.py", "project_results.py", "file_evidence.py")
 _PROTECTED = tuple(_PACKAGE / name for name in _NAMES)
+_RUNTIME_DIRECTORIES = set()
+
+def protect_runtime_directory(path: Path) -> None:
+    """Register app-owned stores, never arbitrary project paths from a model."""
+    _RUNTIME_DIRECTORIES.add(path.resolve())
 
 
 def protected_write(path: Path | str) -> bool:
@@ -30,6 +35,10 @@ def protected_write(path: Path | str) -> bool:
     try:
         lexical = Path(os.path.abspath(path))
         target = lexical.resolve()
+        for folder in tuple(_RUNTIME_DIRECTORIES):
+            if any(item == folder or item in folder.parents or folder in item.parents
+                   for item in (lexical, target)):
+                return True
         for protected in _PROTECTED:
             # Guard both the installed directory entry and the resolved
             # object, including installations that contain symbolic links.

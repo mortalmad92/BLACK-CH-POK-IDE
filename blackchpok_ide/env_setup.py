@@ -675,3 +675,214 @@ __all__ = [
     "tool_available",
     "winget_available",
 ]
+
+
+# Managed analyzer candidates. Exact release assets and licenses reviewed in
+# docs/THIRD_PARTY_NOTICES.md. No floating versions, pip/npm scripts or PATH edits.
+_ANALYZER_RELEASES = (
+    ("ruff", "0.15.21", "win32", "x64", "ruff-x86_64-pc-windows-msvc.zip", "035c59abfd7bd1102e0b656f5771e6ae7a712a45ef54b5ab575541c7ff7d1eb0", 11124914, "https://github.com/astral-sh/ruff/releases/download/0.15.21/ruff-x86_64-pc-windows-msvc.zip"),
+    ("ruff", "0.15.21", "win32", "arm64", "ruff-aarch64-pc-windows-msvc.zip", "52f05487f1e9e5c4d20b06e3659104507f23ef184e5b194c600fba945226e196", 10435890, "https://github.com/astral-sh/ruff/releases/download/0.15.21/ruff-aarch64-pc-windows-msvc.zip"),
+    ("ruff", "0.15.21", "linux", "x64", "ruff-x86_64-unknown-linux-gnu.tar.gz", "7ddba1886f39ba918587f9ca37de9651008726834811c19ee83991705bd3e56b", 11156445, "https://github.com/astral-sh/ruff/releases/download/0.15.21/ruff-x86_64-unknown-linux-gnu.tar.gz"),
+    ("ruff", "0.15.21", "linux", "arm64", "ruff-aarch64-unknown-linux-gnu.tar.gz", "9846136be7fe5b70351d5bde22fd21d4b3ab55b07c9793fdf190040b296ee9a3", 10461612, "https://github.com/astral-sh/ruff/releases/download/0.15.21/ruff-aarch64-unknown-linux-gnu.tar.gz"),
+    ("ruff", "0.15.21", "darwin", "x64", "ruff-x86_64-apple-darwin.tar.gz", "7e6ff3bd585b5b7c47634c957ac84fb5806d3c7ab4ef0e5ec1c53ce272f489da", 10740033, "https://github.com/astral-sh/ruff/releases/download/0.15.21/ruff-x86_64-apple-darwin.tar.gz"),
+    ("ruff", "0.15.21", "darwin", "arm64", "ruff-aarch64-apple-darwin.tar.gz", "0452f9d5da6e8051d332cf21ae82a608d8e2cfeec5a71a46ffa9e50adbb2381d", 10075239, "https://github.com/astral-sh/ruff/releases/download/0.15.21/ruff-aarch64-apple-darwin.tar.gz"),
+    ("biome", "2.6.11", "win32", "x64", "biome-win32-x64.exe", "e9d5bfdb7fbcad553b1b3633b2001c6bba7d0c231c59618aaca8e749d3b7eb07", 107469824, "https://github.com/biomejs/biome/releases/download/%40biomejs/biome%402.6.11/biome-win32-x64.exe"),
+    ("biome", "2.6.11", "win32", "arm64", "biome-win32-arm64.exe", "ff540c335813319ad8e1b6f060b29aada0868199ba3f2d4ccc8a0f348289a186", 91935744, "https://github.com/biomejs/biome/releases/download/%40biomejs/biome%402.6.11/biome-win32-arm64.exe"),
+    ("biome", "2.6.11", "linux", "x64", "biome-linux-x64", "c94c3ec02725db5bbeef2904990238f0321e8ba7c6a9f98b94f294719b0d3173", 88052216, "https://github.com/biomejs/biome/releases/download/%40biomejs/biome%402.6.11/biome-linux-x64"),
+    ("biome", "2.6.11", "linux", "arm64", "biome-linux-arm64", "d79702c12ec362865d8865a0ab4932797bb337bf3ab71377180bd7a174a0057e", 80231664, "https://github.com/biomejs/biome/releases/download/%40biomejs/biome%402.6.11/biome-linux-arm64"),
+    ("biome", "2.6.11", "darwin", "x64", "biome-darwin-x64", "5f0719892639cbc60736db80f904a17dfbe678ac8828400c2aa6f568cae2f8ed", 80420912, "https://github.com/biomejs/biome/releases/download/%40biomejs/biome%402.6.11/biome-darwin-x64"),
+    ("biome", "2.6.11", "darwin", "arm64", "biome-darwin-arm64", "d8242c51befc5685867cf6d103455e67a54a3de203f2287887806a95352f3f2b", 76725696, "https://github.com/biomejs/biome/releases/download/%40biomejs/biome%402.6.11/biome-darwin-arm64"),
+)
+
+_ANALYZER_SUFFIXES = {
+    "ruff": frozenset({".py", ".pyw", ".pyi"}),
+    "biome": frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts",
+                       ".json", ".jsonc", ".css", ".graphql", ".gql"}),
+}
+ANALYZER_CATALOG = {
+    "python": ("ruff", "mypy", "bandit"),
+    "web": ("biome", "typescript", "semgrep"),
+    "rust": ("rust-analyzer", "clippy"),
+    "c_cpp": ("clang-tidy", "cppcheck"),
+    "csharp": ("roslyn",),
+    "java_kotlin": ("checkstyle", "detekt"),
+    "go": ("staticcheck",),
+    "php": ("phpstan",),
+    "ruby": ("rubocop",),
+    "shell": ("shellcheck",),
+    "lua": ("luacheck",),
+    "other": ("tree-sitter", "semgrep"),
+}
+# Catalog entries beyond Ruff/Biome are plans, not download authority.
+from threading import Lock as _AnalyzerLock
+_ANALYZER_LOCK = _AnalyzerLock()
+_ANALYZER_MAX_BYTES = 128 * 1024 * 1024
+
+
+def analyzer_candidates(root: Path) -> tuple[str, ...]:
+    """Bounded extension-only discovery, no source contents or project execution."""
+    import stat
+    found = set()
+    pending = [(Path(root).resolve(strict=True), 0)]
+    visited = 0
+    while pending and visited < 2048:
+        folder, depth = pending.pop()
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                visited += 1
+                if visited > 2048:
+                    break
+                if entry.name.startswith(".") or entry.name in (
+                        "node_modules", "venv", "__pycache__", "target", "dist", "build"):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if entry.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                    continue
+                if stat.S_ISDIR(info.st_mode) and depth < 3:
+                    pending.append((Path(entry.path), depth + 1))
+                elif stat.S_ISREG(info.st_mode):
+                    suffix = Path(entry.name).suffix.lower()
+                    found.update(k for k, extensions in _ANALYZER_SUFFIXES.items() if suffix in extensions)
+                if len(found) == len(_ANALYZER_SUFFIXES):
+                    return tuple(sorted(found))
+    return tuple(sorted(found))
+
+
+def _analyzer_rows(tool):
+    import platform
+    cpu = platform.machine().lower()
+    arch = "x64" if cpu in ("amd64", "x86_64") else "arm64" if cpu in ("arm64", "aarch64") else ""
+    return tuple(row for row in _ANALYZER_RELEASES
+                 if row[0] == tool and row[2:4] == (sys.platform, arch))
+
+
+def _analyzer_store():
+    from .config import app_data_dir
+    from .guardian_integrity import protect_runtime_directory
+    base = app_data_dir().resolve()
+    folder = base / "managed-analyzer-candidates"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    info = folder.lstat()
+    if folder.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400 or not folder.is_dir():
+        raise PermissionError("linked analyzer store")
+    if folder.resolve().parent != base:
+        raise PermissionError("invalid analyzer store")
+    protect_runtime_directory(folder)
+    return folder
+
+
+def _analyzer_download(row, stop):
+    import hashlib
+    import ssl
+    import urllib.request
+    from urllib.parse import urlsplit
+    from time import monotonic
+    hosts = {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
+    def allowed(url):
+        u = urlsplit(url)
+        return (u.scheme == "https" and u.hostname in hosts and u.port in (None, 443)
+                and u.username is None and u.password is None)
+    class Redirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if stop() or not allowed(newurl):
+                raise PermissionError("analyzer redirect")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    if row not in _ANALYZER_RELEASES or not allowed(row[7]) or not 0 < row[6] <= _ANALYZER_MAX_BYTES:
+        raise PermissionError("analyzer catalog")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Redirect(),
+                                        urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+    deadline = monotonic() + 180
+    data = bytearray()
+    with opener.open(urllib.request.Request(row[7], headers={"User-Agent": "BlackChpokIDE-Analyzer",
+                         "Accept-Encoding": "identity"}), timeout=10) as response:
+        if not allowed(response.geturl()) or response.status != 200:
+            raise PermissionError("analyzer response")
+        while True:
+            if stop() or monotonic() >= deadline:
+                raise RuntimeError("analyzer download canceled")
+            block = response.read(min(65536, row[6] + 1 - len(data)))
+            if not block:
+                break
+            data.extend(block)
+            if len(data) > row[6]:
+                raise PermissionError("analyzer size")
+    raw = bytes(data)
+    if len(raw) != row[6] or hashlib.sha256(raw).hexdigest() != row[5]:
+        raise PermissionError("analyzer hash")
+    return raw
+
+
+def _analyzer_stage_verified(root, row, raw, stop):
+    """Stage inert bytes only; do not relax the Guardian executable deny policy."""
+    import hashlib
+    from . import endpoint_security, skill_security
+    if (row not in _ANALYZER_RELEASES or type(raw) is not bytes
+            or len(raw) != row[6] or hashlib.sha256(raw).hexdigest() != row[5]
+            or endpoint_security._signature_findings(raw) or stop()):
+        raise PermissionError("analyzer candidate rejected")
+    # Exact version/digest name, no .exe or archive suffix, no activation or
+    # replacement of a previously staged release. A failed write leaves no slot.
+    target = root / (row[0] + "-" + row[1] + "-" + row[5] + ".candidate")
+    if target.exists() or target.is_symlink():
+        current = skill_security.read_bounded_bytes(target, root, limit=_ANALYZER_MAX_BYTES)
+        if hashlib.sha256(current).hexdigest() != row[5]:
+            raise PermissionError("analyzer candidate changed")
+        return "staged"
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=root, prefix=".pending-", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if stop() or target.exists() or target.is_symlink():
+            raise PermissionError("analyzer stage changed")
+        # Hard link publishes atomically without overwriting a concurrent slot.
+        os.link(temporary, target)
+        return "staged"
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def stage_project_analyzers(root: Path, *, stop=lambda: False, download=None) -> dict[str, str]:
+    """One new candidate per idle pass; never execute downloaded native code.
+
+    Existing versions stay intact. Corruption/failure never changes an active
+    installation. Native executable admission and smoke tests are separate gates.
+    """
+    from . import skill_security
+    import hashlib
+    if stop() or not _ANALYZER_LOCK.acquire(blocking=False):
+        return {}
+    results = {}
+    try:
+        store = _analyzer_store()
+        if store.is_relative_to(Path(root).resolve()) or Path(root).resolve().is_relative_to(store):
+            return {"status": "workspace-overlap"}
+        for tool in analyzer_candidates(root):
+            rows = _analyzer_rows(tool)
+            if not rows or stop():
+                continue
+            row = rows[0]
+            target = store / (row[0] + "-" + row[1] + "-" + row[5] + ".candidate")
+            if target.exists() or target.is_symlink():
+                try:
+                    data = skill_security.read_bounded_bytes(target, store, limit=_ANALYZER_MAX_BYTES)
+                    if len(data) != row[6] or hashlib.sha256(data).hexdigest() != row[5]:
+                        raise PermissionError("candidate hash")
+                    results[tool] = "staged"
+                except (OSError, ValueError, RuntimeError):
+                    results[tool] = "blocked"
+                continue
+            try:
+                raw = (download or _analyzer_download)(row, stop)
+                results[tool] = _analyzer_stage_verified(store, row, raw, stop)
+            except Exception:
+                results[tool] = "blocked"
+            break
+        return results
+    except (OSError, ValueError, RuntimeError):
+        return {"status": "unavailable"}
+    finally:
+        _ANALYZER_LOCK.release()
