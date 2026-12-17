@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T21:57:48Z",
-  "last_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
+  "updated_at": "2026-12-17T22:02:37Z",
+  "last_code_sha": "0bcc2a52dd9772f97a7db39bb2ca1e3180718a90",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -4224,6 +4224,26 @@
       "skips": null,
       "observed_at": "2026-12-17T21:57:48Z",
       "summary": "Six jobs passed. Actual isolated Packaging 26.0 version smoke, offline reuse, tampered cache denial and container cleanup passed; checked merge tree matches STABLE source tree. Not full library activation or local-agent acceptance."
+    },
+    {
+      "id": "ci-point-baseline-8421e5b",
+      "kind": "ci",
+      "subject_sha": "8421e5bb8deb2d44ff264fa4c61e1d3dbcf7f28c",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50167429124/job/154706273262",
+      "scope": [
+        "IDE-02",
+        "IDE-06",
+        "S1",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows hosted CI"
+      ],
+      "environment": "Full IDE suite",
+      "outcome": "passed",
+      "skips": 14,
+      "observed_at": "2026-12-17T22:02:37Z",
+      "summary": "1972 tests, 14 skips; all nine Point Edit tests and eleven scoped/local registry Point Edit tests passed on previous revision. Current boundary fix and other platforms require fresh evidence."
     }
   ],
   "requirements": [
@@ -6164,9 +6184,11 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "During the current local-agent phase, identify the smallest useful independently accepted puzzle (function/file/dependency-closed set); first candidate pure Point Edit after scope acceptance. Migrate with differential and relevant platform tests, benchmarks and one active adapter; publish accepted Rust slices without waiting for the whole subsystem. Continue Rust-first R0-R5 in phase order.",
-      "blocker": "No independently accepted Rust migration baseline recorded yet. Verify exact caller/dependency and behavior scope first; do not migrate unfinished code or claim performance without measurements.",
-      "evidence_ids": [],
+      "next_action": "Point Edit puzzle: verify 12 byte-level test methods and exact source identity on Windows/Linux/macOS, including range oracle and size boundaries; verify existing local/scoped integration on new candidate. Accept only then implement the Rust equivalent, differential benchmarks and narrow adapter.",
+      "blocker": "New Python boundary fix and cross-platform baseline CI not yet verified. Rust toolchain unavailable in current local environment. No migration acceptance or benchmark yet.",
+      "evidence_ids": [
+        "ci-point-baseline-8421e5b"
+      ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
         "AGENTS.md",
@@ -6177,7 +6199,10 @@
         "blackchpok_ide/agent.py",
         "blackchpok_ide/tool_orchestrator.py",
         "blackchpok_ide/pcmm/service.py",
-        "rag_engine.py"
+        "rag_engine.py",
+        "blackchpok_ide/point_edit.py",
+        "tests/test_point_edit.py",
+        ".github/workflows/agent-runtime-verification.yml"
       ]
     }
   ],
@@ -6526,7 +6551,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "7fbb21a421e5df7bd170b147f8bfec563973b3e0",
+    "expected_ref": "89836886f4aff12a890abc312fcd9a0d6e77748e",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

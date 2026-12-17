@@ -14,9 +14,9 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-17T21:57:48Z`.
+- Оновлено: `2026-12-17T22:02:37Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
-- Остання база коду продукту: `0acd9ef6eac499012846d8e4b2d25705362420ec`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `0bcc2a52dd9772f97a7db39bb2ca1e3180718a90`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `0acd9ef6eac499012846d8e4b2d25705362420ec`.
 - Digest критеріїв §1–8.1: `86bc8ef3c62622b4adaf59c4b21d1a15971da9c5d8f3a8fd518971a51f619595`.
 - [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51): `open`.
@@ -78,7 +78,7 @@ CI snapshot `0acd9ef6eac4`: 6 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
 | LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. | Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. |
-| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | During the current local-agent phase, identify the smallest useful independently accepted puzzle (function/file/dependency-closed set); first candidate pure Point Edit after scope acceptance. Migrate with differential and relevant platform tests, benchmarks and one active adapter; publish accepted Rust slices without waiting for the whole subsystem. Continue Rust-first R0-R5 in phase order. | No independently accepted Rust migration baseline recorded yet. Verify exact caller/dependency and behavior scope first; do not migrate unfinished code or claim performance without measurements. |
+| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Point Edit puzzle: verify 12 byte-level test methods and exact source identity on Windows/Linux/macOS, including range oracle and size boundaries; verify existing local/scoped integration on new candidate. Accept only then implement the Rust equivalent, differential benchmarks and narrow adapter. | New Python boundary fix and cross-platform baseline CI not yet verified. Rust toolchain unavailable in current local environment. No migration acceptance or benchmark yet. |
 
 ### Rolling main candidate (not accepted)
 
@@ -426,13 +426,14 @@ CI snapshot `0acd9ef6eac4`: 6 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | [ci-runtime-b491155-pending](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50127652985) | `b4911552954d29adf3ce2c5fa0faaad635e701b1` | S1, IDE-02, IDE-04, IDE-05, QA-01; GitHub-hosted | pending; skips=unknown | No exact-head passing CI or physical acceptance claimed. |
 | [ci-runtime-21c336c](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50159904303) | `21c336cb035f488a3658c2d104290040f597faf0` | S1, IDE-02, IDE-05, QA-01; Windows hosted runner | passed; skips=unknown | All five runtime matrix jobs passed; real pinned wheel source and mocked sandbox selection verified. Physical managed sandbox execution and owner GPU/long-chat acceptance remain open. |
 | [ci-runtime-0acd9ef](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50166517885) | `0acd9ef6eac499012846d8e4b2d25705362420ec` | S1, IDE-02, IDE-03, IDE-05, SEC-01, QA-01; Windows and Linux hosted CI | passed; skips=unknown | Six jobs passed. Actual isolated Packaging 26.0 version smoke, offline reuse, tampered cache denial and container cleanup passed; checked merge tree matches STABLE source tree. Not full library activation or local-agent acceptance. |
+| [ci-point-baseline-8421e5b](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50167429124/job/154706273262) | `8421e5bb8deb2d44ff264fa4c61e1d3dbcf7f28c` | IDE-02, IDE-06, S1, QA-01; Windows hosted CI | passed; skips=14 | 1972 tests, 14 skips; all nine Point Edit tests and eleven scoped/local registry Point Edit tests passed on previous revision. Current boundary fix and other platforms require fresh evidence. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `7fbb21a421e5df7bd170b147f8bfec563973b3e0`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `89836886f4aff12a890abc312fcd9a0d6e77748e`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
