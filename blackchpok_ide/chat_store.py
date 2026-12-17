@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
 import logging
 import math
 import os
 import re
 import struct
+import sqlite3
 import threading
 import tempfile
 import time
@@ -590,6 +592,10 @@ _HISTORY_RECORD = "profile-history"
 _SEGMENT_MAGIC = b"CHPOK-CHAT-2\x00"
 _SEGMENT_TARGET_BYTES = 4 * 1024 * 1024
 _SEGMENT_MAX_CIPHER = 64 * 1024 * 1024 + 128
+_INCREMENTAL_MAGIC = b"SQLite format 3\x00"
+_INCREMENTAL_MANIFEST = "profile-history-v3-manifest"
+_INCREMENTAL_ROWS = 128
+_INCREMENTAL_SCHEMA = "CREATE TABLE records (id TEXT PRIMARY KEY NOT NULL, blob BLOB NOT NULL) WITHOUT ROWID"
 
 
 def _segment_record(generation: bytes, ordinal: int) -> str:
@@ -611,7 +617,8 @@ class ChatStore:
     """
 
     def __init__(self, path: Path | None = None, *, wallet_storage=None,
-                 allow_legacy_migration: bool = False) -> None:
+                 allow_legacy_migration: bool = False,
+                 incremental_history: bool = False) -> None:
         self.path: Path = Path(path) if path else chats_path()
         # The host must supply a trusted, authorized local wallet storage
         # session. Never obtain root material from a model or an RPC.
@@ -620,6 +627,11 @@ class ChatStore:
             if type(wallet_storage) is not EncryptedWalletStorage:
                 raise TypeError("Expected verified local wallet storage")
         self._wallet_storage = wallet_storage
+        if incremental_history and wallet_storage is None:
+            raise PermissionError("Incremental history requires a verified wallet")
+        self._incremental_requested = incremental_history is True
+        self._incremental_manifest_hash = None
+        self._incremental_slots = {}
         self._allow_legacy_migration = allow_legacy_migration is True
         self._legacy_history = False
         self._protected_history = False
@@ -634,6 +646,183 @@ class ChatStore:
         self._load()
 
     # ── файл ───────────────────────────────────────────────────────────────
+    @staticmethod
+    def _incremental_connection(path: Path, *, create: bool = False,
+                                readonly: bool = False):
+        if path.is_symlink():
+            raise PermissionError("Linked history database")
+        mode = "ro" if readonly else ("rwc" if create else "rw")
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=" + mode,
+                             uri=True, timeout=5, isolation_level=None)
+        try:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA mmap_size=0")
+            db.execute("PRAGMA cache_size=-8192")
+            if create:
+                db.execute(_INCREMENTAL_SCHEMA)
+            else:
+                schema = db.execute(
+                    "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+                if schema != [("table", "records", _INCREMENTAL_SCHEMA)]:
+                    raise ValueError("Unexpected history database schema")
+            if not readonly:
+                # Only ciphertext is written to SQLite or its rollback journal.
+                if db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+                    raise OSError("Unsupported history journal mode")
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("PRAGMA secure_delete=ON")
+            return db
+        except BaseException:
+            db.close()
+            raise
+
+    @staticmethod
+    def _record_blob(db, record_id: str) -> bytes:
+        # Check the size in SQL before allocating a potentially damaged blob.
+        row = db.execute("SELECT length(blob) FROM records WHERE id=?", (record_id,)).fetchone()
+        if row is None or not 1 <= row[0] <= _SEGMENT_MAX_CIPHER:
+            raise ValueError("Missing or oversized encrypted history record")
+        raw = db.execute("SELECT blob FROM records WHERE id=?", (record_id,)).fetchone()[0]
+        if type(raw) is not bytes or len(raw) != row[0]:
+            raise ValueError("Invalid encrypted history record")
+        return raw
+
+    def _read_incremental(self) -> tuple[list[Chat], str]:
+        wallet = self._wallet_storage
+        if wallet is None:
+            raise PermissionError("Protected history requires original wallet")
+        db = self._incremental_connection(self.path, readonly=True)
+        try:
+            db.execute("BEGIN")
+            cipher = self._record_blob(db, "manifest")
+            raw = wallet.open_profile_data("chat-history", _INCREMENTAL_MANIFEST, cipher)
+            manifest = json.loads(raw)
+            if (not isinstance(manifest, dict) or set(manifest) != {"version", "active", "slots"}
+                    or manifest["version"] != 3 or not isinstance(manifest["active"], str)
+                    or not isinstance(manifest["slots"], list)):
+                raise ValueError("Invalid history manifest")
+            chats = []
+            slots = {}
+            ids = set()
+            seen = set()
+            current = None
+            page = 0
+            for entry in manifest["slots"]:
+                if not isinstance(entry, list) or len(entry) != 4:
+                    raise ValueError("Invalid history manifest entry")
+                slot, record_id, plain_hash, cipher_hash = entry
+                if (not isinstance(slot, str) or slot in slots
+                        or not isinstance(record_id, str) or not re.fullmatch(r"[0-9a-f]{32}", record_id)
+                        or record_id in ids or any(not isinstance(h, str) or
+                        not re.fullmatch(r"[0-9a-f]{64}", h) for h in (plain_hash, cipher_hash))):
+                    raise ValueError("Invalid history manifest identity")
+                blob = self._record_blob(db, record_id)
+                if hashlib.sha256(blob).hexdigest() != cipher_hash:
+                    raise ValueError("History ciphertext mismatch")
+                body = wallet.open_profile_data("chat-history", "profile-history-v3:" + record_id, blob)
+                if hashlib.sha256(body).hexdigest() != plain_hash:
+                    raise ValueError("History content mismatch")
+                row = json.loads(body)
+                if slot.endswith(":meta"):
+                    if not isinstance(row, dict) or row.get("messages") != []:
+                        raise ValueError("Invalid chat metadata")
+                    current = Chat.from_dict(row)
+                    if (current.id != row.get("id") or current.id in seen
+                            or slot != current.id + ":meta"):
+                        raise ValueError("Duplicate or invalid chat")
+                    chats.append(current)
+                    seen.add(current.id)
+                    page = 0
+                else:
+                    if (current is None or slot != f"{current.id}:{page}"
+                            or not isinstance(row, list) or not 1 <= len(row) <= _INCREMENTAL_ROWS
+                            or any(not isinstance(item, dict) for item in row)):
+                        raise ValueError("Invalid history page")
+                    current.messages.extend(ChatMessage.from_dict(item) for item in row)
+                    page += 1
+                slots[slot] = (record_id, plain_hash, cipher_hash)
+                ids.add(record_id)
+            if db.execute("SELECT count(*) FROM records").fetchone()[0] != len(ids) + 1:
+                raise ValueError("Unexpected history records")
+            self._incremental_slots = slots
+            self._incremental_manifest_hash = hashlib.sha256(cipher).hexdigest()
+            active = manifest["active"]
+            return chats, active if active in seen else ""
+        finally:
+            db.close()
+
+    def _incremental_pages(self):
+        seen = set()
+        for chat in tuple(self.chats):
+            if chat.id in seen or not re.fullmatch(r"[0-9A-Za-z_-]{1,64}", chat.id):
+                raise ValueError("Invalid chat identifier")
+            seen.add(chat.id)
+            yield chat.id + ":meta", _segment_json(self._snapshot_metadata(chat))
+            messages = chat.messages
+            end = len(messages)
+            page, used, batch = 0, 2, []
+            for index in range(end):
+                row = _segment_json(messages[index].to_dict()).rstrip(b"\n")
+                if len(row) + 2 > _MAX_HISTORY_BYTES:
+                    raise ValueError("Single history record limit exceeded")
+                if batch and (len(batch) >= _INCREMENTAL_ROWS
+                              or used + len(row) + 1 > _SEGMENT_TARGET_BYTES):
+                    yield f"{chat.id}:{page}", b"[" + b",".join(batch) + b"]"
+                    page += 1
+                    used, batch = 2, []
+                batch.append(row)
+                used += len(row) + 1
+            if batch:
+                yield f"{chat.id}:{page}", b"[" + b",".join(batch) + b"]"
+
+    def _write_incremental(self, path: Path, *, create: bool):
+        wallet = self._wallet_storage
+        if wallet is None:
+            raise PermissionError("Protected history requires original wallet")
+        db = self._incremental_connection(path, create=create)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            previous = {} if create else self._incremental_slots
+            if not create:
+                cipher = self._record_blob(db, "manifest")
+                if hashlib.sha256(cipher).hexdigest() != self._incremental_manifest_hash:
+                    raise OSError("History changed in another session; reopen required")
+                # Revalidate the pinned wallet even if no page changes.
+                wallet.open_profile_data("chat-history", _INCREMENTAL_MANIFEST, cipher)
+                if db.execute("SELECT count(*) FROM records").fetchone()[0] != len(previous) + 1:
+                    raise ValueError("Unexpected history records")
+            current = {}
+            for slot, raw in self._incremental_pages():
+                if len(raw) > _MAX_HISTORY_BYTES:
+                    raise ValueError("History record limit exceeded")
+                digest = hashlib.sha256(raw).hexdigest()
+                old = previous.get(slot)
+                if old is not None and old[1] == digest:
+                    blob = self._record_blob(db, old[0])
+                    if hashlib.sha256(blob).hexdigest() != old[2]:
+                        raise ValueError("History ciphertext mismatch")
+                    current[slot] = old
+                    continue
+                record_id = uuid.uuid4().hex
+                blob = wallet.seal_profile_data("chat-history", "profile-history-v3:" + record_id, raw)
+                db.execute("INSERT INTO records VALUES (?,?)", (record_id, blob))
+                current[slot] = (record_id, digest, hashlib.sha256(blob).hexdigest())
+            manifest = _segment_json({"version": 3, "active": self.active_id,
+                                     "slots": [[slot, *entry] for slot, entry in current.items()]})
+            if len(manifest) > _MAX_HISTORY_BYTES:
+                raise ValueError("History manifest limit exceeded")
+            cipher = wallet.seal_profile_data("chat-history", _INCREMENTAL_MANIFEST, manifest)
+            db.execute("INSERT OR REPLACE INTO records VALUES ('manifest',?)", (cipher,))
+            for slot, entry in previous.items():
+                if current.get(slot) != entry:
+                    db.execute("DELETE FROM records WHERE id=?", (entry[0],))
+            db.execute("COMMIT")
+            return current, hashlib.sha256(cipher).hexdigest()
+        finally:
+            # Closing an uncommitted transaction rolls it back.
+            db.close()
+
     def _read_segmented(self, stream) -> tuple[list[Chat], str]:
         """Validate all records before publishing any restored chat in memory."""
         wallet = self._wallet_storage
@@ -750,6 +939,14 @@ class ChatStore:
                 raise ValueError("Linked chat history")
             with self.path.open("rb") as stream:
                 disk_opened = True
+                header = stream.read(len(_INCREMENTAL_MAGIC))
+                if header == _INCREMENTAL_MAGIC:
+                    # Release the probe handle before SQLite opens its own.
+                    stream.close()
+                    self.chats, self.active_id = self._read_incremental()
+                    self._protected_history = True
+                    return
+                stream.seek(0)
                 if stream.read(len(_SEGMENT_MAGIC)) == _SEGMENT_MAGIC:
                     chats, active = self._read_segmented(stream)
                     self.chats, self.active_id = chats, active
@@ -850,6 +1047,26 @@ class ChatStore:
             elif self._protected_history:
                 raise PermissionError("Protected history cannot downgrade")
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self._incremental_manifest_hash is not None or self._incremental_requested:
+                create = self._incremental_manifest_hash is None
+                if create:
+                    # Migrate through a disposable complete database. Never
+                    # overwrite the original until SQLite commits and closes.
+                    with tempfile.NamedTemporaryFile(dir=self.path.parent,
+                            prefix=".chpok-chat-db-", delete=False) as stream:
+                        tmp = Path(stream.name)
+                    slots, manifest_hash = self._write_incremental(tmp, create=True)
+                    with tmp.open("rb+") as stream:
+                        os.fsync(stream.fileno())
+                    durable_io.publish_staged(tmp, self.path, replace=True)
+                    durable_io.sync_directory(self.path.parent)
+                else:
+                    slots, manifest_hash = self._write_incremental(self.path, create=False)
+                self._incremental_slots = slots
+                self._incremental_manifest_hash = manifest_hash
+                self._protected_history = True
+                self._legacy_history = self._write_fault = False
+                return True
             with tempfile.NamedTemporaryFile(mode="wb",
                     dir=self.path.parent,prefix=".chpok-chat-",delete=False) as stream:
                 tmp=Path(stream.name)

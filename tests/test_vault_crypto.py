@@ -101,6 +101,100 @@ class VaultCryptoTests(unittest.TestCase):
             self.assertNotIn(b"legacy fixture", path.read_bytes())
             self.assertEqual(ChatStore(path, wallet_storage=wallet).active().title, "legacy fixture")
 
+    def test_incremental_wallet_history_reuses_unchanged_pages_and_reopens(self):
+        import sqlite3
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            store = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True)
+            with patch.object(chats, "_INCREMENTAL_ROWS", 4):
+                first = store.create("private fixture")
+                store.append_many(first.id, [("user", f"private fixture {i}") for i in range(10)])
+                self.assertTrue(store.flush())
+                previous = dict(store._incremental_slots)
+                store.append("assistant", "new message")
+                self.assertTrue(store.flush())
+                self.assertEqual(store._incremental_slots[first.id + ":0"], previous[first.id + ":0"])
+                self.assertEqual(store._incremental_slots[first.id + ":1"], previous[first.id + ":1"])
+                self.assertNotEqual(store._incremental_slots[first.id + ":2"], previous[first.id + ":2"])
+                original = path.read_bytes()
+                self.assertNotIn(b"private fixture", original)
+                restored = chats.ChatStore(path, wallet_storage=wallet)
+                self.assertEqual(restored.active().messages[-1].text, "new message")
+                self.assertEqual(len(restored.active().messages), 11)
+                self.assertTrue(chats.ChatStore(path).storage_fault)
+                self.assertTrue(chats.ChatStore(path, wallet_storage=self._profile_session("b" * 64, root)).storage_fault)
+                self.assertTrue(restored.clear_messages(first.id))
+                self.assertTrue(restored.flush())
+                self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages, [])
+                with sqlite3.connect(path) as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM records").fetchone()[0], 2)
+
+    def test_incremental_migration_and_transaction_rollback(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            old = chats.ChatStore(path, wallet_storage=wallet)
+            old.create("fixture")
+            old.append("user", "old message")
+            self.assertTrue(old.flush())
+            original = path.read_bytes()
+            migrated = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True)
+            with patch.object(chats.durable_io, "publish_staged", side_effect=OSError("fixture")):
+                self.assertFalse(migrated._save_sync())
+            self.assertEqual(path.read_bytes(), original)
+            self.assertTrue(migrated._save_sync())
+            self.assertTrue(path.read_bytes().startswith(chats._INCREMENTAL_MAGIC))
+            restored = chats.ChatStore(path, wallet_storage=wallet)
+            restored.append("assistant", "new message")
+            restored._save_timer.cancel()
+            seal = wallet.seal_profile_data
+
+            def fail_manifest(domain, record, raw):
+                if record == chats._INCREMENTAL_MANIFEST:
+                    raise OSError("fixture")
+                return seal(domain, record, raw)
+
+            with patch.object(wallet, "seal_profile_data", side_effect=fail_manifest):
+                self.assertFalse(restored.flush())
+            self.assertEqual([m.text for m in chats.ChatStore(path, wallet_storage=wallet).active().messages],
+                             ["old message"])
+            self.assertTrue(restored.flush())
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text,
+                             "new message")
+
+    def test_incremental_history_rejects_tampering_and_stale_writers(self):
+        import sqlite3
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            first = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True)
+            first.create("fixture")
+            first.append("user", "original")
+            self.assertTrue(first.flush())
+            stale = chats.ChatStore(path, wallet_storage=wallet)
+            first.append("assistant", "latest")
+            self.assertTrue(first.flush())
+            stale.append("assistant", "stale")
+            self.assertFalse(stale.flush())
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text,
+                             "latest")
+            record = next(iter(first._incremental_slots.values()))[0]
+            with sqlite3.connect(path) as db:
+                blob = db.execute("SELECT blob FROM records WHERE id=?", (record,)).fetchone()[0]
+                db.execute("UPDATE records SET blob=? WHERE id=?", (blob[:-1] + bytes([blob[-1] ^ 1]), record))
+            damaged = path.read_bytes()
+            denied = chats.ChatStore(path, wallet_storage=wallet)
+            self.assertTrue(denied.storage_fault)
+            self.assertFalse(denied._save_sync())
+            self.assertEqual(path.read_bytes(), damaged)
+
     def test_segmented_chat_exceeds_previous_aggregate_budget(self):
         from blackchpok_ide import chat_store as chats
         with TemporaryDirectory() as folder:
