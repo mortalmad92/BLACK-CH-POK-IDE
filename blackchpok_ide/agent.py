@@ -1190,7 +1190,11 @@ class AgentSession:
         dropped = self.messages[start:end]
         if any(item is latest_user or item is pin for item in dropped):
             return 0
+        before = tuple(self.messages)
         if not self._notify_evict(dropped):
+            return 0
+        if len(self.messages) != len(before) or any(
+                a is not b for a, b in zip(self.messages, before)):
             return 0
         del self.messages[start:end]
         return sum(len(str(item.get("content") or "")) for item in dropped) or 1
@@ -2208,7 +2212,10 @@ class AgentRunner:
             evicted.extend(remaining[:end])
         if not evicted or self._archive_evicted_context(evicted) is not True:
             return []
-        del self.session.messages[:len(evicted)]
+        current = self.session.messages
+        if len(current) != len(messages) or any(a is not b for a, b in zip(current, messages)):
+            return []
+        del current[:len(evicted)]
         return evicted
 
     def _evict_active_batches_for_compact(self, share: float = 0.5) -> list[dict]:
@@ -3016,7 +3023,10 @@ class AgentRunner:
             LOG.warning("Хід не перенесено в пам'ять — лишаю контекст",
                         exc_info=True)
             return 0
-        del self.session.messages[:len(to_archive)]
+        current = self.session.messages
+        if len(current) != len(messages) or any(a is not b for a, b in zip(current, messages)):
+            return 0
+        del current[:len(to_archive)]
         LOG.info("Свіжий контекст: %s повідомлень перенесено в довгострокову "
                  "пам'ять, у вікні лишилось %s", len(to_archive),
                  len(self.session.messages))

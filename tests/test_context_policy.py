@@ -479,6 +479,35 @@ class ContextArchiveSafetyTests(unittest.TestCase):
         self.assertEqual(runner.session.messages, [goal] + newest)
         self.assertEqual(runner.auto_free_context(), 0)
 
+    def test_archive_ack_does_not_delete_replaced_chat_history(self):
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        from blackchpok_ide.agent import AgentRunner, AgentSession
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.state = NS(private=False)
+        runner.session = AgentSession(NS(context_char_limit=24000), Path.cwd())
+        old = [{"role": "user", "content": "old goal"}] + [
+            {"role": "assistant", "content": str(i)} for i in range(7)]
+        new = [{"role": "user", "content": "different chat"},
+               {"role": "assistant", "content": "new answer"}]
+        def archive(rows):
+            runner.session.messages = list(new)
+            return True
+        runner.session.messages = list(old)
+        runner.session.on_evict = archive
+        self.assertEqual(runner.session._drop_oldest_block(), 0)
+        self.assertEqual(runner.session.messages, new)
+        runner.session.messages = [{"role": "user", "content": str(i)}
+                                   for i in range(8)]
+        runner._archive_evicted_context = archive
+        self.assertEqual(runner._evict_oldest_for_compact(), [])
+        self.assertEqual(runner.session.messages, new)
+        runner.session.messages = [{"role": "user", "content": str(i)}
+                                   for i in range(8)]
+        runner._archive_turn_context = archive
+        self.assertEqual(runner.turn_reset(), 0)
+        self.assertEqual(runner.session.messages, new)
+
     def test_incomplete_tool_batch_cannot_be_evicted(self):
         from blackchpok_ide.agent import AgentSession
         first = {"role": "assistant", "tool_calls": [{"id": "a"}, {"id": "b"}]}
