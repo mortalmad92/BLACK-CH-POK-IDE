@@ -9,6 +9,7 @@ created by an OpenAI-compatible embeddings endpoint (LM Studio, etc.) or Ollama'
 
 import datetime as dt
 import hashlib
+import heapq
 import json
 import logging
 import math
@@ -74,17 +75,9 @@ class LocalRAG:
         self._walk_files = walk_files
         self._read_text = read_text
         self._relative = relative_path
-        legacy_dir = self.root / ".blackchpok_rag"
+        # The existing directory is already the canonical index. Never
+        # remove it on construction or when another workspace view opens.
         self.db_dir = self.root / ".blackchpok_rag"
-        if legacy_dir.exists():
-            try:
-                import shutil
-                if not self.db_dir.exists():
-                    shutil.move(str(legacy_dir), str(self.db_dir))
-                else:
-                    shutil.rmtree(str(legacy_dir), ignore_errors=True)
-            except Exception:
-                pass
         self.db_path = self.db_dir / "index.sqlite3"
         self._fts5_available: bool | None = None
         self._embedding_disabled = False
@@ -620,26 +613,11 @@ class LocalRAG:
                     tag = self._embedding_tag()
                     # Та сама вимога, що й для фрагментів: вектори різних
                     # моделей не порівнюються між собою.
-                    if tag:
-                        memory_rows = conn.execute(
-                            "SELECT id, embedding FROM rag_memory "
-                            "WHERE embedding IS NOT NULL AND embedding_model = ?",
-                            (tag,)).fetchall()
-                    else:
-                        memory_rows = conn.execute(
-                            "SELECT id, embedding FROM rag_memory "
-                            "WHERE embedding IS NOT NULL AND embedding_model = ''"
-                        ).fetchall()
-                    scored = []
-                    for row in memory_rows:
-                        try:
-                            score = self._cosine(query_vector, json.loads(row["embedding"]))
-                        except (TypeError, ValueError, json.JSONDecodeError):
-                            continue
-                        if score > 0.32:
-                            scored.append((score, int(row["id"])))
-                    scored.sort(reverse=True)
-                    vector_ids = [item_id for _, item_id in scored[:max(20, limit * 4)]]
+                    memory_rows = conn.execute(
+                        "SELECT id, embedding FROM rag_memory "
+                        "WHERE embedding IS NOT NULL AND embedding_model = ?", (tag or "",))
+                    vector_ids = self._rank_vectors(
+                        memory_rows, query_vector, max(20, limit * 4), threshold=0.32)
                 fused: dict[int, float] = {}
                 for rank, item_id in enumerate(lexical, start=1):
                     fused[item_id] = fused.get(item_id, 0.0) + 1.0 / (40 + rank)
@@ -1011,6 +989,27 @@ class LocalRAG:
             return 0.0
         return dot / (left_norm * right_norm)
 
+    def _rank_vectors(self, rows, query_vector, limit, *, threshold=0.0):
+        """Stream candidates and retain only the exact highest-ranked scores."""
+        def scored():
+            for row in rows:
+                try:
+                    score = self._cosine(query_vector, json.loads(row["embedding"]))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(score) and score > threshold:
+                    yield score, int(row["id"])
+        return [item_id for _, item_id in heapq.nlargest(limit, scored())]
+
+    @staticmethod
+    def _path_scope(prefix):
+        # LIKE interprets literal '%' and '_' in directory names as wildcards.
+        # Exact prefix and slash boundary apply equally to every ranking stage.
+        if not prefix:
+            return "", []
+        subtree = prefix.rstrip("/") + "/"
+        return " AND (path = ? OR substr(path, 1, ?) = ?)", [prefix, len(subtree), subtree]
+
     def search(self, query: str, top_k: int = 8, path_prefix: str = "") -> str:
         """Hybrid retrieval using SQLite BM25 and optional semantic embeddings."""
         query = query.strip()
@@ -1045,41 +1044,34 @@ class LocalRAG:
                     return json.dumps({"results": [], "message": "Індекс порожній. Спочатку викличте rag_index_workspace."}, ensure_ascii=False, indent=2)
 
                 lexical_ids: list[int] = []
-                lexical_scores: dict[int, float] = {}
+                scope, scope_args = self._path_scope(prefix)
+                candidate_limit = max(100, limit * 12)
                 if self._fts5_available:
                     # Quote each token to avoid exposing FTS query syntax; OR provides recall
                     # across natural-language queries while bm25 orders the matches.
                     match_expr = " OR ".join('"' + token.replace('"', '""') + '"' for token in terms)
                     sql = "SELECT rowid, bm25(rag_fts) AS rank_score FROM rag_fts WHERE rag_fts MATCH ?"
                     args: list[Any] = [match_expr]
-                    if prefix:
-                        sql += " AND (path = ? OR path LIKE ?)"
-                        args.extend([prefix, prefix.rstrip("/") + "/%"])
-                    sql += " ORDER BY rank_score LIMIT ?"
-                    args.append(max(100, limit * 12))
+                    sql += scope + " ORDER BY rank_score LIMIT ?"
+                    args.extend(scope_args)
+                    args.append(candidate_limit)
                     try:
                         rows = conn.execute(sql, args).fetchall()
                         lexical_ids = [int(row["rowid"]) for row in rows]
-                        lexical_scores = {int(row["rowid"]): float(row["rank_score"]) for row in rows}
                     except sqlite3.OperationalError as exc:
                         log.debug("FTS query failed; falling back to LIKE: %s", exc)
 
                 if not lexical_ids:
-                    where = ""
-                    args = []
-                    if prefix:
-                        where = "WHERE (path = ? OR path LIKE ?)"
-                        args.extend([prefix, prefix.rstrip("/") + "/%"])
-                    rows = conn.execute(f"SELECT id, path, content FROM rag_chunks {where}", args).fetchall()
-                    scored = []
-                    for row in rows:
-                        body = row["content"].lower()
-                        score = sum(body.count(term) for term in terms)
-                        if score:
-                            scored.append((score, int(row["id"])))
-                    scored.sort(reverse=True)
-                    lexical_ids = [chunk_id for _, chunk_id in scored[:max(100, limit * 12)]]
-                    lexical_scores = {chunk_id: float(score) for score, chunk_id in scored[:max(100, limit * 12)]}
+                    rows = conn.execute(
+                        "SELECT id, content FROM rag_chunks WHERE 1=1" + scope, scope_args)
+                    def keyword_scores():
+                        for row in rows:
+                            body = row["content"].lower()
+                            score = sum(body.count(term) for term in terms)
+                            if score:
+                                yield score, int(row["id"])
+                    lexical_ids = [chunk_id for _, chunk_id in
+                                   heapq.nlargest(candidate_limit, keyword_scores())]
 
                 vector_ids: list[int] = []
                 query_vectors = self._embed_batch([query]) if self._embedding_configured() else None
@@ -1089,27 +1081,11 @@ class LocalRAG:
                     # ЛИШЕ вектори ЦЬОГО простору: після зміни endpoint або
                     # моделі схожість із чужою геометрією — випадкове число,
                     # і воно підмішувало сміття в топ результатів.
-                    if tag:
-                        vectors = conn.execute(
-                            "SELECT id, embedding FROM rag_chunks "
-                            "WHERE embedding IS NOT NULL AND embedding_model = ?",
-                            (tag,),
-                        ).fetchall()
-                    else:
-                        vectors = conn.execute(
-                            "SELECT id, embedding FROM rag_chunks "
-                            "WHERE embedding IS NOT NULL AND embedding_model = ''"
-                        ).fetchall()
-                    scored_vectors = []
-                    for row in vectors:
-                        try:
-                            vector = json.loads(row["embedding"])
-                            score = self._cosine(query_vector, vector)
-                            scored_vectors.append((score, int(row["id"])))
-                        except (ValueError, TypeError, json.JSONDecodeError):
-                            continue
-                    scored_vectors.sort(reverse=True)
-                    vector_ids = [chunk_id for score, chunk_id in scored_vectors[:max(100, limit * 12)] if score > 0]
+                    vectors = conn.execute(
+                        "SELECT id, embedding FROM rag_chunks "
+                        "WHERE embedding IS NOT NULL AND embedding_model = ?" + scope,
+                        [tag or "", *scope_args])
+                    vector_ids = self._rank_vectors(vectors, query_vector, candidate_limit)
 
                 # Reciprocal-rank fusion keeps BM25 useful even when embeddings are enabled.
                 fused: dict[int, float] = {}

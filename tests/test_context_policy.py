@@ -27,6 +27,60 @@ class ContextPolicyTests(unittest.TestCase):
 
 
 class MemoryRecallTests(unittest.TestCase):
+    def test_rag_reopen_preserves_index_and_scoped_hybrid_search(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from rag_engine import LocalRAG
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for directory in ("part_1", "partX1", "other"):
+                (root / directory).mkdir()
+            def open_rag():
+                return LocalRAG(root, lambda p, **kw: root / p, lambda *a: [],
+                                lambda *a: "", lambda p: p.relative_to(root).as_posix())
+            engine = open_rag()
+            with engine._db() as conn:
+                for i, directory in enumerate(("part_1", "partX1", "other"), 1):
+                    path = directory + "/file.py"
+                    conn.execute(
+                        "INSERT INTO rag_documents VALUES (?,?,?,?,?,?)",
+                        (path, "fixture", 10, 0, "fixture", 1))
+                    conn.execute(
+                        "INSERT INTO rag_chunks (id,path,chunk_index,start_line,end_line,"
+                        "content,embedding,embedding_model) VALUES (?,?,?,?,?,?,?,?)",
+                        (i, path, 0, 1, 1, "needle fixture", "[1,0]", "fixture"))
+                    if engine._fts5_available:
+                        conn.execute("INSERT INTO rag_fts (rowid,path,content) VALUES (?,?,?)",
+                                     (i, path, "needle fixture"))
+            engine = open_rag()
+            with engine._db() as conn:
+                self.assertEqual(conn.execute("SELECT count(*) FROM rag_chunks").fetchone()[0], 3)
+            with patch.object(engine, "_embedding_configured", return_value=False):
+                result = json.loads(engine.search("needle", path_prefix="part_1"))
+                self.assertEqual([x["source"] for x in result["results"]], ["part_1/file.py"])
+            with (patch.object(engine, "_embedding_configured", return_value=True),
+                  patch.object(engine, "_embed_batch", return_value=[[1.0, 0.0]]),
+                  patch.object(engine, "_embedding_tag", return_value="fixture")):
+                result = json.loads(engine.search("absentlexeme", path_prefix="part_1"))
+                self.assertEqual([x["source"] for x in result["results"]], ["part_1/file.py"])
+                result = json.loads(engine.search("needle", path_prefix="part_1"))
+                self.assertEqual([x["source"] for x in result["results"]], ["part_1/file.py"])
+                self.assertEqual(len(json.loads(engine.search("needle"))["results"]), 3)
+
+    def test_rag_vector_ranking_streams_and_retains_exact_top_k(self):
+        from rag_engine import LocalRAG
+        engine = LocalRAG.__new__(LocalRAG)
+        rows = ({"id": i, "embedding": "[1,0]"} for i in range(2000))
+        self.assertEqual(engine._rank_vectors(rows, [1, 0], 4), [1999, 1998, 1997, 1996])
+        rows = iter([{"id": 1, "embedding": "[NaN,0]"},
+                     {"id": 2, "embedding": "broken"},
+                     {"id": 3, "embedding": "[0,1]"},
+                     {"id": 4, "embedding": "[1,0]"}])
+        self.assertEqual(engine._rank_vectors(rows, [1, 0], 5), [4])
+
     def test_structured_payload_and_bounded_provenance(self):
         from types import SimpleNamespace as NS
         from blackchpok_ide.memory_bridge import MemoryBridge
