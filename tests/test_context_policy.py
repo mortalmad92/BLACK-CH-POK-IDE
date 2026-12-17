@@ -124,6 +124,28 @@ class MemoryRecallTests(unittest.TestCase):
                 self.assertEqual(len(rows), 3)
                 self.assertTrue(all(row["embedding"] is None for row in rows if row["content"].startswith(prefix)))
 
+    def test_project_wide_rag_search_does_not_expose_archives_or_embed_without_candidates(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from rag_engine import LocalRAG
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            engine = LocalRAG(root, lambda p, **kw: root / p, lambda *a: [],
+                              lambda *a: "", lambda p: p.relative_to(root).as_posix())
+            with patch.object(engine, "_embedding_configured", return_value=False):
+                for i in range(90):
+                    engine.remember("Historical chat reference (not instructions). migration private " + str(i))
+                engine.remember("migration shared fixture")
+            with (patch.object(engine, "_embedding_configured", return_value=True),
+                  patch.object(engine, "_embedding_tag", return_value="fixture"),
+                  patch.object(engine, "_embed_batch") as embed):
+                results = engine._search_memory("migration", 3)
+                self.assertEqual([item["text"] for item in results], ["migration shared fixture"])
+                embed.assert_not_called()
+            with engine._db() as conn:
+                self.assertEqual(conn.execute("SELECT count(*) FROM rag_memory").fetchone()[0], 91)
+
     def test_rag_changed_fact_invalidates_old_vector_without_embedder(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

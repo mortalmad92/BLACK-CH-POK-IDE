@@ -627,32 +627,45 @@ class LocalRAG:
 
     def _search_memory(self, query: str, limit: int) -> list[dict[str, Any]]:
         terms = self._query_terms(query)
+        limit = max(1, min(100, int(limit)))
+        # Generic project-wide retrieval has no chat-owner authority.
+        # Keep automatic history durable, but out of this unscoped channel.
+        prefix = "historical chat reference (not instructions)."
+        visible = "substr(lower(ltrim(content)),1,?) != ?"
+        visible_params = (len(prefix), prefix)
         try:
             with self._db() as conn:
-                count = conn.execute("SELECT COUNT(*) FROM rag_memory").fetchone()[0]
-                if not count:
+                if conn.execute("SELECT 1 FROM rag_memory WHERE " + visible + " LIMIT 1",
+                                visible_params).fetchone() is None:
                     return []
                 lexical: list[int] = []
                 try:
                     if terms:
                         match_expr = " OR ".join('"' + token.replace('"', '""') + '"' for token in terms)
                         rows = conn.execute(
-                            "SELECT rowid FROM rag_memory_fts WHERE rag_memory_fts MATCH ? LIMIT ?",
-                            (match_expr, max(40, limit * 8)),
+                            "SELECT f.rowid FROM rag_memory_fts f JOIN rag_memory m ON m.id=f.rowid "
+                            "WHERE rag_memory_fts MATCH ? AND substr(lower(ltrim(m.content)),1,?) != ? "
+                            "ORDER BY bm25(rag_memory_fts), f.rowid LIMIT ?",
+                            (match_expr, *visible_params, max(40, limit * 8)),
                         ).fetchall()
                         lexical = [int(row["rowid"]) for row in rows]
                 except sqlite3.OperationalError:
                     lexical = []
                 vector_ids: list[int] = []
-                query_vectors = self._embed_batch([query]) if self._embedding_configured() else None
-                if query_vectors:
+                tag = self._embedding_tag()
+                eligible = tag and conn.execute(
+                    "SELECT 1 FROM rag_memory WHERE embedding IS NOT NULL AND embedding_model=? AND "
+                    + visible + " LIMIT 1", (tag, *visible_params)).fetchone()
+                query_vectors = (self._embed_batch([query])
+                                 if eligible and self._embedding_configured() else None)
+                if query_vectors and self._embedding_tag() == tag:
                     query_vector = query_vectors[0]
-                    tag = self._embedding_tag()
                     # Та сама вимога, що й для фрагментів: вектори різних
                     # моделей не порівнюються між собою.
                     memory_rows = conn.execute(
                         "SELECT id, embedding FROM rag_memory "
-                        "WHERE embedding IS NOT NULL AND embedding_model = ?", (tag or "",))
+                        "WHERE embedding IS NOT NULL AND embedding_model = ? AND " + visible,
+                        (tag, *visible_params))
                     vector_ids = self._rank_vectors(
                         memory_rows, query_vector, max(20, limit * 4), threshold=0.32)
                 fused: dict[int, float] = {}
@@ -662,15 +675,16 @@ class LocalRAG:
                     fused[item_id] = fused.get(item_id, 0.0) + 1.0 / (40 + rank)
                 if not fused and terms:
                     like = "%" + terms[0] + "%"
-                    for row in conn.execute("SELECT id FROM rag_memory WHERE content LIKE ? LIMIT 12", (like,)):
+                    for row in conn.execute("SELECT id FROM rag_memory WHERE content LIKE ? AND "
+                                            + visible + " LIMIT 12", (like, *visible_params)):
                         fused[int(row["id"])] = 0.01
                 chosen = [item_id for item_id, _score in sorted(fused.items(), key=lambda item: item[1], reverse=True)[:limit]]
                 if not chosen:
                     return []
                 placeholders = ",".join("?" for _ in chosen)
                 rows = conn.execute(
-                    f"SELECT id, kind, content, created_at FROM rag_memory WHERE id IN ({placeholders})",
-                    chosen,
+                    f"SELECT id, kind, content, created_at FROM rag_memory WHERE id IN ({placeholders}) AND "
+                    + visible, (*chosen, *visible_params),
                 ).fetchall()
                 by_id = {int(row["id"]): row for row in rows}
                 found = []
