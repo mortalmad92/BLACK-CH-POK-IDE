@@ -6164,8 +6164,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Rust-first R0-R5 after current stabilization; migrate only exact accepted 100% modules with parity and measured performance. Internal Migration Engine first, broader systems Rust-first in their existing phases.",
-      "blocker": "No accepted migration baseline or Rust crate yet. Existing modules must first pass their applicable acceptance; no conversion or benchmark claimed.",
+      "next_action": "During the current local-agent phase, identify the smallest useful independently accepted puzzle (function/file/dependency-closed set); first candidate pure Point Edit after scope acceptance. Migrate with differential and relevant platform tests, benchmarks and one active adapter; publish accepted Rust slices without waiting for the whole subsystem. Continue Rust-first R0-R5 in phase order.",
+      "blocker": "No independently accepted Rust migration baseline recorded yet. Verify exact caller/dependency and behavior scope first; do not migrate unfinished code or claim performance without measurements.",
       "evidence_ids": [],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -6526,7 +6526,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "8421e5bb8deb2d44ff264fa4c61e1d3dbcf7f28c",
+    "expected_ref": "7fbb21a421e5df7bd170b147f8bfec563973b3e0",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

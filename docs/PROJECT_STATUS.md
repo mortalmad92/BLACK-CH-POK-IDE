@@ -78,7 +78,7 @@ CI snapshot `0acd9ef6eac4`: 6 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
 | LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. | Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. |
-| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Rust-first R0-R5 after current stabilization; migrate only exact accepted 100% modules with parity and measured performance. Internal Migration Engine first, broader systems Rust-first in their existing phases. | No accepted migration baseline or Rust crate yet. Existing modules must first pass their applicable acceptance; no conversion or benchmark claimed. |
+| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | During the current local-agent phase, identify the smallest useful independently accepted puzzle (function/file/dependency-closed set); first candidate pure Point Edit after scope acceptance. Migrate with differential and relevant platform tests, benchmarks and one active adapter; publish accepted Rust slices without waiting for the whole subsystem. Continue Rust-first R0-R5 in phase order. | No independently accepted Rust migration baseline recorded yet. Verify exact caller/dependency and behavior scope first; do not migrate unfinished code or claim performance without measurements. |
 
 ### Rolling main candidate (not accepted)
 
@@ -432,7 +432,7 @@ CI snapshot `0acd9ef6eac4`: 6 successful, 0 failed, 0 cancelled, 0 pending. Obse
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `8421e5bb8deb2d44ff264fa4c61e1d3dbcf7f28c`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `7fbb21a421e5df7bd170b147f8bfec563973b3e0`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
