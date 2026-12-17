@@ -97,7 +97,7 @@ def external_reference_findings(text: str) -> tuple[str, ...]:
     # Static rules catch common transfer and execution primitives even when
     # embedded in prose, code fences or a remote tool-call imitation.
     normalized = _normalize(text)
-    if re.search(r"\b(?:os\.environ|subprocess\.(?:run|popen)|os\.system|eval\s*\(|exec\s*\(|invoke-expression|document\.cookie|localstorage\.getitem)\b", normalized):
+    if re.search(r"\b(?:(?:os\.environ|subprocess\.(?:run|popen)|os\.system|invoke-expression|document\.cookie|localstorage\.getitem)\b|(?:eval|exec)\s*\()", normalized):
         return ("external-dangerous-primitive",)
     return endpoint_security.scan_findings(text)
 

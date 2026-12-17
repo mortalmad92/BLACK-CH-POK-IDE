@@ -2404,6 +2404,10 @@ class ToolRegistry:
         except ws.WorkspaceError as exc:
             return ToolResult(False, str(exc), Code.EXECUTION_FAILED.value)
         except Exception as exc:  # noqa: BLE001 - агент має бачити будь-яку помилку
+            if name in {"search_web", "fetch_url", "web_api", "ask_free_ai"}:
+                # Network errors can embed arbitrary remote response text.
+                # Do not expose such error bodies around the ingress filter.
+                return ToolResult(False, "External request failed; untrusted error body withheld.")
             return ToolResult(False, f"{type(exc).__name__}: {exc}")
         if isinstance(output, ToolResult):
             return output
