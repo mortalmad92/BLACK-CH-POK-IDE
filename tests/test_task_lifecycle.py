@@ -615,6 +615,55 @@ class AutonomousDispatchTests(unittest.TestCase):
             self.assertEqual(other.status, q.PENDING)
             self.assertEqual(user.status, q.PENDING)
 
+    def test_owned_dispatch_waits_for_busy_workers_or_recovery(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from blackchpok_ide import autonomous as a, queue_engine as q
+        from blackchpok_ide.main_window import BlackChpokIDE
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            queue = q.TaskQueue(root / "queue.json")
+            engine = a.AutonomousEngine(queue=queue)
+            engine.chat_id, engine.project, engine.state = "owner", root, a.STATE_RUNNING
+            task = queue.add("work", chat_id="owner")
+            lookup = Mock(return_value=task)
+            win = SimpleNamespace(autonomous_engine=engine,
+                                  settings=SimpleNamespace(workspace=root),
+                                  _active_chat_id=lambda: "owner",
+                                  _chat_folder_ready=lambda: True,
+                                  agent=SimpleNamespace(busy=True),
+                                  executor=SimpleNamespace(busy=False),
+                                  _agent_working=lambda: False,
+                                  task_queue=SimpleNamespace(next_pending=lookup),
+                                  autonomous_panel=Mock(), run_next_task=Mock())
+            BlackChpokIDE._autonomous_run_next(win)
+            lookup.assert_not_called()
+            win.agent.busy = False
+            task.recovery_required = True
+            BlackChpokIDE._autonomous_run_next(win)
+            lookup.assert_not_called()
+            task.recovery_required = False
+            BlackChpokIDE._autonomous_run_next(win)
+            lookup.assert_called_once_with(chat_id="owner")
+            win.run_next_task.assert_called_once_with(task)
+
+    def test_user_task_requires_explicit_owner_even_when_engine_is_off(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import autonomous as a, queue_engine as q
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            queue = q.TaskQueue(root / "queue.json")
+            engine = a.AutonomousEngine(queue=queue)
+            engine.chat_id = "old"
+            self.assertFalse(engine.add_user_task("unbound")[0])
+            self.assertTrue(engine.add_user_task("current", chat_id="new")[0])
+            self.assertEqual([task.chat_id for task in queue.tasks], ["new"])
+            engine.state = a.STATE_RUNNING
+            self.assertFalse(engine.add_user_task("foreign", chat_id="new")[0])
+            self.assertEqual(len(queue.tasks), 1)
+
     def test_dispatch_never_queries_foreign_chat(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -641,6 +690,22 @@ class AutonomousDispatchTests(unittest.TestCase):
 
 
 class AutonomousSeedSafetyTests(unittest.TestCase):
+    def test_scope_or_stop_change_during_scan_cannot_seed_tasks(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import autonomous as a, queue_engine as q
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            queue = q.TaskQueue(root / "queue.json")
+            engine = a.AutonomousEngine(queue=queue)
+            engine.project, engine.chat_id, engine.state = root, "owner", a.STATE_RUNNING
+            def scan(*args, **kwargs):
+                engine.request_stop()
+                return [a.Candidate(title="fix", instruction="fix", path="a.py")]
+            engine.scan = scan
+            self.assertEqual(engine.seed(), 0)
+            self.assertFalse(queue.tasks)
+
     def test_empty_scan_is_idle_without_remote_requests(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

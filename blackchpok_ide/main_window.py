@@ -5622,7 +5622,18 @@ class BlackChpokIDE(tk.Tk):
 
     def add_autonomous_task(self, text: str) -> None:
         """Гаряче додати свою задачу в автономну чергу (вищий пріоритет)."""
-        ok, message = self.autonomous_engine.add_user_task(text)
+        if not self.has_project():
+            self.set_status("Спершу вибери робочу теку для завдання.")
+            return
+        self._ensure_pending_chat()
+        owner = self._active_chat_id()
+        engine = self.autonomous_engine
+        if not owner or not self._chat_folder_ready():
+            return
+        if engine.active and not engine.matches_scope(owner, self.settings.workspace):
+            self.set_status("Автономний режим належить іншому чату.")
+            return
+        ok, message = engine.add_user_task(text, chat_id=owner)
         self.set_status(message)
         if ok:
             self._update_queue_badge()
@@ -5706,9 +5717,10 @@ class BlackChpokIDE(tk.Tk):
         """Запустити наступну задачу черги в рамках автономного режиму."""
         engine = self.autonomous_engine
         if (engine.state != autonomous.STATE_RUNNING
-                or self.agent.busy or self.executor.busy or self._agent_working()
                 or not engine.matches_scope(self._active_chat_id(), self.settings.workspace)
-                or not self._chat_folder_ready()):
+                or not self._chat_folder_ready()
+                or self.agent.busy or self.executor.busy or self._agent_working()
+                or engine.recovery_blocked()):
             return
         task = self.task_queue.next_pending(chat_id=engine.chat_id)
         if task is None or task.chat_id != engine.chat_id or engine.recovery_blocked():

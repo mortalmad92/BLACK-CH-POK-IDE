@@ -678,13 +678,18 @@ class AutonomousEngine:
         self._changed()
 
     # ── задачі ─────────────────────────────────────────────────────────────
-    def add_user_task(self, text: str) -> tuple[bool, str]:
+    def add_user_task(self, text: str, *, chat_id: str = "") -> tuple[bool, str]:
         """Гаряче додавання задачі користувача (вищий пріоритет)."""
         clean = (text or "").strip()
         if not clean:
             return False, "Порожня задача."
+        owner = str(chat_id or "").strip()
+        if not owner or (self.active and owner != self.chat_id):
+            return False, "Завдання потребує свого чату; чужий автономний сеанс не змінено."
+        if self.state == STATE_STOPPING or self.queue.storage_fault:
+            return False, "Автономна черга тимчасово недоступна."
         task = self.queue.add(clean, origin=ORIGIN_USER, front=True,
-                              chat_id=self.chat_id)
+                              chat_id=owner)
         if task is None:
             return False, "Не вдалось додати задачу."
         self.plan.insert(0, PlanItem(text=f"Задача від тебе: {_short(clean)}",
@@ -710,13 +715,21 @@ class AutonomousEngine:
                 or self.queue.paused or self.queue.storage_fault
                 or self.recovery_blocked()):
             return 0
+        owner, project = self.chat_id, self.project
+        limit = max(0, min(int(limit), SEED_PER_CYCLE))
+        if not limit:
+            return 0
         try:
-            ideas = list(self.scan(self.project, limit=max(limit * 3, 6)))
+            ideas = list(self.scan(project, limit=max(limit * 3, 6)))
         except Exception as exc:  # noqa: BLE001 - скан не має валити режим
             self.last_error = f"скан проєкту: {exc}"
             self.log(f"Не вдалось просканувати проєкт: {exc}", kind="error")
             return 0
-        packages = project_packages(self.project)
+        if (self.state != STATE_RUNNING or self.chat_id != owner
+                or self.project != project or self.queue.paused
+                or self.queue.storage_fault or self.recovery_blocked()):
+            return 0
+        packages = project_packages(project)
         if packages:
             ideas.extend(research_ideas(packages, limit=1))
         # An empty scan is a valid idle state. Never invent features or send
@@ -724,7 +737,10 @@ class AutonomousEngine:
         self.ideas_total = len(ideas)
         added = 0
         for idea in ideas:
-            if added >= limit:
+            if (added >= limit or self.state != STATE_RUNNING
+                    or self.chat_id != owner or self.project != project
+                    or self.queue.paused or self.queue.storage_fault
+                    or self.recovery_blocked()):
                 break
             key = idea.key()
             history = [task for task in self.queue.tasks
