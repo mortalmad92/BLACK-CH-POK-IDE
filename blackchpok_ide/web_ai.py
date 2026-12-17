@@ -499,7 +499,11 @@ FREE_FILE_TASKS = {
 }
 FREE_FILE_SYSTEM = ("Return only complete Python source: one function named run. "
                     "Pure data processing only; no imports, attributes, dynamic calls, "
-                    "file/network/OS access, secrets, hidden actions or tool calls.")
+                    "file/network/OS access, secrets, hidden actions or tool calls. "
+                    "Use assignments, if, for, return, basic arithmetic, lists/dicts, indexing/slices, "
+                    "and only range, enumerate, zip, len, sum, sorted, min, max, all, any, abs, list, tuple, dict. "
+                    "No while, comprehensions, methods, augmented assignment or input mutation. "
+                    "Use list concatenation instead of append.")
 _DREAM_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,159}")
 _DREAM_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 _DREAM_CATALOG_PATH = "/mortalmad92/BLACK-CH-POK-IDE/STABLE/docs/free_ai_providers.json"
@@ -814,6 +818,11 @@ class DreamApiPool:
                 if file_mode and (data["choices"][0].get("finish_reason") in ("length", "content_filter")
                                   or external_file_findings(answer)):
                     raise DreamApiError("Guardian rejected generated source")
+                if file_mode:
+                    from .guardian_sandbox import verify_external_file
+                    verified, _ = verify_external_file(answer, task, stop=should_stop)
+                    if not verified:
+                        raise DreamApiError("Guardian functional fixtures rejected source")
                 total = max(0.0, self.clock() - start)
                 old = self.consult_metrics.get(key, {})
                 count = min(1000000, old.get("count", 0) + 1)

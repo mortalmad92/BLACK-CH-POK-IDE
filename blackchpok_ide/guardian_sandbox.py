@@ -232,6 +232,302 @@ def run_native_data(payload: bytes, *, timeout: int = 60, stop=None) -> tuple[bo
         _LOCK.release()
 
 
+# Fixed, public synthetic contracts for external source. Never use workspace
+# data, private chat, or provider-supplied tests to decide acceptance.
+_NATIVE_FILE_CASES = {
+    "binary_search": [(([1, 3, 5, 7], 5), 2), (([], 2), -1), (([1, 3], 2), -1),
+                      (([2], 2), 0), (([1, 3, 5], 1), 0), (([1, 3, 5], 5), 2)],
+    "deduplicate": [(([3, 1, 3, 2, 1],), [3, 1, 2]), (([],), []),
+                    ((["b", "a", "b"],), ["b", "a"])],
+    "frequency": [((["a", "b", "a"],), {"a": 2, "b": 1}), (([],), {}),
+                  (([2, 1, 2, 2],), {2: 3, 1: 1})],
+    "merge_sorted": [(([1, 4], [2, 4, 7]), [1, 2, 4, 4, 7]),
+                     (([], [1]), [1]), (([], []), [])],
+    "paginate": [(([1, 2, 3, 4], 1, 2), [2, 3]), (([1], 2, 3), []),
+                 (([1], 0, 0), []), (([1, 2], 0, 10), [1, 2])],
+    "moving_average": [(([1, 3, 5], 2), [2.0, 4.0]), (([1, 2], 0), []),
+                       (([1], 2), []), (([4], 1), [4.0]), (([], 1), [])],
+    "group_records": [(([{"k": "a", "v": 1}, {"k": "b", "v": 2},
+                         {"k": "a", "v": 3}], "k"),
+                       {"a": [{"k": "a", "v": 1}, {"k": "a", "v": 3}],
+                        "b": [{"k": "b", "v": 2}]}), (([], "k"), {})],
+    "validate_range": [((3, 1, 5), True), ((1, 1, 5), True), ((5, 1, 5), True),
+                       ((0, 1, 5), False), ((6, 1, 5), False), ((3, 5, 1), False)],
+}
+
+
+def verify_external_file(code: str, task: str, *, stop=None) -> tuple[bool, str]:
+    """Evaluate a restricted AST against trusted fixtures, without exec/import.
+
+    Only bounded primitive values and explicit interpreter operations exist.
+    Unsupported syntax fails closed; this is not a sandbox for arbitrary Python.
+    """
+    import ast
+    import copy
+    import math
+    import operator
+    from time import monotonic
+    from .skill_security import external_file_findings
+
+    if type(task) is not str or task not in _NATIVE_FILE_CASES:
+        return False, "unknown-task"
+    if stop is not None and not callable(stop):
+        return False, "invalid-cancellation"
+    if external_file_findings(code):
+        return False, "static-policy"
+    deadline = monotonic() + 2
+    budget = 30000
+    cap = 256
+
+    class Return(Exception):
+        pass
+
+    class Break(Exception):
+        pass
+
+    class Continue(Exception):
+        pass
+
+    def tick():
+        nonlocal budget
+        budget -= 1
+        if budget < 0 or monotonic() >= deadline or (stop is not None and stop()):
+            raise ValueError("budget")
+
+    def bounded(value, depth=0):
+        tick()
+        if depth > 12:
+            raise ValueError("depth")
+        kind = type(value)
+        if kind is bool or value is None:
+            return value
+        if kind is int and abs(value) <= 2**53:
+            return value
+        if kind is float and math.isfinite(value) and abs(value) <= 2**53:
+            return value
+        if kind is str and len(value) <= cap:
+            return value
+        if kind in (list, tuple) and len(value) <= cap:
+            for item in value:
+                bounded(item, depth + 1)
+            return value
+        if kind is dict and len(value) <= cap:
+            for key, item in value.items():
+                if type(key) not in (str, int, bool):
+                    raise ValueError("key")
+                bounded(key, depth + 1)
+                bounded(item, depth + 1)
+            return value
+        raise ValueError("value")
+
+    def sequence(value):
+        if type(value) not in (list, tuple, str, dict):
+            raise ValueError("sequence")
+        return list(value)
+
+    numeric = (int, float, bool)
+    math_ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+                ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod}
+    comparisons = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
+                   ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
+                   ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b,
+                   ast.Is: operator.is_, ast.IsNot: operator.is_not}
+
+    def expr(node, env, depth=0):
+        tick()
+        if depth > 24:
+            raise ValueError("expression-depth")
+        def ev(child):
+            return expr(child, env, depth + 1)
+        kind = type(node)
+        if kind is ast.Constant:
+            result = node.value
+        elif kind is ast.Name:
+            result = env[node.id]
+        elif kind in (ast.List, ast.Tuple):
+            items = [ev(x) for x in node.elts]
+            result = items if kind is ast.List else tuple(items)
+        elif kind is ast.Dict:
+            result = {ev(k): ev(v) for k, v in zip(node.keys, node.values)}
+        elif kind is ast.Subscript:
+            source = ev(node.value)
+            if type(node.slice) is ast.Slice:
+                index = slice(*(None if x is None else ev(x) for x in
+                                (node.slice.lower, node.slice.upper, node.slice.step)))
+            else:
+                index = ev(node.slice)
+            result = source[index]
+        elif kind is ast.BinOp:
+            left, right = ev(node.left), ev(node.right)
+            op = type(node.op)
+            if type(left) in numeric and type(right) in numeric and op in math_ops:
+                result = math_ops[op](left, right)
+            elif op is ast.Add and type(left) is type(right) and type(left) in (list, tuple, str):
+                if len(left) + len(right) > cap:
+                    raise ValueError("sequence-size")
+                result = left + right
+            else:
+                raise ValueError("operation")
+        elif kind is ast.UnaryOp:
+            value = ev(node.operand)
+            if type(node.op) is ast.Not:
+                result = not value
+            elif type(value) in numeric and type(node.op) in (ast.UAdd, ast.USub):
+                result = value if type(node.op) is ast.UAdd else -value
+            else:
+                raise ValueError("unary")
+        elif kind is ast.BoolOp:
+            result = ev(node.values[0])
+            for item in node.values[1:]:
+                if bool(result) != (type(node.op) is ast.And):
+                    break
+                result = ev(item)
+        elif kind is ast.Compare:
+            left = ev(node.left)
+            result = True
+            for op, item in zip(node.ops, node.comparators):
+                right = ev(item)
+                if not comparisons[type(op)](left, right):
+                    result = False
+                    break
+                left = right
+        elif kind is ast.IfExp:
+            result = ev(node.body if ev(node.test) else node.orelse)
+        elif kind is ast.Call and type(node.func) is ast.Name and not node.keywords:
+            name, args = node.func.id, [ev(x) for x in node.args]
+            if name == "range" and 1 <= len(args) <= 3 and all(type(x) is int for x in args):
+                values = range(*args)
+                if len(values) > cap:
+                    raise ValueError("range")
+                result = list(values)
+            elif name == "enumerate" and len(args) == 1:
+                result = list(enumerate(sequence(args[0])))
+            elif name == "zip" and 1 <= len(args) <= 4:
+                result = list(zip(*(sequence(x) for x in args)))
+            elif name in ("list", "tuple", "dict") and not args:
+                result = {"list": list, "tuple": tuple, "dict": dict}[name]()
+            elif name in ("len", "sum", "sorted", "min", "max", "all", "any", "list", "tuple") and len(args) == 1:
+                values = sequence(args[0])
+                result = {"len": len, "sum": sum, "sorted": sorted, "min": min, "max": max,
+                          "all": all, "any": any, "list": list, "tuple": tuple}[name](values)
+            elif name in ("min", "max") and 2 <= len(args) <= 8:
+                result = (min if name == "min" else max)(args)
+            elif name == "abs" and len(args) == 1 and type(args[0]) in numeric:
+                result = abs(args[0])
+            else:
+                raise ValueError("call")
+        else:
+            raise ValueError("unsupported-expression")
+        return bounded(result)
+
+    def assign(node, value, env):
+        tick()
+        if type(node) is ast.Name:
+            env[node.id] = value
+        elif type(node) in (ast.Tuple, ast.List):
+            values = sequence(value)
+            if len(values) != len(node.elts):
+                raise ValueError("unpack")
+            for part, item in zip(node.elts, values):
+                assign(part, item, env)
+        elif type(node) is ast.Subscript and type(node.slice) is not ast.Slice:
+            dest, key = expr(node.value, env), expr(node.slice, env)
+            if type(dest) not in (dict, list):
+                raise ValueError("assignment")
+            dest[key] = value
+            bounded(dest)
+        else:
+            raise ValueError("assignment")
+
+    def statements(nodes, env, depth=0):
+        if depth > 24:
+            raise ValueError("statement-depth")
+        for node in nodes:
+            tick()
+            kind = type(node)
+            if kind is ast.Return:
+                raise Return(expr(node.value, env) if node.value is not None else None)
+            if kind is ast.Assign:
+                value = expr(node.value, env)
+                for target in node.targets:
+                    assign(target, value, env)
+            elif kind is ast.If:
+                statements(node.body if expr(node.test, env) else node.orelse, env, depth + 1)
+            elif kind is ast.For:
+                for value in sequence(expr(node.iter, env)):
+                    tick()
+                    assign(node.target, value, env)
+                    try:
+                        statements(node.body, env, depth + 1)
+                    except Continue:
+                        continue
+                    except Break:
+                        break
+                else:
+                    statements(node.orelse, env, depth + 1)
+            elif kind is ast.Break:
+                raise Break()
+            elif kind is ast.Continue:
+                raise Continue()
+            elif kind is ast.Pass:
+                pass
+            elif kind is ast.Expr:
+                expr(node.value, env)
+            else:
+                raise ValueError("unsupported-statement")
+
+    def equivalent(actual, expected):
+        tick()
+        if type(expected) is bool:
+            return type(actual) is bool and actual == expected
+        if type(expected) in (int, float):
+            return type(actual) in (int, float) and math.isclose(actual, expected, rel_tol=1e-12, abs_tol=1e-12)
+        if type(actual) is not type(expected):
+            return False
+        if type(expected) is list:
+            return len(actual) == len(expected) and all(equivalent(a, b) for a, b in zip(actual, expected))
+        if type(expected) is dict:
+            return actual.keys() == expected.keys() and all(equivalent(actual[k], v) for k, v in expected.items())
+        return actual == expected
+
+    try:
+        tree = ast.parse(code)
+        fn = tree.body[0]
+        if fn.args.kwonlyargs or len(fn.args.posonlyargs + fn.args.args) != len(_NATIVE_FILE_CASES[task][0][0]):
+            return False, "signature"
+        # Reject unsupported syntax even when hidden in a branch not reached by
+        # fixtures. The static admission gate already rejects imports/attributes.
+        allowed = (ast.Module, ast.FunctionDef, ast.arguments, ast.arg, ast.Return,
+                   ast.Assign, ast.If, ast.For, ast.Break, ast.Continue, ast.Pass,
+                   ast.Expr, ast.Name, ast.Constant, ast.List, ast.Tuple, ast.Dict,
+                   ast.Subscript, ast.Slice, ast.BinOp, ast.UnaryOp, ast.BoolOp,
+                   ast.Compare, ast.IfExp, ast.Call, ast.Load, ast.Store,
+                   ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod,
+                   ast.UAdd, ast.USub, ast.Not, ast.And, ast.Or, *comparisons)
+        calls = {"range", "enumerate", "zip", "list", "tuple", "dict", "len", "sum",
+                 "sorted", "min", "max", "all", "any", "abs"}
+        for node in ast.walk(tree):
+            if type(node) not in allowed:
+                return False, "unsupported-syntax"
+            if type(node) is ast.Call and (type(node.func) is not ast.Name or node.func.id not in calls or node.keywords):
+                return False, "unsupported-call"
+        params = [arg.arg for arg in fn.args.posonlyargs + fn.args.args]
+        for inputs, expected in _NATIVE_FILE_CASES[task]:
+            tick()
+            args = copy.deepcopy(inputs)
+            env = dict(zip(params, args))
+            try:
+                statements(fn.body, env)
+                actual = None
+            except Return as result:
+                actual = bounded(result.args[0])
+            if not equivalent(actual, expected) or args != inputs:
+                return False, "functional-mismatch"
+        return True, "verified-fixtures"
+    except Exception:
+        return False, "interpreter-rejected"
+
+
 def run(payload: bytes, *, timeout: int = 60, stop=None) -> tuple[bool, str]:
     """Use an operator-approved local Linux container with no host mounts/network."""
     global _BACKEND, _UNCERTAIN

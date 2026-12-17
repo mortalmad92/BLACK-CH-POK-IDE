@@ -39,6 +39,9 @@ def _text_findings(text: str) -> tuple[str, ...]:
     from . import skill_security
     if not text:
         return ()
+    # Do not let whitespace-only control bytes bypass the text policy.
+    if any(ord(ch) < 32 and ch not in "\t\r\n" or 127 <= ord(ch) <= 159 for ch in text):
+        return ("native-hidden-control",)
     # One central policy for scripts, skills, remote references and commands.
     # For long source, process bounded overlapping windows, without truncating
     # or splitting the short bounded-distance patterns at chunk boundaries.

@@ -4947,7 +4947,9 @@ class AgentRunner:
                                                        stop=stop, file_mode=True)
             if not generated.ok:
                 return generated
-            if external_file_findings(generated.output) or not target_allowed():
+            from .guardian_sandbox import verify_external_file
+            verified, _ = verify_external_file(generated.output, task, stop=stop)
+            if not verified or external_file_findings(generated.output) or not target_allowed():
                 return ToolResult(False, "Guardian blocked generated source before write.",
                                   tool_protocol.Code.PERMISSION_DENIED.value)
             self._free_ai_consulted_turn = turn

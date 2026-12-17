@@ -105,6 +105,34 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             with self.assertRaises(DreamApiError):
                 pool.consult("python", "validate_range", file_mode=True)
 
+    def test_native_functional_gate_all_public_tasks(self):
+        from blackchpok_ide.guardian_sandbox import verify_external_file
+        samples = {
+            "binary_search": "def run(values, target):\n    for i, v in enumerate(values):\n        if v == target:\n            return i\n    return -1\n",
+            "deduplicate": "def run(values):\n    result = []\n    for v in values:\n        if v not in result:\n            result = result + [v]\n    return result\n",
+            "frequency": "def run(values):\n    result = {}\n    for v in values:\n        if v in result:\n            result[v] = result[v] + 1\n        else:\n            result[v] = 1\n    return result\n",
+            "merge_sorted": "def run(left, right):\n    return sorted(left + right)\n",
+            "paginate": "def run(values, offset, size):\n    return values[offset:offset+size]\n",
+            "moving_average": "def run(values, size):\n    result = []\n    if size > 0:\n        for i in range(len(values)-size+1):\n            result = result + [sum(values[i:i+size])/size]\n    return result\n",
+            "group_records": "def run(records, key):\n    result = {}\n    for item in records:\n        k = item[key]\n        if k in result:\n            result[k] = result[k] + [item]\n        else:\n            result[k] = [item]\n    return result\n",
+            "validate_range": "def run(value, minimum, maximum):\n    return minimum <= value <= maximum\n",
+        }
+        with patch("subprocess.Popen", side_effect=AssertionError("Must not spawn")), \
+             patch("builtins.exec", side_effect=AssertionError("Must not execute generated source")):
+            for task, code in samples.items():
+                with self.subTest(task=task):
+                    self.assertEqual(verify_external_file(code, task), (True, "verified-fixtures"))
+            for code in (
+                "def run(value, minimum, maximum):\n    return True\n",
+                "def run(value, minimum, maximum):\n    for i in range(1000000):\n        pass\n    return True\n",
+                "def run(value, minimum, maximum):\n    return open('fixture')\n",
+                "def run(value, minimum, maximum):\n    return 2 ** 1000000\n",
+                "def run(value, minimum, maximum):\n    if False:\n        return [i for i in range(4)]\n    return minimum <= value <= maximum\n",
+            ):
+                self.assertFalse(verify_external_file(code, "validate_range")[0])
+            self.assertFalse(verify_external_file(samples["validate_range"], "validate_range",
+                                                  stop=lambda: True)[0])
+
     def test_free_ai_destination_is_create_only_and_protected(self):
         from blackchpok_ide.agent_tools import ToolRegistry
         root = self.path.parent.resolve()
