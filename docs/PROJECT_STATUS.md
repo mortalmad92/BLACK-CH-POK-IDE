@@ -14,7 +14,7 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-17T22:44:49Z`.
+- Оновлено: `2026-12-17T22:55:49Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
 - Остання база коду продукту: `f4b477f4619433736c92ddfb7a78d7e84e7ef3e3`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `0acd9ef6eac499012846d8e4b2d25705362420ec`.
@@ -45,6 +45,25 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 | Puzzle | Source file | Status |
 |---|---|---|
 | point-edit | `blackchpok_ide/point_edit.py` | candidate |
+
+## Rust performance — вимірювання, не оцінка
+
+Python baseline; приріст Rust і загальний приріст IDE не виміряні цими записами. Python traced peak не включає native heap, RSS або VRAM.
+
+### point-edit — `f4b477f46194`
+
+Linux 6.18.64 x86_64, Python 3.13.5, AMD EPYC 9V74 shared container; isolated exact core, synthetic data.
+
+| Workload | Input B | p50 ms | p95 ms | CPU p50 ms | Python peak B |
+|---|---:|---:|---:|---:|---:|
+| append | 64019 | 0.060 | 0.123 | 0.060 | 256334 |
+| line_edit_apply | 64019 | 0.864 | 1.682 | 0.866 | 320507 |
+| exact_edit_apply | 64019 | 0.120 | 0.151 | 0.120 | 320532 |
+| apply_256 | 64019 | 0.302 | 1.451 | 0.302 | 335268 |
+| append | 8000019 | 19.413 | 22.693 | 19.426 | 32000334 |
+| line_edit_apply | 8000019 | 98.250 | 112.061 | 98.259 | 40000507 |
+| exact_edit_apply | 8000019 | 24.992 | 30.785 | 25.003 | 40000532 |
+| apply_256 | 8000019 | 17.182 | 22.477 | 17.192 | 40015268 |
 
 CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Observed `2026-12-17T22:44:49Z`. Agent runtime run 50173306704: eight successful, macOS Point Edit queued. New optimized code f4b477f run 50176029656 pending; local exact core tests passed separately.
 
@@ -88,7 +107,7 @@ CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Obse
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
 | LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. | Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. |
-| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Point Edit: confirm all 15 exact byte-level tests and local/scoped integration on Windows/Linux/macOS for f4b477f; reuse verified Linux baseline and benchmarks. After applicable Python acceptance, migrate the single puzzle to Rust and compare results and latency against pinned source. Publish only after exact rolling main acceptance. | Exact optimized Python core and tests verified locally: 15/15 passed. Prior CI 1975 tests, 14 skips, eight jobs successful, macOS queued. Current all-platform CI and main candidate acceptance pending. No local rustc/Cargo; no Rust replacement or migration credit. |
+| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Point Edit only: confirm exact unchanged Python core f4b477f and 15 tests on all supported OS, verify local/scoped integration; collect repeatable public-API benchmark. On baseline acceptance, implement Rust equivalent and compare byte results plus same-machine adapter performance before rolling main publication. | Local exact source benchmark recorded; macOS and current candidate CI pending. Local rustc/Cargo absent. No accepted Rust replacement or measured Rust gain. |
 
 ### Rolling main candidate (not accepted)
 
@@ -447,13 +466,15 @@ CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Obse
 | ↳ Local/scoped edit | | windows | tests=11; skips=0 | |
 | [point-append-fast-f4b477f](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f4b477f4619433736c92ddfb7a78d7e84e7ef3e3) | `f4b477f4619433736c92ddfb7a78d7e84e7ef3e3` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; Linux x86_64 | passed; skips=0 | 14/14 original and 15/15 optimized byte-level tests, 2730 deterministic append combinations. On 8388580 bytes of dense CRLF text, identical output; warmed seven-run median 426.319 ms before and 6.899 ms after (61.8x for this workload only). Exact local and published blobs match. Other OS and Rust not accepted. |
 | ↳ Optimized Point Edit | | linux | tests=15; skips=0 | |
+| [point-performance-baseline-f4b477f](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f4b477f4619433736c92ddfb7a78d7e84e7ef3e3) | `f4b477f4619433736c92ddfb7a78d7e84e7ef3e3` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; Linux x86_64 | passed; skips=0 | Eight synthetic public-API workloads, 21 timed repetitions plus two warmups each; exact byte output checked on every call. Recorded p50/p95, process CPU and Python allocation peak, not native RSS. Exact source Git blob matched; no Rust/whole-IDE gain measured. |
+| ↳ Benchmark workloads | | linux | tests=8; skips=0 | |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `f4b477f4619433736c92ddfb7a78d7e84e7ef3e3`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `ac8a666bbcf79c6e17d97f8b42d5ad701fa7be67`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

@@ -163,6 +163,62 @@ def load_state(path):
         raise StateError(f"Invalid state JSON: {exc}") from exc
 
 
+def validate_rust_baseline(row, evidence, label):
+    reference = row.get("baseline_benchmark_id")
+    if reference is None:
+        return
+    require(isinstance(reference, str) and reference in evidence,
+            f"{label}: unknown baseline benchmark evidence")
+    proof = evidence[reference]
+    require(proof["kind"] in {"manual", "ci"} and proof["outcome"] == "passed"
+            and proof["skips"] == 0 and proof["subject_sha"] == row["source_sha"]
+            and "RUST-RUNTIME-MIGRATION" in proof["scope"]
+            and row["id"] in proof.get("rust_puzzles", []),
+            f"{label}: benchmark must bind exact source and puzzle")
+    record = proof.get("benchmark")
+    require(isinstance(record, dict) and record.get("schema") == 1
+            and record.get("source_blob") == row["source_blob"]
+            and nonempty(record.get("environment")),
+            f"{label}: invalid benchmark identity")
+    for field in ("script_sha256", "source_sha256"):
+        require(isinstance(record.get(field), str)
+                and re.fullmatch(r"[0-9a-f]{64}", record[field]),
+                f"{label}: invalid benchmark hash")
+    cases = record.get("cases")
+    require(isinstance(cases, list) and 0 < len(cases) <= 100,
+            f"{label}: invalid benchmark cases")
+    seen = set()
+    for case in cases:
+        require(isinstance(case, dict) and nonempty(case.get("case")),
+                f"{label}: invalid benchmark case")
+        for field in ("input_bytes", "samples", "warmups", "wall_p50_ns",
+                      "wall_p95_ns", "cpu_p50_ns", "python_traced_peak_bytes"):
+            require(type(case.get(field)) is int and case[field] > 0,
+                    f"{label}: invalid benchmark {field}")
+        require(case["samples"] >= 21 and case["warmups"] >= 2
+                and case["wall_p95_ns"] >= case["wall_p50_ns"],
+                f"{label}: insufficient samples or invalid percentile")
+        for field in ("input_sha256", "output_sha256"):
+            require(isinstance(case.get(field), str)
+                    and re.fullmatch(r"[0-9a-f]{64}", case[field]),
+                    f"{label}: invalid workload hash")
+        key = (case["case"], case["input_bytes"])
+        require(key not in seen, f"{label}: duplicate benchmark workload")
+        seen.add(key)
+
+
+def rust_baseline_progress(state):
+    evidence = {item["id"]: item for item in state["evidence"]}
+    baselines = []
+    for row in state.get("rust_puzzles", []):
+        reference = row.get("baseline_benchmark_id")
+        if reference is not None:
+            proof = evidence[reference]
+            baselines.append({"puzzle": row["id"], "evidence_id": reference,
+                              "source_sha": proof["subject_sha"], **proof["benchmark"]})
+    return baselines
+
+
 def validate_rust_puzzles(rows, evidence):
     """Validate recorded per-source-file migration credit, not live GitHub state."""
     puzzles = index_rows(rows, "rust_puzzles")
@@ -179,6 +235,7 @@ def validate_rust_puzzles(rows, evidence):
         status = row.get("status")
         require(status in {"candidate", "accepted", "published", "revoked"},
                 f"{label}: invalid status")
+        validate_rust_baseline(row, evidence, label)
         if status in {"candidate", "revoked"}:
             continue
         paths = row.get("replacement_paths")
@@ -757,6 +814,7 @@ def release_progress(state):
         "release_acceptance": state["release_acceptance"]["status"],
         "production_authorization": state["production_authorization"]["status"],
         "rust_puzzles": rust_puzzle_progress(state),
+        "rust_performance_baselines": rust_baseline_progress(state),
         "rolling_candidate": state.get("rolling_component"),
         "eta": None,
     }
@@ -813,6 +871,19 @@ def render(state, roadmap):
     for row in state.get("rust_puzzles", []):
         lines.append(f"| {cell(row['id'])} | `{cell(row['source_path'])}` | {row['status']} |")
     lines += [""]
+    lines += ["## Rust performance — вимірювання, не оцінка", "",
+              "Python baseline; приріст Rust і загальний приріст IDE не виміряні цими записами. "
+              "Python traced peak не включає native heap, RSS або VRAM.", ""]
+    for baseline in progress["rust_performance_baselines"]:
+        lines += [f"### {cell(baseline['puzzle'])} — `{baseline['source_sha'][:12]}`", "",
+                  cell(baseline["environment"]), "",
+                  "| Workload | Input B | p50 ms | p95 ms | CPU p50 ms | Python peak B |",
+                  "|---|---:|---:|---:|---:|---:|"]
+        for case in baseline["cases"]:
+            lines.append(f"| {cell(case['case'])} | {case['input_bytes']} | "
+                         f"{case['wall_p50_ns']/1e6:.3f} | {case['wall_p95_ns']/1e6:.3f} | "
+                         f"{case['cpu_p50_ns']/1e6:.3f} | {case['python_traced_peak_bytes']} |")
+        lines += [""]
     catalog = state["ci_snapshot"]
     lines += [f"CI snapshot `{catalog['subject_sha'][:12]}`: {catalog['successful_jobs']} successful, "
               f"{catalog['failed_jobs']} failed, {catalog['cancelled_jobs']} cancelled, {catalog['pending_jobs']} pending. "

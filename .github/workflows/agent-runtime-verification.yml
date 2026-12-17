@@ -167,3 +167,5 @@ jobs:
               print(name, hashlib.sha256(raw).hexdigest())
       - name: Verify deterministic byte edit contract
         run: python -m unittest discover -s tests -p test_point_edit.py -v
+      - name: Record reproducible Point Edit performance baseline
+        run: python -c "import runpy; runpy.run_path('tests/test_point_edit.py')['benchmark_point_edit']()"

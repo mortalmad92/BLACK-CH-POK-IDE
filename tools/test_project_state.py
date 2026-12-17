@@ -489,6 +489,43 @@ class ProjectStateTests(unittest.TestCase):
         self.assertEqual(progress["published"], 101)
         self.assertEqual(progress["migration_index_percent"], 100)
 
+    def test_rust_benchmark_is_bound_and_separate_from_migration_credit(self):
+        state = self.fixture()
+        state["work_items"].append({"id": "RUST-RUNTIME-MIGRATION", "status": "todo",
+                                    "title": "Migration", "scope": ["S1"],
+                                    "next_action": "Migrate", "blocker": "", "evidence_ids": []})
+        puzzle = {"id": "point-edit", "source_path": "point_edit.py",
+                  "source_sha": "a" * 40, "source_blob": "d" * 40,
+                  "status": "candidate", "baseline_benchmark_id": "benchmark"}
+        case = {"case": "append", "input_bytes": 100, "samples": 21, "warmups": 2,
+                "wall_p50_ns": 1000, "wall_p95_ns": 2000, "cpu_p50_ns": 800,
+                "python_traced_peak_bytes": 1024, "input_sha256": "a" * 64,
+                "output_sha256": "b" * 64}
+        proof = {**deepcopy(state["evidence"][1]), "id": "benchmark", "kind": "manual",
+                 "scope": ["RUST-RUNTIME-MIGRATION"], "rust_puzzles": ["point-edit"],
+                 "benchmark": {"schema": 1, "source_blob": "d" * 40,
+                               "source_sha256": "c" * 64, "script_sha256": "e" * 64,
+                               "environment": "synthetic", "cases": [case]}}
+        state["rust_puzzles"] = [puzzle]
+        state["evidence"].append(proof)
+        state_tool.validate(state, self.roadmap)
+        self.assertEqual(state_tool.release_progress(state)["rust_puzzles"]["published"], 0)
+        self.assertEqual(state_tool.release_progress(state)["rust_performance_baselines"][0]["cases"], [case])
+        self.assertIn("| append | 100 | 0.001 | 0.002 | 0.001 | 1024 |",
+                      state_tool.render(state, self.roadmap))
+        for target, field, invalid in ((proof, "subject_sha", "f" * 40),
+                                       (proof["benchmark"], "source_blob", "f" * 40),
+                                       (case, "samples", 20),
+                                       (case, "wall_p95_ns", 999)):
+            old = target[field]
+            target[field] = invalid
+            with self.subTest(field=field), self.assertRaises(state_tool.StateError):
+                state_tool.validate(state, self.roadmap)
+            target[field] = old
+        proof["benchmark"]["cases"].append(deepcopy(case))
+        with self.assertRaisesRegex(state_tool.StateError, "duplicate benchmark workload"):
+            state_tool.validate(state, self.roadmap)
+
     def test_malformed_nested_records_fail_cleanly_without_traceback(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
             root = Path(directory)

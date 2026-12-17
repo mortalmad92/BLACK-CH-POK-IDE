@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T22:44:49Z",
+  "updated_at": "2026-12-17T22:55:49Z",
   "last_code_sha": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
@@ -4373,6 +4373,144 @@
           "skips": 0
         }
       ]
+    },
+    {
+      "id": "point-performance-baseline-f4b477f",
+      "kind": "manual",
+      "subject_sha": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
+      "subject_tree_sha": "9ec82c8e66d2b4f5fdf0bd0fe90121ec4bc65b35",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Linux x86_64"
+      ],
+      "environment": "Linux 6.18.64 x86_64, Python 3.13.5, AMD EPYC 9V74 shared container; isolated exact core, synthetic data.",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-17T22:55:49Z",
+      "summary": "Eight synthetic public-API workloads, 21 timed repetitions plus two warmups each; exact byte output checked on every call. Recorded p50/p95, process CPU and Python allocation peak, not native RSS. Exact source Git blob matched; no Rust/whole-IDE gain measured.",
+      "checks": [
+        {
+          "name": "Benchmark workloads",
+          "platform": "linux",
+          "tests": 8,
+          "skips": 0
+        }
+      ],
+      "rust_puzzles": [
+        "point-edit"
+      ],
+      "benchmark": {
+        "schema": 1,
+        "source_blob": "7c731fdfeda755ad4c28a27c3b6a04a67b1aa720",
+        "source_sha256": "58280f9d802398faeb46e84e13ef586b2f84ced86fb1b2443726e27b080df8bb",
+        "script_sha256": "0a738d228366262b4cbed64b90f2e6d3449f0849771e244cac39acf19ad15b24",
+        "environment": "Linux 6.18.64 x86_64, Python 3.13.5, AMD EPYC 9V74 shared container; isolated exact core, synthetic data.",
+        "cases": [
+          {
+            "case": "append",
+            "input_bytes": 64019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 59698,
+            "wall_p95_ns": 122942,
+            "cpu_p50_ns": 60340,
+            "python_traced_peak_bytes": 256334,
+            "input_sha256": "da95398bb3e5543702c9f8ab488a24378dda0272fbb836971368b0997245f9f1",
+            "output_sha256": "bd95e05095e8f970d3c78c69340ff31179b00510150e766ce17d82ef25a96147"
+          },
+          {
+            "case": "line_edit_apply",
+            "input_bytes": 64019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 864117,
+            "wall_p95_ns": 1681846,
+            "cpu_p50_ns": 865677,
+            "python_traced_peak_bytes": 320507,
+            "input_sha256": "da95398bb3e5543702c9f8ab488a24378dda0272fbb836971368b0997245f9f1",
+            "output_sha256": "dced94b2fdce7c236c7ddfa44641cbb11ee0e9cb59ccd8bc2f7eaf684a1a25a2"
+          },
+          {
+            "case": "exact_edit_apply",
+            "input_bytes": 64019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 119636,
+            "wall_p95_ns": 151413,
+            "cpu_p50_ns": 120279,
+            "python_traced_peak_bytes": 320532,
+            "input_sha256": "da95398bb3e5543702c9f8ab488a24378dda0272fbb836971368b0997245f9f1",
+            "output_sha256": "dced94b2fdce7c236c7ddfa44641cbb11ee0e9cb59ccd8bc2f7eaf684a1a25a2"
+          },
+          {
+            "case": "apply_256",
+            "input_bytes": 64019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 301746,
+            "wall_p95_ns": 1450985,
+            "cpu_p50_ns": 302380,
+            "python_traced_peak_bytes": 335268,
+            "input_sha256": "da95398bb3e5543702c9f8ab488a24378dda0272fbb836971368b0997245f9f1",
+            "output_sha256": "96b0724c2e7f5c2cb7fc4e5e449a88d41e6614592249b4a0a09f193b00bad5ac"
+          },
+          {
+            "case": "append",
+            "input_bytes": 8000019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 19412857,
+            "wall_p95_ns": 22693021,
+            "cpu_p50_ns": 19426187,
+            "python_traced_peak_bytes": 32000334,
+            "input_sha256": "edc00c362474459e6c5390f7c11b36d3f970607119af5701b901ad3b4479e0c5",
+            "output_sha256": "163cd29a786446c2926b1ee838afc345f4200e99cd786c779409cfaf877c10dc"
+          },
+          {
+            "case": "line_edit_apply",
+            "input_bytes": 8000019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 98249919,
+            "wall_p95_ns": 112061385,
+            "cpu_p50_ns": 98258645,
+            "python_traced_peak_bytes": 40000507,
+            "input_sha256": "edc00c362474459e6c5390f7c11b36d3f970607119af5701b901ad3b4479e0c5",
+            "output_sha256": "9d7a769a50a829b6af79783e64a9b47712fed7fe1c6f6ab03b5dc0be746ce2c4"
+          },
+          {
+            "case": "exact_edit_apply",
+            "input_bytes": 8000019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 24991824,
+            "wall_p95_ns": 30784947,
+            "cpu_p50_ns": 25002567,
+            "python_traced_peak_bytes": 40000532,
+            "input_sha256": "edc00c362474459e6c5390f7c11b36d3f970607119af5701b901ad3b4479e0c5",
+            "output_sha256": "9d7a769a50a829b6af79783e64a9b47712fed7fe1c6f6ab03b5dc0be746ce2c4"
+          },
+          {
+            "case": "apply_256",
+            "input_bytes": 8000019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 17181859,
+            "wall_p95_ns": 22477277,
+            "cpu_p50_ns": 17192026,
+            "python_traced_peak_bytes": 40015268,
+            "input_sha256": "edc00c362474459e6c5390f7c11b36d3f970607119af5701b901ad3b4479e0c5",
+            "output_sha256": "b2500951f990efdd0c53fdee682e6553a5dfa9d45e7870695cf0443baa5a1f4a"
+          }
+        ]
+      }
     }
   ],
   "requirements": [
@@ -6313,14 +6451,15 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Point Edit: confirm all 15 exact byte-level tests and local/scoped integration on Windows/Linux/macOS for f4b477f; reuse verified Linux baseline and benchmarks. After applicable Python acceptance, migrate the single puzzle to Rust and compare results and latency against pinned source. Publish only after exact rolling main acceptance.",
-      "blocker": "Exact optimized Python core and tests verified locally: 15/15 passed. Prior CI 1975 tests, 14 skips, eight jobs successful, macOS queued. Current all-platform CI and main candidate acceptance pending. No local rustc/Cargo; no Rust replacement or migration credit.",
+      "next_action": "Point Edit only: confirm exact unchanged Python core f4b477f and 15 tests on all supported OS, verify local/scoped integration; collect repeatable public-API benchmark. On baseline acceptance, implement Rust equivalent and compare byte results plus same-machine adapter performance before rolling main publication.",
+      "blocker": "Local exact source benchmark recorded; macOS and current candidate CI pending. Local rustc/Cargo absent. No accepted Rust replacement or measured Rust gain.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
         "point-append-55c4f1e",
         "ci-point-full-18aa7dc",
-        "point-append-fast-f4b477f"
+        "point-append-fast-f4b477f",
+        "point-performance-baseline-f4b477f"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -6684,7 +6823,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
+    "expected_ref": "ac8a666bbcf79c6e17d97f8b42d5ad701fa7be67",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -7142,7 +7281,8 @@
       "source_path": "blackchpok_ide/point_edit.py",
       "source_sha": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
       "source_blob": "7c731fdfeda755ad4c28a27c3b6a04a67b1aa720",
-      "status": "candidate"
+      "status": "candidate",
+      "baseline_benchmark_id": "point-performance-baseline-f4b477f"
     }
   ]
 }
