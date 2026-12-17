@@ -28,7 +28,7 @@ from ..native.embeddings import encode_tagged_one
 from .budget import (ERROR_FRESH_DAYS, BudgetGovernor, BudgetReport,
                      ContextPiece)
 from .models import KINDS, Memory, make_summary
-from .repository import MemoryRepository
+from .repository import MemoryRepository, StoreOutcome
 from .retrieval import ContextPredictor, Hit, Prediction, Retriever, choose_policy
 from .store import MemoryStore, StoreError, timestamped_backup
 
@@ -255,6 +255,44 @@ class Neuromesh:
                 with_vector=True,
             ))
         return results
+
+    def archive_many(self, contents: Sequence[str], *, task: str = "",
+                     source: str = "", confidence: float = 0.45) -> list[dict[str, Any]]:
+        """Commit a complete archive together, preserving exact historical text.
+
+        Replayed summaries do not confirm facts or increase their confidence.
+        Embedding work is performed before the SQLite write transaction.
+        """
+        prepared = []
+        vectors = {}
+        for content in contents:
+            if (not isinstance(content, str) or not content.startswith(ARCHIVE_PREFIX + ". ")
+                    or not content.strip()):
+                raise StoreError("Invalid context archive chunk")
+            memory = Memory(kind="task", content=content, task=task,
+                            source=source, confidence=confidence)
+            if self.embedder is not None and self.repository.find_exact_archive(memory) is None:
+                if content not in vectors:
+                    try:
+                        vectors[content] = encode_tagged_one(self.embedder, content)
+                    except Exception:
+                        LOG.debug("Archive embedding unavailable", exc_info=True)
+                        vectors[content] = ([], "")
+                vector, model_tag = vectors[content]
+                memory.embedding = list(vector)
+                memory.embed_model = model_tag
+            prepared.append(memory)
+        outcomes = []
+        with self._lock, self.store.transaction():
+            for memory in prepared:
+                existing = self.repository.find_exact_archive(memory)
+                if existing is not None:
+                    outcomes.append(StoreOutcome(memory=existing, duplicate=True).to_dict())
+                else:
+                    # Lexical fingerprints intentionally conflate word order;
+                    # history is not a fact merge and must retain exact order.
+                    outcomes.append(self.repository.save(memory, check_duplicates=False).to_dict())
+        return outcomes
 
     def link(self, src: str, dst: str, relation: str = "related",
              weight: float = 0.6) -> bool:

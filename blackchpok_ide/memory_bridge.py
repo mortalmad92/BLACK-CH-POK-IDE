@@ -623,27 +623,36 @@ class MemoryBridge:
         * **результати інструментів** — лише перший рядок кожного, і лише
           якщо він справді щось каже (а не «0 байт»).
         """
-        chunks = archive_chunks(messages)
-        if not chunks:
-            return False
-        acknowledgements = [
-            self.remember_fact(ARCHIVE_PREFIX + ". " + chunk, kind="task",
-                               source="контекст: вивільнено з вікна",
-                               task=task, confidence=0.45)
-            for chunk in chunks]
-        return all(acknowledgements)
+        return self._archive(messages, task=task,
+                             source="контекст: вивільнено з вікна", confidence=0.45)
 
     def archive_turn(self, messages: Sequence[Mapping[str, Any]], *,
                      task: str = "") -> bool:
         """Same bounded, complete-block summary policy for completed turns."""
+        return self._archive(messages, task=task,
+                             source="контекст: хід завершено", confidence=0.5)
+
+    def _archive(self, messages, *, task, source, confidence):
         chunks = archive_chunks(messages)
-        if not chunks:
+        if not chunks or not self.ready():
             return False
+        items = [" ".join((ARCHIVE_PREFIX + ". " + chunk).split()) for chunk in chunks]
+        batch = getattr(self.service, "archive_many", None)
+        if callable(batch):
+            try:
+                outcomes = batch(items, task=str(task or "")[:120],
+                                 source=source, confidence=confidence)
+            except Exception:
+                LOG.info("Archive batch not committed", exc_info=True)
+                return False
+            # Never discard context on a partial, ambiguous or missing receipt.
+            return (isinstance(outcomes, list) and len(outcomes) == len(items)
+                    and all(isinstance(item, Mapping) and
+                            (item.get("created") is True or item.get("duplicate") is True)
+                            for item in outcomes))
         acknowledgements = [
-            self.remember_fact(ARCHIVE_PREFIX + ". " + chunk, kind="task",
-                               source="контекст: хід завершено",
-                               task=task, confidence=0.5)
-            for chunk in chunks]
+            self.remember_fact(body, kind="task", source=source,
+                               task=task, confidence=confidence) for body in items]
         return all(acknowledgements)
 
     def record_turn(self, *, task: str, action: str, status: str = "ok",

@@ -125,6 +125,17 @@ class MemoryRepository:
         return StoreOutcome(memory=memory, created=True,
                             conflicts=[item.id for item in conflicts])
 
+    def find_exact_archive(self, memory: Memory) -> Memory | None:
+        """Idempotent archive replay is not independent factual confirmation."""
+        stamp = time.time()
+        row = self.store.one(
+            "SELECT * FROM memories WHERE content_hash = ? AND kind = 'task' "
+            "AND task = ? AND content = ? AND superseded_by = '' "
+            "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "ORDER BY created_at, id LIMIT 1",
+            (memory.content_hash, memory.task, memory.content, stamp, stamp))
+        return Memory.from_row(row) if row is not None else None
+
     def _find_duplicate(self, memory: Memory) -> Memory | None:
         """Знайти наявний спогад із тим самим змістом."""
         row = self.store.one(

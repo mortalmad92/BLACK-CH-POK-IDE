@@ -454,6 +454,35 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         self.assertIn("valid.py",report)
         self.assertIn("three",report)
 
+    def test_archive_batch_is_atomic_exact_and_idempotent(self):
+        from blackchpok_ide.pcmm.service import Neuromesh, ARCHIVE_PREFIX
+        first = ARCHIVE_PREFIX + ". Enable feature then disable feature"
+        second = ARCHIVE_PREFIX + ". Disable feature then enable feature"
+        with closing(Neuromesh(self.path.with_name("archive.db"))) as service:
+            original = service.archive_many([first, second], task="chat-a")
+            self.assertTrue(all(item["created"] for item in original))
+            self.assertEqual(service.repository.count(), 2)
+            before = [item["memory"]["confidence"] for item in original]
+            service.embedder = object()
+            with patch("blackchpok_ide.pcmm.service.encode_tagged_one") as encode:
+                replay = service.archive_many([first, second], task="chat-a", confidence=0.9)
+                encode.assert_not_called()
+            self.assertTrue(all(item["duplicate"] for item in replay))
+            self.assertEqual([item["memory"]["confidence"] for item in replay], before)
+            self.assertEqual(service.repository.count(), 2)
+            service.embedder = None
+            service.archive_many([first], task="chat-b")
+            self.assertEqual(service.repository.count(), 3)
+            save = service.repository.save
+            def fail_second(memory, **kwargs):
+                if memory.content == second:
+                    raise StoreError("fixture failure")
+                return save(memory, **kwargs)
+            with patch.object(service.repository, "save", side_effect=fail_second):
+                with self.assertRaises(StoreError):
+                    service.archive_many([first, second], task="chat-c")
+            self.assertEqual(service.repository.count(), 3)
+
     def test_memory_batch_preserves_explicit_zero_confidence(self):
         from blackchpok_ide.pcmm.service import Neuromesh
         with closing(Neuromesh(self.path.with_name("batch.db"))) as service:

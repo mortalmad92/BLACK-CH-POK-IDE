@@ -286,6 +286,30 @@ class ContextArchiveSafetyTests(unittest.TestCase):
         remember.side_effect = [{"created": True}] * (len(chunks) - 1) + [False]
         self.assertFalse(bridge.archive_turn(rows))
 
+    def test_archive_batch_requires_complete_receipts_without_legacy_fallback(self):
+        from blackchpok_ide.memory_bridge import MemoryBridge, archive_chunks
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        rows = [{"role": "user", "content": f"marker_{i} " + "detail " * 80}
+                for i in range(12)]
+        chunks = archive_chunks(rows)
+        self.assertGreater(len(chunks), 1)
+        batch = Mock(return_value=[{"created": True}] * len(chunks))
+        remember = Mock(return_value=True)
+        bridge = MemoryBridge(SimpleNamespace(archive_many=batch, remember=remember,
+                                               search=lambda *a, **kw: []))
+        self.assertTrue(bridge.archive_messages(rows, task="chat-fixture"))
+        batch.assert_called_once()
+        self.assertEqual(batch.call_args.kwargs["task"], "chat-fixture")
+        remember.assert_not_called()
+        batch.return_value = [{"created": True}]
+        self.assertFalse(bridge.archive_turn(rows))
+        batch.return_value = [{"duplicate": True}] * (len(chunks) - 1) + [{}]
+        self.assertFalse(bridge.archive_turn(rows))
+        batch.side_effect = RuntimeError("fixture failure")
+        self.assertFalse(bridge.archive_turn(rows))
+        remember.assert_not_called()
+
     def test_archive_preserves_historical_revision_without_raw_json_or_secrets(self):
         from blackchpok_ide import memory_bridge, tool_protocol
         from blackchpok_ide.tool_orchestrator import Observation
