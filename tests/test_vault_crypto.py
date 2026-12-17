@@ -225,11 +225,11 @@ class VaultCryptoTests(unittest.TestCase):
                 original = dict(store._incremental_slots)
                 self.assertEqual(store.release_inactive_messages(), 10)
                 self.assertIsInstance(old.messages, chats._ColdTranscript)
-                self.assertIsNone(old.messages._cache)
+                self.assertIsNone(store._cold_page_cache)
                 self.assertEqual(old.message_count, 10)
                 self.assertEqual([m.text for m in store.history_page(old.id, limit=3)[0]],
                                  ["old 7", "old 8", "old 9"])
-                self.assertEqual(len(old.messages._cache[1]), 2)
+                self.assertEqual(len(store._cold_page_cache[1]), 2)
                 self.assertIn("old 0", store.export_markdown(old.id))
                 self.assertIn(old, store.search("old 5"))
                 with patch.object(store, "read_committed_page", side_effect=AssertionError("cold hydration during save")):
@@ -247,6 +247,32 @@ class VaultCryptoTests(unittest.TestCase):
                 self.assertTrue(restored.clear_messages(active.id))
                 self.assertTrue(restored.flush())
                 self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).get(active.id).messages, [])
+
+    def test_cold_cache_is_global_and_read_only(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            wallet = self._profile_session("a" * 64, root)
+            store = chats.ChatStore(root / "chats.json", wallet_storage=wallet,
+                                    incremental_history=True, cold_history=True)
+            first = store.create("first")
+            store.append("user", "first text")
+            second = store.create("second")
+            store.append("user", "second text")
+            store.create("active")
+            self.assertTrue(store.flush())
+            self.assertEqual(store.release_inactive_messages(), 2)
+            message = first.messages[0]
+            message.text = "modified returned copy"
+            self.assertEqual(first.messages[0].text, "first text")
+            self.assertEqual(store._cold_page_cache[0][0], first.id + ":0")
+            self.assertEqual(second.messages[0].text, "second text")
+            self.assertEqual(store._cold_page_cache[0][0], second.id + ":0")
+            self.assertFalse(hasattr(first.messages, "_cache"))
+            self.assertTrue(store.set_active(second.id))
+            self.assertIsNone(store._cold_page_cache)
+            self.assertEqual(store.active().messages[0].text, "second text")
+            self.assertTrue(store.flush())
 
     def test_cold_release_refuses_uncommitted_transcript(self):
         from blackchpok_ide import chat_store as chats

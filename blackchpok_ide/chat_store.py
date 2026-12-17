@@ -521,7 +521,9 @@ class Chat:
             message.text = _as_text(message.text)
         if isinstance(self.messages, _ColdTranscript):
             # Mutation is explicit: materialize the owning chat before append.
-            self.messages = list(self.messages)
+            cold = self.messages
+            self.messages = list(cold)
+            cold.discard_cache()
         self.messages.append(message)
         self.updated_at = time.time()
         return message
@@ -613,7 +615,7 @@ def _segment_json(value: Any) -> bytes:
 
 
 class _ColdTranscript(Sequence):
-    """Read-only committed pages for an inactive chat; at most one cached page.
+    """Read-only committed pages for an inactive chat; shared one-page cache.
 
     Callers that mutate a chat must first materialize it. The active chat
     remains a normal list, preserving the model runner's identity contract.
@@ -628,7 +630,6 @@ class _ColdTranscript(Sequence):
         for count in counts:
             total += count
             self.ends.append(total)
-        self._cache = None
 
     def __len__(self):
         return self.ends[-1] if self.ends else 0
@@ -641,18 +642,28 @@ class _ColdTranscript(Sequence):
         if not 0 <= index < len(self):
             raise IndexError(index)
         page = bisect_right(self.ends, index)
-        if self._cache is None or self._cache[0] != page:
-            rows = self.store.read_committed_page(self.chat_id, page,
-                                                  _expected=self.refs[page])
+        slot = f"{self.chat_id}:{page}"
+        ref = self.refs[page]
+        if self.store.storage_fault or self.store._incremental_slots.get(slot) != ref:
+            raise OSError("Cold history page revision unavailable")
+        key = (slot, ref)
+        cached = self.store._cold_page_cache
+        if cached is None or cached[0] != key:
+            rows = self.store.read_committed_page(self.chat_id, page, _expected=ref)
             start = self.ends[page - 1] if page else 0
             if len(rows) != self.ends[page] - start:
                 raise OSError("Cold history page length changed")
-            self._cache = (page, rows)
+            cached = (key, rows)
+            self.store._cold_page_cache = cached
         start = self.ends[page - 1] if page else 0
-        return self._cache[1][index - start]
+        # The cache is read-only. Never allow a caller to change a cached
+        # committed record without going through the explicit mutation path.
+        return copy.deepcopy(cached[1][index - start])
 
     def discard_cache(self):
-        self._cache = None
+        cached = self.store._cold_page_cache
+        if cached is not None and cached[0][0].startswith(self.chat_id + ":"):
+            self.store._cold_page_cache = None
 
 
 class ChatStore:
@@ -682,6 +693,8 @@ class ChatStore:
         if cold_history and wallet_storage is None:
             raise PermissionError("Cold history requires a verified wallet")
         self._cold_history = cold_history is True
+        # Global per-store cache, not one decrypted page per inactive chat.
+        self._cold_page_cache = None
         self._incremental_manifest_hash = None
         self._incremental_slots = {}
         self._snapshot_revision = None
@@ -889,6 +902,7 @@ class ChatStore:
         with self._save_lock:
             if self._incremental_manifest_hash is None:
                 return 0
+            self._cold_page_cache = None
             for chat in tuple(self.chats):
                 messages = chat.messages
                 if chat.id == self.active_id or not messages:
@@ -897,18 +911,23 @@ class ChatStore:
                     messages.discard_cache()
                     continue
                 counts, refs = [], []
-                for page, (count, raw) in enumerate(self._message_pages(messages)):
-                    entry = self._incremental_slots.get(f"{chat.id}:{page}")
-                    if entry is None or hashlib.sha256(raw).hexdigest() != entry[1]:
-                        break
-                    counts.append(count)
-                    refs.append(entry)
-                else:
-                    if (sum(counts) == len(messages) and chat.messages is messages
-                            and chat.id != self.active_id
-                            and f"{chat.id}:{len(counts)}" not in self._incremental_slots):
-                        chat.messages = _ColdTranscript(self, chat.id, counts, refs)
-                        released += len(messages)
+                try:
+                    for page, (count, raw) in enumerate(self._message_pages(messages)):
+                        entry = self._incremental_slots.get(f"{chat.id}:{page}")
+                        if entry is None or hashlib.sha256(raw).hexdigest() != entry[1]:
+                            break
+                        counts.append(count)
+                        refs.append(entry)
+                    else:
+                        if (sum(counts) == len(messages) and chat.messages is messages
+                                and chat.id != self.active_id
+                                and f"{chat.id}:{len(counts)}" not in self._incremental_slots):
+                            chat.messages = _ColdTranscript(self, chat.id, counts, refs)
+                            released += len(messages)
+                except (ValueError, TypeError, IndexError, OSError, RecursionError):
+                    # Failure to compact is not failure to open another chat.
+                    # Retain the original list and let ordinary save report errors.
+                    LOG.warning("Inactive chat retained in memory; compaction refused")
         return released
 
     def _write_incremental(self, path: Path, *, create: bool):
@@ -1259,6 +1278,9 @@ class ChatStore:
                     slots, manifest_hash = self._write_incremental(self.path, create=False)
                 self._incremental_slots = slots
                 self._incremental_manifest_hash = manifest_hash
+                cached = self._cold_page_cache
+                if cached is not None and slots.get(cached[0][0]) != cached[0][1]:
+                    self._cold_page_cache = None
                 self._protected_history = True
                 self._legacy_history = self._write_fault = False
                 return True
@@ -1383,7 +1405,9 @@ class ChatStore:
             return False
         if isinstance(chat.messages, _ColdTranscript):
             try:
-                chat.messages = list(chat.messages)
+                cold = chat.messages
+                chat.messages = list(cold)
+                cold.discard_cache()
             except (OSError, ValueError, PermissionError, sqlite3.Error):
                 LOG.warning("Cold chat could not be restored; selection unchanged")
                 return False
@@ -1704,6 +1728,7 @@ class ChatStore:
         if chat is None:
             return False
         if isinstance(chat.messages, _ColdTranscript):
+            chat.messages.discard_cache()
             chat.messages = []
         else:
             chat.messages.clear()
