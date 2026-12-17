@@ -554,7 +554,7 @@ def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
     if findings:
         return False, "Guardian: custom tool blocked (" + ", ".join(findings) + ")."
     endpoint = endpoint_security.scan_findings(code)
-    restricted = endpoint == ("amsi-unavailable",)
+    restricted = endpoint == ("native-scan-unavailable",)
     if endpoint and not restricted:
         return False, "Guardian: custom tool blocked (" + ", ".join(endpoint) + ")."
     if restricted:
@@ -573,8 +573,8 @@ def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
         return False, "Guardian: custom tool payload too large for review."
     digest = hashlib.sha256(raw).hexdigest()
     native_data = restricted and guardian_sandbox.native_data_available()
-    mode = ("Guardian Native restricted: AMSI unavailable; static subset, not antivirus. / "
-            "AMSI недоступний; обмежений статичний аналіз, не антивірус.\n" if restricted else "")
+    mode = ("Guardian Native restricted: native scan unavailable; static subset, not antivirus. / "
+            "Власний сканер недоступний; обмежений статичний аналіз, не антивірус.\n" if restricted else "")
     boundary = ("Native data-only interpreter: bounded numeric expressions; no Python execution, "
                 "filesystem, processes or network. / Лише обмежені числові вирази.\n\n" if native_data
                 else "Isolated container; no project mounts or network.\n\n")

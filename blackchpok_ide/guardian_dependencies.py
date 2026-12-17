@@ -68,7 +68,7 @@ def review_wheel(path: Path) -> str:
     raw=skill_security.read_bounded_bytes(path,path.parent,limit=MAX_WHEEL)
     if not raw or len(raw) > MAX_WHEEL:
         raise PermissionError("wheel-size-limit")
-    if endpoint_security.scan_findings(raw):
+    if endpoint_security.scan_findings(raw, container="zip"):
         raise PermissionError("wheel-endpoint-block")
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         members = archive.infolist()
@@ -121,12 +121,11 @@ def review_wheel(path: Path) -> str:
             _review_startup_file(key, data)
             suffix = PurePosixPath(name).suffix.lower()
             if suffix in _EXECUTABLE_TEXT:
-                # Python wheels can contain non-UTF8 source. The endpoint scan
-                # covers bytes; apply static checks when source is decodable.
+                # Native inspection never silently skips undecodable executable text.
                 try:
                     text = data.decode("utf-8-sig")
-                except UnicodeError:
-                    continue
+                except UnicodeError as exc:
+                    raise PermissionError("wheel-script-encoding") from exc
                 # Avoid treating ordinary large source files as oversized shell commands.
                 if len(text) <= skill_security.MAX_COMMAND_CHARS and skill_security.command_findings(text):
                     raise PermissionError("wheel-static-block")

@@ -50,7 +50,7 @@ def review_archive(raw: bytes, integrity: str) -> dict[str, tuple[int, str]]:
     expected = base64.b64decode(integrity[7:], validate=True)
     if not hmac.compare_digest(hashlib.sha512(raw).digest(), expected):
         raise PermissionError("npm-archive-integrity-mismatch")
-    if endpoint_security.scan_findings(raw):
+    if endpoint_security.scan_findings(raw, container="gzip"):
         raise PermissionError("npm-archive-endpoint-block")
     # Bound the entire expanded stream before parsing tar metadata, including
     # extended headers and padding. Never call tarfile.extract/extractall.

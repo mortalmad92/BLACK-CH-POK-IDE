@@ -223,7 +223,7 @@ class SkillsPanel(tk.Frame):
         tk.Label(dialog, text="SHA-256: " + fresh.digest).pack(fill="x", padx=12)
         inspection_only = fresh.protection == "native-inspection-only"
         if inspection_only:
-            tk.Label(dialog, text="Guardian Native · AMSI unavailable / AMSI недоступний. "
+            tk.Label(dialog, text="Guardian Native · native scan unavailable / власний сканер недоступний. "
                      "Optional local text reference only; no file or tool effects. / Лише локальна текстова довідка, без файлових дій та запуску інструментів.",
                      wraplength=700, justify="left").pack(fill="x", padx=12, pady=4)
         area = tk.Frame(dialog)

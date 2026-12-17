@@ -138,7 +138,7 @@ def external_reference_findings(text: str) -> tuple[str, ...]:
 def skill_bundle_protection(review: str) -> tuple[str, tuple[str, ...]]:
     """Return a capability label and policy findings, never an antivirus verdict.
 
-    No endpoint on Windows: permit only human inspection of bounded text.
+    A failed native scan permits only human inspection of bounded text.
     Never make the unavailable result an authorization for model exposure.
     """
     from . import endpoint_security
@@ -146,11 +146,11 @@ def skill_bundle_protection(review: str) -> tuple[str, tuple[str, ...]]:
     if findings:
         return "blocked", findings
     endpoint = endpoint_security.scan_findings(review)
-    if endpoint == ("amsi-unavailable",):
+    if endpoint == ("native-scan-unavailable",):
         return "native-inspection-only", ()
     if endpoint:
         return "blocked", endpoint
-    return ("endpoint-checked" if endpoint_security.sys.platform == "win32" else "native-static"), ()
+    return "native-static", ()
 
 
 _SKILL_PATH_ARGUMENTS = frozenset({"path", "cwd", "file", "filename", "directory",

@@ -288,17 +288,17 @@ class DesktopSession:
                         guardian_launch.record_block("desktop", ("desktop-input-blocked",))
                         raise DesktopError("Guardian rejected text; enter sensitive text manually")
                     findings = guardian_launch.text_findings(text)
-                    if findings == ("amsi-unavailable",):
+                    if findings == ("native-scan-unavailable",):
                         self._protection = "restricted"
                         restricted = True
                         if skill_security.restricted_literal_findings(text):
                             guardian_launch.record_block("desktop", ("native-literal-unsupported",))
-                            raise DesktopManualInput("AMSI unavailable; enter text manually")
+                            raise DesktopManualInput("Native scan unavailable; enter text manually")
                     elif findings:
                         guardian_launch.record_block("desktop", ("desktop-input-blocked",))
                         raise DesktopError("Guardian rejected text; enter sensitive text manually")
                     else:
-                        self._protection = "endpoint-checked"
+                        self._protection = "native-checked"
                 elif text or (verb == "scroll" and direction not in ("up", "down")) or (
                         verb == "click" and direction):
                     raise DesktopError("Invalid desktop action parameters")
@@ -318,13 +318,13 @@ class DesktopSession:
                     if (not callable(eligible) or not callable(perform_literal)
                             or not self._read(lease, lambda: eligible(binding, node))):
                         guardian_launch.record_block("desktop", ("native-target-unsupported",))
-                        raise DesktopManualInput("AMSI unavailable; enter text manually")
+                        raise DesktopManualInput("Native scan unavailable; enter text manually")
                 description = json.dumps({"action": verb, "element": self._safe_label(node.label),
                                           "role": node.role, "text": text, "direction": direction},
                                          ensure_ascii=True)
-                restriction_notice = ("Guardian Native restricted: AMSI unavailable. Only literal text in "
+                restriction_notice = ("Guardian Native restricted: Native scan unavailable. Only literal text in "
                     "the verified classic system Notepad. Not antivirus. / Лише звичайний текст у системному Блокноті; "
-                    "AMSI недоступний.\n" if restricted else "")
+                    "Власний сканер недоступний.\n" if restricted else "")
                 self._approval(lease, "Desktop Control / Керування ПК: approve one exact action. "
                                "Content is untrusted; never approve payments, secrets or system changes unless intended.\n"
                                + restriction_notice + description)

@@ -511,7 +511,7 @@ class SkillBook:
         inspection = sum(skill.protection == "native-inspection-only" and not self.is_approved(skill)
                          for skill in self.skills)
         lines = [f"Guardian: {len(self.skills) - len(approved) - inspection} skills await human review; "
-                 f"{inspection} inspection-only (AMSI unavailable); "
+                 f"{inspection} inspection-only (native scan unavailable); "
                  f"{len(self.blocked)} bundles blocked (display limit 256)."]
         if not approved:
             return lines[0] + " No approved skills are available."

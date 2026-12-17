@@ -117,13 +117,12 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.backend.calls, 0)
         self.assertNotIn("synthetic", repr(self.session.journal()))
 
-    def test_amsi_unavailable_denies_input_even_with_human_approval(self):
+    def test_native_scan_unavailable_denies_input_even_with_human_approval(self):
         from blackchpok_ide import endpoint_security
         self.grant()
         snap = self.observe()
-        with patch.object(endpoint_security.sys, "platform", "win32"), \
-             patch.object(endpoint_security, "_amsi_result", side_effect=OSError("synthetic scanner unavailable")):
-            with self.assertRaisesRegex(DesktopError, "AMSI unavailable"):
+        with patch.object(endpoint_security, "_text_findings", side_effect=RuntimeError("synthetic scanner unavailable")):
+            with self.assertRaisesRegex(DesktopError, "Native scan unavailable"):
                 self.session.execute("computer_action", {"revision": snap["revision"],
                     "element": snap["nodes"][0]["id"], "action": "type", "text": "synthetic"})
         self.assertEqual(self.backend.calls, 0)
@@ -137,7 +136,7 @@ class DesktopTests(unittest.TestCase):
         self.grant()
         snap = self.observe()
         with patch("blackchpok_ide.computer_use.guardian_launch.text_findings",
-                   return_value=("amsi-unavailable",)):
+                   return_value=("native-scan-unavailable",)):
             self.approve.return_value = False
             with self.assertRaises(DesktopError):
                 self.action(snap, action="type", text="Synthetic content")
@@ -148,7 +147,7 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(result["protection"], "guardian-native-restricted")
             self.assertEqual(self.session.status()["protection"], "restricted")
             self.assertEqual(self.backend.calls, 1)
-            self.assertIn("AMSI unavailable", self.approve.call_args.args[0])
+            self.assertIn("Native scan unavailable", self.approve.call_args.args[0])
         self.assertNotIn("Тест 123", repr(self.session.journal()))
 
     def test_native_literal_denies_scripts_and_untrusted_targets(self):
@@ -156,7 +155,7 @@ class DesktopTests(unittest.TestCase):
         self.backend.perform_restricted_text = Mock()
         self.grant()
         with patch("blackchpok_ide.computer_use.guardian_launch.text_findings",
-                   return_value=("amsi-unavailable",)):
+                   return_value=("native-scan-unavailable",)):
             for text in ("ordinary text", "echo & example", "https://example.invalid", "a\\b"):
                 snap = self.observe()
                 with self.assertRaises(DesktopError):
@@ -370,12 +369,12 @@ class DesktopAgentTests(unittest.TestCase):
 @unittest.skipUnless(os.name == "nt" and os.environ.get("BLACKCHPOK_WINDOWS_DESKTOP_SMOKE") == "1",
                      "explicit real Windows desktop smoke gate")
 class WindowsDesktopSmoke(unittest.TestCase):
-    def test_actual_endpoint_scans_text_and_buffer(self):
+    def test_actual_native_scans_text_and_buffer(self):
         from blackchpok_ide import endpoint_security
         self.assertEqual(endpoint_security.scan_findings("BlackChpok synthetic scan probe"), (),
-                         "Real AMSI text provider unavailable; restore endpoint protection")
+                         "Native text scan failed")
         self.assertEqual(endpoint_security.scan_findings(b"BlackChpok synthetic buffer probe"), (),
-                         "Real AMSI buffer provider unavailable; restore endpoint protection")
+                         "Native buffer scan failed")
 
     def test_native_fixture_observe_type_click_scroll_and_capture(self):
         import subprocess

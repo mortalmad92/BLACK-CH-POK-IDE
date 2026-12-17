@@ -321,6 +321,9 @@ def mcp_executable_current(review: McpExecutable, *, scan: bool = False) -> bool
         if hashlib.sha256(data).hexdigest() != review.sha256:
             return False
         if scan and endpoint_security.scan_findings(data):
+            # Opaque native programs are not considered safe by a text scanner.
+            # Keep the existing exact identity and approval gate; refuse until
+            # a dedicated native binary admission policy is implemented.
             return False
         for item in review.inputs:
             raw = skill_security.read_bounded_bytes(item.path, item.root,

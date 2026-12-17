@@ -69,68 +69,9 @@ jobs:
         run: python -m unittest discover -s tests -p test_suite_runner.py -k WatchdogTests -v
       - name: Run isolated suite with stall diagnostics
         run: python -m tools.ci_test_watchdog ${{ matrix.suite }} -v
-      - name: Restore real endpoint scanning on disposable Windows runner
+      - name: Verify built-in Guardian scanner (no OS settings changes)
         if: always() && !cancelled() && matrix.suite == 'runtime'
-        timeout-minutes: 5
-        shell: pwsh
-        run: |
-          # Never modify a self-hosted runner or a user's security settings.
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
-            throw 'Automatic Defender preparation is restricted to GitHub-hosted VMs.'
-          }
-          function Test-GuardianAmsi {
-            python -c "from blackchpok_ide.endpoint_security import scan_findings; import sys; results=[scan_findings('BlackChpok synthetic scan probe'),scan_findings(b'BlackChpok synthetic buffer probe')]; print('AMSI probe:', results); sys.exit(0 if results == [(),()] else 1)" | Out-Host
-            return ($LASTEXITCODE -eq 0)
-          }
-          if (Test-GuardianAmsi) { exit 0 }
-          # GitHub Windows Server images disable script scanning and real-time
-          # protection. Restore protection, not a fake scanner or an exception.
-          # Microsoft-supported service and Defender configuration interfaces.
-          $ErrorActionPreference = 'Stop'
-          $service = Get-Service -Name WinDefend -ErrorAction SilentlyContinue
-          if ($null -eq $service) {
-            throw 'Microsoft Defender service absent; actual AMSI acceptance blocked.'
-          }
-          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Advanced Threat Protection'
-          if (Test-Path $policy) {
-            $passive = Get-ItemProperty -Path $policy -Name ForceDefenderPassiveMode -ErrorAction SilentlyContinue
-            if ($passive.ForceDefenderPassiveMode -eq 1) {
-              Set-ItemProperty -Path $policy -Name ForceDefenderPassiveMode -Value 0 -Type DWord
-            }
-          }
-          if ($service.Status -ne 'Running') {
-            try {
-              Set-Service -Name WinDefend -StartupType Automatic
-              Start-Service -Name WinDefend
-            } catch { Write-Warning 'Defender service start failed; attempting supported re-enable.' }
-          }
-          $platform = Join-Path $env:ProgramData 'Microsoft\Windows Defender\Platform'
-          $candidates = @(Get-ChildItem -LiteralPath $platform -Directory -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending |
-            ForEach-Object { Join-Path $_.FullName 'MpCmdRun.exe' })
-          $candidates += (Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe')
-          $mp = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-          if ($mp) {
-            & $mp -WdEnable
-            if ($LASTEXITCODE -ne 0) { Write-Warning "Defender enable returned $LASTEXITCODE" }
-          }
-          foreach ($setting in @('DisableScriptScanning','DisableRealtimeMonitoring','DisableIOAVProtection','DisableBehaviorMonitoring')) {
-            try {
-              $preference = @{}
-              $preference[$setting] = $false
-              Set-MpPreference @preference -ErrorAction Stop
-            } catch { Write-Warning "Unable to restore Defender setting: $setting" }
-          }
-          Get-Service -Name WinDefend | Select-Object Name, Status, StartType | Format-Table
-          try {
-            Get-MpComputerStatus | Select-Object AMRunningMode, AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion | Format-List
-            Get-MpPreference | Select-Object DisableScriptScanning, DisableRealtimeMonitoring | Format-List
-          } catch { Write-Warning 'Defender status query unavailable' }
-          for ($attempt = 0; $attempt -lt 6; $attempt++) {
-            if (Test-GuardianAmsi) { exit 0 }
-            Start-Sleep -Seconds 5
-          }
-          throw 'Actual AMSI text/buffer probe still unavailable; no Windows desktop acceptance.'
+        run: python -m unittest discover -s tests -p test_skill_guardian.py -k EndpointPolicyTests -v
       - name: Exercise actual Windows UI Automation on synthetic window
         if: always() && !cancelled() && matrix.suite == 'runtime'
         timeout-minutes: 4
