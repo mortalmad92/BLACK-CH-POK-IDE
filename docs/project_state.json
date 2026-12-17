@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T23:18:17Z",
+  "updated_at": "2026-12-17T23:34:00Z",
   "last_code_sha": "f203efdfd4f9a6ed6f429caf784900a0ace3a65c",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
@@ -4534,6 +4534,97 @@
       "observed_at": "2026-12-17T23:18:17Z",
       "summary": "Added dependency-free Rust byte-edit core, Cargo workspace, synthetic Python oracle and Windows/Linux/macOS differential workflow 50181701837. No local rustc/Cargo; compilation, parity, performance, adapter integration and main publication unverified.",
       "checks": []
+    },
+    {
+      "id": "point-rust-physical-windows-f0c265c",
+      "kind": "manual",
+      "subject_sha": "f0c265cfd6cb623f0b3b0a7780d73fb8b915a52f",
+      "subject_tree_sha": "a2ffd8c0b5da9c1968a03e4022131b3c57d6a11f",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f0c265cfd6cb623f0b3b0a7780d73fb8b915a52f",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows x86_64 (owner PC)"
+      ],
+      "environment": "Owner-provided PowerShell transcript; Python 3.12.10 and rustc 1.85.1 MSVC; isolated test profile. HEAD reported f0c265c; local blob hashes not independently recorded.",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-17T23:34:00Z",
+      "summary": "Owner reports 15 Python tests (0.200s), release compilation 0.80s, 4 Rust tests (0.01s), including 7489 matching differential cases, zero failures/ignored. Not an adapter benchmark or full IDE acceptance.",
+      "checks": [
+        {
+          "name": "Python Point Edit",
+          "platform": "windows",
+          "tests": 15,
+          "skips": 0
+        },
+        {
+          "name": "Rust core",
+          "platform": "windows",
+          "tests": 4,
+          "skips": 0
+        }
+      ],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-rust-ci-3af6032",
+      "kind": "ci",
+      "subject_sha": "3af60324a4c2767c1ed213c991a9bb55f4dd6847",
+      "subject_tree_sha": "92ffaf07127081fb99868737a97a2056ba5fa040",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50181701837",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows hosted CI",
+        "Linux hosted CI"
+      ],
+      "environment": "PR merge tree identical to f203efd; exact Rust, Python and test Git blob hashes checked in both job logs.",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-17T23:34:00Z",
+      "summary": "Jobs 154755996828 and 154755997231 each passed 15 Python tests and 4 Rust tests including 7489 differential cases. macOS queued, not covered. No adapter, benchmark or main acceptance.",
+      "checks": [
+        {
+          "name": "Python Point Edit",
+          "platform": "windows",
+          "tests": 15,
+          "skips": 0
+        },
+        {
+          "name": "Rust core",
+          "platform": "windows",
+          "tests": 4,
+          "skips": 0
+        },
+        {
+          "name": "Python Point Edit",
+          "platform": "linux",
+          "tests": 15,
+          "skips": 0
+        },
+        {
+          "name": "Rust core",
+          "platform": "linux",
+          "tests": 4,
+          "skips": 0
+        }
+      ],
+      "rust_puzzles": [
+        "point-edit"
+      ]
     }
   ],
   "requirements": [
@@ -6474,8 +6565,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Point Edit only: verify exact Python baseline and compile isolated Rust candidate f203efd; run Python/Rust differential tests on Windows/Linux/macOS. Collect adapter-inclusive comparable benchmarks and security/integration evidence before switching one active backend and publishing isolated candidate to main. Local trusted Windows checkout can supplement hosted CI; never run untrusted PRs on personal PC.",
-      "blocker": "Rust source implemented, not compiled locally (rustc/Cargo unavailable). Workflow 50181701837 queued at observation. Python baseline cross-platform acceptance, differential parity, adapter, native packaging and main acceptance remain open.",
+      "next_action": "Point Edit only: finish macOS exact-core CI; use successful owner Windows and hosted Windows/Linux core tests as partial evidence. Implement and verify a bounded Python/Rust adapter, compare public API results and same-machine latency/memory, verify local/scoped callers and packaging before isolated main publication.",
+      "blocker": "Physical Windows transcript and exact-tree hosted Windows/Linux differential tests passed (7489 cases per run). macOS queued; native adapter, performance and integration acceptance remain open; no migration credit.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -6483,7 +6574,9 @@
         "ci-point-full-18aa7dc",
         "point-append-fast-f4b477f",
         "point-performance-baseline-f4b477f",
-        "point-rust-candidate-f203efd"
+        "point-rust-candidate-f203efd",
+        "point-rust-physical-windows-f0c265c",
+        "point-rust-ci-3af6032"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -6851,7 +6944,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "f203efdfd4f9a6ed6f429caf784900a0ace3a65c",
+    "expected_ref": "f0c265cfd6cb623f0b3b0a7780d73fb8b915a52f",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

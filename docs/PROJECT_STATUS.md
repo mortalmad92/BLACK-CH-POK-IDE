@@ -14,7 +14,7 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-17T23:18:17Z`.
+- Оновлено: `2026-12-17T23:34:00Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
 - Остання база коду продукту: `f203efdfd4f9a6ed6f429caf784900a0ace3a65c`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `0acd9ef6eac499012846d8e4b2d25705362420ec`.
@@ -107,7 +107,7 @@ CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Obse
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
 | LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. | Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. |
-| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Point Edit only: verify exact Python baseline and compile isolated Rust candidate f203efd; run Python/Rust differential tests on Windows/Linux/macOS. Collect adapter-inclusive comparable benchmarks and security/integration evidence before switching one active backend and publishing isolated candidate to main. Local trusted Windows checkout can supplement hosted CI; never run untrusted PRs on personal PC. | Rust source implemented, not compiled locally (rustc/Cargo unavailable). Workflow 50181701837 queued at observation. Python baseline cross-platform acceptance, differential parity, adapter, native packaging and main acceptance remain open. |
+| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Point Edit only: finish macOS exact-core CI; use successful owner Windows and hosted Windows/Linux core tests as partial evidence. Implement and verify a bounded Python/Rust adapter, compare public API results and same-machine latency/memory, verify local/scoped callers and packaging before isolated main publication. | Physical Windows transcript and exact-tree hosted Windows/Linux differential tests passed (7489 cases per run). macOS queued; native adapter, performance and integration acceptance remain open; no migration credit. |
 
 ### Rolling main candidate (not accepted)
 
@@ -469,13 +469,21 @@ CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Obse
 | [point-performance-baseline-f4b477f](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f4b477f4619433736c92ddfb7a78d7e84e7ef3e3) | `f4b477f4619433736c92ddfb7a78d7e84e7ef3e3` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; Linux x86_64 | passed; skips=0 | Eight synthetic public-API workloads, 21 timed repetitions plus two warmups each; exact byte output checked on every call. Recorded p50/p95, process CPU and Python allocation peak, not native RSS. Exact source Git blob matched; no Rust/whole-IDE gain measured. |
 | ↳ Benchmark workloads | | linux | tests=8; skips=0 | |
 | [point-rust-candidate-f203efd](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f203efdfd4f9a6ed6f429caf784900a0ace3a65c) | `f203efdfd4f9a6ed6f429caf784900a0ace3a65c` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; source | recorded; skips=unknown | Added dependency-free Rust byte-edit core, Cargo workspace, synthetic Python oracle and Windows/Linux/macOS differential workflow 50181701837. No local rustc/Cargo; compilation, parity, performance, adapter integration and main publication unverified. |
+| [point-rust-physical-windows-f0c265c](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f0c265cfd6cb623f0b3b0a7780d73fb8b915a52f) | `f0c265cfd6cb623f0b3b0a7780d73fb8b915a52f` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; Windows x86_64 (owner PC) | passed; skips=0 | Owner reports 15 Python tests (0.200s), release compilation 0.80s, 4 Rust tests (0.01s), including 7489 matching differential cases, zero failures/ignored. Not an adapter benchmark or full IDE acceptance. |
+| ↳ Python Point Edit | | windows | tests=15; skips=0 | |
+| ↳ Rust core | | windows | tests=4; skips=0 | |
+| [point-rust-ci-3af6032](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50181701837) | `3af60324a4c2767c1ed213c991a9bb55f4dd6847` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; Windows hosted CI, Linux hosted CI | passed; skips=0 | Jobs 154755996828 and 154755997231 each passed 15 Python tests and 4 Rust tests including 7489 differential cases. macOS queued, not covered. No adapter, benchmark or main acceptance. |
+| ↳ Python Point Edit | | windows | tests=15; skips=0 | |
+| ↳ Rust core | | windows | tests=4; skips=0 | |
+| ↳ Python Point Edit | | linux | tests=15; skips=0 | |
+| ↳ Rust core | | linux | tests=4; skips=0 | |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `f203efdfd4f9a6ed6f429caf784900a0ace3a65c`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `f0c265cfd6cb623f0b3b0a7780d73fb8b915a52f`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
