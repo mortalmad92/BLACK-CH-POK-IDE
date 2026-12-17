@@ -78,6 +78,18 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
                 internet.dream_release_metadata("ggml-org/llama.cpp")
             self.assertEqual(connect.call_count, 2)
 
+    def test_dream_web_restore_discards_inflight_observation(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        with closing(Neuromesh(self.path.with_name("dream-restore.db"))) as service:
+            backup = self.path.with_name("before-dream.db")
+            service.backup(backup)
+            def fetch(_repo):
+                service.restore(backup)
+                return ("b123", "2025-01-01T00:00:00Z")
+            self.assertEqual(service.dream_web_step(fetch=fetch)["status"], "storage_changed")
+            self.assertIsNone(service.repository.get("dream-web:llama.cpp"))
+            self.assertEqual(service._dream_cursor, 0)
+
     def test_dream_web_refresh_is_scoped_bounded_and_versioned(self):
         from blackchpok_ide.pcmm.service import Neuromesh
         from blackchpok_ide.pcmm.models import Memory

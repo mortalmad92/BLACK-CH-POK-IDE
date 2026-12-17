@@ -161,6 +161,7 @@ class Neuromesh:
         self._dream_cursor = 0
         self._dream_status = {"cycles": 0, "links_created": 0, "last": "idle"}
         self._dream_web_lock = threading.Lock()
+        self._dream_generation = 0
         self._dream_web_status = {"last": "idle", "refreshed": 0}
 
     # ── конфігурація ──────────────────────────────────────────────────────
@@ -628,14 +629,19 @@ class Neuromesh:
                 return {"status": status}
             now = time.time()
             selected = None
+            generation = self._dream_generation
             with self.store.idle_access() as admitted:
                 if not admitted or should_stop():
                     return {"status": "busy"}
                 with self.store.transaction() as conn:
+                    if generation != self._dream_generation:
+                        status = "storage_changed"
+                        return {"status": status}
                     last = conn.execute("SELECT updated_at FROM stats WHERE key = ?",
                                         ("dream-web:attempt",)).fetchone()
                     if last is not None and now - last[0] < 3600:
-                        return {"status": "cooldown"}
+                        status = "cooldown"
+                        return {"status": status}
                     due = []
                     for label, repo in DREAM_RELEASE_SOURCES:
                         row = conn.execute("SELECT updated_at FROM stats WHERE key = ?",
@@ -644,7 +650,8 @@ class Neuromesh:
                         if now - stamp >= 6 * 3600:
                             due.append((stamp, label, repo))
                     if not due or should_stop():
-                        return {"status": "not_due"}
+                        status = "not_due"
+                        return {"status": status}
                     _, label, repo = min(due)
                     selected = (label, repo)
                     for key in ("dream-web:attempt", "dream-web:attempt:" + repo):
@@ -676,6 +683,17 @@ class Neuromesh:
                 if not admitted or should_stop():
                     return {"status": "busy"}
                 with self.store.transaction() as conn:
+                    if generation != self._dream_generation:
+                        status = "storage_changed"
+                        return {"status": status}
+                    # The attempt reservation must still exist in the current
+                    # database (restore can replace rows without reopening it).
+                    reserved = conn.execute(
+                        "SELECT updated_at FROM stats WHERE key=?",
+                        ("dream-web:attempt:" + repo,)).fetchone()
+                    if reserved is None or reserved[0] != now:
+                        status = "storage_changed"
+                        return {"status": status}
                     old = self.repository.get(ident)
                     stamp = time.time()
                     if old is not None:
@@ -850,10 +868,16 @@ class Neuromesh:
         # Even a failed maintenance attempt invalidates the cached snapshot.
         # Never publish a pre-restore context as the current one afterward.
         with self._lock:
-            try:
-                return self.store.restore(source)
-            finally:
-                self._last_bundle = None
+            # Invalidate in-flight web observations even when restore fails.
+            # Hold the storage lock while changing the generation, so a
+            # concurrent publication cannot cross the restoration boundary.
+            with self.store._lock:
+                self._dream_generation += 1
+                self._dream_cursor = 0
+                try:
+                    return self.store.restore(source)
+                finally:
+                    self._last_bundle = None
 
     def backups(self) -> list[dict[str, Any]]:
         from .store import backup_dir
