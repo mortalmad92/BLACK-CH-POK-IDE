@@ -498,6 +498,32 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
                     service.archive_many([first, second], task="chat-c")
             self.assertEqual(service.repository.count(), 3)
 
+    def test_archive_native_embeddings_are_batched_and_optional(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.native.embeddings import EmbeddingService, BATCH
+        from blackchpok_ide.pcmm.service import Neuromesh, ARCHIVE_PREFIX
+        engine = SimpleNamespace(loaded=True, embed=Mock(side_effect=lambda texts, **kw:
+            [[float(len(text)), 1.0] for text in texts]))
+        embedder = EmbeddingService(engine, model_tag="fixture")
+        texts = [ARCHIVE_PREFIX + ". archive fixture " + str(i) for i in range(BATCH + 1)]
+        with closing(Neuromesh(self.path.with_name("archive-vectors.db"), embedder=embedder)) as service:
+            result = service.archive_many(texts + [texts[0]], task="chat-a")
+            self.assertEqual(engine.embed.call_count, 2)
+            self.assertEqual([len(call.args[0]) for call in engine.embed.call_args_list], [BATCH, 1])
+            self.assertTrue(all(item["memory"]["has_embedding"] for item in result))
+            self.assertTrue(result[-1]["duplicate"])
+            self.assertEqual(service.repository.count(), len(texts))
+            stored = service.repository.get(result[0]["memory"]["id"])
+            self.assertEqual(stored.embed_model, embedder.model_tag)
+            engine.embed.reset_mock()
+            self.assertTrue(all(item["duplicate"] for item in service.archive_many(texts, task="chat-a")))
+            engine.embed.assert_not_called()
+            engine.embed.side_effect = RuntimeError("fixture failure")
+            fallback = service.archive_many(texts[:2], task="chat-b")
+            self.assertTrue(all(item["created"] and not item["memory"]["has_embedding"] for item in fallback))
+            self.assertEqual(engine.embed.call_count, 1)
+
     def test_memory_batch_preserves_explicit_zero_confidence(self):
         from blackchpok_ide.pcmm.service import Neuromesh
         with closing(Neuromesh(self.path.with_name("batch.db"))) as service:

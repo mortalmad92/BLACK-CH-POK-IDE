@@ -451,6 +451,28 @@ class EmbeddingUnavailable(RuntimeError):
     """Вектори порахувати неможливо (немає моделі або рушія)."""
 
 
+def encode_tagged_batch(embedder: EmbeddingService,
+                        texts: Sequence[str]) -> tuple[list[list[float]], str]:
+    """A bounded native batch with a single verified embedding namespace."""
+    if not isinstance(embedder, EmbeddingService) or not 0 < len(texts) <= BATCH:
+        raise EmbeddingUnavailable("Invalid tagged embedding batch")
+    guard = getattr(embedder.engine, "_lock", None)
+    with (guard if guard is not None else contextlib.nullcontext()):
+        tag = embedder.model_tag
+        if not isinstance(tag, str) or not tag or tag == "none":
+            raise EmbeddingUnavailable("Embedding model identity is unavailable")
+        raw = embedder.encode(texts)
+        if not isinstance(raw, (list, tuple)) or len(raw) != len(texts):
+            raise EmbeddingUnavailable("Invalid tagged embedding count")
+        vectors = [_valid_vector(vector) for vector in raw]
+        if (any(vector is None for vector in vectors)
+                or len({len(vector) for vector in vectors if vector is not None}) != 1
+                or sum(len(vector) for vector in vectors if vector is not None) > MAX_VECTOR_VALUES
+                or embedder.model_tag != tag):
+            raise EmbeddingUnavailable("Invalid vectors or changed embedding model")
+        return vectors, tag
+
+
 def encode_tagged_one(embedder, text: str) -> tuple[list[float], str]:
     """Return the vector and its namespace together, never a guessed owner."""
     guard = getattr(embedder.engine, "_lock", None) if isinstance(embedder, EmbeddingService) else None

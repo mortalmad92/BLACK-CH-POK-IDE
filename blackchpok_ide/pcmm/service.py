@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-from ..native.embeddings import encode_tagged_one
+from ..native.embeddings import BATCH, EmbeddingService, encode_tagged_batch, encode_tagged_one
 from .budget import (ERROR_FRESH_DAYS, BudgetGovernor, BudgetReport,
                      ContextPiece)
 from .models import KINDS, Memory, make_summary
@@ -263,24 +263,44 @@ class Neuromesh:
         Embedding work is performed before the SQLite write transaction.
         """
         prepared = []
-        vectors = {}
+        missing = {}
+        embedder = self.embedder
         for content in contents:
             if (not isinstance(content, str) or not content.startswith(ARCHIVE_PREFIX + ". ")
                     or not content.strip()):
                 raise StoreError("Invalid context archive chunk")
             memory = Memory(kind="task", content=content, task=task,
                             source=source, confidence=confidence)
-            if self.embedder is not None and self.repository.find_exact_archive(memory) is None:
-                if content not in vectors:
-                    try:
-                        vectors[content] = encode_tagged_one(self.embedder, content)
-                    except Exception:
-                        LOG.debug("Archive embedding unavailable", exc_info=True)
-                        vectors[content] = ([], "")
-                vector, model_tag = vectors[content]
-                memory.embedding = list(vector)
-                memory.embed_model = model_tag
+            if embedder is not None and self.repository.find_exact_archive(memory) is None:
+                missing.setdefault(content, []).append(memory)
             prepared.append(memory)
+        if isinstance(embedder, EmbeddingService):
+            texts = list(missing)
+            for start in range(0, len(texts), BATCH):
+                chunk = texts[start:start + BATCH]
+                try:
+                    vectors, tag = encode_tagged_batch(embedder, chunk)
+                    if self.embedder is not embedder:
+                        break
+                    for content, vector in zip(chunk, vectors):
+                        for memory in missing[content]:
+                            memory.embedding = list(vector)
+                            memory.embed_model = tag
+                except Exception:
+                    # Optional vectors must never prevent durable text archival.
+                    # Do not retry per row and repeatedly destroy the native KV cache.
+                    LOG.debug("Archive embedding batch unavailable", exc_info=True)
+        else:
+            for content, memories in missing.items():
+                try:
+                    vector, tag = encode_tagged_one(embedder, content)
+                    if self.embedder is not embedder:
+                        break
+                    for memory in memories:
+                        memory.embedding = list(vector)
+                        memory.embed_model = tag
+                except Exception:
+                    LOG.debug("Archive embedding unavailable", exc_info=True)
         outcomes = []
         with self._lock, self.store.transaction():
             for memory in prepared:
