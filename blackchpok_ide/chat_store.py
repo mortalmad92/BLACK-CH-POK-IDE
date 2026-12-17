@@ -24,6 +24,7 @@ import logging
 import math
 import os
 import re
+import struct
 import threading
 import tempfile
 import time
@@ -421,8 +422,8 @@ class Chat:
     project_result: ChatProjectResult | None = None
 
     # ── серіалізація ───────────────────────────────────────────────────────
-    def to_dict(self) -> dict[str, Any]:
-        """Представлення для JSON (усі поля, включно з повідомленнями)."""
+    def to_dict(self, *, include_messages: bool = True) -> dict[str, Any]:
+        """JSON metadata, optionally without the separately stored transcript."""
         return {
             "id": self.id,
             "title": self.title,
@@ -440,7 +441,7 @@ class Chat:
             "git_remote": _as_text(self.git_remote),
             "git_last_push": _as_float(self.git_last_push, 0.0),
             "git_auto_ask": bool(self.git_auto_ask),
-            "messages": [message.to_dict() for message in self.messages],
+            "messages": [message.to_dict() for message in self.messages] if include_messages else [],
             "project_result": self.project_result.to_dict() if self.project_result else None,
             "thought_stages": [dict(s) for s in self.thought_stages if isinstance(s, dict)],
         }
@@ -582,6 +583,21 @@ _MAX_HISTORY_BYTES = 64 * 1024 * 1024
 _MAX_HISTORY_FILE = 90 * 1024 * 1024
 _HISTORY_PROTECTION = "wallet-profile-v1"
 _HISTORY_RECORD = "profile-history"
+# V2 is one atomically published file containing independently authenticated
+# bounded segments. The generation and ordinal are part of the wallet AEAD
+# record identity; an authenticated empty final segment proves completeness.
+_SEGMENT_MAGIC = b"CHPOK-CHAT-2\x00"
+_SEGMENT_TARGET_BYTES = 4 * 1024 * 1024
+_SEGMENT_MAX_CIPHER = 64 * 1024 * 1024 + 128
+
+
+def _segment_record(generation: bytes, ordinal: int) -> str:
+    return f"profile-history-v2:{generation.hex()}:{ordinal}"
+
+
+def _segment_json(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"),
+                      default=str).encode("utf-8") + b"\n"
 
 
 class ChatStore:
@@ -616,6 +632,105 @@ class ChatStore:
         self._load()
 
     # ── файл ───────────────────────────────────────────────────────────────
+    def _read_segmented(self, stream) -> tuple[list[Chat], str]:
+        """Validate all records before publishing any restored chat in memory."""
+        wallet = self._wallet_storage
+        if wallet is None:
+            raise PermissionError("Protected history requires original wallet")
+        generation = stream.read(16)
+        if len(generation) != 16:
+            raise ValueError("Incomplete history generation")
+        chats: list[Chat] = []
+        seen: set[str] = set()
+        active = None
+        ordinal = 0
+        while True:
+            length = stream.read(4)
+            if len(length) != 4:
+                raise ValueError("Missing authenticated history terminator")
+            size = struct.unpack(">I", length)[0]
+            if not 1 <= size <= _SEGMENT_MAX_CIPHER:
+                raise ValueError("Invalid history segment size")
+            blob = stream.read(size)
+            if len(blob) != size:
+                raise ValueError("Incomplete history segment")
+            raw = wallet.open_profile_data("chat-history",
+                                           _segment_record(generation, ordinal), blob)
+            ordinal += 1
+            if not raw:
+                if active is None or stream.read(1):
+                    raise ValueError("Invalid history terminator")
+                return chats, active if active in seen else ""
+            if not raw.endswith(b"\n"):
+                raise ValueError("Incomplete history record")
+            for line in raw.split(b"\n")[:-1]:
+                row = json.loads(line.decode("utf-8"))
+                if not isinstance(row, list) or not row:
+                    raise ValueError("Invalid history row")
+                kind = row[0]
+                if kind == "profile" and len(row) == 2 and active is None and isinstance(row[1], str):
+                    active = row[1]
+                elif kind == "chat" and len(row) == 2 and active is not None and isinstance(row[1], dict):
+                    metadata = row[1]
+                    chat = Chat.from_dict(metadata)
+                    if chat.id != metadata.get("id") or chat.id in seen or metadata.get("messages") != []:
+                        raise ValueError("Invalid or duplicate segmented chat")
+                    seen.add(chat.id)
+                    chats.append(chat)
+                elif (kind == "message" and len(row) == 3 and chats
+                      and row[1] == chats[-1].id and isinstance(row[2], dict)):
+                    chats[-1].messages.append(ChatMessage.from_dict(row[2]))
+                else:
+                    raise ValueError("Unexpected history record")
+
+    def _write_segmented(self, stream) -> None:
+        """Stream bounded plaintext batches directly into encrypted frames."""
+        wallet = self._wallet_storage
+        if wallet is None:
+            raise PermissionError("Protected history requires original wallet")
+        generation = os.urandom(16)
+        stream.write(_SEGMENT_MAGIC + generation)
+        ordinal = 0
+        pending = bytearray()
+
+        def write_frame(raw: bytes) -> None:
+            nonlocal ordinal
+            blob = wallet.seal_profile_data("chat-history",
+                                            _segment_record(generation, ordinal), raw)
+            if len(blob) > _SEGMENT_MAX_CIPHER:
+                raise ValueError("History segment limit exceeded")
+            stream.write(struct.pack(">I", len(blob)))
+            stream.write(blob)
+            ordinal += 1
+
+        def add(row: Any) -> None:
+            encoded = _segment_json(row)
+            if len(encoded) > _MAX_HISTORY_BYTES:
+                raise ValueError("Single history record limit exceeded")
+            if pending and len(pending) + len(encoded) > _SEGMENT_TARGET_BYTES:
+                write_frame(bytes(pending))
+                pending.clear()
+            if len(encoded) > _SEGMENT_TARGET_BYTES:
+                write_frame(encoded)
+            else:
+                pending.extend(encoded)
+
+        # Keep the old public list API. Snapshot the list boundaries before
+        # serializing; the UI retains ownership of message mutations.
+        add(["profile", self.active_id])
+        seen = set()
+        for chat in tuple(self.chats):
+            metadata = chat.to_dict(include_messages=False)
+            if chat.id in seen or not re.fullmatch(r"[0-9A-Za-z_-]{1,64}", chat.id):
+                raise ValueError("Invalid or duplicate chat identifier")
+            seen.add(chat.id)
+            add(["chat", metadata])
+            for message in tuple(chat.messages):
+                add(["message", chat.id, message.to_dict()])
+        if pending:
+            write_frame(bytes(pending))
+        write_frame(b"")
+
     def _load(self) -> None:
         """Load without ever replacing a damaged or unreadable history."""
         disk_opened = False
@@ -624,6 +739,12 @@ class ChatStore:
                 raise ValueError("Linked chat history")
             with self.path.open("rb") as stream:
                 disk_opened = True
+                if stream.read(len(_SEGMENT_MAGIC)) == _SEGMENT_MAGIC:
+                    chats, active = self._read_segmented(stream)
+                    self.chats, self.active_id = chats, active
+                    self._protected_history = True
+                    return
+                stream.seek(0)
                 raw = stream.read(_MAX_HISTORY_FILE + 1)
             if len(raw) > _MAX_HISTORY_FILE:
                 raise ValueError("Chat history limit exceeded")
@@ -708,11 +829,6 @@ class ChatStore:
         if self._storage_fault:
             LOG.warning("Chat write refused pending recovery")
             return False
-        payload = {
-            "version": 1,
-            "active": self.active_id,
-            "chats": [chat.to_dict() for chat in self.chats],
-        }
         tmp = None
         try:
             if self.path.is_symlink():
@@ -720,25 +836,27 @@ class ChatStore:
             if self._wallet_storage is not None:
                 if self._legacy_history and not self._allow_legacy_migration:
                     raise PermissionError("Explicit history migration required")
-                raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"),
-                                 default=str).encode("utf-8")
-                if len(raw) > _MAX_HISTORY_BYTES:
-                    raise ValueError("Chat history limit exceeded")
-                encrypted = self._wallet_storage.seal_profile_data(
-                    "chat-history", _HISTORY_RECORD, raw)
-                payload = {"protection": _HISTORY_PROTECTION,
-                           "ciphertext": base64.b64encode(encrypted).decode("ascii")}
             elif self._protected_history:
                 raise PermissionError("Protected history cannot downgrade")
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+            with tempfile.NamedTemporaryFile(mode="wb",
                     dir=self.path.parent,prefix=".chpok-chat-",delete=False) as stream:
                 tmp=Path(stream.name)
-                encoded = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
-                limit = _MAX_HISTORY_FILE if self._wallet_storage is not None else _MAX_HISTORY_BYTES
-                if len(encoded.encode("utf-8")) > limit:
-                    raise ValueError("Chat history limit exceeded")
-                stream.write(encoded)
+                if self._wallet_storage is not None:
+                    self._write_segmented(stream)
+                else:
+                    # Unauthenticated legacy mode remains unchanged. Never
+                    # use it as a fallback after wallet authorization fails.
+                    payload = {
+                        "version": 1,
+                        "active": self.active_id,
+                        "chats": [chat.to_dict() for chat in self.chats],
+                    }
+                    encoded = json.dumps(payload, ensure_ascii=False, indent=2,
+                                         default=str).encode("utf-8")
+                    if len(encoded) > _MAX_HISTORY_BYTES:
+                        raise ValueError("Legacy history limit exceeded")
+                    stream.write(encoded)
                 stream.flush()
                 os.fsync(stream.fileno())
             durable_io.publish_staged(tmp,self.path,replace=True)

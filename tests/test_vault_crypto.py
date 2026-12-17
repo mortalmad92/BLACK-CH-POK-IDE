@@ -101,6 +101,94 @@ class VaultCryptoTests(unittest.TestCase):
             self.assertNotIn(b"legacy fixture", path.read_bytes())
             self.assertEqual(ChatStore(path, wallet_storage=wallet).active().title, "legacy fixture")
 
+    def test_segmented_chat_exceeds_previous_aggregate_budget(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_MAX_HISTORY_BYTES", 1024), \
+                    patch.object(chats, "_SEGMENT_TARGET_BYTES", 512):
+                store = chats.ChatStore(path, wallet_storage=wallet)
+                first = store.create("first chat")
+                rows = [("user", f"unique-message-{i} " + "я" * 100) for i in range(30)]
+                store.append_many(first.id, rows)
+                second = store.create("second chat")
+                store.append("assistant", "other history")
+                self.assertTrue(store.flush())
+                original = path.read_bytes()
+                self.assertTrue(original.startswith(chats._SEGMENT_MAGIC))
+                self.assertGreater(len(original), 1024)
+                self.assertNotIn(b"unique-message", original)
+                restored = chats.ChatStore(path, wallet_storage=wallet)
+                self.assertFalse(restored.storage_fault)
+                self.assertEqual(restored.active_id, second.id)
+                self.assertEqual([m.text for m in restored.get(first.id).messages],
+                                 [text for _, text in rows])
+                self.assertEqual(restored.get(second.id).messages[0].text, "other history")
+                self.assertTrue(restored.clear_messages(first.id))
+                self.assertTrue(restored.flush())
+                self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).get(first.id).messages, [])
+
+    def test_segmented_history_detects_truncation_tampering_and_trailing_data(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            store = chats.ChatStore(path, wallet_storage=wallet)
+            store.create("fixture")
+            store.append("user", "original message")
+            self.assertTrue(store.flush())
+            original = path.read_bytes()
+            offset = len(chats._SEGMENT_MAGIC) + 16 + 4 + 20
+            altered = original[:offset] + bytes([original[offset] ^ 1]) + original[offset+1:]
+            for damaged in (original[:-1], altered, original + b"x"):
+                path.write_bytes(damaged)
+                restored = chats.ChatStore(path, wallet_storage=wallet)
+                self.assertTrue(restored.storage_fault)
+                self.assertEqual(restored.chats, [])
+                self.assertFalse(restored._save_sync())
+                self.assertEqual(path.read_bytes(), damaged)
+
+    def test_segmented_history_atomic_failure_keeps_previous_snapshot(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            store = chats.ChatStore(path, wallet_storage=wallet)
+            store.create("fixture")
+            store.append("user", "original")
+            self.assertTrue(store.flush())
+            original = path.read_bytes()
+            store.append("assistant", "uncommitted")
+            with patch.object(chats.durable_io, "publish_staged", side_effect=OSError("fixture")):
+                self.assertFalse(store.flush())
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(list(root.glob(".chpok-chat-*")), [])
+            self.assertTrue(store.flush())
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text,
+                             "uncommitted")
+
+    def test_existing_wallet_v1_history_migrates_to_segmented_format(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            chat = chats.Chat(title="existing encrypted history")
+            chat.add("user", "previous message")
+            raw = json.dumps({"version": 1, "active": chat.id, "chats": [chat.to_dict()]}).encode()
+            cipher = wallet.seal_profile_data("chat-history", chats._HISTORY_RECORD, raw)
+            path.write_text(json.dumps({"protection": chats._HISTORY_PROTECTION,
+                                        "ciphertext": base64.b64encode(cipher).decode("ascii")}))
+            restored = chats.ChatStore(path, wallet_storage=wallet)
+            self.assertEqual(restored.active().messages[0].text, "previous message")
+            self.assertTrue(restored._save_sync())
+            self.assertTrue(path.read_bytes().startswith(chats._SEGMENT_MAGIC))
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().id, chat.id)
+
     def test_v2_round_trip_and_randomized_ciphertext(self):
         a = mesh.encrypt_cloud_vault(self.payload, self.password)
         b = mesh.encrypt_cloud_vault(self.payload, self.password)
