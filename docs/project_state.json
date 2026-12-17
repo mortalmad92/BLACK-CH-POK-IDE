@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T22:02:37Z",
-  "last_code_sha": "0bcc2a52dd9772f97a7db39bb2ca1e3180718a90",
+  "updated_at": "2026-12-17T22:33:59Z",
+  "last_code_sha": "55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -4244,6 +4244,63 @@
       "skips": 14,
       "observed_at": "2026-12-17T22:02:37Z",
       "summary": "1972 tests, 14 skips; all nine Point Edit tests and eleven scoped/local registry Point Edit tests passed on previous revision. Current boundary fix and other platforms require fresh evidence."
+    },
+    {
+      "id": "ci-point-baseline-18aa7dc",
+      "kind": "ci",
+      "subject_sha": "18aa7dcb3e2cb684e91be16cd2b8845210262a1d",
+      "subject_tree_sha": "7b8a0752ded0f086b6753300fb6e107349fd465a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50173306704",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux hosted CI",
+        "Windows hosted CI"
+      ],
+      "environment": "PR merge candidate tree equals f62ff44; job logs record exact file hashes",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-17T22:33:59Z",
+      "summary": "Point Edit baseline: 12/12 tests on each of Linux and Windows, zero skips; matching source and test hashes. macOS queued, full runtime acceptance pending.",
+      "checks": [
+        {
+          "name": "Point Edit baseline",
+          "platform": "linux",
+          "tests": 12,
+          "skips": 0
+        },
+        {
+          "name": "Point Edit baseline",
+          "platform": "windows",
+          "tests": 12,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "point-append-55c4f1e",
+      "kind": "implementation",
+      "subject_sha": "55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b",
+      "subject_tree_sha": "77e15c088438585c4873d17599f60a93006a688c",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub connector publication; isolated local reconstruction of append function checked separately",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T22:33:59Z",
+      "summary": "Bound normalized append payload and check projected file length before final allocation; preserve original bytes and implicit newline semantics; add two regression methods. Three isolated reconstructed-function checks passed; exact repository CI and Rust not verified."
     }
   ],
   "requirements": [
@@ -6184,10 +6241,12 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Point Edit puzzle: verify 12 byte-level test methods and exact source identity on Windows/Linux/macOS, including range oracle and size boundaries; verify existing local/scoped integration on new candidate. Accept only then implement the Rust equivalent, differential benchmarks and narrow adapter.",
-      "blocker": "New Python boundary fix and cross-platform baseline CI not yet verified. Rust toolchain unavailable in current local environment. No migration acceptance or benchmark yet.",
+      "next_action": "Point Edit: verify 14 byte-level tests and local/scoped integration on exact candidate across Windows/Linux/macOS; preserve both local and network callers. After baseline acceptance only, implement a dependency-free Rust puzzle, differential tests, benchmarks and narrow adapter.",
+      "blocker": "Previous equal-tree PR candidate passed 12 tests on Linux and Windows; macOS and remaining runtime jobs pending at observation. New append boundary fix 55c4f1e CI not verified. Local Git DNS and Rust toolchain unavailable; no Rust acceptance or benchmark.",
       "evidence_ids": [
-        "ci-point-baseline-8421e5b"
+        "ci-point-baseline-8421e5b",
+        "ci-point-baseline-18aa7dc",
+        "point-append-55c4f1e"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -6551,7 +6610,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "89836886f4aff12a890abc312fcd9a0d6e77748e",
+    "expected_ref": "55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -6974,16 +7033,16 @@
     "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
-    "observed_at": "2026-12-17T21:57:48Z",
+    "subject_sha": "18aa7dcb3e2cb684e91be16cd2b8845210262a1d",
+    "observed_at": "2026-12-17T22:33:59Z",
     "successful_jobs": 6,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
-    "pending_jobs": 0,
+    "pending_jobs": 3,
     "evidence_ids": [
-      "ci-runtime-0acd9ef"
+      "ci-point-baseline-18aa7dc"
     ],
-    "note": "All six runtime jobs passed including actual Linux Guardian container. Exact merge tree equals STABLE source tree. New documentation checkpoint CI and macOS isolated main candidate pending; full product acceptance open."
+    "note": "Agent runtime verification run 50173306704 only: Linux and Windows Point Edit, UI, runtime, CodeMesh and Linux Guardian isolation successful; macOS Point Edit queued, full and blockchain running. Later append fix 55c4f1e run 50174122079 not yet verified."
   },
   "rolling_component": {
     "id": "workspace-authoritative-settings",
