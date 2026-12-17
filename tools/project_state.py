@@ -655,6 +655,39 @@ def cell(value):
     return str(value).replace("|", "\\|").replace("\n", " ")
 
 
+def release_progress(state):
+    """Count recorded milestones; never average legacy estimates or infer an ETA."""
+    def metric(rows, field, value):
+        total = len(rows)
+        done = sum(row[field] == value for row in rows)
+        return {"done": done, "total": total,
+                "remaining": total - done,
+                "percent": round(100 * done / total, 2) if total else None}
+
+    requirements = state["requirements"]
+    work = state["work_items"]
+    return {
+        "as_of": state["updated_at"],
+        "source_code_sha": state["source_code_sha"],
+        "last_code_sha": state["last_code_sha"],
+        "requirements": metric(requirements, "acceptance", "accepted"),
+        "implementation_complete": metric(requirements, "implementation", "complete"),
+        "verification_passed": metric(requirements, "verification", "passed"),
+        "integration_merged_recorded": metric(requirements, "integration", "merged"),
+        "legacy_unrevalidated": sum(row["implementation"] == "legacy_unrevalidated"
+                                    for row in requirements),
+        "work_items": metric(work, "status", "done"),
+        "work_status": {status: sum(row["status"] == status for row in work)
+                        for status in sorted(WORK_STATES)},
+        "stages": metric(state["stages"], "status", "accepted"),
+        "release_gates": metric(state["gates"], "status", "accepted"),
+        "release_acceptance": state["release_acceptance"]["status"],
+        "production_authorization": state["production_authorization"]["status"],
+        "rolling_candidate": state.get("rolling_component"),
+        "eta": None,
+    }
+
+
 def render(state, roadmap):
     count = sum(row["acceptance"] == "accepted" for row in state["requirements"])
     complete = state["release_acceptance"]["status"] == "accepted"
@@ -676,6 +709,26 @@ def render(state, roadmap):
              f"- Перевірений вихідний кандидат: `{state['source_code_sha']}`.",
              f"- Digest критеріїв §1–8.1: `{roadmap.scope_digest}`.",
              f"- [PR #{state['pull_request']['number']}]({state['pull_request']['url']}): `{state['pull_request']['state']}`.", ""]
+    progress = release_progress(state)
+    def fraction(key):
+        value = progress[key]
+        return f"{value['done']}/{value['total']} ({value['percent']:.1f}%)" if value["total"] else "—"
+    lines += ["## Прогрес Stable — облік, не прогноз", "",
+              "| Показник | Виконано |", "|---|---:|",
+              f"| Формальне приймання вимог | {fraction('requirements')} |",
+              f"| Завершена реалізація (запис) | {fraction('implementation_complete')} |",
+              f"| Підтверджена перевірка (запис) | {fraction('verification_passed')} |",
+              f"| Інтегровані вимоги (історичний запис, не доказ main) | {fraction('integration_merged_recorded')} |",
+              f"| Закриті обліковані робочі завдання | {fraction('work_items')} |",
+              f"| Прийняті інженерні етапи | {fraction('stages')} |",
+              f"| Прийняті релізні ворота | {fraction('release_gates')} |", "",
+              f"Історичних непереоцінених вимог: {progress['legacy_unrevalidated']}. "
+              f"Робочі завдання: review={progress['work_status']['review']}, "
+              f"blocked={progress['work_status']['blocked']}, todo={progress['work_status']['todo']}, "
+              f"in_progress={progress['work_status']['in_progress']}.",
+              "Завдання мають різний обсяг; їх частка не є часткою готовності продукту. "
+              "Загальний відсоток приймання — лише частка прийнятих вимог; "
+              "дату релізу не оцінено без актуальної декомпозиції та виміряної швидкості.", ""]
     catalog = state["ci_snapshot"]
     lines += [f"CI snapshot `{catalog['subject_sha'][:12]}`: {catalog['successful_jobs']} successful, "
               f"{catalog['failed_jobs']} failed, {catalog['cancelled_jobs']} cancelled, {catalog['pending_jobs']} pending. "
@@ -787,12 +840,16 @@ def main(argv=None):
     actions.add_argument("--check-public-release", action="store_true")
     actions.add_argument("--check-component", action="store_true")
     actions.add_argument("--check-component-ci", action="store_true")
+    actions.add_argument("--progress", action="store_true")
     parser.add_argument("--component-run", type=int)
     parser.add_argument("--component-base")
     parser.add_argument("--component-head")
     args = parser.parse_args(argv)
     try:
-        if args.check_component_ci:
+        if args.progress:
+            state, _roadmap = check()
+            print(json.dumps(release_progress(state), ensure_ascii=True, sort_keys=True))
+        elif args.check_component_ci:
             state, _roadmap = check()
             print(json.dumps(check_live_component_ci(ROOT, state.get("rolling_component"),
                                                      args.component_run),

@@ -419,6 +419,22 @@ class ProjectStateTests(unittest.TestCase):
         with self.assertRaises(state_tool.StateError):
             verify(jobs=wrong)
 
+    def test_release_progress_does_not_confuse_work_or_ci_with_acceptance(self):
+        state = self.fixture()
+        for row in state["requirements"]:
+            row["acceptance"] = "open"
+            row["implementation"] = "legacy_unrevalidated"
+            row["verification"] = "legacy_unrevalidated"
+        progress = state_tool.release_progress(state)
+        self.assertEqual(progress["requirements"]["done"], 0)
+        self.assertEqual(progress["requirements"]["total"], 47)
+        self.assertEqual(progress["requirements"]["percent"], 0)
+        self.assertEqual(progress["legacy_unrevalidated"], 47)
+        self.assertIsNone(progress["eta"])
+        state["requirements"][0]["acceptance"] = "accepted"
+        self.assertEqual(state_tool.release_progress(state)["requirements"]["done"], 1)
+        self.assertEqual(state_tool.release_progress(state)["requirements"]["remaining"], 46)
+
     def test_malformed_nested_records_fail_cleanly_without_traceback(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
             root = Path(directory)

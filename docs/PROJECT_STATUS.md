@@ -14,14 +14,29 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-17T18:34:21Z`.
+- Оновлено: `2026-12-17T21:23:51Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
-- Остання база коду продукту: `b4911552954d29adf3ce2c5fa0faaad635e701b1`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
-- Перевірений вихідний кандидат: `bccc7e2669e86bf11a76bd27af0fedfc90280ce1`.
+- Остання база коду продукту: `c3679b0132d9cc6c1da2fd268bab0c8f69161148`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Перевірений вихідний кандидат: `21c336cb035f488a3658c2d104290040f597faf0`.
 - Digest критеріїв §1–8.1: `86bc8ef3c62622b4adaf59c4b21d1a15971da9c5d8f3a8fd518971a51f619595`.
 - [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51): `open`.
 
-CI snapshot `bccc7e2669e8`: 5 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-17T17:27:15Z`. Historical matrix only. 787ca68 passed all five jobs; af96345 passed Linux full discovery (1941 tests, 12 skipped) and three other jobs but Windows native desktop smoke timed out. Latest b491155 runtime matrix pending. Physical and owner acceptance open.
+## Прогрес Stable — облік, не прогноз
+
+| Показник | Виконано |
+|---|---:|
+| Формальне приймання вимог | 0/47 (0.0%) |
+| Завершена реалізація (запис) | 0/47 (0.0%) |
+| Підтверджена перевірка (запис) | 0/47 (0.0%) |
+| Інтегровані вимоги (історичний запис, не доказ main) | 7/47 (14.9%) |
+| Закриті обліковані робочі завдання | 17/36 (47.2%) |
+| Прийняті інженерні етапи | 0/8 (0.0%) |
+| Прийняті релізні ворота | 0/5 (0.0%) |
+
+Історичних непереоцінених вимог: 38. Робочі завдання: review=13, blocked=2, todo=4, in_progress=0.
+Завдання мають різний обсяг; їх частка не є часткою готовності продукту. Загальний відсоток приймання — лише частка прийнятих вимог; дату релізу не оцінено без актуальної декомпозиції та виміряної швидкості.
+
+CI snapshot `21c336cb035f`: 5 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-17T21:23:51Z`. Previous exact implementation runtime matrix; new library execution/health-reporting candidate requires fresh CI. First isolated main candidate Windows/Linux passed; macOS pending. No main update or full acceptance claimed.
 
 ## Продовження роботи
 
@@ -62,7 +77,7 @@ CI snapshot `bccc7e2669e8`: 5 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | CONTINUOUS-UI-UX-PERFORMANCE | todo | IDE-01, IDE-03, IDE-04, IDE-05, IDE-06, IDE-07, IDE-08, QA-01, S1, S7 | Apply the new §3.1 acceptance criteria in each affected component. Start with existing theme/icons/layout/chat and UI diagnostics; capture baseline, implement one coherent improvement, test real interactions and compare p95 latency/resources. Review current official IDE releases before significant UX packages; merge verified packages into main incrementally. | No UI implementation, screenshots, physical benchmark or acceptance claimed for this policy update; verify target platforms and exact-head CI. |
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
-| LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Verify exact-head runtime and native desktop activation timeout without weakening Guardian; finish point editing, chat, cancel/restart/queue and long-chat acceptance before wallet/Chain/subagents. | Exact-head CI pending. Prior full Linux discovery passed 1941 tests (12 skipped); Windows native desktop smoke activation timed out. Physical GPU, owner Windows/Xlite and long-chat acceptance open. |
+| LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Verify real pinned Packaging version smoke in Guardian container and offline reuse; then close library activation/rollback and local-agent acceptance before wallet/Chain/subagents. | New managed execution CI pending; actual host/project activation and rollback not implemented. Physical owner GPU and long-chat acceptance open. |
 
 ### Rolling main candidate (not accepted)
 
@@ -408,13 +423,14 @@ CI snapshot `bccc7e2669e8`: 5 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | [ci-runtime-787ca68](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50122442571) | `787ca68e0070c8fadeda600c4b1d6334780211ab` | S1, IDE-02, IDE-04, IDE-05, QA-01; GitHub-hosted Linux and Windows | passed; skips=12 | All five suites passed; full discovery 1933 tests, 12 skipped. Subsequent changes require new verification. |
 | [ci-runtime-af96345](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50126063256) | `af96345236b3feef695a3f2ad9194ace529fbbca` | S1, IDE-02, IDE-04, IDE-05, QA-01; GitHub-hosted Linux and Windows | failed; skips=12 | Full Linux discovery 1941 tests, 12 skipped, no failures; four matrix jobs passed, Windows Runtime failed native desktop smoke with OS activation timeout. Dream archive regression corrected; Windows timeout remains unresolved. |
 | [ci-runtime-b491155-pending](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50127652985) | `b4911552954d29adf3ce2c5fa0faaad635e701b1` | S1, IDE-02, IDE-04, IDE-05, QA-01; GitHub-hosted | pending; skips=unknown | No exact-head passing CI or physical acceptance claimed. |
+| [ci-runtime-21c336c](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50159904303) | `21c336cb035f488a3658c2d104290040f597faf0` | S1, IDE-02, IDE-05, QA-01; Windows hosted runner | passed; skips=unknown | All five runtime matrix jobs passed; real pinned wheel source and mocked sandbox selection verified. Physical managed sandbox execution and owner GPU/long-chat acceptance remain open. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `b4911552954d29adf3ce2c5fa0faaad635e701b1`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `e37ff03dea8c74ebaec74e5fc54f024f8ed1ff87`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

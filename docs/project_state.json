@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T18:34:21Z",
-  "last_code_sha": "b4911552954d29adf3ce2c5fa0faaad635e701b1",
-  "source_code_sha": "bccc7e2669e86bf11a76bd27af0fedfc90280ce1",
+  "updated_at": "2026-12-17T21:23:51Z",
+  "last_code_sha": "c3679b0132d9cc6c1da2fd268bab0c8f69161148",
+  "source_code_sha": "21c336cb035f488a3658c2d104290040f597faf0",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
   "work_branch": "STABLE",
@@ -4181,6 +4181,26 @@
       "skips": null,
       "observed_at": "2026-12-17T18:34:21Z",
       "summary": "No exact-head passing CI or physical acceptance claimed."
+    },
+    {
+      "id": "ci-runtime-21c336c",
+      "kind": "ci",
+      "subject_sha": "21c336cb035f488a3658c2d104290040f597faf0",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50159904303",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows hosted runner"
+      ],
+      "environment": "Agent runtime matrix",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T21:23:51Z",
+      "summary": "All five runtime matrix jobs passed; real pinned wheel source and mocked sandbox selection verified. Physical managed sandbox execution and owner GPU/long-chat acceptance remain open."
     }
   ],
   "requirements": [
@@ -6031,8 +6051,8 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Verify exact-head runtime and native desktop activation timeout without weakening Guardian; finish point editing, chat, cancel/restart/queue and long-chat acceptance before wallet/Chain/subagents.",
-      "blocker": "Exact-head CI pending. Prior full Linux discovery passed 1941 tests (12 skipped); Windows native desktop smoke activation timed out. Physical GPU, owner Windows/Xlite and long-chat acceptance open.",
+      "next_action": "Verify real pinned Packaging version smoke in Guardian container and offline reuse; then close library activation/rollback and local-agent acceptance before wallet/Chain/subagents.",
+      "blocker": "New managed execution CI pending; actual host/project activation and rollback not implemented. Physical owner GPU and long-chat acceptance open.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
         "native-tool-recovery-5f40a13",
@@ -6064,7 +6084,8 @@
         "dream-compression-b491155",
         "ci-runtime-787ca68",
         "ci-runtime-af96345",
-        "ci-runtime-b491155-pending"
+        "ci-runtime-b491155-pending",
+        "ci-runtime-21c336c"
       ],
       "affected_paths": [
         "blackchpok_ide/llm_client.py",
@@ -6453,7 +6474,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "b4911552954d29adf3ce2c5fa0faaad635e701b1",
+    "expected_ref": "e37ff03dea8c74ebaec74e5fc54f024f8ed1ff87",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -6876,16 +6897,16 @@
     "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "bccc7e2669e86bf11a76bd27af0fedfc90280ce1",
-    "observed_at": "2026-12-17T17:27:15Z",
+    "subject_sha": "21c336cb035f488a3658c2d104290040f597faf0",
+    "observed_at": "2026-12-17T21:23:51Z",
     "successful_jobs": 5,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
     "pending_jobs": 0,
     "evidence_ids": [
-      "ci-runtime-bccc7e2"
+      "ci-runtime-21c336c"
     ],
-    "note": "Historical matrix only. 787ca68 passed all five jobs; af96345 passed Linux full discovery (1941 tests, 12 skipped) and three other jobs but Windows native desktop smoke timed out. Latest b491155 runtime matrix pending. Physical and owner acceptance open."
+    "note": "Previous exact implementation runtime matrix; new library execution/health-reporting candidate requires fresh CI. First isolated main candidate Windows/Linux passed; macOS pending. No main update or full acceptance claimed."
   },
   "rolling_component": {
     "id": "workspace-authoritative-settings",
