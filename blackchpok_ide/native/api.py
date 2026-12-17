@@ -274,6 +274,27 @@ class NativeRuntime:
             except EngineError:
                 return False
 
+    def try_unload_idle_model(self) -> bool:
+        """Release native allocations only when no admitted request owns them.
+
+        Holding the admission lock and trying the lifetime lock without
+        waiting also fences the gap between request admission and decoding.
+        """
+        if not isinstance(self.engine, NativeEngine):
+            return False
+        with self._lock:
+            if self._closing or self._pending:
+                return False
+            try:
+                with self.engine._model_access("idle_unload", wait=False):
+                    if not self.engine.loaded:
+                        return False
+                    released = self.engine._unload_locked()
+                    self._embedder = None
+                    return bool(released and not self.engine.loaded)
+            except EngineError:
+                return False
+
     def unload_model(self) -> dict[str, Any]:
         with self._lifecycle_guard():
             had = self.engine.unload()

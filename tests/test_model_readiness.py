@@ -346,6 +346,54 @@ class RuntimeStartupTests(unittest.TestCase):
         start.return_value = runtime.StartupResult(True, "ready", "ready")
         self.assertFalse(keeper.reload())  # A callback claim is not a loaded engine.
 
+    def test_idle_keeper_rechecks_touch_and_never_claims_failed_release(self):
+        native = SimpleNamespace(loaded=True, try_unload_idle_model=Mock(return_value=False))
+        server = SimpleNamespace(running=True, stop=Mock())
+        keeper = power.ModelKeeper(native_provider=lambda: native, server_provider=lambda: server)
+        keeper.tracker.last_touch = 1.0
+        self.assertFalse(keeper.poll(busy=False, autonomous=False, expected_touch=0.0))
+        native.try_unload_idle_model.assert_not_called()
+        with keeper._reload_lock:
+            self.assertFalse(keeper.poll(busy=False, autonomous=False, expected_touch=1.0))
+        self.assertFalse(keeper.poll(busy=False, autonomous=False, expected_touch=1.0))
+        server.stop.assert_not_called()
+        self.assertEqual(keeper.tracker.unload_count, 0)
+        def release():
+            native.loaded = False
+            return True
+        native.try_unload_idle_model.side_effect = release
+        self.assertTrue(keeper.poll(busy=False, autonomous=False, expected_touch=1.0))
+        self.assertEqual(keeper.tracker.unload_count, 1)
+        # An external stop callback returning does not prove the process exited.
+        self.assertFalse(keeper.unload())
+        self.assertEqual(keeper.tracker.unload_count, 1)
+
+    def test_native_idle_unload_fences_pending_requests_and_lifetime(self):
+        from contextlib import nullcontext
+        from blackchpok_ide.native import api
+        from blackchpok_ide.native.engine import NativeEngine, EngineError
+        engine = Mock(spec=NativeEngine)
+        engine.loaded = True
+        engine._model_access.return_value = nullcontext()
+        runtime_ = api.NativeRuntime(manager=Mock(), engine=engine)
+        runtime_._embedder = object()
+        ticket = runtime_._enter("fixture")
+        self.assertFalse(runtime_.try_unload_idle_model())
+        engine._model_access.assert_not_called()
+        runtime_._leave()
+        engine._model_access.side_effect = EngineError("busy")
+        self.assertFalse(runtime_.try_unload_idle_model())
+        engine._unload_locked.assert_not_called()
+        engine._model_access.side_effect = None
+        def release():
+            engine.loaded = False
+            return True
+        engine._unload_locked.side_effect = release
+        self.assertTrue(runtime_.try_unload_idle_model())
+        self.assertIsNone(runtime_._embedder)
+        self.assertFalse(runtime_.try_unload_idle_model())
+        engine._unload_locked.assert_called_once()
+
     def test_keeper_propagates_cancellation_to_provider_without_resetting_idle(self):
         stop = threading.Event()
         def start(*, should_stop):

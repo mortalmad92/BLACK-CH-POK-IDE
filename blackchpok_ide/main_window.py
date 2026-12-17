@@ -6007,10 +6007,12 @@ class BlackChpokIDE(tk.Tk):
                 pass
             elif keeper.should_unload(busy=busy, autonomous=autonomous_on):
                 self._idle_unload_busy = True
+                idle_touch = keeper.tracker.last_touch
 
                 def unload() -> None:
                     try:
-                        done = keeper.unload()
+                        done = keeper.poll(busy=busy, autonomous=autonomous_on,
+                                           expected_touch=idle_touch)
                     except Exception as exc:  # noqa: BLE001 - фон не має падати
                         LOG.debug("Вивантаження у фоні впало: %s", exc,
                                   exc_info=True)
@@ -6047,6 +6049,10 @@ class BlackChpokIDE(tk.Tk):
         Тепер стан запам'ятовується (``_model_unloaded_by_idle``), і перша
         ж дія користувача піднімає модель назад.
         """
+        # A queued UI callback can arrive after a successful reload.
+        # Never overwrite that newer observed state with an old idle receipt.
+        if self.model_keeper.loaded:
+            return
         self._model_unloaded_by_idle = True
         self._model_proved_online = False
         # Стан сервера тепер ІНШИЙ: він більше не обслуговує модель.

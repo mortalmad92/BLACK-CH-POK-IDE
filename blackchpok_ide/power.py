@@ -218,35 +218,61 @@ class ModelKeeper:
         return bool(self.tracker.should_unload(busy=busy, autonomous=autonomous,
                                                loaded=self.loaded))
 
-    def poll(self, *, busy: bool, autonomous: bool) -> bool:
-        """Перевірити простій і, якщо час, вивантажити. True — вивантажили."""
-        if not self.should_unload(busy=busy, autonomous=autonomous):
+    def poll(self, *, busy: bool, autonomous: bool, expected_touch=None) -> bool:
+        """Recheck idle policy at execution time; never race a keeper reload."""
+        if not self._reload_lock.acquire(blocking=False):
             return False
-        return self.unload()
+        try:
+            if (expected_touch is not None and self.tracker.last_touch != expected_touch
+                    or not self.should_unload(busy=busy, autonomous=autonomous)):
+                return False
+            return self._unload_owned(idle=True)
+        finally:
+            self._reload_lock.release()
 
     def unload(self) -> bool:
-        """Звільнити пам'ять відеокарти: вивантажити рушій або зупинити сервер."""
+        """Explicit resource release; do not race a keeper reload."""
+        if not self._reload_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._unload_owned(idle=False)
+        finally:
+            self._reload_lock.release()
+
+    def _unload_owned(self, *, idle: bool) -> bool:
         native = self._native()
-        if native is not None:
+        if native is not None and bool(getattr(native, "loaded", False)):
             try:
-                result = native.unload_model()
-                if isinstance(result, dict) and result.get("unloaded"):
+                if idle:
+                    release = getattr(native, "try_unload_idle_model", None)
+                    if not callable(release) or not release():
+                        return False
+                    result = {"unloaded": True}
+                else:
+                    result = native.unload_model()
+                if (isinstance(result, dict) and result.get("unloaded") is True
+                        and not getattr(native, "loaded", True)):
                     self.tracker.mark_unloaded()
                     self._status("Модель вивантажено з відеокарти — пам'ять вільна.")
                     LOG.info("Власний рушій вивантажено після %s простою",
                              self.tracker.idle_text)
                     return True
+                # Never stop a different server to disguise native refusal.
+                return False
             except Exception as exc:  # noqa: BLE001 - показуємо причину
                 LOG.warning("Власний рушій не вивантажився: %s", exc, exc_info=True)
                 self._status(f"Не вдалось вивантажити модель: {exc}")
                 return False
         server = self._server()
-        if server is None:
+        if server is None or not getattr(server, "running", False):
             return False
         try:
             stop = getattr(server, "stop", None)
-            if callable(stop):
-                stop()
+            if not callable(stop):
+                return False
+            stop()
+            if getattr(server, "running", True):
+                return False
         except Exception as exc:  # noqa: BLE001 - показуємо причину
             LOG.warning("Не вдалось вивантажити модель: %s", exc, exc_info=True)
             self._status(f"Не вдалось вивантажити модель: {exc}")
