@@ -215,9 +215,12 @@ class Neuromesh:
         """Запам'ятати твердження (з вектором, якщо є рушій)."""
         vector: list[float] = []
         model_tag = ""
-        if with_vector and self.embedder is not None:
+        embedder = self.embedder
+        if with_vector and embedder is not None:
             try:
-                vector, model_tag = encode_tagged_one(self.embedder, content, preserve_kv=True)
+                vector, model_tag = encode_tagged_one(embedder, content, preserve_kv=True)
+                if self.embedder is not embedder:
+                    vector, model_tag = [], ""
             except Exception:                        # noqa: BLE001
                 LOG.debug("Вектор для спогаду не пораховано", exc_info=True)
         outcome = self.repository.remember(
@@ -322,9 +325,12 @@ class Neuromesh:
                                         confidence=confidence, reason=reason)
         if memory is None:
             return None
-        if content.strip() and self.embedder is not None:
+        embedder = self.embedder
+        if content.strip() and embedder is not None:
             try:
-                vector, tag = encode_tagged_one(self.embedder, memory.content)
+                vector, tag = encode_tagged_one(embedder, memory.content, preserve_kv=True)
+                if self.embedder is not embedder:
+                    return memory.to_dict()
                 with self.store.transaction() as conn:
                     cursor = conn.execute(
                         "UPDATE memories SET embedding = ?, embed_model = ? "
@@ -649,26 +655,47 @@ class Neuromesh:
         rows = self.store.query(
             "SELECT id, content FROM memories WHERE embedding = '' OR embed_model != ? LIMIT ?",
             (target, max(1, min(5000, int(limit)))))
-        updated = 0
-        for row in rows:
+        updated = checked = failed = 0
+        changed = False
+        # Explicit maintenance may use the shared KV context. Native batches
+        # amortize allocation and database writes; legacy adapters remain
+        # compatible with single-text encoding.
+        size = BATCH if isinstance(embedder, EmbeddingService) else 1
+        for start in range(0, len(rows), size):
+            chunk = rows[start:start + size]
+            if self.embedder is not embedder:
+                changed = True
+                break
             try:
-                vector, tag = encode_tagged_one(embedder, str(row["content"]))
+                if getattr(embedder, "model_tag", "") != target:
+                    changed = True
+                    break
+                texts = [str(row["content"]) for row in chunk]
+                checked += len(chunk)
+                if isinstance(embedder, EmbeddingService):
+                    vectors, tag = encode_tagged_batch(embedder, texts)
+                else:
+                    vector, tag = encode_tagged_one(embedder, texts[0])
+                    vectors = [vector]
                 if tag != target or self.embedder is not embedder:
+                    changed = True
                     break
             except Exception:                        # noqa: BLE001
-                LOG.debug("Вектор не пораховано для %s", row["id"], exc_info=True)
-                continue
-            if not vector:
+                LOG.debug("Reindex embedding batch unavailable", exc_info=True)
+                failed += len(chunk)
                 continue
             with self.store.transaction() as conn:
-                cursor = conn.execute(
-                    "UPDATE memories SET embedding = ?, embed_model = ? "
-                    "WHERE id = ? AND content = ?",
-                    (json.dumps(vector, allow_nan=False), tag,
-                     str(row["id"]), str(row["content"])),
-                )
-                updated += max(0, cursor.rowcount)
-        return {"ok": True, "updated": updated, "checked": len(rows)}
+                for row, vector in zip(chunk, vectors):
+                    cursor = conn.execute(
+                        "UPDATE memories SET embedding = ?, embed_model = ? "
+                        "WHERE id = ? AND content = ?",
+                        (json.dumps(vector, allow_nan=False), tag,
+                         str(row["id"]), str(row["content"])),
+                    )
+                    updated += max(0, cursor.rowcount)
+        return {"ok": not changed and not failed and updated == len(rows),
+                "updated": updated, "checked": checked, "selected": len(rows),
+                "failed": failed, "model_changed": changed}
 
     def rebuild_search(self) -> bool:
         """Перебудувати FTS-індекс із основного сховища."""

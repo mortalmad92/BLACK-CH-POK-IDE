@@ -1832,6 +1832,55 @@ class NeuromeshVectorOwnershipTests(unittest.TestCase):
             finally:
                 service.close()
 
+    def test_memory_write_discards_vector_from_replaced_embedder(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        from blackchpok_ide.native.embeddings import PRESERVE_GENERATION_KV
+        with tempfile.TemporaryDirectory() as folder:
+            service = Neuromesh(Path(folder) / "memory.db")
+            try:
+                replacement = SimpleNamespace(model_tag="second")
+                def encode(text):
+                    self.assertTrue(PRESERVE_GENERATION_KV.get())
+                    service.attach_embedder(replacement)
+                    return [1.0, 0.0]
+                old = SimpleNamespace(model_tag="first", encode_one=encode)
+                service.attach_embedder(old)
+                ident = service.remember("initial distinct fixture")["memory"]["id"]
+                self.assertEqual(service.repository.get(ident).embedding, [])
+                service.attach_embedder(old)
+                service.update(ident, content="changed distinct fixture")
+                current = service.repository.get(ident)
+                self.assertEqual(current.content, "changed distinct fixture")
+                self.assertEqual(current.embedding, [])
+                self.assertFalse(PRESERVE_GENERATION_KV.get())
+            finally:
+                service.close()
+
+    def test_native_reindex_batches_and_reports_failed_rows(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        from blackchpok_ide.native.embeddings import EmbeddingService, BATCH
+        with tempfile.TemporaryDirectory() as folder:
+            service = Neuromesh(Path(folder) / "memory.db")
+            try:
+                for i in range(BATCH + 1):
+                    service.remember(f"unique fixture {i}", with_vector=False)
+                fake = SimpleNamespace(loaded=True, embed=Mock(side_effect=lambda texts, **kw:
+                                       [[1.0, 0.0] for _ in texts]))
+                embedder = EmbeddingService(fake, model_tag="fixture")
+                service.attach_embedder(embedder)
+                result = service.reindex_vectors()
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["updated"], BATCH + 1)
+                self.assertEqual(fake.embed.call_count, 2)
+                service.remember("another unique fixture", with_vector=False)
+                fake.embed.side_effect = RuntimeError("backend unavailable")
+                result = service.reindex_vectors()
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["failed"], 1)
+                self.assertEqual(result["updated"], 0)
+            finally:
+                service.close()
+
     def test_reindex_updates_old_namespace_without_deleting_text(self):
         from blackchpok_ide.pcmm.service import Neuromesh
         with tempfile.TemporaryDirectory() as folder:
