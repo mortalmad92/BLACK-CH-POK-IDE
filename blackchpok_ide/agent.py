@@ -1073,16 +1073,14 @@ class AgentSession:
                             if name in {"rag_read", "memory_recall"} and not payload["cached"]:
                                 passage = tool_protocol.point_passage(name, payload["output"], args)
                                 if passage is not None:
+                                    full_anchors = [(i, p) for i, p in passages if i != call_id]
+                                    delta = tool_protocol.compact_point_dictionary(passage, full_anchors)
                                     best = body
-                                    for earlier_id, earlier in passages:
-                                        if earlier_id == call_id:
-                                            continue
-                                        delta = tool_protocol.compact_point_passage(passage, earlier, earlier_id)
-                                        if delta is None:
-                                            continue
+                                    if delta is not None:
                                         encoded = tool_protocol.encode(dict(payload, output=delta), len(body))
-                                        if (len(encoded) + 32 < len(best)
-                                                and tool_protocol.decode(encoded).get("truncated") is False):
+                                        if (len(encoded) + 32 < len(body)
+                                                and tool_protocol.decode(encoded).get("truncated") is False
+                                                and self._tokens_in(encoded) < self._tokens_in(body)):
                                             best = encoded
                                     if best != body:
                                         projected.append(dict(message, content=best))

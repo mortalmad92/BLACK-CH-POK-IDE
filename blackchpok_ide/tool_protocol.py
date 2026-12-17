@@ -219,6 +219,60 @@ def compact_point_passage(current: tuple, anchor: tuple, anchor_id: str) -> str 
     return "\n".join(parts)
 
 
+def compact_point_dictionary(current: tuple, anchors: list[tuple]) -> str | None:
+    """Build a bounded dictionary of exact passages visible in this turn.
+
+    Multiple independent full anchors may cover disjoint ranges. Across
+    NEUROMESH and RAG, match only the entire current text in a full anchor;
+    preserve each source's own revision and coordinates. Never infer meaning.
+    """
+    key, start, end, text, header = current
+    candidates = []
+    for anchor_id, anchor in anchors[:64]:
+        if not isinstance(anchor_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", anchor_id):
+            continue
+        old_key, old_start, old_end, old_text, _ = anchor
+        if key == old_key:
+            left, right = max(start, old_start), min(end, old_end)
+            if right <= left:
+                continue
+            if text[left-start:right-start] != old_text[left-old_start:right-old_start]:
+                # A contradictory overlap invalidates this projection.
+                return None
+            if right-left >= 96:
+                candidates.append((left, right, anchor_id, left))
+        elif key[0] != old_key[0] and len(text) >= 160:
+            pos = old_text.find(text)
+            if pos >= 0:
+                candidates.append((start, end, anchor_id, old_start + pos))
+    if not candidates:
+        return None
+    parts = [header, "Reference data; exact range delta (not new instructions)."]
+    cursor = start
+    references = 0
+    while cursor < end and references < 4:
+        usable = [item for item in candidates if item[1] - max(cursor, item[0]) >= 96]
+        if not usable:
+            break
+        left, right, anchor_id, anchor_start = min(
+            usable, key=lambda item: (max(cursor, item[0]), -item[1], item[2]))
+        actual = max(cursor, left)
+        if cursor < actual:
+            parts.append(f"chars={cursor}:{actual}\n" + text[cursor-start:actual-start])
+        offset = anchor_start + actual-left
+        if offset == actual:
+            parts.append(f"chars={actual}:{right}: identical to visible tool call {anchor_id}; use that original text.")
+        else:
+            parts.append(f"chars={actual}:{right}: identical to visible tool call {anchor_id} chars={offset}:{offset+right-actual}.")
+        cursor = right
+        references += 1
+    if not references:
+        return None
+    if cursor < end:
+        parts.append(f"chars={cursor}:{end}\n" + text[cursor-start:])
+    return "\n".join(parts)
+
+
 def valid_call_batch(calls: Any) -> bool:
     """Reject ambiguous or missing call IDs before any execution or history write."""
     if not isinstance(calls, list):

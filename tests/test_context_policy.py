@@ -744,6 +744,32 @@ class ContextArchiveSafetyTests(unittest.TestCase):
                 self.assertGreater(session._drop_oldest_block(), 0)
                 self.assertEqual(tool_protocol.decode(session._model_history()[2]["content"])["output"], second)
 
+    def test_point_dictionary_multi_anchor_and_cross_source_preserves_coordinates(self):
+        from blackchpok_ide import tool_protocol as p
+        key = ("rag_read", "a.py", "1", "50", "1", "a"*64, "1200")
+        text = "A"*400 + "B"*400 + "C"*400
+        current = (key, 0, 1200, text, "current header")
+        anchors = [
+            ("left", (key, 0, 400, text[:400], "left header")),
+            ("right", (key, 800, 1200, text[800:], "right header")),
+        ]
+        result = p.compact_point_dictionary(current, anchors)
+        self.assertIn("chars=0:400: identical to visible tool call left", result)
+        self.assertIn("chars=800:1200: identical to visible tool call right", result)
+        self.assertIn("B"*400, result)
+        self.assertNotIn("A"*400, result)
+        self.assertNotIn("C"*400, result)
+        self.assertLess(len(result), len(text))
+        conflict = ("bad", (key, 0, 400, "X"*400, "bad header"))
+        self.assertIsNone(p.compact_point_dictionary(current, anchors+[conflict]))
+        memory_key = ("memory_recall", "m-1", "fact", "b"*64, "500")
+        memory = (memory_key, 50, 450, "B"*400, "memory revision and source")
+        result = p.compact_point_dictionary(memory, [("rag", current)])
+        self.assertIn("memory revision and source", result)
+        self.assertIn("chars=50:450: identical to visible tool call rag chars=400:800", result)
+        self.assertIsNone(p.compact_point_dictionary(
+            (memory_key, 50, 450, "b"*400, "memory"), [("rag", current)]))
+
     def test_cached_file_projection_keeps_replay_status_and_full_revision(self):
         import json
         from pathlib import Path
