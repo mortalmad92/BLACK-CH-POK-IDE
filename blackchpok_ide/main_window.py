@@ -5963,6 +5963,20 @@ class BlackChpokIDE(tk.Tk):
             keeper = self.model_keeper
             busy = self._agent_working()
             autonomous_on = self.autonomous_engine.active
+            # A completed turn can notify the UI before its debounced
+            # checkpoint reaches disk. Retry compaction on the existing idle
+            # timer, only when no agent/plan worker owns the history.
+            if (not busy and not autonomous_on
+                    and not getattr(getattr(self, "agent", None), "busy", False)
+                    and not getattr(self, "_planning", False)
+                    and not getattr(self, "_plan_step_active", False)):
+                store = getattr(self, "chat_store", None)
+                compact = getattr(store, "release_active_messages", None)
+                release = getattr(store, "release_inactive_messages", None)
+                if callable(compact):
+                    compact()
+                if callable(release):
+                    release()
             if (getattr(self, "_idle_unload_busy", False)
                     or getattr(self, "_model_restart_busy", False)):
                 # Попереднє вивантаження ще триває — не плодимо паралельних.

@@ -964,7 +964,7 @@ class ChatStore:
                 for page, (_, raw) in enumerate(self._message_pages(messages)):
                     yield f"{chat.id}:{page}", raw
 
-    def release_active_messages(self, *, keep: int = 256) -> int:
+    def release_active_messages(self, *, keep: int = 256, max_pages: int = 8) -> int:
         """Compact only committed prefix pages; retain an appendable hot tail.
 
         Call on the UI thread while the model worker is idle. Never wait
@@ -989,11 +989,13 @@ class ChatStore:
             else:
                 return 0
             keep = max(_INCREMENTAL_ROWS, int(keep))
+            max_pages = max(1, min(32, int(max_pages)))
             if len(tail) <= keep:
                 return 0
             consumed = 0
-            for page, (count, raw) in enumerate(self._message_pages(tail), len(refs)):
-                if len(tail) - consumed - count < keep:
+            first_page = len(refs)
+            for page, (count, raw) in enumerate(self._message_pages(tail), first_page):
+                if page - first_page >= max_pages or len(tail) - consumed - count < keep:
                     break
                 entry = self._incremental_slots.get(f"{chat.id}:{page}")
                 if entry is None or hashlib.sha256(raw).hexdigest() != entry[1]:
@@ -1013,17 +1015,18 @@ class ChatStore:
             self._save_lock.release()
 
     def release_inactive_messages(self) -> int:
-        """Release only fully committed inactive transcripts, on the UI thread.
+        """Release committed inactive lists or paged hot tails without hydration.
 
-        Uncommitted or directly mutated lists remain in RAM. This performs
-        bounded serialization to compare exact page hashes, without rereading
-        or decrypting the cold pages. No model worker may own an inactive chat
-        while its host calls this method.
+        Call on the UI thread while the model worker is idle. Never block
+        behind a save; retry on the next idle tick if a writer owns the lock.
+        Uncommitted or directly changed messages are retained.
         """
         if not self._cold_history or self._storage_fault:
             return 0
+        if not self._save_lock.acquire(blocking=False):
+            return 0
         released = 0
-        with self._save_lock:
+        try:
             if self._incremental_manifest_hash is None:
                 return 0
             self._cold_page_cache = None
@@ -1031,12 +1034,20 @@ class ChatStore:
                 messages = chat.messages
                 if chat.id == self.active_id or not messages:
                     continue
-                if isinstance(messages, _ColdTranscript):
-                    messages.discard_cache()
+                if isinstance(messages, _PagedTranscript):
+                    tail = messages.tail
+                    refs = list(messages.refs)
+                    counts = [end - (messages.ends[i - 1] if i else 0)
+                              for i, end in enumerate(messages.ends)]
+                    if any(self._incremental_slots.get(f"{chat.id}:{page}") != ref
+                           for page, ref in enumerate(refs)):
+                        continue
+                elif isinstance(messages, _ColdTranscript):
                     continue
-                counts, refs = [], []
+                else:
+                    tail, refs, counts = messages, [], []
                 try:
-                    for page, (count, raw) in enumerate(self._message_pages(messages)):
+                    for page, (count, raw) in enumerate(self._message_pages(tail), len(refs)):
                         entry = self._incremental_slots.get(f"{chat.id}:{page}")
                         if entry is None or hashlib.sha256(raw).hexdigest() != entry[1]:
                             break
@@ -1047,12 +1058,12 @@ class ChatStore:
                                 and chat.id != self.active_id
                                 and f"{chat.id}:{len(counts)}" not in self._incremental_slots):
                             chat.messages = _ColdTranscript(self, chat.id, counts, refs)
-                            released += len(messages)
+                            released += len(tail)
                 except (ValueError, TypeError, IndexError, OSError, RecursionError):
-                    # Failure to compact is not failure to open another chat.
-                    # Retain the original list and let ordinary save report errors.
                     LOG.warning("Inactive chat retained in memory; compaction refused")
-        return released
+            return released
+        finally:
+            self._save_lock.release()
 
     def _write_incremental(self, path: Path, *, create: bool):
         wallet = self._wallet_storage

@@ -334,6 +334,42 @@ class VaultCryptoTests(unittest.TestCase):
                 self.assertTrue(restored.flush())
                 self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages, [])
 
+    def test_paged_chat_releases_inactive_tail_after_commit_without_hydration(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_INCREMENTAL_ROWS", 4):
+                store = chats.ChatStore(root / "chats.json", wallet_storage=wallet,
+                                        incremental_history=True, cold_history=True,
+                                        active_cold_history=True)
+                old = store.create("old")
+                store.append_many(old.id, [("user", f"old {i}") for i in range(20)])
+                self.assertTrue(store.flush())
+                self.assertEqual(store.release_active_messages(keep=4, max_pages=2), 8)
+                self.assertEqual(store.release_active_messages(keep=4, max_pages=2), 8)
+                self.assertEqual(len(old.messages.tail), 4)
+                store.append("assistant", "uncommitted")
+                store.create("active")
+                with store._save_lock:
+                    self.assertEqual(store.release_inactive_messages(), 0)
+                    self.assertEqual(store.release_active_messages(), 0)
+                self.assertEqual(store.release_inactive_messages(), 0)
+                self.assertIsInstance(old.messages, chats._PagedTranscript)
+                self.assertTrue(store.flush())
+                with patch.object(store, "read_committed_page",
+                                  side_effect=AssertionError("hydrated cold prefix")):
+                    self.assertEqual(store.release_inactive_messages(), 5)
+                    self.assertTrue(store._save_sync())
+                self.assertNotIsInstance(old.messages, chats._PagedTranscript)
+                self.assertIsInstance(old.messages, chats._ColdTranscript)
+                self.assertEqual(len(old.messages), 21)
+                self.assertTrue(store.set_active(old.id))
+                self.assertIsInstance(old.messages, chats._PagedTranscript)
+                self.assertEqual(old.messages[-1].text, "uncommitted")
+                self.assertEqual(old.messages[0].text, "old 0")
+                self.assertTrue(store.flush())
+
     def test_snapshot_revision_uses_content_not_path_stat_identity(self):
         from blackchpok_ide import chat_store as chats
         with TemporaryDirectory() as folder:
