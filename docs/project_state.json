@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T16:52:54Z",
-  "last_code_sha": "2f4796edc29be430143479252c7078eadfda9c77",
-  "source_code_sha": "fdf490325ad9040c94c25ad34e646d9d5ff8876d",
+  "updated_at": "2026-12-17T17:07:15Z",
+  "last_code_sha": "fd7182a98dc9b2865f9526694ce6829d33ac9081",
+  "source_code_sha": "e7d059fea2291a9a3f1c078ab202aee2e4857e80",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
   "work_branch": "STABLE",
@@ -3683,6 +3683,110 @@
       "skips": null,
       "observed_at": "2026-12-17T16:52:54Z",
       "summary": "RAG archive privacy and transaction regressions plus KV-preserving input admission and semantic retrieval regressions await matrix. No acceptance claimed."
+    },
+    {
+      "id": "ci-runtime-e7d059f",
+      "kind": "ci",
+      "subject_sha": "e7d059fea2291a9a3f1c078ab202aee2e4857e80",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50106942540",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Hosted Windows runtime matrix and actual synthetic desktop; not owner hardware",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T17:02:48Z",
+      "summary": "Five runtime matrix jobs passed, including atomic local RAG archive and KV-preserving embedding preflight. All 1900 tests (12 skipped), Runtime 981 (9 skipped), separate actual AMSI and desktop smoke 2/2. Other workflows not included.",
+      "checks": [
+        {
+          "name": "All",
+          "platform": "Windows",
+          "tests": 1900,
+          "skips": 12
+        },
+        {
+          "name": "Runtime",
+          "platform": "Windows",
+          "tests": 981,
+          "skips": 9
+        },
+        {
+          "name": "Actual WindowsDesktopSmoke",
+          "platform": "Windows",
+          "tests": 2,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "isolated-embedding-0602cf3",
+      "kind": "implementation",
+      "subject_sha": "0602cf3292ee51f137bdd774b824bd53bf6479da",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/0602cf3292ee51f137bdd774b824bd53bf6479da",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published code and authored synthetic regression; no physical allocation proof",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T17:07:15Z",
+      "summary": "Temporary equal-capacity native embedding context shares loaded weights when conservative memory headroom permits, preserves generation KV, routes cancellation and releases allocation; shared-context fallback retained."
+    },
+    {
+      "id": "chat-archive-scope-fd7182a",
+      "kind": "implementation",
+      "subject_sha": "fd7182a98dc9b2865f9526694ce6829d33ac9081",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/fd7182a98dc9b2865f9526694ce6829d33ac9081",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published code and authored synthetic regression; CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T17:07:15Z",
+      "summary": "Automatic local NEUROMESH archive recall uses exact chat and workspace owner before lexical ranking; budgeted untrusted episodes; unowned legacy archives excluded from automatic fallback. Generic explicit memory search and RAG recall remain unscoped."
+    },
+    {
+      "id": "ci-runtime-fd7182a-pending",
+      "kind": "ci",
+      "subject_sha": "fd7182a98dc9b2865f9526694ce6829d33ac9081",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50109599510",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Exact implementation head, pending workflow",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T17:07:15Z",
+      "summary": "New temporary embedding context and exact chat archive recall regressions await matrix. No acceptance claimed."
     }
   ],
   "requirements": [
@@ -3724,7 +3828,8 @@
         "ci-runtime-16af776",
         "idle-unload-b3a7dd9",
         "ci-runtime-b3a7dd9-pending",
-        "ci-runtime-fdf4903"
+        "ci-runtime-fdf4903",
+        "ci-runtime-e7d059f"
       ]
     },
     {
@@ -3751,7 +3856,11 @@
         "ci-runtime-fdf4903",
         "rag-local-atomic-facb5ff",
         "kv-embedding-preflight-2f4796e",
-        "ci-runtime-2f4796e-pending"
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "chat-archive-scope-fd7182a",
+        "isolated-embedding-0602cf3",
+        "ci-runtime-fd7182a-pending"
       ]
     },
     {
@@ -3778,7 +3887,11 @@
         "ci-runtime-fdf4903",
         "rag-local-atomic-facb5ff",
         "kv-embedding-preflight-2f4796e",
-        "ci-runtime-2f4796e-pending"
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "chat-archive-scope-fd7182a",
+        "isolated-embedding-0602cf3",
+        "ci-runtime-fd7182a-pending"
       ]
     },
     {
@@ -3850,7 +3963,10 @@
         "ci-runtime-16af776",
         "ci-runtime-fdf4903",
         "rag-local-atomic-facb5ff",
-        "ci-runtime-2f4796e-pending"
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "chat-archive-scope-fd7182a",
+        "ci-runtime-fd7182a-pending"
       ]
     },
     {
@@ -4220,7 +4336,11 @@
         "ci-runtime-fdf4903",
         "rag-local-atomic-facb5ff",
         "kv-embedding-preflight-2f4796e",
-        "ci-runtime-2f4796e-pending"
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "chat-archive-scope-fd7182a",
+        "isolated-embedding-0602cf3",
+        "ci-runtime-fd7182a-pending"
       ]
     }
   ],
@@ -4268,7 +4388,11 @@
         "ci-runtime-fdf4903",
         "rag-local-atomic-facb5ff",
         "kv-embedding-preflight-2f4796e",
-        "ci-runtime-2f4796e-pending"
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "isolated-embedding-0602cf3",
+        "chat-archive-scope-fd7182a",
+        "ci-runtime-fd7182a-pending"
       ]
     },
     {
@@ -4853,8 +4977,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify RAG atomic local archive and embedding admission. Continue repeated 16k/32k rollovers, early facts, changed decisions, crash/restart, explicit chat/project boundaries and actual RAM/VRAM measurements. Separate native embedding context requires a measured allocation and namespace design; no wallet/Chain dependency.",
-      "blocker": "Actual local model/GPU and long-chat resource measurements unavailable here; latest CI pending.",
+      "next_action": "Verify temporary native embedding context and exact automatic chat archive retrieval. Fence generic memory/RAG recall, measure isolated allocation and reuse versus shared fallback, prove repeated 16k/32k/64k rollovers, early facts, changed decisions, crash/restart and actual RAM/VRAM measurements.",
+      "blocker": "Actual local model/GPU and long-chat measurements unavailable here; latest CI pending. Shared fallback and generic explicit archive search remain.",
       "evidence_ids": [
         "local-transcript-c2b0d70",
         "ci-amsi-c6e4c97",
@@ -4868,7 +4992,11 @@
         "ci-runtime-fdf4903",
         "rag-local-atomic-facb5ff",
         "kv-embedding-preflight-2f4796e",
-        "ci-runtime-2f4796e-pending"
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "isolated-embedding-0602cf3",
+        "chat-archive-scope-fd7182a",
+        "ci-runtime-fd7182a-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/model_verify.py",
@@ -4885,7 +5013,9 @@
         "tests/test_pcmm_durability.py",
         "blackchpok_ide/native/api.py",
         "blackchpok_ide/power.py",
-        "blackchpok_ide/pcmm/retrieval.py"
+        "blackchpok_ide/pcmm/retrieval.py",
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/agent.py"
       ]
     },
     {
@@ -5425,7 +5555,7 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Verify 2f4796e exact-head regression CI. Hosted AMSI and WindowsDesktopSmoke passed again at fdf4903. Continue real local tool discovery, point edit, chat streaming/history, cancel/restart/queue and same-phase long-chat/cache acceptance before wallet/Chain/subagents.",
+      "next_action": "Verify fd7182a exact-head regression CI. Hosted AMSI and WindowsDesktopSmoke passed at e7d059f. Continue real local tool discovery, point edit, chat streaming/history, cancel/restart/queue and same-phase long-chat/cache acceptance before wallet/Chain/subagents.",
       "blocker": "Hosted AMSI resolved. Owner Windows/Xlite, local model/GPU and cross-platform physical acceptance not verified; latest runtime CI pending.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
@@ -5442,7 +5572,10 @@
         "ci-runtime-fdf4903",
         "rag-local-atomic-facb5ff",
         "kv-embedding-preflight-2f4796e",
-        "ci-runtime-2f4796e-pending"
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "chat-archive-scope-fd7182a",
+        "ci-runtime-fd7182a-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/llm_client.py",
@@ -5711,10 +5844,25 @@
         "tests/test_pcmm_durability.py"
       ],
       "note": "facb5ff and 2f4796e: atomic local RAG archive and KV-preserving embedding preflight published; CI pending. Successful embeddings still share native generation context. Physical resource and long-chat acceptance remain open."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/native/engine.py",
+        "tests/test_model_readiness.py",
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/pcmm/retrieval.py",
+        "blackchpok_ide/pcmm/service.py",
+        "tests/test_context_policy.py",
+        "tests/test_pcmm_durability.py"
+      ],
+      "note": "0602cf3 and fd7182a: budget-gated isolated embedding context and exact local automatic chat recall published; CI pending. Shared fallback, generic explicit archive search and physical acceptance remain open."
     }
   ],
   "coordination": {
-    "expected_ref": "2f4796edc29be430143479252c7078eadfda9c77",
+    "expected_ref": "fd7182a98dc9b2865f9526694ce6829d33ac9081",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -6137,15 +6285,15 @@
     "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "fdf490325ad9040c94c25ad34e646d9d5ff8876d",
-    "observed_at": "2026-12-17T16:38:10Z",
+    "subject_sha": "e7d059fea2291a9a3f1c078ab202aee2e4857e80",
+    "observed_at": "2026-12-17T17:02:48Z",
     "successful_jobs": 5,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
     "pending_jobs": 0,
     "evidence_ids": [
-      "ci-runtime-fdf4903"
+      "ci-runtime-e7d059f"
     ],
-    "note": "Historical Agent runtime matrix only; hosted AMSI and native UIA verified again. Other workflows and latest 2f4796e not fully verified. Actual GPU/long-chat acceptance and owner Windows/Xlite scanner availability remain open."
+    "note": "Historical Agent runtime matrix only; hosted AMSI and native UIA verified again. Other workflows and latest fd7182a not fully verified. Actual GPU/long-chat acceptance and owner Windows/Xlite scanner availability remain open."
   }
 }
