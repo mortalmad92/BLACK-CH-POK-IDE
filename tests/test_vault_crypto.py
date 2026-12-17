@@ -1,5 +1,6 @@
 """Test only disposable encrypted payloads; never access a live wallet."""
 import base64
+from contextlib import closing
 import hashlib
 import hmac
 import json
@@ -124,12 +125,15 @@ class VaultCryptoTests(unittest.TestCase):
                 restored = chats.ChatStore(path, wallet_storage=wallet)
                 self.assertEqual(restored.active().messages[-1].text, "new message")
                 self.assertEqual(len(restored.active().messages), 11)
+                self.assertEqual([m.text for m in restored.read_committed_page(first.id, 1)],
+                                 [f"private fixture {i}" for i in range(4, 8)])
+                self.assertEqual(restored.read_committed_page(first.id, 3), [])
                 self.assertTrue(chats.ChatStore(path).storage_fault)
                 self.assertTrue(chats.ChatStore(path, wallet_storage=self._profile_session("b" * 64, root)).storage_fault)
                 self.assertTrue(restored.clear_messages(first.id))
                 self.assertTrue(restored.flush())
                 self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages, [])
-                with sqlite3.connect(path) as db:
+                with closing(sqlite3.connect(path)) as db, db:
                     self.assertEqual(db.execute("SELECT count(*) FROM records").fetchone()[0], 2)
 
     def test_incremental_migration_and_transaction_rollback(self):
@@ -149,6 +153,9 @@ class VaultCryptoTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), original)
             self.assertTrue(migrated._save_sync())
             self.assertTrue(path.read_bytes().startswith(chats._INCREMENTAL_MAGIC))
+            committed = path.read_bytes()
+            self.assertFalse(old._save_sync())
+            self.assertEqual(path.read_bytes(), committed)
             restored = chats.ChatStore(path, wallet_storage=wallet)
             restored.append("assistant", "new message")
             restored._save_timer.cancel()
@@ -186,14 +193,39 @@ class VaultCryptoTests(unittest.TestCase):
             self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text,
                              "latest")
             record = next(iter(first._incremental_slots.values()))[0]
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 blob = db.execute("SELECT blob FROM records WHERE id=?", (record,)).fetchone()[0]
                 db.execute("UPDATE records SET blob=? WHERE id=?", (blob[:-1] + bytes([blob[-1] ^ 1]), record))
             damaged = path.read_bytes()
+            # Even if the damaged record would be replaced or removed, do
+            # not silently discard evidence of corruption.
+            first.clear_messages(first.active_id)
+            first._save_timer.cancel()
+            self.assertFalse(first.flush())
+            self.assertEqual(path.read_bytes(), damaged)
             denied = chats.ChatStore(path, wallet_storage=wallet)
             self.assertTrue(denied.storage_fault)
             self.assertFalse(denied._save_sync())
             self.assertEqual(path.read_bytes(), damaged)
+
+    def test_snapshot_writer_detects_newer_generation_before_migration(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            first = chats.ChatStore(path, wallet_storage=wallet)
+            first.create("fixture")
+            first.append("user", "original")
+            self.assertTrue(first.flush())
+            stale = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True)
+            first.append("assistant", "latest")
+            self.assertTrue(first.flush())
+            original = path.read_bytes()
+            self.assertFalse(stale._save_sync())
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text,
+                             "latest")
 
     def test_segmented_chat_exceeds_previous_aggregate_budget(self):
         from blackchpok_ide import chat_store as chats

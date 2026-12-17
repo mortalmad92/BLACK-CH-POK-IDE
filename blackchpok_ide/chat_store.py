@@ -632,6 +632,7 @@ class ChatStore:
         self._incremental_requested = incremental_history is True
         self._incremental_manifest_hash = None
         self._incremental_slots = {}
+        self._snapshot_revision = None
         self._allow_legacy_migration = allow_legacy_migration is True
         self._legacy_history = False
         self._protected_history = False
@@ -676,6 +677,29 @@ class ChatStore:
         except BaseException:
             db.close()
             raise
+
+    @staticmethod
+    def _disk_revision(info):
+        return (info.st_dev, info.st_ino, info.st_size,
+                info.st_mtime_ns, info.st_ctime_ns)
+
+    def _check_snapshot_revision(self) -> None:
+        """Reject stale snapshot writers, including those predating v3 migration.
+
+        This is a best-effort filesystem fence, not an interprocess lock.
+        V3-to-v3 writers are separately serialized by SQLite transactions.
+        """
+        if self.path.is_symlink():
+            raise PermissionError("Linked history destination")
+        try:
+            with self.path.open("rb") as stream:
+                revision = self._disk_revision(os.fstat(stream.fileno()))
+                if stream.read(len(_INCREMENTAL_MAGIC)) == _INCREMENTAL_MAGIC:
+                    raise OSError("History migrated to incremental storage; reopen required")
+        except FileNotFoundError:
+            revision = None
+        if revision != self._snapshot_revision:
+            raise OSError("History changed on disk; reopen required")
 
     @staticmethod
     def _record_blob(db, record_id: str) -> bytes:
@@ -816,12 +840,56 @@ class ChatStore:
             db.execute("INSERT OR REPLACE INTO records VALUES ('manifest',?)", (cipher,))
             for slot, entry in previous.items():
                 if current.get(slot) != entry:
+                    # Do not silently erase evidence of corruption even when
+                    # the affected page is being changed or deleted.
+                    blob = self._record_blob(db, entry[0])
+                    if hashlib.sha256(blob).hexdigest() != entry[2]:
+                        raise ValueError("History ciphertext mismatch")
                     db.execute("DELETE FROM records WHERE id=?", (entry[0],))
             db.execute("COMMIT")
             return current, hashlib.sha256(cipher).hexdigest()
         finally:
             # Closing an uncommitted transaction rolls it back.
             db.close()
+
+    def read_committed_page(self, chat_id: str, page: int) -> list[ChatMessage]:
+        """Read one authenticated v3 page directly from disk.
+
+        This is a committed-snapshot primitive for future lazy transcripts;
+        it never merges unflushed changes and never returns unauthenticated
+        data. It deliberately does not expose the encrypted manifest itself.
+        """
+        if type(page) is not int or page < 0:
+            raise ValueError("Invalid history page")
+        with self._save_lock:
+            wallet = self._wallet_storage
+            if (wallet is None or self._storage_fault
+                    or self._incremental_manifest_hash is None):
+                raise PermissionError("Committed incremental history unavailable")
+            entry = self._incremental_slots.get(f"{chat_id}:{page}")
+            db = self._incremental_connection(self.path, readonly=True)
+            try:
+                db.execute("BEGIN")
+                manifest = self._record_blob(db, "manifest")
+                if hashlib.sha256(manifest).hexdigest() != self._incremental_manifest_hash:
+                    raise OSError("History changed in another session; reopen required")
+                wallet.open_profile_data("chat-history", _INCREMENTAL_MANIFEST, manifest)
+                if entry is None:
+                    return []
+                record_id, plain_hash, cipher_hash = entry
+                blob = self._record_blob(db, record_id)
+                if hashlib.sha256(blob).hexdigest() != cipher_hash:
+                    raise ValueError("History ciphertext mismatch")
+                raw = wallet.open_profile_data("chat-history", "profile-history-v3:" + record_id, blob)
+                if hashlib.sha256(raw).hexdigest() != plain_hash:
+                    raise ValueError("History content mismatch")
+                rows = json.loads(raw)
+                if (not isinstance(rows, list) or not 1 <= len(rows) <= _INCREMENTAL_ROWS
+                        or any(not isinstance(row, dict) for row in rows)):
+                    raise ValueError("Invalid history page")
+                return [ChatMessage.from_dict(row) for row in rows]
+            finally:
+                db.close()
 
     def _read_segmented(self, stream) -> tuple[list[Chat], str]:
         """Validate all records before publishing any restored chat in memory."""
@@ -939,6 +1007,7 @@ class ChatStore:
                 raise ValueError("Linked chat history")
             with self.path.open("rb") as stream:
                 disk_opened = True
+                self._snapshot_revision = self._disk_revision(os.fstat(stream.fileno()))
                 header = stream.read(len(_INCREMENTAL_MAGIC))
                 if header == _INCREMENTAL_MAGIC:
                     # Release the probe handle before SQLite opens its own.
@@ -1047,6 +1116,8 @@ class ChatStore:
             elif self._protected_history:
                 raise PermissionError("Protected history cannot downgrade")
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self._incremental_manifest_hash is None:
+                self._check_snapshot_revision()
             if self._incremental_manifest_hash is not None or self._incremental_requested:
                 create = self._incremental_manifest_hash is None
                 if create:
@@ -1058,6 +1129,7 @@ class ChatStore:
                     slots, manifest_hash = self._write_incremental(tmp, create=True)
                     with tmp.open("rb+") as stream:
                         os.fsync(stream.fileno())
+                    self._check_snapshot_revision()
                     durable_io.publish_staged(tmp, self.path, replace=True)
                     durable_io.sync_directory(self.path.parent)
                 else:
@@ -1087,8 +1159,10 @@ class ChatStore:
                     stream.write(encoded)
                 stream.flush()
                 os.fsync(stream.fileno())
+            self._check_snapshot_revision()
             durable_io.publish_staged(tmp,self.path,replace=True)
             durable_io.sync_directory(self.path.parent)
+            self._snapshot_revision = self._disk_revision(self.path.stat())
             self._protected_history = self._wallet_storage is not None
             self._legacy_history = not self._protected_history
             self._write_fault = False
