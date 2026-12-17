@@ -133,7 +133,7 @@ class AgentRuntimeTests(unittest.TestCase):
             return {"ref": "refs/heads/main", "object": {"type": "commit", "sha": oid}}
         response = {"total_count": 1, "workflow_runs": [
             {"id": 1, "name": "CI", "head_sha": sha, "status": "completed", "conclusion": "success"}]}
-        with patch.object(git_repo, "_GITHUB_REVIEW_CONFIG", (str(self.root), "owner/project", "")), \
+        with patch.object(git_repo, "_GITHUB_REVIEW_CONFIG", (str(self.root), "owner/project")), \
              patch.object(git_repo, "_local_object_reader", return_value=lambda *args: b"https://github.com/owner/project.git"), \
              patch.object(git_repo, "_github_get", side_effect=[tip(sha), response, tip(sha)]) as get:
             output = git_repo.github_review(self.root, "main", sha)
@@ -153,17 +153,56 @@ class AgentRuntimeTests(unittest.TestCase):
     def test_github_review_rejects_unapproved_origin_before_network(self):
         from unittest.mock import patch
         from blackchpok_ide import git_repo
-        with patch.object(git_repo, "_GITHUB_REVIEW_CONFIG", (str(self.root), "owner/project", "")), \
+        with patch.object(git_repo, "_GITHUB_REVIEW_CONFIG", (str(self.root), "owner/project")), \
              patch.object(git_repo, "_local_object_reader", return_value=lambda *args: b"https://github.com/other/project"), \
              patch.object(git_repo, "_github_get") as get:
             with self.assertRaises(git_repo.GitError):
                 git_repo.github_review(self.root, "main")
             get.assert_not_called()
-        with patch.object(git_repo, "_GITHUB_REVIEW_CONFIG", ("", "", "")), \
+        with patch.object(git_repo, "_GITHUB_REVIEW_CONFIG", ("", "")), \
              patch.object(git_repo, "_github_get") as get:
             with self.assertRaises(git_repo.GitError):
                 git_repo.github_review(self.root, "main")
             get.assert_not_called()
+
+    def test_github_public_transport_is_fixed_and_rejects_redirects(self):
+        import io
+        import urllib.request
+        from unittest.mock import Mock, patch
+        from blackchpok_ide import git_repo
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(b'{"value":1}')
+        with patch.object(urllib.request, "build_opener", return_value=opener) as build:
+            self.assertEqual(git_repo._github_get("/repos/owner/project"), {"value": 1})
+            request = opener.open.call_args.args[0]
+            self.assertEqual(request.full_url, "https://api.github.com/repos/owner/project")
+            self.assertEqual(request.get_method(), "GET")
+            self.assertIsNone(request.get_header("Authorization"))
+            proxy, redirect = build.call_args.args
+            self.assertEqual(proxy.proxies, {})
+            self.assertIsNone(redirect.redirect_request(request, None, 302, "", {}, "https://example.invalid"))
+            opener.reset_mock()
+            with self.assertRaises(git_repo.GitError):
+                git_repo._github_get("https://example.invalid")
+            opener.open.assert_not_called()
+            opener.open.return_value = io.BytesIO(b"x" * (512 * 1024 + 1))
+            with self.assertRaises(git_repo.GitError):
+                git_repo._github_get("/repos/owner/project")
+
+    def test_github_review_rejects_malformed_or_wrong_commit_ci(self):
+        from unittest.mock import patch
+        from blackchpok_ide import git_repo
+        sha = "a" * 40
+        tip = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": sha}}
+        run = {"id": 1, "name": "CI", "head_sha": sha, "status": "completed", "conclusion": "success"}
+        with patch.object(git_repo, "_GITHUB_REVIEW_CONFIG", (str(self.root), "owner/project")), \
+             patch.object(git_repo, "_local_object_reader", return_value=lambda *args: b"https://github.com/owner/project"), \
+             patch.object(git_repo, "_github_get") as get:
+            for rows in ([dict(run, head_sha="b" * 40)], [dict(run, status=[])],
+                         [dict(run, conclusion=None)], [dict(run, conclusion={})], [run, run]):
+                get.side_effect = [tip, {"total_count": len(rows), "workflow_runs": rows}]
+                with self.assertRaises(git_repo.GitError):
+                    git_repo.github_review(self.root, "main")
 
     def test_git_reads_refuse_external_metadata_and_alternates(self):
         import shutil

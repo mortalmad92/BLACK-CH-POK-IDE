@@ -44,8 +44,7 @@ REMOTE_TIMEOUT = 180.0
 # Host-only, startup-time read grant. Never accept a repository, URL or token
 # from model arguments. This is independent of git_publish approval.
 _GITHUB_REVIEW_CONFIG = (os.environ.get("BLACKCHPOK_GITHUB_REVIEW_ROOT", ""),
-                         os.environ.get("BLACKCHPOK_GITHUB_REVIEW_REPO", ""),
-                         os.environ.get("BLACKCHPOK_GITHUB_REVIEW_TOKEN", ""))
+                         os.environ.get("BLACKCHPOK_GITHUB_REVIEW_REPO", ""))
 _REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\Z")
 _GITHUB_SHA = re.compile(r"[0-9a-f]{40}\Z")
 
@@ -338,18 +337,20 @@ def _local_object_reader(folder: Path | str):
 
 def github_review_available(folder: Path | str) -> bool:
     """Cheap admission check, not an assertion that GitHub is reachable."""
-    configured_root, repo, token = _GITHUB_REVIEW_CONFIG
+    configured_root, repo = _GITHUB_REVIEW_CONFIG
     try:
         return bool(configured_root and _REPO_NAME.fullmatch(repo)
                     and repo.split("/")[1] not in {".", ".."}
-                    and len(token) <= 512 and not any(ord(c) < 33 or ord(c) > 126 for c in token)
                     and Path(configured_root).resolve(strict=True) == Path(folder).resolve(strict=True))
     except (OSError, RuntimeError, TypeError, ValueError):
         return False
 
 
-def _github_get(route: str, token: str) -> dict:
-    """Fixed GitHub API transport; no redirects, proxy or arbitrary endpoint."""
+def _github_get(route: str) -> dict:
+    """Public read-only GitHub API; no credentials, redirects or proxy."""
+    if (type(route) is not str or not route.startswith("/repos/")
+            or any(ord(c) < 33 or ord(c) > 126 for c in route)):
+        raise GitError("Invalid GitHub API route.")
     import json
     import urllib.request
     from urllib.error import URLError
@@ -358,8 +359,6 @@ def _github_get(route: str, token: str) -> dict:
             return None
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "BlackChpokIDE",
                "X-GitHub-Api-Version": "2022-11-28"}
-    if token:
-        headers["Authorization"] = "Bearer " + token
     request = urllib.request.Request("https://api.github.com" + route, headers=headers, method="GET")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
@@ -391,7 +390,7 @@ def github_review(folder: Path | str, branch: str, expected_commit: str = "") ->
             or expected_commit and not _GITHUB_SHA.fullmatch(expected_commit)):
         raise GitError("Expected exact branch name and optional full commit SHA.")
     root = Path(folder).resolve(strict=True)
-    _, repo, token = _GITHUB_REVIEW_CONFIG
+    _, repo = _GITHUB_REVIEW_CONFIG
     read = _local_object_reader(root)
     origin = read("config", "--local", "--no-includes", "--get-all", "remote.origin.url").decode("utf-8", "strict").strip()
     allowed = {"https://github.com/" + repo, "git@github.com:" + repo,
@@ -401,7 +400,7 @@ def github_review(folder: Path | str, branch: str, expected_commit: str = "") ->
     base = "/repos/" + repo
     ref_route = base + "/git/ref/heads/" + quote(branch, safe="/")
     def tip():
-        value = _github_get(ref_route, token)
+        value = _github_get(ref_route)
         obj = value.get("object")
         if (value.get("ref") != "refs/heads/" + branch or type(obj) is not dict
                 or obj.get("type") != "commit" or type(obj.get("sha")) is not str
@@ -412,7 +411,7 @@ def github_review(folder: Path | str, branch: str, expected_commit: str = "") ->
     if expected_commit and sha != expected_commit:
         raise GitError("Live GitHub branch moved; refresh before reviewing CI.")
     data = _github_get(base + "/actions/runs?" + urlencode(
-        {"head_sha": sha, "per_page": 30}), token)
+        {"head_sha": sha, "per_page": 30}))
     rows, total = data.get("workflow_runs"), data.get("total_count")
     if (type(rows) is not list or len(rows) > 30 or type(total) is not int
             or total < len(rows)):
@@ -422,11 +421,17 @@ def github_review(folder: Path | str, branch: str, expected_commit: str = "") ->
         if (type(row) is not dict or row.get("head_sha") != sha
                 or type(row.get("id")) is not int or row["id"] <= 0
                 or type(row.get("name")) is not str
+                or type(row.get("status")) is not str
                 or row.get("status") not in {"queued", "in_progress", "completed", "requested", "waiting", "pending"}
+                or (row.get("conclusion") is not None and type(row.get("conclusion")) is not str)
                 or row.get("conclusion") not in {None, "success", "failure", "neutral", "cancelled",
                     "skipped", "timed_out", "action_required", "stale", "startup_failure"}):
             raise GitError("GitHub Actions run identity/status invalid.")
         name = "".join(c if c.isprintable() else " " for c in row["name"][:120])
+        if (row["status"] == "completed") != (row.get("conclusion") is not None):
+            raise GitError("GitHub Actions completion state inconsistent.")
+        if any(item["id"] == row["id"] for item in runs):
+            raise GitError("Duplicate GitHub Actions run.")
         runs.append({"id": row["id"], "name": secrets.redact(redact(name)),
                      "status": row["status"], "conclusion": row.get("conclusion")})
     if tip() != sha:
