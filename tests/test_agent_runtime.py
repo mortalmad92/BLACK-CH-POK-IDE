@@ -802,6 +802,37 @@ class AgentRuntimeTests(unittest.TestCase):
             env_setup._managed_verify_slot(slot, self.root, files, lambda: True)
         self.assertEqual((slot / "module.py").read_bytes(), files["module.py"])
 
+    def test_managed_packaging_real_pinned_wheel_acceptance(self):
+        """Opt-in live acceptance; never import or execute the downloaded wheel."""
+        import os
+        import sys
+        from unittest.mock import Mock, patch
+        from blackchpok_ide import env_setup
+        if os.environ.get("BLACKCHPOK_MANAGED_WHEEL_LIVE") != "1":
+            self.skipTest("explicit public wheel live acceptance not requested")
+        row = env_setup._MANAGED_WHEELS["packaging"]
+        before = tuple(sys.path)
+        with tempfile.TemporaryDirectory() as folder:
+            store = Path(folder).resolve()
+            with patch.object(env_setup, "_analyzer_store", return_value=store):
+                result = env_setup.install_managed_library("packaging", self.root)
+                self.assertTrue(result.ok, result.message)
+                slot = store / ("packaging-" + row[0] + "-" + row[3])
+                self.assertTrue((slot / "packaging" / "__init__.py").is_file())
+                self.assertTrue((slot / ("packaging-" + row[0] + ".dist-info")
+                                 / "METADATA").is_file())
+                self.assertTrue(any(p.is_file() for p in slot.rglob("LICENSE*")))
+                cache = store / ("packaging-" + row[0] + "-" + row[3] + ".wheel-cache")
+                import hashlib
+                self.assertEqual(hashlib.sha256(cache.read_bytes()).hexdigest(), row[3])
+                offline = Mock(side_effect=OSError("offline"))
+                reused = env_setup.install_managed_library(
+                    "packaging", self.root, download=offline)
+                self.assertTrue(reused.ok, reused.message)
+                offline.assert_not_called()
+                self.assertEqual(tuple(sys.path), before)
+                self.assertEqual(list(self.root.iterdir()), [])
+
     def test_workspace_boundary(self):
         errors = workspace_diagnostics(self.root, ["../outside.py"])
         self.assertEqual(len(errors), 1)

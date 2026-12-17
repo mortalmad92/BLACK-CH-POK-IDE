@@ -72,6 +72,12 @@ jobs:
       - name: Verify built-in Guardian scanner (no OS settings changes)
         if: always() && !cancelled() && matrix.suite == 'runtime'
         run: python -m unittest discover -s tests -p test_skill_guardian.py -k EndpointPolicyTests -v
+      - name: Verify actual pinned public Packaging wheel and offline reuse
+        if: matrix.suite == 'runtime'
+        timeout-minutes: 3
+        env:
+          BLACKCHPOK_MANAGED_WHEEL_LIVE: "1"
+        run: python -m unittest discover -s tests -p test_agent_runtime.py -k test_managed_packaging_real_pinned_wheel_acceptance -v
       - name: Exercise actual Windows UI Automation on synthetic window
         if: always() && !cancelled() && matrix.suite == 'runtime'
         timeout-minutes: 4
