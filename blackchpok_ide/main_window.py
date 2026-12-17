@@ -7640,13 +7640,18 @@ class BlackChpokIDE(tk.Tk):
             self.chat._note(report)
         except (tk.TclError, AttributeError):
             LOG.debug("Звіт не потрапив у чат", exc_info=True)
+        owner = self._active_chat_id()
+        plan = self.task_queue.plan_tasks(chat_id=owner) if owner else []
+        verified = sum(task.status == queue_engine.DONE and not task.recovery_required for task in plan)
+        accepted = bool(plan and verified == len(plan) and not self.task_queue.storage_fault)
         try:
-            self.chat.finish_stages(ok=True)
+            self.chat.finish_stages(ok=accepted)
         except (tk.TclError, AttributeError):
             pass
-        progress = self.task_queue.progress(chat_id=self._active_chat_id())
+        progress = self.task_queue.progress(chat_id=owner)
         self.set_status(
-            f"План завершено: {progress['done']} з {progress['total']} кроків"
+            ("План завершено" if accepted else "План не підтверджено")
+            + f": {verified} з {len(plan)} кроків"
             + (f", помилок {progress['errors']}" if progress["errors"] else ""))
         self.task_center.refresh()
         LOG.info("План завершено: %s", progress)

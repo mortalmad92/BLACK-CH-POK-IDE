@@ -3988,23 +3988,14 @@ class ChatPanel(tk.Frame):
         elif event.kind == "reasoning_token":
             self._on_reasoning_token(event.text)
         elif event.kind == "tool_call":
-            # BlackChpok IDE 3.0.0
-            try:
-                _tname = str(getattr(event, "tool", "") or getattr(event, "text", "") or "tool").strip()
-                _targ = str(getattr(event, "text", "") or "").strip()[:140]
-                self._add_reasoning(f"\U0001f6e0 \u0406\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442: {_tname}" + (f" ({_targ})" if _targ and _targ != _tname else ""))
-            except Exception:
-                pass
+            # Keep arguments in the tool inspector, never the thought feed.
+            name = str(event.data.get("name") or "tool")
+            self._add_reasoning(f"🛠 Інструмент: {name}")
             self._add_tool_call(event)
         elif event.kind == "tool_result":
-            # BlackChpok IDE 3.0.0
-            try:
-                _res_short = " ".join(str(getattr(event, "text", "") or "").split())[:150]
-                if _res_short:
-                    marker = "✓" if event.data.get("ok") is True else "✗"
-                    self._add_reasoning(f"{marker} Результат: {_res_short}")
-            except Exception:
-                pass
+            name = str(event.data.get("name") or "tool")
+            marker = "✓" if event.data.get("ok") is True else "✗"
+            self._add_reasoning(f"{marker} Результат: {name}")
             self._add_tool_result(event)
         elif event.kind == "status":
             self._add_status(event.text)
@@ -4053,7 +4044,7 @@ class ChatPanel(tk.Frame):
             if getattr(self, "_stream_parts", None) or getattr(self, "_stream_card", None) is not None:
                 self._end_stream()
             self._refresh_attachments()
-            ok = bool(event.data.get("ok", True))
+            ok = event.data.get("ok") is True
             self._finish_work_log(ok=ok)
             try:
                 if getattr(self, "_thought_stages", None):
@@ -4991,7 +4982,7 @@ class ChatPanel(tk.Frame):
         if card is not None:
             try:
                 if card.winfo_exists() and hasattr(card, "add_tool"):
-                    card.add_tool(getattr(event, "tool", ""), getattr(event, "text", ""))
+                    card.add_tool(str(event.data.get("name") or "tool"), "")
             except Exception:
                 pass
 
@@ -5155,13 +5146,14 @@ class ChatPanel(tk.Frame):
         if card is not None:
             try:
                 if card.winfo_exists() and hasattr(card, "finish_tool"):
-                    card.finish_tool(getattr(event, "tool", ""), getattr(event, "text", ""))
+                    card.finish_tool(str(event.data.get("name") or "tool"),
+                                     response_engine.tool_display_preview(event.text))
             except Exception:
                 pass
 
     def _add_tool_result(self, event: AgentEvent) -> None:
         self._record_activity(event)
-        ok = bool(event.data.get("ok"))
+        ok = event.data.get("ok") is True
         call_id = str(event.data.get("call_id") or "")
         name = str(event.data.get("name") or "")
         self._deep_tool_done(event)
@@ -5215,8 +5207,7 @@ class ChatPanel(tk.Frame):
             return
         # Повний результат не захаращує стрічку: він за рядком у журналі
         # й відкривається кліком у вікні «Результат інструмента».
-        preview = body if len(body) <= 90 else body[:89] + "…"
-        preview = preview.replace("\n", " ")
+        preview = response_engine.tool_display_preview(body, limit=90)
         if log is not None:
             try:
                 log.add_row(
@@ -5226,7 +5217,7 @@ class ChatPanel(tk.Frame):
                 )
             except tk.TclError:
                 pass
-        self.transcript.add(("✓ " if ok else "✗ ") + body + "\n")
+        self.transcript.add(("✓ " if ok else "✗ ") + name + ": " + preview + "\n")
         self._scroll_to_end()
 
     def _maybe_show_diff(self, data: dict) -> None:

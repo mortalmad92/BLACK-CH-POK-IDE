@@ -716,6 +716,53 @@ class AutonomousSeedSafetyTests(unittest.TestCase):
             ideas = analyse_project(root)
             self.assertEqual([item.path for item in ideas], ["real.py"])
 
+
+class ToolPresentationTests(unittest.TestCase):
+    def test_structured_tool_result_is_summary_not_raw_json(self):
+        from blackchpok_ide.response_engine import tool_display_preview, answer_from_observations
+        from blackchpok_ide.tool_orchestrator import Observation
+        raw = '{"symbol":"BTCUSDT","price":"123.45","api_key":"private"}'
+        summary = tool_display_preview(raw)
+        self.assertIn("BTCUSDT", summary)
+        self.assertIn("123.45", summary)
+        self.assertNotIn("private", summary)
+        self.assertNotIn("{", summary)
+        draft = answer_from_observations([Observation(name="fetch_url", ok=True, output=raw)])
+        self.assertIn("123.45", draft.text)
+        self.assertNotIn(raw, draft.text)
+
+    def test_internal_and_partial_envelopes_not_rendered(self):
+        from blackchpok_ide.response_engine import tool_display_preview, clean_for_chat
+        for raw in ('{"name":"read_file","arguments":{"path":"secret"}}',
+                    '{"symbol":"BTCUSDT","price":',
+                    '```json\n{"tool_calls":[{"id":"abc"}]}\n```'):
+            summary = tool_display_preview(raw)
+            self.assertNotIn("{", summary)
+            self.assertNotIn("secret", summary)
+            self.assertNotIn("tool_calls", summary)
+        # Legitimate JSON provided as an assistant answer is not a tool preview.
+        self.assertEqual(clean_for_chat('{"symbol":"BTCUSDT","price":"123.45"}'),
+                         '{"symbol":"BTCUSDT","price":"123.45"}')
+
+    def test_incomplete_plan_never_marked_successful(self):
+        from unittest.mock import Mock
+        from blackchpok_ide.main_window import BlackChpokIDE
+        from blackchpok_ide import queue_engine as q
+        for status, recovery, storage_fault, expected in (
+            (q.DONE, False, False, True),
+            (q.FAILED, False, False, False),
+            (q.CANCELLED, False, False, False),
+            (q.DONE, True, False, False),
+            (q.DONE, False, True, False),
+        ):
+            task = SimpleNamespace(status=status, recovery_required=recovery)
+            win = SimpleNamespace(_active_chat_id=lambda: "owner", executor=Mock(),
+                                  chat=Mock(), task_center=Mock(), set_status=Mock(),
+                                  task_queue=SimpleNamespace(plan_tasks=lambda **kw: [task],
+                                     storage_fault=storage_fault, progress=lambda **kw: {"errors": 0}))
+            BlackChpokIDE._finish_plan(win)
+            win.chat.finish_stages.assert_called_once_with(ok=expected)
+
 if __name__ == "__main__":
     unittest.main()
 

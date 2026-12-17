@@ -366,6 +366,54 @@ def _clean_list_item(line: str) -> str:
     return clean
 
 
+def tool_display_preview(text: str, *, limit: int = 240) -> str:
+    """Summarize tool data for automatic display, not for model input.
+
+    Raw results remain in the explicit result inspector. User-requested JSON
+    in an assistant answer is handled separately by clean_for_chat.
+    """
+    body = str(text or "").strip()
+    if not body:
+        return ""
+    if body.startswith("```"):
+        body = re.sub(r"^```(?:json)?[ \t]*\n", "", body, count=1, flags=re.IGNORECASE)
+        body = re.sub(r"\n```\s*$", "", body, count=1).strip()
+    if body.startswith(("{", "[")):
+        try:
+            value = json.loads(body) if len(body) <= 65536 else None
+        except (ValueError, RecursionError):
+            value = None
+        try:
+            if value is not None and _is_protocol_value(value):
+                return "Службові дані інструмента — див. результати."
+        except RecursionError:
+            value = None
+        if isinstance(value, dict):
+            fields = []
+            for key, item in value.items():
+                if len(fields) >= 6:
+                    break
+                # Do not echo credentials or arbitrary nested data in the feed.
+                if not re.fullmatch(r"[A-Za-z0-9_. -]{1,48}", key):
+                    continue
+                if re.search(r"password|secret|token|key|credential|authorization|cookie|signature",
+                             key, re.IGNORECASE):
+                    continue
+                if not isinstance(item, (str, int, float, bool)) or len(str(item)) > 80:
+                    continue
+                if isinstance(item, str) and any(ch in item for ch in "{}[]<>\x60"):
+                    continue
+                fields.append(f"{key}: {'так' if item is True else 'ні' if item is False else item}")
+            summary = "; ".join(fields)
+            return clean_for_chat(summary, limit=limit) if summary else "Структурований результат — див. результати."
+        if isinstance(value, list):
+            return f"Структурований результат: {len(value)} записів — див. результати."
+        # A truncated JSON envelope must not leak its first fields as prose.
+        return "Структуровані або неповні дані — див. результати."
+    clean = clean_for_chat(body, limit=limit)
+    return " ".join(clean.split()) if clean else "Службові дані інструмента — див. результати."
+
+
 def _format_result(observation: Observation, *, limit: int = LIST_LIMIT) -> str:
     """Один результат → людський фрагмент markdown."""
     title = observation.name or "інструмент"
@@ -373,14 +421,14 @@ def _format_result(observation: Observation, *, limit: int = LIST_LIMIT) -> str:
         # Невдача — цитатою: причина мусить бути ВИДНО, але не як «стіна»
         # службового тексту. Цитата підказує, що це слова інструмента.
         reason = (observation.error or observation.output or "").strip()
-        first = next((line.strip() for line in reason.splitlines() if line.strip()), "")
-        if len(first) > 300:
-            first = first[:299] + "…"
+        first = tool_display_preview(_human_reason(reason), limit=300)
         return (f"**{title}** — не вдалось:\n\n> {first}" if first
                 else f"**{title}** — не вдалось.")
     body = (observation.output or "").strip()
     if not body:
         return f"**{title}** — готово."
+    if body.startswith(("{", "[", "```json")):
+        return f"**{title}** · {tool_display_preview(body)}"
     lines = body.splitlines()
     if looks_like_file_list(body):
         # Службові рядки (підсумок «. — 35 записів», «Підсумок за типами»)
@@ -434,7 +482,7 @@ def answer_from_observations(
             if first:
                 checks.append(clean_for_chat(first, limit=120))
         if not item.ok:
-            unresolved.append(f"{item.name}: {clean_for_chat(item.error or '', limit=200)}")
+            unresolved.append(f"{item.name}: {tool_display_preview(item.error or '', limit=200)}")
         fragment = _format_result(item)
         if fragment:
             parts.append(fragment)
@@ -644,7 +692,7 @@ def explain_failure(model_text: str, observations: Sequence[Observation]) -> str
             reason = next((line.strip() for line in
                            (item.error or "").splitlines() if line.strip()), "")
             reason = _human_reason(reason)
-            lines.append(f"- **{item.name}** — {clean_for_chat(reason, limit=200)}")
+            lines.append(f"- **{item.name}** — {tool_display_preview(reason, limit=200)}")
         lines.append("")
     if not rows:
         lines += ["Жоден інструмент не був викликаний, тому на диску нічого не "
