@@ -163,6 +163,43 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             self.assertNotIn(other.id, channels)
             self.assertNotIn(other.id, memories)
 
+    def test_dream_gpu_gate_rejects_busy_or_unknown_devices(self):
+        from blackchpok_ide.power import dream_gpu_available
+        self.assertTrue(dream_gpu_available(sampler=lambda: [(0, 2048), (5, 4096)]))
+        for rows in ([], [(90, 8192)], [(0, 512)], [(0, 4096), (20, 4096)],
+                     [(float("nan"), 8192)], [(0, float("inf"))]):
+            self.assertFalse(dream_gpu_available(sampler=lambda: rows))
+
+    def test_dream_gpu_backfill_preserves_kv_and_never_loads_model(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        from blackchpok_ide.pcmm.models import Memory
+        from blackchpok_ide.native.embeddings import EmbeddingService
+        from types import SimpleNamespace
+        from threading import RLock
+        from unittest.mock import Mock
+        with closing(Neuromesh(self.path.with_name("dream-gpu.db"))) as service:
+            item = service.repository.save(Memory(content="GPU vector fixture"),
+                                           check_duplicates=False).memory
+            cache = SimpleNamespace(length=12)
+            engine = SimpleNamespace(loaded=True, _lock=RLock(),
+                                     model=SimpleNamespace(options=SimpleNamespace(n_gpu_layers=10)),
+                                     context=SimpleNamespace(cache=cache, n_ctx=4096))
+            embedder = EmbeddingService(engine, model_tag="fixture")
+            service.attach_embedder(embedder)
+            with patch("blackchpok_ide.pcmm.service.encode_tagged_one") as encode:
+                encode.return_value = ([1.0, 0.0], embedder.model_tag)
+                self.assertEqual(service.dream_gpu_step(gpu_available=lambda: True)["updated"], 0)
+                encode.assert_not_called()
+                cache.length = 0
+                self.assertEqual(service.dream_gpu_step(gpu_available=lambda: False)["status"], "gpu_busy")
+                encode.assert_not_called()
+                self.assertEqual(service.dream_gpu_step(gpu_available=lambda: True)["updated"], 1)
+                encode.assert_called_once_with(embedder, item.content, preserve_kv=True)
+                self.assertEqual(service.repository.get(item.id).embedding, [1.0, 0.0])
+                engine.loaded = False
+                self.assertEqual(service.dream_gpu_step(gpu_available=lambda: True)["updated"], 0)
+                self.assertEqual(encode.call_count, 1)
+
     def test_dream_resource_gate_rejects_busy_core_low_ram_battery_unknown(self):
         from blackchpok_ide.power import dream_resources_available
         gib = 1024 ** 3

@@ -308,7 +308,7 @@ _STRINGS.update({
     "studio.code_verified": {"uk": "Фрагменти перевірено. Приймання проєкту ще не підтверджено.", "en": "Pieces verified. Project acceptance remains unconfirmed."},
     "studio.code_aggregate": {"uk": "Сесія публікує лише загальні лічильники. Граф фрагментів недоступний.", "en": "This session reports totals only. The piece graph is unavailable."},
     "settings.memory_participation": {"uk": "Пам’ять: факти NEUROMESH і пошук у збереженому чаті", "en": "Memory: NEUROMESH facts and saved chat search"},
-    "settings.memory_dream": {"uk": "NEUROMESH Dream: тихі асоціації під час простою (лише CPU)", "en": "NEUROMESH Dream: quiet idle associations (CPU only)"},
+    "settings.memory_dream": {"uk": "NEUROMESH Dream: навчання під час простою (вільний GPU, резерв CPU)", "en": "NEUROMESH Dream: idle learning (free GPU, CPU fallback)"},
     "settings.memory_dream_web": {"uk": "Dream Online: автоматично оновлювати публічні знання з інтернету", "en": "Dream Online: automatically refresh public knowledge from the internet"},
     "chat.quick_memory": {"uk": "Пам'ять", "en": "Memory"},
     "chat.quick_dream": {"uk": "Dream", "en": "Dream"},

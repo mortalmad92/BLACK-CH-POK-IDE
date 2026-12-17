@@ -165,6 +165,8 @@ class Neuromesh:
         self._dream_status = {"cycles": 0, "links_created": 0, "last": "idle"}
         self._dream_web_lock = threading.Lock()
         self._dream_generation = 0
+        self._dream_vector_cursor = 0
+        self._dream_vector_status = {"last": "idle", "updated": 0}
         self._dream_web_status = {"last": "idle", "refreshed": 0}
 
     # ── конфігурація ──────────────────────────────────────────────────────
@@ -733,6 +735,91 @@ class Neuromesh:
             self._dream_web_status["last"] = status
             self._dream_web_lock.release()
 
+    def dream_gpu_step(self, *, should_stop=lambda: False, gpu_available=None) -> dict[str, Any]:
+        """Backfill one small vector on an already-loaded GPU model.
+
+        Never load a model, wait for a busy engine, allocate a second context
+        or evict reusable generation KV for optional work. Lexical retrieval
+        and the CPU association pass remain available when GPU work is deferred.
+        """
+        from ..power import dream_gpu_available
+        from ..memory_bridge import _historical_archive
+        status = "deferred"
+        updated = 0
+        embedder = self.embedder
+        engine = getattr(embedder, "engine", None)
+        guard = getattr(engine, "_lock", None)
+        if (not isinstance(embedder, EmbeddingService) or guard is None
+                or should_stop() or not guard.acquire(blocking=False)):
+            return {"status": status, "updated": updated}
+        try:
+            if (should_stop() or not engine.loaded or getattr(engine, "closing", False)
+                    or getattr(engine, "_active_operation", "")
+                    or not getattr(engine.model.options, "n_gpu_layers", 0)):
+                return {"status": status, "updated": updated}
+            # The normal embedding implementation may allocate an isolated
+            # context if KV is populated. Avoid that entirely in Dream.
+            cache = getattr(engine.context, "cache", None)
+            if cache is None or cache.length:
+                return {"status": status, "updated": updated}
+            target = embedder.model_tag
+            generation = self._dream_generation
+            with self.store.idle_access() as admitted:
+                if not admitted or should_stop():
+                    return {"status": status, "updated": updated}
+                rows = self.store.query(
+                    "SELECT rowid AS cursor,id,kind,task,source,content,embedding,embed_model "
+                    "FROM memories WHERE rowid>? ORDER BY rowid LIMIT 8",
+                    (self._dream_vector_cursor,))
+                if not rows:
+                    self._dream_vector_cursor = 0
+                    status = "sweep_complete"
+                    return {"status": status, "updated": updated}
+                selected = None
+                for row in rows:
+                    self._dream_vector_cursor = int(row["cursor"])
+                    if (row["embedding"] and row["embed_model"] == target
+                            or row["kind"] not in ("fact", "fix", "lesson", "dependency")
+                            or row["task"].startswith("chat-v1:")
+                            or not 0 < len(row["content"]) <= 512
+                            or _historical_archive(row["content"], row["source"])):
+                        continue
+                    selected = row
+                    break
+            if selected is None or should_stop():
+                return {"status": status, "updated": updated}
+            if not (gpu_available or dream_gpu_available)() or should_stop():
+                # Retry this candidate when the device is free.
+                self._dream_vector_cursor = int(selected["cursor"]) - 1
+                return {"status": "gpu_busy", "updated": updated}
+            # Existing exact namespace/validation, with KV protection.
+            vector, tag = encode_tagged_one(embedder, selected["content"], preserve_kv=True)
+            if (should_stop() or self.embedder is not embedder or tag != target
+                    or generation != self._dream_generation):
+                return {"status": status, "updated": updated}
+            with self.store.idle_access() as admitted:
+                if not admitted or should_stop() or generation != self._dream_generation:
+                    return {"status": status, "updated": updated}
+                with self.store.transaction() as conn:
+                    if should_stop():
+                        return {"status": status, "updated": updated}
+                    result = conn.execute(
+                        "UPDATE memories SET embedding=?,embed_model=? WHERE id=? AND content=? "
+                        "AND superseded_by='' AND valid_from<=? AND (valid_to=0 OR valid_to>?) "
+                        "AND (embedding='' OR embed_model!=?)",
+                        (json.dumps(vector, allow_nan=False), tag, selected["id"],
+                         selected["content"], time.time(), time.time(), tag))
+                    updated = max(0, result.rowcount)
+            status = "gpu_indexed" if updated else "unchanged"
+            return {"status": status, "updated": updated}
+        except Exception:
+            status = "unavailable"
+            return {"status": status, "updated": updated}
+        finally:
+            self._dream_vector_status["last"] = status
+            self._dream_vector_status["updated"] += updated
+            guard.release()
+
     def dream_step(self, *, should_stop=lambda: False) -> dict[str, Any]:
         """Prefer foreground work and yield after a short cooperative time slice."""
         with self.store.idle_access() as admitted:
@@ -874,6 +961,7 @@ class Neuromesh:
             with self.store._lock:
                 self._dream_generation += 1
                 self._dream_cursor = 0
+                self._dream_vector_cursor = 0
                 try:
                     return self.store.restore(source)
                 finally:
@@ -1059,6 +1147,7 @@ class Neuromesh:
             "kinds_available": list(KINDS),
             "dream": dict(self._dream_status),
             "dream_web": dict(self._dream_web_status),
+            "dream_vectors": dict(self._dream_vector_status),
             "last_context": self.last_context(),
             "events": self.repository.events(limit=10),
             "uptime_s": round(time.time() - self._started, 1),

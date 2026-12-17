@@ -61,6 +61,31 @@ def dream_resources_available(*, sampler=None) -> bool:
         return False
 
 
+def dream_gpu_available(*, sampler=None) -> bool:
+    """Admit optional GPU work only with fresh measured device headroom.
+
+    NVIDIA telemetry is supported first. Unknown devices, incomplete readings
+    and external GPU pressure leave the inexpensive CPU Dream path available.
+    """
+    try:
+        import math
+        if sampler is None:
+            from .hardware import _run
+            raw = _run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.free",
+                        "--format=csv,noheader,nounits"], timeout=2)
+            rows = [tuple(float(v.strip()) for v in line.split(","))
+                    for line in raw.splitlines() if line.strip()]
+        else:
+            rows = sampler()
+        # Check every GPU because a loaded model may span multiple devices.
+        return bool(rows) and all(len(row) == 2 and
+                                  all(math.isfinite(v) for v in row)
+                                  and 0 <= row[0] <= 10 and row[1] >= 1024
+                                  for row in rows)
+    except Exception:
+        return False
+
+
 STATE_LOADED = "завантажена"
 STATE_UNLOADED = "вивантажена"
 STATE_UNKNOWN = "невідомо"

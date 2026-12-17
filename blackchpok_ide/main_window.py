@@ -6006,7 +6006,13 @@ class BlackChpokIDE(tk.Tk):
             try:
                 if not stopped() and dream_resources_available() and not stopped():
                     if local_due:
-                        memory.dream_step(should_stop=stopped)
+                        # GPU first for matrix work; CPU handles the small
+                        # graph pass even when GPU admission is unavailable.
+                        vector_step = getattr(memory, "dream_gpu_step", None)
+                        if callable(vector_step) and not stopped():
+                            vector_step(should_stop=stopped)
+                        if not stopped():
+                            memory.dream_step(should_stop=stopped)
                     def web_stopped():
                         return stopped() or not getattr(self.settings.agent, "memory_dream_web", True)
                     if (not web_stopped()
