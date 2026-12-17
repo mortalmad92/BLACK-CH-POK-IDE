@@ -538,12 +538,24 @@ class Retriever:
         if not seeds:
             return
         marks = ",".join("?" * len(seeds))
+        # Dream edges are tentative and task-bound, even after a restored
+        # database or a manually modified legacy graph. Validate both ends
+        # before ranking so unrelated guesses cannot crowd out real links.
+        now = time.time()
         rows = self.store.query(
-            f"SELECT other, MAX(weight) AS weight FROM ("
-            f"SELECT dst AS other, weight FROM memory_links WHERE src IN ({marks}) "
-            f"UNION ALL SELECT src AS other, weight FROM memory_links WHERE dst IN ({marks})"
-            ") GROUP BY other ORDER BY weight DESC, other LIMIT ?",
-            [*seeds, *seeds, CHANNEL_LIMIT],
+            f"SELECT e.other, MAX(CASE WHEN e.relation = 'dream_related' "
+            f"THEN MIN(e.weight, 0.4) ELSE e.weight END) AS weight FROM ("
+            f"SELECT src AS seed, dst AS other, weight, relation FROM memory_links WHERE src IN ({marks}) "
+            f"UNION ALL SELECT dst AS seed, src AS other, weight, relation FROM memory_links WHERE dst IN ({marks})"
+            ") e JOIN memories a ON a.id=e.seed JOIN memories b ON b.id=e.other "
+            "WHERE a.superseded_by='' AND b.superseded_by='' "
+            "AND a.valid_from<=? AND b.valid_from<=? "
+            "AND (a.valid_to=0 OR a.valid_to>?) AND (b.valid_to=0 OR b.valid_to>?) "
+            "AND (e.relation!='dream_related' OR (a.task!='' AND a.task=b.task "
+            "AND substr(a.task,1,8)!='chat-v1:' AND a.kind=b.kind "
+            "AND a.kind IN ('fact','fix','dependency','lesson'))) "
+            "GROUP BY e.other ORDER BY weight DESC, e.other LIMIT ?",
+            [*seeds, *seeds, now, now, now, now, CHANNEL_LIMIT],
         )
         for row in rows:
             other = str(row["other"])

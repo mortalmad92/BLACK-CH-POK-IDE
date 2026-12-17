@@ -47,6 +47,31 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             for item in (foreign, archive, rule):
                 self.assertIsNotNone(service.repository.get(item.id))
 
+    def test_dream_graph_rejects_foreign_scope_and_caps_legacy_weights(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        from blackchpok_ide.pcmm.models import Memory
+        import time
+        with closing(Neuromesh(self.path.with_name("dream-graph.db"))) as service:
+            def save(text, task):
+                return service.repository.save(Memory(content=text, task=task),
+                                               check_duplicates=False).memory
+            seed = save("fixture seed", "one")
+            same = save("fixture related", "one")
+            other = save("fixture unrelated", "two")
+            self.assertFalse(service.repository.add_link(
+                seed.id, same.id, "dream_related", 1))
+            with service.store.transaction() as conn:
+                for target in (same, other):
+                    conn.execute("INSERT INTO memory_links "
+                                 "(src,dst,relation,weight,created_at) VALUES (?,?,?,?,?)",
+                                 (seed.id, target.id, "dream_related", 1.0, time.time()))
+            channels = {seed.id: {"lexical": 1.0}}
+            memories = {seed.id: seed}
+            service.retriever._graph(channels, memories)
+            self.assertEqual(channels[same.id]["graph"], 0.4)
+            self.assertNotIn(other.id, channels)
+            self.assertNotIn(other.id, memories)
+
     def test_dream_resource_gate_rejects_busy_core_low_ram_battery_unknown(self):
         from blackchpok_ide.power import dream_resources_available
         gib = 1024 ** 3

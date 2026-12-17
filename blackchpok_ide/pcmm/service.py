@@ -634,6 +634,7 @@ class Neuromesh:
             else:
                 rows = self.store.query(
                     "SELECT rowid AS cursor, id, kind, task, source, "
+                    "superseded_by, valid_from, valid_to, "
                     "substr(content,1,4097) AS content "
                     "FROM memories WHERE rowid > ? ORDER BY rowid LIMIT 8",
                     (self._dream_cursor,))
@@ -647,9 +648,12 @@ class Neuromesh:
                     self._dream_cursor = int(row["cursor"])
                     scanned += 1
                     task, kind, content = row["task"], row["kind"], row["content"]
-                    if (not task or task.startswith("chat-v1:") or
-                            kind not in ("fact", "fix", "dependency", "lesson") or
-                            len(content) > 4096):
+                    stamp = time.time()
+                    if (not task or task.startswith("chat-v1:") or row["superseded_by"]
+                            or row["valid_from"] > stamp
+                            or (row["valid_to"] and row["valid_to"] <= stamp)
+                            or kind not in ("fact", "fix", "dependency", "lesson")
+                            or len(content) > 4096):
                         continue
                     from ..memory_bridge import _historical_archive
                     if _historical_archive(content, row["source"]):

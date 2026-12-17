@@ -379,6 +379,10 @@ class MemoryRepository:
                  quiet: bool = False) -> bool:
         if not src or not dst or src == dst:
             return False
+        # Tentative Dream associations are produced only by the bounded
+        # internal maintenance pass, not an agent-supplied relation label.
+        if relation == "dream_related":
+            return False
         relation = relation if relation in RELATIONS else "related"
         weight = max(0.0, min(1.0, float(weight)))
         try:
