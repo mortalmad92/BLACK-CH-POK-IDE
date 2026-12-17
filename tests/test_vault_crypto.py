@@ -446,6 +446,35 @@ class VaultCryptoTests(unittest.TestCase):
                 self.assertEqual([m.text for m in chat.messages[35:]], [str(i) for i in range(35, 43)])
                 self.assertTrue(store.flush())
 
+    def test_cold_scan_batches_and_stops_after_wallet_close(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_INCREMENTAL_ROWS", 4):
+                store = chats.ChatStore(root / "chats.json", wallet_storage=wallet,
+                                        incremental_history=True, cold_history=True,
+                                        active_cold_history=True)
+                chat = store.create("fixture")
+                store.append_many(chat.id, [("user", f"record {i}") for i in range(43)])
+                self.assertTrue(store.flush())
+                store.create("other")
+                self.assertTrue(store.flush())
+                self.assertEqual(store.release_inactive_messages(), 43)
+                with patch.object(store, "_incremental_connection",
+                                  wraps=store._incremental_connection) as connect:
+                    self.assertEqual([m.text for _, m in chats.iter_transcript_rows(chat.messages, 1, 19)],
+                                     [f"record {i}" for i in range(1, 19)])
+                    self.assertEqual(connect.call_count, 3)
+                    connect.reset_mock()
+                    self.assertEqual([m.id for m in store.search("record 42")], [chat.id])
+                    self.assertEqual(connect.call_count, 6)
+                stream = chats.iter_transcript_rows(chat.messages)
+                self.assertEqual(next(stream)[1].text, "record 0")
+                store.close_wallet_session()
+                with self.assertRaises(OSError):
+                    next(stream)
+
     def test_cold_cache_is_global_and_read_only(self):
         from blackchpok_ide import chat_store as chats
         with TemporaryDirectory() as folder:

@@ -732,6 +732,42 @@ class _PagedTranscript(_ColdTranscript):
         self.tail.append(message)
 
 
+def iter_transcript_rows(messages, start=0, stop=None):
+    """Yield indexed rows from a bounded snapshot, without hydrating cold history.
+
+    Read at most two committed pages together. Release the database lock before
+    yielding and recheck the page revision and wallet authority at each row.
+    Plain lists and the hot tail retain their existing identity semantics.
+    """
+    end = len(messages) if stop is None else min(len(messages), stop)
+    pos = max(0, start)
+    if isinstance(messages, _ColdTranscript):
+        prefix = messages.prefix_count if isinstance(messages, _PagedTranscript) else len(messages)
+        cold_end = min(end, prefix)
+        while pos < cold_end:
+            first = bisect_right(messages.ends, pos)
+            last = min(first + 1, bisect_right(messages.ends, cold_end - 1))
+            boundary = min(cold_end, messages.ends[last])
+            rows = messages.store._read_cold_slice(messages, first, last, pos, boundary)
+            if len(rows) != boundary - pos:
+                raise OSError("Cold history scan length changed")
+            for row in rows:
+                page = bisect_right(messages.ends, pos)
+                store = messages.store
+                if (store.storage_fault or store._wallet_session_closed
+                        or store.wallet_access_fault
+                        or store._incremental_slots.get(f"{messages.chat_id}:{page}") != messages.refs[page]):
+                    raise OSError("Cold history scan revision unavailable")
+                yield pos, row
+                pos += 1
+            del rows
+    while pos < end:
+        if pos >= len(messages):
+            raise OSError("Transcript shortened during scan")
+        yield pos, messages[pos]
+        pos += 1
+
+
 def transcript_identity(messages, index):
     """Stable identity for a committed record, even after cache eviction."""
     if isinstance(messages, _ColdTranscript):
@@ -1866,7 +1902,7 @@ class ChatStore:
             if needle in _as_text(chat.title).casefold():
                 found.append(chat)
                 continue
-            for message in chat.messages:
+            for _, message in iter_transcript_rows(chat.messages):
                 if needle in _as_text(message.text).casefold():
                     found.append(chat)
                     break

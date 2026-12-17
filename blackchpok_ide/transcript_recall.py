@@ -14,7 +14,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from .chat_store import same_folder, transcript_identity
+from .chat_store import iter_transcript_rows, same_folder, transcript_identity
 from .provider_adapters import is_embedded
 from .secrets import redact
 
@@ -91,8 +91,7 @@ class TranscriptRecall:
                 or self._size and transcript_identity(messages, self._size - 1) != self._last):
             self.reset()
             self._owner = (chat.id, id(messages))
-        for pos in range(self._size, end):
-            msg = messages[pos]
+        for pos, msg in iter_transcript_rows(messages, self._size, end):
             if _eligible(msg):
                 if self._first is None and msg.role == "user":
                     self._first = pos
@@ -132,10 +131,7 @@ class TranscriptRecall:
     @staticmethod
     def _scan_cold(messages, missing, end):
         candidates = []
-        for pos in range(end):
-            if pos >= len(messages):
-                return ()
-            item = messages[pos]
+        for pos, item in iter_transcript_rows(messages, 0, end):
             if not _eligible(item):
                 continue
             matched = set()
@@ -157,15 +153,27 @@ class TranscriptRecall:
         chat = self.active(chat_id, workspace)
         if not chat or type(query) is not str or budget < 96 or not query.strip():
             return ""
-        self._sync(chat)
         messages = chat.messages
+        try:
+            self._sync(chat)
+        except OSError:
+            self.reset()
+            return ""
+        if chat.messages is not messages or self._owner != (chat.id, id(messages)):
+            self.reset()
+            return ""
         words = list(dict.fromkeys(_terms(query[:4096])))[:32]
         scores = defaultdict(float)
         for term in words:
             hits = self._postings.get(hash(term), ())
             for pos in hits:
                 scores[pos] += 1 / len(hits) ** 0.5
-        for matched, pos in self._cold_hits(messages, words, self._size):
+        try:
+            cold_hits = self._cold_hits(messages, words, self._size)
+        except OSError:
+            self.reset()
+            return ""
+        for matched, pos in cold_hits:
             scores[pos] += matched
         first = self._first
         if first is not None and _FIRST.search(query[:4096]):
