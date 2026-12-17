@@ -95,6 +95,44 @@ class MemoryRecallTests(unittest.TestCase):
             with engine._db() as conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM rag_memory").fetchone()[0], 1)
 
+    def test_rag_service_stays_bound_to_workspace_and_preserves_structured_hits(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, patch
+        from blackchpok_ide.rag import RagService
+        with TemporaryDirectory() as folder:
+            first = Path(folder) / "first"
+            second = Path(folder) / "second"
+            first.mkdir()
+            second.mkdir()
+            service = RagService(first)
+            fake = Mock()
+            fake.search.return_value = json.dumps({"results": [
+                {"source": "file.py", "text": "fixture", "chunk_id": 7}]})
+            with patch("blackchpok_ide.rag._engine_class", return_value=Mock(return_value=fake)):
+                self.assertIs(service._ensure(expected_root=first), fake)
+                self.assertIsNone(service._ensure(expected_root=second))
+                self.assertEqual(service.search("fixture").hits[0].chunk_id, 7)
+                def switch(*args, **kwargs):
+                    service.set_root(second)
+                    return '{"results":[{"source":"old.py","text":"old workspace"}]}'
+                fake.search.side_effect = switch
+                self.assertFalse(service.search("fixture").ok)
+                self.assertIsNone(service._ensure(expected_root=first))
+
+    def test_rag_workspace_adapter_enforces_existing_path(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide.rag import RagService
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            engine = RagService(root)._ensure()
+            self.assertIsNotNone(engine)
+            self.assertEqual(engine._safe_path(".", must_exist=True), root.resolve())
+            with self.assertRaises(FileNotFoundError):
+                engine._safe_path("missing", must_exist=True)
+
     def test_rag_vector_ranking_streams_and_retains_exact_top_k(self):
         from rag_engine import LocalRAG
         engine = LocalRAG.__new__(LocalRAG)

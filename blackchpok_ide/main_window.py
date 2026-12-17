@@ -5254,12 +5254,14 @@ class BlackChpokIDE(tk.Tk):
             LOG.debug("Самонавчання не підключено", exc_info=True)
         # ── RAG: витіснена розмова теж стає довгостроковою пам'яттю ──────
         try:
-            runner.rag_archive = self._archive_to_rag
+            runner.rag_archive = lambda text, **kwargs: self._archive_to_rag(
+                text, expected_root=getattr(runner, "_project_workspace", runner.workspace),
+                **kwargs)
         except Exception:                            # noqa: BLE001
             LOG.debug("RAG-архів не підключено", exc_info=True)
 
     def _archive_to_rag(self, text: str, *, kind: str = "chat",
-                        task: str = "") -> bool:
+                        task: str = "", expected_root=None) -> bool:
         """Покласти фрагмент розмови в RAG-індекс (``rag_memory``).
 
         Викликається агентом, коли блок історії вийшов із вікна моделі.
@@ -5274,7 +5276,7 @@ class BlackChpokIDE(tk.Tk):
             return False
         engine = None
         try:
-            engine = self.rag_service.engine or self.rag_service._ensure()
+            engine = self.rag_service._ensure(expected_root=expected_root)
         except Exception:                            # noqa: BLE001
             LOG.debug("Рушій RAG недоступний", exc_info=True)
             return False

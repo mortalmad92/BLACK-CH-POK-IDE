@@ -1050,11 +1050,8 @@ class LocalRAG:
                 safe_prefix_path = self._safe_path(prefix, must_exist=True)
             except (OSError, ValueError, PermissionError) as exc:
                 return json.dumps({"error": f"Некоректний або недоступний path_prefix: {exc}"}, ensure_ascii=False, indent=2)
-            if self._relative(safe_prefix_path) == ".":
-                prefix = ""
-            elif not safe_prefix_path.is_dir():
-                # A file prefix is allowed and will match the exact indexed path.
-                prefix = self._relative(safe_prefix_path)
+            canonical_prefix = self._relative(safe_prefix_path)
+            prefix = "" if canonical_prefix == "." else canonical_prefix
 
         try:
             with self._db() as conn:

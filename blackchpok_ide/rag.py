@@ -14,11 +14,11 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from .config import shared_memory_dir
 from . import workspace as ws
 
 LOG = logging.getLogger("blackchpok.rag")
@@ -105,7 +105,8 @@ class RagService:
     """Обгортка над ``LocalRAG`` для вікна IDE."""
 
     def __init__(self, root: Path) -> None:
-        self._root = Path(root)
+        self._root = Path(root).resolve()
+        self._lock = threading.RLock()
         self.engine: Any = None
         self._error = ""
 
@@ -121,17 +122,24 @@ class RagService:
     def set_root(self, root: Path) -> None:
         """Перемкнути робочу теку (рушій прив'язаний до кореня)."""
         new_root = Path(root).resolve()
-        if self.engine is not None and new_root == self._root:
-            return
-        self._root = new_root
-        self.engine = None
-        self._error = ""
+        with self._lock:
+            if new_root == self._root:
+                return
+            self._root = new_root
+            self.engine = None
+            self._error = ""
 
     def available(self) -> bool:
         """Чи вдалось підключити рушій (модуль знайдено)."""
         return self._ensure() is not None
 
-    def _ensure(self):
+    def _ensure(self, *, expected_root=None):
+        with self._lock:
+            if expected_root is not None and Path(expected_root).resolve() != self._root:
+                return None
+            return self._ensure_locked()
+
+    def _ensure_locked(self):
         if self.engine is not None:
             return self.engine
         engine_class = _engine_class()
@@ -140,9 +148,14 @@ class RagService:
             return None
         try:
             root = self._root.resolve()
+            def safe_path(relative, must_exist=False):
+                candidate = ws.safe_join(root, relative)
+                if must_exist and not candidate.exists():
+                    raise FileNotFoundError("RAG path does not exist")
+                return candidate
             self.engine = engine_class(
                 root,
-                lambda relative, must_exist=False: ws.safe_join(root, relative),
+                safe_path,
                 lambda folder: ws.walk_text_files(Path(folder)),
                 lambda path, max_bytes=0: ws.read_text_file(Path(path))[0],
                 lambda path: ws.relative_to_root(root, Path(path)),
@@ -234,26 +247,12 @@ class RagService:
             return RagAnswer(error=self._error or "Рушій RAG недоступний.")
         try:
             raw_text = engine.search(clean, top_k=top_k, path_prefix=path_prefix)
-            extras = []
-            try:
-                import rag_engine as _re_g
-                _g_root = shared_memory_dir() / "global_rag"
-                if (_g_root / ".blackchpok_rag").exists():
-                    _g_ans = _re_g.RagEngine(_g_root).search(clean, top_k=max(3, top_k // 2))
-                    if _g_ans and "?????? ?? ????????" not in _g_ans.lower() and _g_ans.strip() != raw_text.strip():
-                        extras.append("[GLOBAL_CHAT_MEMORY]\n" + _g_ans.strip())
-                from .pcmm.service import MemoryService
-                _nm_dir = shared_memory_dir() / "neuromesh"
-                if _nm_dir.exists():
-                    _ms = MemoryService(_nm_dir)
-                    _hits = _ms.search(clean, limit=4)
-                    if _hits:
-                        _nm_lines = [f"- {getattr(h, 'content', str(h))[:260]}" for h in _hits]
-                        extras.append("[GLOBAL_NEUROMESH]\n" + "\n".join(_nm_lines))
-            except Exception:
-                pass
-            if extras:
-                raw_text = (raw_text.strip() + "\n\n" + "\n\n".join(extras)).strip()
+            # Project file retrieval is not a cross-chat memory API.
+            # NEUROMESH is queried separately by the agent's governed bridge.
+            # Never append global plaintext/JSON to the structured result.
+            with self._lock:
+                if self.engine is not engine:
+                    return RagAnswer(error="Workspace changed during RAG search.")
         except Exception as exc:  # noqa: BLE001
             return RagAnswer(error=f"{type(exc).__name__}: {exc}")
         return _parse_answer(raw_text)
@@ -270,6 +269,9 @@ class RagService:
         try:
             raw_text = engine.get_context(clean, top_k=top_k, max_chars=max_chars,
                                          path_prefix=path_prefix)
+            with self._lock:
+                if self.engine is not engine:
+                    return RagAnswer(error="Workspace changed during RAG retrieval.")
         except Exception as exc:  # noqa: BLE001
             return RagAnswer(error=f"{type(exc).__name__}: {exc}")
         return _parse_answer(raw_text)
