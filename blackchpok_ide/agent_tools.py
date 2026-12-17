@@ -2187,7 +2187,6 @@ class ToolRegistry:
 
     def consult_free_ai(self, language: str, task: str, *, owner=None, stop=None):
         """Host-authorized public consultation; generic model tool calls cannot forge authority."""
-        from .web_ai import DreamApiError
         if owner is None or not callable(stop) or stop():
             return ToolResult(False, "Free AI needs a local, online-enabled agent turn.",
                               Code.PERMISSION_DENIED.value)
@@ -2195,6 +2194,7 @@ class ToolRegistry:
         lock = getattr(memory, "_dream_api_lock", None)
         pool = getattr(memory, "_dream_api_pool", None)
         if lock is None or pool is None or not lock.acquire(blocking=False):
+            self.free_ai_status = {"phase": "unavailable", "owner": owner}
             return ToolResult(False, "Free AI temporarily busy or unavailable; continue locally.")
         def progress(state):
             self.free_ai_status = {**state, "owner": owner}

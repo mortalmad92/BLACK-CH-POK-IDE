@@ -1444,7 +1444,7 @@ class ChatPanel(tk.Frame):
     def minimum_composer_height(self) -> int:
         extra_row = 34 if getattr(self, "_composer_compact", False) else 0
         switches = 26 * getattr(self, "_quick_flag_rows", 1)
-        return round((theme.COMPOSER_HEIGHT + extra_row + switches + 26) * max(1.0, theme.font_scale()))
+        return round((theme.COMPOSER_HEIGHT + extra_row + switches + 34) * max(1.0, theme.font_scale()))
 
     def _on_composer_resize(self, event=None) -> None:
         """Reflow the existing actions; no feature disappears in a narrow pane."""
@@ -3402,13 +3402,22 @@ class ChatPanel(tk.Frame):
             return
         runner = getattr(self, "runner", None)
         state = getattr(self.registry, "free_ai_status", {})
-        owner = (id(runner), getattr(runner, "_project_turn_id", None))
+        provider = getattr(self, "chat_id_provider", None)
+        chat_id = str(provider() if callable(provider) else getattr(runner, "_project_chat_id", ""))
+        owner = (id(runner), getattr(runner, "_project_turn_id", None), chat_id)
         phase = state.get("phase") if runner is not None and state.get("owner") == owner else ""
-        if phase == "active":
+        online = getattr(self.settings.agent, "memory_dream_web", False)
+        if not online:
+            text = i18n.tr("chat.free_ai_off")
+            phase = ""
+        elif phase == "active":
             text = i18n.tr("chat.free_ai_active", endpoint=state["endpoint"])
         elif phase == "done":
             text = i18n.tr("chat.free_ai_done", endpoint=state["endpoint"],
                            seconds=f'{state["seconds"]:.1f}')
+            rate = state.get("tokens_per_second")
+            if rate is not None:
+                text += " · " + i18n.tr("chat.free_ai_rate", rate=f"{rate:.1f}")
         elif phase in ("unavailable", "cancelled"):
             text = i18n.tr("chat.free_ai_local")
         else:

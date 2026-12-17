@@ -4915,7 +4915,8 @@ class AgentRunner:
                     or not local_endpoint(getattr(selection, "base_url", "")) or stop()):
                 return ToolResult(False, "Free AI requires a non-private local turn with Online enabled.",
                                   tool_protocol.Code.PERMISSION_DENIED.value)
-            result = self.registry.consult_free_ai(**data, owner=(id(self), turn), stop=stop)
+            result = self.registry.consult_free_ai(**data,
+                owner=(id(self), turn, str(getattr(self, "_project_chat_id", ""))), stop=stop)
             if result.ok:
                 self._free_ai_consulted_turn = turn
             return result

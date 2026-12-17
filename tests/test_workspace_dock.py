@@ -2139,6 +2139,32 @@ class WorkspaceDockTests(unittest.TestCase):
         ui.after.assert_called_once_with(600, ui._tick_queue_badge)
         self.assertEqual(ui._queue_badge_job, "job")
 
+    def test_free_ai_composer_status_is_chat_scoped_and_measured(self):
+        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide import i18n
+        label = tk.Label(self.root)
+        runner = SimpleNamespace(_project_turn_id="turn", _project_chat_id="chat-a")
+        active = ["chat-a"]
+        state = {"owner": (id(runner), "turn", "chat-a"), "phase": "active",
+                 "endpoint": "https://api.example.com/v1"}
+        ui = SimpleNamespace(free_ai_label=label, runner=runner,
+                             registry=SimpleNamespace(free_ai_status=state),
+                             settings=SimpleNamespace(agent=SimpleNamespace(memory_dream_web=True)),
+                             chat_id_provider=lambda: active[0])
+        ChatPanel._refresh_free_ai_status(ui)
+        self.assertIn(state["endpoint"], label.cget("text"))
+        state.update(phase="done", seconds=2.5, tokens_per_second=10.0)
+        ChatPanel._refresh_free_ai_status(ui)
+        self.assertIn("2.5", label.cget("text"))
+        self.assertIn("10.0", label.cget("text"))
+        active[0] = "chat-b"
+        ChatPanel._refresh_free_ai_status(ui)
+        self.assertEqual(label.cget("text"), i18n.tr("chat.free_ai_idle"))
+        active[0] = "chat-a"
+        ui.settings.agent.memory_dream_web = False
+        ChatPanel._refresh_free_ai_status(ui)
+        self.assertEqual(label.cget("text"), i18n.tr("chat.free_ai_off"))
+
     def test_long_context_menu_keeps_last_action_reachable(self):
         from blackchpok_ide import widgets, theme
         theme.Theme(self.root)
