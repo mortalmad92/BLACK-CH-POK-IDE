@@ -262,5 +262,65 @@ def write_rust_oracle(path):
     print(f"Python oracle cases: {len(rows)}")
 
 
+def run_rust_adapter_checks(*, benchmark=False):
+    """Run the same public API tests through the explicitly selected native ABI."""
+    import contextlib
+    import hashlib
+    import io
+    import json
+    import platform
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    assert pe.runtime_backend() == "python", "fresh process required"
+    name = ("blackchpok_point_edit.dll" if sys.platform == "win32" else
+            "libblackchpok_point_edit.dylib" if sys.platform == "darwin" else
+            "libblackchpok_point_edit.so")
+    artifact = (Path(__file__).resolve().parents[1] / "target" / "release" / name).resolve(strict=True)
+    with artifact.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    print(f"Trusted local build candidate: {name}; SHA-256: {digest}")
+    with tempfile.TemporaryDirectory() as directory:
+        before, after = (Path(directory) / n for n in ("python.tsv", "rust.tsv"))
+        write_rust_oracle(before)
+        if benchmark:
+            python_output = io.StringIO()
+            with contextlib.redirect_stdout(python_output):
+                benchmark_point_edit()
+        # A bad digest must not change the active backend.
+        with unittest.TestCase().assertRaisesRegex(ValueError, "digest mismatch"):
+            pe.enable_rust_candidate(artifact, "!" * 64)
+        assert pe.runtime_backend() == "python"
+        pe.enable_rust_candidate(artifact, digest)
+        assert pe.runtime_backend() == "rust"
+        print("Point Edit public API backend: Rust (explicit test process)")
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(PointEditTests)
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        if not result.wasSuccessful() or result.skipped:
+            raise SystemExit(1)
+        write_rust_oracle(after)
+        if before.read_bytes() != after.read_bytes():
+            raise AssertionError("Native public API oracle differs")
+        print(f"Public API differential cases: {len(before.read_bytes().splitlines())}")
+        if benchmark:
+            rust_output = io.StringIO()
+            with contextlib.redirect_stdout(rust_output):
+                benchmark_point_edit()
+            old, new = json.loads(python_output.getvalue()), json.loads(rust_output.getvalue())
+            comparisons = []
+            for left, right in zip(old["results"], new["results"], strict=True):
+                for key in ("case", "input_bytes", "input_sha256", "output_sha256"):
+                    assert left[key] == right[key], key
+                comparisons.append({"case": left["case"], "input_bytes": left["input_bytes"],
+                                    "python_p50_ms": left["wall_p50_ns"] / 1e6,
+                                    "rust_p50_ms": right["wall_p50_ns"] / 1e6,
+                                    "speedup": left["wall_p50_ns"] / right["wall_p50_ns"],
+                                    "python_p95_ms": left["wall_p95_ns"] / 1e6,
+                                    "rust_p95_ms": right["wall_p95_ns"] / 1e6})
+            print(json.dumps({"platform": platform.platform(), "artifact_sha256": digest,
+                              "comparisons": comparisons, "python": old, "rust": new}, sort_keys=True))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ members = ["."]
 resolver = "2"
 
 [lib]
-path = "rust/point_edit.rs"
+path = "rust/point_edit_ffi.rs"
+crate-type = ["rlib", "cdylib"]
 
 [dependencies]
