@@ -78,15 +78,17 @@ class MemoryRecallTests(unittest.TestCase):
         from blackchpok_ide.agent_tools import ToolRegistry
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / "app.py").write_text("# live file", encoding="utf-8")
             (root / ".env").write_text("private fixture", encoding="utf-8")
             registry = ToolRegistry(root)
             engine = registry._point_rag_engine(root)
             body = "padding filler\n" * 100 + "migration PORT=4711\n" + "tail\n" * 20
+            (root / "app.py").write_text(body, encoding="utf-8")
             with engine._db() as conn:
                 for i, path in enumerate(("app.py", ".env"), 1):
+                    source_stat = (root / path).stat()
                     conn.execute("INSERT INTO rag_documents VALUES (?,?,?,?,?,?)",
-                                 (path, "fixture", len(body), 0, "fixture", 1))
+                                 (path, engine._hash_text(body), source_stat.st_size,
+                                  source_stat.st_mtime_ns, "fixture", 1))
                     conn.execute("INSERT INTO rag_chunks (id,path,chunk_index,start_line,end_line,"
                                  "content,embedding,embedding_model) VALUES (?,?,?,?,?,?,?,?)",
                                  (i,path,0,1,121,body,None,""))
@@ -112,6 +114,37 @@ class MemoryRecallTests(unittest.TestCase):
                 with engine._db() as conn:
                     conn.execute("UPDATE rag_chunks SET content=? WHERE id=1", (body + " changed",))
                 self.assertFalse(registry.call("rag_read", args).ok)
+
+    def test_point_rag_rejects_live_edit_even_with_same_size_and_mtime(self):
+        import json
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide.agent_tools import ToolRegistry
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "app.py"
+            source.write_text("migration PORT=4711", encoding="utf-8")
+            registry = ToolRegistry(root)
+            engine = registry._point_rag_engine(root)
+            with patch.object(engine, "_embedding_configured", return_value=False):
+                engine.index_workspace("app.py")
+                item = json.loads(engine.search("migration PORT", semantic=False))["results"][0]
+                args = {"chunk_id": item["chunk_id"], "revision": item["revision"]}
+                self.assertTrue(registry.call("rag_read", args).ok)
+                original = source.stat()
+                source.write_text("migration PORT=5722", encoding="utf-8")
+                os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
+                self.assertEqual(source.stat().st_size, original.st_size)
+                self.assertFalse(registry.call("rag_read", args).ok)
+                report = registry.call("rag_search", {"query": "migration PORT"})
+                self.assertTrue(report.ok)
+                self.assertNotIn("PORT=4711", report.output)
+                engine.index_workspace("app.py", force_reindex=True)
+                report = registry.call("rag_search", {"query": "migration PORT"})
+                self.assertTrue(report.ok)
+                self.assertIn("PORT=5722", report.output)
 
     def test_rag_archive_replay_skips_embedding_and_failed_insert_is_not_acknowledged(self):
         from pathlib import Path

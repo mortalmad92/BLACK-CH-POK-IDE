@@ -1170,7 +1170,7 @@ class LocalRAG:
                     return json.dumps({"query": query, "results": [], "message": "Релевантних фрагментів не знайдено."}, ensure_ascii=False, indent=2)
                 placeholders = ",".join("?" for _ in chosen_ids)
                 rows = conn.execute(
-                    f"SELECT c.id, c.path, c.chunk_index, c.start_line, c.end_line, c.content, d.indexed_at "
+                    f"SELECT c.id, c.path, c.chunk_index, c.start_line, c.end_line, c.content, d.indexed_at, d.sha256 AS source_sha256, d.size_bytes AS source_size_bytes, d.mtime_ns AS source_mtime_ns "
                     f"FROM rag_chunks c LEFT JOIN rag_documents d ON d.path=c.path WHERE c.id IN ({placeholders})",
                     chosen_ids,
                 ).fetchall()
@@ -1183,7 +1183,8 @@ class LocalRAG:
                     left, right = passage_bounds(row["content"], query, passage_cap)
                     item = self._chunk_passage(row, left, right)
                     item.update(rank=rank, score=round(fused[chunk_id], 6),
-                                indexed_at=row["indexed_at"])
+                                indexed_at=row["indexed_at"], source_sha256=row["source_sha256"],
+                                source_size_bytes=row["source_size_bytes"], source_mtime_ns=row["source_mtime_ns"])
                     results.append(item)
                 mode = "hybrid BM25 + vector" if vector_ids else ("BM25/FTS5" if self._fts5_available else "keyword fallback")
                 return json.dumps({"query": query, "retrieval_mode": mode, "results": results}, ensure_ascii=False, indent=2)
@@ -1229,7 +1230,10 @@ class LocalRAG:
         try:
             with self._db() as conn:
                 row = conn.execute(
-                    "SELECT id, path, chunk_index, start_line, end_line, content FROM rag_chunks WHERE id=?", (chunk_id,)
+                    "SELECT c.id, c.path, c.chunk_index, c.start_line, c.end_line, c.content, "
+                    "d.sha256 AS source_sha256, d.size_bytes AS source_size_bytes, "
+                    "d.mtime_ns AS source_mtime_ns FROM rag_chunks c "
+                    "LEFT JOIN rag_documents d ON d.path=c.path WHERE c.id=?", (chunk_id,)
                 ).fetchone()
                 if row is None:
                     return f"Фрагмент із chunk_id={chunk_id} не знайдений."
@@ -1238,6 +1242,8 @@ class LocalRAG:
                 item = self._chunk_passage(row, offset, min(len(row["content"]), offset + max_chars))
                 if revision and revision != item["revision"]:
                     return json.dumps({"error": "RAG index revision changed; search again."})
+                item.update(source_sha256=row["source_sha256"], source_size_bytes=row["source_size_bytes"],
+                            source_mtime_ns=row["source_mtime_ns"])
                 return json.dumps(item, ensure_ascii=False, indent=2)
         except Exception as exc:
             return f"Помилка читання RAG-фрагмента: {type(exc).__name__}: {exc}"

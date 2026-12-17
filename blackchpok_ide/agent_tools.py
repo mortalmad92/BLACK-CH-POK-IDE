@@ -968,6 +968,37 @@ class ToolRegistry:
         except (OSError, ValueError, TypeError, RuntimeError):
             return False
 
+    def _rag_source_current(self, root, engine, item):
+        """Validate the live source before exposing any indexed passage.
+
+        Text is checked against the indexed document digest, without adding
+        the full document to model context. Binary documents retain a
+        conservative metadata check and remain indexed references only.
+        """
+        source = item.get("source")
+        if not self._rag_source_allowed(root, source):
+            return False
+        try:
+            target = ws.safe_join(root, source)
+            before = target.stat()
+            if (before.st_size != item.get("source_size_bytes")
+                    or before.st_mtime_ns != item.get("source_mtime_ns")
+                    or engine._should_skip(target)):
+                return False
+            if target.suffix.lower() not in {".pdf", ".docx"}:
+                live_text, _ = ws.read_text_file(target)
+                digest = engine._hash_text(engine._repair_text(live_text))
+                if digest != item.get("source_sha256"):
+                    return False
+            after = target.stat()
+            return (self.root == root and before == after
+                    and before.st_mtime_ns == after.st_mtime_ns
+                    and before.st_ctime_ns == after.st_ctime_ns
+                    and self._rag_source_allowed(root, source)
+                    and ws.safe_join(root, source) == target)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            return False
+
     def rag_search(self, query: str, path_prefix: str = "", top_k: int = 4) -> ToolResult:
         """Local point retrieval: no external embedding call or auto-indexing."""
         if (not isinstance(query, str) or not query.strip() or len(query) > 4096
@@ -985,16 +1016,26 @@ class ToolRegistry:
             if not isinstance(data, dict) or data.get("error"):
                 return ToolResult(False, "RAG search failed; verify workspace and path.")
             blocks = []
+            checked_sources = {}
+            seen_passages = set()
             for item in data.get("results", []):
-                if not self._rag_source_allowed(root, item.get("source")):
+                source_key = (item.get("source"), item.get("source_sha256"),
+                              item.get("source_size_bytes"), item.get("source_mtime_ns"))
+                if source_key not in checked_sources:
+                    checked_sources[source_key] = self._rag_source_current(root, engine, item)
+                if not checked_sources[source_key]:
                     continue
+                passage_key = (item["source"], item["line_start"], item["line_end"], item["text"])
+                if passage_key in seen_passages:
+                    continue
+                seen_passages.add(passage_key)
                 blocks.append(f"{item['source']}:{item['line_start']}-{item['line_end']} "
                               f"chunk_id={item['chunk_id']} chars={item['offset']}:{item['end']}/{item['total']} "
                               f"revision={item['revision']}\n{item['text']}")
             if self.root != root:
                 return ToolResult(False, "Workspace changed during RAG search.")
             return ToolResult(True, "Indexed reference only; reread live files before editing.\n" +
-                              ("\n\n".join(blocks) if blocks else "No accessible indexed matches; use search_text."))
+                              ("\n\n".join(blocks) if blocks else "No accessible current indexed matches; use search_text or refresh the index."))
         except (ValueError, TypeError, KeyError, OSError):
             return ToolResult(False, "Local RAG search unavailable.")
 
@@ -1014,8 +1055,8 @@ class ToolRegistry:
             item = json.loads(engine.get_chunk(chunk_id, offset=offset, max_chars=max_chars,
                                                revision=revision))
             if (not isinstance(item, dict) or item.get("error") or self.root != root
-                    or not self._rag_source_allowed(root, item.get("source"))):
-                return ToolResult(False, "Chunk unavailable or revision changed; search again.")
+                    or not self._rag_source_current(root, engine, item)):
+                return ToolResult(False, "Chunk unavailable, source stale or revision changed; use live read or refresh the index.")
             return ToolResult(True, f"Indexed reference only: {item['source']}:"
                               f"{item['line_start']}-{item['line_end']} chunk_id={chunk_id} "
                               f"chars={item['offset']}:{item['end']}/{item['total']} "
