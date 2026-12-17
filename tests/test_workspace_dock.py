@@ -2407,7 +2407,7 @@ class WorkspaceDockTests(unittest.TestCase):
                 status=queue_engine.PAUSED)
             callbacks = []
             workers = []
-            host = SimpleNamespace(chat=panel, workspace=workspace, app=None,
+            host = SimpleNamespace(chat=panel, settings=settings, app=None,
                 agent=SimpleNamespace(_project_turn_id="turn"), _active_chat_id=lambda: "one",
                 task_queue=SimpleNamespace(get=lambda task_id: task if task_id == task.id else None),
                 set_status=Mock(), tabs=SimpleNamespace(by_path=Mock(return_value=None)), open_path=Mock(),
