@@ -2019,6 +2019,33 @@ class NativeDownloadRevisionTests(unittest.TestCase):
 
 
 class NativeKVRecoveryTests(unittest.TestCase):
+    def test_full_prefix_reserves_logits_and_counts_actual_reuse(self):
+        from blackchpok_ide.native.kv import CacheManager
+        lib = Mock()
+        lib.llama_get_memory.return_value = 2
+        lib.llama_memory_seq_pos_max.side_effect = [3, 3, 2]
+        lib.llama_memory_seq_rm.return_value = True
+        cache = CacheManager(lib, 1, capacity=128)
+        cache.set_tokens([1, 2, 3, 4])
+        self.assertEqual(cache.prepare([1, 2, 3, 4], reserve_logits=True), 3)
+        self.assertEqual(cache.state.tokens, [1, 2, 3])
+        self.assertEqual(cache.stats()["saved_tokens"], 3)
+        self.assertEqual(cache.stats()["recomputed_tokens"], 1)
+        lib.llama_memory_seq_rm.assert_called_once_with(2, 0, 3, -1)
+
+    def test_rejected_prefix_truncation_counts_full_recompute(self):
+        from blackchpok_ide.native.kv import CacheManager
+        lib = Mock()
+        lib.llama_get_memory.return_value = 2
+        lib.llama_memory_seq_pos_max.side_effect = [3, 3, -1]
+        lib.llama_memory_seq_rm.return_value = False
+        cache = CacheManager(lib, 1, capacity=128)
+        cache.set_tokens([1, 2, 3, 4])
+        self.assertEqual(cache.prepare([1, 2, 3, 4], reserve_logits=True), 0)
+        self.assertEqual(cache.stats()["saved_tokens"], 0)
+        self.assertEqual(cache.stats()["recomputed_tokens"], 4)
+        self.assertEqual(cache.stats()["reuse_hits"], 0)
+
     def test_retained_cache_cannot_use_freed_context(self):
         from blackchpok_ide.native.kv import CacheManager, CacheError
         lib = Mock()

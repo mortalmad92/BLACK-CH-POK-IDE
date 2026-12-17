@@ -1245,16 +1245,10 @@ class NativeEngine:
                 stats.cancelled=True
                 yield StreamChunk(done=True,stats=stats,finish_reason="cancelled")
                 return
-            skip = context.cache.prepare(prompt_tokens) if context.cache and not image_blobs else 0
-            # Випадок «промпт повністю в кеші»: декодувати нічого, але й
-            # логітів для семплінгу тоді немає. Тому відкочуємось на один
-            # токен назад і декодуємо його знову — це дешево й дає свіжі
-            # логіти саме після останнього токена промпту.
-            if skip >= len(prompt_tokens) and prompt_tokens:
-                if context.cache is not None:
-                    skip = context.cache.truncate(len(prompt_tokens) - 1)
-                else:
-                    skip = len(prompt_tokens) - 1
+            # Reserve the final token for fresh logits before accounting
+            # for reuse, avoiding a second native truncate on full hits.
+            skip = (context.cache.prepare(prompt_tokens, reserve_logits=True)
+                    if context.cache and not image_blobs else 0)
             stats.cached_tokens = skip
             fresh = prompt_tokens[skip:]
             prefill_started = time.perf_counter()

@@ -207,7 +207,7 @@ class CacheManager:
         if position < -1 or real != self.state.length:
             self.clear()
 
-    def prepare(self, tokens: list[int]) -> int:
+    def prepare(self, tokens: list[int], *, reserve_logits: bool = False) -> int:
         """Підготувати кеш під новий промпт; повернути індекс початку декодування.
 
         Повернене значення ``skip`` означає: перші ``skip`` токенів уже
@@ -227,6 +227,10 @@ class CacheManager:
             if self.capacity and len(tokens) > self.capacity:
                 raise CacheError("Prompt exceeds native KV capacity")
             common = self._common_prefix(self.state.tokens, tokens)
+            # Generation needs fresh last-position logits, even on a full
+            # prefix hit. Make that decision before truncation and accounting.
+            if reserve_logits:
+                common = min(common, len(tokens) - 1)
             actual = self.state.length
             if common < actual:
                 actual = self.truncate(common)
