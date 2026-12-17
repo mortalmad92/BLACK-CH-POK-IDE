@@ -4668,8 +4668,9 @@ class BlackChpokIDE(tk.Tk):
                 return False
             self.stop_autonomous()
         previous = str(getattr(self.chat_store, "active_id", "") or "")
-        if previous:
-            self._save_chat_context(previous)
+        if previous and (not self._save_chat_context(previous) or not self.chat_store.flush()):
+            self.set_status("Контекст попереднього чату не збережено — перемикання скасовано.")
+            return False
         self._apply_workspace(folder)
         chat = self.chat_store.create(
             title=folder.name or "Новий чат",
@@ -4796,7 +4797,9 @@ class BlackChpokIDE(tk.Tk):
             self.stop_autonomous()
         previous = str(getattr(self.chat_store, "active_id", "") or "")
         if previous and previous != chat_id:
-            self._save_chat_context(previous)
+            if not self._save_chat_context(previous) or not self.chat_store.flush():
+                self.set_status("Контекст попереднього чату не збережено — перемикання скасовано.")
+                return
         self._pending_chat = False
         self._pending_workspace = ""
         from .polyglot_live import clear_polyglot_selection
@@ -4893,25 +4896,32 @@ class BlackChpokIDE(tk.Tk):
             guard = getattr(self.agent, "_skill_context_restricted", None)
             if callable(guard):
                 guard(messages)
+            # restore() may evict a block immediately. Install the destination
+            # digest first, never append that block to the previous chat.
+            self.agent.digest = None
+            session.digest_block = ""
+            session.context_tail_text = ""
+            self._load_chat_digest(chat_id)
             restored = session.restore(messages)
         except Exception:  # noqa: BLE001 - старт чату не має падати
             LOG.warning("Не вдалось відновити контекст чату %s", chat_id,
                         exc_info=True)
             try:
                 session.reset()
+                for field in ("extra_prompt", "skill_prompt", "action_prompt",
+                              "hint_prompt", "context_tail_text", "digest_block"):
+                    setattr(session, field, "")
+                self.agent.digest = None
             except Exception:  # noqa: BLE001
                 pass
             return 0
         if restored:
             LOG.info("Відновлено контекст чату %s: %s повідомлень", chat_id, restored)
-        # Стан розуміння завдання: мета, обмеження, об'єкти згадки. Без
-        # нього агент у відновленому чаті не знав би, над чим працює, і
-        # перепитував би те, що людина вже пояснила.
-        # ── Хроніка довгого чату ───────────────────────────────────────────
-        # Відновлюємо ЇЇ, а не лише повідомлення: ``context`` містить тільки
-        # те, що влізло у вікно, і без хроніки чат після перезапуску втрачав
-        # би початок розмови назавжди.
-        self._load_chat_digest(chat_id)
+        # Refresh the render after any archive during restore, without
+        # reloading the old persisted digest over newly absorbed entries.
+        render = getattr(self.agent, "_render_digest", None)
+        if callable(render) and getattr(self.agent, "digest", None) is not None:
+            render()
         return restored
 
     def _load_chat_digest(self, chat_id: str) -> int:

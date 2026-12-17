@@ -791,6 +791,7 @@ class AgentSession:
         self.skill_prompt = ""
         self.action_prompt = ""
         self.hint_prompt = ""
+        self.context_tail_text = ""
         self.runtime_feedback = ""
         self.runtime_notice = ""
         self._tail_message = None

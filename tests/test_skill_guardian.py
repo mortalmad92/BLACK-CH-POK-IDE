@@ -336,8 +336,15 @@ class GuardianTests(unittest.TestCase):
         from blackchpok_ide.agent import AgentRunner
         from blackchpok_ide.main_window import BlackChpokIDE
         runner = AgentRunner.__new__(AgentRunner)
-        runner.session = SimpleNamespace(messages=[], restore=Mock())
+        runner.session = SimpleNamespace(messages=[], restore=Mock(),
+                                         context_tail_text="previous tail",
+                                         digest_block="previous digest")
+        runner.digest = object()
+        destination_digest = object()
         def restore(rows):
+            self.assertIs(runner.digest, destination_digest)
+            self.assertEqual(runner.session.context_tail_text, "")
+            self.assertEqual(runner.session.digest_block, "")
             self.assertTrue(runner.state.guardian_skill_exposed)
             self.assertTrue(runner.state.guardian_reference_only)
             self.assertFalse(runner._skill_model_allowed("https://example.invalid"))
@@ -347,8 +354,16 @@ class GuardianTests(unittest.TestCase):
                                 load_state=lambda _: {},
                                 get=lambda _: SimpleNamespace(messages=[SimpleNamespace(meta={
                                     "guardian_reference_only": True})]))
-        window = SimpleNamespace(agent=runner, chat_store=store, _load_chat_digest=Mock())
+        def load_digest(chat_id):
+            self.assertEqual(chat_id, "fixture")
+            self.assertIsNone(runner.digest)
+            runner.digest = destination_digest
+        runner._render_digest = Mock()
+        window = SimpleNamespace(agent=runner, chat_store=store,
+                                 _load_chat_digest=Mock(side_effect=load_digest))
         self.assertEqual(BlackChpokIDE._load_chat_context(window, "fixture"), 1)
+        window._load_chat_digest.assert_called_once_with("fixture")
+        runner._render_digest.assert_called_once()
         runner.session.restore.assert_called_once()
 
     def test_remote_skill_catalog_and_read_denied_before_dispatch(self):
