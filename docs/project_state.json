@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T17:28:37Z",
-  "last_code_sha": "a3163eec5059b84a34bd959ee1958a9291652036",
+  "updated_at": "2026-12-17T18:05:15Z",
+  "last_code_sha": "46640879fc184c62d5bc2670c6fd6793be762ad1",
   "source_code_sha": "bccc7e2669e86bf11a76bd27af0fedfc90280ce1",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -4036,6 +4036,67 @@
       "skips": null,
       "observed_at": "2026-12-17T17:28:37Z",
       "summary": "Query-focused memory excerpts, revision-bound recall and point RAG tools await matrix. No physical or release acceptance claimed."
+    },
+    {
+      "id": "context-native-4664087",
+      "kind": "implementation",
+      "subject_sha": "46640879fc184c62d5bc2670c6fd6793be762ad1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/compare/a3163eec5059b84a34bd959ee1958a9291652036...46640879fc184c62d5bc2670c6fd6793be762ad1",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source with authored regressions; newest exact-head CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T18:05:15Z",
+      "summary": "Point RAG live-source revision checks, exact read projection, active-turn archive guards, transcript recall correction, native KV preservation and batched vector maintenance; exact memory rule deduplication."
+    },
+    {
+      "id": "ci-regression-6cc59cd",
+      "kind": "ci",
+      "subject_sha": "6cc59cd52e8ba37d52648b430f5cd01ee60b50d5",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50119360911",
+      "scope": [
+        "S1",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux GitHub-hosted"
+      ],
+      "environment": "Full unittest discovery with Tk display",
+      "outcome": "failed",
+      "skips": 2,
+      "observed_at": "2026-12-17T17:57:44Z",
+      "summary": "1922 tests, four transcript recall failures and two skips. Root-cause correction published in e775f8d; passing replacement run not yet verified."
+    },
+    {
+      "id": "ci-runtime-4664087-pending",
+      "kind": "ci",
+      "subject_sha": "46640879fc184c62d5bc2670c6fd6793be762ad1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50121531330",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "GitHub-hosted"
+      ],
+      "environment": "Exact implementation head; Agent runtime verification workflow pending",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T18:05:15Z",
+      "summary": "No current full matrix result or physical acceptance claimed."
     }
   ],
   "requirements": [
@@ -5275,8 +5336,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify query-centered point retrieval and revision-bound reads. Measure actual model token reduction, repeated 16k/32k/64k rollovers, early facts, changed decisions, crash/restart and RAM/VRAM. Review indexed snapshot versus live revision, remaining graph/file/history paths and local-only embedding fallback.",
-      "blocker": "Actual local model/GPU and long-chat measurements unavailable here; latest CI pending. Point retrieval reduces prompt size by design, but physical savings and all access paths are not accepted.",
+      "next_action": "Verify latest exact-head CI and transcript regression correction; measure actual token/KV savings, repeated 8k/16k/32k/64k rollovers, early facts, changed decisions, crash/restart and RAM/VRAM. Complete cross-component recall and physical acceptance.",
+      "blocker": "Latest runtime CI pending; previous Linux full run had four recall regressions with source correction published. Actual GPU, long-chat and owner Windows/Xlite acceptance remain open.",
       "evidence_ids": [
         "local-transcript-c2b0d70",
         "ci-amsi-c6e4c97",
@@ -5304,7 +5365,10 @@
         "ci-runtime-bccc7e2",
         "point-memory-187646e",
         "point-rag-a3163ee",
-        "ci-runtime-a3163ee-pending"
+        "ci-runtime-a3163ee-pending",
+        "context-native-4664087",
+        "ci-regression-6cc59cd",
+        "ci-runtime-4664087-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/model_verify.py",
@@ -5326,7 +5390,12 @@
         "blackchpok_ide/agent.py",
         "blackchpok_ide/pcmm/tools.py",
         "blackchpok_ide/pcmm/budget.py",
-        "blackchpok_ide/agent_tools.py"
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/native/kv.py",
+        "blackchpok_ide/tool_orchestrator.py",
+        "docs/PROJECT_STATUS.md",
+        "docs/project_state.json",
+        "tests/test_transcript_recall.py"
       ]
     },
     {
@@ -5866,8 +5935,8 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Verify a3163ee exact-head runtime CI; exercise native rag_search/rag_read and memory_search/memory_recall with point editing, real tool routing, chat stream/history, cancel/restart/queue and same-phase long-chat/cache acceptance before wallet/Chain/subagents.",
-      "blocker": "Hosted AMSI passed at bccc7e2. Owner Windows/Xlite, local model/GPU and cross-platform physical acceptance not verified; latest runtime CI pending.",
+      "next_action": "Verify latest exact-head runtime CI, point editing, native tool routing, chat stream/history, cancel/restart/queue and long-chat/cache acceptance before wallet/Chain/subagents.",
+      "blocker": "Latest runtime CI pending; previous Linux full run had four recall regressions with source correction published. Actual GPU, long-chat and owner Windows/Xlite acceptance remain open.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
         "native-tool-recovery-5f40a13",
@@ -5892,7 +5961,10 @@
         "ci-runtime-c059754-pending",
         "ci-runtime-bccc7e2",
         "point-rag-a3163ee",
-        "ci-runtime-a3163ee-pending"
+        "ci-runtime-a3163ee-pending",
+        "context-native-4664087",
+        "ci-regression-6cc59cd",
+        "ci-runtime-4664087-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/llm_client.py",
@@ -5909,7 +5981,19 @@
         "blackchpok_ide/response_engine.py",
         "blackchpok_ide/chat_panel.py",
         "tests/test_chat_activity_view.py",
-        "tools/ide_startup_smoke.py"
+        "tools/ide_startup_smoke.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/native/embeddings.py",
+        "blackchpok_ide/native/kv.py",
+        "blackchpok_ide/pcmm/retrieval.py",
+        "blackchpok_ide/pcmm/service.py",
+        "blackchpok_ide/tool_orchestrator.py",
+        "docs/PROJECT_STATUS.md",
+        "docs/project_state.json",
+        "rag_engine.py",
+        "tests/test_context_policy.py",
+        "tests/test_transcript_recall.py"
       ]
     }
   ],
@@ -6208,10 +6292,32 @@
         "blackchpok_ide/rag.py"
       ],
       "note": "187646e and a3163ee: query-centered NEUROMESH excerpts and native point RAG with revision-bound reads published; CI pending. Actual token savings, physical acceptance, complete access-path review and long-chat recovery remain open."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/native/embeddings.py",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/kv.py",
+        "blackchpok_ide/pcmm/retrieval.py",
+        "blackchpok_ide/pcmm/service.py",
+        "blackchpok_ide/tool_orchestrator.py",
+        "docs/PROJECT_STATUS.md",
+        "docs/project_state.json",
+        "rag_engine.py",
+        "tests/test_context_policy.py",
+        "tests/test_model_readiness.py",
+        "tests/test_transcript_recall.py"
+      ],
+      "note": "Published context and native-memory improvements through 4664087; previous recall regression correction e775f8d awaits passing CI. No hardware or release acceptance."
     }
   ],
   "coordination": {
-    "expected_ref": "a3163eec5059b84a34bd959ee1958a9291652036",
+    "expected_ref": "46640879fc184c62d5bc2670c6fd6793be762ad1",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -6643,6 +6749,6 @@
     "evidence_ids": [
       "ci-runtime-bccc7e2"
     ],
-    "note": "Historical Agent runtime matrix only; hosted AMSI and native UIA passed. New a3163ee point retrieval head not yet verified. Actual GPU/long-chat acceptance and owner Windows/Xlite scanner availability remain open."
+    "note": "Historical Agent runtime matrix only; hosted AMSI and native UIA passed. Later Linux full regression failed on 6cc59cd; correction published in e775f8d. Latest 4664087 runtime workflow pending; actual GPU/long-chat and owner Windows/Xlite acceptance open."
   }
 }
