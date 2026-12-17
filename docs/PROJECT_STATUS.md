@@ -36,6 +36,16 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 Історичних непереоцінених вимог: 38. Робочі завдання: review=13, blocked=2, todo=5, in_progress=0.
 Завдання мають різний обсяг; їх частка не є часткою готовності продукту. Загальний відсоток приймання — лише частка прийнятих вимог; дату релізу не оцінено без актуальної декомпозиції та виміряної швидкості.
 
+## Rust Puzzle Migration — 1 файл = 1%
+
+- Кандидати: 1; прийняті: 0; у main: 0; відкликані: 0.
+- Індекс перенесення: **0%**; індекс модернізації програми: **0%**.
+Один унікальний вихідний файл, прийнятий на Rust і підтверджено опублікований у main, дає 1 пункт. Індекси обмежені 100%; фактичний лічильник файлів не обмежений. Це не формальна готовність релізу.
+
+| Puzzle | Source file | Status |
+|---|---|---|
+| point-edit | `blackchpok_ide/point_edit.py` | candidate |
+
 CI snapshot `18aa7dcb3e2c`: 6 successful, 0 failed, 0 cancelled, 3 pending. Observed `2026-12-17T22:33:59Z`. Agent runtime verification run 50173306704 only: Linux and Windows Point Edit, UI, runtime, CodeMesh and Linux Guardian isolation successful; macOS Point Edit queued, full and blockchain running. Later append fix 55c4f1e run 50174122079 not yet verified.
 
 ## Продовження роботи
@@ -437,7 +447,7 @@ CI snapshot `18aa7dcb3e2c`: 6 successful, 0 failed, 0 cancelled, 3 pending. Obse
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `8596f068edc9e59d59e6358782888a17568dbebf`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

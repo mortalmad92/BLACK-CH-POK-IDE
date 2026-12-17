@@ -163,6 +163,78 @@ def load_state(path):
         raise StateError(f"Invalid state JSON: {exc}") from exc
 
 
+def validate_rust_puzzles(rows, evidence):
+    """Validate recorded per-source-file migration credit, not live GitHub state."""
+    puzzles = index_rows(rows, "rust_puzzles")
+    seen = set()
+    for identifier, row in puzzles.items():
+        label = f"rust_puzzles.{identifier}"
+        path = row.get("source_path")
+        repo_path(path, label)
+        require(path.endswith(".py"), f"{label}: expected original Python source file")
+        require(path not in seen, f"{label}: duplicate source file")
+        seen.add(path)
+        sha(row.get("source_sha"), label + ".source_sha")
+        sha(row.get("source_blob"), label + ".source_blob")
+        status = row.get("status")
+        require(status in {"candidate", "accepted", "published", "revoked"},
+                f"{label}: invalid status")
+        if status in {"candidate", "revoked"}:
+            continue
+        paths = row.get("replacement_paths")
+        require(isinstance(paths, list) and paths and all(isinstance(p, str) for p in paths),
+                f"{label}: replacement paths required")
+        for replacement in paths:
+            repo_path(replacement, label)
+        require(len(paths) == len(set(paths)) and any(p.endswith(".rs") for p in paths),
+                f"{label}: unique Rust replacement required")
+        for field in ("candidate_sha", "candidate_tree"):
+            sha(row.get(field), label + "." + field)
+        require(nonempty(row.get("reviewed_by")), f"{label}: reviewer required")
+        timestamp(row.get("reviewed_at"), label + ".reviewed_at")
+        ids = row.get("evidence_ids")
+        require(isinstance(ids, list) and all(isinstance(i, str) and i in evidence for i in ids),
+                f"{label}: unknown evidence")
+        require(len(ids) == len(set(ids)), f"{label}: duplicate evidence")
+        proofs = [evidence[i] for i in ids]
+        def bound(proof, kind, subject):
+            return (proof["kind"] == kind and proof["subject_sha"] == subject
+                    and identifier in proof.get("rust_puzzles", [])
+                    and "RUST-RUNTIME-MIGRATION" in proof["scope"])
+        def passed(proof, kind, subject):
+            return bound(proof, kind, subject) and proof["outcome"] == "passed" and proof["skips"] == 0
+        require(any(passed(p, "acceptance", row["source_sha"])
+                    and p.get("full_scope") is True for p in proofs),
+                f"{label}: exact Python baseline acceptance required")
+        def candidate_proof(proof, kind):
+            return (passed(proof, kind, row["candidate_sha"])
+                    and proof.get("subject_tree_sha") == row["candidate_tree"])
+        require(any(candidate_proof(p, "ci") for p in proofs),
+                f"{label}: exact candidate CI required")
+        require(any(candidate_proof(p, "acceptance") and p.get("full_scope") is True
+                    for p in proofs), f"{label}: full differential/integration/benchmark acceptance required")
+        if status == "published":
+            require(row.get("main_sha") == row["candidate_sha"],
+                    f"{label}: exact main candidate required")
+            require(any(bound(p, "integration", row["main_sha"])
+                        and p["outcome"] in {"passed", "recorded"}
+                        and p.get("subject_tree_sha") == row["candidate_tree"]
+                        and p.get("branch") == "main" for p in proofs),
+                    f"{label}: verified main publication evidence required")
+    return puzzles
+
+
+def rust_puzzle_progress(state):
+    rows = state.get("rust_puzzles", [])
+    published = sum(row["status"] == "published" for row in rows)
+    accepted = sum(row["status"] in {"accepted", "published"} for row in rows)
+    return {"candidates": sum(row["status"] == "candidate" for row in rows),
+            "accepted": accepted, "published": published,
+            "revoked": sum(row["status"] == "revoked" for row in rows),
+            "index_target": 100, "migration_index_percent": min(published, 100),
+            "program_modernization_index_percent": min(published, 100)}
+
+
 def validate(state, roadmap):
     require(isinstance(state, dict), "state: expected an object")
     require(type(state.get("schema_version")) is int and state["schema_version"] == 1,
@@ -366,6 +438,7 @@ def validate(state, roadmap):
                 "release_acceptance: CI catalog still has failed/cancelled/pending jobs")
     if state.get("rolling_component") is not None:
         validate_component(state["rolling_component"])
+    validate_rust_puzzles(state.get("rust_puzzles", []), evidence)
     return state
 
 
@@ -683,6 +756,7 @@ def release_progress(state):
         "release_gates": metric(state["gates"], "status", "accepted"),
         "release_acceptance": state["release_acceptance"]["status"],
         "production_authorization": state["production_authorization"]["status"],
+        "rust_puzzles": rust_puzzle_progress(state),
         "rolling_candidate": state.get("rolling_component"),
         "eta": None,
     }
@@ -729,6 +803,16 @@ def render(state, roadmap):
               "Завдання мають різний обсяг; їх частка не є часткою готовності продукту. "
               "Загальний відсоток приймання — лише частка прийнятих вимог; "
               "дату релізу не оцінено без актуальної декомпозиції та виміряної швидкості.", ""]
+    rust = progress["rust_puzzles"]
+    lines += ["## Rust Puzzle Migration — 1 файл = 1%", "",
+              f"- Кандидати: {rust['candidates']}; прийняті: {rust['accepted']}; у main: {rust['published']}; відкликані: {rust['revoked']}.",
+              f"- Індекс перенесення: **{rust['migration_index_percent']}%**; індекс модернізації програми: **{rust['program_modernization_index_percent']}%**.",
+              "Один унікальний вихідний файл, прийнятий на Rust і підтверджено опублікований у main, дає 1 пункт. "
+              "Індекси обмежені 100%; фактичний лічильник файлів не обмежений. Це не формальна готовність релізу.", "",
+              "| Puzzle | Source file | Status |", "|---|---|---|"]
+    for row in state.get("rust_puzzles", []):
+        lines.append(f"| {cell(row['id'])} | `{cell(row['source_path'])}` | {row['status']} |")
+    lines += [""]
     catalog = state["ci_snapshot"]
     lines += [f"CI snapshot `{catalog['subject_sha'][:12]}`: {catalog['successful_jobs']} successful, "
               f"{catalog['failed_jobs']} failed, {catalog['cancelled_jobs']} cancelled, {catalog['pending_jobs']} pending. "

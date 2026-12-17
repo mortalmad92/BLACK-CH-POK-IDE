@@ -6610,7 +6610,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b",
+    "expected_ref": "8596f068edc9e59d59e6358782888a17568dbebf",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -7060,5 +7060,14 @@
       "tests/test_workspace_dock.py"
     ],
     "scope": "Authoritative settings workspace in IDE event and preview handlers; independent of later chat and Chain features. Acceptance pending."
-  }
+  },
+  "rust_puzzles": [
+    {
+      "id": "point-edit",
+      "source_path": "blackchpok_ide/point_edit.py",
+      "source_sha": "55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b",
+      "source_blob": "c7290d7a6a141217dd137c118db80d5a4c1537d5",
+      "status": "candidate"
+    }
+  ]
 }

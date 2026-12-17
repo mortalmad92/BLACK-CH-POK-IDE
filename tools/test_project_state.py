@@ -51,7 +51,7 @@ class ProjectStateTests(unittest.TestCase):
             "gates": [{"id": identifier, "status": "open", "evidence_ids": []} for identifier in state_tool.GATES],
             "work_items": [{"id": "FIXTURE", "status": "in_progress", "title": "Synthetic task",
                             "scope": ["S1"], "next_action": "Complete fixture", "blocker": "", "evidence_ids": []}],
-            "active_work_item": "FIXTURE", "partial_work": [],
+            "active_work_item": "FIXTURE", "partial_work": [], "rust_puzzles": [],
             "coordination": {"expected_ref": integrated, "force_push_allowed": False, "claim": None},
             "release_acceptance": {"status": "open"},
             "production_authorization": {"status": "not_granted", "note": "Separate owner authorization required"},
@@ -434,6 +434,60 @@ class ProjectStateTests(unittest.TestCase):
         state["requirements"][0]["acceptance"] = "accepted"
         self.assertEqual(state_tool.release_progress(state)["requirements"]["done"], 1)
         self.assertEqual(state_tool.release_progress(state)["requirements"]["remaining"], 46)
+
+    def test_rust_puzzle_credit_requires_exact_main_publication(self):
+        state = self.fixture()
+        state["work_items"].append({"id": "RUST-RUNTIME-MIGRATION", "status": "todo",
+                                    "title": "Migration", "scope": ["S1"],
+                                    "next_action": "Migrate", "blocker": "", "evidence_ids": []})
+        row = {"id": "point-edit", "source_path": "point_edit.py",
+               "source_sha": "a" * 40, "source_blob": "d" * 40, "status": "candidate"}
+        state["rust_puzzles"] = [row]
+        def progress():
+            state_tool.validate(state, self.roadmap)
+            return state_tool.release_progress(state)["rust_puzzles"]
+        self.assertEqual(progress()["migration_index_percent"], 0)
+        baseline = {**deepcopy(state["evidence"][1]), "id": "python-baseline",
+                    "scope": ["RUST-RUNTIME-MIGRATION"], "rust_puzzles": ["point-edit"]}
+        accepted = {**deepcopy(baseline), "id": "rust-accepted", "subject_sha": "b" * 40}
+        ci = {**deepcopy(accepted), "id": "rust-ci", "kind": "ci"}
+        merged = {**deepcopy(accepted), "id": "rust-main", "kind": "integration",
+                  "outcome": "recorded", "branch": "main"}
+        state["evidence"].extend([baseline, accepted, ci, merged])
+        row.update(status="accepted", replacement_paths=["core/src/lib.rs"],
+                   candidate_sha="b" * 40, candidate_tree="c" * 40,
+                   reviewed_by="synthetic", reviewed_at=state["updated_at"],
+                   evidence_ids=["python-baseline", "rust-accepted", "rust-ci"])
+        self.assertEqual(progress()["accepted"], 1)
+        self.assertEqual(progress()["published"], 0)
+        row.update(status="published", main_sha="b" * 40)
+        with self.assertRaises(state_tool.StateError):
+            progress()
+        row["evidence_ids"].append("rust-main")
+        self.assertEqual(progress()["migration_index_percent"], 1)
+        self.assertEqual(progress()["program_modernization_index_percent"], 1)
+        self.assertEqual(state_tool.release_progress(state)["requirements"]["done"], 0)
+        for proof, key, wrong in ((merged, "branch", "STABLE"),
+                                  (ci, "skips", 1), (accepted, "subject_tree_sha", "e" * 40)):
+            with self.subTest(key=key):
+                old = proof[key]
+                proof[key] = wrong
+                with self.assertRaises(state_tool.StateError):
+                    progress()
+                proof[key] = old
+        state["rust_puzzles"].append({**deepcopy(row), "id": "duplicate"})
+        with self.assertRaisesRegex(state_tool.StateError, "duplicate source file"):
+            progress()
+        state["rust_puzzles"].pop()
+        row["status"] = "revoked"
+        self.assertEqual(progress()["published"], 0)
+
+    def test_rust_index_saturates_but_preserves_file_count(self):
+        state = self.fixture()
+        state["rust_puzzles"] = [{"status": "published"} for _ in range(101)]
+        progress = state_tool.rust_puzzle_progress(state)
+        self.assertEqual(progress["published"], 101)
+        self.assertEqual(progress["migration_index_percent"], 100)
 
     def test_malformed_nested_records_fail_cleanly_without_traceback(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
