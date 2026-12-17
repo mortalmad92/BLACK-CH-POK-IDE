@@ -4829,14 +4829,15 @@ class BlackChpokIDE(tk.Tk):
             guard = getattr(self.agent, "_skill_context_restricted", None)
             if callable(guard):
                 guard()
-            if not self.chat_store.store_context(chat_id, session.snapshot()):
-                return False
-            # Стан розуміння завдання — окремо: він переживає перезапуск і
-            # саме він не дає агентові перепитувати вже пояснене.
+            # Persist the trust boundary before publishing the model history.
+            # A crash between the two writes must not expose restricted history
+            # with a previously unrestricted state.
             state = getattr(self.agent, "state", None)
             if state is not None:
                 if not self.chat_store.store_state(chat_id, state.to_dict()):
                     return False
+            if not self.chat_store.store_context(chat_id, session.snapshot()):
+                return False
             # Хроніка довгого чату: те, що вже вийшло з вікна моделі.
             # Без неї після перезапуску довгий чат втрачає початок розмови.
             if not self._save_chat_digest(chat_id):
@@ -4878,6 +4879,17 @@ class BlackChpokIDE(tk.Tk):
             # Install the trust boundary before restoration can trim history.
             self.agent.state = conversation.ConversationState.from_dict(
                 self.chat_store.load_state(chat_id))
+            # A transcript may have been saved just before a crash interrupted
+            # the separate state write. Recover its trust markers before trim.
+            chat = self.chat_store.get(chat_id)
+            for entry in getattr(chat, "messages", ()):
+                meta = getattr(entry, "meta", None)
+                if isinstance(meta, dict):
+                    if meta.get("guardian_reference_only") is True:
+                        self.agent.state.guardian_reference_only = True
+                        self.agent.state.guardian_skill_exposed = True
+                    elif meta.get("guardian_skill_exposed") is True:
+                        self.agent.state.guardian_skill_exposed = True
             guard = getattr(self.agent, "_skill_context_restricted", None)
             if callable(guard):
                 guard(messages)
@@ -5110,7 +5122,15 @@ class BlackChpokIDE(tk.Tk):
         if not self.chat_store.active():
             return
         metadata = dict(meta) if isinstance(meta, dict) else {}
-        if getattr(getattr(getattr(self, "agent", None), "state", None), "private", False):
+        runner = getattr(self, "agent", None)
+        guard = getattr(runner, "_skill_context_restricted", None)
+        if callable(guard) and guard() is True:
+            # ChatStore writes the visible transcript before the context snapshot.
+            # Persist a second trust marker with the message itself.
+            metadata["guardian_skill_exposed"] = True
+            if getattr(getattr(runner, "state", None), "guardian_reference_only", False) is True:
+                metadata["guardian_reference_only"] = True
+        if getattr(getattr(runner, "state", None), "private", False):
             metadata["private"] = True
         if metadata:
             self.chat_store.append(role, text, meta=metadata)

@@ -3245,7 +3245,7 @@ class AgentRunner:
             found, private = conversation.extract_preferences(text)
             if private:
                 self.state.private = True
-            elif found:
+            elif found and not self._skill_context_restricted():
                 conversation.merge_preferences(self.profile, found)
         except Exception:                           # noqa: BLE001
             LOG.debug("Побажання не розпізнано", exc_info=True)
@@ -6928,6 +6928,10 @@ class AgentRunner:
         тривалість. Приховані міркування моделі тут НЕ зберігаються.
         Помилка запису не має впливати на роботу агента.
         """
+        # Traces contain the answer preview and goal, not just numeric metrics.
+        # Do not persist skill-derived material in the shared quality log.
+        if self._skill_context_restricted():
+            return
         store = self.traces
         if store is None or not getattr(self.agent_settings, "save_traces", True):
             return

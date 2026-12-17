@@ -316,6 +316,41 @@ class GuardianTests(unittest.TestCase):
         self.assertEqual(runner.learning.mock_calls, [])
         runner._archive_to_rag.assert_not_called()
 
+    def test_skill_context_never_writes_shared_trace(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.agent import AgentRunner
+        from blackchpok_ide.conversation import ConversationState
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.state = ConversationState(guardian_skill_exposed=True)
+        runner.session = SimpleNamespace(messages=[])
+        runner.traces = Mock()
+        runner.agent_settings = SimpleNamespace(save_traces=True)
+        runner._last_answer = "synthetic restricted text"
+        runner._record_trace(ok=True)
+        self.assertEqual(runner.traces.mock_calls, [])
+
+    def test_transcript_marker_restores_guard_before_context_trim(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.agent import AgentRunner
+        from blackchpok_ide.main_window import BlackChpokIDE
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.session = SimpleNamespace(messages=[], restore=Mock())
+        def restore(rows):
+            self.assertTrue(runner.state.guardian_skill_exposed)
+            self.assertTrue(runner.state.guardian_reference_only)
+            self.assertFalse(runner._skill_model_allowed("https://example.invalid"))
+            return len(rows)
+        runner.session.restore.side_effect = restore
+        store = SimpleNamespace(load_context=lambda _: [{"role": "assistant", "content": "derived"}],
+                                load_state=lambda _: {},
+                                get=lambda _: SimpleNamespace(messages=[SimpleNamespace(meta={
+                                    "guardian_reference_only": True})]))
+        window = SimpleNamespace(agent=runner, chat_store=store, _load_chat_digest=Mock())
+        self.assertEqual(BlackChpokIDE._load_chat_context(window, "fixture"), 1)
+        runner.session.restore.assert_called_once()
+
     def test_remote_skill_catalog_and_read_denied_before_dispatch(self):
         import threading
         from types import SimpleNamespace
