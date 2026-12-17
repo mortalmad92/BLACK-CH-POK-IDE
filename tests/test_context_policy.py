@@ -332,6 +332,30 @@ class MemoryRecallTests(unittest.TestCase):
             self.assertIn("PORT=4711", snap.prompt_block())
             self.assertLessEqual(snap.tokens, int(8192 * .15) - 256)
 
+    def test_memory_recall_deduplicates_before_result_limit_and_keeps_provenance(self):
+        from types import SimpleNamespace as NS
+        from blackchpok_ide.memory_bridge import MemoryBridge, format_memories
+        def piece(kind, text, label=""):
+            return NS(kind="memory", text=text, label=label,
+                      payload={"kind": kind, "content": text})
+        report = NS(pieces=[
+            piece("constraint", "Preserve backups until verified"),
+            piece("constraint", "Preserve backups until verified"),
+            piece("fact", "Database migration accepted", "source-a"),
+            piece("fact", "Database migration accepted", "source-a"),
+            piece("fact", "Database migration accepted", "source-b"),
+            piece("episode", "Database migration accepted", "source-a"),
+        ], dropped=[], budget=1000)
+        bridge = MemoryBridge(NS(project_context=lambda **kw: NS(report=report)))
+        snap = bridge.snapshot("database migration", window=8192, limit=2)
+        self.assertEqual(snap.constraints, ["Preserve backups until verified"])
+        self.assertEqual(snap.memories, ["Database migration accepted [source-a]",
+                                        "Database migration accepted [source-b]"])
+        self.assertEqual(snap.episodes, ["Database migration accepted [source-a]"])
+        first = {"content": "Database migration accepted", "kind": "fact", "source": "source-a"}
+        second = dict(first, source="source-b")
+        self.assertEqual(len(format_memories([first, first, second], limit=2)), 2)
+
     def test_empty_governed_context_is_authoritative(self):
         from types import SimpleNamespace as NS
         from blackchpok_ide.memory_bridge import MemoryBridge

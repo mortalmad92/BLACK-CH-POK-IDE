@@ -373,6 +373,7 @@ def format_memories(hits: Iterable[Mapping[str, Any]], *,
     для великого вікна це викидало половину пояснення.
     """
     lines: list[str] = []
+    seen: set[str] = set()
     cap = max(80, int(max_chars or DEFAULT_ITEM_CHARS))
     for hit in hits or ():
         if not isinstance(hit, Mapping):
@@ -389,6 +390,9 @@ def format_memories(hits: Iterable[Mapping[str, Any]], *,
         suffix_bits = [item for item in (kind, source) if item]
         if suffix_bits:
             content += f" [{', '.join(suffix_bits)}]"
+        if content in seen:
+            continue
+        seen.add(content)
         lines.append(content)
         if len(lines) >= limit:
             break
@@ -552,6 +556,12 @@ class MemoryBridge:
                 episodes.append(body)
             else:
                 memories.append(body)
+        # Exact rendered duplicates must not consume multiple recall slots.
+        # Do not merge categories or differing visible source labels, and
+        # retain complete critical rules without semantic normalization.
+        constraints = list(dict.fromkeys(constraints))
+        memories = list(dict.fromkeys(memories))
+        episodes = list(dict.fromkeys(episodes))
         note = str(getattr(bundle, "note", "") or "")
         episode_limit = max(2, cap_limit // 2)
         dropped += max(0, len(memories) - cap_limit) + max(0, len(episodes) - episode_limit)
