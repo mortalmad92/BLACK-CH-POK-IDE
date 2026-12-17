@@ -44,10 +44,10 @@ class VaultCryptoTests(unittest.TestCase):
             legacy.append("user", "private fixture")
             self.assertTrue(legacy.flush())
             before = path.read_bytes()
-            with patch.object(mesh, "default_chain_dir", return_value=root), \\
-                    patch.object(mesh, "find_desktop_gdrive_vault", return_value=root), \\
-                    patch.object(device, "load_startup_policy", return_value=(address, None)), \\
-                    patch.object(device, "load_checkpoint", return_value=("revision", "checkpoint")), \\
+            with patch.object(mesh, "default_chain_dir", return_value=root), \
+                    patch.object(mesh, "find_desktop_gdrive_vault", return_value=root), \
+                    patch.object(device, "load_startup_policy", return_value=(address, None)), \
+                    patch.object(device, "load_checkpoint", return_value=("revision", "checkpoint")), \
                     patch.object(device, "open_pinned_wallet_data", return_value=wallet):
                 declined = chats.ChatStore.open_desktop_history(path, confirm_legacy=lambda _: False)
                 self.assertEqual(declined.protection_status, "legacy")
