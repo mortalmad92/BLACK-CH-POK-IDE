@@ -226,7 +226,7 @@ _WRITE_FILES = frozenset({
 _COMMANDS = frozenset({"run_command", "terminal_run", "app_start", "app_stop",
                        "app_restart", "run_tests", "install_package", "isolated_python_tests", "git_create_commit", "github_publish_candidate"})
 _NETWORK = frozenset({
-    "search_web", "fetch_url", "web_open", "web_api", "ask_free_ai", "internet_status",
+    "search_web", "fetch_url", "web_open", "web_api", "ask_free_ai", "consult_free_ai", "internet_status",
     "hub_search_models", "hub_download_model", "publish_social", "git_publish", "github_review", "github_publish_candidate",
     "learn_from_web", "web_click", "web_type", "web_responsive", "web_audit",
 })

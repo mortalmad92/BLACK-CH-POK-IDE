@@ -231,7 +231,7 @@ UNATTENDED_TOOLS = frozenset({
     "read_file", "list_dir", "search_text", "find_files", "project_tree",
     "git_branches", "git_read_revision", "git_prepare_commit", "git_create_commit", "github_publish_candidate", "github_review", "python_check", "isolated_python_tests",
     "write_file", "edit_file", "append_file",
-    "find_tools", "load_tools", "run_tool", "request_context",
+    "consult_free_ai", "find_tools", "load_tools", "run_tool", "request_context",
 })
 
 

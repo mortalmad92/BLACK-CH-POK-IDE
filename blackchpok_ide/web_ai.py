@@ -471,6 +471,21 @@ DREAM_API_SEEDS = (
     ("kilo", "ai-gateway.kilo.ai", "/api/v1", "suffix"),
     ("blockrun", "blockrun.ai", "/api/v1", "billing"),
 )
+# Only these public, constant task descriptors leave the computer. The
+# model cannot encode source files, prompts, paths or secrets in free text.
+CONSULT_LANGUAGES = ("python", "javascript", "typescript", "rust", "go", "sql", "general")
+CONSULT_TASKS = {
+    "algorithm": "Suggest a small pure function for a typical search or sorting task.",
+    "architecture": "Outline a modular application architecture and its tradeoffs.",
+    "testing": "Suggest unit and regression test patterns with synthetic fixtures.",
+    "debugging": "Suggest systematic debugging strategies for common runtime errors.",
+    "performance": "Suggest safe profiling and performance optimization techniques.",
+    "ui": "Suggest responsive UI component patterns and accessibility checks.",
+    "database": "Suggest safe transactional data access and migration patterns.",
+    "parsing": "Suggest a robust parser and input validation with synthetic examples.",
+    "concurrency": "Suggest bounded concurrency and cancellation patterns.",
+    "security": "Suggest defensive input validation and least-privilege patterns.",
+}
 _DREAM_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,159}")
 _DREAM_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 _DREAM_CATALOG_PATH = "/mortalmad92/BLACK-CH-POK-IDE/STABLE/docs/free_ai_providers.json"
@@ -553,6 +568,8 @@ class DreamApiPool:
         self.clock = clock
         self.providers = {row[0]: row for row in DREAM_API_SEEDS}
         self.health = {}
+        self.consult_metrics = {}
+        self.consult_cursor = 0
         self.candidates = ()
         self.next_discovery = 0
         self.next_catalog = 0
@@ -604,6 +621,8 @@ class DreamApiPool:
                 if not should_stop():
                     self.health = {key: value for key, value in self.health.items()
                                    if key in current and current[key] == self.providers.get(key)}
+                    self.consult_metrics = {key: value for key, value in self.consult_metrics.items()
+                                            if key in current and current[key] == self.providers.get(key)}
                     self.providers = current
             except Exception:
                 # Temporary catalog failure does not disable the last usable registry.
@@ -723,13 +742,81 @@ class DreamApiPool:
                 self._failed(key, exc)
         raise DreamApiError("No usable free API")
 
+    def consult(self, language, task, *, should_stop=lambda: False, progress=lambda state: None):
+        """Return a screened public coding proposal, never a tool call or execution."""
+        from .skill_security import external_reference_findings
+        import math
+        if (type(language) is not str or language not in CONSULT_LANGUAGES
+                or type(task) is not str or task not in CONSULT_TASKS or should_stop()):
+            raise DreamApiError("Public consultation not admitted")
+        question = ("Language: " + language + ". " + CONSULT_TASKS[task] +
+                    " Give concise generic advice and optional small example. "
+                    "No external commands, credentials, network access or tool calls.")
+        rows = list(self.providers.values())
+        self.consult_cursor += 1
+        # Explore occasionally, otherwise prefer measured end-to-end speed.
+        if self.consult_cursor % 4 == 1 and rows:
+            offset = (self.consult_cursor // 4) % len(rows)
+            rows = rows[offset:] + rows[:offset]
+        else:
+            rows.sort(key=lambda row: self.consult_metrics.get(row[0], {}).get("mean_seconds", float("inf")))
+        for row in rows:
+            key, host, base, _ = row
+            if should_stop():
+                break
+            if self.clock() < self.health.get(key, {}).get("retry", 0):
+                continue
+            endpoint = "https://" + host + base
+            start = self.clock()
+            progress({"phase": "active", "endpoint": endpoint, "model": ""})
+            try:
+                models = self._models(row, should_stop)
+                if not models:
+                    raise DreamApiError("No free models")
+                model = models[self.consult_cursor % len(models)]
+                progress({"phase": "active", "endpoint": endpoint, "model": model})
+                sent = self.clock()
+                data = self._get(host, base + "/chat/completions", {
+                    "model": model, "messages": [{"role": "user", "content": question}],
+                    "max_tokens": 1024, "stream": False}, should_stop=should_stop)
+                elapsed = max(0.0, self.clock() - sent)
+                message = data["choices"][0]["message"]
+                answer = message["content"]
+                actual = data.get("model", model)
+                if (should_stop() or actual not in models or message.get("tool_calls")
+                        or message.get("function_call") or type(answer) is not str
+                        or len(answer) > 12000 or external_reference_findings(answer)):
+                    raise DreamApiError("Guardian rejected consultation")
+                total = max(0.0, self.clock() - start)
+                old = self.consult_metrics.get(key, {})
+                count = min(1000000, old.get("count", 0) + 1)
+                mean = total if not old else 0.75 * old["mean_seconds"] + 0.25 * total
+                usage = data.get("usage")
+                tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
+                rate = (tokens / elapsed if type(tokens) is int and 0 < tokens <= 100000
+                        and elapsed > 0 and math.isfinite(tokens / elapsed) else None)
+                self.consult_metrics[key] = {"count": count, "mean_seconds": mean,
+                                             "last_seconds": total, "tokens_per_second": rate}
+                self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": len(models)}
+                result = {"phase": "done", "endpoint": endpoint, "model": actual,
+                          "seconds": total, "tokens_per_second": rate}
+                progress(result)
+                return answer, result
+            except Exception as exc:
+                if should_stop():
+                    break
+                self._failed(key, exc)
+        progress({"phase": "cancelled" if should_stop() else "unavailable"})
+        raise DreamApiError("No usable free consultation")
+
     def status(self):
         providers = {key: dict(self.health.get(key, {"last": "unknown", "models": 0}))
                      for key in tuple(self.providers)}
         return {"providers": providers,
                 "available_providers": [key for key, state in providers.items()
                                         if state["last"] in ("online", "catalog_ready")],
-                "discovery_candidates": list(self.candidates)}
+                "discovery_candidates": list(self.candidates),
+                "consult_metrics": {key: dict(value) for key, value in self.consult_metrics.copy().items()}}
 
 
 def dream_api_answer(topic: str, *, should_stop=lambda: False) -> tuple[str, str]:

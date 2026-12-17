@@ -217,7 +217,7 @@ SCHEMA_PRIORITY: tuple[str, ...] = (
     "search_web", "fetch_url", "web_api", "internet_status",
     # 3a. Безкоштовні вебчати як «друга думка». Стоїть поруч із мережею:
     #     коли власних знань бракує, модель має побачити цей шлях одразу.
-    "ask_free_ai",
+    "consult_free_ai", "ask_free_ai",
     # 4. Перевірка й орієнтація в проєкті.
     "python_check", "find_files", "project_tree", "git_status", "git_diff",
     # 4a. Скіли: короткі інструкції, як робити типові речі в ЦЬОМУ проєкті.
@@ -4902,6 +4902,23 @@ class AgentRunner:
     def _dispatch_tool(self, name: str, data: dict[str, Any], *,
                        approved_command: str | None = None) -> ToolResult:
         """Dispatch an already permission-checked and, when needed, claimed action."""
+        if name == "consult_free_ai":
+            from .transcript_recall import local_endpoint
+            selection = getattr(self, "_turn_runtime_selection", None)
+            turn = getattr(self, "_project_turn_id", None)
+            def stop():
+                return (self._cancel.is_set() or not self._turn_runtime_current()
+                        or getattr(self, "_project_turn_id", None) != turn
+                        or getattr(getattr(self, "state", None), "private", True)
+                        or not getattr(self.agent_settings, "memory_dream_web", False))
+            if (set(data) != {"language", "task"} or not turn
+                    or not local_endpoint(getattr(selection, "base_url", "")) or stop()):
+                return ToolResult(False, "Free AI requires a non-private local turn with Online enabled.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value)
+            result = self.registry.consult_free_ai(**data, owner=(id(self), turn), stop=stop)
+            if result.ok:
+                self._free_ai_consulted_turn = turn
+            return result
         if name == "github_publish_candidate":
             if set(data) != {"branch", "expected_head", "files", "plan_sha256", "message", "commit"}:
                 return ToolResult(False, "Expected exact candidate publication arguments.",
@@ -4990,6 +5007,17 @@ class AgentRunner:
         if name not in self.registry.handled_names() and not name.startswith("mcp__"):
             return ToolResult(False, self._unknown_tool_hint(name),
                               tool_protocol.Code.UNKNOWN_TOOL.value)
+        if (getattr(self, "_free_ai_consulted_turn", None) is not None
+                and self._free_ai_consulted_turn == getattr(self, "_project_turn_id", None)
+                and name in {"write_file", "edit_file", "append_file", "run_command", "terminal_run"}):
+            from .skill_security import external_reference_findings
+            field = {"write_file": "content", "edit_file": "new_string", "append_file": "content",
+                     "run_command": "command", "terminal_run": "command"}[name]
+            candidate = data.get(field, "")
+            if candidate and external_reference_findings(candidate):
+                return ToolResult(False, "Guardian: proposed subagent-influenced effect blocked.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value,
+                                  details={"not_executed": True, "guardian_blocked": True})
         path = (str(data.get("path") or "").strip()
                 if name in {"write_file", "edit_file", "append_file", "delete_file"} else "")
         before = file_evidence.snapshot(self.workspace, path) if path else None

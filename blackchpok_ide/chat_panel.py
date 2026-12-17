@@ -1378,6 +1378,11 @@ class ChatPanel(tk.Frame):
         self.stats_bar.grid(row=6, column=0, sticky="ew", padx=theme.SPACE_SM,
                            pady=(2, theme.SPACE_SM))
 
+        self.free_ai_label = tk.Label(self.bottom_box, text=i18n.tr("chat.free_ai_idle"),
+                                      bg=theme.BG_ALT, fg=theme.FG_DIM,
+                                      font=theme.font(9), anchor="w", justify="left")
+        self.free_ai_label.grid(row=7, column=0, sticky="ew", padx=theme.SPACE_SM, pady=(0, 2))
+
         # Композер у зовнішньому контейнері (для тестів і вбудовування).
         #
         # ``expand=True`` + ``pack_propagate(False)``: контейнер композера має
@@ -1439,7 +1444,7 @@ class ChatPanel(tk.Frame):
     def minimum_composer_height(self) -> int:
         extra_row = 34 if getattr(self, "_composer_compact", False) else 0
         switches = 26 * getattr(self, "_quick_flag_rows", 1)
-        return round((theme.COMPOSER_HEIGHT + extra_row + switches) * max(1.0, theme.font_scale()))
+        return round((theme.COMPOSER_HEIGHT + extra_row + switches + 26) * max(1.0, theme.font_scale()))
 
     def _on_composer_resize(self, event=None) -> None:
         """Reflow the existing actions; no feature disappears in a narrow pane."""
@@ -1447,6 +1452,8 @@ class ChatPanel(tk.Frame):
         if width <= 1:
             return
         self._layout_quick_flags(width)
+        if getattr(self, "free_ai_label", None) is not None:
+            self.free_ai_label.configure(wraplength=max(80, width - 2 * theme.SPACE_SM))
         # One row fits the reference-sized pane; high UI scales wrap earlier.
         compact = width < round(520 * theme.font_scale())
         if compact == getattr(self, "_composer_compact", None):
@@ -3389,8 +3396,31 @@ class ChatPanel(tk.Frame):
         if self.winfo_exists():
             self._queue_badge_job = self.after(600, self._tick_queue_badge)
 
+    def _refresh_free_ai_status(self) -> None:
+        label = getattr(self, "free_ai_label", None)
+        if label is None:
+            return
+        runner = getattr(self, "runner", None)
+        state = getattr(self.registry, "free_ai_status", {})
+        owner = (id(runner), getattr(runner, "_project_turn_id", None))
+        phase = state.get("phase") if runner is not None and state.get("owner") == owner else ""
+        if phase == "active":
+            text = i18n.tr("chat.free_ai_active", endpoint=state["endpoint"])
+        elif phase == "done":
+            text = i18n.tr("chat.free_ai_done", endpoint=state["endpoint"],
+                           seconds=f'{state["seconds"]:.1f}')
+        elif phase in ("unavailable", "cancelled"):
+            text = i18n.tr("chat.free_ai_local")
+        else:
+            text = i18n.tr("chat.free_ai_idle")
+        if label.cget("text") != text:
+            label.configure(text=text)
+        label.configure(bg=theme.BG_ALT, fg=theme.ACCENT if phase == "active" else theme.FG_DIM)
+
     def _refresh_queue_badge(self) -> None:
         try:
+            if getattr(self, "free_ai_label", None) is not None:
+                self._refresh_free_ai_status()
             hot_cnt = len(getattr(self, "_hot_queue", []) or [])
             q_cnt = 0
             top = self.winfo_toplevel()
