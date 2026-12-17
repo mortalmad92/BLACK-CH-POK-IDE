@@ -748,6 +748,22 @@ class ChatStore:
         return (info.st_dev, info.st_ino, info.st_size,
                 info.st_mtime_ns, info.st_ctime_ns)
 
+    def _snapshot_fingerprint(self, stream):
+        """Hash the exact snapshot using one open handle, on every OS.
+
+        Windows path stat and handle fstat do not necessarily expose the
+        same identity fields. Never compare tuples from different APIs.
+        """
+        before = self._disk_revision(os.fstat(stream.fileno()))
+        stream.seek(0)
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+        if self._disk_revision(os.fstat(stream.fileno())) != before:
+            raise OSError("History changed during fingerprint")
+        stream.seek(0)
+        return digest.hexdigest()
+
     def _check_snapshot_revision(self) -> None:
         """Reject stale snapshot writers, including those predating v3 migration.
 
@@ -758,9 +774,9 @@ class ChatStore:
             raise PermissionError("Linked history destination")
         try:
             with self.path.open("rb") as stream:
-                revision = self._disk_revision(os.fstat(stream.fileno()))
                 if stream.read(len(_INCREMENTAL_MAGIC)) == _INCREMENTAL_MAGIC:
                     raise OSError("History migrated to incremental storage; reopen required")
+                revision = self._snapshot_fingerprint(stream)
         except FileNotFoundError:
             revision = None
         if revision != self._snapshot_revision:
@@ -1149,7 +1165,6 @@ class ChatStore:
                 raise ValueError("Linked chat history")
             with self.path.open("rb") as stream:
                 disk_opened = True
-                self._snapshot_revision = self._disk_revision(os.fstat(stream.fileno()))
                 header = stream.read(len(_INCREMENTAL_MAGIC))
                 if header == _INCREMENTAL_MAGIC:
                     # Release the probe handle before SQLite opens its own.
@@ -1157,7 +1172,7 @@ class ChatStore:
                     self.chats, self.active_id = self._read_incremental()
                     self._protected_history = True
                     return
-                stream.seek(0)
+                self._snapshot_revision = self._snapshot_fingerprint(stream)
                 if stream.read(len(_SEGMENT_MAGIC)) == _SEGMENT_MAGIC:
                     chats, active = self._read_segmented(stream)
                     self.chats, self.active_id = chats, active
@@ -1304,10 +1319,12 @@ class ChatStore:
                     stream.write(encoded)
                 stream.flush()
                 os.fsync(stream.fileno())
+            with tmp.open("rb") as staged:
+                revision = self._snapshot_fingerprint(staged)
             self._check_snapshot_revision()
             durable_io.publish_staged(tmp,self.path,replace=True)
+            self._snapshot_revision = revision
             durable_io.sync_directory(self.path.parent)
-            self._snapshot_revision = self._disk_revision(self.path.stat())
             self._protected_history = self._wallet_storage is not None
             self._legacy_history = not self._protected_history
             self._write_fault = False

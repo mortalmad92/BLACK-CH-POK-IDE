@@ -294,6 +294,28 @@ class VaultCryptoTests(unittest.TestCase):
             self.assertTrue(store.flush())
             self.assertEqual(store.release_inactive_messages(), 2)
 
+    def test_snapshot_revision_uses_content_not_path_stat_identity(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            store = chats.ChatStore(path, wallet_storage=wallet)
+            store.create("fixture")
+            store.append("user", "first")
+            self.assertTrue(store.flush())
+            self.assertEqual(store._snapshot_revision, hashlib.sha256(path.read_bytes()).hexdigest())
+            for i in range(3):
+                store.append("assistant", str(i))
+                self.assertTrue(store.flush())
+                self.assertEqual(store._snapshot_revision, hashlib.sha256(path.read_bytes()).hexdigest())
+            restored = chats.ChatStore(path, wallet_storage=wallet)
+            self.assertEqual(restored._snapshot_revision, store._snapshot_revision)
+            restored.append("assistant", "latest")
+            self.assertTrue(restored.flush())
+            self.assertFalse(store._save_sync())
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text, "latest")
+
     def test_snapshot_writer_detects_newer_generation_before_migration(self):
         from blackchpok_ide import chat_store as chats
         with TemporaryDirectory() as folder:
