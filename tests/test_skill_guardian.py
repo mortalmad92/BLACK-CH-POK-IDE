@@ -106,6 +106,29 @@ class GuardianTests(unittest.TestCase):
         runner.registry.guardian_review.assert_not_called()
         runner._dispatch_tool.assert_not_called()
 
+    def test_skill_actions_restrict_sensitive_and_external_paths(self):
+        from blackchpok_ide.skill_security import skill_action_findings
+        for path in (".env", ".env.production", ".npmrc", "private.key",
+                     "../outside.txt", r"C:\outside\fixture.txt"):
+            with self.subTest(path=path):
+                self.assertTrue(skill_action_findings({"path": path}, root=self.root))
+        for path in ("src/fixture.py", ".env.example"):
+            self.assertFalse(skill_action_findings({"path": path}, root=self.root))
+
+    def test_skill_actions_reject_links_and_nested_paths(self):
+        from blackchpok_ide.skill_security import skill_action_findings
+        ordinary = self.root / "ordinary.txt"
+        ordinary.write_text("fixture", encoding="utf-8")
+        link = self.root / "alias.txt"
+        try:
+            link.symlink_to(ordinary)
+        except OSError:
+            pass
+        else:
+            self.assertTrue(skill_action_findings({"path": "alias.txt"}, root=self.root))
+        self.assertTrue(skill_action_findings({"request": {"path": ".env"}}, root=self.root))
+        self.assertTrue(skill_action_findings({"path": "a\u202eb"}, root=self.root))
+
     def test_downloaded_zip_import_is_unapproved_and_preserves_original(self):
         import zipfile
         from blackchpok_ide.guardian_skill_import import import_zip

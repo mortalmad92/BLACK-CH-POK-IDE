@@ -4157,7 +4157,7 @@ class AgentRunner:
             import json
             from .guardian_launch import record_block
             from .skill_security import skill_action_findings
-            findings = skill_action_findings(data)
+            findings = skill_action_findings(data, root=self.workspace)
             if findings:
                 record_block("skill-action", findings)
                 return ToolResult(False, "Guardian: potentially unsafe skill-influenced arguments blocked.",
@@ -4171,6 +4171,8 @@ class AgentRunner:
                             and review("Guardian: skill-influenced action; independent approval required.\n"
                                        + snapshot) is True)
             except Exception:
+                approved = False
+            if approved and skill_action_findings(data, root=self.workspace):
                 approved = False
             if not approved:
                 record_block("skill-action", ("skill-action-review-required",))

@@ -102,7 +102,29 @@ def skill_bundle_protection(review: str) -> tuple[str, tuple[str, ...]]:
     return ("endpoint-checked" if endpoint_security.sys.platform == "win32" else "native-static"), ()
 
 
-def skill_action_findings(arguments: dict) -> tuple[str, ...]:
+_SKILL_PATH_ARGUMENTS = frozenset({"path", "cwd", "file", "filename", "directory",
+                                   "source_path", "destination_path"})
+_SENSITIVE_COMPONENTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".azure",
+                                    ".docker", ".netrc", ".npmrc", ".pypirc",
+                                    ".git-credentials", "id_rsa", "id_ed25519",
+                                    "login data", "local state", "cookies.sqlite",
+                                    "logins.json", "key4.db", "wallet.dat",
+                                    "chpok_wallet.json", "blackchpokide_vault"})
+_SENSITIVE_SUFFIXES = frozenset({".pem", ".pfx", ".p12", ".key", ".kdbx"})
+
+
+def _sensitive_path_spelling(value: str) -> bool:
+    parts = _normalize(value).replace("\\", "/").split("/")
+    for item in parts:
+        part = item.rstrip(" .")
+        if (part in _SENSITIVE_COMPONENTS or part == ".env"
+                or part.startswith(".env.") and part not in {".env.example", ".env.sample", ".env.template"}
+                or any(part.endswith(suffix) for suffix in _SENSITIVE_SUFFIXES)):
+            return True
+    return False
+
+
+def skill_action_findings(arguments: dict, *, root: Path | None = None) -> tuple[str, ...]:
     """Check the exact effective arguments before any skill-influenced action.
 
     The independent review and actual tool permissions still apply. This is
@@ -114,7 +136,45 @@ def skill_action_findings(arguments: dict) -> tuple[str, ...]:
         return ("native-action-invalid",)
     if len(serialized) > MAX_SKILL_BYTES:
         return ("native-action-budget",)
-    return skill_findings(serialized)
+    findings = skill_findings(serialized)
+    if findings:
+        return findings
+    # Scan actual decoded strings; JSON escaping must not hide paths or controls.
+    # No recursive I/O or dereferencing of credential files is performed.
+    pending = [(None, arguments)]
+    visited = 0
+    while pending:
+        key, value = pending.pop()
+        visited += 1
+        if visited > 2048:
+            return ("native-action-budget",)
+        if isinstance(value, dict):
+            pending.extend(value.items())
+        elif isinstance(value, list):
+            pending.extend((key, item) for item in value)
+        elif isinstance(value, str):
+            findings = skill_findings(value)
+            if findings:
+                return findings
+            if key in _SKILL_PATH_ARGUMENTS and value:
+                if _sensitive_path_spelling(value):
+                    return ("native-sensitive-path",)
+                if root is not None:
+                    try:
+                        # Reject traversal, foreign absolute paths, symlinks and
+                        # reparse points even in FULL permission mode.
+                        from pathlib import PureWindowsPath
+                        if (".." in value.replace("\\", "/").split("/")
+                                or os.name != "nt" and PureWindowsPath(value).is_absolute()):
+                            return ("native-path-outside-scope",)
+                        target = checked_skill_path(Path(root) / value, Path(root))
+                        if _sensitive_path_spelling(str(target.relative_to(Path(root).resolve()))):
+                            return ("native-sensitive-path",)
+                        if target.is_file() and target.stat().st_nlink != 1:
+                            return ("native-path-link",)
+                    except (OSError, ValueError, RuntimeError):
+                        return ("native-path-outside-scope",)
+    return ()
 
 
 def checked_skill_path(path: Path, root: Path) -> Path:
