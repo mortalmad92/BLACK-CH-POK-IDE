@@ -123,6 +123,32 @@ class NativeMemoryPredictionTests(unittest.TestCase):
         self.assertAlmostEqual(kv_cache_gb(report, 1024, "q8_0", value_cache_type="f16"),
                                4 * 2 * (64 * (34 / 32) + 128 * 2) * 1024 / 1024**3)
 
+    def test_native_prediction_never_double_counts_unified_memory(self):
+        busy = HardwareProfile(ram_total_gb=128, ram_available_gb=32,
+            ram_available_known=True, gpus=[GpuInfo("GB10", 128, backend="cuda",
+            vram_available_gb=32, shared_system_memory=True)])
+        report = predict(ModelReport(file_size_gb=busy.ram_budget_gb + 2,
+                                      layer_count=48, context_train=4096), busy, ctx=1024)
+        self.assertEqual(report.fits, "impossible")
+        report = predict(ModelReport(file_size_gb=8, layer_count=48, context_train=4096),
+                         busy, ctx=1024)
+        self.assertNotEqual(report.fits, "impossible")
+        self.assertLessEqual(report.ram_needed_gb + report.vram_needed_gb,
+                             busy.shared_memory_budget_gb)
+
+    def test_explicit_placement_and_cache_format_are_used_in_prediction(self):
+        report = ModelReport(file_size_gb=8, layer_count=48, context_train=65536,
+                             head_count=32, head_count_kv=8, embedding_length=4096)
+        predict(report, profile(), ctx=65536, gpu_layers=0, cache_type="f16")
+        self.assertEqual(report.suggested_gpu_layers, 0)
+        self.assertEqual(report.kv_cache_type, "f16")
+        self.assertEqual(report.vram_needed_gb, 0)
+        self.assertAlmostEqual(report.kv_gb, kv_cache_gb(report, report.suggested_ctx, "f16"))
+        predict(report, profile(vram=3), ctx=4096, gpu_layers=-1, cache_type="q8_0")
+        self.assertEqual(report.fits, "impossible")
+        self.assertEqual(report.suggested_gpu_layers, -1)
+        self.assertGreater(report.vram_needed_gb, 3)
+
     def test_full_offload_remains_gpu(self):
         report = predict(ModelReport(file_size_gb=2, layer_count=12,
                                      context_train=4096), profile(), ctx=4096)

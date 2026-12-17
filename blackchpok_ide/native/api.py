@@ -207,7 +207,8 @@ class NativeRuntime:
         entry = self.manager.get(path_or_key)
         if entry is None:
             raise RuntimeError_(f"Модель не знайдено: {path_or_key}")
-        report = inspect_mod.inspect(entry.path, profile=self.hardware(refresh=True), ctx=ctx)
+        report = inspect_mod.inspect(entry.path, profile=self.hardware(refresh=True), ctx=ctx,
+                                     gpu_layers=gpu_layers, cache_type=cache_type)
         if report.error or report.is_vision_projector:
             raise RuntimeError_(report.error or "Vision projector is not a standalone model")
         if report.fits == "impossible" and gpu_layers is None and not self.engine.loaded:

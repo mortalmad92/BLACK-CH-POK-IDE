@@ -133,7 +133,8 @@ class ModelReport:
 
 
 def inspect(path: str | Path, *, profile: HardwareProfile | None = None,
-            ctx: int = 0) -> ModelReport:
+            ctx: int = 0, gpu_layers: int | None = None,
+            cache_type: str = "") -> ModelReport:
     """Прочитати метадані моделі й (за потреби) спрогнозувати розміщення.
 
     ``ctx`` — бажаний контекст; 0 означає «підібрати автоматично».
@@ -194,7 +195,7 @@ def inspect(path: str | Path, *, profile: HardwareProfile | None = None,
         report.notes.append("Немає шаблону чату в GGUF: потрібен адаптер формату повідомлень.")
 
     if profile is not None:
-        predict(report, profile, ctx=ctx)
+        predict(report, profile, ctx=ctx, gpu_layers=gpu_layers, cache_type=cache_type)
     return report
 
 
@@ -224,12 +225,17 @@ def _ctx_candidates(context_train: int, want: int) -> list[int]:
 
 
 def predict(report: ModelReport, profile: HardwareProfile,
-            *, ctx: int = 0) -> ModelReport:
+            *, ctx: int = 0, gpu_layers: int | None = None,
+            cache_type: str = "") -> ModelReport:
     """Estimate model placement without pretending a capacity is a free-memory measurement."""
+    if gpu_layers is not None and (type(gpu_layers) is not int or not -1 <= gpu_layers <= 65536):
+        raise ValueError("Invalid requested GPU layers")
+    if not isinstance(cache_type, str):
+        raise ValueError("Invalid requested KV cache type")
     report.weights_gb = report.file_size_gb
     report.vram_needed_gb = report.ram_needed_gb = report.kv_gb = 0.0
     report.suggested_ctx = report.suggested_gpu_layers = report.suggested_batch = 0
-    report.kv_cache_type, report.kv_in_ram = "q8_0", False
+    report.kv_cache_type, report.kv_in_ram = cache_type or "q8_0", False
     report.fits = "unknown"
     report.overhead_gb = RUNTIME_OVERHEAD_GB
     report.suggested_threads = max(1, min(profile.cpu_threads or 4, 16))
@@ -255,7 +261,7 @@ def predict(report: ModelReport, profile: HardwareProfile,
     layers = report.layer_count or 0
 
     def estimate(context, gpu_layers, cache, in_ram):
-        share = 1.0 if gpu_layers == -1 else gpu_layers / max(layers, 1)
+        share = 1.0 if gpu_layers == -1 else min(1.0, gpu_layers / max(layers, 1))
         kv = kv_cache_gb(report, context, cache)
         gpu_kv = 0.0 if in_ram else kv * share
         gpu_need = report.weights_gb * share + gpu_kv + (report.overhead_gb if share else 0)
@@ -266,37 +272,54 @@ def predict(report: ModelReport, profile: HardwareProfile,
         kv, gpu_need, ram_need = estimate(context, gpu_layers, cache, in_ram)
         if gpu_need > vram_budget or ram_need > ram_budget:
             return False
+        shared = profile.shared_memory_budget_gb
+        if shared is not None and gpu_need + ram_need > shared:
+            return False
         report.suggested_ctx = context
         report.suggested_gpu_layers = gpu_layers
         report.suggested_batch = min(context, 512 if gpu_layers and vram_budget >= 8 and not in_ram else 256)
         report.kv_cache_type, report.kv_in_ram = cache, in_ram
         report.kv_gb, report.vram_needed_gb, report.ram_needed_gb = kv, gpu_need, ram_need
-        report.fits = "gpu" if gpu_layers == -1 else "hybrid" if gpu_layers else "cpu"
+        full = gpu_layers == -1 or (layers > 0 and gpu_layers >= layers)
+        report.fits = "gpu" if full else "hybrid" if gpu_layers else "cpu"
         return True
 
-    if vram_budget > 0:
+    cache_choices = ((cache_type, False), (cache_type, True)) if cache_type else (
+        ("q8_0", False), ("f16", False), ("q8_0", True))
+    primary_cache = cache_type or "q8_0"
+    if gpu_layers is not None:
+        # The load API must estimate the actual selected layers and format,
+        # not silently use a fit calculated for another configuration.
         for context in choices:
-            for cache, in_ram in (("q8_0", False), ("f16", False), ("q8_0", True)):
+            for cache, in_ram in cache_choices if gpu_layers else ((primary_cache, False),):
+                if accept(context, gpu_layers, cache, in_ram):
+                    return report
+    elif vram_budget > 0:
+        for context in choices:
+            for cache, in_ram in cache_choices:
                 if accept(context, -1, cache, in_ram):
                     return report
         if layers > 1:
             for context in choices:
-                kv = kv_cache_gb(report, context, "q8_0")
+                kv = kv_cache_gb(report, context, primary_cache)
                 for in_ram in (False, True):
                     cost = report.weights_gb + (0 if in_ram else kv)
                     share = max(0.0, (vram_budget - report.overhead_gb) / cost)
                     count = min(layers - 1, int(layers * share))
-                    if count and accept(context, count, "q8_0", in_ram):
+                    if count and accept(context, count, primary_cache, in_ram):
                         note(f"Частковий offload: {count} із {layers} шарів.")
                         return report
-    for context in choices:
-        if accept(context, 0, "q8_0", False):
-            return report
+    if gpu_layers is None:
+        for context in choices:
+            if accept(context, 0, primary_cache, False):
+                return report
 
     report.fits = "impossible"
     report.suggested_ctx = choices[-1]
+    report.suggested_gpu_layers = gpu_layers if gpu_layers is not None else 0
     report.suggested_batch = min(report.suggested_ctx, 256)
-    report.kv_gb, _, report.ram_needed_gb = estimate(report.suggested_ctx, 0, "q8_0", False)
+    report.kv_gb, report.vram_needed_gb, report.ram_needed_gb = estimate(
+        report.suggested_ctx, report.suggested_gpu_layers, primary_cache, False)
     note(f"Немає розміщення в межах бюджетів RAM {ram_budget:.1f} ГБ / VRAM {vram_budget:.1f} ГБ.")
     return report
 
