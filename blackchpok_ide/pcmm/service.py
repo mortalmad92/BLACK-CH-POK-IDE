@@ -28,7 +28,7 @@ from ..native.embeddings import encode_tagged_one
 from .budget import (ERROR_FRESH_DAYS, BudgetGovernor, BudgetReport,
                      ContextPiece)
 from .models import KINDS, Memory, make_summary
-from .repository import MemoryRepository, StoreOutcome
+from .repository import ARCHIVE_PREFIX, MemoryRepository, StoreOutcome
 from .retrieval import ContextPredictor, Hit, Prediction, Retriever, choose_policy
 from .store import MemoryStore, StoreError, timestamped_backup
 
@@ -63,7 +63,6 @@ PROMPT_KINDS: tuple[str, ...] = (
 #: коли історія виходить із вікна. Вони мають тип ``task`` і саме тому не
 #: потрапляють у промпт за типом — але перевірка за змістом лишається як
 #: другий замок: старі записи могли отримати інший тип.
-ARCHIVE_PREFIX = "Вивільнено з контексту"
 
 
 @dataclass

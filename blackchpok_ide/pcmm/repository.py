@@ -51,6 +51,9 @@ CONTRADICTION_THRESHOLD = 0.45
 #: Скільки підтверджень дає максимальну впевненість.
 MAX_CONFIRMATIONS = 5
 
+# Historical transcripts are evidence, not interchangeable factual claims.
+ARCHIVE_PREFIX = "Вивільнено з контексту"
+
 
 @dataclass
 class StoreOutcome:
@@ -527,11 +530,14 @@ class MemoryRepository:
         report: dict[str, Any] = {
             "merged": [], "superseded": [], "contradictions": 0, "dry_run": dry_run,
         }
+        # Do not load or compare archived conversation fragments during
+        # factual consolidation. Their exact order and provenance must survive.
         rows = self.store.query(
             "SELECT * FROM memories WHERE superseded_by = '' "
             "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "AND substr(content, 1, ?) != ? "
             "ORDER BY created_at ASC, id ASC",
-            (time.time(), time.time()))
+            (time.time(), time.time(), len(ARCHIVE_PREFIX), ARCHIVE_PREFIX))
         memories = [Memory.from_row(row) for row in rows]
         canonical: dict[str, Memory] = {}
         for memory in memories:

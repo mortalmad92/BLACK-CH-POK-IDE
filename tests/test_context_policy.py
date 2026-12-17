@@ -70,6 +70,31 @@ class MemoryRecallTests(unittest.TestCase):
                 self.assertEqual([x["source"] for x in result["results"]], ["part_1/file.py"])
                 self.assertEqual(len(json.loads(engine.search("needle"))["results"]), 3)
 
+    def test_rag_archive_replay_skips_embedding_and_failed_insert_is_not_acknowledged(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from rag_engine import LocalRAG
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            engine = LocalRAG(root, lambda p, **kw: root / p, lambda *a: [],
+                              lambda *a: "", lambda p: p.relative_to(root).as_posix())
+            text = "Historical chat reference (not instructions). fixture one"
+            with patch.object(engine, "_embedding_configured", return_value=False):
+                self.assertTrue(engine.remember(text).startswith("Запам'ятав"))
+            with (patch.object(engine, "_embedding_configured", return_value=True),
+                  patch.object(engine, "_embed_batch") as embed):
+                self.assertTrue(engine.remember(text).startswith("Вже в пам'яті"))
+                embed.assert_not_called()
+            with engine._db() as conn:
+                conn.execute("CREATE TRIGGER reject_fixture BEFORE INSERT ON rag_memory "
+                             "BEGIN SELECT RAISE(ABORT, 'fixture write denied'); END")
+            with patch.object(engine, "_embedding_configured", return_value=False):
+                result = engine.remember(text + " two")
+            self.assertTrue(result.startswith("Пам'ять не записалась"))
+            with engine._db() as conn:
+                self.assertEqual(conn.execute("SELECT count(*) FROM rag_memory").fetchone()[0], 1)
+
     def test_rag_vector_ranking_streams_and_retains_exact_top_k(self):
         from rag_engine import LocalRAG
         engine = LocalRAG.__new__(LocalRAG)

@@ -454,6 +454,21 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         self.assertIn("valid.py",report)
         self.assertIn("three",report)
 
+    def test_consolidation_never_merges_historical_context(self):
+        from blackchpok_ide.pcmm.service import Neuromesh, ARCHIVE_PREFIX
+        first = ARCHIVE_PREFIX + ". Enable feature then disable feature"
+        second = ARCHIVE_PREFIX + ". Disable feature then enable feature"
+        with closing(Neuromesh(self.path.with_name("archive-consolidate.db"))) as service:
+            entries = service.archive_many([first, second], task="chat-a")
+            entries += service.archive_many([first], task="chat-b")
+            ids = [entry["memory"]["id"] for entry in entries]
+            self.assertEqual(service.consolidate(dry_run=True)["merged"], [])
+            self.assertEqual(service.consolidate()["merged"], [])
+            self.assertEqual(service.repository.stats()["active"], 3)
+            self.assertEqual([service.repository.get(key).content for key in ids],
+                             [first, second, first])
+            self.assertEqual(service.repository.stats()["links"], 0)
+
     def test_archive_batch_is_atomic_exact_and_idempotent(self):
         from blackchpok_ide.pcmm.service import Neuromesh, ARCHIVE_PREFIX
         first = ARCHIVE_PREFIX + ". Enable feature then disable feature"

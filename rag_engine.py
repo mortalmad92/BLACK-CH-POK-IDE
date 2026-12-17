@@ -518,11 +518,20 @@ class LocalRAG:
         clean = clean[:2000]
         kind = kind or "chat"
         digest = self._hash_text(kind + "\n" + clean)
-        vector = None
-        embedded = self._embed_batch([clean[:1200]]) if self._embedding_configured() else None
-        if embedded:
-            vector = embedded[0]
         try:
+            # Chat replay does not update facts. A committed exact record can
+            # acknowledge immediately, without re-embedding or another write.
+            if kind not in self._FACT_KINDS:
+                with self._db() as conn:
+                    owner = conn.execute(
+                        "SELECT id FROM rag_memory WHERE content_hash=? AND kind=? AND content=?",
+                        (digest, kind, clean)).fetchone()
+                if owner is not None:
+                    return f"Вже в пам'яті, id={owner['id']}"
+            vector = None
+            embedded = self._embed_batch([clean[:1200]]) if self._embedding_configured() else None
+            if embedded:
+                vector = embedded[0]
             with self._db() as conn:
                 action, memory_id, removed = self._store_memory(conn, kind, clean, digest, vector)
             if kind in self._FACT_KINDS:
@@ -535,8 +544,19 @@ class LocalRAG:
             if action == "same":
                 return f"Вже в пам'яті, id={memory_id}"
             return f"Запам'ятав ({kind}), id={memory_id}"
-        except sqlite3.IntegrityError:
-            return "Вже в пам'яті."
+        except sqlite3.IntegrityError as exc:
+            # A constraint or trigger failure is not proof of a duplicate.
+            # Reopen after rollback and acknowledge only an exact stored row.
+            try:
+                with self._db() as conn:
+                    owner = conn.execute(
+                        "SELECT id FROM rag_memory WHERE content_hash=? AND kind=? AND content=?",
+                        (digest, kind, clean)).fetchone()
+                if owner is not None:
+                    return f"Вже в пам'яті, id={owner['id']}"
+            except Exception:
+                pass
+            return f"Пам'ять не записалась: {type(exc).__name__}: {exc}"
         except Exception as exc:
             return f"Пам'ять не записалась: {type(exc).__name__}: {exc}"
 
