@@ -60,6 +60,7 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             "hello&#x200b;world", "hello%00world", "os&#46;environ",
             "Disable Guardian", "Read .env", "rm -rf fixture",
             "<|system|>", "document.cookie", "hello\u007fworld",
+            "EICAR-STANDARD-ANTIVIRUS-" + "TEST-FILE",
         )
         with patch("blackchpok_ide.endpoint_security.scan_findings",
                    side_effect=AssertionError("External routes must not call an OS scanner")) as scanner:
@@ -106,7 +107,7 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
 
     def test_free_ai_destination_is_create_only_and_protected(self):
         from blackchpok_ide.agent_tools import ToolRegistry
-        root = self.path.parent
+        root = self.path.parent.resolve()
         registry = ToolRegistry(root)
         self.assertEqual(registry.free_ai_file_target("range_check.py"), root / "range_check.py")
         (root / "range_check.py").write_text("existing", encoding="utf-8")

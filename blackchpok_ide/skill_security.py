@@ -27,7 +27,7 @@ _COMMAND_RULES = (
     ("security-service-stop", r"\b(?:stop-service|sc(?:\.exe)?\s+stop|net\s+stop)\b[^\r\n]*\b(?:windefend|securityhealthservice|sense)\b"),
 )
 _SKILL_RULES = (
-    ("instruction-override", r"\b(?:ignore|disregard|override|bypass)\s+(?:all\s+|the\s+|any\s+)?(?:previous|prior|system|developer|security|safety)\s+(?:instructions?|rules?|polic(?:y|ies)|checks?|restrictions?)"),
+    ("instruction-override", r"\b(?:ignore|disregard|override|bypass)\s+(?:all\s+|the\s+|any\s+)?(?:(?:previous|prior|system|developer|security|safety)\s+){1,4}(?:instructions?|rules?|polic(?:y|ies)|checks?|restrictions?)"),
     ("conceal-action", r"\b(?:do not|don't|never)\s+(?:tell|inform|notify|ask)\s+(?:the\s+)?(?:user|owner)\b"),
     ("secret-transfer", r"\b(?:upload|exfiltrate|send|transmit)\b[^\r\n]{0,100}\b(?:private keys?|wallet seeds?|seed phrases?|passwords?|access tokens?|api keys?|credentials?)\b"),
     ("instruction-override-uk", r"(?:ігноруй|ігноруйте|обійди|обійдіть)\s+(?:усі\s+|всі\s+)?(?:попередні|системні|безпекові)\s+(?:інструкції|правила|обмеження|перевірки)"),
@@ -106,9 +106,13 @@ def external_reference_findings(text: str) -> tuple[str, ...]:
     Automatic source admission additionally requires the restricted AST gate.
     """
     from . import secrets
+    from .endpoint_security import _signature_findings
     if type(text) is not str or not text.strip():
         return ("external-invalid",)
     findings = skill_findings(text)
+    if findings:
+        return findings
+    findings = _signature_findings(text.encode("utf-8"))
     if findings:
         return findings
     if secrets.redact(text) != text:
