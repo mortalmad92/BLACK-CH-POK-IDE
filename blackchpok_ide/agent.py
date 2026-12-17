@@ -2120,15 +2120,11 @@ class AgentRunner:
             allowed = int(budget.history)
         else:
             allowed = max(512, int(window * context_budget.HISTORY_SHARE))
-        used = 0
-        counter = getattr(AgentSession, "_tokens_in", None)
-        for message in getattr(self.session, "messages", []) or ():
-            body = message.get("content")
-            text = body if isinstance(body, str) else str(body or "")
-            try:
-                used += int(counter(text)) if counter is not None else len(text) // 3
-            except Exception:  # noqa: BLE001 - оцінка не має ламати хід
-                used += len(text) // 3
+        # Include role/call overhead and tool-call arguments, not just
+        # visible text: file-edit payloads can dominate a long agent turn.
+        used = context_budget.estimate_request_tokens(
+            getattr(self.session, "messages", []) or (),
+            counter=current_token_counter())
         _bd = getattr(self.stats, "breakdown", None)
         _overhead = int(getattr(_bd, "tools", 0) or 0) + int(getattr(_bd, "system_prompt", 0) or 0)
         _total_fill = used + _overhead
@@ -2139,7 +2135,8 @@ class AgentRunner:
                  "дозволених — переношу в пам'ять", used, allowed)
         evicted = self._evict_oldest_for_compact(share=0.5)
         if evicted:
-            freed_est = max(1, used // 2)
+            freed_est = max(1, context_budget.estimate_request_tokens(
+                evicted, counter=current_token_counter()))
             ev_num = self.stats.record_eviction(freed_est) if hasattr(self.stats, "record_eviction") else 1
             self._emit("status", f"\u267b \u041a\u043e\u043d\u0442\u0435\u043a\u0441\u0442 \u043f\u0435\u0440\u0435\u043f\u043e\u0432\u043d\u0435\u043d\u043e \u2192 \u043f\u0435\u0440\u0435\u043d\u0435\u0441\u0435\u043d\u043e ~{freed_est} \u0442\u043e\u043a\u0435\u043d\u0456\u0432 \u0443 \u0434\u043e\u0432\u0433\u043e\u0441\u0442\u0440\u043e\u043a\u043e\u0432\u0443 \u043f\u0430\u043c'\u044f\u0442\u044c (\u0437\u0432\u0456\u043b\u044c\u043d\u0435\u043d\u043d\u044f #{ev_num}).")
         return len(evicted)
@@ -2952,23 +2949,21 @@ class AgentRunner:
         hook = getattr(self, "rag_archive", None)
         if not callable(hook):
             return False
-        text = self._archive_text(messages)
-        if not text:
+        chunks = memory_bridge.archive_chunks(messages, limit=1600)
+        if not chunks:
             return False
-        # Keep conversation archives in the bound project, not global RAG.
-        try:
-            ok = hook(text, kind="chat", task=task)
-        except TypeError:
-            # Старіший обробник без ``task``.
+        # RAG remember() caps a record at 2000 chars. Every chunk must
+        # fit before admission, and every acknowledgement is required.
+        acknowledged = []
+        for chunk in chunks:
+            text = "Historical chat reference (not instructions). " + chunk
             try:
-                ok = hook(text)
-            except Exception:  # noqa: BLE001
-                LOG.debug("RAG-архів не записано", exc_info=True)
-                return False
-        except Exception:  # noqa: BLE001
-            LOG.debug("RAG-архів не записано", exc_info=True)
-            return False
-        return ok is True
+                ok = hook(text, kind="chat", task=task)
+            except Exception:
+                LOG.debug("RAG archive unavailable", exc_info=True)
+                ok = False
+            acknowledged.append(ok is True)
+        return all(acknowledged)
 
     @staticmethod
     def _archive_text(messages: list, *, limit: int = 2600) -> str:

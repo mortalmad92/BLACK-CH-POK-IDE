@@ -167,6 +167,45 @@ class ContextArchiveSafetyTests(unittest.TestCase):
                                                    search=lambda *a, **kw: []))
             self.assertEqual(bridge.remember_fact("archive content"), expected)
 
+    def test_archive_summaries_cover_later_turns_and_require_all_acks(self):
+        from blackchpok_ide.memory_bridge import MemoryBridge, archive_chunks
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        rows = [{"role": "user", "content": f"marker_{i} " + "detail " * 80}
+                for i in range(12)]
+        rows += [{"role": "tool", "name": "python_check",
+                  "content": "prefix " * 100 + " FINAL_TEST_OUTCOME"},
+                 {"role": "user", "content": "api_key=syntheticsecret12345"}]
+        chunks = archive_chunks(rows)
+        text = " ".join(chunks)
+        self.assertIn("marker_0", text)
+        self.assertIn("marker_11", text)
+        self.assertIn("FINAL_TEST_OUTCOME", text)
+        self.assertNotIn("syntheticsecret12345", text)
+        self.assertTrue(all(len(chunk) <= 840 for chunk in chunks))
+        remember = Mock(return_value={"created": True})
+        bridge = MemoryBridge(SimpleNamespace(remember=remember, search=lambda *a, **kw: []))
+        self.assertTrue(bridge.archive_messages(rows))
+        self.assertEqual(remember.call_count, len(chunks))
+        remember.reset_mock()
+        remember.side_effect = [{"created": True}] * (len(chunks) - 1) + [False]
+        self.assertFalse(bridge.archive_turn(rows))
+
+    def test_rag_archive_requires_all_bounded_chunks(self):
+        from blackchpok_ide.agent import AgentRunner
+        from unittest.mock import Mock
+        runner = AgentRunner.__new__(AgentRunner)
+        rows = [{"role": "assistant", "content": f"result_{i} " + "detail " * 100}
+                for i in range(20)]
+        runner.rag_archive = Mock(return_value=True)
+        self.assertTrue(runner._archive_to_rag(rows))
+        calls = runner.rag_archive.call_args_list
+        self.assertGreater(len(calls), 1)
+        self.assertTrue(all(len(call.args[0]) <= 2000 for call in calls))
+        self.assertIn("result_19", calls[-1].args[0])
+        runner.rag_archive.side_effect = [True] * (len(calls) - 1) + [False]
+        self.assertFalse(runner._archive_to_rag(rows))
+
     def test_reset_does_not_remove_history_when_archive_fails(self):
         from blackchpok_ide.agent import AgentRunner, AgentSession
         from types import SimpleNamespace

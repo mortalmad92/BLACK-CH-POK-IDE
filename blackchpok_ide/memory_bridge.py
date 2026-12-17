@@ -55,6 +55,69 @@ LOG = logging.getLogger("blackchpok.memory_bridge")
 ARCHIVE_PREFIX = "Вивільнено з контексту"
 
 
+def archive_chunks(messages: Sequence[Mapping[str, Any]], *, limit: int = 840) -> list[str]:
+    """Bounded historical summaries covering every eligible message.
+
+    Not a lossless transcript or a source-code backup. Large tool results
+    are represented by excerpts; exact file revisions must be reread.
+    Split across records rather than silently discarding the later turns.
+    """
+    import re
+    from .secrets import redact
+    if type(limit) is not int or not 600 <= limit <= 1800:
+        raise ValueError("Invalid archive chunk budget")
+    chunks, rows = [], []
+    used = 0
+    def add(row):
+        nonlocal used, rows
+        if rows and used + len(row) + 3 > limit:
+            chunks.append(" | ".join(rows))
+            rows, used = [], 0
+        rows.append(row)
+        used += len(row) + 3
+    for message in messages or ():
+        if not isinstance(message, Mapping):
+            continue
+        role = message.get("role")
+        if role not in ("user", "assistant", "tool"):
+            continue
+        content = message.get("content")
+        body = " ".join(content.split()) if isinstance(content, str) else ""
+        # Fail closed on recognized credential material; never put it into
+        # a shared semantic index, even if only part of the row would fit.
+        if (message.get("private") or redact(body) != body
+                or re.search(r"(?i)-----BEGIN .*PRIVATE KEY|\b(?:github_pat_|gh[pousr]_|glpat-)[A-Za-z0-9_-]+|\b(?:password|passphrase|seed phrase|recovery phrase|пароль)\s*[:=]", body)):
+            add(f"{role}: [sensitive content omitted]")
+            continue
+        if role == "tool":
+            name = str(message.get("name") or "tool")
+            if not re.fullmatch(r"[A-Za-z0-9_:.\-]{1,120}", name):
+                name = "tool"
+            if body:
+                # Keep both ends: the last lines frequently contain the
+                # actual test outcome, error, or revision confirmation.
+                excerpt = body if len(body) <= 360 else body[:180] + " … " + body[-160:]
+                add(f"{name}: {excerpt}")
+        elif body:
+            if len(body) > 480:
+                body = body[:240] + " … " + body[-220:]
+            add(f"{role}: {body}")
+        elif role == "assistant":
+            calls = message.get("tool_calls")
+            if isinstance(calls, list):
+                names = []
+                for call in calls[:12]:
+                    if isinstance(call, Mapping) and isinstance(call.get("function"), Mapping):
+                        name = call["function"].get("name")
+                        if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_:.\-]{1,48}", name):
+                            names.append(name)
+                if names:
+                    add("assistant tools: " + ", ".join(names)[:480])
+    if rows:
+        chunks.append(" | ".join(rows))
+    return chunks
+
+
 def _first_sentences(text: str, limit: int) -> str:
     """Стиснути текст до перших речень у межах ``limit`` символів.
 
@@ -539,75 +602,28 @@ class MemoryBridge:
         * **результати інструментів** — лише перший рядок кожного, і лише
           якщо він справді щось каже (а не «0 байт»).
         """
-        lines: list[str] = []
-        for message in messages or ():
-            if not isinstance(message, Mapping):
-                continue
-            role = str(message.get("role") or "")
-            body = " ".join(str(message.get("content") or "").split())
-            if role == "tool":
-                if not body or len(body) < 12:
-                    continue
-                name = str(message.get("name") or "tool")
-                lines.append(f"{name}: {body[:180]}")
-                continue
-            if role not in ("user", "assistant") or len(body) < 12:
-                continue
-            lines.append(f"{role}: {body[:360]}")
-        if not lines:
+        chunks = archive_chunks(messages)
+        if not chunks:
             return False
-        text = ARCHIVE_PREFIX + ". " + " | ".join(lines)
-        if len(text) > 900:
-            text = text[:899] + "…"
-        return self.remember_fact(
-            text, kind="task", source="контекст: вивільнено з вікна",
-            task=task, confidence=0.45)
+        acknowledgements = [
+            self.remember_fact(ARCHIVE_PREFIX + ". " + chunk, kind="task",
+                               source="контекст: вивільнено з вікна",
+                               task=task, confidence=0.45)
+            for chunk in chunks]
+        return all(acknowledgements)
 
     def archive_turn(self, messages: Sequence[Mapping[str, Any]], *,
                      task: str = "") -> bool:
-        """Перенести ЗАВЕРШЕНИЙ хід у пам'ять — компактно й без сміття.
-
-        Відмінність від :meth:`archive_messages`. Той робить «зліпок» вікна
-        (для випадку, коли історія переповнилась). Тут — один завершений
-        хід: питання людини, підсумок агента й назви інструментів.
-
-        Навіщо окремо. У режимі «свіжий контекст» перенесення йде після
-        КОЖНОГО запиту, тому в пам'ять не можна писати сирі результати
-        інструментів: за 50 ходів це 50 записів по 900 символів дампів, і
-        пошук починає знаходити сміття. Тут лишається лише те, за чим
-        справді можна згадати хід.
-        """
-        parts: list[str] = []
-        tools: list[str] = []
-        for message in messages or ():
-            if not isinstance(message, Mapping):
-                continue
-            role = str(message.get("role") or "")
-            body = " ".join(str(message.get("content") or "").split())
-            if role == "user" and body:
-                parts.append(f"запит: {body[:300]}")
-            elif role == "assistant":
-                # Порожній ``assistant`` без тексту — це обгортка виклику.
-                if body:
-                    parts.append(f"результат: {_first_sentences(body, 400)}")
-                for call in (message.get("tool_calls") or []):
-                    if not isinstance(call, Mapping):
-                        continue
-                    name = str((call.get("function") or {}).get("name") or "")
-                    if name and name not in tools:
-                        tools.append(name)
-        if not parts:
+        """Same bounded, complete-block summary policy for completed turns."""
+        chunks = archive_chunks(messages)
+        if not chunks:
             return False
-        if tools:
-            parts.append("інструменти: " + ", ".join(tools[:12]))
-        text = "Хід розмови. " + " | ".join(parts)
-        if len(text) > 700:
-            text = text[:699] + "…"
-        saved = self.remember_fact(
-            text, kind="task", source="контекст: хід завершено",
-            task=task, confidence=0.5)
-
-        return saved
+        acknowledgements = [
+            self.remember_fact(ARCHIVE_PREFIX + ". " + chunk, kind="task",
+                               source="контекст: хід завершено",
+                               task=task, confidence=0.5)
+            for chunk in chunks]
+        return all(acknowledgements)
 
     def record_turn(self, *, task: str, action: str, status: str = "ok",
                     detail: str = "", files: Sequence[str] = (),
