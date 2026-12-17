@@ -215,7 +215,7 @@ _READ_FILES = frozenset({
     "read_file", "search_text", "find_files", "list_dir", "project_tree",
     "project_search", "review_code", "db_schema", "python_check", "rag_search",
     "git_status", "git_diff", "git_remote_info", "self_diagnose", "index_project",
-    "git_branches", "git_read_revision", "github_review",
+    "git_branches", "git_read_revision", "git_prepare_commit", "github_review",
     "isolated_python_tests",
 })
 _WRITE_FILES = frozenset({

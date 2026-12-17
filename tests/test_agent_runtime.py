@@ -244,6 +244,56 @@ class AgentRuntimeTests(unittest.TestCase):
             for hidden in (".env", ".git", "outside_marker", "linked"):
                 self.assertNotIn(hidden, output)
 
+    def test_selected_commit_plan_binds_bytes_and_never_stages_or_moves_head(self):
+        import hashlib
+        import shutil
+        import subprocess
+        from blackchpok_ide import git_repo
+        from blackchpok_ide.agent_tools import ToolRegistry
+        if not shutil.which("git"):
+            self.skipTest("git unavailable")
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root,
+                                           stderr=subprocess.PIPE, text=True).strip()
+        git("init", "-b", "main")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.invalid")
+        git("config", "core.autocrlf", "false")
+        self.write("a.py", "a = 1\n")
+        self.write("b.py", "b = 1\n")
+        git("add", "a.py", "b.py")
+        git("commit", "-m", "fixture")
+        head = git("rev-parse", "HEAD")
+        self.write("a.py", "a = 2\n")
+        self.write("b.py", "b = 2\n")
+        digest = hashlib.sha256((self.root / "a.py").read_bytes()).hexdigest()
+        files = [{"path": "a.py", "sha256": digest}]
+        before = (self.root / ".git" / "index").read_bytes()
+        registry = ToolRegistry(self.root)
+        result = registry.call("git_prepare_commit", {"branch": "refs/heads/main",
+            "expected_head": head, "files": files})
+        self.assertTrue(result.ok, result.output)
+        plan = json.loads(result.output.split("\n", 1)[1])
+        self.assertEqual(plan["base_commit"], head)
+        self.assertEqual([row["path"] for row in plan["files"]], ["a.py"])
+        self.assertEqual(plan["files"][0]["sha256"], digest)
+        self.assertEqual(plan["files"][0]["candidate_blob"], git("hash-object", "--no-filters", "a.py"))
+        self.assertEqual((self.root / ".git" / "index").read_bytes(), before)
+        self.assertEqual(git("rev-parse", "HEAD"), head)
+        self.assertEqual(git("diff", "--cached", "--name-only"), "")
+        for branch, sha, selected in (
+                ("refs/heads/other", head, files),
+                ("refs/heads/main", "f" * len(head), files),
+                ("refs/heads/main", head, [{"path": "a.py", "sha256": "0" * 64}]),
+                ("refs/heads/main", head, files + files),
+                ("refs/heads/main", head, [{"path": ".git/config", "sha256": digest}])):
+            with self.assertRaises(git_repo.GitError):
+                git_repo.prepare_selected_commit(self.root, branch, sha, selected)
+        git("add", "b.py")
+        with self.assertRaises(git_repo.GitError):
+            git_repo.prepare_selected_commit(self.root, "refs/heads/main", head, files)
+        self.assertEqual(git("diff", "--cached", "--name-only"), "b.py")
+
     def test_valid_sources_in_multiple_languages(self):
         self.write("main.py", "print('Привіт, 世界')\n")
         self.write("data.json", '{"message":"こんにちは"}')

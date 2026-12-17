@@ -255,6 +255,14 @@ _NOTES: dict[str, dict[str, Any]] = {
         "failure_modes": ("використовуй точні refs з переліку",),
         "example": {"base": "refs/heads/main", "target": "refs/heads/dev"},
     },
+    "git_prepare_commit": {
+        "purpose": "підготувати точний план коміту вибраних файлів без Git-запису",
+        "category": "exec", "risk": RISK_READ_ONLY, "parallel_safe": False,
+        "side_effects": "немає; лише Git metadata і обмежені вихідні файли",
+        "timeout": 90.0, "retries": 0,
+        "example": {"branch": "refs/heads/main", "expected_head": "<exact SHA>",
+                    "files": [{"path": "calc.py", "sha256": "<exact SHA-256>"}]},
+    },
     "github_review": {
         "purpose": "перевірити актуальний SHA гілки й статуси GitHub Actions дозволеного origin",
         "category": "exec", "risk": RISK_READ_ONLY, "parallel_safe": False,

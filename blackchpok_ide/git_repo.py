@@ -561,6 +561,95 @@ def read_revision_file(folder: Path | str, ref: str, path: str, *,
             f"total={len(lines)}\n{excerpt}")
 
 
+def prepare_selected_commit(folder: Path | str, branch: str, expected_head: str,
+                            files: list) -> str:
+    """Prepare a bounded, non-mutating candidate for exact tracked file edits.
+
+    No staging, filters, hooks, commit, network or ref movement. The plan
+    binds raw source bytes to the current branch and is not write authority.
+    """
+    import hashlib
+    import json
+    from . import secrets
+    from .permissions import unattended_path_allowed
+    from .skill_security import read_bounded_bytes
+    root = Path(folder).resolve(strict=True)
+    if (type(branch) is not str or not branch.startswith("refs/heads/")
+            or len(branch) > 512 or any(ord(c) < 33 or ord(c) == 127 for c in branch)
+            or type(expected_head) is not str
+            or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", expected_head) is None
+            or type(files) is not list or not 1 <= len(files) <= 32):
+        raise GitError("Expected full local branch, exact HEAD SHA and 1–32 selected files.")
+    read = _local_object_reader(root)
+
+    def check_base():
+        if (read("symbolic-ref", "--quiet", "HEAD").decode("utf-8", "strict").strip() != branch
+                or read("show-ref", "--verify", "--hash", branch).decode("ascii").strip() != expected_head
+                or read("cat-file", "-t", expected_head).strip() != b"commit"):
+            raise GitError("Current branch or HEAD changed; refresh before preparing a commit.")
+        if (read("diff-index", "--cached", "--name-only", "-z",
+                 "--no-ext-diff", "--no-textconv", expected_head, "--")
+                or read("ls-files", "--unmerged", "-z")):
+            raise GitError("Existing staged changes or conflicts; no candidate prepared.")
+
+    def source(path, limit):
+        raw = read_bounded_bytes(root / path, root, limit=limit)
+        body = raw.decode("utf-8", "strict")
+        if ("\x00" in body or secrets.redact(body) != body
+                or re.search(r"\b(?:gh[pousr]_|github_pat_|glpat-)[A-Za-z0-9_-]{10,}", body)
+                or "PRIVATE KEY-----" in body):
+            raise GitError("Guardian: selected source is binary or contains a possible secret.")
+        return raw
+
+    check_base()
+    seen, selected = set(), []
+    remaining = 256 * 1024
+    for item in files:
+        if type(item) is not dict or set(item) != {"path", "sha256"}:
+            raise GitError("Each selected file requires path and exact current SHA-256.")
+        path, digest = item["path"], item["sha256"]
+        if (type(path) is not str or not 1 <= len(path) <= 512
+                or "\\" in path or ":" in path or any(ord(c) < 32 or ord(c) == 127 for c in path)
+                or any(part in {"", ".", ".."} or part.rstrip(" .") != part for part in path.split("/"))
+                or path.casefold() in seen or not unattended_path_allowed(root, path)
+                or type(digest) is not str or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
+            raise GitError("Invalid, duplicate or protected selected source path/revision.")
+        seen.add(path.casefold())
+        entry = read("ls-tree", "-z", expected_head, "--", path)
+        records = entry.split(b"\0")
+        if len(records) != 2 or records[-1] != b"":
+            raise GitError("Only existing tracked files can be selected in this protocol.")
+        header, sep, name = records[0].partition(b"\t")
+        fields = header.split()
+        if (not sep or name != path.encode("utf-8") or len(fields) != 3
+                or fields[0] not in {b"100644", b"100755"} or fields[1] != b"blob"):
+            raise GitError("Selected path is not a regular tracked file.")
+        blob = fields[2].decode("ascii")
+        if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", blob) is None or len(blob) != len(expected_head):
+            raise GitError("Invalid base blob identity.")
+        raw = source(path, min(remaining, 64 * 1024))
+        remaining -= len(raw)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise GitError("Selected source changed; reread its exact revision.")
+        object_bytes = b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
+        raw_oid = hashlib.new("sha1" if len(blob) == 40 else "sha256", object_bytes).hexdigest()
+        if raw_oid == blob:
+            raise GitError("Selected source is unchanged from the base.")
+        selected.append({"path": path, "sha256": digest, "base_blob": blob,
+                         "candidate_blob": raw_oid, "mode": fields[0].decode("ascii"),
+                         "size": len(raw)})
+    for item in selected:
+        if hashlib.sha256(source(item["path"], 64 * 1024)).hexdigest() != item["sha256"]:
+            raise GitError("Selected source changed during preparation.")
+    check_base()
+    plan = {"protocol": "selected-commit-plan-v1", "branch": branch,
+            "base_commit": expected_head, "files": sorted(selected, key=lambda row: row["path"])}
+    canonical = json.dumps(plan, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    plan["plan_sha256"] = hashlib.sha256(canonical.encode("ascii")).hexdigest()
+    return ("Read-only commit plan; raw UTF-8 bytes, no filters, no Git writes or publication.\n"
+            + json.dumps(plan, ensure_ascii=False, sort_keys=True))
+
+
 def is_clean_enough(folder: Path | str) -> tuple[bool, str]:
     """Чи можна публікувати: репозиторій є, origin є, секретів немає."""
     current = state(folder)

@@ -49,7 +49,7 @@ MODE_LABELS: dict[str, tuple[str, str, str]] = {
 #: Інструменти, які нічого не змінюють.
 READ_TOOLS = frozenset({
     "read_file", "list_dir", "search_text", "find_files", "project_tree",
-    "git_status", "git_diff", "git_remote_info", "git_branches", "git_read_revision", "python_check",
+    "git_status", "git_diff", "git_remote_info", "git_branches", "git_read_revision", "git_prepare_commit", "python_check",
     "list_skills", "read_skill",
     # Діагностика лише читає й компілює в тимчасову теку — стан проєкту
     # вона не змінює, тому дозволена навіть у режимі «лише читання».
@@ -229,7 +229,7 @@ def unattended_path_allowed(root: Path | str, path: str) -> bool:
 # Only scoped primitives; existing Guardian checks remain mandatory.
 UNATTENDED_TOOLS = frozenset({
     "read_file", "list_dir", "search_text", "find_files", "project_tree",
-    "git_branches", "git_read_revision", "github_review", "python_check", "isolated_python_tests",
+    "git_branches", "git_read_revision", "git_prepare_commit", "github_review", "python_check", "isolated_python_tests",
     "write_file", "edit_file", "append_file",
     "find_tools", "load_tools", "run_tool", "request_context",
 })

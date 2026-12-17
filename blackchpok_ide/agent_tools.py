@@ -341,6 +341,7 @@ class ToolRegistry:
             "git_diff": self.git_diff,
             "git_branches": self.git_branches,
             "git_read_revision": self.git_read_revision,
+            "git_prepare_commit": self.git_prepare_commit,
             "github_review": self.github_review,
             "git_remote_info": self.git_remote_info,
             "git_publish": self.git_publish,
@@ -1149,6 +1150,13 @@ class ToolRegistry:
                 expected_commit=expected_commit, start_line=start_line, end_line=end_line)
         except (git_repo.GitError, OSError, UnicodeError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
+
+    def git_prepare_commit(self, branch: str, expected_head: str, files: list) -> str:
+        from . import git_repo
+        try:
+            return git_repo.prepare_selected_commit(self.root, branch, expected_head, files)
+        except (git_repo.GitError, OSError, UnicodeError, ValueError) as exc:
+            raise ToolError("Commit preparation refused: " + str(exc)) from exc
 
     def github_review(self, branch: str, expected_commit: str = "") -> str:
         from . import git_repo
@@ -2600,6 +2608,19 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "expected_commit": {"type": "string"},
                 "start_line": {"type": "integer"}, "end_line": {"type": "integer"}
             }, "required": ["ref", "path"], "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "git_prepare_commit",
+            "description": "Prepare an exact read-only commit plan for 1–32 edited tracked UTF-8 files with current SHA-256. Requires current full local branch ref and expected HEAD. No staging, commit or push; unrelated staged changes block it.",
+            "parameters": {"type": "object", "properties": {
+                "branch": {"type": "string"}, "expected_head": {"type": "string"},
+                "files": {"type": "array", "items": {"type": "object", "properties": {
+                    "path": {"type": "string"}, "sha256": {"type": "string"}
+                }, "required": ["path", "sha256"], "additionalProperties": False}}
+            }, "required": ["branch", "expected_head", "files"], "additionalProperties": False},
         },
     },
     {
