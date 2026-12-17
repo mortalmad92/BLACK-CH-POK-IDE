@@ -468,6 +468,12 @@ class MemoryRecallTests(unittest.TestCase):
 
 
 class ContextArchiveSafetyTests(unittest.TestCase):
+    def test_archive_prefix_without_period_is_still_historical(self):
+        from blackchpok_ide.memory_bridge import ARCHIVE_PREFIX, _historical_archive
+        for suffix in ("", ".", " fragment", ": fragment"):
+            self.assertTrue(_historical_archive(ARCHIVE_PREFIX + suffix))
+        self.assertFalse(_historical_archive("Current project fact"))
+
     def test_clipping_never_enlarges_or_mutates_replaced_history(self):
         from pathlib import Path
         from types import SimpleNamespace as NS

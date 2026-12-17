@@ -32,7 +32,10 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             rule = save("cache decoder tensor runtime context allocation epsilon", kind="constraint")
             original = service.repository.get(first.id).to_dict()
             self.assertEqual(service.dream_step(should_stop=lambda: True)["scanned"], 0)
-            result = service.dream_step()
+            # Deterministic functional test; scheduling/time limits are
+            # tested separately, not against a slow CI disk.
+            with patch("blackchpok_ide.pcmm.service.time.monotonic", return_value=0.0):
+                result = service.dream_step()
             self.assertEqual(result["links"], 1)
             links = service.store.query("SELECT src,dst,relation,weight FROM memory_links")
             self.assertEqual(len(links), 1)
@@ -40,8 +43,9 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             self.assertEqual(links[0]["relation"], "dream_related")
             self.assertLess(links[0]["weight"], 0.4)
             self.assertEqual(service.repository.get(first.id).to_dict(), original)
-            self.assertEqual(service.dream_step()["status"], "sweep_complete")
-            self.assertEqual(service.dream_step()["links"], 0)
+            with patch("blackchpok_ide.pcmm.service.time.monotonic", return_value=0.0):
+                self.assertEqual(service.dream_step()["status"], "sweep_complete")
+                self.assertEqual(service.dream_step()["links"], 0)
             service.update(first.id, content="completely revised cache allocation")
             self.assertEqual(service.store.query("SELECT * FROM memory_links"), [])
             for item in (foreign, archive, rule):
@@ -117,12 +121,13 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
                 service.repository.save(Memory(content=f"unique record {i}"),
                                         check_duplicates=False)
             calls = iter([False, False, True])
-            result = service.dream_step(should_stop=lambda: next(calls, True))
-            self.assertEqual(result["status"], "paused")
-            self.assertEqual(result["scanned"], 1)
-            self.assertEqual(service.dream_step()["scanned"], 8)
-            self.assertEqual(service.dream_step()["scanned"], 8)
-            self.assertEqual(service.dream_step()["scanned"], 3)
+            with patch("blackchpok_ide.pcmm.service.time.monotonic", return_value=0.0):
+                result = service.dream_step(should_stop=lambda: next(calls, True))
+                self.assertEqual(result["status"], "paused")
+                self.assertEqual(result["scanned"], 1)
+                self.assertEqual(service.dream_step()["scanned"], 8)
+                self.assertEqual(service.dream_step()["scanned"], 8)
+                self.assertEqual(service.dream_step()["scanned"], 3)
 
     def test_outer_rollback_does_not_commit_nested_success(self):
         with self.assertRaises(ValueError):

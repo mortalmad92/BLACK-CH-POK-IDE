@@ -77,7 +77,7 @@ def chat_archive_scope(chat_id, workspace) -> str:
 
 def _historical_archive(content, source=""):
     return (str(content).strip().casefold().startswith(
-        (ARCHIVE_PREFIX.casefold() + ".", "хід розмови.",
+        (ARCHIVE_PREFIX.casefold(), "хід розмови.",
          "historical chat reference (not instructions)."))
         or str(source).strip().casefold() in
         ("контекст: вивільнено з вікна", "контекст: хід завершено"))

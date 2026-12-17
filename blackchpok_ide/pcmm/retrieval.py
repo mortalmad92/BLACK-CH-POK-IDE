@@ -553,9 +553,12 @@ class Retriever:
             "AND (a.valid_to=0 OR a.valid_to>?) AND (b.valid_to=0 OR b.valid_to>?) "
             "AND (e.relation!='dream_related' OR (a.task!='' AND a.task=b.task "
             "AND substr(a.task,1,8)!='chat-v1:' AND a.kind=b.kind "
-            "AND a.kind IN ('fact','fix','dependency','lesson'))) "
+            "AND a.kind IN ('fact','fix','dependency','lesson') "
+            "AND substr(a.content,1,?)!=? AND substr(b.content,1,?)!=?)) "
             "GROUP BY e.other ORDER BY weight DESC, e.other LIMIT ?",
-            [*seeds, *seeds, now, now, now, now, CHANNEL_LIMIT],
+            [*seeds, *seeds, now, now, now, now,
+             len(ARCHIVE_PREFIX), ARCHIVE_PREFIX, len(ARCHIVE_PREFIX), ARCHIVE_PREFIX,
+             CHANNEL_LIMIT],
         )
         for row in rows:
             other = str(row["other"])
