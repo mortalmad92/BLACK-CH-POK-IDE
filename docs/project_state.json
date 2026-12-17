@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T15:37:04Z",
-  "last_code_sha": "e235826f16700a461d255f9d6f03a568716155df",
-  "source_code_sha": "c6e4c971b530a9aa00bc1f69e72ac129475f0833",
+  "updated_at": "2026-12-17T16:26:11Z",
+  "last_code_sha": "b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170",
+  "source_code_sha": "16af776c5cc8e244c352cd41c76997639ecf764e",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
   "work_branch": "STABLE",
@@ -3476,6 +3476,109 @@
       "skips": null,
       "observed_at": "2026-12-17T15:37:04Z",
       "summary": "New native sizing and RAG workspace regressions await exact-head runtime verification. No acceptance claimed."
+    },
+    {
+      "id": "ci-runtime-16af776",
+      "kind": "ci",
+      "subject_sha": "16af776c5cc8e244c352cd41c76997639ecf764e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50093013003",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Hosted Windows runtime matrix and actual synthetic desktop; not owner hardware",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T15:56:18Z",
+      "summary": "Five runtime matrix jobs passed, including bounded cold history scans, RAG workspace checks, placement and embedding regressions. All 1893 tests (12 skipped), Runtime 974 (9 skipped), separate real AMSI and desktop smoke 2/2. Other workflows not included.",
+      "checks": [
+        {
+          "name": "All",
+          "platform": "Windows",
+          "tests": 1893,
+          "skips": 12
+        },
+        {
+          "name": "Runtime",
+          "platform": "Windows",
+          "tests": 974,
+          "skips": 9
+        },
+        {
+          "name": "Actual WindowsDesktopSmoke",
+          "platform": "Windows",
+          "tests": 2,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "archive-batch-ba552be",
+      "kind": "implementation",
+      "subject_sha": "ba552bec5203a793e1baf5f39b628f82ee48157c",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/ba552bec5203a793e1baf5f39b628f82ee48157c",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published code and authored synthetic regression; no hardware acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T16:26:11Z",
+      "summary": "NEUROMESH native archive embeddings grouped into bounded batches, model tag validated, text transaction retained if vectors fail."
+    },
+    {
+      "id": "idle-unload-b3a7dd9",
+      "kind": "implementation",
+      "subject_sha": "b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published code and authored synthetic regressions; actual GPU release not measured",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T16:26:11Z",
+      "summary": "Idle model release fenced by runtime admission, lifetime and keeper reload locks; stale touch and UI receipts checked, observed unload required."
+    },
+    {
+      "id": "ci-runtime-b3a7dd9-pending",
+      "kind": "ci",
+      "subject_sha": "b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50100806800",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Exact implementation head, pending workflow",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T16:26:11Z",
+      "summary": "New archive batching and idle release regressions await runtime matrix. No acceptance claimed."
     }
   ],
   "requirements": [
@@ -3513,7 +3616,10 @@
         "review-restore-7c50",
         "merge-pr29",
         "ci-source-f436",
-        "ci-snapshot-a3a9"
+        "ci-snapshot-a3a9",
+        "ci-runtime-16af776",
+        "idle-unload-b3a7dd9",
+        "ci-runtime-b3a7dd9-pending"
       ]
     },
     {
@@ -3533,7 +3639,10 @@
       "evidence_ids": [
         "ci-amsi-c6e4c97",
         "rag-workspace-e235826",
-        "ci-runtime-e235826-pending"
+        "ci-runtime-e235826-pending",
+        "ci-runtime-16af776",
+        "archive-batch-ba552be",
+        "ci-runtime-b3a7dd9-pending"
       ]
     },
     {
@@ -3552,7 +3661,11 @@
         "ci-amsi-c6e4c97",
         "native-auto-context-6ffeee3",
         "rag-workspace-e235826",
-        "ci-runtime-e235826-pending"
+        "ci-runtime-e235826-pending",
+        "ci-runtime-16af776",
+        "archive-batch-ba552be",
+        "idle-unload-b3a7dd9",
+        "ci-runtime-b3a7dd9-pending"
       ]
     },
     {
@@ -3620,7 +3733,8 @@
       "integration": "published",
       "acceptance": "open",
       "evidence_ids": [
-        "ci-amsi-c6e4c97"
+        "ci-amsi-c6e4c97",
+        "ci-runtime-16af776"
       ]
     },
     {
@@ -3982,7 +4096,11 @@
         "ci-amsi-c6e4c97",
         "native-auto-context-6ffeee3",
         "rag-workspace-e235826",
-        "ci-runtime-e235826-pending"
+        "ci-runtime-e235826-pending",
+        "ci-runtime-16af776",
+        "archive-batch-ba552be",
+        "idle-unload-b3a7dd9",
+        "ci-runtime-b3a7dd9-pending"
       ]
     }
   ],
@@ -4022,7 +4140,11 @@
         "ci-amsi-c6e4c97",
         "native-auto-context-6ffeee3",
         "rag-workspace-e235826",
-        "ci-runtime-e235826-pending"
+        "ci-runtime-e235826-pending",
+        "ci-runtime-16af776",
+        "archive-batch-ba552be",
+        "idle-unload-b3a7dd9",
+        "ci-runtime-b3a7dd9-pending"
       ]
     },
     {
@@ -4607,14 +4729,18 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify automatic native context sizing and workspace-bound RAG at e235826. Continue bounded encrypted transcript retrieval, per-chat/project memory provenance, safe idle KV/RAM/VRAM lifecycle; prove 16k/32k rollovers, early facts, changed decisions, crash/restart and actual hardware measurements. No wallet/Chain dependencies.",
-      "blocker": "Physical local model/GPU resource and long-chat acceptance unavailable here; exact new CI pending.",
+      "next_action": "Verify native archive batching and idle unload fencing; test repeated 16k/32k rollovers, early facts, changed decisions, crash/restart, exact chat/project boundaries and actual RAM/VRAM measurements. Evaluate separate embedding context only with measured allocation budget; no wallet/Chain dependency.",
+      "blocker": "Actual local model/GPU and long-chat resource measurements unavailable here; latest CI pending.",
       "evidence_ids": [
         "local-transcript-c2b0d70",
         "ci-amsi-c6e4c97",
         "native-auto-context-6ffeee3",
         "rag-workspace-e235826",
-        "ci-runtime-e235826-pending"
+        "ci-runtime-e235826-pending",
+        "ci-runtime-16af776",
+        "archive-batch-ba552be",
+        "idle-unload-b3a7dd9",
+        "ci-runtime-b3a7dd9-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/model_verify.py",
@@ -4625,7 +4751,12 @@
         "rag_engine.py",
         "blackchpok_ide/main_window.py",
         "tests/test_native_memory_prediction.py",
-        "tests/test_context_policy.py"
+        "tests/test_context_policy.py",
+        "blackchpok_ide/native/embeddings.py",
+        "blackchpok_ide/pcmm/service.py",
+        "tests/test_pcmm_durability.py",
+        "blackchpok_ide/native/api.py",
+        "blackchpok_ide/power.py"
       ]
     },
     {
@@ -5165,8 +5296,8 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Verify exact-head runtime CI and new RAG/auto-context regressions. Hosted WindowsDesktopSmoke and actual AMSI now pass on c6e4c97; preserve Guardian fail-closed behavior. Continue real local tool discovery, point edit, chat stream/final/history, cancel/restart/queue and the same-phase NEUROMESH/cache acceptance before wallet/Chain/subagents.",
-      "blocker": "Hosted CI AMSI blocker resolved on c6e4c97. Owner Windows/Xlite scanner availability, local model/GPU and cross-platform physical session not verified; exact latest CI pending. No phase acceptance.",
+      "next_action": "Verify b3a7dd9 exact-head regression CI. Hosted AMSI and WindowsDesktopSmoke passed again at 16af776. Continue real local tool discovery, point edit, chat streaming/history, cancel/restart/queue and same-phase long-chat/cache acceptance before wallet/Chain/subagents.",
+      "blocker": "Hosted AMSI resolved. Owner Windows/Xlite, local model/GPU and cross-platform physical acceptance not verified; latest runtime CI pending.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
         "native-tool-recovery-5f40a13",
@@ -5175,7 +5306,10 @@
         "chat-regression-581dc04",
         "health-e447eda",
         "ci-amsi-c6e4c97",
-        "ci-runtime-e235826-pending"
+        "ci-runtime-e235826-pending",
+        "ci-runtime-16af776",
+        "idle-unload-b3a7dd9",
+        "ci-runtime-b3a7dd9-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/llm_client.py",
@@ -5416,10 +5550,24 @@
         "tests/test_context_policy.py"
       ],
       "note": "6ffeee3 and e235826: resource estimation and RAG workspace boundaries published; new tests await exact CI. Real GPU/long-chat and full chat/project isolation not accepted."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/native/embeddings.py",
+        "blackchpok_ide/pcmm/service.py",
+        "tests/test_pcmm_durability.py",
+        "blackchpok_ide/native/api.py",
+        "blackchpok_ide/power.py",
+        "blackchpok_ide/main_window.py",
+        "tests/test_model_readiness.py"
+      ],
+      "note": "ba552be and b3a7dd9: bounded archive embedding batches and idle native model release fencing published; regression CI pending. Physical resource release/reload and long-chat acceptance remain open."
     }
   ],
   "coordination": {
-    "expected_ref": "e235826f16700a461d255f9d6f03a568716155df",
+    "expected_ref": "b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -5842,15 +5990,15 @@
     "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "c6e4c971b530a9aa00bc1f69e72ac129475f0833",
-    "observed_at": "2026-12-17T15:27:04Z",
+    "subject_sha": "16af776c5cc8e244c352cd41c76997639ecf764e",
+    "observed_at": "2026-12-17T15:56:18Z",
     "successful_jobs": 5,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
     "pending_jobs": 0,
     "evidence_ids": [
-      "ci-amsi-c6e4c97"
+      "ci-runtime-16af776"
     ],
-    "note": "Historical Agent runtime verification matrix only: actual AMSI/UIA passed. Other workflows and newer product head e235826 are not fully verified. Exact-head runtime run 50090395357 pending; owner Windows/Xlite, real local model, GPU and cross-platform physical acceptance remain open."
+    "note": "Historical Agent runtime matrix only; hosted AMSI and native UIA verified again. Other workflows and latest b3a7dd9 not fully verified. Physical GPU/long-chat acceptance and owner Windows/Xlite scanner availability remain open."
   }
 }
