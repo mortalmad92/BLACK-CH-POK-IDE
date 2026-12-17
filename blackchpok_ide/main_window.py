@@ -4805,7 +4805,10 @@ class BlackChpokIDE(tk.Tk):
         self._pending_workspace = ""
         from .polyglot_live import clear_polyglot_selection
         clear_polyglot_selection()
-        self.chat_store.set_active(chat_id)
+        if not self.chat_store.set_active(chat_id):
+            self.set_status("Не вдалось відновити історію чату.")
+            return
+        self.chat_store.release_inactive_messages()
         self._close_project_gate()
         self._hide_welcome()          # оверлей стартового екрана ховаємо
         self.chat.show_history(chat.messages)

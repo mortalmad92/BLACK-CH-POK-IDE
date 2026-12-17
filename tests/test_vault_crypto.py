@@ -208,6 +208,66 @@ class VaultCryptoTests(unittest.TestCase):
             self.assertFalse(denied._save_sync())
             self.assertEqual(path.read_bytes(), damaged)
 
+    def test_cold_inactive_history_releases_ram_and_reuses_pages(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_INCREMENTAL_ROWS", 4):
+                store = chats.ChatStore(path, wallet_storage=wallet,
+                                        incremental_history=True, cold_history=True)
+                old = store.create("old")
+                store.append_many(old.id, [("user", f"old {i}") for i in range(10)])
+                active = store.create("active")
+                store.append("user", "active")
+                self.assertTrue(store.flush())
+                original = dict(store._incremental_slots)
+                self.assertEqual(store.release_inactive_messages(), 10)
+                self.assertIsInstance(old.messages, chats._ColdTranscript)
+                self.assertIsNone(old.messages._cache)
+                self.assertEqual(old.message_count, 10)
+                self.assertEqual([m.text for m in store.history_page(old.id, limit=3)[0]],
+                                 ["old 7", "old 8", "old 9"])
+                self.assertEqual(len(old.messages._cache[1]), 2)
+                self.assertIn("old 0", store.export_markdown(old.id))
+                self.assertIn(old, store.search("old 5"))
+                with patch.object(store, "read_committed_page", side_effect=AssertionError("cold hydration during save")):
+                    store.append("assistant", "next")
+                    self.assertTrue(store.flush())
+                self.assertEqual(store._incremental_slots[old.id + ":0"], original[old.id + ":0"])
+                restored = chats.ChatStore(path, wallet_storage=wallet, cold_history=True)
+                self.assertIsInstance(restored.get(old.id).messages, chats._ColdTranscript)
+                self.assertIsInstance(restored.active().messages, list)
+                self.assertTrue(restored.set_active(old.id))
+                self.assertIsInstance(restored.active().messages, list)
+                self.assertEqual(restored.active().messages[0].text, "old 0")
+                self.assertEqual(restored.release_inactive_messages(), 2)
+                self.assertTrue(restored.flush())
+                self.assertTrue(restored.clear_messages(active.id))
+                self.assertTrue(restored.flush())
+                self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).get(active.id).messages, [])
+
+    def test_cold_release_refuses_uncommitted_transcript(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            store = chats.ChatStore(path, wallet_storage=wallet,
+                                    incremental_history=True, cold_history=True)
+            old = store.create("old")
+            store.append("user", "original")
+            store.create("active")
+            self.assertTrue(store.flush())
+            old.add("assistant", "not committed")
+            self.assertEqual(store.release_inactive_messages(), 0)
+            self.assertIsInstance(old.messages, list)
+            self.assertEqual(old.messages[-1].text, "not committed")
+            store.save()
+            self.assertTrue(store.flush())
+            self.assertEqual(store.release_inactive_messages(), 2)
+
     def test_snapshot_writer_detects_newer_generation_before_migration(self):
         from blackchpok_ide import chat_store as chats
         with TemporaryDirectory() as folder:
