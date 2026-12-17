@@ -462,6 +462,37 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         self.assertIn("m-one",tools.call("memory_recall",{"id":"m-one"}))
         service.recall.assert_called_once_with("m-one")
 
+    def test_model_memory_tools_cannot_read_or_modify_foreign_archives(self):
+        from blackchpok_ide.memory_bridge import chat_archive_scope
+        from blackchpok_ide.pcmm.service import Neuromesh, ARCHIVE_PREFIX
+        from blackchpok_ide.pcmm.tools import MemoryTools, memory_tool_scope
+        owner = chat_archive_scope("chat-a", self.path.parent)
+        foreign = chat_archive_scope("chat-b", self.path.parent)
+        with closing(Neuromesh(self.path.with_name("tool-scope.db"))) as service:
+            first = service.archive_many([ARCHIVE_PREFIX + ". migration alpha fixture"], task=owner)[0]["memory"]
+            second = service.archive_many([ARCHIVE_PREFIX + ". migration beta fixture"], task=foreign)[0]["memory"]
+            service.remember("migration shared fixture", kind="fact", with_vector=False)
+            tools = MemoryTools(service)
+            args = {"query": "migration"}
+            self.assertNotIn("alpha fixture", tools.call("memory_search", args))
+            self.assertNotIn("beta fixture", tools.call("memory_search", args))
+            with memory_tool_scope(owner):
+                report = tools.call("memory_search", args)
+                self.assertIn("alpha fixture", report)
+                self.assertIn("shared fixture", report)
+                self.assertNotIn("beta fixture", report)
+                self.assertIn("alpha fixture", tools.call("memory_recall", {"memory_id": first["id"]}))
+                for name in ("memory_recall", "memory_explain", "memory_update", "memory_verify"):
+                    self.assertTrue(tools.call(name, {"memory_id": second["id"]}).startswith("✗"))
+                self.assertTrue(tools.call("memory_update", {"memory_id": first["id"],
+                                    "content": "rewritten fixture"}).startswith("✗"))
+                self.assertTrue(tools.call("memory_store", {"content": "forged fixture",
+                                    "task": foreign}).startswith("✗"))
+                self.assertNotIn("beta fixture", tools.call("memory_search",
+                                 {"query": "migration", "task": foreign}))
+            self.assertNotIn("alpha fixture", tools.call("memory_search", args))
+            self.assertIn("alpha fixture", service.recall(first["id"])["memory"]["content"])
+
     def test_memory_tool_history_contains_malformed_file_metadata(self):
         from unittest.mock import Mock
         from blackchpok_ide.pcmm.tools import MemoryTools

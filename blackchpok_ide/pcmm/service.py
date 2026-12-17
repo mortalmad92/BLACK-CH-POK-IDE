@@ -368,6 +368,41 @@ class Neuromesh:
             "count": len(hits),
         }
 
+    def agent_memory_allowed(self, memory_id: str, scope: str, *, mutate: bool = False) -> bool:
+        from ..memory_bridge import _historical_archive
+        memory = self.repository.get(memory_id)
+        if memory is None:
+            return False
+        archival = (_historical_archive(memory.content, memory.source)
+                    or memory.task.startswith("chat-v1:"))
+        return not archival or (not mutate and bool(scope) and memory.task == scope)
+
+    def agent_search(self, query: str, *, limit: int = 12,
+                     kinds: Sequence[str] | None = None, task: str = "",
+                     archive_scope: str = "") -> dict[str, Any]:
+        """Model-facing knowledge and separately owner-filtered historical retrieval."""
+        from ..memory_bridge import _historical_archive
+        limit = max(1, min(500, int(limit)))
+        with self._lock:
+            # Task records are not trusted facts. Reserve their historical
+            # retrieval for the exact-owner lexical channel.
+            knowledge = tuple(kind for kind in (kinds or KINDS) if kind != "task")
+            result = (self.search(query, limit=limit, kinds=knowledge, task=task)
+                      if knowledge else {"query": query, "policy": "same-chat lexical",
+                                         "weights": {}, "hits": [], "count": 0})
+            hits = [hit for hit in result["hits"]
+                    if not _historical_archive(hit["memory"]["content"], hit["memory"]["source"])
+                    and not hit["memory"]["task"].startswith("chat-v1:")]
+            if archive_scope and (not kinds or "task" in kinds):
+                episodes = self.retriever.chat_archive(query, archive_scope, limit=min(4, limit))
+                # Reserve one place even in a full knowledge result.
+                if episodes:
+                    count = min(len(episodes), limit)
+                    hits = hits[:limit-count] + [hit.to_dict() for hit in episodes[:count]]
+            result["hits"] = hits[:limit]
+            result["count"] = len(result["hits"])
+            return result
+
     def recall(self, memory_id: str) -> dict[str, Any] | None:
         memory = self.repository.get(memory_id)
         if memory is None:

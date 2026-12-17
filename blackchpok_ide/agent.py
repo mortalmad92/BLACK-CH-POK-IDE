@@ -4790,7 +4790,16 @@ class AgentRunner:
                 in self._completion_requirements()):
             read_before = file_evidence.snapshot(
                 self.workspace, read_path, max_bytes=agent_runtime.MAX_VALIDATION_BYTES)
-        if approved_command is None:
+        if name.startswith("memory_") and approved_command is None:
+            from .pcmm.tools import memory_tool_scope
+            from .transcript_recall import local_endpoint
+            selection = getattr(self, "_turn_runtime_selection", None)
+            scope = (memory_bridge.chat_archive_scope(
+                getattr(self, "_project_chat_id", ""), getattr(self, "_project_workspace", None))
+                if local_endpoint(getattr(selection, "base_url", "")) else "")
+            with memory_tool_scope(scope):
+                result = self.registry.call(name, data)
+        elif approved_command is None:
             result = self.registry.call(name, data)
         else:
             result = self.registry.call(name, data, approved_command=approved_command)

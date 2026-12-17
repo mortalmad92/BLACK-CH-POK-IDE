@@ -35,10 +35,39 @@ from __future__ import annotations
 import json
 import logging
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
+from ..memory_bridge import _historical_archive
+
 LOG = logging.getLogger("blackchpok.pcmm.tools")
+
+# Host-only authority, never a field in model-supplied tool arguments.
+_ARCHIVE_SCOPE = ContextVar("memory_tool_archive_scope", default="")
+
+
+@contextmanager
+def memory_tool_scope(scope: str):
+    token = _ARCHIVE_SCOPE.set(scope if isinstance(scope, str) else "")
+    try:
+        yield
+    finally:
+        _ARCHIVE_SCOPE.reset(token)
+
+
+def _archival(item):
+    return (isinstance(item, dict) and
+            (_historical_archive(item.get("content", ""), item.get("source", ""))
+             or str(item.get("task", "")).startswith("chat-v1:")))
+
+
+def _visible(item):
+    if not isinstance(item, dict):
+        return False
+    return (not _archival(item) or bool(_ARCHIVE_SCOPE.get()
+            and item.get("task") == _ARCHIVE_SCOPE.get()))
 
 #: Скільки результатів віддаємо в тексті (решта — у структурі).
 TEXT_LIMIT = 6
@@ -499,12 +528,30 @@ class MemoryTools:
             return f"✗ {type(exc).__name__}: {exc}"
 
     # ── окремі операції ───────────────────────────────────────────────────
+    def _native_service(self):
+        from .service import Neuromesh
+        return isinstance(self.service, Neuromesh)
+
+    def _archive_read_allowed(self, memory_id):
+        # Native service checks ownership before reading any related records.
+        return (not self._native_service()
+                or self.service.agent_memory_allowed(memory_id, _ARCHIVE_SCOPE.get()))
+
+    def _archive_write_allowed(self, memory_id):
+        # Historical evidence is immutable through model-facing tools.
+        return (not self._native_service()
+                or self.service.agent_memory_allowed(memory_id, "", mutate=True))
+
     def search(self, query: str, limit: int = 8, kind: str = "",
                task: str = "") -> str:
         kinds = [kind] if kind else None
-        data = self.service.search(query, limit=max(1, int(limit)), kinds=kinds,
-                                   task=task)
-        hits = data.get("hits") or []
+        if self._native_service():
+            data = self.service.agent_search(query, limit=max(1, int(limit)), kinds=kinds,
+                                             task=task, archive_scope=_ARCHIVE_SCOPE.get())
+        else:
+            data = self.service.search(query, limit=max(1, int(limit)), kinds=kinds, task=task)
+        hits = [hit for hit in (data.get("hits") or [])
+                if isinstance(hit, dict) and _visible(hit.get("memory"))]
         if not hits:
             return f"Пам'ять: нічого не знайдено за запитом «{_snippet(query, 80)}»."
         lines = [f"Знайдено {len(hits)} (політика: {data.get('policy', '')}):"]
@@ -520,7 +567,11 @@ class MemoryTools:
     def recall(self, memory_id: str = "") -> str:
         if not (memory_id or "").strip():
             return self.search("", limit=5)
+        if not self._archive_read_allowed(memory_id):
+            return "✗ Спогад недоступний у цьому чаті."
         data = self.service.recall(memory_id)
+        if data and not _visible(data.get("memory")):
+            return "✗ Спогад недоступний у цьому чаті."
         if not data:
             return f"Точний ID {memory_id} не знайдено. Ось актуальна історія:\n{self.task_history(limit=5)}\n{self.search(memory_id, limit=5)}"
         memory = data["memory"]
@@ -530,6 +581,10 @@ class MemoryTools:
             memory["content"][:1200],
         ]
         links = data.get("links") or {}
+        if self._native_service():
+            links = {direction: [item for item in links.get(direction, [])
+                                if self._archive_read_allowed(item.get("other", ""))]
+                     for direction in ("out", "in")}
         if links.get("out") or links.get("in"):
             lines.append("Зв'язки:")
             for item in links.get("out", []):
@@ -537,6 +592,8 @@ class MemoryTools:
             for item in links.get("in", []):
                 lines.append(f"  ← {item['relation']} ← {item['other']} ({item['weight']})")
         neighbours = data.get("neighbours") or {}
+        if self._native_service():
+            neighbours = {key: value for key, value in neighbours.items() if _visible(value)}
         if neighbours:
             lines.append(f"Сусіди в графі: {len(neighbours)}")
         versions = data.get("versions") or []
@@ -547,6 +604,8 @@ class MemoryTools:
     def store(self, content: str, kind: str = "fact", source: str = "",
               confidence: float = 0.7, files: Sequence[str] | None = None,
               task: str = "", tags: Sequence[str] | None = None) -> str:
+        if _archival({"content": content, "source": source, "task": task}):
+            return "✗ Архів історії створює лише внутрішній механізм чату."
         outcome = self.service.remember(
             content, kind=kind or "fact", source=source,
             provenance=source, confidence=float(confidence),
@@ -564,6 +623,8 @@ class MemoryTools:
 
     def link(self, src: str, dst: str, relation: str = "related",
              weight: float = 0.6) -> str:
+        if not self._archive_write_allowed(src) or not self._archive_write_allowed(dst):
+            return "✗ Архів історії не можна змінити через інструмент."
         ok = self.service.link(src, dst, relation, float(weight))
         if not ok:
             return f"✗ Не вдалось зв'язати {src} → {dst}."
@@ -571,6 +632,8 @@ class MemoryTools:
 
     def update(self, memory_id: str, content: str = "",
                confidence: float | None = None, reason: str = "") -> str:
+        if not self._archive_write_allowed(memory_id) or _historical_archive(content):
+            return "✗ Архів історії не можна змінити через інструмент."
         updated = self.service.update(memory_id, content=content,
                                       confidence=confidence, reason=reason)
         if updated is None:
@@ -580,6 +643,8 @@ class MemoryTools:
 
     def verify(self, memory_id: str, confidence: float | None = None,
                note: str = "") -> str:
+        if not self._archive_write_allowed(memory_id):
+            return "✗ Архів історії не можна змінити через інструмент."
         updated = self.service.verify(memory_id, confidence=confidence, note=note)
         if updated is None:
             return f"✗ Спогад {memory_id} не знайдено."
@@ -587,7 +652,11 @@ class MemoryTools:
                 f"{updated['confidence']:.2f}.")
 
     def explain(self, memory_id: str) -> str:
+        if not self._archive_read_allowed(memory_id):
+            return "✗ Спогад недоступний у цьому чаті."
         data = self.service.explain(memory_id)
+        if data and not _visible(data.get("memory")):
+            return "✗ Спогад недоступний у цьому чаті."
         if not data:
             return f"✗ Спогад {memory_id} не знайдено."
         memory = data["memory"]
@@ -606,7 +675,8 @@ class MemoryTools:
     def predict(self, files: Sequence[str] | None = None, task: str = "",
                 query: str = "") -> str:
         data = self.service.predict(current_files=files or [], task=task, query=query)
-        memories = data.get("memories") or []
+        memories = [item for item in (data.get("memories") or [])
+                    if isinstance(item, dict) and _visible(item.get("memory"))]
         lines = [f"Прогноз (впевненість {data.get('confidence', 0)}): "
                  f"{data.get('reason') or 'сигналів мало'}"]
         if data.get("prediction_id"):
@@ -626,8 +696,9 @@ class MemoryTools:
 
     def project_context(self, query: str, window: int = 8192, task: str = "",
                         files: Sequence[str] | None = None) -> str:
+        owner = {"archive_scope": _ARCHIVE_SCOPE.get()} if self._native_service() else {}
         bundle = self.service.project_context(query=query, window=int(window),
-                                             task=task, files=files or [])
+                                             task=task, files=files or [], **owner)
         lines = [
             f"Контекст із пам'яті: {bundle.report.used}/{bundle.report.budget} токенів "
             f"({'-точно' if bundle.report.exact else '-оцінка'}), "
@@ -687,6 +758,8 @@ class MemoryTools:
                 f"Бекапів: {len(backups)}.")
 
     def feedback(self, memory_id: str, useful: bool, note: str = "") -> str:
+        if not self._archive_write_allowed(memory_id):
+            return "✗ Архів історії не можна змінити через інструмент."
         data = self.service.feedback(memory_id, useful=bool(useful), note=note)
         if not data.get("ok"):
             return f"✗ Спогад {memory_id} не знайдено."
