@@ -472,7 +472,10 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             first = service.archive_many([ARCHIVE_PREFIX + ". migration alpha fixture"], task=owner)[0]["memory"]
             second = service.archive_many([ARCHIVE_PREFIX + ". migration beta fixture"], task=foreign)[0]["memory"]
             service.remember("migration shared fixture", kind="fact", with_vector=False)
+            service.remember("migration ordinary task fixture", kind="task", with_vector=False)
             tools = MemoryTools(service)
+            self.assertIn("ordinary task fixture", tools.call("memory_search",
+                          {"query": "migration", "kind": "task"}))
             args = {"query": "migration"}
             self.assertNotIn("alpha fixture", tools.call("memory_search", args))
             self.assertNotIn("beta fixture", tools.call("memory_search", args))
@@ -550,6 +553,18 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
                 with self.assertRaises(StoreError):
                     service.archive_many([first, second], task="chat-c")
             self.assertEqual(service.repository.count(), 3)
+
+    def test_agent_knowledge_search_preserves_task_when_archives_saturate_candidates(self):
+        from blackchpok_ide.pcmm.service import Neuromesh, ARCHIVE_PREFIX
+        from blackchpok_ide.memory_bridge import chat_archive_scope
+        with closing(Neuromesh(self.path.with_name("knowledge-saturation.db"))) as service:
+            owner = chat_archive_scope("other", self.path.parent)
+            for i in range(70):
+                service.archive_many([ARCHIVE_PREFIX + f". migration migration {i}"], task=owner)
+            service.remember("migration ordinary task fixture", kind="task", with_vector=False)
+            result = service.agent_search("migration", kinds=["task"], limit=1)
+            self.assertEqual(result["count"], 1)
+            self.assertEqual(result["hits"][0]["memory"]["content"], "migration ordinary task fixture")
 
     def test_same_chat_archive_recall_fences_owner_before_ranking(self):
         from blackchpok_ide.memory_bridge import MemoryBridge, chat_archive_scope

@@ -384,12 +384,14 @@ class Neuromesh:
         from ..memory_bridge import _historical_archive
         limit = max(1, min(500, int(limit)))
         with self._lock:
-            # Task records are not trusted facts. Reserve their historical
-            # retrieval for the exact-owner lexical channel.
-            knowledge = tuple(kind for kind in (kinds or KINDS) if kind != "task")
-            result = (self.search(query, limit=limit, kinds=knowledge, task=task)
-                      if knowledge else {"query": query, "policy": "same-chat lexical",
-                                         "weights": {}, "hits": [], "count": 0})
+            # Exclude archives before candidate selection without hiding
+            # ordinary task records from the model.
+            policy = choose_policy(query, vectors_ready=self.retriever.vectors_ready, limit=limit)
+            knowledge = self.retriever.search(query, limit=limit, kinds=kinds, task=task,
+                                              policy=policy, exclude_archives=True)
+            result = {"query": query, "policy": policy.describe(),
+                      "weights": {key: round(value, 3) for key, value in policy.weights.items()},
+                      "hits": [hit.to_dict() for hit in knowledge], "count": len(knowledge)}
             hits = [hit for hit in result["hits"]
                     if not _historical_archive(hit["memory"]["content"], hit["memory"]["source"])
                     and not hit["memory"]["task"].startswith("chat-v1:")]

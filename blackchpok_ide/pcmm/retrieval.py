@@ -39,6 +39,25 @@ from typing import Any, Iterable, Sequence
 from ..native.embeddings import encode_tagged_one, _valid_vector
 from .models import KIND_WEIGHT, Memory, tokens_of
 from .repository import ARCHIVE_PREFIX, MemoryRepository
+from ..memory_bridge import _historical_archive
+
+
+def _archive_record(memory):
+    return memory.task.startswith("chat-v1:") or _historical_archive(memory.content, memory.source)
+
+
+def _knowledge_filter(alias=""):
+    # Canonical archives are excluded before bounded candidate selection.
+    # Python checks legacy variants again before graph expansion and output.
+    return (
+        f" AND substr({alias}task,1,8) != 'chat-v1:'"
+        f" AND substr({alias}content,1,?) != ?"
+        f" AND substr({alias}content,1,?) != ?"
+        f" AND {alias}source NOT IN (?,?)",
+        (len(ARCHIVE_PREFIX), ARCHIVE_PREFIX,
+         len("Хід розмови."), "Хід розмови.",
+         "Контекст: вивільнено з вікна", "Контекст: хід завершено")
+    )
 
 LOG = logging.getLogger("blackchpok.pcmm.retrieval")
 
@@ -184,7 +203,7 @@ class Retriever:
     def search(self, query: str, *, limit: int = 12, kinds: Sequence[str] | None = None,
                task: str = "", files: Sequence[str] | None = None,
                policy: SearchPolicy | None = None,
-               activate: bool = True) -> list[Hit]:
+               activate: bool = True, exclude_archives: bool = False) -> list[Hit]:
         """Знайти релевантні спогади."""
         self._stats["searches"] += 1
         text = (query or "").strip()
@@ -196,12 +215,18 @@ class Retriever:
         candidates: dict[str, dict[str, float]] = {}
         memories: dict[str, Memory] = {}
 
+        scope = {"exclude_archives": True} if exclude_archives else {}
         if chosen.lexical:
             self._stats["lexical_used"] += 1
-            self._lexical(text, kinds, candidates, memories)
+            self._lexical(text, kinds, candidates, memories, **scope)
         if chosen.semantic and self.embedder is not None:
             self._stats["semantic_used"] += 1
-            self._semantic(text, kinds, candidates, memories)
+            self._semantic(text, kinds, candidates, memories, **scope)
+        if exclude_archives:
+            for identifier in list(memories):
+                if _archive_record(memories[identifier]):
+                    memories.pop(identifier)
+                    candidates.pop(identifier, None)
         if chosen.graph:
             self._graph(candidates, memories)
         if files:
@@ -216,6 +241,8 @@ class Retriever:
             if memory is None or not memory.is_active:
                 continue
             if kinds and memory.kind not in kinds:
+                continue
+            if exclude_archives and _archive_record(memory):
                 continue
             foreign_task = bool(task and memory.task and memory.task != task)
             channels["temporal"] = self._temporal(memory, now) if chosen.temporal else 0.0
@@ -243,7 +270,8 @@ class Retriever:
     # ── канали ────────────────────────────────────────────────────────────
     def _lexical(self, query: str, kinds: Sequence[str] | None,
                  candidates: dict[str, dict[str, float]],
-                 memories: dict[str, Memory], *, archive_scope: str = "") -> None:
+                 memories: dict[str, Memory], *, archive_scope: str = "",
+                 exclude_archives: bool = False) -> None:
         """BM25 через FTS5; у разі відсутності — підрахунок збігів."""
         terms = [term for term in tokens_of(query)][:24]
         if not terms:
@@ -270,6 +298,10 @@ class Retriever:
             filters += " AND m.task = ? AND substr(m.content,1,?) = ?"
             prefix = ARCHIVE_PREFIX + ". "
             args.extend((archive_scope, len(prefix), prefix))
+        elif exclude_archives:
+            clause, params = _knowledge_filter("m.")
+            filters += clause
+            args.extend(params)
         try:
             rows = self.store.query(
                 """
@@ -283,8 +315,9 @@ class Retriever:
         except sqlite3.Error as exc:
             LOG.debug("FTS-пошук не вдався (%s) — беру підрахунок збігів", exc)
         if not rows:
-            rows = (self._lexical_fallback(terms, kinds, archive_scope=archive_scope)
-                    if archive_scope else self._lexical_fallback(terms, kinds))
+            options = ({"archive_scope": archive_scope} if archive_scope else
+                       {"exclude_archives": True} if exclude_archives else {})
+            rows = self._lexical_fallback(terms, kinds, **options)
         if not rows:
             return
         # BM25 у SQLite від'ємний і менший = кращий — нормалізуємо в 0..1.
@@ -317,7 +350,7 @@ class Retriever:
 
     def _lexical_fallback(self, terms: list[str],
                           kinds: Sequence[str] | None = None, *,
-                          archive_scope: str = "") -> list[sqlite3.Row]:
+                          archive_scope: str = "", exclude_archives: bool = False) -> list[sqlite3.Row]:
         stamp = time.time()
         filters = " AND kind IN (" + ",".join("?" for _ in kinds) + ")" if kinds else ""
         args = list(kinds or ())
@@ -325,6 +358,10 @@ class Retriever:
             prefix = ARCHIVE_PREFIX + ". "
             filters += " AND task = ? AND substr(content,1,?) = ?"
             args.extend((archive_scope, len(prefix), prefix))
+        elif exclude_archives:
+            clause, params = _knowledge_filter()
+            filters += clause
+            args.extend(params)
         rows = self.store.query(
             "SELECT * FROM memories WHERE superseded_by = '' "
             "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?)" + filters +
@@ -346,7 +383,7 @@ class Retriever:
 
     def _semantic(self, query: str, kinds: Sequence[str] | None,
                   candidates: dict[str, dict[str, float]],
-                  memories: dict[str, Memory]) -> None:
+                  memories: dict[str, Memory], *, exclude_archives: bool = False) -> None:
         """Векторний канал — ЛИШЕ у просторі поточної embedding-моделі.
 
         ── ЧОМУ ФІЛЬТР ЗА МОДЕЛЛЮ КРИТИЧНИЙ (перевірено 21.11.2026) ───────
@@ -369,6 +406,11 @@ class Retriever:
         # decoding an embedding query (and destroying shared native KV).
         stamp = time.time()
         filters = " AND kind IN (" + ",".join("?" for _ in kinds) + ")" if kinds else ""
+        args = list(kinds or ())
+        if exclude_archives:
+            clause, params = _knowledge_filter()
+            filters += clause
+            args.extend(params)
         try:
             expected_tag = getattr(embedder, "model_tag", "")
             if not isinstance(expected_tag, str) or not expected_tag or expected_tag == "none":
@@ -377,7 +419,7 @@ class Retriever:
                 "SELECT 1 FROM memories WHERE embedding != '' AND superseded_by = '' "
                 "AND embed_model = ? AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
                 "AND length(CAST(embedding AS BLOB)) <= ?" + filters + " LIMIT 1",
-                (expected_tag, stamp, stamp, MAX_VECTOR_BYTES, *(kinds or ())))
+                (expected_tag, stamp, stamp, MAX_VECTOR_BYTES, *args))
             if eligible is None:
                 return
             query_vector, tag = encode_tagged_one(embedder, query)
@@ -401,7 +443,7 @@ class Retriever:
             "WHERE embedding != '' AND superseded_by = '' AND embed_model = ? "
             "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
             "AND length(CAST(embedding AS BLOB)) <= ?" + filters)
-        params = (tag, stamp, stamp, MAX_VECTOR_BYTES, *(kinds or ()))
+        params = (tag, stamp, stamp, MAX_VECTOR_BYTES, *args)
         scored = []
         seen = set()
         scanned = consumed = 0
