@@ -712,7 +712,7 @@ class AgentSession:
         self.context_limit: int = 0
         #: Виклик перед тим, як старий блок історії зникає з вікна.
         #: Раннер передає його в NEUROMESH, щоб зміст не губився.
-        self.on_evict: Optional[Callable[[list[dict[str, Any]]], None]] = None
+        self.on_evict: Optional[Callable[[list[dict[str, Any]]], bool]] = None
         #: Готовий блок хроніки довгого чату (його ставить раннер).
         #:
         #: Саме ГОТОВИЙ ТЕКСТ, а не об'єкт хроніки: сесія не мусить знати,
@@ -1069,19 +1069,21 @@ class AgentSession:
         if not end:
             return 0
         dropped=self.messages[:end]
+        if not self._notify_evict(dropped):
+            return 0
         del self.messages[:end]
-        self._notify_evict(dropped)
         return sum(len(str(item.get("content") or "")) for item in dropped) or 1
 
-    def _notify_evict(self, messages: list[dict[str, Any]]) -> None:
-        """Віддати викинутий блок у довгострокову пам'ять, якщо її підключено."""
+    def _notify_evict(self, messages: list[dict[str, Any]]) -> bool:
+        """Require an archive acknowledgement when an archive is configured."""
         hook = getattr(self, "on_evict", None)
         if not callable(hook) or not messages:
-            return
+            return True  # standalone sessions without an archive are ephemeral
         try:
-            hook([self._history_entry(item) for item in messages if isinstance(item,dict)])
-        except Exception:  # noqa: BLE001 - підрізання не має падати через пам'ять
-            LOG.debug("Вивільнений контекст не збережено", exc_info=True)
+            return hook([self._history_entry(item) for item in messages if isinstance(item,dict)]) is True
+        except Exception:
+            LOG.warning("Вивільнений контекст не збережено", exc_info=True)
+            return False
 
     def _fit_into_window(self) -> None:
         """Гарантувати, що запит (промпт + схеми + історія) вміщається у вікно.
@@ -1160,6 +1162,12 @@ class AgentSession:
                 continue
             share = self._tokens_in(body)
             if share <= budget:
+                continue
+            # Never silently truncate the user's actual request. The final
+            # request budget will reject it if it cannot fit.
+            if message.get("role") == "user":
+                continue
+            if not self._notify_evict([message]):
                 continue
             # Лишаємо приблизно budget токенів: символів беремо з запасом.
             allowed_chars = max(800, int(budget * 2.2))
@@ -1247,7 +1255,7 @@ class AgentSession:
         for message in self.messages:
             if message.get("role") == "tool":
                 body = str(message.get("content") or "")
-                if len(body) > allowed:
+                if len(body) > allowed and self._notify_evict([message]):
                     message["content"] = tool_protocol.clip(body, allowed)
 
     def clear_image_context(self) -> None:
@@ -2064,21 +2072,22 @@ class AgentRunner:
         target = max(1, int(len(messages) * max(0.05, min(0.9, share))))
         evicted: list[dict] = []
         guard = 0
+        if getattr(self.state, "private", False):
+            return []
+        keep = max(2, self._keep_for_reset(messages))
+        pin = AgentSession._visual_pin(self.session)
         while len(evicted) < target and guard < 400:
             guard += 1
-            # Не чіпаємо останні 2 повідомлення: без них модель не знатиме,
-            # про що йдеться.
-            if len(self.session.messages) <= 2:
+            remaining = messages[len(evicted):]
+            if len(remaining) <= keep or remaining[0] is pin:
                 break
-            if AgentSession._visual_pin(self.session) is self.session.messages[0]:
+            end = AgentSession._oldest_block_end(remaining, keep=keep)
+            if not end or any(item is pin for item in remaining[:end]):
                 break
-            end=AgentSession._oldest_block_end(self.session.messages,keep=2)
-            if not end:
-                break
-            evicted.extend(self.session.messages[:end])
-            del self.session.messages[:end]
-        if evicted:
-            self._archive_evicted_context(evicted)
+            evicted.extend(remaining[:end])
+        if not evicted or not self._archive_evicted_context(evicted):
+            return []
+        del self.session.messages[:len(evicted)]
         return evicted
 
     def auto_free_context(self, *, threshold: float = 0.62) -> int:
@@ -2823,7 +2832,7 @@ class AgentRunner:
             return 0
         # Лишаємо останній обмін (або стільки, скільки просив викликач).
         wanted = int(keep) if int(keep or 0) > 0 else self._keep_for_reset(messages)
-        cut=max(0,len(messages)-wanted)
+        cut=max(0,len(messages)-max(wanted, self._keep_for_reset(messages)))
         # Retain the entire tool-call batch and any active image request.
         while 0<cut<len(messages) and messages[cut].get("role")=="tool":
             cut-=1
@@ -2837,7 +2846,8 @@ class AgentRunner:
         # У пам'ять іде РІВНО те, що зникає з вікна — і лише після того, як
         # архів справді прийняв дані. Інакше контекст губився б назавжди.
         try:
-            self._archive_turn_context(to_archive)
+            if not self._archive_turn_context(to_archive):
+                return 0
         except Exception:                            # noqa: BLE001
             LOG.warning("Хід не перенесено в пам'ять — лишаю контекст",
                         exc_info=True)
@@ -2862,26 +2872,13 @@ class AgentRunner:
         """
         if not messages:
             return 0
-        keep = 1
-        # Останній блок результатів інструментів чіпляємо до його виклику.
-        while (keep < len(messages)
-               and str(messages[-keep].get("role") or "") == "tool"):
-            keep += 1
-        # Плюс сама репліка користувача, що почала цей хід.
-        index = len(messages) - keep - 1
-        while index >= 0:
-            if str(messages[index].get("role") or "") == "user":
-                keep += 1
-                break
-            if str(messages[index].get("role") or "") == "tool":
-                keep += 1
-                index -= 1
-                continue
-            keep += 1
-            break
-        return min(keep, len(messages))
+        # Keep the entire latest user turn, including multiple tool batches.
+        for index in range(len(messages) - 1, -1, -1):
+            if messages[index].get("role") == "user":
+                return len(messages) - index
+        return len(messages)
 
-    def _archive_turn_context(self, messages: list) -> None:
+    def _archive_turn_context(self, messages: list) -> bool:
         """Перенести ЗАВЕРШЕНИЙ хід: хроніка + пам'ять + RAG.
 
         Відмінність від :meth:`_archive_evicted_context` — компактність.
@@ -2894,74 +2891,46 @@ class AgentRunner:
         зберігати довгий текст, і саме звідти його дістають ``memory_search``
         та ``rag_search``.
         """
+        return self._archive_context_block(messages, completed=True)
+
+    def _archive_evicted_context(self, messages: list) -> bool:
+        """Archive before eviction; private session trimming is deliberately ephemeral."""
+        return self._archive_context_block(messages, completed=False)
+
+    def _archive_context_block(self, messages: list, *, completed: bool) -> bool:
         if getattr(self.state, "private", False):
-            return
-        messages=[AgentSession._history_entry(item) for item in messages if isinstance(item,dict)]
+            return not completed
+        if not getattr(self.agent_settings, "long_chat", True):
+            return False
+        rows = [AgentSession._history_entry(item) for item in messages if isinstance(item, dict)]
+        if not rows:
+            return True
         goal = str(getattr(self.state, "goal", "") or "")
-        # 1. Хроніка — зв'язний слід розмови (він іде в КОЖЕН промпт).
-        digest = getattr(self, "digest", None)
-        if digest is not None and getattr(self.agent_settings, "long_chat", True):
-            try:
-                digest.absorb(messages)
-            except Exception:                        # noqa: BLE001
-                LOG.debug("Хроніку не оновлено", exc_info=True)
-        # 2. Пам'ять: компактний запис ходу, а не дамп.
         bridge = getattr(self, "memory_bridge", None)
-        archive_turn = getattr(bridge, "archive_turn", None)
-        if callable(archive_turn):
-            try:
-                archive_turn(messages, task=goal)
-            except Exception:                        # noqa: BLE001
-                LOG.debug("Хід не записано в пам'ять", exc_info=True)
-        elif bridge is not None and hasattr(bridge, "archive_messages"):
-            # Старіший міст без ``archive_turn`` — не вважаємо це збоєм.
-            try:
-                bridge.archive_messages(messages, task=goal)
-            except Exception:                        # noqa: BLE001
-                LOG.debug("Архів контексту не записано", exc_info=True)
-        # 3. RAG: ширший текст із індексом.
-        self._archive_to_rag(messages, task=goal)
-
-    def _archive_evicted_context(self, messages: list) -> None:
-        """Витіснений блок історії: у хроніку, NEUROMESH і RAG.
-
-        Три різні сховища, і кожне потрібне зі своєї причини:
-
-        * **хроніка** (:mod:`longchat`) — щоб модель бачила зв'язний слід
-          розмови В КОЖНОМУ наступному запиті, не переказуючи її заново;
-        * **NEUROMESH** — факти й уроки з пошуком за змістом: «що ми
-          вирішили про порт?» знайдеться через ``memory_search``;
-        * **RAG** — довгий текст розмови з індексом: він повертається як
-          контекст до файлів проєкту, і саме звідти його дістає
-          ``rag_search``.
-
-        RAG тут не замінює пам'ять, а доповнює: NEUROMESH зберігає стислий
-        факт (до 900 символів), RAG — ширший фрагмент розмови з повним
-        текстом реплік. Приватний режим не пише нічого.
-        """
-        if getattr(self.state, "private", False):
-            return
-        messages=[AgentSession._history_entry(item) for item in messages if isinstance(item,dict)]
-        # ── 1. Хроніка: завжди, навіть якщо пам'ять недоступна ────────────
+        saved = False
+        if getattr(self.agent_settings, "memory_participates", True):
+            method = getattr(bridge, "archive_turn" if completed else "archive_messages", None)
+            if not callable(method) and completed:
+                method = getattr(bridge, "archive_messages", None)
+            if callable(method):
+                try:
+                    saved = method(rows, task=goal) is True
+                except Exception:
+                    LOG.warning("NEUROMESH archive unavailable", exc_info=True)
+        try:
+            saved = (self._archive_to_rag(rows, task=goal) is True) or saved
+        except Exception:
+            LOG.warning("RAG archive unavailable", exc_info=True)
+        if not saved:
+            self._emit("status", "Контекст не скорочено: сховище пам'яті не підтвердило запис.")
+            return False
         digest = getattr(self, "digest", None)
-        if digest is not None and getattr(self.agent_settings, "long_chat", True):
+        if digest is not None:
             try:
-                added = digest.absorb(messages)
-                if added:
-                    LOG.info("Хроніка чату: +%s вузлів (усього %s)",
-                             added, len(digest.entries))
-            except Exception:  # noqa: BLE001 - хроніка не має ламати хід
+                digest.absorb(rows)
+            except Exception:
                 LOG.debug("Хроніку не оновлено", exc_info=True)
-        goal = str(getattr(self.state, "goal", "") or "")
-        # ── 2. Довгострокова пам'ять NEUROMESH ────────────────────────────
-        bridge = getattr(self, "memory_bridge", None)
-        if bridge is not None and hasattr(bridge, "archive_messages"):
-            try:
-                bridge.archive_messages(messages, task=goal)
-            except Exception:  # noqa: BLE001
-                LOG.debug("Архів контексту не записано", exc_info=True)
-        # ── 3. RAG: ширший фрагмент розмови з індексом за змістом ─────────
-        self._archive_to_rag(messages, task=goal)
+        return True
 
     def _archive_to_rag(self, messages: list, *, task: str = "") -> bool:
         """Покласти витіснений блок у RAG-індекс (``rag_engine``).
@@ -2977,14 +2946,7 @@ class AgentRunner:
         text = self._archive_text(messages)
         if not text:
             return False
-        try:
-            import rag_engine as _re_glob
-            _g_root = shared_memory_dir() / "global_rag"
-            _g_root.mkdir(parents=True, exist_ok=True)
-            _g_eng = _re_glob.RagEngine(_g_root)
-            _g_eng.remember(text, kind="chat")
-        except Exception:
-            LOG.debug("Global RAG archive skipped", exc_info=True)
+        # Keep conversation archives in the bound project, not global RAG.
         try:
             ok = hook(text, kind="chat", task=task)
         except TypeError:
@@ -2997,7 +2959,7 @@ class AgentRunner:
         except Exception:  # noqa: BLE001
             LOG.debug("RAG-архів не записано", exc_info=True)
             return False
-        return bool(ok) if ok is not None else True
+        return ok is True
 
     @staticmethod
     def _archive_text(messages: list, *, limit: int = 2600) -> str:

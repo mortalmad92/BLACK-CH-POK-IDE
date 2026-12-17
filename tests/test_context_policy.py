@@ -117,5 +117,72 @@ class MemoryRecallTests(unittest.TestCase):
         self.assertFalse(_is_stale_web_fact(memory, now=3601))
 
 
+
+class ContextArchiveSafetyTests(unittest.TestCase):
+    def test_session_does_not_drop_block_without_ack(self):
+        from blackchpok_ide.agent import AgentSession
+        from types import SimpleNamespace
+        from pathlib import Path
+        session = AgentSession(SimpleNamespace(context_char_limit=24000), Path.cwd())
+        original = [{"role": "user", "content": "old"}, {"role": "assistant", "content": "old answer"},
+                    {"role": "user", "content": "new"}]
+        session.messages = list(original)
+        session.on_evict = lambda rows: False
+        self.assertEqual(session._drop_oldest_block(), 0)
+        self.assertEqual(session.messages, original)
+        session.on_evict = lambda rows: True
+        self.assertGreater(session._drop_oldest_block(), 0)
+        self.assertEqual(session.messages, original[1:])
+
+    def test_latest_turn_with_multiple_tool_batches_is_pinned(self):
+        from blackchpok_ide.agent import AgentRunner
+        rows = [{"role": role} for role in ("user", "assistant", "user", "assistant",
+                                             "tool", "assistant", "tool", "assistant")]
+        self.assertEqual(AgentRunner._keep_for_reset(rows), 6)
+
+    def test_compaction_requires_confirmed_archive(self):
+        from blackchpok_ide.agent import AgentRunner, AgentSession
+        from types import SimpleNamespace
+        from pathlib import Path
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.state = SimpleNamespace(private=False)
+        runner.session = AgentSession(SimpleNamespace(context_char_limit=24000), Path.cwd())
+        runner.session.messages = [{"role": role, "content": str(i)}
+                                   for i, role in enumerate(("user", "assistant") * 4)]
+        original = list(runner.session.messages)
+        runner._archive_evicted_context = lambda rows: False
+        self.assertEqual(runner._evict_oldest_for_compact(), [])
+        self.assertEqual(runner.session.messages, original)
+        runner._archive_evicted_context = lambda rows: True
+        self.assertEqual(len(runner._evict_oldest_for_compact()), 4)
+        self.assertEqual(runner.session.messages, original[4:])
+
+    def test_memory_ack_is_not_inferred_from_missing_or_false_result(self):
+        from blackchpok_ide.memory_bridge import MemoryBridge
+        from types import SimpleNamespace
+        for result, expected in ((None, False), (False, False), ({}, False),
+                                 ({"created": False, "duplicate": False}, False),
+                                 ({"created": True}, True), ({"duplicate": True}, True)):
+            bridge = MemoryBridge(SimpleNamespace(remember=lambda *a, **kw: result))
+            self.assertEqual(bridge.remember_fact("archive content"), expected)
+
+    def test_reset_does_not_remove_history_when_archive_fails(self):
+        from blackchpok_ide.agent import AgentRunner, AgentSession
+        from types import SimpleNamespace
+        from pathlib import Path
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.state = SimpleNamespace(private=False)
+        runner.session = AgentSession(SimpleNamespace(context_char_limit=24000), Path.cwd())
+        runner.session.messages = [{"role": role, "content": str(i)}
+                                   for i, role in enumerate(("user", "assistant") * 3)]
+        original = list(runner.session.messages)
+        runner._archive_turn_context = lambda rows: False
+        self.assertEqual(runner.turn_reset(keep=1), 0)
+        self.assertEqual(runner.session.messages, original)
+        runner._archive_turn_context = lambda rows: True
+        runner._emit = lambda *a, **kw: None
+        self.assertEqual(runner.turn_reset(keep=1), 4)
+        self.assertEqual(runner.session.messages, original[-2:])
+
 if __name__ == "__main__":
     unittest.main()

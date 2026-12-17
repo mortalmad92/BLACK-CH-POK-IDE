@@ -5256,8 +5256,8 @@ class BlackChpokIDE(tk.Tk):
             LOG.debug("RAG не прийняв фрагмент розмови", exc_info=True)
             return False
         # Рушій повертає текстовий підсумок; «не записалось» — це False.
-        return not str(outcome or "").lower().startswith(
-            ("пам'ять не записалась", "закороткий"))
+        return isinstance(outcome, str) and outcome.startswith(
+            ("Запам’ятав", "Запам'ятав", "Оновив пам'ять", "Вже в пам'яті"))
 
     def show_agent_quality(self) -> None:
         """Показати звіт про якість агента (реальні цифри, не обіцянки)."""

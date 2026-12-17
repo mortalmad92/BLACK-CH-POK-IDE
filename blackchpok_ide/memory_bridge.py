@@ -498,21 +498,23 @@ class MemoryBridge:
         if not callable(remember):
             return False
         try:
-            remember(body, kind=kind, source=source[:200],
+            outcome = remember(body, kind=kind, source=source[:200],
                      files=[str(item) for item in files][:8],
                      task=str(task or "")[:120],
                      confidence=max(0.0, min(1.0, float(confidence))))
         except TypeError:
             # Старіший сервіс без частини параметрів.
             try:
-                remember(body, kind=kind, source=source[:200])
+                outcome = remember(body, kind=kind, source=source[:200])
             except Exception:                        # noqa: BLE001
                 LOG.info("Спогад не збережено", exc_info=True)
                 return False
         except Exception:                            # noqa: BLE001
             LOG.info("Спогад не збережено", exc_info=True)
             return False
-        return True
+        if isinstance(outcome, Mapping):
+            return bool(outcome.get("created") is True or outcome.get("duplicate") is True)
+        return outcome is True
 
     def archive_messages(self, messages: Sequence[Mapping[str, Any]], *,
                          task: str = "") -> bool:
