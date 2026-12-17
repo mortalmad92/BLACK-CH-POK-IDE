@@ -136,3 +136,34 @@ jobs:
           set -euo pipefail
           containers="$(docker ps -a --filter 'name=blackchpok-mesh-' --format '{{.Names}}')"
           test -z "$containers"
+
+  point-edit-puzzle:
+    name: Point Edit baseline (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    env:
+      BLACKCHPOK_NO_SAVE: "1"
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Record exact source identity and platform
+        shell: python
+        run: |
+          import hashlib, platform, subprocess, sys
+          print("Candidate:", subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip())
+          print("Platform:", platform.platform(), sys.version)
+          for name in ("blackchpok_ide/point_edit.py", "tests/test_point_edit.py"):
+              raw = subprocess.check_output(["git", "show", "HEAD:" + name])
+              print(name, hashlib.sha256(raw).hexdigest())
+      - name: Verify deterministic byte edit contract
+        run: python -m unittest discover -s tests -p test_point_edit.py -v

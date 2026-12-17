@@ -62,6 +62,55 @@ class PointEditTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pe.apply_changes(b"a\r\nb", [(2, 3, b"")])
 
+    def test_line_span_contract_exhaustive_mixed_newlines_and_unicode(self):
+        from itertools import product
+        for bom in (b"", pe.BOM):
+            for count in range(1, 5):
+                for ends in product((b"\n", b"\r\n", b"\r"), repeat=count):
+                    for unterminated in (False, True):
+                        # Nonempty bodies prevent adjacent CR and LF from
+                        # merging into a single terminator in this oracle.
+                        bodies = ["ї", "z", "🧩", "last"][:count]
+                        lines = [body.encode("utf-8") + end
+                                 for body, end in zip(bodies, ends)]
+                        if unterminated:
+                            lines[-1] = bodies[-1].encode("utf-8")
+                        base = bom + b"".join(lines)
+                        for start in range(1, count + 1):
+                            for end in range(start, count + 1):
+                                left, right = pe.line_span(base, start, end)
+                                self.assertEqual(left, len(bom) + sum(map(len, lines[:start - 1])))
+                                self.assertEqual(base[left:right], b"".join(lines[start - 1:end]))
+        for base, start, end in ((b"", 1, 1), (pe.BOM, 1, 1), (b"x\n", 2, 2),
+                                 (b"x", True, 1), (b"x", 1, False),
+                                 (b"x\0", 1, 1), (b"\xff", 1, 1),
+                                 (b"x", 0, 1), (b"x", 2, 1)):
+            with self.subTest(base=base, start=start, end=end), self.assertRaises(ValueError):
+                pe.line_span(base, start, end)
+
+    def test_normalized_replacement_must_fit_actual_patch_bound(self):
+        value = "x\n" * (pe.MAX_REPLACEMENT // 2)
+        with self.assertRaisesRegex(ValueError, "Invalid bounded text bytes"):
+            pe.line_change(b"old\r\n", 1, 1, value)
+        with self.assertRaisesRegex(ValueError, "Invalid bounded text bytes"):
+            pe.exact_changes(b"old\r\n", "old", value)
+        exact = "x" * (pe.MAX_REPLACEMENT - 2)
+        change = pe.line_change(b"old\r\n", 1, 1, exact)
+        self.assertEqual(len(change[2]), pe.MAX_REPLACEMENT)
+        self.assertEqual(pe.apply_changes(b"old\r\n", [change]), exact.encode() + b"\r\n")
+
+    def test_final_file_size_checked_before_publication(self):
+        base = b"x" * (pe.MAX_FILE - 2) + b"\ny"
+        self.assertEqual(len(base), pe.MAX_FILE)
+        with self.assertRaisesRegex(ValueError, "Edited file exceeds size limit"):
+            pe.line_change(base, 2, 2, "yy")
+        with self.assertRaisesRegex(ValueError, "Edited file exceeds size limit"):
+            pe.apply_changes(base, [(len(base) - 1, len(base), b"yy")])
+        # The final size, not a transient intermediate increase, is decisive.
+        self.assertEqual(pe.apply_changes(base, [(0, 1, b"xx"),
+                                               (len(base) - 1, len(base), b"")]),
+                         b"x" + base[:-1])
+
     def test_append_keeps_original_bytes_and_uses_last_line_style(self):
         base = pe.BOM + b"a\nb\r\nc"
         self.assertEqual(pe.append_text(base, "d\ne"), base + b"\r\nd\r\ne\r\n")

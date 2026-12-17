@@ -85,6 +85,11 @@ def line_change(base: bytes, start: int, end: int, new_string: str):
         if _EOL.search(raw) and lines[-1] == b"":
             lines.pop()
         raw = style.join(lines) + old_tail
+    # Newline conversion and preservation of the old tail may expand a
+    # valid input beyond the actual patch limit. Reject before publication.
+    text_bytes(raw, limit=MAX_REPLACEMENT)
+    if len(base) - (right - left) + len(raw) > MAX_FILE:
+        raise ValueError("Edited file exceeds size limit")
     return left, right, raw
 
 
@@ -111,6 +116,7 @@ def exact_changes(base: bytes, old_string: str, new_string: str, *, replace_all=
         if _EOL.search(new):
             style = _line_style(base, match.start(), match.end())
             replacement = _EOL.sub(lambda _: style, new)
+        text_bytes(replacement, limit=MAX_REPLACEMENT)
         projected_size += len(replacement) - (match.end() - match.start())
         if projected_size > MAX_FILE:
             raise ValueError("Edited file exceeds size limit")
@@ -137,7 +143,8 @@ def apply_changes(base: bytes, changes) -> bytes:
     if not changes or len(changes) > 256:
         raise ValueError("Invalid edit count")
     cursor = 0
-    chunks = []
+    projected_size = len(base)
+    verified = []
     for start, end, replacement in changes:
         if (type(start) is not int or type(end) is not int
                 or not cursor <= start < end <= len(base)):
@@ -150,9 +157,16 @@ def apply_changes(base: bytes, changes) -> bytes:
             if 0 < offset < len(base) and base[offset-1:offset+1] == b"\r\n":
                 raise ValueError("Edit splits CRLF terminator")
         text_bytes(replacement, limit=MAX_REPLACEMENT)
+        projected_size += len(replacement) - (end - start)
+        verified.append((start, end, replacement))
+        cursor = end
+    # Check the final bound before allocating any unchanged byte slices.
+    if projected_size > MAX_FILE:
+        raise ValueError("Edited file exceeds size limit")
+    cursor = 0
+    chunks = []
+    for start, end, replacement in verified:
         chunks.extend((base[cursor:start], replacement))
         cursor = end
     chunks.append(base[cursor:])
-    if sum(map(len, chunks)) > MAX_FILE:
-        raise ValueError("Edited file exceeds size limit")
     return text_bytes(b"".join(chunks))
