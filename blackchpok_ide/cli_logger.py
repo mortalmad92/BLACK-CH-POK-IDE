@@ -156,6 +156,29 @@ def setup_clean_terminal_logging(level: int = logging.INFO) -> None:
         lg.addHandler(handler)
 
 
+def _point_edit_runtime_status() -> str:
+    """Report the selected implementation, not a build artifact on disk.
+
+    The existing Python-only module has no runtime_backend hook. Once the
+    native adapter is introduced, its hook must report the backend selected
+    by that adapter (after its own load/ABI validation), without changing it.
+    Unknown or failed status must never be advertised as Rust.
+    """
+    try:
+        from . import point_edit
+        report = getattr(point_edit, "runtime_backend", None)
+        if report is None:
+            return "Point Edit: Python | Rust: inactive"
+        backend = report()
+    except Exception:
+        return "Point Edit: unknown | Rust: unconfirmed"
+    if backend == "rust":
+        return "Point Edit: Rust (active)"
+    if backend == "python":
+        return "Point Edit: Python | Rust: inactive"
+    return "Point Edit: unknown | Rust: unconfirmed"
+
+
 def print_startup_banner(chain_address: str = "", measured_tps: float | None = None,
                          samples: int = 0, *, chain_height: int | None = None) -> None:
     """Render caller-supplied chain state, never instantiate a live wallet."""
@@ -187,6 +210,7 @@ def print_startup_banner(chain_address: str = "", measured_tps: float | None = N
     print(f"{c1}  {APP_NAME} {APP_VERSION}{rst}  |  {c2}BlackChpok Chain ($CHPOK){rst}")
     if live_parts:
         print(f"{dim}  {' | '.join(live_parts)}{rst}")
+    print(f"{dim}  {_point_edit_runtime_status()}{rst}")
     if addr_short:
         print(f"{dim}  Wallet: {addr_short}{rst}")
     print(f"{c1}===================================================================={rst}")
