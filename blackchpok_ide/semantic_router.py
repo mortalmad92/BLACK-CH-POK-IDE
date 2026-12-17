@@ -136,6 +136,19 @@ def standalone_probe(text: str) -> Decision | None:
         offset+=1
     words=words[offset:]
     remainder = " ".join(words)
+    # A capability question is not a request to exercise that capability.
+    # Match complete utterances only; compound instructions go to the router.
+    capability_questions = {
+        "що ти вмієш", "що ти вмієш як агент", "які в тебе можливості",
+        "ти вмієш шукати в інтернеті", "чи вмієш ти шукати в інтернеті",
+        "ти можеш шукати в інтернеті", "чи можеш ти шукати в інтернеті",
+        "ти умеешь искать в интернете", "что ты умеешь как агент",
+        "what can you do", "what can you do as an agent",
+        "can you search the internet", "can you search the web",
+    }
+    if remainder in capability_questions:
+        return Decision(Intent.EXPLAIN, "Explain agent capabilities without executing them",
+                        frozenset(), False, False)
     if not (remainder in probes or (greeted and not remainder)):
         return None
     return Decision(Intent.CONVERSE, "Respond to a greeting or clarify a bare test probe",
@@ -176,6 +189,9 @@ def classify(client: Any, text: str, recent: Sequence[str] = (),
         'both file_change and file_readback. A syntax check or a read before the change is '
         'not a readback. Do not require readback for a deletion. '
         'Bare greetings or bare test probes do not authorize commands or file changes. '
+        'Questions about whether the assistant can use a tool, browse, edit files or execute '
+        'commands are capability explanations, not action requests, unless the user also asks '
+        'to perform a concrete action. Do not classify a capability question as research. '
         'For ordinary conversation or ambiguity use converse or clarify, needs_tools=false, '
         'empty requirements and steps. Return only JSON. '
     )

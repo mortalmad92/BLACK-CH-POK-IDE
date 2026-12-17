@@ -38,6 +38,17 @@ class SemanticRouterTests(unittest.TestCase):
                 self.assertFalse(decision.needs_tools)
                 self.assertFalse(decision.requirements)
 
+    def test_capability_questions_are_not_tool_requests(self):
+        for request in ("ти вмієш шукати в інтернеті?", "що ти вмієш як агент?",
+                        "Can you search the web?", "ти умеешь искать в интернете?"):
+            with self.subTest(request=request):
+                decision = standalone_probe(request)
+                self.assertTrue(conversational(decision))
+                self.assertEqual(decision.intent, Intent.EXPLAIN)
+        for request in ("ти вмієш шукати в інтернеті? Знайди ціни BTC",
+                        "can you search the web for Python releases?", "Знайди ціни на Binance"):
+            self.assertIsNone(standalone_probe(request))
+
     def test_explicit_requests_and_continuations_are_not_probes(self):
         for text in ("Запусти тест", "Run tests", "test app.py", "test.py",
                      "Привіт, створи файл", "ping localhost", "продовжуй", "+",

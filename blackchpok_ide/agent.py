@@ -5477,6 +5477,13 @@ class AgentRunner:
             "Answer the current user request in ordinary text. No tools or "
             "project actions are authorized for this turn. If a bare test "
             "message is ambiguous, ask what should be tested.")
+        if self.semantic_decision.intent == semantic_router.Intent.EXPLAIN:
+            enabled = bool(self.tools_enabled)
+            self.session.runtime_notice += (
+                f" Current agent tools enabled: {enabled}. "
+                "When asked about your capabilities, describe what is supported and "
+                "distinguish configured tools from proven connectivity or permissions. "
+                "Do not claim to have performed a search or tested a service in this turn.")
         try:
             self._chat_only(client)
         except LLMError as exc:
