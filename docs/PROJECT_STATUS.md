@@ -14,14 +14,14 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-17T16:26:11Z`.
+- Оновлено: `2026-12-17T16:52:54Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
-- Остання база коду продукту: `b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
-- Перевірений вихідний кандидат: `16af776c5cc8e244c352cd41c76997639ecf764e`.
+- Остання база коду продукту: `2f4796edc29be430143479252c7078eadfda9c77`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Перевірений вихідний кандидат: `fdf490325ad9040c94c25ad34e646d9d5ff8876d`.
 - Digest критеріїв §1–8.1: `5269f88949183661de22396f1b95b70add9d31892047446f05cb9fcd7f76a5eb`.
 - [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51): `open`.
 
-CI snapshot `16af776c5cc8`: 5 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-17T15:56:18Z`. Historical Agent runtime matrix only; hosted AMSI and native UIA verified again. Other workflows and latest b3a7dd9 not fully verified. Physical GPU/long-chat acceptance and owner Windows/Xlite scanner availability remain open.
+CI snapshot `fdf490325ad9`: 5 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-17T16:38:10Z`. Historical Agent runtime matrix only; hosted AMSI and native UIA verified again. Other workflows and latest 2f4796e not fully verified. Actual GPU/long-chat acceptance and owner Windows/Xlite scanner availability remain open.
 
 ## Продовження роботи
 
@@ -48,7 +48,7 @@ CI snapshot `16af776c5cc8`: 5 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | AUTO-W07-IMPACT-GATES | done | S2, GPU-15, GPU-14, QA-01 | Integrated in PR #30. Track broader acceptance in the roadmap. | — |
 | AUTO-W08-CAPACITY-FRESHNESS | done | S1, S2, GPU-05, QA-01 | Integrated in PR #30. Track broader acceptance in the roadmap. | — |
 | AUTO-W09-DELIVERY-PREFLIGHT | done | S2, GPU-11, IDE-06, QA-01 | Integrated in PR #30. Track broader acceptance in the roadmap. | — |
-| NEXT-MODEL-CONTEXT-EVIDENCE | review | S1, IDE-05, QA-01 | Verify native archive batching and idle unload fencing; test repeated 16k/32k rollovers, early facts, changed decisions, crash/restart, exact chat/project boundaries and actual RAM/VRAM measurements. Evaluate separate embedding context only with measured allocation budget; no wallet/Chain dependency. | Actual local model/GPU and long-chat resource measurements unavailable here; latest CI pending. |
+| NEXT-MODEL-CONTEXT-EVIDENCE | review | S1, IDE-05, QA-01 | Verify RAG atomic local archive and embedding admission. Continue repeated 16k/32k rollovers, early facts, changed decisions, crash/restart, explicit chat/project boundaries and actual RAM/VRAM measurements. Separate native embedding context requires a measured allocation and namespace design; no wallet/Chain dependency. | Actual local model/GPU and long-chat resource measurements unavailable here; latest CI pending. |
 | NEXT-MEDIA-DELIVERY-PREFLIGHT | todo | S2, S3, GPU-19, QA-01 | Unassigned ready candidate for worker self-selection after checking current code, dependencies and peers' receipts. Record the chosen task/scope in the worker receipt and proceed on its own branch without waiting for a new coordinator generation. The team remains within the confirmed ten-task limit. Перевір validate_delivery/decode_png_worker і реалізуй окрему worker-side all-asset preflight для exact approved artifacts, digest, geometry та bounded decode. Збережи lightweight structural validation клієнта. Валідний decode не є visual quality, acceptance або payment. Лише синтетичні public PNG, без model download або private image transfer. | — |
 | S1-LIVE-WORKSPACE-BINDING | review | S1, IDE-02, IDE-06, IDE-08, QA-01 | PR #46 isolates the workspace patch for main; verify its new checkpoint and exact-head CI, then physical Windows event flow. Preserve subsequent PR #45 changes. | Previous PR #46 checkpoint-presence check failed; correction published. Fresh CI and physical GUI retest pending. |
 | GUARDIAN-SKILL-EXECUTION | review | S0, S1, SEC-01, IDE-02, QA-01 | Complete dependency-closed Guardian backport, including import, permission, endpoint and managed-launch wiring; verify exact CI before main publication. Preserve AMSI denial. | Guardian is absent from the integration baseline. Direct copying of individual modules is not a functional release; integrated tests and physical acceptance pending. |
@@ -62,7 +62,7 @@ CI snapshot `16af776c5cc8`: 5 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | CONTINUOUS-UI-UX-PERFORMANCE | todo | IDE-01, IDE-03, IDE-04, IDE-05, IDE-06, IDE-07, IDE-08, QA-01, S1, S7 | Apply the new §3.1 acceptance criteria in each affected component. Start with existing theme/icons/layout/chat and UI diagnostics; capture baseline, implement one coherent improvement, test real interactions and compare p95 latency/resources. Review current official IDE releases before significant UX packages; merge verified packages into main incrementally. | No UI implementation, screenshots, physical benchmark or acceptance claimed for this policy update; verify target platforms and exact-head CI. |
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
-| LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Verify b3a7dd9 exact-head regression CI. Hosted AMSI and WindowsDesktopSmoke passed again at 16af776. Continue real local tool discovery, point edit, chat streaming/history, cancel/restart/queue and same-phase long-chat/cache acceptance before wallet/Chain/subagents. | Hosted AMSI resolved. Owner Windows/Xlite, local model/GPU and cross-platform physical acceptance not verified; latest runtime CI pending. |
+| LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Verify 2f4796e exact-head regression CI. Hosted AMSI and WindowsDesktopSmoke passed again at fdf4903. Continue real local tool discovery, point edit, chat streaming/history, cancel/restart/queue and same-phase long-chat/cache acceptance before wallet/Chain/subagents. | Hosted AMSI resolved. Owner Windows/Xlite, local model/GPU and cross-platform physical acceptance not verified; latest runtime CI pending. |
 
 ### Часткова / ще не опублікована робота
 
@@ -77,6 +77,7 @@ CI snapshot `16af776c5cc8`: 5 successful, 0 failed, 0 cancelled, 0 pending. Obse
 - `OWNER-MEMBER-CABINETS` — `published_partial`: `blackchpok_ide/chain_control.py`, `blackchpok_ide/chain_server.py`, `blackchpok_ide/swarm_p2p.py`, `blackchpok_ide/chain_supervisor.py`, `blackchpok_ide/main_window.py`, `blackchpok_ide/header_bar.py`, `blackchpok_ide/wallet_dialog.py`, `tests/test_chain_supervisor.py`. b52f6a2/e447eda/7a6bc3b: read-only account window route and shared health diagnostics, no owner management/send or production authorization. Deferred by owner until local agent phase accepted.
 - `NEXT-MODEL-CONTEXT-EVIDENCE` — `published_partial`: `blackchpok_ide/native/engine.py`, `blackchpok_ide/native/inspect.py`, `blackchpok_ide/rag.py`, `rag_engine.py`, `blackchpok_ide/main_window.py`, `tests/test_native_memory_prediction.py`, `tests/test_context_policy.py`. 6ffeee3 and e235826: resource estimation and RAG workspace boundaries published; new tests await exact CI. Real GPU/long-chat and full chat/project isolation not accepted.
 - `NEXT-MODEL-CONTEXT-EVIDENCE` — `published_partial`: `blackchpok_ide/native/embeddings.py`, `blackchpok_ide/pcmm/service.py`, `tests/test_pcmm_durability.py`, `blackchpok_ide/native/api.py`, `blackchpok_ide/power.py`, `blackchpok_ide/main_window.py`, `tests/test_model_readiness.py`. ba552be and b3a7dd9: bounded archive embedding batches and idle native model release fencing published; regression CI pending. Physical resource release/reload and long-chat acceptance remain open.
+- `NEXT-MODEL-CONTEXT-EVIDENCE` — `published_partial`: `rag_engine.py`, `tests/test_context_policy.py`, `blackchpok_ide/native/engine.py`, `blackchpok_ide/native/api.py`, `blackchpok_ide/pcmm/retrieval.py`, `tests/test_model_readiness.py`, `tests/test_pcmm_durability.py`. facb5ff and 2f4796e: atomic local RAG archive and KV-preserving embedding preflight published; CI pending. Successful embeddings still share native generation context. Physical resource and long-chat acceptance remain open.
 
 ## 47 вимог — стан і приблизна оцінка
 
@@ -358,13 +359,20 @@ CI snapshot `16af776c5cc8`: 5 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | [archive-batch-ba552be](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/ba552bec5203a793e1baf5f39b628f82ee48157c) | `ba552bec5203a793e1baf5f39b628f82ee48157c` | S1, IDE-04, IDE-05, QA-01; source | recorded; skips=unknown | NEUROMESH native archive embeddings grouped into bounded batches, model tag validated, text transaction retained if vectors fail. |
 | [idle-unload-b3a7dd9](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170) | `b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170` | S1, IDE-02, IDE-05, QA-01; source | recorded; skips=unknown | Idle model release fenced by runtime admission, lifetime and keeper reload locks; stale touch and UI receipts checked, observed unload required. |
 | [ci-runtime-b3a7dd9-pending](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50100806800) | `b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170` | S1, IDE-02, IDE-04, IDE-05, QA-01; Windows GitHub-hosted | pending; skips=unknown | New archive batching and idle release regressions await runtime matrix. No acceptance claimed. |
+| [ci-runtime-fdf4903](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50101124311) | `fdf490325ad9040c94c25ad34e646d9d5ff8876d` | S1, IDE-02, IDE-04, IDE-05, SEC-01, QA-01; Windows GitHub-hosted | passed; skips=unknown | Five runtime matrix jobs passed, including native archive embedding batches and idle model unload fences. All 1896 tests (12 skipped), Runtime 977 (9 skipped), separate actual AMSI and desktop smoke 2/2. Other workflows not included. |
+| ↳ All | | Windows | tests=1896; skips=12 | |
+| ↳ Runtime | | Windows | tests=977; skips=9 | |
+| ↳ Actual WindowsDesktopSmoke | | Windows | tests=2; skips=0 | |
+| [rag-local-atomic-facb5ff](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/facb5ff4e7006b36baba4ef71cf4b81324fdd0bc) | `facb5ff4e7006b36baba4ef71cf4b81324fdd0bc` | S1, IDE-04, IDE-05, SEC-01, QA-01; source | recorded; skips=unknown | Automatic historical-chat RAG archive bypasses external HTTP embedding, batch writes atomic, duplicate keys validated and changed facts invalidate stale vectors. |
+| [kv-embedding-preflight-2f4796e](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2f4796edc29be430143479252c7078eadfda9c77) | `2f4796edc29be430143479252c7078eadfda9c77` | S1, IDE-04, IDE-05, QA-01; source | recorded; skips=unknown | Semantic retrieval prechecks compatible vectors and kinds; native embedding batches tokenize and validate before shared KV mutation; failed idle KV proof rejected. |
+| [ci-runtime-2f4796e-pending](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50106528044) | `2f4796edc29be430143479252c7078eadfda9c77` | S1, IDE-04, IDE-05, SEC-01, QA-01; Windows GitHub-hosted | pending; skips=unknown | RAG archive privacy and transaction regressions plus KV-preserving input admission and semantic retrieval regressions await matrix. No acceptance claimed. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `2f4796edc29be430143479252c7078eadfda9c77`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

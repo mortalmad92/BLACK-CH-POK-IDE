@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T16:26:11Z",
-  "last_code_sha": "b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170",
-  "source_code_sha": "16af776c5cc8e244c352cd41c76997639ecf764e",
+  "updated_at": "2026-12-17T16:52:54Z",
+  "last_code_sha": "2f4796edc29be430143479252c7078eadfda9c77",
+  "source_code_sha": "fdf490325ad9040c94c25ad34e646d9d5ff8876d",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
   "work_branch": "STABLE",
@@ -3579,6 +3579,110 @@
       "skips": null,
       "observed_at": "2026-12-17T16:26:11Z",
       "summary": "New archive batching and idle release regressions await runtime matrix. No acceptance claimed."
+    },
+    {
+      "id": "ci-runtime-fdf4903",
+      "kind": "ci",
+      "subject_sha": "fdf490325ad9040c94c25ad34e646d9d5ff8876d",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50101124311",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Hosted Windows runtime matrix and actual synthetic desktop; not owner hardware",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T16:38:10Z",
+      "summary": "Five runtime matrix jobs passed, including native archive embedding batches and idle model unload fences. All 1896 tests (12 skipped), Runtime 977 (9 skipped), separate actual AMSI and desktop smoke 2/2. Other workflows not included.",
+      "checks": [
+        {
+          "name": "All",
+          "platform": "Windows",
+          "tests": 1896,
+          "skips": 12
+        },
+        {
+          "name": "Runtime",
+          "platform": "Windows",
+          "tests": 977,
+          "skips": 9
+        },
+        {
+          "name": "Actual WindowsDesktopSmoke",
+          "platform": "Windows",
+          "tests": 2,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "rag-local-atomic-facb5ff",
+      "kind": "implementation",
+      "subject_sha": "facb5ff4e7006b36baba4ef71cf4b81324fdd0bc",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/facb5ff4e7006b36baba4ef71cf4b81324fdd0bc",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published code and authored regression tests; CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T16:52:54Z",
+      "summary": "Automatic historical-chat RAG archive bypasses external HTTP embedding, batch writes atomic, duplicate keys validated and changed facts invalidate stale vectors."
+    },
+    {
+      "id": "kv-embedding-preflight-2f4796e",
+      "kind": "implementation",
+      "subject_sha": "2f4796edc29be430143479252c7078eadfda9c77",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2f4796edc29be430143479252c7078eadfda9c77",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published code and authored regression tests; physical acceleration unmeasured",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T16:52:54Z",
+      "summary": "Semantic retrieval prechecks compatible vectors and kinds; native embedding batches tokenize and validate before shared KV mutation; failed idle KV proof rejected."
+    },
+    {
+      "id": "ci-runtime-2f4796e-pending",
+      "kind": "ci",
+      "subject_sha": "2f4796edc29be430143479252c7078eadfda9c77",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50106528044",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Exact implementation head, pending workflow",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T16:52:54Z",
+      "summary": "RAG archive privacy and transaction regressions plus KV-preserving input admission and semantic retrieval regressions await matrix. No acceptance claimed."
     }
   ],
   "requirements": [
@@ -3619,7 +3723,8 @@
         "ci-snapshot-a3a9",
         "ci-runtime-16af776",
         "idle-unload-b3a7dd9",
-        "ci-runtime-b3a7dd9-pending"
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903"
       ]
     },
     {
@@ -3642,7 +3747,11 @@
         "ci-runtime-e235826-pending",
         "ci-runtime-16af776",
         "archive-batch-ba552be",
-        "ci-runtime-b3a7dd9-pending"
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "kv-embedding-preflight-2f4796e",
+        "ci-runtime-2f4796e-pending"
       ]
     },
     {
@@ -3665,7 +3774,11 @@
         "ci-runtime-16af776",
         "archive-batch-ba552be",
         "idle-unload-b3a7dd9",
-        "ci-runtime-b3a7dd9-pending"
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "kv-embedding-preflight-2f4796e",
+        "ci-runtime-2f4796e-pending"
       ]
     },
     {
@@ -3734,7 +3847,10 @@
       "acceptance": "open",
       "evidence_ids": [
         "ci-amsi-c6e4c97",
-        "ci-runtime-16af776"
+        "ci-runtime-16af776",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "ci-runtime-2f4796e-pending"
       ]
     },
     {
@@ -4100,7 +4216,11 @@
         "ci-runtime-16af776",
         "archive-batch-ba552be",
         "idle-unload-b3a7dd9",
-        "ci-runtime-b3a7dd9-pending"
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "kv-embedding-preflight-2f4796e",
+        "ci-runtime-2f4796e-pending"
       ]
     }
   ],
@@ -4144,7 +4264,11 @@
         "ci-runtime-16af776",
         "archive-batch-ba552be",
         "idle-unload-b3a7dd9",
-        "ci-runtime-b3a7dd9-pending"
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "kv-embedding-preflight-2f4796e",
+        "ci-runtime-2f4796e-pending"
       ]
     },
     {
@@ -4729,7 +4853,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify native archive batching and idle unload fencing; test repeated 16k/32k rollovers, early facts, changed decisions, crash/restart, exact chat/project boundaries and actual RAM/VRAM measurements. Evaluate separate embedding context only with measured allocation budget; no wallet/Chain dependency.",
+      "next_action": "Verify RAG atomic local archive and embedding admission. Continue repeated 16k/32k rollovers, early facts, changed decisions, crash/restart, explicit chat/project boundaries and actual RAM/VRAM measurements. Separate native embedding context requires a measured allocation and namespace design; no wallet/Chain dependency.",
       "blocker": "Actual local model/GPU and long-chat resource measurements unavailable here; latest CI pending.",
       "evidence_ids": [
         "local-transcript-c2b0d70",
@@ -4740,7 +4864,11 @@
         "ci-runtime-16af776",
         "archive-batch-ba552be",
         "idle-unload-b3a7dd9",
-        "ci-runtime-b3a7dd9-pending"
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "kv-embedding-preflight-2f4796e",
+        "ci-runtime-2f4796e-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/model_verify.py",
@@ -4756,7 +4884,8 @@
         "blackchpok_ide/pcmm/service.py",
         "tests/test_pcmm_durability.py",
         "blackchpok_ide/native/api.py",
-        "blackchpok_ide/power.py"
+        "blackchpok_ide/power.py",
+        "blackchpok_ide/pcmm/retrieval.py"
       ]
     },
     {
@@ -5296,7 +5425,7 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Verify b3a7dd9 exact-head regression CI. Hosted AMSI and WindowsDesktopSmoke passed again at 16af776. Continue real local tool discovery, point edit, chat streaming/history, cancel/restart/queue and same-phase long-chat/cache acceptance before wallet/Chain/subagents.",
+      "next_action": "Verify 2f4796e exact-head regression CI. Hosted AMSI and WindowsDesktopSmoke passed again at fdf4903. Continue real local tool discovery, point edit, chat streaming/history, cancel/restart/queue and same-phase long-chat/cache acceptance before wallet/Chain/subagents.",
       "blocker": "Hosted AMSI resolved. Owner Windows/Xlite, local model/GPU and cross-platform physical acceptance not verified; latest runtime CI pending.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
@@ -5309,7 +5438,11 @@
         "ci-runtime-e235826-pending",
         "ci-runtime-16af776",
         "idle-unload-b3a7dd9",
-        "ci-runtime-b3a7dd9-pending"
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "kv-embedding-preflight-2f4796e",
+        "ci-runtime-2f4796e-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/llm_client.py",
@@ -5564,10 +5697,24 @@
         "tests/test_model_readiness.py"
       ],
       "note": "ba552be and b3a7dd9: bounded archive embedding batches and idle native model release fencing published; regression CI pending. Physical resource release/reload and long-chat acceptance remain open."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "rag_engine.py",
+        "tests/test_context_policy.py",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/api.py",
+        "blackchpok_ide/pcmm/retrieval.py",
+        "tests/test_model_readiness.py",
+        "tests/test_pcmm_durability.py"
+      ],
+      "note": "facb5ff and 2f4796e: atomic local RAG archive and KV-preserving embedding preflight published; CI pending. Successful embeddings still share native generation context. Physical resource and long-chat acceptance remain open."
     }
   ],
   "coordination": {
-    "expected_ref": "b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170",
+    "expected_ref": "2f4796edc29be430143479252c7078eadfda9c77",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -5990,15 +6137,15 @@
     "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "16af776c5cc8e244c352cd41c76997639ecf764e",
-    "observed_at": "2026-12-17T15:56:18Z",
+    "subject_sha": "fdf490325ad9040c94c25ad34e646d9d5ff8876d",
+    "observed_at": "2026-12-17T16:38:10Z",
     "successful_jobs": 5,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
     "pending_jobs": 0,
     "evidence_ids": [
-      "ci-runtime-16af776"
+      "ci-runtime-fdf4903"
     ],
-    "note": "Historical Agent runtime matrix only; hosted AMSI and native UIA verified again. Other workflows and latest b3a7dd9 not fully verified. Physical GPU/long-chat acceptance and owner Windows/Xlite scanner availability remain open."
+    "note": "Historical Agent runtime matrix only; hosted AMSI and native UIA verified again. Other workflows and latest 2f4796e not fully verified. Actual GPU/long-chat acceptance and owner Windows/Xlite scanner availability remain open."
   }
 }
