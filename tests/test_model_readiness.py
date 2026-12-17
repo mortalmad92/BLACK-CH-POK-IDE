@@ -1513,6 +1513,22 @@ class NativeDispatchOwnershipTests(unittest.TestCase):
 
 
 class NativeEmbeddingCacheTests(unittest.TestCase):
+    def test_duplicate_uncached_texts_decode_once_and_return_independent_vectors(self):
+        from blackchpok_ide.native.embeddings import EmbeddingService, EmbeddingUnavailable
+        engine = SimpleNamespace(loaded=True, embed=Mock(side_effect=lambda texts, **kw:
+            [[float(ord(text[0])), 1.0] for text in texts]))
+        service = EmbeddingService(engine, model_tag="fixture")
+        progress = Mock()
+        vectors = service.encode(["a", "b", "a", "b"], use_cache=False, on_progress=progress)
+        self.assertEqual(vectors, [[97.0, 1.0], [98.0, 1.0], [97.0, 1.0], [98.0, 1.0]])
+        engine.embed.assert_called_once_with(["a", "b"], normalize=True)
+        progress.assert_called_once_with(4, 4)
+        vectors[0][0] = 0
+        self.assertEqual(vectors[2], [97.0, 1.0])
+        with patch("blackchpok_ide.native.embeddings.MAX_VECTOR_VALUES", 5):
+            with self.assertRaises(EmbeddingUnavailable):
+                service.encode(["a", "a", "a"], use_cache=False)
+
     def test_partial_cache_hits_do_not_overwrite_unrelated_text(self):
         from blackchpok_ide.native.embeddings import EmbeddingService
         with tempfile.TemporaryDirectory() as folder:

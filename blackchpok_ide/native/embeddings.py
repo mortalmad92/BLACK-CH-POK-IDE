@@ -257,10 +257,28 @@ class EmbeddingService:
                     raise EmbeddingUnavailable("Embedding model changed during request")
 
             def compute(indices):
-                produced = self._compute([cleaned[i] for i in indices],
-                                         on_progress=on_progress, check_model=check_model)
-                for index, vector in zip(indices, produced):
-                    vectors[index] = vector
+                # Repeated chunks within a single request need one native
+                # decode, even with disk caching disabled or on a cold cache.
+                index_set = set(indices)
+                groups = {}
+                for index in indices:
+                    groups.setdefault(cleaned[index], []).append(index)
+                texts = list(groups)
+                def progress(done, _total):
+                    if on_progress is not None:
+                        on_progress(sum(len(groups[text]) for text in texts[:done]), len(indices))
+                produced = self._compute(texts, on_progress=progress if on_progress else None,
+                                         check_model=check_model)
+                existing_values = sum(len(vector) for i, vector in enumerate(vectors)
+                                      if i not in index_set and vector is not None)
+                expanded_values = sum(len(vector) * len(groups[text])
+                                      for text, vector in zip(texts, produced))
+                if existing_values + expanded_values > MAX_VECTOR_VALUES:
+                    raise EmbeddingUnavailable("Embedding response exceeds vector budget")
+                for text, vector in zip(texts, produced):
+                    for index in groups[text]:
+                        # Caller mutation must not affect another result.
+                        vectors[index] = list(vector)
 
             if missing:
                 compute(missing)
@@ -276,8 +294,9 @@ class EmbeddingService:
             if any(v is None for v in vectors) or len({len(v) for v in vectors}) != 1:
                 raise EmbeddingUnavailable("Inconsistent embedding dimensions")
             if use_cache and missing:
-                self._store([keys[i] for i in missing], [vectors[i] for i in missing],
-                            tag, [cleaned[i] for i in missing])
+                unique = list({cleaned[i]: i for i in missing}.values())
+                self._store([keys[i] for i in unique], [vectors[i] for i in unique],
+                            tag, [cleaned[i] for i in unique])
             with self._lock:
                 self._dim = len(vectors[0])
                 self._dim_tag = tag
