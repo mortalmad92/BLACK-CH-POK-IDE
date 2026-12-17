@@ -310,6 +310,66 @@ class ProjectStateTests(unittest.TestCase):
             state_tool.check(root)
             self.assertEqual(before, {path.name: path.read_bytes() for path in (root / "docs").iterdir()})
 
+    def test_rolling_component_exact_candidate_and_conflicts(self):
+        import shutil
+        import subprocess
+        if not shutil.which("git"):
+            self.skipTest("git unavailable")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", folder, *args], stderr=subprocess.STDOUT,
+                    text=True).strip()
+            def commit(message):
+                git("add", "--all")
+                git("commit", "-m", message)
+                return git("rev-parse", "HEAD")
+            git("init", "-q")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            (root / "a.py").write_text("a = 1\n", encoding="utf-8")
+            (root / "b.py").write_text("b = 1\n", encoding="utf-8")
+            base = commit("base")
+            (root / "b.py").write_text("b = 2\n", encoding="utf-8")
+            commit("unrelated change")
+            (root / "a.py").write_text("a = 2\n", encoding="utf-8")
+            source = commit("selected change")
+            git("checkout", "--detach", base)
+            (root / "a.py").write_text("a = 2\n", encoding="utf-8")
+            candidate = commit("isolated candidate")
+            tree = git("rev-parse", candidate + "^{tree}")
+            head = git("commit-tree", git("rev-parse", source + "^{tree}"),
+                       "-p", source, "-p", candidate, "-m", "retain candidate object")
+            plan = {"id": "fixture", "base": base, "source": source,
+                    "commits": [source], "candidate": candidate, "tree": tree,
+                    "paths": ["a.py"], "scope": "fixture only"}
+            before = git("status", "--porcelain")
+            result = state_tool.check_component(root, plan, base=base, head=head)
+            self.assertEqual(result["candidate"], candidate)
+            self.assertEqual(result["paths"], ["a.py"])
+            self.assertEqual(git("status", "--porcelain"), before)
+            with self.assertRaisesRegex(state_tool.StateError, "main moved"):
+                state_tool.check_component(root, plan, base=source, head=head)
+            with self.assertRaisesRegex(state_tool.StateError, "ancestry"):
+                state_tool.check_component(root, plan, base=base, head=source)
+            for bad in ({**plan, "paths": ["a.py", "b.py"]},
+                        {**plan, "tree": "0" * 40},
+                        {**plan, "commits": [source, source]},
+                        {**plan, "paths": ["../a.py"]}):
+                with self.assertRaises(state_tool.StateError):
+                    state_tool.check_component(root, bad, base=base, head=head)
+            git("checkout", "--detach", candidate)
+            (root / "b.py").write_text("b = 3\n", encoding="utf-8")
+            git("add", "b.py")
+            wrong_tree = git("write-tree")
+            wrong = git("commit-tree", wrong_tree, "-p", base, "-m", "unrelated file")
+            wrong_head = git("commit-tree", git("rev-parse", source + "^{tree}"),
+                             "-p", source, "-p", wrong, "-m", "retain wrong candidate")
+            with self.assertRaisesRegex(state_tool.StateError, "unrelated changes"):
+                state_tool.check_component(root, {**plan, "candidate": wrong, "tree": wrong_tree},
+                                           base=base, head=wrong_head)
+
     def test_malformed_nested_records_fail_cleanly_without_traceback(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
             root = Path(directory)

@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import subprocess
 from urllib.parse import urlsplit
 
 
@@ -363,7 +364,110 @@ def validate(state, roadmap):
     if release["status"] == "accepted":
         require(not any(catalog[key] for key in ("failed_jobs", "cancelled_jobs", "pending_jobs")),
                 "release_acceptance: CI catalog still has failed/cancelled/pending jobs")
+    if state.get("rolling_component") is not None:
+        validate_component(state["rolling_component"])
     return state
+
+
+def validate_component(plan):
+    """One immutable candidate recipe, never an acceptance or deployment grant."""
+    require(type(plan) is dict and set(plan) == {
+        "id", "base", "source", "commits", "candidate", "tree", "paths", "scope"
+    }, "component: invalid recipe")
+    require(isinstance(plan["id"], str) and IDENTIFIER.fullmatch(plan["id"]),
+            "component: invalid ID")
+    for key in ("base", "source", "candidate", "tree"):
+        sha(plan[key], "component." + key)
+    require(nonempty(plan["scope"]), "component: scope required")
+    require(type(plan["commits"]) is list and 1 <= len(plan["commits"]) <= 64,
+            "component: bounded commit list required")
+    for commit in plan["commits"]:
+        sha(commit, "component.commit")
+    require(len(set(plan["commits"])) == len(plan["commits"]),
+            "component: duplicate commit")
+    require(type(plan["paths"]) is list and 1 <= len(plan["paths"]) <= 256,
+            "component: bounded file list required")
+    for path in plan["paths"]:
+        repo_path(path, "component.path")
+        require(re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", path)
+                and all(part.casefold() != ".git" for part in path.split("/")),
+                "component: unsupported path")
+    require(len({path.casefold() for path in plan["paths"]}) == len(plan["paths"]),
+            "component: duplicate/case-colliding path")
+    return plan
+
+
+def check_component(root, plan, *, base, head):
+    """Read Git objects only. Verify an exact single-parent candidate.
+
+    No cherry-pick heuristics, checkout, index changes, ref writes or network.
+    Every selected commit must be reachable in the source history, and every
+    touched file must have exactly the expected preimage (mode AND object ID).
+    CI and separate functional acceptance remain mandatory.
+    """
+    plan = validate_component(plan)
+    sha(base, "component.live_base")
+    sha(head, "component.live_head")
+    require(plan["base"] == base, "component: main moved; rebuild candidate")
+    root = Path(root)
+
+    def git(*args):
+        result = subprocess.run(["git", "-C", str(root), "--literal-pathspecs", *args],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                check=False, timeout=30)
+        require(result.returncode == 0, "component: git object or ancestry check failed")
+        return result.stdout
+
+    def ancestors(commit, descendant):
+        git("merge-base", "--is-ancestor", commit, descendant)
+
+    def parent(commit):
+        row = git("rev-list", "--parents", "-n", "1", commit).decode("ascii").split()
+        require(len(row) == 2 and row[0] == commit,
+                "component: only exact single-parent commits supported")
+        return row[1]
+
+    def changed(before, after):
+        raw = git("diff", "--no-renames", "--name-only", "-z", before, after, "--")
+        return set(raw.decode("utf-8").rstrip("\0").split("\0")) if raw else set()
+
+    def blob(commit, path):
+        raw = git("ls-tree", "-z", commit, "--", path)
+        if not raw:
+            return None
+        require(raw.count(b"\0") == 1, "component: ambiguous tree entry")
+        metadata, name = raw.rstrip(b"\0").split(b"\t", 1)
+        mode, kind, digest = metadata.decode("ascii").split()
+        require(name.decode("utf-8") == path and kind == "blob"
+                and mode in {"100644", "100755"}, "component: non-regular file")
+        sha(digest, "component.blob")
+        return mode, digest
+
+    ancestors(plan["source"], head)
+    ancestors(plan["candidate"], head)
+    require(parent(plan["candidate"]) == base, "component: candidate parent differs from main")
+    tree = git("rev-parse", plan["candidate"] + "^{tree}").decode("ascii").strip()
+    require(tree == plan["tree"], "component: candidate tree mismatch")
+    declared = set(plan["paths"])
+    selected = {}
+    for commit in plan["commits"]:
+        ancestors(commit, plan["source"])
+        before = parent(commit)
+        affected = changed(before, commit)
+        require(affected and affected <= declared, "component: undeclared commit changes")
+        for path in affected:
+            previous = selected[path] if path in selected else blob(base, path)
+            require(previous == blob(before, path),
+                    "component: preimage differs; dependencies or main conflict: " + path)
+            selected[path] = blob(commit, path)
+    require(set(selected) == declared, "component: declared paths differ from selected commits")
+    require(changed(base, plan["candidate"]) == declared,
+            "component: candidate has missing or unrelated changes")
+    for path, expected in selected.items():
+        require(blob(plan["candidate"], path) == expected,
+                "component: candidate content differs: " + path)
+    return {"id": plan["id"], "base": base, "candidate": plan["candidate"],
+            "tree": tree, "source": plan["source"], "paths": sorted(declared)}
 
 
 def require_public_release(state, roadmap):
@@ -430,6 +534,13 @@ def render(state, roadmap):
     for row in state["work_items"]:
         marker = " **active**" if row["id"] == state["active_work_item"] else ""
         lines.append(f"| {cell(row['id'])}{marker} | {row['status']} | {cell(', '.join(row['scope']))} | {cell(row['next_action'])} | {cell(row['blocker'] or '—')} |")
+    component = state.get("rolling_component")
+    if component is not None:
+        lines += ["", "### Rolling main candidate (not accepted)", "",
+                  f"- ID: `{component['id']}`; main base: `{component['base']}`.",
+                  f"- Candidate: `{component['candidate']}`; tree: `{component['tree']}`.",
+                  f"- Scope: {component['scope']}",
+                  "- Candidate verification and independent functional acceptance required before any main update."]
     lines += ["", "### Часткова / ще не опублікована робота", ""]
     for row in state["partial_work"]:
         lines.append(f"- `{row['work_item']}` — `{row['state']}`: {', '.join('`'+p+'`' for p in row['paths'])}. {row['note']}")
@@ -523,9 +634,19 @@ def main(argv=None):
     actions.add_argument("--render", action="store_true")
     actions.add_argument("--resume", action="store_true")
     actions.add_argument("--check-public-release", action="store_true")
+    actions.add_argument("--check-component", action="store_true")
+    parser.add_argument("--component-base")
+    parser.add_argument("--component-head")
     args = parser.parse_args(argv)
     try:
-        if args.check_public_release:
+        if args.check_component:
+            state, _roadmap = check()
+            plan = state.get("rolling_component")
+            result = (check_component(ROOT, plan, base=args.component_base,
+                                      head=args.component_head)
+                      if plan is not None else {"candidate": None})
+            print(json.dumps(result, ensure_ascii=True, sort_keys=True))
+        elif args.check_public_release:
             state, roadmap = check()
             print(require_public_release(state, roadmap))
         elif args.check or args.resume:
@@ -539,7 +660,7 @@ def main(argv=None):
             (ROOT / STATUS_PATH).write_text(render(state, roadmap), encoding="utf-8")
             print(f"Rendered {STATUS_PATH.as_posix()}")
         return 0
-    except (StateError, OSError, TypeError, KeyError, AttributeError) as exc:
+    except (StateError, OSError, TypeError, KeyError, AttributeError, subprocess.SubprocessError, UnicodeError) as exc:
         print(f"Project state ERROR: {exc}", file=sys.stderr)
         return 1
 

@@ -6886,5 +6886,22 @@
       "ci-runtime-bccc7e2"
     ],
     "note": "Historical matrix only. 787ca68 passed all five jobs; af96345 passed Linux full discovery (1941 tests, 12 skipped) and three other jobs but Windows native desktop smoke timed out. Latest b491155 runtime matrix pending. Physical and owner acceptance open."
+  },
+  "rolling_component": {
+    "id": "workspace-authoritative-settings",
+    "base": "12f465952ab479c1a34549c0348a0bd17bf8b953",
+    "source": "21c336cb035f488a3658c2d104290040f597faf0",
+    "commits": [
+      "02f3b65771822571e99e8c041333c700c3879331"
+    ],
+    "candidate": "2b5f243169ad5fe86fb5e941bce64a957f2ef5bb",
+    "tree": "08744a08e3cb9feb33aa03d757b534ebec939d29",
+    "paths": [
+      "blackchpok_ide/main_window.py",
+      "tests/test_project_results.py",
+      "tests/test_workspace_binding.py",
+      "tests/test_workspace_dock.py"
+    ],
+    "scope": "Authoritative settings workspace in IDE event and preview handlers; independent of later chat and Chain features. Acceptance pending."
   }
 }

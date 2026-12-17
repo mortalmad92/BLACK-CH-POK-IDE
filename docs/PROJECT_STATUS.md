@@ -64,6 +64,13 @@ CI snapshot `bccc7e2669e8`: 5 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
 | LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Verify exact-head runtime and native desktop activation timeout without weakening Guardian; finish point editing, chat, cancel/restart/queue and long-chat acceptance before wallet/Chain/subagents. | Exact-head CI pending. Prior full Linux discovery passed 1941 tests (12 skipped); Windows native desktop smoke activation timed out. Physical GPU, owner Windows/Xlite and long-chat acceptance open. |
 
+### Rolling main candidate (not accepted)
+
+- ID: `workspace-authoritative-settings`; main base: `12f465952ab479c1a34549c0348a0bd17bf8b953`.
+- Candidate: `2b5f243169ad5fe86fb5e941bce64a957f2ef5bb`; tree: `08744a08e3cb9feb33aa03d757b534ebec939d29`.
+- Scope: Authoritative settings workspace in IDE event and preview handlers; independent of later chat and Chain features. Acceptance pending.
+- Candidate verification and independent functional acceptance required before any main update.
+
 ### Часткова / ще не опублікована робота
 
 - `DOCS-PUBLISH-FULL` — `unpublished`: `docs/MASTER_ROADMAP.md`, `docs/S1_RUNTIME_AND_RESULTS.md`. Prepared full-document changes remain only in the local checkpoint/patch; they are not part of this public commit and may be unavailable to a remote-only successor. The public MASTER_ROADMAP remains its prior unchanged version. Ask for the specifically required publication approval; do not reconstruct a claim that the updates were published.
