@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T18:05:15Z",
-  "last_code_sha": "46640879fc184c62d5bc2670c6fd6793be762ad1",
+  "updated_at": "2026-12-17T18:34:21Z",
+  "last_code_sha": "b4911552954d29adf3ce2c5fa0faaad635e701b1",
   "source_code_sha": "bccc7e2669e86bf11a76bd27af0fedfc90280ce1",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -4097,6 +4097,90 @@
       "skips": null,
       "observed_at": "2026-12-17T18:05:15Z",
       "summary": "No current full matrix result or physical acceptance claimed."
+    },
+    {
+      "id": "dream-compression-b491155",
+      "kind": "implementation",
+      "subject_sha": "b4911552954d29adf3ce2c5fa0faaad635e701b1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/compare/46640879fc184c62d5bc2670c6fd6793be762ad1...b4911552954d29adf3ce2c5fa0faaad635e701b1",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source; regressions authored, exact-head CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T18:34:21Z",
+      "summary": "Bounded CPU-only Dream graph, exact cross-source passage dictionary, context rollovers and opt-in public release metadata refresh with strict TLS, durable rate limits, expiry, revision retention and restore fencing."
+    },
+    {
+      "id": "ci-runtime-787ca68",
+      "kind": "ci",
+      "subject_sha": "787ca68e0070c8fadeda600c4b1d6334780211ab",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50122442571",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "GitHub-hosted Linux and Windows"
+      ],
+      "environment": "Agent runtime matrix",
+      "outcome": "passed",
+      "skips": 12,
+      "observed_at": "2026-12-17T18:17:59Z",
+      "summary": "All five suites passed; full discovery 1933 tests, 12 skipped. Subsequent changes require new verification."
+    },
+    {
+      "id": "ci-runtime-af96345",
+      "kind": "ci",
+      "subject_sha": "af96345236b3feef695a3f2ad9194ace529fbbca",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50126063256",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "GitHub-hosted Linux and Windows"
+      ],
+      "environment": "Agent runtime matrix",
+      "outcome": "failed",
+      "skips": 12,
+      "observed_at": "2026-12-17T18:31:55Z",
+      "summary": "Full Linux discovery 1941 tests, 12 skipped, no failures; four matrix jobs passed, Windows Runtime failed native desktop smoke with OS activation timeout. Dream archive regression corrected; Windows timeout remains unresolved."
+    },
+    {
+      "id": "ci-runtime-b491155-pending",
+      "kind": "ci",
+      "subject_sha": "b4911552954d29adf3ce2c5fa0faaad635e701b1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50127652985",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "GitHub-hosted"
+      ],
+      "environment": "Exact implementation head; runtime matrix queued",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T18:34:21Z",
+      "summary": "No exact-head passing CI or physical acceptance claimed."
     }
   ],
   "requirements": [
@@ -5336,8 +5420,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify latest exact-head CI and transcript regression correction; measure actual token/KV savings, repeated 8k/16k/32k/64k rollovers, early facts, changed decisions, crash/restart and RAM/VRAM. Complete cross-component recall and physical acceptance.",
-      "blocker": "Latest runtime CI pending; previous Linux full run had four recall regressions with source correction published. Actual GPU, long-chat and owner Windows/Xlite acceptance remain open.",
+      "next_action": "Verify exact-head Dream online, dictionary compression and archive regressions; measure real token/KV savings, 8k–64k rollovers, restart and physical RAM/VRAM; expand trusted public metadata sources only with opt-in and bounded evidence.",
+      "blocker": "Exact-head CI pending. Prior full Linux discovery passed 1941 tests (12 skipped); Windows native desktop smoke activation timed out. Physical GPU, owner Windows/Xlite and long-chat acceptance open.",
       "evidence_ids": [
         "local-transcript-c2b0d70",
         "ci-amsi-c6e4c97",
@@ -5368,7 +5452,11 @@
         "ci-runtime-a3163ee-pending",
         "context-native-4664087",
         "ci-regression-6cc59cd",
-        "ci-runtime-4664087-pending"
+        "ci-runtime-4664087-pending",
+        "dream-compression-b491155",
+        "ci-runtime-787ca68",
+        "ci-runtime-af96345",
+        "ci-runtime-b491155-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/model_verify.py",
@@ -5395,7 +5483,15 @@
         "blackchpok_ide/tool_orchestrator.py",
         "docs/PROJECT_STATUS.md",
         "docs/project_state.json",
-        "tests/test_transcript_recall.py"
+        "tests/test_transcript_recall.py",
+        "blackchpok_ide/config.py",
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/internet.py",
+        "blackchpok_ide/pcmm/models.py",
+        "blackchpok_ide/pcmm/repository.py",
+        "blackchpok_ide/pcmm/store.py",
+        "blackchpok_ide/settings_dialog.py",
+        "blackchpok_ide/tool_protocol.py"
       ]
     },
     {
@@ -5935,8 +6031,8 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Verify latest exact-head runtime CI, point editing, native tool routing, chat stream/history, cancel/restart/queue and long-chat/cache acceptance before wallet/Chain/subagents.",
-      "blocker": "Latest runtime CI pending; previous Linux full run had four recall regressions with source correction published. Actual GPU, long-chat and owner Windows/Xlite acceptance remain open.",
+      "next_action": "Verify exact-head runtime and native desktop activation timeout without weakening Guardian; finish point editing, chat, cancel/restart/queue and long-chat acceptance before wallet/Chain/subagents.",
+      "blocker": "Exact-head CI pending. Prior full Linux discovery passed 1941 tests (12 skipped); Windows native desktop smoke activation timed out. Physical GPU, owner Windows/Xlite and long-chat acceptance open.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
         "native-tool-recovery-5f40a13",
@@ -5964,7 +6060,11 @@
         "ci-runtime-a3163ee-pending",
         "context-native-4664087",
         "ci-regression-6cc59cd",
-        "ci-runtime-4664087-pending"
+        "ci-runtime-4664087-pending",
+        "dream-compression-b491155",
+        "ci-runtime-787ca68",
+        "ci-runtime-af96345",
+        "ci-runtime-b491155-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/llm_client.py",
@@ -5993,7 +6093,18 @@
         "docs/project_state.json",
         "rag_engine.py",
         "tests/test_context_policy.py",
-        "tests/test_transcript_recall.py"
+        "tests/test_transcript_recall.py",
+        "blackchpok_ide/config.py",
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/internet.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/pcmm/models.py",
+        "blackchpok_ide/pcmm/repository.py",
+        "blackchpok_ide/pcmm/store.py",
+        "blackchpok_ide/power.py",
+        "blackchpok_ide/settings_dialog.py",
+        "blackchpok_ide/tool_protocol.py",
+        "tests/test_pcmm_durability.py"
       ]
     }
   ],
@@ -6314,10 +6425,35 @@
         "tests/test_transcript_recall.py"
       ],
       "note": "Published context and native-memory improvements through 4664087; previous recall regression correction e775f8d awaits passing CI. No hardware or release acceptance."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/config.py",
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/internet.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/pcmm/models.py",
+        "blackchpok_ide/pcmm/repository.py",
+        "blackchpok_ide/pcmm/retrieval.py",
+        "blackchpok_ide/pcmm/service.py",
+        "blackchpok_ide/pcmm/store.py",
+        "blackchpok_ide/power.py",
+        "blackchpok_ide/settings_dialog.py",
+        "blackchpok_ide/tool_protocol.py",
+        "docs/PROJECT_STATUS.md",
+        "docs/project_state.json",
+        "tests/test_context_policy.py",
+        "tests/test_pcmm_durability.py"
+      ],
+      "note": "Dream local/online and dictionary compression through b491155; fixed archive-prefix regression; exact-head CI and physical acceptance pending. Online mode defaults off; only allowlisted public release metadata, no model retraining."
     }
   ],
   "coordination": {
-    "expected_ref": "46640879fc184c62d5bc2670c6fd6793be762ad1",
+    "expected_ref": "b4911552954d29adf3ce2c5fa0faaad635e701b1",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -6749,6 +6885,6 @@
     "evidence_ids": [
       "ci-runtime-bccc7e2"
     ],
-    "note": "Historical Agent runtime matrix only; hosted AMSI and native UIA passed. Later Linux full regression failed on 6cc59cd; correction published in e775f8d. Latest 4664087 runtime workflow pending; actual GPU/long-chat and owner Windows/Xlite acceptance open."
+    "note": "Historical matrix only. 787ca68 passed all five jobs; af96345 passed Linux full discovery (1941 tests, 12 skipped) and three other jobs but Windows native desktop smoke timed out. Latest b491155 runtime matrix pending. Physical and owner acceptance open."
   }
 }
