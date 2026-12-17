@@ -370,6 +370,13 @@ class DesktopAgentTests(unittest.TestCase):
 @unittest.skipUnless(os.name == "nt" and os.environ.get("BLACKCHPOK_WINDOWS_DESKTOP_SMOKE") == "1",
                      "explicit real Windows desktop smoke gate")
 class WindowsDesktopSmoke(unittest.TestCase):
+    def test_actual_endpoint_scans_text_and_buffer(self):
+        from blackchpok_ide import endpoint_security
+        self.assertEqual(endpoint_security.scan_findings("BlackChpok synthetic scan probe"), (),
+                         "Real AMSI text provider unavailable; restore endpoint protection")
+        self.assertEqual(endpoint_security.scan_findings(b"BlackChpok synthetic buffer probe"), (),
+                         "Real AMSI buffer provider unavailable; restore endpoint protection")
+
     def test_native_fixture_observe_type_click_scroll_and_capture(self):
         import subprocess
         import sys
