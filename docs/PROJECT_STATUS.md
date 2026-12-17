@@ -18,7 +18,7 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
 - Остання база коду продукту: `b4911552954d29adf3ce2c5fa0faaad635e701b1`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `bccc7e2669e86bf11a76bd27af0fedfc90280ce1`.
-- Digest критеріїв §1–8.1: `5269f88949183661de22396f1b95b70add9d31892047446f05cb9fcd7f76a5eb`.
+- Digest критеріїв §1–8.1: `86bc8ef3c62622b4adaf59c4b21d1a15971da9c5d8f3a8fd518971a51f619595`.
 - [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51): `open`.
 
 CI snapshot `bccc7e2669e8`: 5 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-17T17:27:15Z`. Historical matrix only. 787ca68 passed all five jobs; af96345 passed Linux full discovery (1941 tests, 12 skipped) and three other jobs but Windows native desktop smoke timed out. Latest b491155 runtime matrix pending. Physical and owner acceptance open.

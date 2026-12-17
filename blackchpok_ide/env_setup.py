@@ -970,7 +970,9 @@ def _managed_wheel_files(name, row, raw):
     with tempfile.TemporaryDirectory(prefix="blackchpok-managed-wheel-") as folder:
         wheel = Path(folder) / row[2]
         wheel.write_bytes(raw)
-        if guardian_dependencies.review_wheel(wheel) != row[3]:
+        # This path only extracts a hash-pinned inert source snapshot outside
+        # the project. It is not authority to import/execute any wheel.
+        if guardian_dependencies.review_managed_source_snapshot(wheel) != row[3]:
             raise PermissionError("managed wheel review")
     files = {}
     info = name + "-" + row[0] + ".dist-info"
@@ -1203,7 +1205,7 @@ def install_managed_library(name, workspace, *, stop=lambda: False, download=Non
             state = _managed_install_cached(store, name, row, stop,
                                             download or _managed_wheel_download)
             return StepResult(name, True, name + " " + row[0] + ": " + state +
-                              "; not imported into IDE or activated in project.")
+                              "; inert source only; strict execution admission still required.")
         rows = _analyzer_rows(name)
         if not rows:
             return StepResult(name, False, "Guardian: no approved platform artifact.")

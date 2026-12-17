@@ -833,6 +833,37 @@ class AgentRuntimeTests(unittest.TestCase):
                 self.assertIn("policy-or-access-denied", failure.message)
                 self.assertNotIn("private-path-or-credential-fixture", failure.message)
 
+    def test_managed_inert_snapshot_does_not_authorize_executable_wheel(self):
+        import hashlib
+        import io
+        import zipfile
+        from unittest.mock import patch
+        from blackchpok_ide import guardian_dependencies as guardian
+
+        member = b"import subprocess\nsubprocess.run([])\n"
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("packaging/tags.py", member)
+        raw = buffer.getvalue()
+        digest = hashlib.sha256(raw).hexdigest()
+        member_digest = hashlib.sha256(member).hexdigest()
+        path = self.root / "fixture.whl"
+        path.write_bytes(raw)
+        with patch.object(guardian, "_INERT_SOURCE_WHEEL", digest), \
+                patch.object(guardian, "_INERT_SOURCE_MEMBERS",
+                             {"packaging/tags.py": member_digest}):
+            self.assertEqual(guardian.review_managed_source_snapshot(path), digest)
+            with self.assertRaises(guardian.WheelEndpointDenied):
+                guardian.review_wheel(path)
+            rule = ("external-dangerous-primitive",)
+            for archive_digest, name, data, findings in (
+                    ("0" * 64, "packaging/tags.py", member, rule),
+                    (digest, "packaging/other.py", member, rule),
+                    (digest, "packaging/tags.py", member + b"# changed", rule),
+                    (digest, "packaging/tags.py", member, rule + ("external-sensitive",))):
+                self.assertFalse(guardian._inert_source_member(
+                    archive_digest, name, data, findings))
+
     def test_managed_packaging_real_pinned_wheel_acceptance(self):
         """Opt-in live acceptance; never import or execute the downloaded wheel."""
         import os
@@ -856,6 +887,11 @@ class AgentRuntimeTests(unittest.TestCase):
                 cache = store / ("packaging-" + row[0] + "-" + row[3] + ".wheel-cache")
                 import hashlib
                 self.assertEqual(hashlib.sha256(cache.read_bytes()).hexdigest(), row[3])
+                from blackchpok_ide import guardian_dependencies as guardian
+                # Even the real reviewed snapshot must remain denied by the
+                # ordinary executable dependency gate.
+                with self.assertRaises(guardian.WheelEndpointDenied):
+                    guardian.review_wheel(cache)
                 offline = Mock(side_effect=OSError("offline"))
                 reused = env_setup.install_managed_library(
                     "packaging", self.root, download=offline)

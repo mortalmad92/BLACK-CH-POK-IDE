@@ -66,8 +66,38 @@ class WheelEndpointDenied(PermissionError):
         self.findings = findings
 
 
+# Inert source snapshots are not executable dependency admission. These two
+# exact files from Packaging 26.0 have reviewed upstream platform probes:
+# https://github.com/pypa/packaging/blob/26.0/src/packaging/_musllinux.py
+# https://github.com/pypa/packaging/blob/26.0/src/packaging/tags.py
+# Bind BOTH the published wheel and member bytes. Any new version, path,
+# source bytes or additional finding remains denied. Never use this route
+# for pip, imports, activation, subprocess launch or project execution.
+_INERT_SOURCE_WHEEL = "b36f1fef9334a5588b4166f8bcd26a14e521f2b55e6b9de3aaa80d3ff7a37529"
+_INERT_SOURCE_MEMBERS = {
+    "packaging/_musllinux.py": "67ab308c7dcc03b5d2dea5e798c37b40f86a3f77e7a18234790d7c7bdf878001",
+    "packaging/tags.py": "7172d5d69243dd4b4994383b5b3df3adf75085166aafc8ee99200a28001ddb11",
+}
+
+
+def _inert_source_member(archive_digest, name, data, findings):
+    return (archive_digest == _INERT_SOURCE_WHEEL
+            and findings == ("external-dangerous-primitive",)
+            and _INERT_SOURCE_MEMBERS.get(name) == hashlib.sha256(data).hexdigest())
+
+
 def review_wheel(path: Path) -> str:
-    """Return SHA-256 of the exact archive inspected or raise on denial."""
+    """Strict executable dependency preflight. No inert-source exceptions."""
+    return _review_wheel(path, inert_source=False)
+
+
+def review_managed_source_snapshot(path: Path) -> str:
+    """Review an inert catalog snapshot only; never evidence for execution."""
+    return _review_wheel(path, inert_source=True)
+
+
+def _review_wheel(path: Path, *, inert_source: bool) -> str:
+    """Return SHA-256 of exact inspected archive or raise on denial."""
     path=Path(path)
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
@@ -76,6 +106,7 @@ def review_wheel(path: Path) -> str:
     raw=skill_security.read_bounded_bytes(path,path.parent,limit=MAX_WHEEL)
     if not raw or len(raw) > MAX_WHEEL:
         raise PermissionError("wheel-size-limit")
+    archive_digest = hashlib.sha256(raw).hexdigest()
     findings = endpoint_security.scan_findings(raw, container="zip")
     if findings:
         raise WheelEndpointDenied("wheel-endpoint-block", findings)
@@ -126,7 +157,8 @@ def review_wheel(path: Path) -> str:
             if len(data) != member.file_size or len(data) > MAX_MEMBER:
                 raise PermissionError("wheel-member-size-mismatch")
             findings = endpoint_security.scan_findings(data) if data else ()
-            if findings:
+            if findings and not (inert_source and
+                    _inert_source_member(archive_digest, name, data, findings)):
                 raise WheelEndpointDenied("wheel-member-endpoint-block", findings)
             _review_startup_file(key, data)
             suffix = PurePosixPath(name).suffix.lower()
@@ -139,7 +171,7 @@ def review_wheel(path: Path) -> str:
                 # Avoid treating ordinary large source files as oversized shell commands.
                 if len(text) <= skill_security.MAX_COMMAND_CHARS and skill_security.command_findings(text):
                     raise PermissionError("wheel-static-block")
-    return hashlib.sha256(raw).hexdigest()
+    return archive_digest
 
 
 def review_directory(folder: Path) -> list[tuple[Path, str]]:
