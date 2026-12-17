@@ -45,6 +45,7 @@ MAX_PLAN_ITEMS = 8
 MAX_LOG = 300
 #: Скільки задач агент ставить собі за один цикл.
 SEED_PER_CYCLE = 2
+IDLE_SCAN_SECONDS = 60.0
 #: Скільки разів ту саму ідею можна поставити в чергу (захист від циклу).
 MAX_REPEATS = 2
 
@@ -443,6 +444,20 @@ class AutonomousEngine:
         self.last_error = ""
         self._seen: dict[str, int] = {}
         self._stop_requested = False
+        self._next_scan_at = 0.0
+
+    def matches_scope(self, chat_id: str, workspace: Path | str) -> bool:
+        """An autonomous run never follows the currently selected chat."""
+        if not self.chat_id or chat_id != self.chat_id or self.project is None or not workspace:
+            return False
+        try:
+            return (self.project.is_dir() and Path(workspace).is_dir()
+                    and self.project.resolve() == Path(workspace).resolve())
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    def scan_finished(self, added: int) -> None:
+        self._next_scan_at = 0.0 if added else time.monotonic() + IDLE_SCAN_SECONDS
 
     # ── стан ───────────────────────────────────────────────────────────────
     @property
@@ -599,6 +614,7 @@ class AutonomousEngine:
         self.state = STATE_RUNNING
         self._stop_requested = False
         self.last_error = ""
+        self._next_scan_at = 0.0
         self.plan = []
         self.focus = Focus()
         self.queue.set_paused(False)
@@ -627,7 +643,8 @@ class AutonomousEngine:
         """Завершити зупинку: режим вимкнено, задачі агента знято з черги."""
         removed = 0
         try:
-            removed = self.queue.suspend_pending(origin=ORIGIN_AGENT)
+            if self.chat_id:
+                removed = self.queue.suspend_pending(origin=ORIGIN_AGENT, chat_id=self.chat_id)
         except Exception:  # noqa: BLE001 - черга може бути недоступна
             LOG.debug("Не вдалось зняти задачі агента", exc_info=True)
         self.state = STATE_OFF
@@ -891,6 +908,8 @@ class AutonomousEngine:
             return "wait"
         if has_pending:
             return "run"
+        if time.monotonic() < self._next_scan_at:
+            return "wait"
         return "seed"
 
     def stop_requested(self) -> bool:

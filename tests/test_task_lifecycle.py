@@ -556,6 +556,89 @@ class QueueOperationContextTests(unittest.TestCase):
         self.assertTrue(self.task.recovery_required)
 
 
+
+class AutonomousDispatchTests(unittest.TestCase):
+    def test_scope_requires_exact_owner_and_existing_workspace(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide.autonomous import AutonomousEngine
+        from blackchpok_ide.queue_engine import TaskQueue
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            other = root / "other"
+            other.mkdir()
+            engine = AutonomousEngine(queue=TaskQueue(root / "queue.json"))
+            engine.project = root
+            engine.chat_id = "owner"
+            self.assertTrue(engine.matches_scope("owner", root))
+            self.assertFalse(engine.matches_scope("another", root))
+            self.assertFalse(engine.matches_scope("owner", other))
+            self.assertFalse(engine.matches_scope("", root))
+            engine.chat_id = ""
+            self.assertFalse(engine.matches_scope("", root))
+
+    def test_idle_backoff_never_delays_ready_task_or_stop(self):
+        from unittest.mock import patch
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import autonomous as a
+        from blackchpok_ide.queue_engine import TaskQueue
+        with TemporaryDirectory() as folder:
+            engine = a.AutonomousEngine(queue=TaskQueue(Path(folder) / "queue.json"))
+            engine.state = a.STATE_RUNNING
+            with patch.object(a.time, "monotonic", return_value=100):
+                self.assertEqual(engine.tick(busy=False, has_pending=False), "seed")
+                engine.scan_finished(0)
+                self.assertEqual(engine.tick(busy=False, has_pending=False), "wait")
+                self.assertEqual(engine.tick(busy=False, has_pending=True), "run")
+            with patch.object(a.time, "monotonic", return_value=161):
+                self.assertEqual(engine.tick(busy=False, has_pending=False), "seed")
+                engine.scan_finished(1)
+                self.assertEqual(engine.tick(busy=False, has_pending=False), "seed")
+                engine.request_stop()
+                self.assertEqual(engine.tick(busy=False, has_pending=False), "stop_finish")
+
+    def test_stop_only_cancels_own_pending_agent_ideas(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import autonomous as a, queue_engine as q
+        with TemporaryDirectory() as folder:
+            queue = q.TaskQueue(Path(folder) / "queue.json")
+            engine = a.AutonomousEngine(queue=queue)
+            engine.chat_id = "owner"
+            engine.state = a.STATE_RUNNING
+            own = queue.add("own idea", chat_id="owner", origin=q.ORIGIN_AGENT)
+            other = queue.add("other idea", chat_id="other", origin=q.ORIGIN_AGENT)
+            user = queue.add("user task", chat_id="owner", origin=q.ORIGIN_USER)
+            engine.confirm_stop()
+            self.assertEqual(own.status, q.CANCELLED)
+            self.assertEqual(other.status, q.PENDING)
+            self.assertEqual(user.status, q.PENDING)
+
+    def test_dispatch_never_queries_foreign_chat(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from blackchpok_ide import autonomous as a, queue_engine as q
+        from blackchpok_ide.main_window import BlackChpokIDE
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            engine = a.AutonomousEngine(queue=q.TaskQueue(root / "queue.json"))
+            engine.chat_id = "owner"
+            engine.project = root
+            engine.state = a.STATE_RUNNING
+            lookup = Mock()
+            run = Mock()
+            win = SimpleNamespace(autonomous_engine=engine,
+                                  settings=SimpleNamespace(workspace=root),
+                                  _active_chat_id=lambda: "another",
+                                  _chat_folder_ready=lambda: True,
+                                  task_queue=SimpleNamespace(next_pending=lookup),
+                                  run_next_task=run)
+            BlackChpokIDE._autonomous_run_next(win)
+            lookup.assert_not_called()
+            run.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
 

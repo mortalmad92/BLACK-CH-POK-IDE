@@ -5493,7 +5493,14 @@ class BlackChpokIDE(tk.Tk):
                 reason="Автономний режим потребує теки проєкту.")
             self.set_status("Спершу вибери папку проєкту — автономний режим працює в ній.")
             return
-        project = self.autonomous_engine.project or Path(self.settings.workspace)
+        if self.autonomous_engine.active:
+            self.set_status("Автономний режим уже працює.")
+            return
+        self._ensure_pending_chat()
+        owner = self._active_chat_id()
+        if not owner or not self._chat_folder_ready():
+            return
+        project = Path(self.settings.workspace).resolve()
         ok, message = self.autonomous_engine.start(project)
         if not ok:
             self.set_status(message)
@@ -5501,13 +5508,10 @@ class BlackChpokIDE(tk.Tk):
             return
         # Задачі режиму належатимуть поточному чату. Якщо чат ще чернетка —
         # створюємо запис: режим має власника, інакше задачі стануть сиротами.
-        self._ensure_pending_chat()
-        self.autonomous_engine.chat_id = str(
-            getattr(self.chat_store, "active_id", "") or "")
+        self.autonomous_engine.chat_id = owner
         self.project = project
         self._autonomous_stop_pending = False
         self._night_shift_deadline = None
-        self.autonomous_engine.seed(limit=autonomous.SEED_PER_CYCLE)
         self.show_side("autonomous")
         self.show_chat(True)
         self.autonomous_panel.refresh()
@@ -5628,12 +5632,20 @@ class BlackChpokIDE(tk.Tk):
                 if not engine.active:
                     self._autonomous_after = None
                     return
-            busy = self._agent_working()
-            # Рахуємо лише задачі СВОГО чату: чужі не мають вважатись
-            # роботою цього сеансу, інакше режим чекав би на них даремно.
-            pending = self.task_queue.next_pending(
-                chat_id=self._active_chat_id()) is not None
-            action = engine.tick(busy=busy, has_pending=pending)
+            busy = bool(self._agent_working() or self.agent.busy or self.executor.busy)
+            # Stop processing must remain available even if the owner chat is hidden.
+            if engine.state == autonomous.STATE_STOPPING:
+                action = engine.tick(busy=busy, has_pending=False)
+            elif not engine.matches_scope(self._active_chat_id(), self.settings.workspace):
+                self.set_status("Автономний режим чекає на свій чат і робочу теку.")
+                action = "wait"
+            elif busy or self.task_queue.paused or self.task_queue.storage_fault:
+                action = "wait"
+            elif not self._chat_folder_ready():
+                action = "wait"
+            else:
+                pending = self.task_queue.next_pending(chat_id=engine.chat_id) is not None
+                action = engine.tick(busy=False, has_pending=pending)
             if action == "stop_wait":
                 # Агент дописує файл — не чіпаємо його, лише показуємо стан.
                 self.set_status("Автономно: дописую поточний файл, далі зупинюсь…")
@@ -5644,7 +5656,11 @@ class BlackChpokIDE(tk.Tk):
             elif action == "run":
                 self._autonomous_run_next()
             elif action == "seed":
-                added = engine.seed(limit=autonomous.SEED_PER_CYCLE)
+                added = 0
+                try:
+                    added = engine.seed(limit=autonomous.SEED_PER_CYCLE)
+                finally:
+                    engine.scan_finished(added)
                 self.autonomous_panel.refresh()
                 if added:
                     self._autonomous_run_next()
@@ -5662,10 +5678,14 @@ class BlackChpokIDE(tk.Tk):
 
     def _autonomous_run_next(self) -> None:
         """Запустити наступну задачу черги в рамках автономного режиму."""
-        task = self.task_queue.next_pending(chat_id=self._active_chat_id())
-        if task is None:
-            return
         engine = self.autonomous_engine
+        if (engine.state != autonomous.STATE_RUNNING
+                or not engine.matches_scope(self._active_chat_id(), self.settings.workspace)
+                or not self._chat_folder_ready()):
+            return
+        task = self.task_queue.next_pending(chat_id=engine.chat_id)
+        if task is None or task.chat_id != engine.chat_id:
+            return
         engine.note_action(_plan_text_for(task), kind=autonomous.KIND_CODE,
                            file=task.file_hint)
         self.autonomous_panel.refresh()
@@ -6077,6 +6097,9 @@ class BlackChpokIDE(tk.Tk):
             return False
         if self.agent.busy and getattr(self.chat_store, "active_id", "") == chat_id:
             self.set_status("Агент ще працює — спершу зупини його (■).")
+            return False
+        if self.autonomous_engine.active and self.autonomous_engine.chat_id == chat_id:
+            self.set_status("Спершу зупини автономний режим цього чату.")
             return False
 
         empty = chat.message_count == 0
@@ -6721,7 +6744,7 @@ class BlackChpokIDE(tk.Tk):
             # (``_ensure_owner_chat``). Старі сироти чіпає лише старт.
             if (self.settings.agent.queue_auto_run and not self.task_queue.paused
                     and not self._autonomous_stop_pending
-                    and self.autonomous_engine.state != autonomous.STATE_STOPPING
+                    and self.autonomous_engine.state == autonomous.STATE_OFF
                     and not self.task_queue.running_id and not self.agent.busy
                     # Без теки проєкту черга не рухається: інакше насос
                     # викликав би run_next_task щосекунди й щоразу показував

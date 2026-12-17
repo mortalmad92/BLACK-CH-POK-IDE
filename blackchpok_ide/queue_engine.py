@@ -1535,7 +1535,7 @@ class TaskQueue:
             parts.append("виконується")
         return " · ".join(parts)
 
-    def suspend_pending(self, *, origin: str = "") -> int:
+    def suspend_pending(self, *, origin: str = "", chat_id: str | None = None) -> int:
         """Прибрати задачі з черги на паузу (не скасовуючи їх).
 
         Використовується, коли автономний режим вимикають: задачі агента,
@@ -1546,7 +1546,9 @@ class TaskQueue:
         keep: list[QueueTask] = []
         want = normalise_origin(origin) if origin else ""
         for task in self.tasks:
-            if task.status == PENDING and (not want or task.origin == want):
+            if (task.status == PENDING and (not want or task.origin == want)
+                    and (chat_id is None or task.chat_id == chat_id)
+                    and not task.recovery_required and not task.operation_scope):
                 task.status = CANCELLED
                 task.finished_at = time.time()
                 task.error = "автономний режим вимкнено"
