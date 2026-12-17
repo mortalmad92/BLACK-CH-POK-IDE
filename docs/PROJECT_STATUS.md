@@ -14,7 +14,7 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-17T23:34:00Z`.
+- Оновлено: `2026-12-17T23:46:13Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
 - Остання база коду продукту: `f203efdfd4f9a6ed6f429caf784900a0ace3a65c`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `0acd9ef6eac499012846d8e4b2d25705362420ec`.
@@ -107,7 +107,7 @@ CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Obse
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
 | LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. | Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. |
-| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Point Edit only: finish macOS exact-core CI; use successful owner Windows and hosted Windows/Linux core tests as partial evidence. Implement and verify a bounded Python/Rust adapter, compare public API results and same-machine latency/memory, verify local/scoped callers and packaging before isolated main publication. | Physical Windows transcript and exact-tree hosted Windows/Linux differential tests passed (7489 cases per run). macOS queued; native adapter, performance and integration acceptance remain open; no migration credit. |
+| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Point Edit only: finish macOS exact-core CI; reuse owner Windows and hosted Windows/Linux evidence. Evaluate PyO3/Maturin against one bounded versioned IPC, review/pin needed dependencies via Guardian, implement one adapter and verify Python public API parity, same-machine CPU/RAM/latency, local/scoped callers, packaging and rollback before isolated main publication. Reuse oracle and benchmark for incremental Migration Engine; defer external converters and later puzzles until current acceptance. | Physical Windows transcript and exact-tree hosted Windows/Linux differential tests passed (7489 cases per run). macOS queued; native adapter, performance and integration acceptance remain open; no migration credit. |
 
 ### Rolling main candidate (not accepted)
 
@@ -483,7 +483,7 @@ CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Obse
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `f0c265cfd6cb623f0b3b0a7780d73fb8b915a52f`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `9475a0419fab9b5ed8800c3e8eb6ba2c96f0e592`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
