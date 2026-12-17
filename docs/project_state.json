@@ -6127,6 +6127,34 @@
         "blackchpok_ide/tool_protocol.py",
         "tests/test_pcmm_durability.py"
       ]
+    },
+    {
+      "id": "RUST-RUNTIME-MIGRATION",
+      "title": "Phase 1 — staged cross-platform Rust model and agent runtime",
+      "status": "todo",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-03",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "next_action": "After current Guardian/dependency execution regression closure, perform R0 inventory and reproducible baseline; then complete R1-R5 sequentially per MASTER_ROADMAP, publishing accepted slices only.",
+      "blocker": "Not started. No Rust crate in current Git tree; ABI, baseline, cross-platform hardware tests and migration acceptance outstanding.",
+      "evidence_ids": [],
+      "affected_paths": [
+        "docs/MASTER_ROADMAP.md",
+        "AGENTS.md",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/bridge.py",
+        "blackchpok_ide/runtime.py",
+        "blackchpok_ide/agent_runtime.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/tool_orchestrator.py",
+        "blackchpok_ide/pcmm/service.py",
+        "rag_engine.py"
+      ]
     }
   ],
   "active_work_item": "LOCAL-TOOL-RELIABILITY",

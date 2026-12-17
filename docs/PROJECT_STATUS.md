@@ -29,11 +29,11 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 | Завершена реалізація (запис) | 0/47 (0.0%) |
 | Підтверджена перевірка (запис) | 0/47 (0.0%) |
 | Інтегровані вимоги (історичний запис, не доказ main) | 7/47 (14.9%) |
-| Закриті обліковані робочі завдання | 17/36 (47.2%) |
+| Закриті обліковані робочі завдання | 17/37 (45.9%) |
 | Прийняті інженерні етапи | 0/8 (0.0%) |
 | Прийняті релізні ворота | 0/5 (0.0%) |
 
-Історичних непереоцінених вимог: 38. Робочі завдання: review=13, blocked=2, todo=4, in_progress=0.
+Історичних непереоцінених вимог: 38. Робочі завдання: review=13, blocked=2, todo=5, in_progress=0.
 Завдання мають різний обсяг; їх частка не є часткою готовності продукту. Загальний відсоток приймання — лише частка прийнятих вимог; дату релізу не оцінено без актуальної декомпозиції та виміряної швидкості.
 
 CI snapshot `21c336cb035f`: 5 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-17T21:23:51Z`. Previous exact implementation runtime matrix; new library execution/health-reporting candidate requires fresh CI. First isolated main candidate Windows/Linux passed; macOS pending. No main update or full acceptance claimed.
@@ -78,6 +78,7 @@ CI snapshot `21c336cb035f`: 5 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
 | LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Verify real pinned Packaging version smoke in Guardian container and offline reuse; then close library activation/rollback and local-agent acceptance before wallet/Chain/subagents. | New managed execution CI pending; actual host/project activation and rollback not implemented. Physical owner GPU and long-chat acceptance open. |
+| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | After current Guardian/dependency execution regression closure, perform R0 inventory and reproducible baseline; then complete R1-R5 sequentially per MASTER_ROADMAP, publishing accepted slices only. | Not started. No Rust crate in current Git tree; ABI, baseline, cross-platform hardware tests and migration acceptance outstanding. |
 
 ### Rolling main candidate (not accepted)
 
