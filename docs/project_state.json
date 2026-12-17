@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T23:08:37Z",
-  "last_code_sha": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
+  "updated_at": "2026-12-17T23:18:17Z",
+  "last_code_sha": "f203efdfd4f9a6ed6f429caf784900a0ace3a65c",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -4511,6 +4511,29 @@
           }
         ]
       }
+    },
+    {
+      "id": "point-rust-candidate-f203efd",
+      "kind": "implementation",
+      "subject_sha": "f203efdfd4f9a6ed6f429caf784900a0ace3a65c",
+      "subject_tree_sha": "92ffaf07127081fb99868737a97a2056ba5fa040",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f203efdfd4f9a6ed6f429caf784900a0ace3a65c",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Source-only isolated Rust candidate, no active adapter or native artifact",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T23:18:17Z",
+      "summary": "Added dependency-free Rust byte-edit core, Cargo workspace, synthetic Python oracle and Windows/Linux/macOS differential workflow 50181701837. No local rustc/Cargo; compilation, parity, performance, adapter integration and main publication unverified.",
+      "checks": []
     }
   ],
   "requirements": [
@@ -6451,15 +6474,16 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Point Edit only: confirm exact unchanged Python core f4b477f and 15 tests on all supported OS, verify local/scoped integration; collect repeatable public-API benchmark. On baseline acceptance, implement Rust equivalent and compare byte results plus same-machine adapter performance before rolling main publication. Keep effective Python/UI/SDK and native libraries; apply measured hybrid allocation after first puzzle.",
-      "blocker": "Local exact source benchmark recorded; macOS and current candidate CI pending. Local rustc/Cargo absent. No accepted Rust replacement or measured Rust gain.",
+      "next_action": "Point Edit only: verify exact Python baseline and compile isolated Rust candidate f203efd; run Python/Rust differential tests on Windows/Linux/macOS. Collect adapter-inclusive comparable benchmarks and security/integration evidence before switching one active backend and publishing isolated candidate to main. Local trusted Windows checkout can supplement hosted CI; never run untrusted PRs on personal PC.",
+      "blocker": "Rust source implemented, not compiled locally (rustc/Cargo unavailable). Workflow 50181701837 queued at observation. Python baseline cross-platform acceptance, differential parity, adapter, native packaging and main acceptance remain open.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
         "point-append-55c4f1e",
         "ci-point-full-18aa7dc",
         "point-append-fast-f4b477f",
-        "point-performance-baseline-f4b477f"
+        "point-performance-baseline-f4b477f",
+        "point-rust-candidate-f203efd"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -6474,7 +6498,11 @@
         "rag_engine.py",
         "blackchpok_ide/point_edit.py",
         "tests/test_point_edit.py",
-        ".github/workflows/agent-runtime-verification.yml"
+        ".github/workflows/agent-runtime-verification.yml",
+        "rust/point_edit.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".github/workflows/rust-point-edit.yml"
       ]
     }
   ],
@@ -6823,7 +6851,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "ca206fe5578ef13864828c2c4491f94f1aa9272a",
+    "expected_ref": "f203efdfd4f9a6ed6f429caf784900a0ace3a65c",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
