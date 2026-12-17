@@ -991,7 +991,9 @@ class ToolRegistry:
                 if digest != item.get("source_sha256"):
                     return False
             after = target.stat()
-            return (self.root == root and before == after
+            return (self.root == root and before.st_dev == after.st_dev
+                    and before.st_ino == after.st_ino and before.st_mode == after.st_mode
+                    and before.st_size == after.st_size
                     and before.st_mtime_ns == after.st_mtime_ns
                     and before.st_ctime_ns == after.st_ctime_ns
                     and self._rag_source_allowed(root, source)
