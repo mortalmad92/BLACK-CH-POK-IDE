@@ -1025,7 +1025,13 @@ class EphemeralHistoryTests(unittest.TestCase):
             session._image_target=target
             self.assertEqual(session._drop_oldest_block(),0)
             session.finish_image_turn()
+            # Releasing image bytes must not release the current user goal.
+            self.assertEqual(session._drop_oldest_block(),0)
+            self.assertIs(session.messages[0],target)
+            session.messages.extend([{"role":"user","content":"next request"},
+                                     {"role":"assistant","content":"next reply"}])
             self.assertGreater(session._drop_oldest_block(),0)
+            self.assertNotIn(target,session.messages)
 
     def test_image_count_rejected_before_reading_any_file(self):
         from blackchpok_ide import agent,llm_client,provider_adapters

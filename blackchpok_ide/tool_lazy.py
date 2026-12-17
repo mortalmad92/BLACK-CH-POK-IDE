@@ -273,7 +273,11 @@ def control_schemas() -> list[dict[str, Any]]:
                         },
                         "limit": {
                             "type": "integer",
-                            "description": "скільки результатів показати (типово 8)",
+                            "description": "Результатів на сторінку (1–24, типово 8)",
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "description": "Зміщення для наступної сторінки (типово 0)",
                         },
                     },
                     "required": ["query"],
@@ -646,7 +650,7 @@ class LazyToolRouter:
         return str(name or "") in self._all
 
     # ── дії моделі ──────────────────────────────────────────────────────────
-    def find(self, query: str, *, limit: int = 8) -> list[ToolCard]:
+    def find(self, query: str, *, limit: int = 8, offset: int = 0) -> list[ToolCard]:
         """Знайти інструменти за словами запиту (найрелевантніші першими).
 
         Спершу — збіг у назві (це найточніше), потім у призначенні, далі в
@@ -659,9 +663,15 @@ class LazyToolRouter:
             count = max(1, min(24, int(limit or 8)))
         except (TypeError, ValueError, OverflowError):
             count = 8
+        try:
+            start = max(0, int(offset or 0))
+        except (TypeError, ValueError, OverflowError):
+            start = 0
+        if start >= len(self._cards):
+            return []
         if not words:
             # _rebuild_cards already sorts by (tier, name).
-            return self._cards[:count]
+            return self._cards[start:start + count]
         phrase = normalized.strip()
 
         def scores():
@@ -677,7 +687,7 @@ class LazyToolRouter:
                 yield (0 if low_name == phrase else 1,
                        card.tier - bonus, -hits, card.name, card)
 
-        return [item[4] for item in heapq.nsmallest(count, scores())]
+        return [item[4] for item in heapq.nsmallest(start + count, scores())[start:]]
 
 
     def activate(self, names: Iterable[str]) -> tuple[list[str], list[str]]:

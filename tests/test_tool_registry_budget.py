@@ -296,25 +296,28 @@ class ToolSearchRankingTests(unittest.TestCase):
         router.update(registry, budget_tokens=100,
                       token_counter=lambda _: 100)
 
-        def reference(query, limit):
-            words = [part for part in re.split(r"[^\w\u0400-\u04FF]+",
-                                               str(query or "").lower()) if part]
+        def reference(query, limit, offset=0):
+            phrase = str(query or "")[:512].strip().lower()
+            words = list(dict.fromkeys(part for part in re.split(
+                r"[^\w\u0400-\u04FF]+", phrase) if part))[:32]
             scored = []
             for card in router._cards:
                 haystack = card.searchable()
                 if not words:
-                    scored.append((card.tier, 0, card.name, card))
+                    scored.append((1, card.tier, 0, card.name, card))
                     continue
                 low_name = card.name.lower()
                 hits = sum(1 for word in words if word in haystack)
                 if not hits:
                     continue
                 bonus = 2 if any(word in low_name for word in words) else 0
-                if str(query or "").strip().lower() in low_name:
+                if phrase in low_name:
                     bonus = 4
-                scored.append((card.tier - bonus, -hits, card.name, card))
+                scored.append((0 if low_name == phrase else 1,
+                               card.tier - bonus, -hits, card.name, card))
             scored.sort()
-            return [item[3] for item in scored[:max(1, int(limit or 8))]]
+            count = max(1, min(24, int(limit or 8)))
+            return [item[4] for item in scored[offset:offset + count]]
 
         for query in ("", "  ", "!!!", "LOOKUP", "read lookup", "пошук",
                       "mcp__demo", "  read  ", "missing", "lookup lookup",
@@ -323,7 +326,24 @@ class ToolSearchRankingTests(unittest.TestCase):
                 with self.subTest(query=query, limit=limit):
                     self.assertEqual(router.find(query, limit=limit),
                                      reference(query, limit))
+                    self.assertEqual(router.find(query, limit=limit, offset=24),
+                                     reference(query, limit, offset=24))
         self.assertEqual(names(router.all_schemas()), names(registry))
+
+    def test_catalog_paging_reaches_every_tool_without_expanding_page(self):
+        router = LazyToolRouter()
+        registry = [schema(f"mcp__demo__lookup_{i:03d}") for i in range(100)]
+        router.update(registry, economical=True)
+        result = []
+        for offset in range(0, 120, 24):
+            page = router.find("lookup", limit=1000, offset=offset)
+            self.assertLessEqual(len(page), 24)
+            result.extend(card.name for card in page)
+        self.assertEqual(len(result), 100)
+        self.assertEqual(set(result), names(registry))
+        self.assertEqual(router.find("mcp__demo__lookup_099", limit=1)[0].name,
+                         "mcp__demo__lookup_099")
+        self.assertEqual(router.find("lookup", offset=100), [])
 
     def test_empty_search_does_not_build_search_text(self):
         from unittest.mock import patch

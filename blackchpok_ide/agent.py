@@ -4998,13 +4998,16 @@ class AgentRunner:
         """
         router = self.lazy_router()
         if name == tool_lazy.CONTROL_FIND:
-            query = str(data.get("query") or "").strip()
+            query = str(data.get("query") or "")[:512].strip()
             try:
-                limit = int(data.get("limit") or 8)
-            except (TypeError, ValueError):
-                limit = 8
-            found = router.find(query, limit=limit)
+                limit = max(1, min(24, int(data.get("limit") or 8)))
+                offset = max(0, int(data.get("offset") or 0))
+            except (TypeError, ValueError, OverflowError):
+                limit, offset = 8, 0
+            found = router.find(query, limit=limit, offset=offset)
             if not found:
+                if offset:
+                    return ToolResult(True, "Більше результатів на цій сторінці немає.")
                 return ToolResult(
                     False,
                     f"За запитом «{query}» інструментів не знайдено. "
@@ -5013,6 +5016,8 @@ class AgentRunner:
                 )
             lines = [f"Знайдено {len(found)} інструмент(ів):"]
             lines.extend(card.line() for card in found)
+            if len(found) == limit and offset + len(found) < router.total_count:
+                lines.append(f"Наступна сторінка: той самий query, offset={offset + len(found)}.")
             lines.append(
                 f"Щоб побачити параметри — виклич "
                 f"{tool_lazy.CONTROL_LOAD} із назвами.")
