@@ -128,6 +128,22 @@ class PointEditTests(unittest.TestCase):
         self.assertEqual(pe.append_text(b"", "x" * pe.MAX_REPLACEMENT),
                          b"x" * pe.MAX_REPLACEMENT + b"\n")
 
+    def test_append_last_terminator_matches_reference(self):
+        import re
+        from itertools import product
+
+        eol = re.compile(rb"\r\n|\r|\n")
+        for size in range(6):
+            for symbols in product((b"x", b"\r", b"\n", "ї".encode()), repeat=size):
+                for bom in (b"", pe.BOM):
+                    base = bom + b"".join(symbols)
+                    matches = eol.findall(base)
+                    style = matches[-1] if matches else b"\n"
+                    separator = (style if base not in (b"", pe.BOM)
+                                 and not base.endswith((b"\r", b"\n")) else b"")
+                    expected = base + separator + b"a" + style + b"b" + style
+                    self.assertEqual(pe.append_text(base, "a\nb"), expected)
+
     def test_append_projected_file_bound(self):
         base = b"x" * (pe.MAX_FILE - 3)
         self.assertEqual(pe.append_text(base, "y"), base + b"\ny\n")

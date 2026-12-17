@@ -130,9 +130,9 @@ def append_text(base: bytes, value: str) -> bytes:
     raw = _replacement(value)
     if not raw.strip():
         raise ValueError("Empty append")
-    style = b"\n"
-    for match in _EOL.finditer(base):
-        style = match.group()
+    # Only the final existing terminator determines append style. Avoid
+    # allocating a match object for every line of a large file.
+    style = _line_style(base, len(base), len(base))
     raw = _EOL.sub(lambda _: style, raw)
     # Bound the normalized payload; implicit separators are included in the
     # final file limit, not the caller's payload limit.
