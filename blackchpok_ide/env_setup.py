@@ -1118,6 +1118,99 @@ def _managed_install_cached(store, name, row, stop, download):
     return state
 
 
+# First functional slice: only the three strictly scanned, pure Python
+# files required for packaging.version. Never execute the platform probes
+# admitted solely for inert source storage, or import anything on the host.
+_PACKAGING_VERSION_FILES = (
+    "packaging/__init__.py", "packaging/_structures.py", "packaging/version.py",
+)
+_PACKAGING_VERSION_TEST = """\
+import unittest
+import packaging
+from packaging.version import Version, InvalidVersion
+
+class ManagedVersionSmoke(unittest.TestCase):
+    def test_exact_version(self):
+        self.assertEqual(packaging.__version__, "26.0")
+
+    def test_order(self):
+        self.assertLess(Version("1.0rc1"), Version("1.0"))
+        self.assertLess(Version("1.9"), Version("1.10"))
+        self.assertGreater(Version("1!1.0"), Version("999.0"))
+
+    def test_normalization(self):
+        self.assertEqual(str(Version("v01.02RC1")), "1.2rc1")
+        self.assertEqual(Version("1.0"), Version("1.0.0"))
+
+    def test_invalid(self):
+        with self.assertRaises(InvalidVersion):
+            Version("not-a-version")
+"""
+
+
+def _managed_packaging_smoke(store, row, stop):
+    """Run only a dependency-closed public snapshot in the existing sandbox.
+
+    No model-supplied source, private workspace, network, host import, shell,
+    or executable-wheel exception. Do not persist an activation marker.
+    """
+    import hashlib
+    from . import endpoint_security, guardian_sandbox
+    from .skill_security import read_bounded_bytes
+
+    if stop():
+        return "canceled"
+    if not guardian_sandbox.project_tests_available():
+        return "unavailable"
+    if row != _MANAGED_WHEELS.get("packaging") or row[0] != "26.0":
+        return "blocked"
+    cache = store / ("packaging-" + row[0] + "-" + row[3] + ".wheel-cache")
+    raw = read_bounded_bytes(cache, store, limit=_MANAGED_LIMIT)
+    files = _managed_wheel_files("packaging", row, raw)
+    slot = store / ("packaging-" + row[0] + "-" + row[3])
+    _managed_verify_slot(slot, store, files, stop)
+    selected = {}
+    for name in _PACKAGING_VERSION_FILES:
+        if stop():
+            return "canceled"
+        data = files.get(name)
+        # Strict policy applies to each executable source. Inert-source
+        # exceptions are deliberately not available to this execution path.
+        if not data or endpoint_security.scan_findings(data):
+            return "blocked"
+        selected[name] = data
+    selected["test_managed_version.py"] = _PACKAGING_VERSION_TEST.encode("utf-8")
+    expected = {name: hashlib.sha256(data).hexdigest()
+                for name, data in selected.items()}
+    with tempfile.TemporaryDirectory(prefix="blackchpok-packaging-smoke-") as folder:
+        root = Path(folder).resolve()
+        for name, data in selected.items():
+            if stop():
+                return "canceled"
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as stream:
+                stream.write(data)
+        ok, _output, evidence = guardian_sandbox.run_python_snapshot(
+            root, list(selected), "test_managed_version.py", stop=stop)
+    if stop():
+        return "canceled"
+    if (ok is not True or type(evidence) is not dict
+            or evidence.get("isolated") is not True
+            or evidence.get("snapshot_current") is not True
+            or type(evidence.get("exit_code")) is not int
+            or evidence["exit_code"] != 0
+            or evidence.get("snapshot_sha256") != expected
+            or evidence.get("test_file") != "test_managed_version.py"):
+        return "failed"
+    # An accepted result is for the tested exact source subset only.
+    # Revalidate the original slot before returning current evidence.
+    if read_bounded_bytes(cache, store, limit=_MANAGED_LIMIT) != raw:
+        return "blocked"
+    _managed_verify_slot(slot, store, files, stop)
+    return "canceled" if stop() else "passed"
+
+
 # Only host-defined diagnostic codes are exposed to the agent. Exception
 # messages may contain local paths, URLs or sensitive environment details.
 _MANAGED_DENIAL_CODES = frozenset({
@@ -1204,8 +1297,12 @@ def install_managed_library(name, workspace, *, stop=lambda: False, download=Non
             stage = "wheel-install"
             state = _managed_install_cached(store, name, row, stop,
                                             download or _managed_wheel_download)
-            return StepResult(name, True, name + " " + row[0] + ": " + state +
-                              "; inert source only; strict execution admission still required.")
+            stage = "version-smoke"
+            health = _managed_packaging_smoke(store, row, stop)
+            return StepResult(name, health in ("passed", "unavailable"),
+                              name + " " + row[0] + ": " + state +
+                              "; isolated version smoke: " + health +
+                              "; no host import or project activation.")
         rows = _analyzer_rows(name)
         if not rows:
             return StepResult(name, False, "Guardian: no approved platform artifact.")

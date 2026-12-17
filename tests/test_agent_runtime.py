@@ -864,6 +864,63 @@ class AgentRuntimeTests(unittest.TestCase):
                 self.assertFalse(guardian._inert_source_member(
                     archive_digest, name, data, findings))
 
+    def test_managed_packaging_smoke_requires_exact_isolated_evidence(self):
+        import hashlib
+        from unittest.mock import Mock, patch
+        from blackchpok_ide import env_setup, guardian_sandbox
+
+        raw = b"fixture wheel bytes"
+        row = ("26.0", "MIT", "fixture.whl", hashlib.sha256(raw).hexdigest(),
+               "https://files.pythonhosted.org/fixture")
+        files = {name: b"value = 1\n" for name in env_setup._PACKAGING_VERSION_FILES}
+        files["packaging/tags.py"] = b"import subprocess\nsubprocess.run([])\n"
+        cache = self.root / ("packaging-26.0-" + row[3] + ".wheel-cache")
+        cache.write_bytes(raw)
+        slot = self.root / ("packaging-26.0-" + row[3])
+        for name, data in files.items():
+            target = slot / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+
+        def isolated(root, selected, test_name, **kwargs):
+            self.assertEqual(set(selected), set(env_setup._PACKAGING_VERSION_FILES)
+                             | {"test_managed_version.py"})
+            self.assertFalse((root / "packaging/tags.py").exists())
+            self.assertEqual(test_name, "test_managed_version.py")
+            return True, "private backend output must not be returned", {
+                "isolated": True, "snapshot_current": True, "exit_code": 0,
+                "test_file": test_name,
+                "snapshot_sha256": {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+                                    for name in selected},
+            }
+
+        with patch.dict(env_setup._MANAGED_WHEELS, {"packaging": row}), \
+                patch.object(env_setup, "_managed_wheel_files", return_value=files), \
+                patch.object(guardian_sandbox, "project_tests_available", return_value=False), \
+                patch.object(guardian_sandbox, "run_python_snapshot") as runner:
+            self.assertEqual(env_setup._managed_packaging_smoke(self.root, row, lambda: False),
+                             "unavailable")
+            runner.assert_not_called()
+        with patch.dict(env_setup._MANAGED_WHEELS, {"packaging": row}), \
+                patch.object(env_setup, "_managed_wheel_files", return_value=files), \
+                patch.object(guardian_sandbox, "project_tests_available", return_value=True), \
+                patch.object(guardian_sandbox, "run_python_snapshot", side_effect=isolated) as runner:
+            smoke = lambda: env_setup._managed_packaging_smoke(self.root, row, lambda: False)
+            self.assertEqual(smoke(), "passed")
+            runner.assert_called_once()
+            runner.side_effect = None
+            runner.return_value = (True, "OK", {})
+            self.assertEqual(smoke(), "failed")
+            runner.reset_mock()
+            self.assertEqual(env_setup._managed_packaging_smoke(self.root, row, lambda: True),
+                             "canceled")
+            runner.assert_not_called()
+            unsafe = "packaging/version.py"
+            files[unsafe] = b"import subprocess\nsubprocess.run([])\n"
+            (slot / unsafe).write_bytes(files[unsafe])
+            self.assertEqual(smoke(), "blocked")
+            runner.assert_not_called()
+
     def test_managed_packaging_real_pinned_wheel_acceptance(self):
         """Opt-in live acceptance; never import or execute the downloaded wheel."""
         import os
@@ -892,6 +949,24 @@ class AgentRuntimeTests(unittest.TestCase):
                 # ordinary executable dependency gate.
                 with self.assertRaises(guardian.WheelEndpointDenied):
                     guardian.review_wheel(cache)
+                # Real wheel source is selected and strictly scanned before
+                # any optional isolated execution. A mocked backend receipt
+                # is deliberately not evidence of physical sandbox use.
+                from blackchpok_ide import guardian_sandbox
+                def inspect_snapshot(root, selected, test_name, **kwargs):
+                    self.assertEqual(set(selected), set(env_setup._PACKAGING_VERSION_FILES)
+                                     | {"test_managed_version.py"})
+                    self.assertFalse((root / "packaging/tags.py").exists())
+                    self.assertFalse((root / "packaging/_musllinux.py").exists())
+                    for name in env_setup._PACKAGING_VERSION_FILES:
+                        self.assertEqual((root / name).read_bytes(), (slot / name).read_bytes())
+                    return False, "fixture only", {}
+                with patch.object(guardian_sandbox, "project_tests_available", return_value=True), \
+                        patch.object(guardian_sandbox, "run_python_snapshot",
+                                     side_effect=inspect_snapshot) as runner:
+                    self.assertEqual(env_setup._managed_packaging_smoke(store, row, lambda: False),
+                                     "failed")
+                    runner.assert_called_once()
                 offline = Mock(side_effect=OSError("offline"))
                 reused = env_setup.install_managed_library(
                     "packaging", self.root, download=offline)
