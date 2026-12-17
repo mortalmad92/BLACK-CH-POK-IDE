@@ -29,7 +29,7 @@ from .budget import (ERROR_FRESH_DAYS, BudgetGovernor, BudgetReport,
                      ContextPiece)
 from .models import KINDS, Memory, make_summary
 from .repository import ARCHIVE_PREFIX, MemoryRepository, StoreOutcome
-from .retrieval import ContextPredictor, Hit, Prediction, Retriever, choose_policy
+from .retrieval import ContextPredictor, Hit, Prediction, Retriever, choose_policy, _archive_record
 from .store import MemoryStore, StoreError, timestamped_backup
 
 LOG = logging.getLogger("blackchpok.pcmm.service")
@@ -98,8 +98,7 @@ def _is_archive_dump(memory: Any) -> bool:
     тоді», але в ПРОМПТІ вони шкідливі: заміряно на живій базі — перші
     місця в контексті займали саме вони, а справжні правила стояли нижче.
     """
-    body = str(getattr(memory, "content", "") or "")
-    return body.startswith(ARCHIVE_PREFIX)
+    return _archive_record(memory)
 
 
 #: Скільки спогадів типу ``error`` максимум у промпті за один хід.
@@ -484,7 +483,7 @@ class Neuromesh:
         effective_kinds: Sequence[str] | None = (
             PROMPT_KINDS if kinds is None else (list(kinds) or None))
         hits = self.retriever.search(query, limit=24, kinds=effective_kinds,
-                                     task=task, files=files, policy=policy)
+                                     task=task, files=files, policy=policy, exclude_archives=True)
         prediction = self.predictor.predict(current_files=files, task=task,
                                            query=query, limit=6)
         known = {hit.memory.id for hit in hits}
@@ -493,7 +492,7 @@ class Neuromesh:
         # щось інше, «ніколи не робити X» мусить бути в контексті. Це не
         # «магія» — просто обов'язковий шар, який губернатор не викине.
         for memory in self.repository.list(kind="constraint", limit=8):
-            if memory.id in known:
+            if memory.id in known or _is_archive_dump(memory):
                 continue
             pieces.append(BudgetGovernor.memory_piece(
                 memory, score=max(0.5, memory.confidence),

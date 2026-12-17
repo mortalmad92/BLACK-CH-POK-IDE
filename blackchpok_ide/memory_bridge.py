@@ -576,7 +576,9 @@ class MemoryBridge:
         """
         if not self.ready():
             return []
-        search = getattr(self.service, "search", None)
+        search = getattr(self.service, "agent_search", None)
+        if not callable(search):
+            search = getattr(self.service, "search", None)
         if not callable(search):
             return []
         try:

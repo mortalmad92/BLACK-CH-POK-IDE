@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import logging
 import math
@@ -72,6 +73,8 @@ BASE_WEIGHTS = {
 
 #: Скільки кандидатів бере кожен канал.
 CHANNEL_LIMIT = 60
+LEXICAL_PAGE = 32
+LEXICAL_SCAN_LIMIT = 4000
 SEMANTIC_PAGE = 8
 SEMANTIC_SCAN_LIMIT = 5000
 SEMANTIC_BYTE_BUDGET = 64 * 1024 * 1024
@@ -362,24 +365,45 @@ class Retriever:
             clause, params = _knowledge_filter()
             filters += clause
             args.extend(params)
-        rows = self.store.query(
-            "SELECT * FROM memories WHERE superseded_by = '' "
-            "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?)" + filters +
-            " ORDER BY updated_at DESC, id LIMIT 4000",
-            (stamp, stamp, *args))
-        scored: list[tuple[float, sqlite3.Row]] = []
-        for row in rows:
-            haystack = f"{row['content']} {row['summary']} {row['tags']}".lower()
-            hits = sum(haystack.count(term) for term in terms)
-            if hits:
-                scored.append((float(hits), row))
-        scored.sort(key=lambda item: item[0], reverse=True)
+        # Fetch only searchable fields in bounded pages; hydrate complete
+        # records (including vectors) only for the best candidates.
+        base = ("SELECT id, updated_at, content_hash, content, summary, tags "
+                "FROM memories WHERE superseded_by = '' "
+                "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?)" + filters)
+        params = (stamp, stamp, *args)
+        heap = []
+        scanned = 0
+        cursor = None
+        while scanned < LEXICAL_SCAN_LIMIT:
+            clause = "" if cursor is None else (
+                " AND (updated_at < ? OR (updated_at = ? AND id > ?))")
+            paging = () if cursor is None else (cursor[0], cursor[0], cursor[1])
+            rows = self.store.query(base + clause + " ORDER BY updated_at DESC, id LIMIT ?",
+                                    (*params, *paging, min(LEXICAL_PAGE, LEXICAL_SCAN_LIMIT - scanned)))
+            if not rows:
+                break
+            for row in rows:
+                scanned += 1
+                cursor = (row["updated_at"], row["id"])
+                haystack = f"{row['content']} {row['summary']} {row['tags']}".lower()
+                hits = sum(haystack.count(term) for term in terms)
+                if hits:
+                    entry = (hits, -scanned, row["id"], row["updated_at"], row["content_hash"])
+                    if len(heap) < CHANNEL_LIMIT:
+                        heapq.heappush(heap, entry)
+                    elif entry > heap[0]:
+                        heapq.heapreplace(heap, entry)
         out = []
-        for hits, row in scored[:CHANNEL_LIMIT]:
-            clone = dict(row)
-            clone["rank_score"] = -hits
-            out.append(clone)                        # type: ignore[arg-type]
-        return out                                   # type: ignore[return-value]
+        for hits, _, identifier, updated, digest in sorted(heap, reverse=True):
+            row = self.store.one(
+                "SELECT * FROM memories WHERE id=? AND updated_at=? AND content_hash=? "
+                "AND superseded_by='' AND valid_from<=? AND (valid_to=0 OR valid_to>?)" + filters,
+                (identifier, updated, digest, stamp, stamp, *args))
+            if row is not None:
+                clone = dict(row)
+                clone["rank_score"] = -hits
+                out.append(clone)
+        return out
 
     def _semantic(self, query: str, kinds: Sequence[str] | None,
                   candidates: dict[str, dict[str, float]],
@@ -627,6 +651,8 @@ class ContextPredictor:
         if files:
             signals.append("відкриті файли")
             for memory in self.repository.by_files(files, limit=limit):
+                if _archive_record(memory):
+                    continue
                 prediction.memories.append(Hit(memory=memory, score=memory.confidence,
                                                explanation="прив'язано до відкритого файлу"))
         history = self.repository.task_history(task=task, limit=60) if task else \
@@ -642,13 +668,14 @@ class ContextPredictor:
                     prediction.files.append(following)
                     signals.append(f"після {path} зазвичай іде {following}")
         if query:
-            for hit in self.retriever.search(query, limit=limit, activate=False):
+            for hit in self.retriever.search(query, limit=limit, activate=False,
+                                             exclude_archives=True):
                 if any(existing.memory.id == hit.memory.id for existing in prediction.memories):
                     continue
                 prediction.memories.append(hit)
         # Незавершені помилки — те, що найчастіше «забувається».
         for memory in self.repository.list(kind="error", limit=5):
-            if memory.superseded_by:
+            if memory.superseded_by or _archive_record(memory):
                 continue
             if not self._has_fix(memory.id):
                 prediction.memories.append(Hit(
@@ -659,7 +686,7 @@ class ContextPredictor:
         prediction.memories.sort(key=lambda hit: (-hit.score, hit.memory.id))
         unique = {}
         for hit in prediction.memories:
-            if hit.memory.is_active:
+            if hit.memory.is_active and not _archive_record(hit.memory):
                 unique.setdefault(hit.memory.id, hit)
         prediction.memories = list(unique.values())[:limit]
         if signals:

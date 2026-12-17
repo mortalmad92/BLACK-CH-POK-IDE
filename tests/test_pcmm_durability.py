@@ -371,6 +371,45 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
                 weights={"semantic": 1.0}), activate=False)
         self.assertEqual(len(hits), 1)
 
+    def test_lexical_fallback_reads_bounded_pages_and_hydrates_only_winners(self):
+        from blackchpok_ide.pcmm.models import Memory
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        from blackchpok_ide.pcmm.retrieval import Retriever
+        repo = MemoryRepository(self.store)
+        for i in range(9):
+            repo.save(Memory(content=f"migration fixture {i}", updated_at=i+2),
+                      check_duplicates=False)
+        best = repo.save(Memory(content="migration " * 20, updated_at=1),
+                         check_duplicates=False).memory
+        retriever = Retriever(repo)
+        with (patch("blackchpok_ide.pcmm.retrieval.LEXICAL_PAGE", 3),
+              patch("blackchpok_ide.pcmm.retrieval.CHANNEL_LIMIT", 2),
+              patch.object(self.store, "query", wraps=self.store.query) as query,
+              patch.object(self.store, "one", wraps=self.store.one) as one):
+            rows = retriever._lexical_fallback(["migration"])
+        self.assertEqual(rows[0]["id"], best.id)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(one.call_count, 2)
+        self.assertEqual(query.call_count, 5)
+        self.assertTrue(all("SELECT id, updated_at, content_hash, content, summary, tags" in
+                            call.args[0] and call.args[1][-1] <= 3 for call in query.call_args_list))
+
+    def test_prediction_does_not_record_historical_archives_as_knowledge(self):
+        from blackchpok_ide.pcmm.service import Neuromesh, ARCHIVE_PREFIX
+        from blackchpok_ide.memory_bridge import chat_archive_scope
+        with closing(Neuromesh(self.path.with_name("prediction-scope.db"))) as service:
+            scope = chat_archive_scope("other", self.path.parent)
+            archived = service.archive_many([ARCHIVE_PREFIX + ". migration private fixture"],
+                                             task=scope)[0]["memory"]
+            shared = service.remember("migration shared fixture", with_vector=False)["memory"]
+            prediction = service.predict(query="migration", limit=8)
+            ids = [hit["memory"]["id"] for hit in prediction["memories"]]
+            self.assertIn(shared["id"], ids)
+            self.assertNotIn(archived["id"], ids)
+            bundle = service.project_context(query="migration", window=8192)
+            self.assertNotIn("private fixture", bundle.text)
+            self.assertNotIn(archived["id"], [hit.memory.id for hit in bundle.prediction.memories])
+
     def test_short_lexical_policy_does_not_allocate_disabled_semantic_weight(self):
         from blackchpok_ide.pcmm.retrieval import choose_policy
         policy = choose_policy("needle", vectors_ready=False)
