@@ -3469,7 +3469,14 @@ class AgentRunner:
         snapshot = self._memory_snapshot
         if snapshot is not None and not self.state.private:
             try:
-                memory_block = snapshot.prompt_block()
+                # State already renders rules copied by apply_to_state.
+                # Keep provenance and distinct facts/episodes; never suppress
+                # merely similar or conflicting rules.
+                if isinstance(snapshot, memory_bridge.MemorySnapshot):
+                    visible_rules = getattr(self.state, "constraints", ()) if state_block else ()
+                    memory_block = snapshot.prompt_block(visible_constraints=visible_rules)
+                else:
+                    memory_block = snapshot.prompt_block()
             except Exception:                       # noqa: BLE001
                 memory_block = ""
             if memory_block:

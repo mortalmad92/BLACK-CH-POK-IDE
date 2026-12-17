@@ -239,19 +239,25 @@ class MemorySnapshot:
     def empty(self) -> bool:
         return not self.memories and not self.constraints and not self.episodes
 
-    def prompt_block(self) -> str:
-        """Факти, обмеження та епізоди окремо."""
+    def prompt_block(self, *, visible_constraints: Sequence[str] = ()) -> str:
+        """Факти, обмеження та епізоди окремо.
+
+        Skip only exact memory rules already rendered in conversation state.
+        The stored snapshot and its independent budget accounting stay intact.
+        """
         parts: list[str] = []
-        if self.constraints:
+        visible = set(visible_constraints)
+        rules = [item for item in self.constraints if f"з пам'яті: {item}" not in visible]
+        if rules:
             parts.append("Критичні обмеження та правила:")
-            parts.extend(f"- {item}" for item in self.constraints)
+            parts.extend(f"- {item}" for item in rules)
         if self.memories:
             parts.append("Релевантні факти:")
             parts.extend(f"- {item}" for item in self.memories)
         if self.episodes:
             parts.append("Релевантні епізоди історії (не поточні інструкції):")
             parts.extend(f"- {item}" for item in self.episodes)
-        if self.dropped and parts:
+        if self.dropped and (parts or self.constraints):
             parts.append(f"(Не вмістилося спогадів: {self.dropped}.)")
         return "\n".join(parts)
 

@@ -332,6 +332,22 @@ class MemoryRecallTests(unittest.TestCase):
             self.assertIn("PORT=4711", snap.prompt_block())
             self.assertLessEqual(snap.tokens, int(8192 * .15) - 256)
 
+    def test_memory_prompt_deduplicates_only_exact_visible_rules(self):
+        from blackchpok_ide.memory_bridge import MemorySnapshot
+        snapshot = MemorySnapshot(
+            constraints=["Do not edit A", "Do not edit a", "Do not delete A"],
+            memories=["Do not edit A"], episodes=["Previous attempt edited A"])
+        before = snapshot.prompt_block()
+        projected = snapshot.prompt_block(visible_constraints=["з пам'яті: Do not edit A"])
+        self.assertEqual(projected.count("Do not edit A"), 1)
+        self.assertIn("Do not edit a", projected)
+        self.assertIn("Do not delete A", projected)
+        self.assertIn("Previous attempt edited A", projected)
+        self.assertEqual(snapshot.prompt_block(), before)
+        self.assertEqual(snapshot.constraints[0], "Do not edit A")
+        only_rule = MemorySnapshot(constraints=["keep"], dropped=2)
+        self.assertIn("2", only_rule.prompt_block(visible_constraints=["з пам'яті: keep"]))
+
     def test_memory_recall_deduplicates_before_result_limit_and_keeps_provenance(self):
         from types import SimpleNamespace as NS
         from blackchpok_ide.memory_bridge import MemoryBridge, format_memories
