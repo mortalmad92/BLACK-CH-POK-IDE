@@ -6,6 +6,27 @@ from blackchpok_ide.chat_activity_view import (activity_from_meta, activity_to_m
 
 
 class ChatActivityViewTests(unittest.TestCase):
+    def test_quick_agent_preferences_save_and_rollback_without_engine_restart(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.config import AgentSettings
+        from blackchpok_ide.main_window import MainWindow
+        from blackchpok_ide.chat_panel import QUICK_AGENT_FLAGS
+        settings = SimpleNamespace(agent=AgentSettings(), save=Mock())
+        agent = SimpleNamespace(agent_settings=settings.agent, busy=False,
+                                learning=SimpleNamespace(enabled=True), _render_digest=Mock())
+        window = SimpleNamespace(settings=settings, agent=agent, set_status=Mock())
+        for key, _, _ in QUICK_AGENT_FLAGS:
+            self.assertTrue(MainWindow._on_quick_agent_flag(window, key, False))
+            self.assertFalse(getattr(settings.agent, key))
+        self.assertFalse(agent.learning.enabled)
+        agent._render_digest.assert_called_once()
+        self.assertFalse(MainWindow._on_quick_agent_flag(window, "confirm_commands", False))
+        settings.save.side_effect = OSError("fixture")
+        self.assertFalse(MainWindow._on_quick_agent_flag(window, "memory_dream_web", True))
+        self.assertFalse(settings.agent.memory_dream_web)
+
+
     def test_inline_activity_history_roundtrip_is_redacted(self):
         import json
         view = project_activity([{"name":"write_file","ok":True,"path":"secret.py",

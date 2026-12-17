@@ -402,6 +402,59 @@ class _QueueStrip(tk.Frame):
             self._rows.append(row)
 
 
+# Only preference flags; never put permission/security controls in this strip.
+QUICK_AGENT_FLAGS = (
+    ("memory_participates", "chat.quick_memory", "settings.memory_participation"),
+    ("memory_dream", "chat.quick_dream", "settings.memory_dream"),
+    ("memory_dream_web", "chat.quick_online", "settings.memory_dream_web"),
+    ("self_learning", "chat.quick_learning", "chat.quick_learning_tip"),
+    ("long_chat", "chat.quick_history", "settings.long_chat"),
+)
+
+
+class _QuickToggle(tk.Frame):
+    """Compact keyboard-operable switch with explicit ON/OFF state."""
+
+    def __init__(self, master, label_key, tip_key, command):
+        super().__init__(master, bg=theme.BG_ALT, cursor="hand2", takefocus=True,
+                         bd=0, highlightthickness=1, highlightbackground=theme.BG_ALT,
+                         highlightcolor=theme.ACCENT)
+        self.label_key = label_key
+        self.command = command
+        self.track = tk.Canvas(self, width=30, height=16, bd=0,
+                               highlightthickness=0, bg=theme.BG_ALT, cursor="hand2")
+        self.track.pack(side="left", padx=(2, 4))
+        self.label = tk.Label(self, bg=theme.BG_ALT, font=theme.font(9),
+                              cursor="hand2", padx=0, pady=2)
+        self.label.pack(side="left", padx=(0, 3))
+        for child in (self, self.track, self.label):
+            child.bind("<Button-1>", self._invoke)
+        self.bind("<space>", self._invoke)
+        self.bind("<Return>", self._invoke)
+        widgets.Tip(self.label, i18n.tr(tip_key))
+
+    def _invoke(self, _event=None):
+        self.focus_set()
+        self.command()
+        return "break"
+
+    def paint(self, enabled, *, paused=False):
+        self.configure(bg=theme.BG_ALT, highlightbackground=theme.BG_ALT,
+                       highlightcolor=theme.ACCENT)
+        self.track.configure(bg=theme.BG_ALT)
+        self.track.delete("all")
+        colour = theme.ACCENT if enabled and not paused else theme.BORDER
+        self.track.create_oval(1, 2, 14, 15, fill=colour, outline=colour)
+        self.track.create_rectangle(7, 2, 23, 15, fill=colour, outline=colour)
+        self.track.create_oval(16, 2, 29, 15, fill=colour, outline=colour)
+        x = 17 if enabled else 3
+        self.track.create_oval(x, 4, x+9, 13, fill=theme.ON_ACCENT if enabled and not paused
+                               else theme.FG_BRIGHT, outline="")
+        state = "chat.quick_paused" if paused else ("chat.quick_on" if enabled else "chat.quick_off")
+        self.label.configure(bg=theme.BG_ALT, fg=theme.FG if enabled and not paused else theme.FG_DIM,
+                             text=f"{i18n.tr(self.label_key)} {i18n.tr(state)}")
+
+
 class _ComposerPill(tk.Frame):
     """Пігулка вибору над полем вводу: «🗂 проєкт ▾» або «◈ режим ▾».
 
@@ -548,6 +601,7 @@ class ChatPanel(tk.Frame):
         #: Новий запит користувача — привід відкрити справу в панелі «Справи».
         self.on_case_start: Optional[Callable[[str], None]] = None
         self.on_permission_change: Optional[Callable[[str], None]] = None
+        self.on_quick_flag: Optional[Callable[[str, bool], bool]] = None
         #: Зміна рівня свободи дій (кроки + уточнення). Це НЕ дозволи:
         #: права на файли й команди лишаються в ``on_permission_change``.
         self.on_set_autonomy: Optional[Callable[[str], None]] = None
@@ -1017,6 +1071,14 @@ class ChatPanel(tk.Frame):
         self.stage_strip.on_open = self._open_stage_details
         self.stage_strip.grid_remove()
 
+        self.quick_flags_row = tk.Frame(self.bottom_box, bg=theme.BG_ALT)
+        self.quick_flags_row.grid(row=2, column=0, sticky="ew", padx=theme.SPACE_SM, pady=(0, 2))
+        self._quick_flags = {}
+        for key, label, tip in QUICK_AGENT_FLAGS:
+            self._quick_flags[key] = _QuickToggle(
+                self.quick_flags_row, label, tip, lambda k=key: self._flip_quick_flag(k))
+        self.refresh_quick_flags()
+
         # 2a4. Глибоке мислення — ОКРЕМА зона над формою, не в стрічці чату.
         # Раніше картка аналізу росла в чаті й витісняла форму вводу за
         # екран; користувач просив: «глибоке мислення має бути над формою
@@ -1341,15 +1403,45 @@ class ChatPanel(tk.Frame):
         # Вузька колонка — приховуємо другорядні підписи, щоб не тіснити поле.
         self.bottom_box.bind("<Configure>", self._on_composer_resize, add="+")
 
+    def _flip_quick_flag(self, key: str) -> None:
+        if key not in self._quick_flags or self.on_quick_flag is None:
+            return
+        self.on_quick_flag(key, not bool(getattr(self.settings.agent, key, True)))
+        self.refresh_quick_flags()
+
+    def refresh_quick_flags(self) -> None:
+        for key, control in self._quick_flags.items():
+            enabled = bool(getattr(self.settings.agent, key, True))
+            paused = enabled and key in ("memory_dream", "memory_dream_web") and (
+                not self.settings.agent.memory_participates or
+                (key == "memory_dream_web" and not self.settings.agent.memory_dream))
+            control.paint(enabled, paused=paused)
+        self._layout_quick_flags(self.bottom_box.winfo_width())
+
+    def _layout_quick_flags(self, width: int) -> None:
+        available = max(1, width - 2 * theme.SPACE_SM)
+        row = column = used = 0
+        for control in self._quick_flags.values():
+            size = control.winfo_reqwidth() + 6
+            if column and used + size > available:
+                row += 1
+                column = used = 0
+            control.grid(row=row, column=column, sticky="w", padx=(0, 6), pady=1)
+            used += size
+            column += 1
+        self._quick_flag_rows = row + 1
+
     def minimum_composer_height(self) -> int:
         extra_row = 34 if getattr(self, "_composer_compact", False) else 0
-        return round((theme.COMPOSER_HEIGHT + extra_row) * max(1.0, theme.font_scale()))
+        switches = 26 * getattr(self, "_quick_flag_rows", 1)
+        return round((theme.COMPOSER_HEIGHT + extra_row + switches) * max(1.0, theme.font_scale()))
 
     def _on_composer_resize(self, event=None) -> None:
         """Reflow the existing actions; no feature disappears in a narrow pane."""
         width = getattr(event, "width", 0) or self.bottom_box.winfo_width()
         if width <= 1:
             return
+        self._layout_quick_flags(width)
         # One row fits the reference-sized pane; high UI scales wrap earlier.
         compact = width < round(520 * theme.font_scale())
         if compact == getattr(self, "_composer_compact", None):
@@ -5602,6 +5694,7 @@ class ChatPanel(tk.Frame):
         перераховуємо — у темній темі метрики ті самі, але ширина рядка
         може відрізнятись через інший шрифт.
         """
+        self.refresh_quick_flags()
         if not self._cards:
             return
         self._last_wrap = 0

@@ -1747,6 +1747,7 @@ class BlackChpokIDE(tk.Tk):
         # тож пряме ``self.tabs`` тут падало з AttributeError на старті.
         self.chat.current_path_provider = self._current_editor_path
         self.chat.on_permission_change = self._on_permission_change
+        self.chat.on_quick_flag = self._on_quick_agent_flag
         self.chat.on_set_autonomy = self._on_autonomy_change
         self.chat.on_set_goal = self._set_goal
         self.chat.on_feedback = self._save_feedback
@@ -1808,7 +1809,7 @@ class BlackChpokIDE(tk.Tk):
         # Тому: (1) композер має власну мінімальну висоту, (2) вертикальний
         # саш не можна посунути нижче за неї.
         try:
-            self.composer_host.configure(height=theme.COMPOSER_HEIGHT)
+            self.composer_host.configure(height=self.chat.minimum_composer_height())
             self.composer_host.pack_propagate(False)
         except (tk.TclError, AttributeError):
             pass
@@ -11354,6 +11355,33 @@ class BlackChpokIDE(tk.Tk):
         if policy[0] and not self._mcp_busy and not getattr(self, "_closing", False):
             self.after(0, self._load_mcp_async)
 
+    def _on_quick_agent_flag(self, key: str, enabled: bool) -> bool:
+        """Change only the existing preference; do not restart models/providers."""
+        from .chat_panel import QUICK_AGENT_FLAGS
+        if key not in {item[0] for item in QUICK_AGENT_FLAGS} or type(enabled) is not bool:
+            return False
+        settings = self.settings.agent
+        old = getattr(settings, key)
+        setattr(settings, key, enabled)
+        try:
+            self.settings.save(raise_on_error=True)
+        except Exception:
+            setattr(settings, key, old)
+            LOG.warning("Quick agent preference could not be saved", exc_info=True)
+            self.set_status(i18n.tr("chat.quick_save_failed"))
+            return False
+        agent = getattr(self, "agent", None)
+        if agent is not None:
+            agent.agent_settings = settings
+            if key == "self_learning" and getattr(agent, "learning", None) is not None:
+                agent.learning.enabled = enabled
+            # The digest is recalculated before every request; do not rewrite
+            # an active worker's context from the UI thread.
+            if key == "long_chat" and not getattr(agent, "busy", False):
+                agent._render_digest()
+        self.set_status(i18n.tr("chat.quick_saved"))
+        return True
+
     def _after_settings(self) -> None:
         """Застосувати змінені налаштування до живого вікна.
 
@@ -11378,6 +11406,7 @@ class BlackChpokIDE(tk.Tk):
         self.registry.confirm_commands = self.settings.agent.confirm_commands
         self.agent.agent_settings = self.settings.agent
         self.agent.llm_settings = self.settings.llm
+        self.chat.refresh_quick_flags()
         # ── Свобода дій, довгий чат, самонавчання ──────────────────────────
         # Застосовуємо ОДРАЗУ: людина змінила рівень і чекає, що наступний
         # хід already матиме більше кроків. Без цих рядків налаштування
