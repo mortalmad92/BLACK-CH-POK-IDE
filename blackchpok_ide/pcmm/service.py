@@ -751,6 +751,7 @@ class Neuromesh:
         guard = getattr(engine, "_lock", None)
         if (not isinstance(embedder, EmbeddingService) or guard is None
                 or should_stop() or not guard.acquire(blocking=False)):
+            self._dream_vector_status["last"] = status
             return {"status": status, "updated": updated}
         try:
             if (should_stop() or not engine.loaded or getattr(engine, "closing", False)
@@ -791,7 +792,8 @@ class Neuromesh:
             if not (gpu_available or dream_gpu_available)() or should_stop():
                 # Retry this candidate when the device is free.
                 self._dream_vector_cursor = int(selected["cursor"]) - 1
-                return {"status": "gpu_busy", "updated": updated}
+                status = "gpu_busy"
+                return {"status": status, "updated": updated}
             # Existing exact namespace/validation, with KV protection.
             vector, tag = encode_tagged_one(embedder, selected["content"], preserve_kv=True)
             if (should_stop() or self.embedder is not embedder or tag != target

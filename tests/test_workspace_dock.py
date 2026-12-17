@@ -1460,10 +1460,22 @@ class WorkspaceDockTests(unittest.TestCase):
         ui.show_side.assert_any_call("runtime")
 
     def test_composer_reflow_keeps_every_action_available(self):
-        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide.chat_panel import ChatPanel, QUICK_AGENT_FLAGS, _QuickToggle
+        from blackchpok_ide import theme
         host = tk.Frame(self.root)
         host.pack()
-        ui = SimpleNamespace(_composer_tools=host, _paint_model_button=Mock())
+        flags_host = tk.Frame(self.root)
+        flags_host.pack()
+        ui = SimpleNamespace(_composer_tools=host, _paint_model_button=Mock(),
+                             _quick_flags={})
+        ui._layout_quick_flags = lambda width: ChatPanel._layout_quick_flags(ui, width)
+        flag_callbacks = {}
+        for key, label, tip in QUICK_AGENT_FLAGS:
+            flag_callbacks[key] = Mock()
+            control = _QuickToggle(flags_host, label, tip, flag_callbacks[key])
+            control.paint(True)
+            ui._quick_flags[key] = control
+        self.root.update_idletasks()
         names = ("attach_btn", "commands_btn", "queue_btn", "stop_btn",
                  "voice_btn", "image_btn", "send_btn", "model_button", "mode_label")
         callbacks = {}
@@ -1478,8 +1490,22 @@ class WorkspaceDockTests(unittest.TestCase):
                 self.assertEqual(widget.winfo_manager(), "grid")
                 widget.invoke()
             self.assertEqual(int(ui.send_btn.grid_info()["row"]), int(width < 640))
-        for callback in callbacks.values():
+            positions = set()
+            for control in ui._quick_flags.values():
+                self.assertEqual(control.winfo_manager(), "grid")
+                info = control.grid_info()
+                positions.add((int(info["row"]), int(info["column"])))
+                self.assertEqual(control._invoke(), "break")
+            self.assertEqual(len(positions), len(QUICK_AGENT_FLAGS))
+            self.assertEqual(ui._quick_flag_rows, 1 + max(row for row, _ in positions))
+        for callback in (*callbacks.values(), *flag_callbacks.values()):
             self.assertEqual(callback.call_count, 3)
+        # Force a narrow layout independently of platform/font metrics.
+        ui._layout_quick_flags(1 + 2 * theme.SPACE_SM)
+        self.assertEqual(ui._quick_flag_rows, len(QUICK_AGENT_FLAGS))
+        wide = sum(control.winfo_reqwidth() + 6 for control in ui._quick_flags.values()) + 100
+        ui._layout_quick_flags(wide)
+        self.assertEqual(ui._quick_flag_rows, 1)
 
     def test_activity_tabs_use_verified_tool_events_and_reset(self):
         from blackchpok_ide.agent import AgentEvent, AgentRunner

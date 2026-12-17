@@ -192,13 +192,16 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
                 encode.assert_not_called()
                 cache.length = 0
                 self.assertEqual(service.dream_gpu_step(gpu_available=lambda: False)["status"], "gpu_busy")
+                self.assertEqual(service._dream_vector_status["last"], "gpu_busy")
                 encode.assert_not_called()
                 self.assertEqual(service.dream_gpu_step(gpu_available=lambda: True)["updated"], 1)
                 encode.assert_called_once_with(embedder, item.content, preserve_kv=True)
                 self.assertEqual(service.repository.get(item.id).embedding, [1.0, 0.0])
+                self.assertEqual(service._dream_vector_status, {"last": "gpu_indexed", "updated": 1})
                 engine.loaded = False
                 self.assertEqual(service.dream_gpu_step(gpu_available=lambda: True)["updated"], 0)
                 self.assertEqual(encode.call_count, 1)
+                self.assertEqual(service._dream_vector_status, {"last": "deferred", "updated": 1})
 
     def test_dream_resource_gate_rejects_busy_core_low_ram_battery_unknown(self):
         from blackchpok_ide.power import dream_resources_available
