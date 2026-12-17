@@ -125,6 +125,64 @@ class AgentRuntimeTests(unittest.TestCase):
             with self.assertRaises(git_repo.GitError):
                 git_repo.read_revision_file(own, "refs/heads/own", ".ssh/config")
 
+    def test_github_review_is_pinned_to_approved_origin_and_live_commit(self):
+        from unittest.mock import patch
+        from blackchpok_ide import git_repo
+        sha, other = "a" * 40, "b" * 40
+        def tip(oid):
+            return {"ref": "refs/heads/main", "object": {"type": "commit", "sha": oid}}
+        response = {"total_count": 1, "workflow_runs": [
+            {"id": 1, "name": "CI", "head_sha": sha, "status": "completed", "conclusion": "success"}]}
+        with patch.object(git_repo, "_GITHUB_REVIEW_CONFIG", (str(self.root), "owner/project", "")), \
+             patch.object(git_repo, "_local_object_reader", return_value=lambda *args: b"https://github.com/owner/project.git"), \
+             patch.object(git_repo, "_github_get", side_effect=[tip(sha), response, tip(sha)]) as get:
+            output = git_repo.github_review(self.root, "main", sha)
+            self.assertIn(sha, output)
+            self.assertIn('"conclusion": "success"', output)
+            self.assertEqual(get.call_count, 3)
+            self.assertIn("head_sha=" + sha, get.call_args_list[1].args[0])
+            get.reset_mock()
+            get.side_effect = [tip(sha), response, tip(other)]
+            with self.assertRaises(git_repo.GitError):
+                git_repo.github_review(self.root, "main", sha)
+            get.reset_mock()
+            with self.assertRaises(git_repo.GitError):
+                git_repo.github_review(self.root, "../foreign")
+            get.assert_not_called()
+
+    def test_github_review_rejects_unapproved_origin_before_network(self):
+        from unittest.mock import patch
+        from blackchpok_ide import git_repo
+        with patch.object(git_repo, "_GITHUB_REVIEW_CONFIG", (str(self.root), "owner/project", "")), \
+             patch.object(git_repo, "_local_object_reader", return_value=lambda *args: b"https://github.com/other/project"), \
+             patch.object(git_repo, "_github_get") as get:
+            with self.assertRaises(git_repo.GitError):
+                git_repo.github_review(self.root, "main")
+            get.assert_not_called()
+        with patch.object(git_repo, "_GITHUB_REVIEW_CONFIG", ("", "", "")), \
+             patch.object(git_repo, "_github_get") as get:
+            with self.assertRaises(git_repo.GitError):
+                git_repo.github_review(self.root, "main")
+            get.assert_not_called()
+
+    def test_git_reads_refuse_external_metadata_and_alternates(self):
+        import shutil
+        import subprocess
+        from blackchpok_ide import git_repo
+        if not shutil.which("git"):
+            self.skipTest("git unavailable")
+        subprocess.run(["git", "init", "-b", "main"], cwd=self.root, check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        alternates = self.root / ".git" / "objects" / "info" / "alternates"
+        alternates.write_text(str(self.root.parent / "external"), encoding="utf-8")
+        with self.assertRaises(git_repo.GitError):
+            git_repo.branch_report(self.root)
+        alternates.unlink()
+        child = self.root / "nested"
+        child.mkdir()
+        with self.assertRaises(git_repo.GitError):
+            git_repo.branch_report(child)
+
     def test_valid_sources_in_multiple_languages(self):
         self.write("main.py", "print('Привіт, 世界')\n")
         self.write("data.json", '{"message":"こんにちは"}')

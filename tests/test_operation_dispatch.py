@@ -190,6 +190,25 @@ class OperationDispatchTests(unittest.TestCase):
             name="isolated_python_tests", arguments=args, ok=True, details=details, code="ok")])
         self.assertEqual(evidence.successful_commands, 0)
 
+    def test_unattended_github_review_is_denied_without_grant_or_with_no_network(self):
+        from blackchpok_ide import git_repo, semantic_router
+        self.runner._operation_context = replace(self.context, unattended=True)
+        with patch.object(git_repo, "github_review_available", return_value=False), \
+             patch.object(git_repo, "github_review") as review:
+            self.assertFalse(self.runner.call_tool("github_review", {"branch": "main"}).ok)
+            review.assert_not_called()
+        with patch.object(git_repo, "github_review_available", return_value=True), \
+             patch.object(git_repo, "github_review") as review, \
+             patch.object(self.runner, "_active_restrictions",
+                          return_value=frozenset({semantic_router.Restriction.NO_NETWORK})):
+            self.assertFalse(self.runner.call_tool("github_review", {"branch": "main"}).ok)
+            review.assert_not_called()
+        with patch.object(git_repo, "github_review_available", return_value=True), \
+             patch.object(git_repo, "github_review", return_value="fixture review") as review:
+            self.assertTrue(self.runner.call_tool("github_review", {"branch": "main"}).ok)
+            review.assert_called_once_with(self.runner.registry.root, "main", "")
+        self.assertEqual(self.runner._operation_session.summary()["confirmed"], 0)
+
     def test_unattended_full_alias_cannot_write_outside_workspace(self):
         self.runner._operation_context = replace(self.context, unattended=True)
         self.runner.permission_mode = "unrestricted"

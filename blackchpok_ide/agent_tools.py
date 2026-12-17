@@ -340,6 +340,7 @@ class ToolRegistry:
             "git_diff": self.git_diff,
             "git_branches": self.git_branches,
             "git_read_revision": self.git_read_revision,
+            "github_review": self.github_review,
             "git_remote_info": self.git_remote_info,
             "git_publish": self.git_publish,
             "project_tree": self.project_tree,
@@ -1123,6 +1124,13 @@ class ToolRegistry:
         try:
             return git_repo.read_revision_file(self.root, ref, path,
                 expected_commit=expected_commit, start_line=start_line, end_line=end_line)
+        except (git_repo.GitError, OSError, UnicodeError, ValueError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    def github_review(self, branch: str, expected_commit: str = "") -> str:
+        from . import git_repo
+        try:
+            return git_repo.github_review(self.root, branch, expected_commit)
         except (git_repo.GitError, OSError, UnicodeError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
 
@@ -2567,6 +2575,16 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "expected_commit": {"type": "string"},
                 "start_line": {"type": "integer"}, "end_line": {"type": "integer"}
             }, "required": ["ref", "path"], "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "github_review",
+            "description": "Read live GitHub branch SHA and bounded Actions run statuses for the host-approved origin only. No publish, checkout, shell or arbitrary URL. Optional expected_commit rejects a moved branch.",
+            "parameters": {"type": "object", "properties": {
+                "branch": {"type": "string"}, "expected_commit": {"type": "string"}
+            }, "required": ["branch"], "additionalProperties": False},
         },
     },
     {

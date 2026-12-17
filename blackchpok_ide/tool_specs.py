@@ -255,6 +255,13 @@ _NOTES: dict[str, dict[str, Any]] = {
         "failure_modes": ("використовуй точні refs з переліку",),
         "example": {"base": "refs/heads/main", "target": "refs/heads/dev"},
     },
+    "github_review": {
+        "purpose": "перевірити актуальний SHA гілки й статуси GitHub Actions дозволеного origin",
+        "category": "exec", "risk": RISK_READ_ONLY, "parallel_safe": False,
+        "side_effects": "HTTPS GET лише до дозволеного GitHub repository",
+        "timeout": 45.0, "retries": 0,
+        "example": {"branch": "main"},
+    },
     "git_read_revision": {
         "purpose": "прочитати обмежений фрагмент файлу з точної Git-ревізії",
         "category": "exec", "risk": RISK_READ_ONLY,

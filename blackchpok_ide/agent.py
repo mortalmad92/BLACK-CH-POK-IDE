@@ -3675,10 +3675,12 @@ class AgentRunner:
         зникнути з поля зору моделі — він лише перестає займати місце
         повною схемою.
         """
-        from . import guardian_sandbox
+        from . import guardian_sandbox, git_repo
         schemas = [schema for schema in TOOL_SCHEMAS
-                   if schema["function"]["name"] != "isolated_python_tests"
-                   or guardian_sandbox.project_tests_available()]
+                   if (schema["function"]["name"] != "isolated_python_tests"
+                       or guardian_sandbox.project_tests_available())
+                   and (schema["function"]["name"] != "github_review"
+                        or git_repo.github_review_available(getattr(self, "workspace", None)))]
         if getattr(getattr(self, "_operation_context", None), "unattended", False) is True:
             # Do not enumerate remote or user-defined capabilities for a local
             # unattended turn. The dispatch gate remains authoritative.

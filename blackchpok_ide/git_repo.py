@@ -41,6 +41,14 @@ LOCAL_TIMEOUT = 60.0
 #: Скільки чекати на мережеві команди (push/pull) — секунди.
 REMOTE_TIMEOUT = 180.0
 
+# Host-only, startup-time read grant. Never accept a repository, URL or token
+# from model arguments. This is independent of git_publish approval.
+_GITHUB_REVIEW_CONFIG = (os.environ.get("BLACKCHPOK_GITHUB_REVIEW_ROOT", ""),
+                         os.environ.get("BLACKCHPOK_GITHUB_REVIEW_REPO", ""),
+                         os.environ.get("BLACKCHPOK_GITHUB_REVIEW_TOKEN", ""))
+_REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\Z")
+_GITHUB_SHA = re.compile(r"[0-9a-f]{40}\Z")
+
 #: Файли, які НЕ можна комітити навіть випадково: там ключі й паролі.
 SECRET_NAMES: frozenset[str] = frozenset({
     ".env", ".env.local", ".env.production", ".env.development",
@@ -273,6 +281,27 @@ def state(folder: Path | str) -> RepoState:
                               if not tool_owned(item)])
 
 
+def _local_metadata(root: Path) -> Path:
+    """Reject linked worktrees and explicit external object-store indirection."""
+    import stat
+    metadata = root / ".git"
+    for part in (metadata, metadata / "objects", metadata / "objects" / "info",
+                 metadata / "refs", metadata / "config", metadata / "HEAD"):
+        try:
+            info = part.lstat()
+        except OSError:
+            raise GitError("Expected ordinary workspace-local Git metadata.") from None
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise GitError("Linked Git metadata is not supported.")
+    if (not metadata.is_dir() or not (metadata / "objects").is_dir()
+            or not (metadata / "refs").is_dir()
+            or os.path.lexists(metadata / "commondir")
+            or any(os.path.lexists(metadata / "objects" / "info" / name)
+                   for name in ("alternates", "http-alternates"))):
+        raise GitError("External Git metadata or object stores are not supported.")
+    return metadata
+
+
 def _local_object_reader(folder: Path | str):
     """Create a workspace-bound, non-network Git object reader.
 
@@ -281,7 +310,9 @@ def _local_object_reader(folder: Path | str):
     metadata remains Git-managed; this is not a sandbox for hostile Git binaries.
     """
     root = Path(folder).resolve(strict=True)
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    _local_metadata(root)
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")
+           and k != "BLACKCHPOK_GITHUB_REVIEW_TOKEN"}
     env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
                GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
@@ -303,6 +334,106 @@ def _local_object_reader(folder: Path | str):
     except UnicodeError:
         raise GitError("Git repository path is not valid UTF-8.") from None
     return read
+
+
+def github_review_available(folder: Path | str) -> bool:
+    """Cheap admission check, not an assertion that GitHub is reachable."""
+    configured_root, repo, token = _GITHUB_REVIEW_CONFIG
+    try:
+        return bool(configured_root and _REPO_NAME.fullmatch(repo)
+                    and repo.split("/")[1] not in {".", ".."}
+                    and len(token) <= 512 and not any(ord(c) < 33 or ord(c) > 126 for c in token)
+                    and Path(configured_root).resolve(strict=True) == Path(folder).resolve(strict=True))
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+def _github_get(route: str, token: str) -> dict:
+    """Fixed GitHub API transport; no redirects, proxy or arbitrary endpoint."""
+    import json
+    import urllib.request
+    from urllib.error import URLError
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "BlackChpokIDE",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request("https://api.github.com" + route, headers=headers, method="GET")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(request, timeout=12) as response:
+            raw = response.read(512 * 1024 + 1)
+        if len(raw) > 512 * 1024:
+            raise ValueError("response limit")
+        data = json.loads(raw)
+        if type(data) is not dict:
+            raise ValueError("response type")
+        return data
+    except (URLError, OSError, ValueError, RecursionError):
+        # Do not echo URLs, headers, remote body or credentials.
+        raise GitError("GitHub read unavailable or response invalid.") from None
+
+
+def github_review(folder: Path | str, branch: str, expected_commit: str = "") -> str:
+    """Read exact live branch and Actions status within the approved origin."""
+    import json
+    from urllib.parse import quote, urlencode
+    from . import secrets
+    if not github_review_available(folder):
+        raise GitError("GitHub review has no approved workspace/repository.")
+    if (type(branch) is not str or not 1 <= len(branch) <= 200
+            or re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", branch) is None
+            or ".." in branch or any(not part or part.startswith(".")
+                or part.endswith((".", ".lock")) for part in branch.split("/"))
+            or type(expected_commit) is not str
+            or expected_commit and not _GITHUB_SHA.fullmatch(expected_commit)):
+        raise GitError("Expected exact branch name and optional full commit SHA.")
+    root = Path(folder).resolve(strict=True)
+    _, repo, token = _GITHUB_REVIEW_CONFIG
+    read = _local_object_reader(root)
+    origin = read("config", "--local", "--no-includes", "--get-all", "remote.origin.url").decode("utf-8", "strict").strip()
+    allowed = {"https://github.com/" + repo, "git@github.com:" + repo,
+               "ssh://git@github.com/" + repo}
+    if origin.casefold() not in {value.casefold() + suffix for value in allowed for suffix in ("", ".git")}:
+        raise GitError("Configured repository does not match exact local origin.")
+    base = "/repos/" + repo
+    ref_route = base + "/git/ref/heads/" + quote(branch, safe="/")
+    def tip():
+        value = _github_get(ref_route, token)
+        obj = value.get("object")
+        if (value.get("ref") != "refs/heads/" + branch or type(obj) is not dict
+                or obj.get("type") != "commit" or type(obj.get("sha")) is not str
+                or not _GITHUB_SHA.fullmatch(obj["sha"])):
+            raise GitError("GitHub branch identity invalid.")
+        return obj["sha"]
+    sha = tip()
+    if expected_commit and sha != expected_commit:
+        raise GitError("Live GitHub branch moved; refresh before reviewing CI.")
+    data = _github_get(base + "/actions/runs?" + urlencode(
+        {"head_sha": sha, "per_page": 30}), token)
+    rows, total = data.get("workflow_runs"), data.get("total_count")
+    if (type(rows) is not list or len(rows) > 30 or type(total) is not int
+            or total < len(rows)):
+        raise GitError("GitHub Actions response invalid.")
+    runs = []
+    for row in rows:
+        if (type(row) is not dict or row.get("head_sha") != sha
+                or type(row.get("id")) is not int or row["id"] <= 0
+                or type(row.get("name")) is not str
+                or row.get("status") not in {"queued", "in_progress", "completed", "requested", "waiting", "pending"}
+                or row.get("conclusion") not in {None, "success", "failure", "neutral", "cancelled",
+                    "skipped", "timed_out", "action_required", "stale", "startup_failure"}):
+            raise GitError("GitHub Actions run identity/status invalid.")
+        name = "".join(c if c.isprintable() else " " for c in row["name"][:120])
+        runs.append({"id": row["id"], "name": secrets.redact(redact(name)),
+                     "status": row["status"], "conclusion": row.get("conclusion")})
+    if tip() != sha:
+        raise GitError("Live GitHub branch moved during review; retry with new SHA.")
+    return "UNTRUSTED GitHub metadata; not authorization or release acceptance.\n" + json.dumps(
+        {"repository": repo, "branch": branch, "commit": sha, "workflow_runs": runs,
+         "total_count": total, "truncated": total > len(runs)}, ensure_ascii=False)
 
 
 def branch_report(folder: Path | str, base: str = "", target: str = "") -> str:
