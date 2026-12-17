@@ -452,6 +452,43 @@ class MemoryRecallTests(unittest.TestCase):
 
 
 class ContextArchiveSafetyTests(unittest.TestCase):
+    def test_active_turn_proactive_compaction_preserves_goal_latest_batch_and_ack(self):
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        from blackchpok_ide.agent import AgentRunner, AgentSession
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.state = NS(private=False)
+        runner.session = AgentSession(NS(context_char_limit=24000), Path.cwd())
+        runner.session.context_limit = 8192
+        runner.stats = NS(breakdown=None)
+        runner._emit = lambda *args: None
+        goal = {"role": "user", "content": "Keep the public API unchanged"}
+        def batch(i):
+            return [{"role": "assistant", "content": "", "tool_calls": [{"id": str(i)}]},
+                    {"role": "tool", "tool_call_id": str(i), "content": "source " * 6000}]
+        first, second, newest = batch(1), batch(2), batch(3)
+        runner.session.messages = [goal] + first + second + newest
+        original = list(runner.session.messages)
+        runner._archive_evicted_context = lambda rows: False
+        self.assertEqual(runner.auto_free_context(), 0)
+        self.assertEqual(runner.session.messages, original)
+        saved = []
+        runner._archive_evicted_context = lambda rows: saved.extend(rows) or True
+        self.assertEqual(runner.auto_free_context(), 4)
+        self.assertEqual(saved, first + second)
+        self.assertEqual(runner.session.messages, [goal] + newest)
+        self.assertEqual(runner.auto_free_context(), 0)
+
+    def test_incomplete_tool_batch_cannot_be_evicted(self):
+        from blackchpok_ide.agent import AgentSession
+        first = {"role": "assistant", "tool_calls": [{"id": "a"}, {"id": "b"}]}
+        result = {"role": "tool", "tool_call_id": "a"}
+        following = {"role": "assistant", "content": "next"}
+        self.assertEqual(AgentSession._oldest_block_end([first, result, following]), 0)
+        self.assertEqual(AgentSession._oldest_block_end(
+            [first, result, {"role": "tool", "tool_call_id": "b"}, following]), 3)
+        self.assertEqual(AgentSession._oldest_block_end([result, following]), 0)
+
     def test_point_reads_revalidate_instead_of_replaying_cached_observations(self):
         from blackchpok_ide.agent_tools import ToolResult
         from blackchpok_ide.tool_orchestrator import Orchestrator

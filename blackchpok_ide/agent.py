@@ -1143,6 +1143,22 @@ class AgentSession:
         end=1
         while end<len(messages) and messages[end].get("role")=="tool":
             end+=1
+        head = messages[0]
+        if head.get("role") == "tool":
+            return 0
+        calls = head.get("tool_calls")
+        if calls or end > 1:
+            # A partial or malformed batch must never disappear before its
+            # remaining results arrive. Check call IDs without changing them.
+            if head.get("role") != "assistant" or not isinstance(calls, list):
+                return 0
+            expected = [call.get("id") for call in calls if isinstance(call, dict)]
+            actual = [row.get("tool_call_id") for row in messages[1:end]]
+            if (len(expected) != len(calls) or not expected
+                    or any(not isinstance(i, str) or not i for i in expected + actual)
+                    or len(set(expected)) != len(expected)
+                    or len(actual) != len(expected) or set(actual) != set(expected)):
+                return 0
         return end if len(messages)-end>=keep else 0
 
     def _drop_oldest_block(self) -> int:
@@ -2192,6 +2208,39 @@ class AgentRunner:
         del self.session.messages[:len(evicted)]
         return evicted
 
+    def _evict_active_batches_for_compact(self, share: float = 0.5) -> list[dict]:
+        """Archive older complete batches within one long-running user turn.
+
+        Retain the pinned user goal and newest batch, even if the entire
+        context consists of one task. Archive once, then remove exactly the
+        acknowledged contiguous slice. A denied archive is not a deletion.
+        """
+        messages = list(getattr(self.session, "messages", []) or ())
+        if (len(messages) < 4 or getattr(self.state, "private", False)
+                or messages[0].get("role") != "user"
+                or any(row.get("role") == "user" for row in messages[1:])):
+            return []
+        pin = AgentSession._visual_pin(self.session)
+        target = max(1, int((len(messages) - 1) * max(0.05, min(0.9, share))))
+        end = 1
+        while end - 1 < target and end < len(messages):
+            remaining = messages[end:]
+            if remaining[0].get("role") != "assistant":
+                break
+            count = AgentSession._oldest_block_end(remaining)
+            if not count or any(row is pin for row in remaining[:count]):
+                break
+            end += count
+        evicted = messages[1:end]
+        if not evicted or self._archive_evicted_context(evicted) is not True:
+            return []
+        # Do not delete a different slice if another operation changed history.
+        current = self.session.messages
+        if len(current) != len(messages) or any(a is not b for a, b in zip(current, messages)):
+            return []
+        del current[1:end]
+        return evicted
+
     def auto_free_context(self, *, threshold: float = 0.62) -> int:
         """Автоматично звільнити вікно, ПЕРЕНІСШИ контекст у пам'ять.
 
@@ -2223,9 +2272,11 @@ class AgentRunner:
             allowed = max(512, int(window * context_budget.HISTORY_SHARE))
         # Include role/call overhead and tool-call arguments, not just
         # visible text: file-edit payloads can dominate a long agent turn.
-        used = context_budget.estimate_request_tokens(
-            getattr(self.session, "messages", []) or (),
-            counter=current_token_counter())
+        projection = getattr(self.session, "_model_history", None)
+        def history_tokens():
+            rows = projection() if callable(projection) else getattr(self.session, "messages", [])
+            return context_budget.estimate_request_tokens(rows or (), counter=current_token_counter())
+        used = history_tokens()
         _bd = getattr(self.stats, "breakdown", None)
         _overhead = int(getattr(_bd, "tools", 0) or 0) + int(getattr(_bd, "system_prompt", 0) or 0)
         _total_fill = used + _overhead
@@ -2235,9 +2286,12 @@ class AgentRunner:
         LOG.info("Автозвільнення контексту: історія %s токенів із %s "
                  "дозволених — переношу в пам'ять", used, allowed)
         evicted = self._evict_oldest_for_compact(share=0.5)
+        # If old turns are exhausted, compact the active task itself. A
+        # rejected archive of older turns cannot fall through to this path.
+        if not evicted:
+            evicted = self._evict_active_batches_for_compact(share=0.5)
         if evicted:
-            freed_est = max(1, context_budget.estimate_request_tokens(
-                evicted, counter=current_token_counter()))
+            freed_est = max(0, used - history_tokens())
             ev_num = self.stats.record_eviction(freed_est) if hasattr(self.stats, "record_eviction") else 1
             self._emit("status", f"\u267b \u041a\u043e\u043d\u0442\u0435\u043a\u0441\u0442 \u043f\u0435\u0440\u0435\u043f\u043e\u0432\u043d\u0435\u043d\u043e \u2192 \u043f\u0435\u0440\u0435\u043d\u0435\u0441\u0435\u043d\u043e ~{freed_est} \u0442\u043e\u043a\u0435\u043d\u0456\u0432 \u0443 \u0434\u043e\u0432\u0433\u043e\u0441\u0442\u0440\u043e\u043a\u043e\u0432\u0443 \u043f\u0430\u043c'\u044f\u0442\u044c (\u0437\u0432\u0456\u043b\u044c\u043d\u0435\u043d\u043d\u044f #{ev_num}).")
         return len(evicted)
