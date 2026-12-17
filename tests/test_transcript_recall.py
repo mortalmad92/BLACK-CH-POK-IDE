@@ -149,6 +149,25 @@ class TranscriptTests(unittest.TestCase):
         self.assertIn("23917", result)
         self.assertNotIn(hash("zirconmarker"), recall._postings)
 
+    def test_cold_recall_reuses_scan_only_for_unchanged_transcript(self):
+        from unittest.mock import patch
+        self.store.append("user", "alpha beta zirconmarker 23917")
+        recall = self.runner.transcript_recall
+        with patch("blackchpok_ide.transcript_recall.MAX_TERMS_PER_MESSAGE", 2):
+            with patch.object(recall, "_scan_cold", wraps=recall._scan_cold) as scan:
+                def find():
+                    return recall.find(self.chat.id, self.root, "zirconmarker",
+                                       budget=400, count=len)
+                self.assertIn("23917", find())
+                self.assertIn("23917", find())
+                self.assertEqual(scan.call_count, 1)
+                self.store.append("user", "alpha beta zirconmarker 48173")
+                self.assertIn("48173", find())
+                self.assertEqual(scan.call_count, 2)
+                self.store.clear_messages(self.chat.id)
+                self.assertNotIn("23917", find())
+                self.assertNotIn("48173", find())
+
     def test_chat_only_sends_recall_in_request_copy_and_never_in_system(self):
         from threading import Event
         from unittest.mock import Mock, patch

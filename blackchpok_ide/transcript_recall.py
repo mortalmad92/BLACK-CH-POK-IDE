@@ -76,6 +76,7 @@ class TranscriptRecall:
         self._last = None
         self._first = None
         self._postings = OrderedDict()
+        self._cold_cache = None
 
     def active(self, chat_id, workspace):
         chat = self.store.active()
@@ -120,6 +121,16 @@ class TranscriptRecall:
         missing = {term for term in words if hash(term) not in self._postings}
         if not missing:
             return ()
+        key = (frozenset(missing), id(messages), end, self._last)
+        if self._cold_cache is not None and self._cold_cache[0] == key:
+            return self._cold_cache[1]
+        candidates = self._scan_cold(messages, missing, end)
+        if len(messages) == end and (not end or id(messages[end - 1]) == self._last):
+            self._cold_cache = (key, tuple(candidates))
+        return candidates
+
+    @staticmethod
+    def _scan_cold(messages, missing, end):
         candidates = []
         for pos in range(end):
             if pos >= len(messages):
