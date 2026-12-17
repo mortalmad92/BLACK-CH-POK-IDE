@@ -14,7 +14,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from .chat_store import same_folder
+from .chat_store import same_folder, transcript_identity
 from .provider_adapters import is_embedded
 from .secrets import redact
 
@@ -88,7 +88,7 @@ class TranscriptRecall:
         messages = chat.messages
         end = len(messages)
         if (self._owner != (chat.id, id(messages)) or end < self._size
-                or self._size and id(messages[self._size - 1]) != self._last):
+                or self._size and transcript_identity(messages, self._size - 1) != self._last):
             self.reset()
             self._owner = (chat.id, id(messages))
         for pos in range(self._size, end):
@@ -108,7 +108,7 @@ class TranscriptRecall:
                     if len(offsets) == 48:
                         del offsets[1]
                     offsets.append(pos)
-            self._last = id(msg)
+            self._last = transcript_identity(messages, pos)
             self._size = pos + 1
 
     def _cold_hits(self, messages, words, end):
@@ -125,7 +125,7 @@ class TranscriptRecall:
         if self._cold_cache is not None and self._cold_cache[0] == key:
             return self._cold_cache[1]
         candidates = self._scan_cold(messages, missing, end)
-        if len(messages) == end and (not end or id(messages[end - 1]) == self._last):
+        if len(messages) == end and (not end or transcript_identity(messages, end - 1) == self._last):
             self._cold_cache = (key, tuple(candidates))
         return candidates
 
@@ -213,6 +213,6 @@ class TranscriptRecall:
                 break
         if (not rows or self.active(chat_id, workspace) is not chat
                 or chat.messages is not messages or len(messages) != self._size
-                or id(messages[self._size - 1]) != self._last):
+                or transcript_identity(messages, self._size - 1) != self._last):
             return ""
         return _HEADER + "\n".join(rows) + "\n\nCurrent request:\n"

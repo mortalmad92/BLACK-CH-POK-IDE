@@ -519,8 +519,8 @@ class Chat:
             message = ChatMessage(role=role, text=_as_text(text))
         if not isinstance(message.text, str):
             message.text = _as_text(message.text)
-        if isinstance(self.messages, _ColdTranscript):
-            # Mutation is explicit: materialize the owning chat before append.
+        if isinstance(self.messages, _ColdTranscript) and not isinstance(self.messages, _PagedTranscript):
+            # Mutation of an inactive, read-only transcript is explicit.
             cold = self.messages
             self.messages = list(cold)
             cold.discard_cache()
@@ -660,10 +660,55 @@ class _ColdTranscript(Sequence):
         # committed record without going through the explicit mutation path.
         return copy.deepcopy(cached[1][index - start])
 
+    def identity_at(self, index):
+        page = bisect_right(self.ends, index)
+        return (self.refs[page][0], index)
+
     def discard_cache(self):
         cached = self.store._cold_page_cache
         if cached is not None and cached[0][0].startswith(self.chat_id + ":"):
             self.store._cold_page_cache = None
+
+
+class _PagedTranscript(_ColdTranscript):
+    """Immutable committed prefix plus an appendable in-memory tail."""
+
+    def __init__(self, store, chat_id, counts, refs, tail):
+        super().__init__(store, chat_id, counts, refs)
+        self.tail = tail
+
+    @property
+    def prefix_count(self):
+        return super().__len__()
+
+    def __len__(self):
+        return self.prefix_count + len(self.tail)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self[pos] for pos in range(*index.indices(len(self)))]
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        if index < self.prefix_count:
+            return super().__getitem__(index)
+        return self.tail[index - self.prefix_count]
+
+    def identity_at(self, index):
+        if index < self.prefix_count:
+            return super().identity_at(index)
+        return id(self.tail[index - self.prefix_count])
+
+    def append(self, message):
+        self.tail.append(message)
+
+
+def transcript_identity(messages, index):
+    """Stable identity for a committed record, even after cache eviction."""
+    if isinstance(messages, _ColdTranscript):
+        return messages.identity_at(index)
+    return id(messages[index])
 
 
 class ChatStore:
@@ -678,7 +723,8 @@ class ChatStore:
     def __init__(self, path: Path | None = None, *, wallet_storage=None,
                  allow_legacy_migration: bool = False,
                  incremental_history: bool = False,
-                 cold_history: bool = False) -> None:
+                 cold_history: bool = False,
+                 active_cold_history: bool = False) -> None:
         self.path: Path = Path(path) if path else chats_path()
         # The host must supply a trusted, authorized local wallet storage
         # session. Never obtain root material from a model or an RPC.
@@ -693,6 +739,9 @@ class ChatStore:
         if cold_history and wallet_storage is None:
             raise PermissionError("Cold history requires a verified wallet")
         self._cold_history = cold_history is True
+        if active_cold_history and (wallet_storage is None or not cold_history):
+            raise PermissionError("Active paging requires wallet-backed cold history")
+        self._active_cold_history = active_cold_history is True
         # Global per-store cache, not one decrypted page per inactive chat.
         self._cold_page_cache = None
         self._incremental_manifest_hash = None
@@ -846,8 +895,12 @@ class ChatStore:
                             or any(not isinstance(item, dict) for item in row)):
                         raise ValueError("Invalid history page")
                     parsed = [ChatMessage.from_dict(item) for item in row]
-                    if self._cold_history and current.id != manifest["active"]:
+                    if self._cold_history and (current.id != manifest["active"]
+                                               or self._active_cold_history):
                         cold_counts.setdefault(current.id, []).append(len(parsed))
+                        if current.id == manifest["active"]:
+                            # Retain only the last committed page as the mutable tail.
+                            current.messages = parsed
                     else:
                         current.messages.extend(parsed)
                     page += 1
@@ -862,7 +915,11 @@ class ChatStore:
                 counts = cold_counts.get(chat.id)
                 if counts:
                     refs = [slots[f"{chat.id}:{page}"] for page in range(len(counts))]
-                    chat.messages = _ColdTranscript(self, chat.id, counts, refs)
+                    if self._active_cold_history and chat.id == active:
+                        chat.messages = _PagedTranscript(self, chat.id, counts[:-1],
+                                                        refs[:-1], chat.messages)
+                    else:
+                        chat.messages = _ColdTranscript(self, chat.id, counts, refs)
             return chats, active if active in seen else ""
         finally:
             db.close()
@@ -900,9 +957,60 @@ class ChatStore:
                     if self._incremental_slots.get(slot) != entry:
                         raise ValueError("Cold transcript revision mismatch")
                     yield slot, None
+                if isinstance(messages, _PagedTranscript):
+                    for page, (_, raw) in enumerate(self._message_pages(messages.tail), len(messages.refs)):
+                        yield f"{chat.id}:{page}", raw
             else:
                 for page, (_, raw) in enumerate(self._message_pages(messages)):
                     yield f"{chat.id}:{page}", raw
+
+    def release_active_messages(self, *, keep: int = 256) -> int:
+        """Compact only committed prefix pages; retain an appendable hot tail.
+
+        Call on the UI thread while the model worker is idle. Never wait
+        behind the asynchronous writer, and never discard the newest page.
+        """
+        if not self._active_cold_history or self._storage_fault:
+            return 0
+        if not self._save_lock.acquire(blocking=False):
+            return 0
+        try:
+            chat = self.active()
+            if chat is None or self._incremental_manifest_hash is None:
+                return 0
+            original = chat.messages
+            if isinstance(original, _PagedTranscript):
+                tail = original.tail
+                refs = list(original.refs)
+                counts = [end - (original.ends[i - 1] if i else 0)
+                          for i, end in enumerate(original.ends)]
+            elif isinstance(original, list):
+                tail, refs, counts = original, [], []
+            else:
+                return 0
+            keep = max(_INCREMENTAL_ROWS, int(keep))
+            if len(tail) <= keep:
+                return 0
+            consumed = 0
+            for page, (count, raw) in enumerate(self._message_pages(tail), len(refs)):
+                if len(tail) - consumed - count < keep:
+                    break
+                entry = self._incremental_slots.get(f"{chat.id}:{page}")
+                if entry is None or hashlib.sha256(raw).hexdigest() != entry[1]:
+                    break
+                refs.append(entry)
+                counts.append(count)
+                consumed += count
+            if consumed and chat.messages is original and self.active() is chat:
+                chat.messages = _PagedTranscript(self, chat.id, counts, refs, tail[consumed:])
+                self._cold_page_cache = None
+                return consumed
+            return 0
+        except (ValueError, TypeError, OSError, IndexError, RecursionError):
+            LOG.warning("Active chat retained in memory; compaction refused")
+            return 0
+        finally:
+            self._save_lock.release()
 
     def release_inactive_messages(self) -> int:
         """Release only fully committed inactive transcripts, on the UI thread.
@@ -1420,10 +1528,17 @@ class ChatStore:
         chat = self.get(chat_id)
         if chat is None:
             return False
-        if isinstance(chat.messages, _ColdTranscript):
+        if isinstance(chat.messages, _ColdTranscript) and not isinstance(chat.messages, _PagedTranscript):
             try:
                 cold = chat.messages
-                chat.messages = list(cold)
+                if self._active_cold_history and cold.refs:
+                    start = cold.ends[-2] if len(cold.ends) > 1 else 0
+                    tail = cold[start:]
+                    counts = [end - (cold.ends[i - 1] if i else 0)
+                              for i, end in enumerate(cold.ends[:-1])]
+                    chat.messages = _PagedTranscript(self, chat.id, counts, cold.refs[:-1], tail)
+                else:
+                    chat.messages = list(cold)
                 cold.discard_cache()
             except (OSError, ValueError, PermissionError, sqlite3.Error):
                 LOG.warning("Cold chat could not be restored; selection unchanged")

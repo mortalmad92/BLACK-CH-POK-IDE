@@ -294,6 +294,46 @@ class VaultCryptoTests(unittest.TestCase):
             self.assertTrue(store.flush())
             self.assertEqual(store.release_inactive_messages(), 2)
 
+    def test_active_history_compacts_committed_prefix_and_appends_without_hydration(self):
+        from blackchpok_ide import chat_store as chats
+        from blackchpok_ide.transcript_recall import TranscriptRecall
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_INCREMENTAL_ROWS", 4):
+                store = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True,
+                                        cold_history=True, active_cold_history=True)
+                owner = store.create("fixture", workspace=str(root))
+                store.append_many(owner.id, [("user", f"historical item {i}") for i in range(16)])
+                self.assertTrue(store.flush())
+                store.append("user", "uncommitted tail")
+                self.assertEqual(store.release_active_messages(keep=4), 12)
+                self.assertEqual(owner.messages.prefix_count, 12)
+                self.assertEqual(len(owner.messages.tail), 5)
+                self.assertEqual(owner.messages[0].text, "historical item 0")
+                identity = chats.transcript_identity(owner.messages, 0)
+                owner.messages.discard_cache()
+                self.assertEqual(chats.transcript_identity(owner.messages, 0), identity)
+                refs = dict(store._incremental_slots)
+                with patch.object(store, "read_committed_page", side_effect=AssertionError("hydrated cold prefix")):
+                    store.append("assistant", "new reply")
+                    self.assertTrue(store.flush())
+                self.assertEqual(store._incremental_slots[owner.id + ":0"], refs[owner.id + ":0"])
+                restored = chats.ChatStore(path, wallet_storage=wallet, cold_history=True, active_cold_history=True)
+                self.assertIsInstance(restored.active().messages, chats._PagedTranscript)
+                self.assertEqual(len(restored.active().messages), 18)
+                self.assertEqual(restored.active().messages[-1].text, "new reply")
+                self.assertEqual(restored.active().messages[0].text, "historical item 0")
+                recall = TranscriptRecall(restored)
+                recalled = recall.find(owner.id, str(root), "first message", budget=1000,
+                                       count=lambda text: len(text) // 3)
+                self.assertIn("historical item 0", recalled)
+                self.assertIn("historical item 0", restored.export_markdown(owner.id))
+                self.assertTrue(restored.clear_messages(owner.id))
+                self.assertTrue(restored.flush())
+                self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages, [])
+
     def test_snapshot_revision_uses_content_not_path_stat_identity(self):
         from blackchpok_ide import chat_store as chats
         with TemporaryDirectory() as folder:

@@ -5319,6 +5319,12 @@ class BlackChpokIDE(tk.Tk):
         # розмові («завжди відповідай українською»). Пишемо лише зміни.
         if not busy:
             self._save_profile()
+            # Opt-in active paging only touches already committed history.
+            # The model worker must have released the transcript first.
+            if not getattr(getattr(self, "agent", None), "busy", False):
+                compact = getattr(self.chat_store, "release_active_messages", None)
+                if callable(compact):
+                    compact()
         # Статус сесії в списку агентів: працює / завершено. Порожня сесія
         # без повідомлень лишається idle — їй ще нічого «завершувати».
         chat = self.chat_store.active()
@@ -8587,8 +8593,8 @@ class BlackChpokIDE(tk.Tk):
             return
         messages = owner.messages
         count = len(messages)
-        first = messages[0] if count else None
-        last = messages[count - 1] if count else None
+        first = chat_store.transcript_identity(messages, 0) if count else None
+        last = chat_store.transcript_identity(messages, count - 1) if count else None
         page_size = 30
         window = tk.Toplevel(self)
         window.title("Історія чату")
@@ -8611,7 +8617,8 @@ class BlackChpokIDE(tk.Tk):
             nonlocal cursor
             if (self.chat_store.active() is not owner or owner.messages is not messages
                     or len(messages) < count or (count and
-                    (messages[0] is not first or messages[count - 1] is not last))):
+                    (chat_store.transcript_identity(messages, 0) != first
+                     or chat_store.transcript_identity(messages, count - 1) != last))):
                 window.destroy()
                 return
             cursor = max(0, min(count, end))

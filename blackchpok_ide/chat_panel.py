@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Sequence
 import difflib
 import logging
 import queue
@@ -2354,7 +2355,7 @@ class ChatPanel(tk.Frame):
             self._welcome()
             return
         # Avoid copying the entire transcript just to render its last page.
-        if isinstance(messages, (list, tuple)):
+        if isinstance(messages, Sequence):
             skipped = max(0, len(messages) - HISTORY_RENDER_LIMIT)
             items = messages[-HISTORY_RENDER_LIMIT:]
         else:
