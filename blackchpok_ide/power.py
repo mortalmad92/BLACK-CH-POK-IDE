@@ -33,6 +33,34 @@ MIN_IDLE_SECONDS = 60
 #: Найдовший поріг — пів години: далі модель майже напевно не потрібна.
 MAX_IDLE_SECONDS = 1800
 
+DREAM_IDLE_SECONDS = 60
+DREAM_INTERVAL_SECONDS = 60
+DREAM_MAX_CPU_PERCENT = 15.0
+DREAM_MIN_FREE_RAM = 2 * 1024 ** 3
+
+
+def dream_resources_available(*, sampler=None) -> bool:
+    """Fail closed on unknown resource pressure; sample outside the UI thread."""
+    try:
+        if sampler is None:
+            import psutil
+            cpu = psutil.cpu_percent(interval=0.1, percpu=True)
+            available = psutil.virtual_memory().available
+            battery = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
+            plugged = battery is None or battery.power_plugged is True
+        else:
+            cpu, available, plugged = sampler()
+        import math
+        return (bool(cpu) and all(isinstance(v, (int, float)) and math.isfinite(v)
+                                  and 0 <= v <= 100 for v in cpu)
+                and sum(cpu) / len(cpu) <= DREAM_MAX_CPU_PERCENT
+                and max(cpu) <= 50.0
+                and isinstance(available, (int, float)) and available >= DREAM_MIN_FREE_RAM
+                and plugged is True)
+    except Exception:
+        return False
+
+
 STATE_LOADED = "завантажена"
 STATE_UNLOADED = "вивантажена"
 STATE_UNKNOWN = "невідомо"

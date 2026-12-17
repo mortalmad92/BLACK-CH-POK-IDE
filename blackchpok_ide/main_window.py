@@ -5963,6 +5963,56 @@ class BlackChpokIDE(tk.Tk):
             return False
         return True
 
+    def _maybe_dream(self) -> None:
+        """Schedule a bounded local memory pass, never a model request."""
+        from .power import DREAM_IDLE_SECONDS, DREAM_INTERVAL_SECONDS, dream_resources_available
+        memory = getattr(self, "memory", None)
+        tracker = getattr(getattr(self, "model_keeper", None), "tracker", None)
+        if memory is None or tracker is None or not callable(getattr(memory, "dream_step", None)):
+            return
+        touch = tracker.last_touch
+
+        def stopped():
+            settings = self.settings.agent
+            runner = getattr(self, "agent", None)
+            return (getattr(self, "_closing", False)
+                    or not getattr(settings, "memory_dream", False)
+                    or not getattr(settings, "memory_participates", True)
+                    or self.memory is not memory
+                    or tracker.last_touch != touch
+                    or tracker.idle_seconds < DREAM_IDLE_SECONDS
+                    or self._agent_working()
+                    or getattr(runner, "busy", False)
+                    or getattr(getattr(runner, "state", None), "private", False)
+                    or self.autonomous_engine.active
+                    or getattr(self, "_planning", False)
+                    or getattr(self, "_plan_step_active", False)
+                    or getattr(self, "_model_restart_busy", False)
+                    or getattr(self, "_idle_unload_busy", False))
+
+        now = time.monotonic()
+        if (stopped() or getattr(self, "_dream_busy", False)
+                or now - getattr(self, "_dream_last_attempt", -DREAM_INTERVAL_SECONDS)
+                < DREAM_INTERVAL_SECONDS):
+            return
+        self._dream_last_attempt = now
+        self._dream_busy = True
+
+        def work():
+            try:
+                if not stopped() and dream_resources_available() and not stopped():
+                    memory.dream_step(should_stop=stopped)
+            except Exception:
+                LOG.debug("NEUROMESH idle association pass skipped", exc_info=True)
+            finally:
+                self._dream_busy = False
+
+        try:
+            threading.Thread(target=work, daemon=True, name="neuromesh-dream").start()
+        except Exception:
+            self._dream_busy = False
+            raise
+
     def _idle_tick(self) -> None:
         """Раз на кілька секунд: чи не час віддати пам'ять відеокарти.
 
@@ -6024,6 +6074,7 @@ class BlackChpokIDE(tk.Tk):
 
                 threading.Thread(target=unload, daemon=True,
                                  name="idle-unload").start()
+            self._maybe_dream()
         except Exception as exc:  # noqa: BLE001 - фоновий тік не має ламати вікно
             LOG.debug("Тік простою впав: %s", exc, exc_info=True)
         try:

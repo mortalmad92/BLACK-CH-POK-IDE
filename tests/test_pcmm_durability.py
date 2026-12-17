@@ -47,6 +47,19 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             for item in (foreign, archive, rule):
                 self.assertIsNotNone(service.repository.get(item.id))
 
+    def test_dream_resource_gate_rejects_busy_core_low_ram_battery_unknown(self):
+        from blackchpok_ide.power import dream_resources_available
+        gib = 1024 ** 3
+        self.assertTrue(dream_resources_available(sampler=lambda: ([3, 5], 3*gib, True)))
+        for sample in (([1, 80, 1, 1, 1, 1, 1, 1], 3*gib, True),
+                       ([20, 20], 3*gib, True), ([1, 2], gib, True),
+                       ([1, 2], 3*gib, False), ([], 3*gib, True),
+                       ([float("nan")], 3*gib, True)):
+            self.assertFalse(dream_resources_available(sampler=lambda: sample))
+        def unavailable():
+            raise OSError("fixture")
+        self.assertFalse(dream_resources_available(sampler=unavailable))
+
     def test_dream_scan_is_bounded_and_cooperatively_pauses(self):
         from blackchpok_ide.pcmm.service import Neuromesh
         from blackchpok_ide.pcmm.models import Memory

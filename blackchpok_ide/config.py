@@ -674,6 +674,9 @@ class AgentSettings:
     #: запам'ятовуються). Вимкнений — поведінка як раніше: модель сама
     #: викликає ``memory_search``, якщо здогадається.
     memory_participates: bool = True
+    # Local CPU-only associations during quiet idle periods; explicitly disable
+    # independently of the normal memory retrieval and write path.
+    memory_dream: bool = True
     #: Будувати план кроків із розуміння наміру (без запиту до моделі).
     #:
     #: Вимкнений для тих, кому заважає смуга етапів над полем вводу.
