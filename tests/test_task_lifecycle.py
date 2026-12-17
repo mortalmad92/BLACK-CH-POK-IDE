@@ -664,6 +664,50 @@ class AutonomousDispatchTests(unittest.TestCase):
             self.assertFalse(engine.add_user_task("foreign", chat_id="new")[0])
             self.assertEqual(len(queue.tasks), 1)
 
+    def test_recovery_candidate_requires_explicit_retry_and_exact_owner(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import autonomous as a, queue_engine as q
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            queue = q.TaskQueue(root / "queue.json")
+            engine = a.AutonomousEngine(queue=queue)
+            engine.chat_id, engine.project, engine.state = "owner", root, a.STATE_RUNNING
+            task = queue.add("recover", chat_id="owner")
+            queue.prepare_operation_context(task.id, root, chat_id="owner")
+            queue.mark_running(task.id)
+            self.assertTrue(queue.mark_paused(task.id))
+            queue.add("ordinary work", chat_id="owner")
+            self.assertIsNone(queue.next_recovery(chat_id="owner"))
+            self.assertEqual(engine.tick(busy=False, has_pending=True), "recovery")
+            self.assertTrue(queue.retry(task.id))
+            self.assertIsNone(queue.next_recovery(chat_id="foreign"))
+            self.assertIs(queue.next_recovery(chat_id="owner"), task)
+            self.assertEqual(engine.tick(busy=False, has_pending=False, has_recovery=True), "run")
+            self.assertTrue(engine.confirm_stop())
+            restored = q.TaskQueue(queue.path)
+            self.assertEqual(restored.get(task.id).status, q.PAUSED)
+            self.assertTrue(restored.get(task.id).recovery_required)
+            self.assertIsNone(restored.next_recovery(chat_id="owner"))
+
+    def test_autonomous_stop_reports_external_queue_conflict(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import autonomous as a, queue_engine as q
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            queue = q.TaskQueue(root / "queue.json")
+            engine = a.AutonomousEngine(queue=queue)
+            engine.chat_id, engine.project, engine.state = "owner", root, a.STATE_RUNNING
+            queue.add("work", chat_id="owner")
+            external = '{"tasks":[],"paused":false}'
+            queue.path.write_text(external, encoding="utf-8")
+            self.assertFalse(engine.confirm_stop())
+            self.assertTrue(queue.storage_fault)
+            self.assertTrue(queue.paused)
+            self.assertEqual(engine.state, a.STATE_OFF)
+            self.assertEqual(queue.path.read_text(encoding="utf-8"), external)
+
     def test_dispatch_never_queries_foreign_chat(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

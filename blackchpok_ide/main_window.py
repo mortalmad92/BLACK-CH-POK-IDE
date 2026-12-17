@@ -5577,13 +5577,14 @@ class BlackChpokIDE(tk.Tk):
         reason = "Автономний режим вимкнено."
         if saved:
             reason += f" Збережено файлів: {saved}."
-        self.autonomous_engine.confirm_stop(reason=reason)
+        confirmed = self.autonomous_engine.confirm_stop(reason=reason)
         try:
             self.autonomous_panel.refresh()
         except (tk.TclError, AttributeError):
             pass
         self._update_queue_badge()
-        self.set_status("Автономний режим вимкнено — усі зміни збережено.")
+        self.set_status(reason if confirmed else
+                        "Автономний режим вимкнено; збереження черги не підтверджено.")
 
     def _save_all_silently(self) -> int:
         """Зберегти всі змінені вкладки, не питаючи нічого.
@@ -5679,8 +5680,12 @@ class BlackChpokIDE(tk.Tk):
             elif not self._chat_folder_ready():
                 action = "wait"
             else:
-                pending = self.task_queue.next_pending(chat_id=engine.chat_id) is not None
-                action = engine.tick(busy=False, has_pending=pending)
+                recovering = engine.recovery_blocked()
+                pending = (not recovering and
+                           self.task_queue.next_pending(chat_id=engine.chat_id) is not None)
+                recovery = (recovering and
+                            self.task_queue.next_recovery(chat_id=engine.chat_id) is not None)
+                action = engine.tick(busy=False, has_pending=pending, has_recovery=recovery)
             if action == "stop_wait":
                 # Агент дописує файл — не чіпаємо його, лише показуємо стан.
                 self.set_status("Автономно: дописую поточний файл, далі зупинюсь…")
@@ -5719,12 +5724,19 @@ class BlackChpokIDE(tk.Tk):
         if (engine.state != autonomous.STATE_RUNNING
                 or not engine.matches_scope(self._active_chat_id(), self.settings.workspace)
                 or not self._chat_folder_ready()
-                or self.agent.busy or self.executor.busy or self._agent_working()
-                or engine.recovery_blocked()):
+                or self.agent.busy or self.executor.busy or self._agent_working()):
             return
-        task = self.task_queue.next_pending(chat_id=engine.chat_id)
-        if task is None or task.chat_id != engine.chat_id or engine.recovery_blocked():
+        recovering = engine.recovery_blocked()
+        if recovering:
+            task = engine.queue.next_recovery(chat_id=engine.chat_id)
+        else:
+            task = self.task_queue.next_pending(chat_id=engine.chat_id)
+        if task is None or task.chat_id != engine.chat_id:
             return
+        # The recovery fence can change during disk synchronization.
+        if engine.recovery_blocked():
+            if not recovering or engine.queue.next_recovery(chat_id=engine.chat_id) is not task:
+                return
         engine.note_action(_plan_text_for(task), kind=autonomous.KIND_CODE,
                            file=task.file_hint)
         self.autonomous_panel.refresh()

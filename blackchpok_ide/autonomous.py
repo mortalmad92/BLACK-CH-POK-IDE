@@ -658,14 +658,17 @@ class AutonomousEngine:
         self._changed()
         return "Зупиняю після поточного кроку — файл буде дописано й збережено."
 
-    def confirm_stop(self, *, reason: str = "") -> None:
+    def confirm_stop(self, *, reason: str = "") -> bool:
         """Завершити зупинку: режим вимкнено, задачі агента знято з черги."""
         removed = 0
+        confirmed = True
         try:
             if self.chat_id:
                 removed = self.queue.suspend_pending(origin=ORIGIN_AGENT, chat_id=self.chat_id)
         except Exception:  # noqa: BLE001 - черга може бути недоступна
-            LOG.debug("Не вдалось зняти задачі агента", exc_info=True)
+            confirmed = False
+            self.queue.set_paused(True)
+            LOG.warning("Не вдалось зняти задачі агента", exc_info=True)
         self.state = STATE_OFF
         self._stop_requested = False
         for item in self.plan:
@@ -673,9 +676,12 @@ class AutonomousEngine:
                 item.state = "готово"
         self.focus = Focus()
         tail = f" Знято з черги задач агента: {removed}." if removed else ""
-        self.log((reason or "Автономний режим вимкнено.") + tail, kind="stop")
-        self._status("Автономний режим вимкнено.")
+        message = ((reason or "Автономний режим вимкнено.") + tail if confirmed else
+                   "Автономний режим вимкнено; збереження черги не підтверджено.")
+        self.log(message, kind="stop" if confirmed else "error")
+        self._status(message)
         self._changed()
+        return confirmed
 
     # ── задачі ─────────────────────────────────────────────────────────────
     def add_user_task(self, text: str, *, chat_id: str = "") -> tuple[bool, str]:
@@ -795,7 +801,7 @@ class AutonomousEngine:
         return goal_problem(self.project, idea_key=idea_key, path=path)
 
     # ── рішення про наступний крок ─────────────────────────────────────────
-    def tick(self, *, busy: bool, has_pending: bool) -> str:
+    def tick(self, *, busy: bool, has_pending: bool, has_recovery: bool = False) -> str:
         """Що робити ведучому просто зараз.
 
         Повертає одну з дій:
@@ -814,7 +820,7 @@ class AutonomousEngine:
         if busy:
             return "wait"
         if self.recovery_blocked():
-            return "recovery"
+            return "run" if has_recovery else "recovery"
         if has_pending:
             return "run"
         if time.monotonic() < self._next_scan_at:

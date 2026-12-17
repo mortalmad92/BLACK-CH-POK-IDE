@@ -1165,6 +1165,21 @@ class TaskQueue:
                 LOG.warning("External queue requires reconciliation; no automatic dispatch")
                 return 0
 
+    def next_recovery(self, *, chat_id: str) -> Optional[QueueTask]:
+        """Only a user-requeued, journal-bound recovery may cross the fence."""
+        with self._save_lock:
+            self._hot_sync_disk()
+            if not chat_id or self.paused or self.running_id or self._storage_fault:
+                return None
+            for task in self.tasks:
+                if (task.chat_id == chat_id and task.status == PENDING
+                        and task.recovery_required and task.operation_scope
+                        and task.operation_chat_id == chat_id
+                        and task.history and task.history[-1].get("kind") == "retry"
+                        and self.is_ready(task)):
+                    return task
+            return None
+
     def next_pending(self, *, chat_id: str = "") -> Optional[QueueTask]:
         self._hot_sync_disk()
         """Наступна задача: спершу задачі користувача, далі задачі агента.
@@ -1536,27 +1551,33 @@ class TaskQueue:
         return " · ".join(parts)
 
     def suspend_pending(self, *, origin: str = "", chat_id: str | None = None) -> int:
+        with self._save_lock:
+            return self._suspend_pending_locked(origin=origin, chat_id=chat_id)
+
+    def _suspend_pending_locked(self, *, origin: str, chat_id: str | None) -> int:
         """Прибрати задачі з черги на паузу (не скасовуючи їх).
 
         Використовується, коли автономний режим вимикають: задачі агента,
         які він сам собі напланував, не мають виконуватись після зупинки.
         Задачі користувача лишаються, якщо ``origin`` не задано.
         """
+        self._hot_sync_disk()
+        if self._storage_fault:
+            raise OSError("Queue suspension requires reconciliation")
         removed = 0
-        keep: list[QueueTask] = []
         want = normalise_origin(origin) if origin else ""
         for task in self.tasks:
             if (task.status == PENDING and (not want or task.origin == want)
-                    and (chat_id is None or task.chat_id == chat_id)
-                    and not task.recovery_required and not task.operation_scope):
-                task.status = CANCELLED
+                    and (chat_id is None or task.chat_id == chat_id)):
+                # Journal-bound work must remain recoverable, but must not
+                # be dispatched by the ordinary queue pump after stop.
+                task.status = PAUSED if task.recovery_required or task.operation_scope else CANCELLED
                 task.finished_at = time.time()
                 task.error = "автономний режим вимкнено"
+                task.add_history("paused" if task.status == PAUSED else "cancelled", task.error)
                 removed += 1
-            keep.append(task)
-        if removed:
-            self.tasks = keep
-            self._changed()
+        if removed and not self._changed(strict=True):
+            raise OSError("Queue suspension persistence unavailable")
         return removed
 
 
