@@ -4832,24 +4832,20 @@ class BlackChpokIDE(tk.Tk):
             guard = getattr(self.agent, "_skill_context_restricted", None)
             if callable(guard):
                 guard()
-            # Persist the trust boundary before publishing the model history.
-            # A crash between the two writes must not expose restricted history
-            # with a previously unrestricted state.
+            # Publish the trust boundary, model history and digest together.
+            # The disk writer must not observe mixed checkpoint generations.
             state = getattr(self.agent, "state", None)
-            if state is not None:
-                if not self.chat_store.store_state(chat_id, state.to_dict()):
-                    return False
-            if not self.chat_store.store_context(chat_id, session.snapshot()):
+            digest = getattr(self.agent, "digest", None)
+            if digest is None:
                 return False
-            # Хроніка довгого чату: те, що вже вийшло з вікна моделі.
-            # Без неї після перезапуску довгий чат втрачає початок розмови.
-            if not self._save_chat_digest(chat_id):
-                return False
+            return self.chat_store.store_checkpoint(
+                chat_id, messages=session.snapshot(),
+                state=state.to_dict() if state is not None else None,
+                digest=digest.to_dict() if hasattr(digest, "to_dict") else {})
         except Exception:  # noqa: BLE001 - перемикання не має ламати контекст
             LOG.warning("Не вдалось зберегти контекст чату %s", chat_id,
                         exc_info=True)
             return False
-        return True
 
     def _save_chat_digest(self, chat_id: str) -> bool:
         """Зберегти хроніку розмови в запис чату."""
@@ -11886,11 +11882,14 @@ class BlackChpokIDE(tk.Tk):
         # Контекст активної розмови зберігаємо на диск: інакше після
         # перезапуску чат відкривався б із повідомленнями, але агент не
         # пам'ятав би жодного кроку попередньої роботи.
+        checkpoint_ok = False
         try:
-            self._save_chat_context(self._active_chat_id())
+            chat_id = self._active_chat_id()
+            checkpoint_ok = not chat_id or bool(self._save_chat_context(chat_id))
         except Exception:  # noqa: BLE001 - закриття не має падати
             LOG.debug("Контекст чату не збережено", exc_info=True)
-        if not self.chat_store.flush():
+        history_ok = self.chat_store.flush()
+        if not checkpoint_ok or not history_ok:
             try:
                 discard = messagebox.askyesno(
                     i18n.tr("result.save_failed_title"), i18n.tr("result.save_failed_close"),

@@ -291,6 +291,31 @@ class ProjectResultTests(unittest.TestCase):
             self.assertEqual(writer.call_count, 2)
         self.assertEqual(ChatStore(store.path).active().title, "latest")
 
+    def test_checkpoint_stages_trust_context_and_digest_together(self):
+        from blackchpok_ide.chat_store import ChatStore
+
+        store = ChatStore(self.root / "chats.json")
+        owner = store.create(title="checkpoint")
+        self.assertTrue(store.flush())
+        messages = [{"role": "user", "content": "original goal"},
+                    {"role": "assistant", "content": "restricted result",
+                     "tool_calls": [{"id": "fixture"}]}]
+        state = {"goal": "original goal", "guardian_reference_only": True}
+        digest = {"entries": [{"role": "user", "text": "earlier goal", "at": 1.0}]}
+        with patch.object(store, "save", wraps=store.save) as save:
+            self.assertTrue(store.store_checkpoint(owner.id, messages=messages,
+                                                  state=state, digest=digest))
+            self.assertEqual(save.call_count, 1)
+            self.assertFalse(store.store_checkpoint(owner.id, messages=messages,
+                                                   state={}, digest=None))
+            self.assertEqual(save.call_count, 1)
+        messages[1]["tool_calls"][0]["id"] = "changed"
+        self.assertTrue(store.flush())
+        restored = ChatStore(store.path)
+        self.assertEqual(restored.load_state(owner.id), state)
+        self.assertEqual(restored.load_context(owner.id)[1]["tool_calls"][0]["id"], "fixture")
+        self.assertEqual(restored.load_digest(owner.id)["entries"][0]["text"], "earlier goal")
+
     def test_chat_flush_follows_generation_replaced_while_waiting(self):
         from blackchpok_ide.chat_store import ChatStore
 

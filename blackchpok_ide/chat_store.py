@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import logging
 import math
@@ -626,6 +627,7 @@ class ChatStore:
         self.chats: list[Chat] = []
         self.active_id: str = ""
         self._save_lock = threading.Lock()
+        self._checkpoint_lock = threading.Lock()
         self._save_timer: threading.Timer | None = None
         self._saved_timer: threading.Timer | None = None
         self._storage_fault = False
@@ -683,6 +685,15 @@ class ChatStore:
                 else:
                     raise ValueError("Unexpected history record")
 
+    def _snapshot_metadata(self, chat: Chat) -> dict[str, Any]:
+        with self._checkpoint_lock:
+            return chat.to_dict(include_messages=False)
+
+    def _snapshot_chat(self, chat: Chat) -> dict[str, Any]:
+        metadata = self._snapshot_metadata(chat)
+        metadata["messages"] = [message.to_dict() for message in tuple(chat.messages)]
+        return metadata
+
     def _write_segmented(self, stream) -> None:
         """Stream bounded plaintext batches directly into encrypted frames."""
         wallet = self._wallet_storage
@@ -720,7 +731,7 @@ class ChatStore:
         add(["profile", self.active_id])
         seen = set()
         for chat in tuple(self.chats):
-            metadata = chat.to_dict(include_messages=False)
+            metadata = self._snapshot_metadata(chat)
             if chat.id in seen or not re.fullmatch(r"[0-9A-Za-z_-]{1,64}", chat.id):
                 raise ValueError("Invalid or duplicate chat identifier")
             seen.add(chat.id)
@@ -850,7 +861,7 @@ class ChatStore:
                     payload = {
                         "version": 1,
                         "active": self.active_id,
-                        "chats": [chat.to_dict() for chat in self.chats],
+                        "chats": [self._snapshot_chat(chat) for chat in tuple(self.chats)],
                     }
                     encoded = json.dumps(payload, ensure_ascii=False, indent=2,
                                          default=str).encode("utf-8")
@@ -1258,17 +1269,41 @@ class ChatStore:
             return False
         chat.messages.clear()
         chat.project_result = None
-        chat.context.clear()
-        # Хроніка теж очищається: «очистити чат» означає очистити ЙОГО
-        # ЦІЛКОМ. Лишити хроніку означало б, що після очищення модель усе
-        # ще пам'ятає стару розмову — це суперечило б дії користувача.
-        chat.digest = {}
-        chat.state = {}
+        with self._checkpoint_lock:
+            chat.context = []
+            # Clearing a chat also clears the model's remembered checkpoint.
+            chat.digest = {}
+            chat.state = {}
         chat.updated_at = time.time()
         self.save()
         return True
 
     # ── контекст агента (належить чату) ────────────────────────────────────
+    def store_checkpoint(self, chat_id: str, *, messages: list[dict[str, Any]],
+                         state: dict[str, Any] | None, digest: dict[str, Any]) -> bool:
+        """Stage one coherent context/trust/digest generation; flush confirms durability."""
+        chat = self.get(chat_id)
+        if (chat is None or self._storage_fault or not isinstance(messages, list)
+                or (state is not None and not isinstance(state, dict))
+                or not isinstance(digest, dict)):
+            return False
+        try:
+            context = copy.deepcopy(_clean_context(messages))
+            new_state = copy.deepcopy(state) if state is not None else None
+            new_digest = _clean_digest(digest)
+            with self._checkpoint_lock:
+                if self.get(chat_id) is not chat:
+                    return False
+                if new_state is not None:
+                    chat.state = new_state
+                chat.context = context
+                chat.digest = new_digest
+            self.save()
+        except Exception:
+            LOG.warning("Chat checkpoint could not be staged", exc_info=True)
+            return False
+        return True
+
     def store_context(self, chat_id: str, messages: Iterable[Any]) -> bool:
         """Зберегти контекст агента для чату.
 
@@ -1292,7 +1327,8 @@ class ChatStore:
                 raw = list(messages)
             except TypeError:
                 raw = []
-        chat.context = _clean_context(raw)
+        with self._checkpoint_lock:
+            chat.context = _clean_context(raw)
         try:
             self.save()
         except Exception:  # noqa: BLE001 - збереження не має ламати хід агента
@@ -1317,7 +1353,8 @@ class ChatStore:
         chat = self.get(chat_id)
         if chat is None:
             return False
-        chat.state = dict(state) if isinstance(state, dict) else {}
+        with self._checkpoint_lock:
+            chat.state = dict(state) if isinstance(state, dict) else {}
         try:
             self.save()
         except Exception:  # noqa: BLE001
@@ -1341,7 +1378,8 @@ class ChatStore:
         chat = self.get(chat_id)
         if chat is None:
             return False
-        chat.digest = _clean_digest(digest)
+        with self._checkpoint_lock:
+            chat.digest = _clean_digest(digest)
         try:
             self.save()
         except Exception:  # noqa: BLE001
