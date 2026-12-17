@@ -119,6 +119,36 @@ class TranscriptTests(unittest.TestCase):
             self.assertIn(expected, result.splitlines()[1])
             self.assertLessEqual(len(result), 400)
 
+    def test_evicted_rare_term_is_recovered_without_expanding_hot_index(self):
+        from unittest.mock import patch
+        self.store.append("user", "quartzvault original port 48173")
+        self.store.append("assistant", "Verified local endpoint 48173")
+        self.store.append_many(self.chat.id, [
+            ("assistant", f"unrelatedtopic{i} otherwork{i}") for i in range(40)
+        ])
+        self.store.append("assistant", "quartzvault private marker", meta={"private": True})
+        self.store.append("user", "quartzvault password=synthetic-dump")
+        recall = self.runner.transcript_recall
+        with patch("blackchpok_ide.transcript_recall.MAX_INDEX_TERMS", 8):
+            result = recall.find(self.chat.id, self.root, "quartzvault",
+                                 budget=400, count=len)
+        self.assertIn("48173", result)
+        self.assertNotIn("private marker", result)
+        self.assertNotIn("synthetic-dump", result)
+        self.assertLessEqual(len(recall._postings), 8)
+        self.assertNotIn(hash("quartzvault"), recall._postings)
+        self.assertLessEqual(len(result), 400)
+
+    def test_cold_recall_can_find_term_beyond_per_message_index_limit(self):
+        from unittest.mock import patch
+        self.store.append("user", "alpha beta gamma " + "padding " * 20 + "zirconmarker 23917")
+        recall = self.runner.transcript_recall
+        with patch("blackchpok_ide.transcript_recall.MAX_TERMS_PER_MESSAGE", 2):
+            result = recall.find(self.chat.id, self.root, "zirconmarker",
+                                 budget=400, count=len)
+        self.assertIn("23917", result)
+        self.assertNotIn(hash("zirconmarker"), recall._postings)
+
     def test_chat_only_sends_recall_in_request_copy_and_never_in_system(self):
         from threading import Event
         from unittest.mock import Mock, patch

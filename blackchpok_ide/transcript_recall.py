@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import defaultdict, OrderedDict
 from itertools import islice
+import heapq
 import json
 import re
 from urllib.parse import urlsplit
@@ -109,17 +110,52 @@ class TranscriptRecall:
             self._last = id(msg)
             self._size = pos + 1
 
+    def _cold_hits(self, messages, words, end):
+        """Recover evicted terms without growing the disposable index.
+
+        Only run for terms missing from the hot index. Keep at most 24
+        candidates, ranked by matching terms and recency, and never add
+        private, credential-bearing or non-transcript records.
+        """
+        missing = {term for term in words if hash(term) not in self._postings}
+        if not missing:
+            return ()
+        candidates = []
+        for pos in range(end):
+            if pos >= len(messages):
+                return ()
+            item = messages[pos]
+            if not _eligible(item):
+                continue
+            matched = set()
+            for term in _terms(item.text):
+                if term in missing:
+                    matched.add(term)
+                    if matched == missing:
+                        break
+            if not matched:
+                continue
+            hit = (len(matched), pos)
+            if len(candidates) < 24:
+                heapq.heappush(candidates, hit)
+            elif hit > candidates[0]:
+                heapq.heapreplace(candidates, hit)
+        return candidates
+
     def find(self, chat_id, workspace, query, *, budget, count, visible=()):
         chat = self.active(chat_id, workspace)
         if not chat or type(query) is not str or budget < 96 or not query.strip():
             return ""
         self._sync(chat)
+        messages = chat.messages
         words = list(dict.fromkeys(_terms(query[:4096])))[:32]
         scores = defaultdict(float)
         for term in words:
             hits = self._postings.get(hash(term), ())
             for pos in hits:
                 scores[pos] += 1 / len(hits) ** 0.5
+        for matched, pos in self._cold_hits(messages, words, self._size):
+            scores[pos] += matched
         first = self._first
         if first is not None and _FIRST.search(query[:4096]):
             scores[first] += 100
@@ -128,9 +164,9 @@ class TranscriptRecall:
         rows = []
         terms = set(words)
         for pos in sorted(scores, key=lambda i: (scores[i], i), reverse=True)[:24]:
-            if pos>=len(chat.messages):
+            if chat.messages is not messages or pos >= len(messages):
                 return ""
-            message = chat.messages[pos]
+            message = messages[pos]
             text = message.text.strip()
             if (text in seen or query.startswith(text + "\n\n") or not _eligible(message)):
                 continue
@@ -140,9 +176,9 @@ class TranscriptRecall:
                 continue
             # Return the matching passage, not just the beginning of a long turn.
             for offset in (pos, pos + 1):
-                if len(rows)>=5 or offset >= self._size or offset>=len(chat.messages):
+                if len(rows)>=5 or offset >= self._size or offset>=len(messages):
                     break
-                item = chat.messages[offset]
+                item = messages[offset]
                 if offset != pos and (message.role != "user" or item.role != "assistant"):
                     break
                 body = item.text.strip()
@@ -165,7 +201,7 @@ class TranscriptRecall:
             if len(rows) >= 5:
                 break
         if (not rows or self.active(chat_id, workspace) is not chat
-                or len(chat.messages) < self._size
-                or id(chat.messages[self._size - 1]) != self._last):
+                or chat.messages is not messages or len(messages) != self._size
+                or id(messages[self._size - 1]) != self._last):
             return ""
         return _HEADER + "\n".join(rows) + "\n\nCurrent request:\n"
