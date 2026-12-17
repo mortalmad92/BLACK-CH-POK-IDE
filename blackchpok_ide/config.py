@@ -681,6 +681,10 @@ class AgentSettings:
     memory_dream_web: bool = True
     # Download only reviewed inert analyzer candidates, never execute a new version automatically.
     auto_stage_analyzers: bool = True
+    allow_managed_libraries: bool = True
+    managed_packaging: bool = True
+    managed_ruff: bool = True
+    managed_biome: bool = True
     #: Будувати план кроків із розуміння наміру (без запиту до моделі).
     #:
     #: Вимкнений для тих, кому заважає смуга етапів над полем вводу.

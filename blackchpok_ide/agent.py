@@ -217,7 +217,7 @@ SCHEMA_PRIORITY: tuple[str, ...] = (
     "search_web", "fetch_url", "web_api", "internet_status",
     # 3a. Безкоштовні вебчати як «друга думка». Стоїть поруч із мережею:
     #     коли власних знань бракує, модель має побачити цей шлях одразу.
-    "generate_free_ai_file", "consult_free_ai", "ask_free_ai",
+    "generate_free_ai_file", "consult_free_ai", "ask_free_ai", "install_managed_library",
     # 4. Перевірка й орієнтація в проєкті.
     "python_check", "find_files", "project_tree", "git_status", "git_diff",
     # 4a. Скіли: короткі інструкції, як робити типові речі в ЦЬОМУ проєкті.
@@ -4906,6 +4906,27 @@ class AgentRunner:
     def _dispatch_tool(self, name: str, data: dict[str, Any], *,
                        approved_command: str | None = None) -> ToolResult:
         """Dispatch an already permission-checked and, when needed, claimed action."""
+        if name == "install_managed_library":
+            from .env_setup import managed_library_enabled
+            from .transcript_recall import local_endpoint
+            selection = getattr(self, "_turn_runtime_selection", None)
+            turn = getattr(self, "_project_turn_id", None)
+            library = data.get("name")
+            root = Path(self.workspace).resolve()
+            def stop():
+                return (self._cancel.is_set() or not self._turn_runtime_current()
+                        or getattr(self, "_project_turn_id", None) != turn
+                        or getattr(getattr(self, "state", None), "private", True)
+                        or not getattr(self.agent_settings, "memory_dream_web", False)
+                        or not managed_library_enabled(self.agent_settings, library)
+                        or Path(self.workspace).resolve() != root
+                        or Path(self.registry.root).resolve() != root)
+            if (set(data) != {"name"} or not turn
+                    or not local_endpoint(getattr(selection, "base_url", "")) or stop()):
+                return ToolResult(False, "Guardian: managed install disabled or local turn not authorized.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value,
+                                  details={"not_executed": True})
+            return self.registry.install_managed_library(library, owner=(id(self), turn), stop=stop)
         if name in {"consult_free_ai", "generate_free_ai_file"}:
             from .transcript_recall import local_endpoint
             selection = getattr(self, "_turn_runtime_selection", None)

@@ -355,6 +355,12 @@ _NOTES: dict[str, dict[str, Any]] = {
         "timeout": 120.0,
         "example": {},
     },
+    "install_managed_library": {
+        "purpose": "Install an approved pinned library in an isolated version store",
+        "category": "exec", "risk": RISK_EXTERNAL, "parallel_safe": False,
+        "side_effects": "download and isolated local files; no activation",
+        "timeout": 180.0, "retries": 0, "example": {"name": "packaging"},
+    },
     "search_web": {
         "purpose": "пошук в інтернеті: ціни, новини, версії, документація",
         "category": "web", "risk": RISK_EXTERNAL,

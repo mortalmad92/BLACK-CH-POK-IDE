@@ -845,7 +845,8 @@ def _analyzer_stage_verified(root, row, raw, stop):
             temporary.unlink(missing_ok=True)
 
 
-def stage_project_analyzers(root: Path, *, stop=lambda: False, download=None) -> dict[str, str]:
+def stage_project_analyzers(root: Path, *, stop=lambda: False, download=None,
+                            allowed=None) -> dict[str, str]:
     """One new candidate per idle pass; never execute downloaded native code.
 
     Existing versions stay intact. Corruption/failure never changes an active
@@ -861,6 +862,8 @@ def stage_project_analyzers(root: Path, *, stop=lambda: False, download=None) ->
         if store.is_relative_to(Path(root).resolve()) or Path(root).resolve().is_relative_to(store):
             return {"status": "workspace-overlap"}
         for tool in analyzer_candidates(root):
+            if allowed is not None and tool not in allowed:
+                continue
             rows = _analyzer_rows(tool)
             if not rows or stop():
                 continue
@@ -884,5 +887,195 @@ def stage_project_analyzers(root: Path, *, stop=lambda: False, download=None) ->
         return results
     except (OSError, ValueError, RuntimeError):
         return {"status": "unavailable"}
+    finally:
+        _ANALYZER_LOCK.release()
+
+
+# Pure-Python, dependency-free wheel admission. Catalog changes require a
+# source release review; metadata from a package index never grants authority.
+_MANAGED_WHEELS = {
+    "packaging": (
+        "26.0", "Apache-2.0 OR BSD-2-Clause",
+        "packaging-26.0-py3-none-any.whl",
+        "b36f1fef9334a5588b4166f8bcd26a14e521f2b55e6b9de3aaa80d3ff7a37529",
+        "https://files.pythonhosted.org/packages/b7/b9/c538f279a4e237a006a2c98387d081e9eb060d203d8ed34467cc0f0b9b53/packaging-26.0-py3-none-any.whl",
+    ),
+}
+_MANAGED_FLAGS = {"packaging": "managed_packaging", "ruff": "managed_ruff", "biome": "managed_biome"}
+_MANAGED_LIMIT = 4 * 1024 * 1024
+
+
+def managed_library_enabled(settings, name):
+    flag = _MANAGED_FLAGS.get(name) if type(name) is str else None
+    return bool(flag and getattr(settings, "allow_managed_libraries", False) is True
+                and getattr(settings, flag, False) is True)
+
+
+def managed_library_catalog():
+    return (
+        ("packaging", "26.0", "Apache-2.0 OR BSD-2-Clause", "isolated wheel"),
+        ("ruff", "0.15.21", "MIT", "candidate only"),
+        ("biome", "2.6.11", "MIT OR Apache-2.0", "candidate only"),
+    )
+
+
+def _managed_wheel_download(row, stop):
+    import hashlib
+    import ssl
+    import urllib.request
+    from time import monotonic
+    from urllib.parse import urlsplit
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            raise PermissionError("managed wheel redirect")
+    url = urlsplit(row[4])
+    if (row not in _MANAGED_WHEELS.values() or url.scheme != "https"
+            or url.netloc != "files.pythonhosted.org" or url.query or url.fragment):
+        raise PermissionError("managed wheel origin")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
+                                        urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+    deadline = monotonic() + 60
+    data = bytearray()
+    if stop():
+        raise PermissionError("managed wheel canceled")
+    with opener.open(urllib.request.Request(row[4], headers={"User-Agent": "BlackChpokIDE-Library",
+                         "Accept-Encoding": "identity"}), timeout=10) as response:
+        if response.status != 200 or response.geturl() != row[4]:
+            raise PermissionError("managed wheel response")
+        while True:
+            if stop() or monotonic() >= deadline:
+                raise PermissionError("managed wheel canceled")
+            block = response.read(min(65536, _MANAGED_LIMIT + 1 - len(data)))
+            if not block:
+                break
+            data.extend(block)
+            if len(data) > _MANAGED_LIMIT:
+                raise PermissionError("managed wheel size")
+    raw = bytes(data)
+    if hashlib.sha256(raw).hexdigest() != row[3]:
+        raise PermissionError("managed wheel hash")
+    return raw
+
+
+def _managed_wheel_files(name, row, raw):
+    """Validate a pinned wheel without pip, imports, startup hooks or scripts."""
+    import hashlib
+    import io
+    import zipfile
+    from email.parser import BytesParser
+    from . import guardian_dependencies
+    if (type(raw) is not bytes or len(raw) > _MANAGED_LIMIT
+            or hashlib.sha256(raw).hexdigest() != row[3]):
+        raise PermissionError("managed wheel hash")
+    with tempfile.TemporaryDirectory(prefix="blackchpok-managed-wheel-") as folder:
+        wheel = Path(folder) / row[2]
+        wheel.write_bytes(raw)
+        if guardian_dependencies.review_wheel(wheel) != row[3]:
+            raise PermissionError("managed wheel review")
+    files = {}
+    info = name + "-" + row[0] + ".dist-info"
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        for member in archive.infolist():
+            if member.is_dir():
+                continue
+            path = member.orig_filename
+            if not path.startswith((name + "/", info + "/")):
+                raise PermissionError("managed wheel layout")
+            suffix = Path(path).suffix.lower()
+            if path.startswith(name + "/") and suffix not in (".py", ".pyi", ".typed"):
+                raise PermissionError("managed wheel content")
+            if path.startswith(info + "/") and (
+                    suffix in (".py", ".pyc", ".pth", ".exe", ".dll", ".so", ".dylib")
+                    or Path(path).name.lower() in ("entry_points.txt",)):
+                raise PermissionError("managed wheel executable metadata")
+            data = archive.read(member)
+            if path.startswith(name + "/") and suffix == ".py":
+                compile(data, "<managed-library>", "exec", dont_inherit=True)
+            files[path] = data
+    metadata = BytesParser().parsebytes(files[info + "/METADATA"])
+    wheel_meta = BytesParser().parsebytes(files[info + "/WHEEL"])
+    if (metadata.get("Name", "").lower() != name or metadata.get("Version") != row[0]
+            or metadata.get("License-Expression") != row[1]
+            or metadata.get_all("Requires-Dist")
+            or wheel_meta.get("Root-Is-Purelib", "").lower() != "true"
+            or wheel_meta.get_all("Tag") != ["py3-none-any"]):
+        raise PermissionError("managed wheel metadata")
+    if not any(p.startswith(info + "/") and "license" in p.lower() and data
+               for p, data in files.items()):
+        raise PermissionError("managed wheel notices")
+    return files
+
+
+def _managed_install_source(store, name, row, raw, stop):
+    """Publish exact reviewed files into an independent immutable-version slot."""
+    import hashlib
+    from .skill_security import read_bounded_bytes, checked_skill_path
+    files = _managed_wheel_files(name, row, raw)
+    if stop():
+        raise PermissionError("managed install canceled")
+    slot = store / (name + "-" + row[0] + "-" + row[3])
+    if slot.exists() or slot.is_symlink():
+        checked_skill_path(slot, store)
+        if not slot.is_dir():
+            raise PermissionError("managed slot type")
+        expected = set(files)
+        actual = set()
+        for folder, dirs, names in os.walk(slot, followlinks=False):
+            for item in dirs:
+                checked_skill_path(Path(folder) / item, store)
+            for item in names:
+                path = Path(folder) / item
+                rel = path.relative_to(slot).as_posix()
+                if rel not in files or read_bounded_bytes(path, store, limit=_MANAGED_LIMIT) != files[rel]:
+                    raise PermissionError("managed installed revision")
+                actual.add(rel)
+        if actual != expected:
+            raise PermissionError("managed installed inventory")
+        return "installed-isolated"
+    with tempfile.TemporaryDirectory(dir=store, prefix=".install-") as folder:
+        staging = Path(folder) / "payload"
+        staging.mkdir()
+        for relative, data in files.items():
+            if stop():
+                raise PermissionError("managed install canceled")
+            target = staging / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(data)
+        if stop() or slot.exists() or slot.is_symlink():
+            raise PermissionError("managed install canceled or raced")
+        # Never modify an existing version directory. Neither the slot nor its
+        # contents are added to PATH/sys.path or imported by the IDE.
+        staging.rename(slot)
+    return "installed-isolated"
+
+
+def install_managed_library(name, workspace, *, stop=lambda: False, download=None):
+    """Host-owned, exact catalog install; no arbitrary installer command."""
+    if type(name) is not str or name not in _MANAGED_FLAGS:
+        return StepResult(str(name)[:40], False, "Guardian: library not in reviewed catalog.")
+    if stop() or not _ANALYZER_LOCK.acquire(blocking=False):
+        return StepResult(name, False, "Guardian: installation canceled or busy.")
+    try:
+        store = _analyzer_store()
+        root = Path(workspace).resolve(strict=True)
+        if store.is_relative_to(root) or root.is_relative_to(store):
+            return StepResult(name, False, "Guardian: workspace overlaps managed store.")
+        if name in _MANAGED_WHEELS:
+            row = _MANAGED_WHEELS[name]
+            raw = (download or _managed_wheel_download)(row, stop)
+            state = _managed_install_source(store, name, row, raw, stop)
+            return StepResult(name, True, name + " " + row[0] + ": " + state +
+                              "; not imported into IDE or activated in project.")
+        rows = _analyzer_rows(name)
+        if not rows:
+            return StepResult(name, False, "Guardian: no approved platform artifact.")
+        row = rows[0]
+        raw = (download or _analyzer_download)(row, stop)
+        _analyzer_stage_verified(store, row, raw, stop)
+        return StepResult(name, False, name + " " + row[1] +
+                          ": candidate staged; executable activation not yet supported.")
+    except Exception:
+        return StepResult(name, False, "Guardian: managed component blocked or unavailable.")
     finally:
         _ANALYZER_LOCK.release()

@@ -389,6 +389,7 @@ class ToolRegistry:
             "ask_free_ai": self.ask_free_ai,
             "consult_free_ai": self.consult_free_ai,
             "generate_free_ai_file": self.consult_free_ai,
+            "install_managed_library": self.install_managed_library,
             # ── DOM-міст Live Preview (структура сторінки як дані)
             "dom_tree": self.dom_tree,
             "dom_find_text": self.dom_find_text,
@@ -2205,6 +2206,15 @@ class ToolRegistry:
             raise ValueError("New ordinary source file required")
         return target
 
+    def install_managed_library(self, name: str, *, owner=None, stop=None):
+        from .env_setup import install_managed_library
+        if owner is None or not callable(stop) or stop():
+            return ToolResult(False, "Guardian: managed installation not authorized.",
+                              Code.PERMISSION_DENIED.value, details={"not_executed": True})
+        result = install_managed_library(name, self.root, stop=stop)
+        return ToolResult(result.ok, result.message,
+                          details={"managed_library": name, "isolated_only": True})
+
     def consult_free_ai(self, language: str, task: str, *, owner=None, stop=None,
                         file_mode=False):
         """Host-authorized public consultation; generic model tool calls cannot forge authority."""
@@ -2406,6 +2416,9 @@ class ToolRegistry:
             self._command_approval.command = previous
 
     def _call(self, name: str, arguments: str | dict[str, Any]) -> ToolResult:
+        if name == "install_managed_library":
+            return ToolResult(False, "Guardian: managed installation requires local agent turn authority.",
+                              Code.PERMISSION_DENIED.value, details={"not_executed": True})
         if name in {"consult_free_ai", "generate_free_ai_file"}:
             return ToolResult(False, "Free AI requires local agent turn authority.",
                               Code.PERMISSION_DENIED.value)
@@ -3523,6 +3536,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "path": {"type": "string", "description": "New .py file relative to workspace, forward slashes"},
                 "task": {"type": "string", "enum": ["binary_search", "deduplicate", "frequency", "merge_sorted", "paginate", "moving_average", "group_records", "validate_range"]}},
                 "required": ["path", "task"], "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "install_managed_library",
+            "description": ("Install a reviewed, pinned pure-Python library into a separate local store; "
+                            "Ruff/Biome currently stage candidates only. No arbitrary pip/npm commands, "
+                            "URLs, global environment changes, imports or execution. Respect user toggles."),
+            "parameters": {"type": "object", "properties": {
+                "name": {"type": "string", "enum": ["packaging", "ruff", "biome"]}},
+                "required": ["name"], "additionalProperties": False},
         },
     },
     # ── візуальні інструменти ──────────────────────────────────────────────

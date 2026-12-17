@@ -679,6 +679,52 @@ class AgentRuntimeTests(unittest.TestCase):
                 env_setup._analyzer_stage_verified(self.root, row, raw, lambda: False)
             self.assertEqual(slot.read_bytes(), b"changed")
 
+    def test_managed_library_settings_and_host_dispatch(self):
+        from types import SimpleNamespace
+        from blackchpok_ide import env_setup, permissions
+        from blackchpok_ide.agent_tools import ToolRegistry
+        settings = SimpleNamespace(allow_managed_libraries=True, managed_packaging=True)
+        self.assertTrue(env_setup.managed_library_enabled(settings, "packaging"))
+        self.assertFalse(env_setup.managed_library_enabled(settings, "ruff"))
+        self.assertFalse(env_setup.managed_library_enabled(settings, "../evil"))
+        settings.managed_packaging = False
+        self.assertFalse(env_setup.managed_library_enabled(settings, "packaging"))
+        self.assertFalse(permissions.check_tool("install_managed_library", {"name": "packaging"},
+                                               mode=permissions.READ_ONLY).allowed)
+        self.assertFalse(permissions.check_tool("install_managed_library", {"name": "unknown"},
+                                               mode=permissions.FULL).allowed)
+        self.assertFalse(ToolRegistry(self.root).call("install_managed_library",
+                                                      {"name": "packaging"}).ok)
+
+    def test_managed_wheel_install_keeps_exact_files_without_import_or_overwrite(self):
+        from unittest.mock import patch
+        from blackchpok_ide import env_setup
+        import hashlib
+        import io
+        import zipfile
+        raw = io.BytesIO()
+        with zipfile.ZipFile(raw, "w") as archive:
+            archive.writestr("fixture/__init__.py", "value = 1\n")
+            archive.writestr("fixture-1.0.dist-info/METADATA",
+                             "Name: fixture\nVersion: 1.0\nLicense-Expression: MIT\n")
+            archive.writestr("fixture-1.0.dist-info/WHEEL",
+                             "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+            archive.writestr("fixture-1.0.dist-info/licenses/LICENSE", "MIT license fixture")
+        data = raw.getvalue()
+        row = ("1.0", "MIT", "fixture-1.0-py3-none-any.whl",
+               hashlib.sha256(data).hexdigest(), "https://files.pythonhosted.org/fixture")
+        self.assertEqual(env_setup._managed_install_source(self.root.resolve(), "fixture", row, data,
+                                                           lambda: False), "installed-isolated")
+        slot = next(self.root.iterdir())
+        target = slot / "fixture" / "__init__.py"
+        self.assertEqual(target.read_text(encoding="utf-8"), "value = 1\n")
+        self.assertEqual(env_setup._managed_install_source(self.root.resolve(), "fixture", row, data,
+                                                           lambda: False), "installed-isolated")
+        target.write_text("value = 2\n", encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            env_setup._managed_install_source(self.root.resolve(), "fixture", row, data, lambda: False)
+        self.assertEqual(target.read_text(encoding="utf-8"), "value = 2\n")
+
     def test_workspace_boundary(self):
         errors = workspace_diagnostics(self.root, ["../outside.py"])
         self.assertEqual(len(errors), 1)

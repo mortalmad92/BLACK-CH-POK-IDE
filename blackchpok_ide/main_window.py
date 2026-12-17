@@ -6041,6 +6041,11 @@ class BlackChpokIDE(tk.Tk):
                 or not getattr(self.settings.agent, "memory_dream_web", False)
                 or not self.has_project()):
             return
+        from .env_setup import managed_library_enabled
+        allowed = frozenset(name for name in ("ruff", "biome")
+                            if managed_library_enabled(self.settings.agent, name))
+        if not allowed:
+            return
         runner = getattr(self, "agent", None)
         root = str(self.settings.workspace)
         def stopped():
@@ -6048,6 +6053,7 @@ class BlackChpokIDE(tk.Tk):
                     or not getattr(self.settings.agent, "auto_stage_analyzers", False)
                     or not getattr(self.settings.agent, "memory_dream_web", False)
                     or str(self.settings.workspace) != root
+                    or any(not managed_library_enabled(self.settings.agent, name) for name in allowed)
                     or self._agent_working()
                     or getattr(runner, "busy", False)
                     or getattr(getattr(runner, "state", None), "private", False)
@@ -6061,7 +6067,7 @@ class BlackChpokIDE(tk.Tk):
             try:
                 from .env_setup import stage_project_analyzers
                 if not stopped():
-                    self._analyzer_stage_status = stage_project_analyzers(Path(root), stop=stopped)
+                    self._analyzer_stage_status = stage_project_analyzers(Path(root), stop=stopped, allowed=allowed)
             except Exception:
                 LOG.debug("Managed analyzer staging unavailable", exc_info=True)
             finally:
