@@ -126,6 +126,62 @@ class VaultCryptoTests(unittest.TestCase):
                 self.assertFalse(store.retry_wallet_history())
                 self.assertFalse(store.flush())
 
+    def test_history_process_lock_fences_migration_and_reserved_export(self):
+        from blackchpok_ide import chat_store as chats
+        from blackchpok_ide.wallet_process_lock import wallet_process_lock
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "chats.json"
+            wallet = self._profile_session("a" * 64, Path(folder))
+            store = chats.ChatStore(path, wallet_storage=wallet)
+            owner = store.create("fixture")
+            self.assertTrue(store.flush())
+            original = path.read_bytes()
+            pending = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True)
+            lock = store._history_lock_path(path)
+            with wallet_process_lock(lock):
+                self.assertFalse(pending._save_sync())
+                self.assertEqual(path.read_bytes(), original)
+            self.assertTrue(pending._save_sync())
+            for target in (lock, path.with_name(path.name + "-journal"),
+                           path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
+                with self.assertRaises(OSError):
+                    pending.write_markdown(owner.id, target)
+            self.assertTrue(path.read_bytes().startswith(chats._INCREMENTAL_MAGIC))
+
+    def test_incremental_history_recovers_interrupted_sqlite_writer(self):
+        import subprocess
+        import sys
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "chats.json"
+            wallet = self._profile_session("a" * 64, Path(folder))
+            store = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True)
+            owner = store.create("fixture")
+            body = "synthetic " * 4000
+            store.append("user", body)
+            self.assertTrue(store.flush())
+            # Simulate a terminated process with an uncommitted transaction.
+            # The process writes only disposable ciphertext rows; no live data.
+            code = ("import sqlite3,sys,os\n"
+                    "db=sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+                    "db.execute('PRAGMA journal_mode=DELETE')\n"
+                    "db.execute('PRAGMA synchronous=FULL')\n"
+                    "db.execute('PRAGMA cache_size=1')\n"
+                    "db.execute('BEGIN IMMEDIATE')\n"
+                    "db.execute('UPDATE records SET blob=zeroblob(length(blob))')\n"
+                    "os._exit(0)\n")
+            subprocess.run([sys.executable, "-c", code, str(path)], check=True, timeout=20)
+            self.assertTrue(path.with_name(path.name + "-journal").exists())
+            denied = chats.ChatStore(path)
+            self.assertTrue(denied.storage_fault)
+            restored = chats.ChatStore(path, wallet_storage=wallet)
+            self.assertFalse(restored.storage_fault)
+            self.assertEqual(restored.get(owner.id).messages[0].text, body)
+            restored.append("assistant", "recovered")
+            self.assertTrue(restored.flush())
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text,
+                             "recovered")
+
     def test_desktop_history_unverified_policy_does_not_open_legacy(self):
         from blackchpok_ide import chat_store as chats, device_key_store as device
         with TemporaryDirectory() as folder:

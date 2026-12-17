@@ -30,6 +30,7 @@ import os
 import re
 import struct
 import sqlite3
+import stat
 import threading
 import tempfile
 import time
@@ -40,6 +41,7 @@ from typing import Any, Iterable
 
 from . import project_results, task_lifecycle, durable_io
 from .config import app_data_dir
+from .wallet_process_lock import wallet_process_lock
 
 
 def same_folder(left: str, right: str) -> bool:
@@ -840,14 +842,14 @@ class ChatStore:
             policy = device.load_startup_policy(local)
             if policy is None or policy[0] != address:
                 raise PermissionError("Selected history wallet changed")
+            vault = swarm_mesh.find_desktop_gdrive_vault()
+            if vault is None or vault.resolve() != cloud:
+                raise PermissionError("Selected history vault changed")
             checkpoint = device.load_checkpoint(address)
             if wallet is not None and wallet.matches_checkpoint(checkpoint):
                 self._wallet_access_fault = False
                 return wallet
             self._cold_page_cache = None
-            vault = swarm_mesh.find_desktop_gdrive_vault()
-            if vault is None or vault.resolve() != cloud:
-                raise PermissionError("Selected history vault changed")
             if self._protected_history and self._incremental_manifest_hash is None:
                 raise PermissionError("Legacy encrypted history requires restart")
             candidate = EncryptedWalletStorage(address, local, cloud, consent=True)
@@ -894,7 +896,8 @@ class ChatStore:
         if not self._save_lock.acquire(blocking=False):
             return False
         try:
-            if self._save_timer is not None and self._save_timer.is_alive():
+            if (self._save_timer is not None and self._save_timer.is_alive()
+                    and not self._save_timer.finished.is_set()):
                 return False
             self.save()
             return True
@@ -913,10 +916,34 @@ class ChatStore:
 
     # ── файл ───────────────────────────────────────────────────────────────
     @staticmethod
+    def _history_lock_path(path: Path) -> Path:
+        return path.with_name(path.name + ".lock")
+
+    @staticmethod
+    def _check_sqlite_files(path: Path) -> bool:
+        """Reject linked/nonregular database or journal paths and WAL mode.
+
+        V3 uses DELETE journaling only. The return value indicates an
+        existing rollback journal which may require SQLite crash recovery.
+        """
+        journal = path.with_name(path.name + "-journal")
+        for item in (path, journal, path.with_name(path.name + "-wal"),
+                     path.with_name(path.name + "-shm")):
+            try:
+                info = item.lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or getattr(info, "st_file_attributes", 0) & 0x400):
+                raise PermissionError("Linked or nonregular history database component")
+            if item.name.endswith(("-wal", "-shm")) and item != path:
+                raise PermissionError("Unsupported history WAL sidecar")
+        return journal.exists()
+
+    @staticmethod
     def _incremental_connection(path: Path, *, create: bool = False,
                                 readonly: bool = False):
-        if path.is_symlink():
-            raise PermissionError("Linked history database")
+        ChatStore._check_sqlite_files(path)
         mode = "ro" if readonly else ("rwc" if create else "rw")
         db = sqlite3.connect(path.resolve().as_uri() + "?mode=" + mode,
                              uri=True, timeout=5, isolation_level=None)
@@ -997,6 +1024,14 @@ class ChatStore:
         wallet = self._wallet_storage
         if wallet is None:
             raise PermissionError("Protected history requires original wallet")
+        # SQLite needs write permission to roll back a hot DELETE journal
+        # after a killed writer. Only an authorized local wallet may take
+        # the cooperating process lock and perform that recovery.
+        if self._check_sqlite_files(self.path):
+            with wallet_process_lock(self._history_lock_path(self.path)):
+                wallet.read()
+                recovery = self._incremental_connection(self.path)
+                recovery.close()
         db = self._incremental_connection(self.path, readonly=True)
         try:
             db.execute("BEGIN")
@@ -1538,15 +1573,27 @@ class ChatStore:
         return "pending"
 
     def _save_sync(self) -> bool:
-        """Persist only if the existing history was successfully loaded."""
+        """Serialize cooperating processes across snapshots and migration."""
         if self._storage_fault or self._wallet_session_closed:
             LOG.warning("Chat write refused pending recovery")
             return False
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with wallet_process_lock(self._history_lock_path(self.path)):
+                return self._save_sync_locked()
+        except Exception:
+            self._write_fault = True
+            LOG.warning("Chat history write lock unavailable; pending data retained")
+            return False
+
+    def _save_sync_locked(self) -> bool:
+        """Persist only if the existing history was successfully loaded."""
         tmp = None
         try:
             self._wallet_for_io()
             if self.path.is_symlink():
                 raise PermissionError("Linked history destination")
+            self._check_sqlite_files(self.path)
             if self._wallet_storage is not None:
                 if self._legacy_history and not self._allow_legacy_migration:
                     raise PermissionError("Explicit history migration required")
@@ -2230,8 +2277,13 @@ class ChatStore:
         target = Path(target)
         if self._storage_fault or self.get(chat_id) is None:
             raise OSError("Chat history unavailable")
-        if (target.is_symlink() or target.resolve() == self.path.resolve()
-                or target.exists() and self.path.exists() and target.samefile(self.path)):
+        reserved = (self.path, self._history_lock_path(self.path),
+                    *(self.path.with_name(self.path.name + suffix)
+                      for suffix in ("-journal", "-wal", "-shm")))
+        if target.is_symlink() or any(
+                target.resolve() == item.resolve()
+                or target.exists() and item.exists() and target.samefile(item)
+                for item in reserved):
             raise OSError("Refusing to overwrite chat storage or a linked destination")
         tmp = None
         try:
