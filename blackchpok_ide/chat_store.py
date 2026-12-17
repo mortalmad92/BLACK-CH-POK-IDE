@@ -638,7 +638,10 @@ class _ColdTranscript(Sequence):
 
     def __getitem__(self, index):
         if isinstance(index, slice):
-            return [self[pos] for pos in range(*index.indices(len(self)))]
+            start, stop, step = index.indices(len(self))
+            if step == 1:
+                return self._slice_prefix(start, stop)
+            return [self[pos] for pos in range(start, stop, step)]
         if index < 0:
             index += len(self)
         if not 0 <= index < len(self):
@@ -662,6 +665,20 @@ class _ColdTranscript(Sequence):
         # The cache is read-only. Never allow a caller to change a cached
         # committed record without going through the explicit mutation path.
         return copy.deepcopy(cached[1][index - start])
+
+    def _slice_prefix(self, start, stop):
+        """Read contiguous committed rows in bounded SQLite transactions."""
+        if start >= stop:
+            return []
+        first = bisect_right(self.ends, start)
+        last = bisect_right(self.ends, stop - 1)
+        if first == last:
+            return [self[pos] for pos in range(start, stop)]
+        result = []
+        for page in range(first, last + 1, 8):
+            end = min(last, page + 7)
+            result.extend(self.store._read_cold_slice(self, page, end, start, stop))
+        return result
 
     def identity_at(self, index):
         page = bisect_right(self.ends, index)
@@ -689,7 +706,15 @@ class _PagedTranscript(_ColdTranscript):
 
     def __getitem__(self, index):
         if isinstance(index, slice):
-            return [self[pos] for pos in range(*index.indices(len(self)))]
+            start, stop, step = index.indices(len(self))
+            if step != 1:
+                return [self[pos] for pos in range(start, stop, step)]
+            if start >= stop:
+                return []
+            prefix = self.prefix_count
+            result = self._slice_prefix(start, min(stop, prefix)) if start < prefix else []
+            result.extend(self.tail[max(0, start - prefix):max(0, stop - prefix)])
+            return result
         if index < 0:
             index += len(self)
         if not 0 <= index < len(self):
@@ -1312,47 +1337,91 @@ class ChatStore:
             # Closing an uncommitted transaction rolls it back.
             db.close()
 
+    def _authenticate_committed_manifest(self, db, wallet):
+        db.execute("BEGIN")
+        manifest = self._record_blob(db, "manifest")
+        if hashlib.sha256(manifest).hexdigest() != self._incremental_manifest_hash:
+            raise OSError("History changed in another session; reopen required")
+        wallet.open_profile_data("chat-history", _INCREMENTAL_MANIFEST, manifest)
+
+    def _decode_committed_page(self, db, wallet, entry):
+        if entry is None:
+            return []
+        record_id, plain_hash, cipher_hash = entry
+        blob = self._record_blob(db, record_id)
+        if hashlib.sha256(blob).hexdigest() != cipher_hash:
+            raise ValueError("History ciphertext mismatch")
+        raw = wallet.open_profile_data("chat-history", "profile-history-v3:" + record_id, blob)
+        if hashlib.sha256(raw).hexdigest() != plain_hash:
+            raise ValueError("History content mismatch")
+        rows = json.loads(raw)
+        if (not isinstance(rows, list) or not 1 <= len(rows) <= _INCREMENTAL_ROWS
+                or any(not isinstance(row, dict) for row in rows)):
+            raise ValueError("Invalid history page")
+        return [ChatMessage.from_dict(row) for row in rows]
+
+    def _committed_wallet(self):
+        if (self._wallet_storage is None or self._storage_fault
+                or self._incremental_manifest_hash is None or self._wallet_session_closed):
+            raise PermissionError("Committed incremental history unavailable")
+        wallet = self._wallet_for_io()
+        if wallet is None:
+            raise PermissionError("Committed incremental history unavailable")
+        return wallet
+
+    def _read_cold_slice(self, transcript, first, last, start, stop):
+        """Authenticate one snapshot and stream at most eight pages per batch."""
+        if (transcript.store is not self or not 0 <= first <= last < len(transcript.refs)
+                or last - first >= 8):
+            raise ValueError("Invalid cold history batch")
+        with self._save_lock:
+            wallet = self._committed_wallet()
+            db = self._incremental_connection(self.path, readonly=True)
+            result = []
+            cached = None
+            try:
+                self._authenticate_committed_manifest(db, wallet)
+                for page in range(first, last + 1):
+                    slot = f"{transcript.chat_id}:{page}"
+                    ref = transcript.refs[page]
+                    if self._incremental_slots.get(slot) != ref:
+                        raise OSError("Cold history page revision changed")
+                    rows = self._decode_committed_page(db, wallet, ref)
+                    offset = transcript.ends[page - 1] if page else 0
+                    if len(rows) != transcript.ends[page] - offset:
+                        raise OSError("Cold history page length changed")
+                    # Each returned page is newly decoded; only the final one
+                    # shares a backing object with the global read-only cache.
+                    selected = rows[max(0, start - offset):max(0, stop - offset)]
+                    if page == last:
+                        result.extend(copy.deepcopy(selected))
+                        cached = ((slot, ref), rows)
+                    else:
+                        result.extend(selected)
+                self._cold_page_cache = cached
+                return result
+            except Exception:
+                self._cold_page_cache = None
+                if self._desktop_wallet_binding is not None and wallet.closed:
+                    self._wallet_access_fault = True
+                raise
+            finally:
+                db.close()
+
     def read_committed_page(self, chat_id: str, page: int, *,
                             _expected=None) -> list[ChatMessage]:
-        """Read one authenticated v3 page directly from disk.
-
-        This is a committed-snapshot primitive for future lazy transcripts;
-        it never merges unflushed changes and never returns unauthenticated
-        data. It deliberately does not expose the encrypted manifest itself.
-        """
+        """Read one authenticated v3 page directly from disk."""
         if type(page) is not int or page < 0:
             raise ValueError("Invalid history page")
         with self._save_lock:
-            if (self._wallet_storage is None or self._storage_fault
-                    or self._incremental_manifest_hash is None or self._wallet_session_closed):
-                raise PermissionError("Committed incremental history unavailable")
-            wallet = self._wallet_for_io()
-            if wallet is None:
-                raise PermissionError("Committed incremental history unavailable")
+            wallet = self._committed_wallet()
             entry = self._incremental_slots.get(f"{chat_id}:{page}")
             if _expected is not None and entry != _expected:
                 raise OSError("Cold history page revision changed")
             db = self._incremental_connection(self.path, readonly=True)
             try:
-                db.execute("BEGIN")
-                manifest = self._record_blob(db, "manifest")
-                if hashlib.sha256(manifest).hexdigest() != self._incremental_manifest_hash:
-                    raise OSError("History changed in another session; reopen required")
-                wallet.open_profile_data("chat-history", _INCREMENTAL_MANIFEST, manifest)
-                if entry is None:
-                    return []
-                record_id, plain_hash, cipher_hash = entry
-                blob = self._record_blob(db, record_id)
-                if hashlib.sha256(blob).hexdigest() != cipher_hash:
-                    raise ValueError("History ciphertext mismatch")
-                raw = wallet.open_profile_data("chat-history", "profile-history-v3:" + record_id, blob)
-                if hashlib.sha256(raw).hexdigest() != plain_hash:
-                    raise ValueError("History content mismatch")
-                rows = json.loads(raw)
-                if (not isinstance(rows, list) or not 1 <= len(rows) <= _INCREMENTAL_ROWS
-                        or any(not isinstance(row, dict) for row in rows)):
-                    raise ValueError("Invalid history page")
-                return [ChatMessage.from_dict(row) for row in rows]
+                self._authenticate_committed_manifest(db, wallet)
+                return self._decode_committed_page(db, wallet, entry)
             except Exception:
                 if self._desktop_wallet_binding is not None and wallet.closed:
                     self._wallet_access_fault = True

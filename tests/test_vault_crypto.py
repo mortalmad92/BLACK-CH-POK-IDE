@@ -414,6 +414,38 @@ class VaultCryptoTests(unittest.TestCase):
                 self.assertTrue(restored.flush())
                 self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).get(active.id).messages, [])
 
+    def test_cold_contiguous_slice_authenticates_one_snapshot_per_batch(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_INCREMENTAL_ROWS", 4):
+                store = chats.ChatStore(root / "chats.json", wallet_storage=wallet,
+                                        incremental_history=True, cold_history=True,
+                                        active_cold_history=True)
+                chat = store.create("fixture")
+                store.append_many(chat.id, [("user", str(i)) for i in range(43)])
+                self.assertTrue(store.flush())
+                store.create("other")
+                self.assertTrue(store.flush())
+                self.assertEqual(store.release_inactive_messages(), 43)
+                with patch.object(store, "_incremental_connection",
+                                  wraps=store._incremental_connection) as connect:
+                    rows, cursor = store.history_page(chat.id, before=19, limit=14)
+                    self.assertEqual([m.text for m in rows], [str(i) for i in range(5, 19)])
+                    self.assertEqual(cursor, 5)
+                    self.assertEqual(connect.call_count, 1)
+                    connect.reset_mock()
+                    self.assertEqual([m.text for m in chat.messages[:]],
+                                     [str(i) for i in range(43)])
+                    self.assertEqual(connect.call_count, 2)
+                rows[-1].text = "modified"
+                self.assertEqual(chat.messages[18].text, "18")
+                self.assertEqual([m.text for m in chat.messages[7:1:-2]], ["7", "5", "3"])
+                self.assertTrue(store.set_active(chat.id))
+                self.assertEqual([m.text for m in chat.messages[35:]], [str(i) for i in range(35, 43)])
+                self.assertTrue(store.flush())
+
     def test_cold_cache_is_global_and_read_only(self):
         from blackchpok_ide import chat_store as chats
         with TemporaryDirectory() as folder:
