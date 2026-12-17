@@ -164,6 +164,32 @@ class DesktopTests(unittest.TestCase):
         self.backend.perform_restricted_text.assert_not_called()
         self.assertEqual(self.backend.calls, 0)
 
+    def test_restricted_editor_requires_system_path_class_and_identity(self):
+        from dataclasses import replace
+        from blackchpok_ide import computer_use_windows as win
+        editor = win.Choice(10, 20, "created", "notepad.exe", "Editor", False,
+                            r"C:\Windows\System32\notepad.exe")
+        binding = win.Binding(editor, (1,))
+        backend = win.WindowsBackend()
+        api = SimpleNamespace(GetSystemDirectory=lambda: r"C:\Windows\System32")
+        gui = SimpleNamespace(GetClassName=Mock(return_value="Notepad"))
+        node = self.backend.node
+        with patch.dict("sys.modules", {"win32api": api, "win32gui": gui}), \
+                patch.object(win, "_identity", return_value=editor) as identity, \
+                patch.object(backend, "_root") as root:
+            self.assertTrue(backend.restricted_text_target(binding, node))
+            root.assert_called_once_with(binding)
+            for changed in (replace(editor, image_path=r"C:\Temp\notepad.exe"),
+                            replace(editor, created="new"), replace(editor, browser=True),
+                            replace(editor, executable="cmd.exe")):
+                identity.return_value = changed
+                self.assertFalse(backend.restricted_text_target(binding, node))
+            identity.return_value = editor
+            gui.GetClassName.return_value = "OtherWindow"
+            self.assertFalse(backend.restricted_text_target(binding, node))
+            gui.GetClassName.return_value = "Notepad"
+            self.assertFalse(backend.restricted_text_target(binding, replace(node, password=True)))
+
     def test_manual_input_block_is_not_reported_as_completed(self):
         from blackchpok_ide.computer_use import DesktopManualInput
         from blackchpok_ide.computer_use_agent import run
