@@ -467,6 +467,12 @@ class AutonomousEngine:
         except (OSError, RuntimeError, ValueError):
             return False
 
+    def recovery_blocked(self) -> bool:
+        """Do not seed or dispatch new autonomous work over an uncertain effect."""
+        return bool(self.chat_id and any(
+            task.chat_id == self.chat_id and task.recovery_required
+            for task in self.queue.tasks))
+
     def scan_finished(self, added: int) -> None:
         self._next_scan_at = 0.0 if added else time.monotonic() + IDLE_SCAN_SECONDS
 
@@ -593,36 +599,32 @@ class AutonomousEngine:
     # ── керування ──────────────────────────────────────────────────────────
     def can_start(self, project: Path) -> tuple[bool, str]:
         """Чи можна ввімкнути режим для цієї теки (правило одного проєкту)."""
-        target = Path(project)
+        try:
+            target = Path(project).resolve(strict=True)
+        except (OSError, RuntimeError, ValueError, TypeError):
+            return False, "Автономний режим: робоча тека недоступна."
         if not target.is_dir():
             return False, f"Тека не існує: {target}"
         if self.state == STATE_STOPPING:
             return False, "Спершу дочекайся завершення зупинки."
-        if self.state == STATE_RUNNING and self.project is not None:
-            if _same(target, self.project):
+        if self.state == STATE_RUNNING:
+            if self.project is None or _same(target, self.project):
                 return False, "Автономний режим уже працює для цього проєкту."
             return False, (f"Автономний режим уже увімкнено для «{self.project.name}». "
                            f"Спершу зупини його — одночасно може працювати лише один проєкт.")
         return True, ""
 
     def start(self, project: Path) -> tuple[bool, str]:
-        # AUTONOMOUS_IDE_GUARD
-        _ide_root = Path(__file__).resolve().parent.parent
-        try:
-            _p_cur = Path(str(getattr(self, "project", "") or "")).resolve()
-            if _p_cur == _ide_root or _ide_root in _p_cur.parents:
-                _safe = (Path.home() / "BlackChpokProjects")
-                _safe.mkdir(parents=True, exist_ok=True)
-                self.project = _safe
-        except Exception:
-            pass
         """Увімкнути режим. Повертає (успіх, повідомлення)."""
-        target = Path(project)
-        ok, reason = self.can_start(target)
+        ok, reason = self.can_start(project)
         if not ok:
             if self.state == STATE_STOPPING:
                 return False, "Спершу дочекайся завершення зупинки."
             return False, reason
+        try:
+            target = Path(project).resolve(strict=True)
+        except (OSError, RuntimeError, ValueError, TypeError):
+            return False, "Автономний режим: робоча тека недоступна."
         if self.queue.storage_fault or self.queue.set_paused(False) is False:
             return False, "Автономний режим: сховище черги недоступне."
         if self.queue.storage_fault or self.queue.paused:
@@ -705,7 +707,8 @@ class AutonomousEngine:
            маркер; без цієї перевірки така сама задача йшла по колу.
         """
         if (self.project is None or self.state != STATE_RUNNING or not self.chat_id
-                or self.queue.paused or self.queue.storage_fault):
+                or self.queue.paused or self.queue.storage_fault
+                or self.recovery_blocked()):
             return 0
         try:
             ideas = list(self.scan(self.project, limit=max(limit * 3, 6)))
@@ -794,6 +797,8 @@ class AutonomousEngine:
             return "stop_wait" if busy else "stop_finish"
         if busy:
             return "wait"
+        if self.recovery_blocked():
+            return "recovery"
         if has_pending:
             return "run"
         if time.monotonic() < self._next_scan_at:

@@ -149,10 +149,10 @@ def run(request, session, guard, ask, image, notify, *, native_tools=True, visio
         if raw_image is not None:
             guard()
             group.append({"role": "user", "content": image(raw_image)})
-        if name == "computer_action" and payload.get("verification") in (
-                "value not verified", "scroll change not verified"):
+        if name == "computer_action" and payload.get("verification") not in (
+                "value verified", "scroll changed", "invoked; state changed"):
             notify(name, False)
-            return Outcome(False, "Action returned but its effect was not verified. Inspect manually.")
+            return Outcome(False, "Action returned but its effect was not verified. Inspect manually; do not repeat automatically.")
         recent.append(group)
         recent = recent[-3:]
         completed += 1

@@ -5556,6 +5556,13 @@ class BlackChpokIDE(tk.Tk):
         if self._agent_working() or self.agent.busy or self.executor.busy:
             return
         self._autonomous_stop_pending = False
+        timer = self._autonomous_after
+        self._autonomous_after = None
+        if timer:
+            try:
+                self.after_cancel(timer)
+            except (tk.TclError, ValueError):
+                pass
         saved = self._save_all_silently()
         reason = "Автономний режим вимкнено."
         if saved:
@@ -5625,6 +5632,7 @@ class BlackChpokIDE(tk.Tk):
 
     def _autonomous_tick(self) -> None:
         """Серце режиму: раз на кілька секунд вирішує, що робити далі."""
+        self._autonomous_after = None
         try:
             engine = self.autonomous_engine
             if engine.state == autonomous.STATE_OFF:
@@ -5657,8 +5665,10 @@ class BlackChpokIDE(tk.Tk):
                 self.set_status("Автономно: дописую поточний файл, далі зупинюсь…")
             elif action == "stop_finish":
                 self._finish_autonomous_stop()
-                self._autonomous_after = None
-                return
+                if not engine.active:
+                    return
+            elif action == "recovery":
+                self.set_status("Автономно: потрібна перевірка незавершеної операції.")
             elif action == "run":
                 self._autonomous_run_next()
             elif action == "seed":
@@ -5676,7 +5686,7 @@ class BlackChpokIDE(tk.Tk):
             LOG.warning("Тік автономного режиму впав: %s", exc, exc_info=True)
             self.set_status(f"Автономний режим: помилка кроку — {exc}")
         try:
-            if self.winfo_exists():
+            if self.autonomous_engine.active and self.winfo_exists():
                 self._autonomous_after = (self.after(2500, self._autonomous_tick)
                                           if self._timer_alive() else None)
         except tk.TclError:
@@ -5686,11 +5696,12 @@ class BlackChpokIDE(tk.Tk):
         """Запустити наступну задачу черги в рамках автономного режиму."""
         engine = self.autonomous_engine
         if (engine.state != autonomous.STATE_RUNNING
+                or self.agent.busy or self.executor.busy or self._agent_working()
                 or not engine.matches_scope(self._active_chat_id(), self.settings.workspace)
                 or not self._chat_folder_ready()):
             return
         task = self.task_queue.next_pending(chat_id=engine.chat_id)
-        if task is None or task.chat_id != engine.chat_id:
+        if task is None or task.chat_id != engine.chat_id or engine.recovery_blocked():
             return
         engine.note_action(_plan_text_for(task), kind=autonomous.KIND_CODE,
                            file=task.file_hint)

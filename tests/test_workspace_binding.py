@@ -45,6 +45,24 @@ class WorkspaceBindingTests(unittest.TestCase):
         self.assertFalse(engine.start(self.a)[0])
         self.assertEqual(engine.state, autonomous.STATE_OFF)
 
+    def test_autonomous_recovery_fences_only_own_chat_and_stop_still_works(self):
+        from blackchpok_ide import autonomous
+        scan = Mock(return_value=[])
+        queue = Mock(storage_fault=False, paused=False, tasks=[
+            SimpleNamespace(chat_id="one", recovery_required=True)])
+        engine = autonomous.AutonomousEngine(queue=queue, scan=scan)
+        engine.project = self.a
+        engine.state = autonomous.STATE_RUNNING
+        engine.chat_id = "one"
+        self.assertEqual(engine.tick(busy=False, has_pending=True), "recovery")
+        self.assertEqual(engine.seed(), 0)
+        scan.assert_not_called()
+        engine.chat_id = "two"
+        self.assertEqual(engine.tick(busy=False, has_pending=True), "run")
+        engine.chat_id = "one"
+        engine.state = autonomous.STATE_STOPPING
+        self.assertEqual(engine.tick(busy=False, has_pending=True), "stop_finish")
+
     def test_no_argument_restores_active_project_not_stale_setting(self):
         self.assertEqual(startup_workspace(saved=self.b, chosen=True,
                          active_binding=self.a, installation=self.install), self.a)

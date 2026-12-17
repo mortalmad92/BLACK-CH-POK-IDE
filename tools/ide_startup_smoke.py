@@ -137,6 +137,9 @@ def verify(root: Path, windows_trial: bool) -> None:
                 self.set_view("workspace")
                 if windows_trial:
                     verify_workspace_tools(self, workspace)
+                if not self._active_chat_id():
+                    assert self.new_chat_session(workspace), "Fixture chat not created"
+                assert self._active_chat_id(), "Fixture chat has no owner"
                 # Live Studio now belongs to the active conversation, not
                 # a separate IDE pane. Attach an inert synthetic session.
                 from blackchpok_ide.codemesh_mixed_coordinator import MixedCoordinator

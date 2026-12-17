@@ -328,6 +328,23 @@ class DesktopAgentTests(unittest.TestCase):
                     native_tools=False, vision=False)
             session.execute.assert_not_called()
 
+    def test_unverified_click_cannot_be_repeated_or_reported_as_success(self):
+        from blackchpok_ide.computer_use_agent import run
+        for verification in ("invoked; state unchanged", "", None):
+            session = Mock()
+            session.execute.side_effect = [
+                {"revision": "r", "nodes": [{"id": "e"}]},
+                {"revision": "s", "nodes": [], "verification": verification}]
+            replies = iter((self.response("computer_observe"),
+                self.response("computer_action", '{"revision":"r","element":"e","action":"click"}')))
+            ask = Mock(side_effect=lambda *_: next(replies))
+            notify = Mock()
+            result = run("Fixture", session, lambda: None, ask, Mock(), notify)
+            self.assertFalse(result.ok)
+            self.assertEqual(ask.call_count, 2)
+            self.assertEqual(session.execute.call_count, 2)
+            notify.assert_called_with("computer_action", False)
+
     def test_incomplete_model_reply_has_no_effect(self):
         from blackchpok_ide.computer_use_agent import run, DesktopTurnError
         session = Mock()
