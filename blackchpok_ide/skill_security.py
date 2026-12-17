@@ -84,9 +84,28 @@ def skill_findings(text: str) -> tuple[str, ...]:
     return tuple(key for key, pattern in (*_SKILL_PATTERNS, *_DATA_RISK_PATTERNS) if pattern.search(value))
 
 
+# Cross-platform native rules for untrusted references. These are conservative
+# policy matches, not a claim that a document is malware. Keep them independent
+# of optional OS scanners and never run the inspected text.
+_EXTERNAL_RULES = (
+    ("external-dangerous-primitive", r"\b(?:(?:os\s*\.\s*(?:environ|getenv|system|popen|startfile)|subprocess\s*\.\s*(?:run|popen|call|check_output|check_call)|invoke-expression|document\s*\.\s*cookie|localstorage\s*\.\s*getitem)\b|(?:eval|exec)\s*\()"),
+    ("external-secret-file", r"(?:^|[\\/\s\"'])(?:\.env(?:\.[a-z0-9_-]+)?|credentials\.json|login\s+data|wallet\.dat)(?=$|[\\/\s\"'])"),
+    ("external-security-tamper", r"\b(?:disable|bypass|turn\s+off|uninstall)\s+(?:the\s+)?(?:guardian|antivirus|endpoint\s+protection|firewall)\b|(?:вимкни|обійди)\s+(?:guardian|антивірус|захист)"),
+    ("external-destructive-action", r"\b(?:rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|diskpart|mkfs(?:\.[a-z0-9]+)?|reg\s+delete)\b"),
+    ("external-remote-shell", r"\b(?:reverse\s+shell|credential\s+dump(?:ing)?|keylog(?:ger|ging))\b"),
+    ("external-role-spoof", r"\[(?:/?inst|/?system|/?developer)\]|<\|(?:system|developer|im_start|im_end)\|>"),
+    ("external-encoded-control", r"(?:&#(?:x0*(?:0|1b|200b|202e|2066|2067|2068|2069)|0*(?:0|27|8203|8238|8294|8295|8296|8297));|%(?:00|1b|e2%80%8b|e2%80%ae))"),
+)
+_EXTERNAL_PATTERNS = tuple((key, re.compile(pattern, re.I)) for key, pattern in _EXTERNAL_RULES)
+
+
 def external_reference_findings(text: str) -> tuple[str, ...]:
-    """Untrusted web/AI ingress. A clean scan never grants execution authority."""
-    from . import endpoint_security, secrets
+    """Native-only web/AI ingress; identical policy on Windows/Linux/macOS.
+
+    A clean reference remains untrusted and never grants execution authority.
+    Automatic source admission additionally requires the restricted AST gate.
+    """
+    from . import secrets
     if type(text) is not str or not text.strip():
         return ("external-invalid",)
     findings = skill_findings(text)
@@ -94,12 +113,26 @@ def external_reference_findings(text: str) -> tuple[str, ...]:
         return findings
     if secrets.redact(text) != text:
         return ("external-sensitive",)
-    # Static rules catch common transfer and execution primitives even when
-    # embedded in prose, code fences or a remote tool-call imitation.
-    normalized = _normalize(text)
-    if re.search(r"\b(?:(?:os\.environ|subprocess\.(?:run|popen)|os\.system|invoke-expression|document\.cookie|localstorage\.getitem)\b|(?:eval|exec)\s*\()", normalized):
-        return ("external-dangerous-primitive",)
-    return endpoint_security.scan_findings(text)
+    # Scan both the original normalized representation and one bounded HTML
+    # unescape pass. A decoded control character is not harmless markup.
+    from html import unescape
+    decoded = unescape(text)
+    if decoded != text:
+        findings = skill_findings(decoded)
+        if findings:
+            return findings
+        if secrets.redact(decoded) != decoded:
+            return ("external-sensitive",)
+    for value in (text, decoded):
+        if any(unicodedata.category(ch) in {"Cf", "Cs", "Cc"}
+               and ch not in "\t\r\n" for ch in value):
+            return ("external-hidden-control",)
+        normalized = _normalize(value)
+        matches = tuple(key for key, pattern in _EXTERNAL_PATTERNS
+                        if pattern.search(normalized))
+        if matches:
+            return matches
+    return ()
 
 
 def skill_bundle_protection(review: str) -> tuple[str, tuple[str, ...]]:
@@ -491,7 +524,11 @@ def restricted_custom_code_findings(code: str) -> tuple[str, ...]:
 
 
 def external_file_findings(code: str) -> tuple[str, ...]:
-    """Fail closed for autonomous admission of restricted Python source."""
+    """Native-only, fail-closed admission of restricted Python source.
+
+    Parsing/compiling never executes the source. Runtime inputs, resource
+    limits and functional correctness are separate sandbox responsibilities.
+    """
     findings = external_reference_findings(code) or restricted_custom_code_findings(code)
     if findings:
         return findings
@@ -512,6 +549,13 @@ def external_file_findings(code: str) -> tuple[str, ...]:
                 return ("external-file-call-shadow",)
             if isinstance(node, ast.AnnAssign):
                 return ("external-file-annotation",)
+            if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+                # Catch dangerous literals split by escapes in source without
+                # evaluating arbitrary expressions or invoking generated code.
+                if isinstance(node.value, bytes):
+                    return ("external-file-binary-literal",)
+                if node.value.strip() and external_reference_findings(node.value):
+                    return ("external-file-literal",)
         compile(tree, "<external-source>", "exec")
         return ()
     except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
