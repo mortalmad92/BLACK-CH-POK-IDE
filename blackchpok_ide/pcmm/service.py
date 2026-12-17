@@ -27,7 +27,7 @@ from typing import Any, Iterable, Sequence
 from ..native.embeddings import BATCH, EmbeddingService, encode_tagged_batch, encode_tagged_one
 from .budget import (ERROR_FRESH_DAYS, BudgetGovernor, BudgetReport,
                      ContextPiece)
-from .models import KINDS, Memory, make_summary
+from .models import KINDS, Memory, make_summary, tokens_of
 from .repository import ARCHIVE_PREFIX, MemoryRepository, StoreOutcome
 from .retrieval import ContextPredictor, Hit, Prediction, Retriever, choose_policy, _archive_record
 from .store import MemoryStore, StoreError, timestamped_backup
@@ -157,6 +157,9 @@ class Neuromesh:
         self._counter = counter
         self._last_bundle: ContextBundle | None = None
         self._started = time.time()
+        self._dream_lock = threading.Lock()
+        self._dream_cursor = 0
+        self._dream_status = {"cycles": 0, "links_created": 0, "last": "idle"}
 
     # ── конфігурація ──────────────────────────────────────────────────────
     def attach_engine(self, engine: Any) -> None:
@@ -605,6 +608,102 @@ class Neuromesh:
                                                  predicted_ids=predicted)
 
     # ── обслуговування ────────────────────────────────────────────────────
+    def dream_step(self, *, should_stop=lambda: False) -> dict[str, Any]:
+        """Small CPU-only association pass; no generation, network or fact mutation.
+
+        Scan at most 8 row IDs and 24 candidates from the same explicit
+        task per seed. Only active non-archive knowledge can be linked.
+        Keep the cursor in memory; replay after restart is idempotent.
+        """
+        if not self._dream_lock.acquire(blocking=False):
+            return {"status": "busy", "links": 0, "scanned": 0}
+        scanned = linked = 0
+        status = "complete"
+        try:
+            if should_stop():
+                status = "paused"
+            else:
+                rows = self.store.query(
+                    "SELECT rowid AS cursor, id, kind, task, source, content "
+                    "FROM memories WHERE rowid > ? ORDER BY rowid LIMIT 8",
+                    (self._dream_cursor,))
+                if not rows:
+                    self._dream_cursor = 0
+                    status = "sweep_complete"
+                for row in rows:
+                    if should_stop():
+                        status = "paused"
+                        break
+                    self._dream_cursor = int(row["cursor"])
+                    scanned += 1
+                    task, kind, content = row["task"], row["kind"], row["content"]
+                    if (not task or task.startswith("chat-v1:") or
+                            kind not in ("fact", "fix", "dependency", "lesson") or
+                            len(content) > 4096):
+                        continue
+                    from ..memory_bridge import _historical_archive
+                    if _historical_archive(content, row["source"]):
+                        continue
+                    words = set(tokens_of(content))
+                    if len(words) < 5:
+                        continue
+                    now = time.time()
+                    candidates = self.store.query(
+                        "SELECT id, source, content FROM memories "
+                        "WHERE task = ? AND kind = ? AND id != ? "
+                        "AND superseded_by = '' AND valid_from <= ? "
+                        "AND (valid_to = 0 OR valid_to > ?) "
+                        "AND length(content) <= 4096 LIMIT 24",
+                        (task, kind, row["id"], now, now))
+                    for candidate in candidates:
+                        if should_stop():
+                            status = "paused"
+                            break
+                        if _historical_archive(candidate["content"], candidate["source"]):
+                            continue
+                        other = set(tokens_of(candidate["content"]))
+                        union = words | other
+                        score = len(words & other) / len(union) if union else 0
+                        if len(words & other) < 5 or not 0.45 <= score < 1.0:
+                            continue
+                        src, dst = sorted((row["id"], candidate["id"]))
+                        with self.store.transaction() as conn:
+                            if should_stop():
+                                status = "paused"
+                                break
+                            # Fence against edits, expiry, supersession and
+                            # restore occurring after candidate selection.
+                            stamp = time.time()
+                            live = conn.execute(
+                                "SELECT id, content FROM memories WHERE id IN (?,?) "
+                                "AND task = ? AND kind = ? AND superseded_by = '' "
+                                "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?)",
+                                (src, dst, task, kind, stamp, stamp)).fetchall()
+                            if {v["id"]: v["content"] for v in live} != {
+                                    row["id"]: content, candidate["id"]: candidate["content"]}:
+                                continue
+                            degree = conn.execute(
+                                "SELECT COUNT(*) FROM memory_links WHERE relation = 'dream_related' "
+                                "AND (src IN (?,?) OR dst IN (?,?))",
+                                (src, dst, src, dst)).fetchone()[0]
+                            if degree >= 8:
+                                continue
+                            result = conn.execute(
+                                "INSERT OR IGNORE INTO memory_links "
+                                "(src,dst,relation,weight,created_at) VALUES (?,?,?,?,?)",
+                                (src, dst, "dream_related", round(score * 0.4, 3), stamp))
+                            linked += max(0, result.rowcount)
+                        # One write attempt per seed, maximum eight per tick.
+                        break
+            self._dream_status = {
+                "cycles": self._dream_status["cycles"] + 1,
+                "links_created": self._dream_status["links_created"] + linked,
+                "last": status,
+            }
+            return {"status": status, "links": linked, "scanned": scanned}
+        finally:
+            self._dream_lock.release()
+
     def consolidate(self, *, dry_run: bool = False) -> dict[str, Any]:
         return self.repository.consolidate(dry_run=dry_run)
 
@@ -806,6 +905,7 @@ class Neuromesh:
                 "vocab": tokenizer.size if tokenizer is not None else 0,
             },
             "kinds_available": list(KINDS),
+            "dream": dict(self._dream_status),
             "last_context": self.last_context(),
             "events": self.repository.events(limit=10),
             "uptime_s": round(time.time() - self._started, 1),

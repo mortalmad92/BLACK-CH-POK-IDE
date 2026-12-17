@@ -17,6 +17,51 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         self.store = MemoryStore(self.path)
         self.addCleanup(self.store.close)
 
+    def test_dream_links_are_tentative_scoped_idempotent_and_revoked_on_edit(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        from blackchpok_ide.pcmm.models import Memory
+        from blackchpok_ide.pcmm.repository import ARCHIVE_PREFIX
+        with closing(Neuromesh(self.path.with_name("dream.db"))) as service:
+            def save(text, task="fixture", kind="fact"):
+                return service.repository.save(Memory(content=text, task=task, kind=kind),
+                                               check_duplicates=False).memory
+            first = save("cache decoder tensor runtime context allocation alpha")
+            second = save("cache decoder tensor runtime context allocation beta")
+            foreign = save("cache decoder tensor runtime context allocation gamma", "other")
+            archive = save(ARCHIVE_PREFIX + " cache decoder tensor runtime context allocation delta")
+            rule = save("cache decoder tensor runtime context allocation epsilon", kind="constraint")
+            original = service.repository.get(first.id).to_dict()
+            self.assertEqual(service.dream_step(should_stop=lambda: True)["scanned"], 0)
+            result = service.dream_step()
+            self.assertEqual(result["links"], 1)
+            links = service.store.query("SELECT src,dst,relation,weight FROM memory_links")
+            self.assertEqual(len(links), 1)
+            self.assertEqual({links[0]["src"], links[0]["dst"]}, {first.id, second.id})
+            self.assertEqual(links[0]["relation"], "dream_related")
+            self.assertLess(links[0]["weight"], 0.4)
+            self.assertEqual(service.repository.get(first.id).to_dict(), original)
+            self.assertEqual(service.dream_step()["status"], "sweep_complete")
+            self.assertEqual(service.dream_step()["links"], 0)
+            service.update(first.id, content="completely revised cache allocation")
+            self.assertEqual(service.store.query("SELECT * FROM memory_links"), [])
+            for item in (foreign, archive, rule):
+                self.assertIsNotNone(service.repository.get(item.id))
+
+    def test_dream_scan_is_bounded_and_cooperatively_pauses(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        from blackchpok_ide.pcmm.models import Memory
+        with closing(Neuromesh(self.path.with_name("dream-bounds.db"))) as service:
+            for i in range(20):
+                service.repository.save(Memory(content=f"unique record {i}"),
+                                        check_duplicates=False)
+            calls = iter([False, False, True])
+            result = service.dream_step(should_stop=lambda: next(calls, True))
+            self.assertEqual(result["status"], "paused")
+            self.assertEqual(result["scanned"], 1)
+            self.assertEqual(service.dream_step()["scanned"], 8)
+            self.assertEqual(service.dream_step()["scanned"], 8)
+            self.assertEqual(service.dream_step()["scanned"], 3)
+
     def test_outer_rollback_does_not_commit_nested_success(self):
         with self.assertRaises(ValueError):
             with self.store.transaction() as conn:

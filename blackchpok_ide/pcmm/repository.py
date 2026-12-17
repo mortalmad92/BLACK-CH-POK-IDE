@@ -299,6 +299,9 @@ class MemoryRepository:
                 (memory.id, memory.content, memory.confidence, time.time(), reason),
             )
             if content.strip() and content != memory.content:
+                # Automatic associations describe the previous content only.
+                conn.execute("DELETE FROM memory_links WHERE relation = 'dream_related' "
+                             "AND (src = ? OR dst = ?)", (memory.id, memory.id))
                 memory.embedding = []
                 memory.embed_model = ""
                 memory.content = content

@@ -71,6 +71,7 @@ RELATIONS = (
     "contradicts", # A суперечить B
     "supersedes",  # A замінює B
     "related",     # просто пов'язано
+    "dream_related",  # tentative local association, not a verified fact
     "part_of",     # A — частина B
 )
 
