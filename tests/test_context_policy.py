@@ -468,6 +468,102 @@ class MemoryRecallTests(unittest.TestCase):
 
 
 class ContextArchiveSafetyTests(unittest.TestCase):
+    def test_clipping_never_enlarges_or_mutates_replaced_history(self):
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock, patch
+        from blackchpok_ide.agent import AgentSession
+        session = AgentSession(NS(context_char_limit=24000), Path.cwd())
+        short = {"role": "assistant", "content": "short answer"}
+        session.messages = [short]
+        session.on_evict = Mock(return_value=True)
+        with patch.object(session, "_tokens_in", return_value=100):
+            session._clip_oversized_messages(10)
+        self.assertEqual(short["content"], "short answer")
+        session.on_evict.assert_not_called()
+        original = "large output " * 1000
+        old = {"role": "tool", "content": original}
+        new = {"role": "user", "content": "new chat"}
+        session.messages = [old]
+        def switch(rows):
+            session.messages = [new]
+            return True
+        session.on_evict = switch
+        session.context_limit = 8192
+        with patch.object(session, "_working_limit", return_value=8192):
+            session._clip_tool_results()
+        self.assertEqual(old["content"], original)
+        self.assertEqual(session.messages, [new])
+        session.messages = [old]
+        session.on_evict = Mock(return_value=False)
+        with patch.object(session, "_working_limit", return_value=8192):
+            session._clip_tool_results()
+        self.assertEqual(old["content"], original)
+        session.on_evict.return_value = True
+        with patch.object(session, "_working_limit", return_value=8192):
+            session._clip_tool_results()
+        self.assertLess(len(old["content"]), len(original))
+        self.assertIn("truncated", old["content"])
+
+    def test_turn_reset_refuses_incomplete_previous_batch(self):
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock
+        from blackchpok_ide.agent import AgentRunner, AgentSession
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.state = NS(private=False)
+        runner.session = AgentSession(NS(context_char_limit=24000), Path.cwd())
+        rows = [{"role": "user", "content": "previous"},
+                {"role": "assistant", "tool_calls": [{"id": "a"}, {"id": "b"}]},
+                {"role": "tool", "tool_call_id": "a", "content": "one"},
+                {"role": "user", "content": "next"}]
+        runner.session.messages = list(rows)
+        runner._archive_turn_context = Mock(return_value=True)
+        self.assertEqual(runner.turn_reset(), 0)
+        self.assertEqual(runner.session.messages, rows)
+        runner._archive_turn_context.assert_not_called()
+
+    def test_repeated_active_turn_rollovers_at_four_context_sizes(self):
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        from unittest.mock import patch
+        from blackchpok_ide.agent import AgentRunner, AgentSession
+        from blackchpok_ide import context_budget
+        for window in (8192, 16384, 32768, 65536):
+            with self.subTest(window=window):
+                runner = AgentRunner.__new__(AgentRunner)
+                runner.state = NS(private=False)
+                runner.session = AgentSession(NS(context_char_limit=24000), Path.cwd())
+                runner.session.context_limit = window
+                runner._context_budget = NS(history=window // 2)
+                runner.stats = NS(breakdown=None)
+                runner._emit = lambda *args: None
+                goal = {"role": "user", "content": "Keep the original public API"}
+                runner.session.messages = [goal]
+                archived = []
+                runner._archive_evicted_context = lambda rows: archived.extend(rows) or True
+                def counter(text):
+                    return max(1, len(text) // 4)
+                rollovers = 0
+                with patch("blackchpok_ide.agent.current_token_counter", return_value=counter):
+                    for i in range(48):
+                        ident = f"step-{i}"
+                        batch = [{"role": "assistant", "content": "", "tool_calls": [{"id": ident}]},
+                                 {"role": "tool", "tool_call_id": ident,
+                                  "content": ident + " x" * (window // 8)}]
+                        runner.session.messages.extend(batch)
+                        rollovers += bool(runner.auto_free_context())
+                        self.assertIs(runner.session.messages[0], goal)
+                        self.assertEqual(runner.session.messages[-2:], batch)
+                        self.assertLess(context_budget.estimate_request_tokens(
+                            runner.session.messages, counter=counter), window)
+                        self.assertEqual(len(runner.session.messages[1:]) % 2, 0)
+                self.assertGreater(rollovers, 3)
+                combined = archived + runner.session.messages[1:]
+                self.assertEqual([row["tool_call_id"] for row in combined
+                                  if row["role"] == "tool"],
+                                 [f"step-{i}" for i in range(48)])
+
     def test_active_turn_proactive_compaction_preserves_goal_latest_batch_and_ack(self):
         from pathlib import Path
         from types import SimpleNamespace as NS

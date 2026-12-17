@@ -1275,11 +1275,28 @@ class AgentSession:
         self._clip_oversized_messages(max(512, ceiling // 3))
         self._clip_tool_results()
 
+    def _replace_clipped_content(self, message, original: str, replacement: str) -> bool:
+        """Archive actual reductions and never modify a replaced chat."""
+        if len(replacement) >= len(original):
+            return False
+        before = tuple(self.messages)
+        if (not any(row is message for row in before)
+                or message.get("content") != original):
+            return False
+        if not self._notify_evict([message]):
+            return False
+        if (len(self.messages) != len(before)
+                or any(a is not b for a, b in zip(self.messages, before))
+                or message.get("content") != original):
+            return False
+        message["content"] = replacement
+        return True
+
     def _clip_oversized_messages(self, budget: int) -> None:
         """Підрізати окремі повідомлення, що самі перевищують бюджет."""
         if budget <= 0 or budget >= 10**8:
             return
-        for message in self.messages:
+        for message in tuple(self.messages):
             body=message.get("content")
             # Do not turn structured image parts into a truncated string or
             # silently remove the active visual user's instructions.
@@ -1292,14 +1309,15 @@ class AgentSession:
             # request budget will reject it if it cannot fit.
             if message.get("role") == "user":
                 continue
-            if not self._notify_evict([message]):
-                continue
-            # Лишаємо приблизно budget токенів: символів беремо з запасом.
+            # Compute the candidate before archiving. The character estimate
+            # may otherwise enlarge a short message under a tiny token budget.
             allowed_chars = max(800, int(budget * 2.2))
             if message.get("role") == "tool":
-                message["content"] = tool_protocol.clip(body, allowed_chars)
+                replacement = tool_protocol.clip(body, allowed_chars)
             else:
-                message["content"] = body[:allowed_chars] + "\n… (обрізано до вікна контексту)"
+                suffix = "\n… (обрізано до вікна контексту)"
+                replacement = body[:max(0, allowed_chars - len(suffix))] + suffix
+            self._replace_clipped_content(message, body, replacement)
 
     def _estimate_tokens(self, *, with_tools: bool = True) -> int:
         """Груба оцінка токенів запиту: кирилиця дорожча за латиницю.
@@ -1377,11 +1395,12 @@ class AgentSession:
         # бюджет не втримався б: історія з двох файлів перевищувала план
         # учетверо (перевірено живим заміром 21.11.2026).
         allowed = max(2000, int(limit * 0.25 * 3))
-        for message in self.messages:
+        for message in tuple(self.messages):
             if message.get("role") == "tool":
-                body = str(message.get("content") or "")
-                if len(body) > allowed and self._notify_evict([message]):
-                    message["content"] = tool_protocol.clip(body, allowed)
+                body = message.get("content")
+                if isinstance(body, str) and len(body) > allowed:
+                    self._replace_clipped_content(
+                        message, body, tool_protocol.clip(body, allowed))
 
     def clear_image_context(self) -> None:
         """Revoke draft and turn attachments when chat/workspace changes."""
@@ -3011,9 +3030,17 @@ class AgentRunner:
         if pin is not None:
             index=next((idx for idx,item in enumerate(messages) if item is pin),0)
             cut=min(cut,index)
-        to_archive = messages[:cut]
-        if not to_archive:
+        if not cut:
             return 0
+        # The cut must contain only complete protocol blocks, not merely end
+        # at a non-tool role. An interrupted prior batch can still be partial.
+        index = 0
+        while index < cut:
+            count = AgentSession._oldest_block_end(messages[index:], keep=len(messages) - cut)
+            if not count:
+                return 0
+            index += count
+        to_archive = messages[:cut]
         # У пам'ять іде РІВНО те, що зникає з вікна — і лише після того, як
         # архів справді прийняв дані. Інакше контекст губився б назавжди.
         try:
