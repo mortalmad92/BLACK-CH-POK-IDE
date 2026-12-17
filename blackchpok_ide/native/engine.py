@@ -1577,6 +1577,24 @@ class NativeEngine:
         batch_capacity = int(self.lib.llama_n_batch(context.handle))
         if not 0 < batch_capacity <= 65536:
             raise NativeInputError("Invalid native embedding batch capacity")
+        # Validate every input before changing the shared generation cache.
+        # A rejected or already cancelled embedding request must not force
+        # the next chat turn to prefill its entire prompt again.
+        token_batches = []
+        total_tokens = 0
+        for text in texts:
+            if should_stop is not None and should_stop():
+                raise GenerationCancelled("Embeddings скасовано.")
+            tokens = tokenizer.encode(text, add_special=True)
+            if (not tokens or len(tokens) > min(context.n_ctx, batch_capacity)
+                    or any(type(token) is not int or not 0 <= token < tokenizer.size for token in tokens)):
+                raise NativeInputError("Embedding text does not fit one native batch")
+            total_tokens += len(tokens)
+            if total_tokens > MAX_VECTOR_VALUES:
+                raise NativeInputError("Embedding input exceeds token budget")
+            token_batches.append(tokens)
+        if should_stop is not None and should_stop():
+            raise GenerationCancelled("Embeddings скасовано.")
         # Кеш префікса (KV) розмови знищується embeddings-роботою: кожен
         # текст декодується з позиції 0, інакше приховані стани прийшли б із
         # чужого контексту. Це НЕМОЖЛИВО обійти в межах одного контексту,
@@ -1584,8 +1602,7 @@ class NativeEngine:
         # пере-прокладе весь промпт (prefill), а не перевикористає кеш.
         # Раніше це відбувалось мовчки, і «раптове» падіння швидкості після
         # запису в пам'ять виглядало незрозуміло.
-        had_cache = bool(getattr(context, "cache", None)) and \
-            not getattr(context.cache, "empty", False)
+        had_cache = context.cache is not None and context.cache.length > 0
         if had_cache:
             LOG.info("Embeddings скидають KV-кеш: наступний хід пере-прочитає "
                      "промпт (це очікувано)")
@@ -1593,14 +1610,11 @@ class NativeEngine:
             context.reset_cancel()
             self.lib.llama_set_embeddings(context.handle, True)
             try:
-                for text in texts:
+                for tokens in token_batches:
                     if context.cancelled or (should_stop is not None and should_stop()):
                         raise GenerationCancelled("Embeddings скасовано.")
                     if context.cache:
                         context.cache.clear()
-                    tokens = tokenizer.encode(text, add_special=True)
-                    if not tokens or len(tokens) > min(context.n_ctx, batch_capacity):
-                        raise NativeInputError("Embedding text does not fit one native batch")
                     if (not self._decode_all_outputs(context, tokens) or context.cancelled
                             or (should_stop is not None and should_stop())):
                         raise GenerationCancelled("Embeddings скасовано.")

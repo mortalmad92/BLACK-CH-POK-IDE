@@ -1472,6 +1472,22 @@ class NativeLifetimeBoundaryTests(unittest.TestCase):
             context.free.assert_called_once()
             model.free.assert_called_once()
 
+    def test_invalid_embedding_batch_does_not_clear_generation_cache(self):
+        from blackchpok_ide.native import engine
+        rt = engine.NativeEngine()
+        rt._lib = Mock()
+        rt._lib.llama_model_n_embd.return_value = 2
+        rt._lib.llama_pooling_type.return_value = engine._abi.POOLING["none"]
+        rt._lib.llama_n_batch.return_value = 4
+        tokenizer = SimpleNamespace(size=16, encode=Mock(side_effect=[[1], [1,2,3,4,5]]))
+        rt.model = SimpleNamespace(handle=1, tokenizer=tokenizer)
+        rt.context = SimpleNamespace(handle=2, n_ctx=32, cache=Mock(), reset_cancel=Mock())
+        with self.assertRaises(engine.NativeInputError):
+            rt.embed(["valid", "too long"])
+        rt.context.cache.clear.assert_not_called()
+        rt.context.reset_cancel.assert_not_called()
+        rt._lib.llama_set_embeddings.assert_not_called()
+
     def test_embedding_and_generation_cannot_reenter_same_context(self):
         from blackchpok_ide.native import engine
         rt=engine.NativeEngine()

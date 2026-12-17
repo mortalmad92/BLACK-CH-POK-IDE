@@ -336,10 +336,27 @@ class Retriever:
         лексемний канал, граф і час їх і далі знаходять. Це навмисний
         компроміс — краще чесний BM25, ніж випадкова схожість.
         """
-        if self.embedder is None:
+        embedder = self.embedder
+        if embedder is None:
             return
+        # A lexical-only or foreign-namespace corpus does not justify
+        # decoding an embedding query (and destroying shared native KV).
+        stamp = time.time()
+        filters = " AND kind IN (" + ",".join("?" for _ in kinds) + ")" if kinds else ""
         try:
-            query_vector, tag = encode_tagged_one(self.embedder, query)
+            expected_tag = getattr(embedder, "model_tag", "")
+            if not isinstance(expected_tag, str) or not expected_tag or expected_tag == "none":
+                return
+            eligible = self.store.one(
+                "SELECT 1 FROM memories WHERE embedding != '' AND superseded_by = '' "
+                "AND embed_model = ? AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+                "AND length(CAST(embedding AS BLOB)) <= ?" + filters + " LIMIT 1",
+                (expected_tag, stamp, stamp, MAX_VECTOR_BYTES, *(kinds or ())))
+            if eligible is None:
+                return
+            query_vector, tag = encode_tagged_one(embedder, query)
+            if self.embedder is not embedder or tag != expected_tag:
+                return
         except Exception:                            # noqa: BLE001
             LOG.debug("Вектор запиту не пораховано", exc_info=True)
             return
@@ -350,8 +367,6 @@ class Retriever:
         if not left_norm or not math.isfinite(left_norm):
             return
         unit = [value / left_norm for value in query_vector]
-        stamp = time.time()
-        filters = " AND kind IN (" + ",".join("?" for _ in kinds) + ")" if kinds else ""
         # Only load vectors and revision keys, never 5000 complete memories.
         # Keyset pagination is deterministic for an unchanged database.
         # Concurrent edits may reduce recall; stale results are checked again.

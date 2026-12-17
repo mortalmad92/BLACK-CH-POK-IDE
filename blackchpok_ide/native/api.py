@@ -47,6 +47,7 @@ from .engine import (
     NativeEngine,
     StreamChunk,
 )
+from .kv import CacheError
 from .manager import ModelEntry, ModelManager, ModelManagerError
 from .sampling import SamplingParams
 
@@ -271,7 +272,8 @@ class NativeRuntime:
                         return False
                     context.clear_cache()
                     return True
-            except EngineError:
+            except (EngineError, CacheError):
+                # A failed native cache proof is not a successful release.
                 return False
 
     def try_unload_idle_model(self) -> bool:

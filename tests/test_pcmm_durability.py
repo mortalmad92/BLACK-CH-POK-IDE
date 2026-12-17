@@ -317,7 +317,8 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             repo.save(Memory(content=f"other {index}", embedding=[0.1, 1],
                              embed_model="fixture", updated_at=index+2),
                       check_duplicates=False)
-        retriever = Retriever(repo, embedder=object())
+        from types import SimpleNamespace
+        retriever = Retriever(repo, embedder=SimpleNamespace(model_tag="fixture"))
         with patch("blackchpok_ide.pcmm.retrieval.encode_tagged_one",
                    return_value=([1, 0], "fixture")), \
              patch("blackchpok_ide.pcmm.retrieval.SEMANTIC_PAGE", 2), \
@@ -331,6 +332,26 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         self.assertGreaterEqual(len(pages), 3)
         self.assertTrue(all(call.args[1][-1] <= 2 for call in pages))
 
+    def test_semantic_query_skips_embedding_without_eligible_namespace_and_kind(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.pcmm.models import Memory
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        from blackchpok_ide.pcmm.retrieval import Retriever, SearchPolicy
+        repo = MemoryRepository(self.store)
+        repo.save(Memory(kind="fact", content="foreign fixture", embedding=[1, 0],
+                         embed_model="other"), check_duplicates=False)
+        embedder = SimpleNamespace(model_tag="fixture", encode_one=Mock(return_value=[1, 0]))
+        retriever = Retriever(repo, embedder=embedder)
+        policy = SearchPolicy(lexical=False, graph=False, temporal=False, weights={"semantic": 1.0})
+        self.assertEqual(retriever.search("fixture", policy=policy, activate=False), [])
+        repo.save(Memory(kind="task", content="local history", embedding=[1, 0],
+                         embed_model="fixture"), check_duplicates=False)
+        self.assertEqual(retriever.search("fixture", kinds=["fact"], policy=policy, activate=False), [])
+        embedder.encode_one.assert_not_called()
+        self.assertEqual(len(retriever.search("fixture", kinds=["task"], policy=policy, activate=False)), 1)
+        embedder.encode_one.assert_called_once_with("fixture")
+
     def test_semantic_byte_budget_stops_scan(self):
         from blackchpok_ide.pcmm.models import Memory
         from blackchpok_ide.pcmm.repository import MemoryRepository
@@ -340,7 +361,8 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             repo.save(Memory(content=f"fixture {index}", embedding=[1, 0],
                              embed_model="fixture", updated_at=index+1),
                       check_duplicates=False)
-        retriever = Retriever(repo, embedder=object())
+        from types import SimpleNamespace
+        retriever = Retriever(repo, embedder=SimpleNamespace(model_tag="fixture"))
         with patch("blackchpok_ide.pcmm.retrieval.encode_tagged_one",
                    return_value=([1, 0], "fixture")), \
              patch("blackchpok_ide.pcmm.retrieval.SEMANTIC_BYTE_BUDGET", 6):
