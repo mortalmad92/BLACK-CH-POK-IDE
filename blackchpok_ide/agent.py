@@ -1000,12 +1000,14 @@ class AgentSession:
         eligible = {"read_file", "search_text", "rag_search", "rag_read",
                     "memory_search", "memory_recall"}
         seen = {}
+        passages = []
         calls = {}
         projected = []
         for message in self.messages:
             role = message.get("role")
             if role == "user":
                 seen.clear()
+                passages.clear()
                 calls.clear()
             elif role == "assistant":
                 batch = message.get("tool_calls")
@@ -1068,6 +1070,29 @@ class AgentSession:
                                         and tool_protocol.decode(encoded).get("truncated") is False):
                                     projected.append(dict(message, content=encoded))
                                     continue
+                            if name in {"rag_read", "memory_recall"} and not payload["cached"]:
+                                passage = tool_protocol.point_passage(name, payload["output"], args)
+                                if passage is not None:
+                                    best = body
+                                    for earlier_id, earlier in passages:
+                                        if earlier_id == call_id:
+                                            continue
+                                        delta = tool_protocol.compact_point_passage(passage, earlier, earlier_id)
+                                        if delta is None:
+                                            continue
+                                        encoded = tool_protocol.encode(dict(payload, output=delta), len(body))
+                                        if (len(encoded) + 32 < len(best)
+                                                and tool_protocol.decode(encoded).get("truncated") is False):
+                                            best = encoded
+                                    if best != body:
+                                        projected.append(dict(message, content=best))
+                                        # A delta is not a full anchor. Remove its
+                                        # exact-result anchor as well to avoid chains.
+                                        if seen.get(key) == call_id:
+                                            seen.pop(key, None)
+                                        continue
+                                    if len(passages) < 64:
+                                        passages.append((call_id, passage))
             projected.append(message)
         return projected
 

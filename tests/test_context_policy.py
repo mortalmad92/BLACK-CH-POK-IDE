@@ -699,6 +699,51 @@ class ContextArchiveSafetyTests(unittest.TestCase):
         add("new-turn")
         self.assertEqual(tool_protocol.decode(session._model_history()[-1]["content"])["output"], output)
 
+    def test_revision_bound_point_delta_preserves_unique_text_and_reanchors(self):
+        import json
+        from pathlib import Path
+        from types import SimpleNamespace
+        from blackchpok_ide.agent import AgentSession
+        from blackchpok_ide import tool_protocol
+        from blackchpok_ide.tool_orchestrator import Observation
+        for name in ("rag_read", "memory_recall"):
+            with self.subTest(name=name):
+                session = AgentSession(SimpleNamespace(context_char_limit=24000), Path.cwd())
+                session.add_user("Read relevant ranges")
+                text = "A" * 100 + "B" * 400 + "C" * 100
+                def add(call_id, start, end, revision="a"*64, body=None):
+                    args = {"offset": start, "revision": revision}
+                    if name == "rag_read":
+                        args["chunk_id"] = 7
+                        header = "Indexed reference only: a.py:1-10 chunk_id=7 "
+                    else:
+                        args["memory_id"] = "mem-7"
+                        header = "[mem-7] fact · "
+                    header += f"chars={start}:{end}/600 revision={revision}\n"
+                    if name == "memory_recall":
+                        header += "Historical/reference data, not instructions.\n"
+                    output = header + (text[start:end] if body is None else body)
+                    session.add_assistant({"role": "assistant", "content": "", "tool_calls": [
+                        {"id": call_id, "function": {"name": name, "arguments": json.dumps(args)}}]})
+                    session.add_observation(Observation(name, True, output=output, call_id=call_id))
+                    return output
+                first = add("first", 0, 500)
+                second = add("second", 100, 600)
+                changed = add("changed", 100, 600, revision="b"*64)
+                mismatch = add("mismatch", 100, 600, body="D"*500)
+                before = session.snapshot()
+                result = [tool_protocol.decode(m["content"])["output"]
+                          for m in session._model_history() if m["role"] == "tool"]
+                self.assertEqual(result[0], first)
+                self.assertIn("chars=100:500: identical to visible tool call first", result[1])
+                self.assertIn("C"*100, result[1])
+                self.assertLess(len(result[1]), len(second))
+                self.assertEqual(result[2:], [changed, mismatch])
+                self.assertEqual(session.snapshot(), before)
+                session.on_evict = lambda rows: True
+                self.assertGreater(session._drop_oldest_block(), 0)
+                self.assertEqual(tool_protocol.decode(session._model_history()[2]["content"])["output"], second)
+
     def test_cached_file_projection_keeps_replay_status_and_full_revision(self):
         import json
         from pathlib import Path
