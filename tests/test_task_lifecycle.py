@@ -639,6 +639,83 @@ class AutonomousDispatchTests(unittest.TestCase):
             lookup.assert_not_called()
             run.assert_not_called()
 
+
+class AutonomousSeedSafetyTests(unittest.TestCase):
+    def test_empty_scan_is_idle_without_remote_requests(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import autonomous as a, queue_engine as q
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            engine = a.AutonomousEngine(queue=q.TaskQueue(root / "queue.json"),
+                                        scan=lambda *args, **kwargs: [])
+            engine.project = root
+            engine.chat_id = "owner"
+            engine.state = a.STATE_RUNNING
+            with patch("urllib.request.urlopen") as remote:
+                self.assertEqual(engine.seed(), 0)
+                remote.assert_not_called()
+
+    def test_seed_requires_owner_and_does_not_repeat_completed_idea_after_restart(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import autonomous as a, queue_engine as q
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            candidate = a.Candidate(title="fix", instruction="fix", path="a.py")
+            queue = q.TaskQueue(root / "queue.json")
+            engine = a.AutonomousEngine(queue=queue, scan=lambda *args, **kwargs: [candidate])
+            engine.project = root
+            engine.state = a.STATE_RUNNING
+            self.assertEqual(engine.seed(), 0)
+            engine.chat_id = "owner"
+            self.assertEqual(engine.seed(), 1)
+            task = queue.next_pending(chat_id="owner")
+            self.assertIsNotNone(queue.mark_running(task.id))
+            self.assertTrue(queue.mark_done(task.id, "verified"))
+            restarted = a.AutonomousEngine(queue=q.TaskQueue(root / "queue.json"),
+                                           scan=lambda *args, **kwargs: [candidate])
+            restarted.project = root
+            restarted.state = a.STATE_RUNNING
+            restarted.chat_id = "owner"
+            self.assertEqual(restarted.seed(), 0)
+            restarted.chat_id = "other"
+            self.assertEqual(restarted.seed(), 1)
+
+    def test_marker_verification_fails_closed_and_checks_exact_marker(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide.autonomous import goal_problem
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            key = "marker|a.py|TODO"
+            self.assertTrue(goal_problem(root, idea_key=key, path="a.py"))
+            (root / "a.py").write_text("# FIXME unrelated\n", encoding="utf-8")
+            self.assertEqual(goal_problem(root, idea_key=key, path="a.py"), "")
+            (root / "a.py").write_text("# TODO still here\n", encoding="utf-8")
+            self.assertTrue(goal_problem(root, idea_key=key, path="a.py"))
+            self.assertTrue(goal_problem(root, idea_key="marker|../a.py|TODO", path="../a.py"))
+
+    def test_scan_ignores_dependency_dirs_and_symlink_targets(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide.autonomous import analyse_project
+        with TemporaryDirectory() as folder:
+            root = Path(folder) / "project"
+            root.mkdir()
+            (root / "node_modules").mkdir()
+            (root / "node_modules" / "ignored.py").write_text("# TODO ignore", encoding="utf-8")
+            (root / "real.py").write_text("# TODO real", encoding="utf-8")
+            outside = Path(folder) / "outside.py"
+            outside.write_text("# TODO outside", encoding="utf-8")
+            try:
+                (root / "link.py").symlink_to(outside)
+            except OSError:
+                pass
+            ideas = analyse_project(root)
+            self.assertEqual([item.path for item in ideas], ["real.py"])
+
 if __name__ == "__main__":
     unittest.main()
 

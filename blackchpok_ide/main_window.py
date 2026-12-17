@@ -7609,6 +7609,10 @@ class BlackChpokIDE(tk.Tk):
         if self._autonomous_stop_pending:
             return
         owner = self._active_chat_id()
+        if not owner:
+            return
+        if self.autonomous_engine.active and not self.autonomous_engine.matches_scope(owner, self.settings.workspace):
+            return
         plan = self.task_queue.plan_tasks(chat_id=owner)
         if not plan:
             return
@@ -7620,7 +7624,9 @@ class BlackChpokIDE(tk.Tk):
         if ready is not None:
             # Наступний крок стартує в наступному тіку головного циклу, щоб
             # інтерфейс устиг перемалювати статус попереднього.
-            self.after(120, self._start_plan_execution)
+            if not self.autonomous_engine.active:
+                self.after(120, lambda: self._start_plan_execution()
+                           if owner == self._active_chat_id() and not self.autonomous_engine.active else None)
             return
         # Більше готових кроків немає: або все завершено, або лишились
         # заблоковані (їхні залежності впали) — тоді показуємо звіт.
