@@ -144,6 +144,28 @@ class PointEditTests(unittest.TestCase):
                     expected = base + separator + b"a" + style + b"b" + style
                     self.assertEqual(pe.append_text(base, "a\nb"), expected)
 
+    def test_native_response_capacity_and_public_types(self):
+        # The native path is exercised by the adapter test runner. The same
+        # assertions also protect the Python oracle in ordinary CI.
+        base = pe.BOM + b"x\r\nx\n"
+        self.assertIs(type(pe.line_span(base, 1, 1)), tuple)
+        self.assertIs(type(pe.line_change(base, 1, 1, "x")), tuple)
+        changes = pe.exact_changes(base, "x", "", replace_all=True)
+        self.assertIs(type(changes), tuple)
+        self.assertEqual(pe.apply_changes(base, changes), pe.BOM + b"\r\n\n")
+        self.assertEqual(pe.apply_changes(b"x", [(0, 1, b"")]), b"")
+        self.assertEqual(pe.append_text(b"x", "y"), b"x\ny\n")
+        for fn in (
+            lambda: pe.line_span(b"x", 2**80, 2**80),
+            lambda: pe.line_span(b"x", True, 1),
+            lambda: pe.line_change(b"x", 1, 1, b"y"),
+            lambda: pe.exact_changes(b"x", "x", "y", replace_all=1),
+            lambda: pe.append_text(b"x", "\ud800"),
+            lambda: pe.apply_changes(b"x", [(False, 1, b"y")]),
+        ):
+            with self.subTest(fn=fn), self.assertRaises(ValueError):
+                fn()
+
     def test_append_projected_file_bound(self):
         base = b"x" * (pe.MAX_FILE - 3)
         self.assertEqual(pe.append_text(base, "y"), base + b"\ny\n")

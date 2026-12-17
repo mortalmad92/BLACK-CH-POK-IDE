@@ -241,12 +241,13 @@ def _native_call(candidate, op, base, payload, capacity):
     size = candidate[1](op, base, len(base), payload, len(payload), output, capacity)
     if not 1 <= size <= capacity:
         raise RuntimeError("Point Edit native ABI failure")
-    response = ctypes.string_at(output, size)
-    if response[0] == 1:
-        raise ValueError(response[1:].decode("utf-8", "strict"))
-    if response[0] != 0:
+    tag = output[0]
+    if tag not in (b"\0", b"\x01"):
         raise RuntimeError("Point Edit native response tag mismatch")
-    return response[1:]
+    response = ctypes.string_at(ctypes.addressof(output) + 1, size - 1)
+    if tag == b"\x01":
+        raise ValueError(response.decode("utf-8", "strict"))
+    return response
 
 
 def _native_number(value):
@@ -298,8 +299,10 @@ def line_change(base, start, end, new_string):
         return _python_line_change(base, start, end, new_string)
     request = _native_range(start, end)
     text_bytes(base)
-    request += _native_blob(_replacement(new_string))
-    response = _native_call(candidate, 2, base, request, MAX_REPLACEMENT + 13)
+    raw = _replacement(new_string)
+    request += _native_blob(raw)
+    capacity = max(128, min(MAX_REPLACEMENT, 2 * len(raw) + 2) + 13)
+    response = _native_call(candidate, 2, base, request, capacity)
     edit, offset = _native_read_change(response)
     if offset != len(response) or not 0 <= edit[0] < edit[1] <= len(base):
         raise RuntimeError("Invalid native line edit")
@@ -315,7 +318,12 @@ def exact_changes(base, old_string, new_string, *, replace_all=False):
     if not old or type(replace_all) is not bool:
         raise ValueError("A nonempty exact preimage is required")
     request = bytes([replace_all]) + _native_blob(old) + _native_blob(new)
-    response = _native_call(candidate, 3, base, request, MAX_FILE + 256 * 12 + 5)
+    # Replacements can expand to at most twice their UTF-8 byte length.
+    # Successful output has at most MAX_FILE replacement bytes in total.
+    count_bound = 256 if replace_all else 1
+    capacity = max(128, min(MAX_FILE, count_bound * min(MAX_REPLACEMENT, 2 * len(new)))
+                   + count_bound * 12 + 5)
+    response = _native_call(candidate, 3, base, request, capacity)
     if len(response) < 4:
         raise RuntimeError("Truncated native edit list")
     count = int.from_bytes(response[:4], "little")
@@ -338,8 +346,10 @@ def append_text(base, value):
     if candidate is None:
         return _python_append_text(base, value)
     text_bytes(base)
-    request = _native_blob(_replacement(value))
-    response = _native_call(candidate, 4, base, request, MAX_FILE + 1)
+    raw = _replacement(value)
+    request = _native_blob(raw)
+    capacity = max(128, min(MAX_FILE, len(base) + 2 * len(raw) + 4) + 1)
+    response = _native_call(candidate, 4, base, request, capacity)
     if not response.startswith(base):
         raise RuntimeError("Native append changed original bytes")
     return text_bytes(response)
@@ -375,7 +385,7 @@ def apply_changes(base, changes):
     request = _native_number(len(validated)) + b"".join(
         _native_number(a) + _native_number(b) + _native_blob(raw)
         for a, b, raw in validated)
-    response = _native_call(candidate, 5, base, request, MAX_FILE + 1)
+    response = _native_call(candidate, 5, base, request, max(128, size + 1))
     if len(response) != size:
         raise RuntimeError("Native edit size mismatch")
     return text_bytes(response)
