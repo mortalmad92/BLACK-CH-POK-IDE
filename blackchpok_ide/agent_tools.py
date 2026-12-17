@@ -1176,12 +1176,13 @@ class ToolRegistry:
                           "; no branch/index movement or publication.", details=details)
 
     def github_publish_candidate(self, branch: str, expected_head: str, files: list,
-                                 plan_sha256: str, message: str, commit: str, *, stop=None) -> ToolResult:
+                                 plan_sha256: str, message: str, commit: str, *,
+                                 base_revisions=None, stop=None) -> ToolResult:
         from . import git_repo
         try:
             details = git_repo.publish_selected_candidate(
                 self.root, branch, expected_head, files, plan_sha256, message, commit,
-                token=self.git_token, stop=stop)
+                token=self.git_token, base_revisions=base_revisions, stop=stop)
         except git_repo.GitCommitRefused as exc:
             return ToolResult(False, str(exc), Code.PERMISSION_DENIED.value,
                               details={"not_executed": True})
@@ -2212,6 +2213,11 @@ class ToolRegistry:
             self._command_approval.command = previous
 
     def _call(self, name: str, arguments: str | dict[str, Any]) -> ToolResult:
+        if name in {"git_create_commit", "github_publish_candidate"}:
+            # These names are discoverable for the runner, but a generic
+            # registry invocation cannot supply the durable task authority.
+            return ToolResult(False, "Git write requires the journalled agent dispatch.",
+                              Code.PERMISSION_DENIED.value, details={"not_executed": True})
         handler = self._handlers.get(name)
         if handler is None:
             return ToolResult(False, f"Невідомий інструмент: {name}", Code.UNKNOWN_TOOL.value)

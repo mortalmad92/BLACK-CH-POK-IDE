@@ -4535,6 +4535,51 @@ class AgentRunner:
         for artifact in verified:
             self._publish_project_artifact(artifact, emit=False)
 
+    def _publication_base_revisions(self, data: dict) -> dict | None:
+        """Prove a contiguous current-task edit chain from first preimages."""
+        try:
+            files = data["files"]
+            if type(files) is not list or not 1 <= len(files) <= 32:
+                return None
+            selected = {}
+            for row in files:
+                if type(row) is not dict or set(row) != {"path", "sha256"} or row["path"] in selected:
+                    return None
+                selected[row["path"]] = row["sha256"]
+            first, latest = {}, {}
+            for item in getattr(self, "_observations", ()) or ():
+                if getattr(item, "duplicate", False):
+                    continue
+                name = getattr(item, "name", "")
+                details = getattr(item, "details", None)
+                if name == "run_tool" and isinstance(details, dict):
+                    name = details.get("effective_tool")
+                if name not in {"write_file", "edit_file", "append_file", "delete_file"}:
+                    continue
+                if not isinstance(details, dict):
+                    return None
+                path = details.get("file_path")
+                if path not in selected:
+                    continue
+                if (getattr(item, "ok", False) is not True
+                        or details.get("change_verified") is not True
+                        or details.get("operation_replayed") is True):
+                    return None
+                if details.get("changed") is not True:
+                    continue
+                before, after = details.get("before_sha256"), details.get("after_sha256")
+                if (details.get("before_state") != "present" or details.get("after_state") != "present"
+                        or type(before) is not str or type(after) is not str
+                        or re.fullmatch(r"[0-9a-f]{64}", before) is None
+                        or re.fullmatch(r"[0-9a-f]{64}", after) is None
+                        or path in latest and latest[path] != before):
+                    return None
+                first.setdefault(path, before)
+                latest[path] = after
+            return first if latest == selected else None
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+
     def _publication_evidence_matches(self, data: dict) -> bool:
         """Only current-turn trusted file effects and revision-bound tests grant dispatch."""
         try:
@@ -4558,7 +4603,8 @@ class AgentRunner:
                     return False
             evidence = task_lifecycle.collect(getattr(self, "_observations", ()) or ())
             return (not evidence.unresolved and set(evidence.changed_paths) == set(selected)
-                    and evidence.isolated_tests_after_change > 0)
+                    and evidence.isolated_tests_after_change > 0
+                    and self._publication_base_revisions(data) is not None)
         except (KeyError, TypeError, ValueError, AttributeError):
             return False
 
@@ -4633,6 +4679,7 @@ class AgentRunner:
                 return ToolResult(False, "Expected exact candidate publication arguments.",
                                   tool_protocol.Code.INVALID_ARGUMENTS.value, details={"not_executed": True})
             return self.registry.github_publish_candidate(**data,
+                base_revisions=self._publication_base_revisions(data),
                 stop=lambda: self._cancel.is_set() or not self._turn_runtime_current())
         if name == "git_create_commit":
             if set(data) != {"branch", "expected_head", "files", "plan_sha256", "message"}:

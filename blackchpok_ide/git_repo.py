@@ -325,7 +325,8 @@ def _local_object_reader(folder: Path | str):
     def read(*args):
         try:
             result = subprocess.run(
-                ["git", "--no-replace-objects", "--literal-pathspecs", *args],
+                ["git", "--no-replace-objects", "--literal-pathspecs",
+                 "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", *args],
                 cwd=str(root), env=env, capture_output=True, timeout=LOCAL_TIMEOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.TimeoutExpired):
@@ -952,7 +953,7 @@ def _verify_remote_commit(target, expected_head, expected_tree, commit=None):
 
 
 def publish_selected_candidate(folder, branch, expected_head, files, plan_sha256, message,
-                               commit, *, token, stop=None):
+                               commit, *, token, base_revisions=None, stop=None):
     """Append exact selected bytes with GitHub's server-side expectedHeadOid CAS.
 
     No local ref/index changes, force push, branch creation, deletions, shell,
@@ -960,7 +961,7 @@ def publish_selected_candidate(folder, branch, expected_head, files, plan_sha256
     """
     import base64
     import hashlib
-    if not github_publish_available(folder, branch, token):
+    if type(token) is not str or not github_publish_available(folder, branch, token):
         raise GitCommitRefused("No exact GitHub publication grant or fine-grained credential.")
     if stop is not None and not callable(stop):
         raise GitCommitRefused("Invalid cancellation callback.")
@@ -978,6 +979,9 @@ def publish_selected_candidate(folder, branch, expected_head, files, plan_sha256
             raise GitCommitRefused("Exact approved GitHub origin mismatch.")
         candidate = _verify_commit_object(read, plan, commit, _candidate_message(message))
         approved_paths = _publish_paths()
+        if (type(base_revisions) is not dict
+                or set(base_revisions) != {row["path"] for row in plan["files"]}):
+            raise GitCommitRefused("Missing host-observed task preimages.")
         additions = []
         for row in plan["files"]:
             path = row["path"]
@@ -985,6 +989,13 @@ def publish_selected_candidate(folder, branch, expected_head, files, plan_sha256
                     or not any(path.startswith(entry) if entry.endswith("/") else path == entry
                                for entry in approved_paths)):
                 raise GitCommitRefused("Candidate contains a path or mode outside publication grant.")
+            before_size = read("cat-file", "-s", row["base_blob"]).strip()
+            if not before_size.isdigit() or len(before_size) > 5 or int(before_size) > 65536:
+                raise GitCommitRefused("Base blob exceeds verified preimage budget.")
+            before = read("cat-file", "blob", row["base_blob"])
+            if (len(before) != int(before_size)
+                    or hashlib.sha256(before).hexdigest() != base_revisions[path]):
+                raise GitCommitRefused("Task began on dirty source or its preimage is unavailable; no publication.")
             raw = read("cat-file", "blob", row["candidate_blob"])
             if len(raw) != row["size"] or hashlib.sha256(raw).hexdigest() != row["sha256"]:
                 raise GitCommitRefused("Candidate bytes could not be verified.")

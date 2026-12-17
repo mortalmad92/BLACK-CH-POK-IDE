@@ -350,16 +350,19 @@ class AgentRuntimeTests(unittest.TestCase):
         from blackchpok_ide import git_repo
         head, candidate, tree, remote = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
         branch, repo = "refs/heads/STABLE", "owner/project"
-        raw = b"x = 2\n"
+        raw, base_raw = b"x = 2\n", b"x = 1\n"
         digest = hashlib.sha256(raw).hexdigest()
+        base_revisions = {"src/a.py": hashlib.sha256(base_raw).hexdigest()}
         files = [{"path": "src/a.py", "sha256": digest}]
         plan = {"files": [{"path": "src/a.py", "sha256": digest, "mode": "100644",
-                           "candidate_blob": "e" * 40, "size": len(raw)}]}
+                           "base_blob": "1" * 40, "candidate_blob": "e" * 40, "size": len(raw)}]}
         def read(*args):
             if args[0] == "config":
                 return b"https://github.com/owner/project.git"
+            if args[:2] == ("cat-file", "-s"):
+                return str(len(base_raw)).encode("ascii")
             if args[0] == "cat-file":
-                return raw
+                return base_raw if args[-1] == "1" * 40 else raw
             raise AssertionError(args)
         def target(oid):
             return {"oid": oid, "tree": {"oid": tree},
@@ -385,7 +388,7 @@ class AgentRuntimeTests(unittest.TestCase):
              patch.object(git_repo, "_verify_commit_object", return_value={"git_tree": tree}), \
              patch.object(git_repo, "_github_graphql", side_effect=transport) as graphql:
             token = "github_pat_" + "X" * 30
-            result = git_repo.publish_selected_candidate(*args, token=token)
+            result = git_repo.publish_selected_candidate(*args, token=token, base_revisions=base_revisions)
             self.assertEqual(result["git_remote_commit"], remote)
             self.assertTrue(result["git_publication_verified"])
             self.assertEqual(graphql.call_count, 3)
@@ -393,16 +396,20 @@ class AgentRuntimeTests(unittest.TestCase):
             graphql.side_effect = None
             graphql.return_value = branch_data(remote)
             with self.assertRaises(git_repo.GitCommitRefused):
-                git_repo.publish_selected_candidate(*args, token=token)
+                git_repo.publish_selected_candidate(*args, token=token, base_revisions=base_revisions)
             self.assertEqual(graphql.call_count, 1)
             graphql.reset_mock()
             with patch.object(git_repo, "_GITHUB_PUBLISH_CONFIG", (str(self.root), repo, branch, "other/")):
                 with self.assertRaises(git_repo.GitCommitRefused):
-                    git_repo.publish_selected_candidate(*args, token=token)
+                    git_repo.publish_selected_candidate(*args, token=token, base_revisions=base_revisions)
+            graphql.assert_not_called()
+            with self.assertRaises(git_repo.GitCommitRefused):
+                git_repo.publish_selected_candidate(*args, token=token,
+                    base_revisions={"src/a.py": "0" * 64})
             graphql.assert_not_called()
             graphql.side_effect = [branch_data(head), git_repo.GitError("lost response")]
             with self.assertRaises(git_repo.GitError) as error:
-                git_repo.publish_selected_candidate(*args, token=token)
+                git_repo.publish_selected_candidate(*args, token=token, base_revisions=base_revisions)
             self.assertNotIsInstance(error.exception, git_repo.GitCommitRefused)
             self.assertEqual(graphql.call_count, 2)
 

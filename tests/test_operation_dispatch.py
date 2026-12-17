@@ -279,6 +279,41 @@ class OperationDispatchTests(unittest.TestCase):
                     self.assertFalse(self.runner.call_tool("github_publish_candidate", args).ok)
                 publish.assert_called_once()
 
+    def test_publication_preimages_require_contiguous_owned_mutations_and_fresh_tests(self):
+        from blackchpok_ide.project_results import FileArtifact
+        before, middle, after = "a" * 64, "b" * 64, "c" * 64
+        path = "a.py"
+        args = {"files": [{"path": path, "sha256": after}]}
+        self.runner._project_artifacts = {path: FileArtifact(
+            path, "present", after, 10, "changed", "passed", "current", "present", middle)}
+        def change(first, last):
+            return SimpleNamespace(name="edit_file", arguments={"path": path, "revision": first},
+                ok=True, code="ok", details={"file_path": path, "changed_path": path,
+                    "change_verified": True, "changed": True, "before_state": "present",
+                    "after_state": "present", "before_sha256": first, "after_sha256": last})
+        test = SimpleNamespace(name="isolated_python_tests", arguments={}, ok=True, code="ok",
+            details={"isolated": True, "snapshot_current": True, "exit_code": 0,
+                     "test_file": "test_a.py", "snapshot_sha256": {path: after, "test_a.py": "d" * 64}})
+        self.runner._observations = [change(before, middle), change(middle, after), test]
+        self.assertEqual(self.runner._publication_base_revisions(args), {path: before})
+        self.assertTrue(self.runner._publication_evidence_matches(args))
+        self.runner._observations = [change(before, middle), change("f" * 64, after), test]
+        self.assertIsNone(self.runner._publication_base_revisions(args))
+        self.assertFalse(self.runner._publication_evidence_matches(args))
+        self.runner._observations = [change(before, middle), test, change(middle, after)]
+        self.assertFalse(self.runner._publication_evidence_matches(args))
+
+    def test_direct_registry_cannot_bypass_git_write_journal(self):
+        from blackchpok_ide import git_repo
+        with patch.object(git_repo, "create_selected_commit") as create, \
+             patch.object(git_repo, "publish_selected_candidate") as publish:
+            for name in ("git_create_commit", "github_publish_candidate"):
+                result = self.runner.registry.call(name, {})
+                self.assertFalse(result.ok)
+                self.assertEqual(result.code, "permission_denied")
+            create.assert_not_called()
+            publish.assert_not_called()
+
     def test_unattended_full_alias_cannot_write_outside_workspace(self):
         self.runner._operation_context = replace(self.context, unattended=True)
         self.runner.permission_mode = "unrestricted"
