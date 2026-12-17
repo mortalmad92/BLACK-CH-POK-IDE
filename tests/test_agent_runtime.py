@@ -725,6 +725,53 @@ class AgentRuntimeTests(unittest.TestCase):
             env_setup._managed_install_source(self.root.resolve(), "fixture", row, data, lambda: False)
         self.assertEqual(target.read_text(encoding="utf-8"), "value = 2\n")
 
+    def test_managed_library_cache_reuses_offline_and_denies_tampering(self):
+        from unittest.mock import Mock, patch
+        from blackchpok_ide import env_setup
+        import hashlib
+        import io
+        import tempfile
+        import zipfile
+        raw = io.BytesIO()
+        with zipfile.ZipFile(raw, "w") as archive:
+            archive.writestr("packaging/__init__.py", "value = 1\n")
+            archive.writestr("packaging-1.0.dist-info/METADATA",
+                             "Name: packaging\nVersion: 1.0\nLicense-Expression: MIT\n")
+            archive.writestr("packaging-1.0.dist-info/WHEEL",
+                             "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+            archive.writestr("packaging-1.0.dist-info/licenses/LICENSE", "MIT license fixture")
+        data = raw.getvalue()
+        row = ("1.0", "MIT", "packaging-1.0-py3-none-any.whl",
+               hashlib.sha256(data).hexdigest(), "https://files.pythonhosted.org/fixture")
+        with tempfile.TemporaryDirectory() as folder:
+            from pathlib import Path
+            store = Path(folder).resolve()
+            with patch.object(env_setup, "_analyzer_store", return_value=store), \
+                    patch.dict(env_setup._MANAGED_WHEELS, {"packaging": row}):
+                downloader = Mock(return_value=data)
+                install = lambda **kw: env_setup.install_managed_library(
+                    "packaging", self.root, download=downloader, **kw)
+                self.assertTrue(install().ok)
+                cache = next(store.glob("*.wheel-cache"))
+                self.assertEqual(cache.read_bytes(), data)
+                downloader.assert_called_once()
+                downloader.side_effect = OSError("offline")
+                self.assertTrue(install().ok)
+                self.assertFalse(install(stop=lambda: True).ok)
+                downloader.assert_called_once()
+
+                slot = store / ("packaging-1.0-" + row[3])
+                target = slot / "packaging" / "__init__.py"
+                target.write_bytes(b"value = 2\n")
+                self.assertFalse(install().ok)
+                self.assertEqual(target.read_bytes(), b"value = 2\n")
+                target.write_bytes(b"value = 1\n")
+                cache.write_bytes(b"tampered")
+                self.assertFalse(install().ok)
+                self.assertEqual(cache.read_bytes(), b"tampered")
+                self.assertEqual(target.read_bytes(), b"value = 1\n")
+                downloader.assert_called_once()
+
     def test_workspace_boundary(self):
         errors = workspace_diagnostics(self.root, ["../outside.py"])
         self.assertEqual(len(errors), 1)

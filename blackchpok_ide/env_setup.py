@@ -1021,9 +1021,13 @@ def _managed_install_source(store, name, row, raw, stop):
         expected = set(files)
         actual = set()
         for folder, dirs, names in os.walk(slot, followlinks=False):
+            if stop():
+                raise PermissionError("managed install canceled")
             for item in dirs:
                 checked_skill_path(Path(folder) / item, store)
             for item in names:
+                if stop():
+                    raise PermissionError("managed install canceled")
                 path = Path(folder) / item
                 rel = path.relative_to(slot).as_posix()
                 if rel not in files or read_bounded_bytes(path, store, limit=_MANAGED_LIMIT) != files[rel]:
@@ -1050,6 +1054,46 @@ def _managed_install_source(store, name, row, raw, stop):
     return "installed-isolated"
 
 
+def _managed_install_cached(store, name, row, stop, download):
+    """Reuse only the exact pinned wheel; re-review it and the installed slot."""
+    import hashlib
+    from .skill_security import read_bounded_bytes
+
+    cache = store / (name + "-" + row[0] + "-" + row[3] + ".wheel-cache")
+    if stop():
+        raise PermissionError("managed install canceled")
+    cached = cache.exists() or cache.is_symlink()
+    if cached:
+        raw = read_bounded_bytes(cache, store, limit=_MANAGED_LIMIT)
+    else:
+        raw = download(row, stop)
+    if (type(raw) is not bytes or len(raw) > _MANAGED_LIMIT
+            or hashlib.sha256(raw).hexdigest() != row[3] or stop()):
+        raise PermissionError("managed wheel cache rejected")
+
+    state = _managed_install_source(store, name, row, raw, stop)
+    if stop():
+        raise PermissionError("managed install canceled")
+    if not cached:
+        # Cache only after the original wheel and installed inventory pass
+        # admission. No executable suffix, import, or overwrite.
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=store, prefix=".wheel-pending-",
+                                             delete=False) as stream:
+                temporary = Path(stream.name)
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if stop():
+                raise PermissionError("managed install canceled")
+            os.link(temporary, cache)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+    return state
+
+
 def install_managed_library(name, workspace, *, stop=lambda: False, download=None):
     """Host-owned, exact catalog install; no arbitrary installer command."""
     if type(name) is not str or name not in _MANAGED_FLAGS:
@@ -1063,8 +1107,8 @@ def install_managed_library(name, workspace, *, stop=lambda: False, download=Non
             return StepResult(name, False, "Guardian: workspace overlaps managed store.")
         if name in _MANAGED_WHEELS:
             row = _MANAGED_WHEELS[name]
-            raw = (download or _managed_wheel_download)(row, stop)
-            state = _managed_install_source(store, name, row, raw, stop)
+            state = _managed_install_cached(store, name, row, stop,
+                                            download or _managed_wheel_download)
             return StepResult(name, True, name + " " + row[0] + ": " + state +
                               "; not imported into IDE or activated in project.")
         rows = _analyzer_rows(name)
