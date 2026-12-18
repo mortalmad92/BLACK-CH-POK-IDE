@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T02:14:48Z",
-  "last_code_sha": "cc5132ba55a2925d1160a7ec0940fe177b0142ee",
+  "updated_at": "2026-12-18T08:40:53Z",
+  "last_code_sha": "b41b32a9ba3efd3030cc49640dd8da1e950f7fca",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5479,6 +5479,83 @@
       "summary": "0579c44 + cc5132b: Free AI ranks five synthetic defect categories only, no file text or paths sent. Local static checks and bounded retries apply to drafts, including previously saved parts. Live BlockRun Nemotron-3-super-120b ranking observed and durable_io.py retried for unsafe, platform and panic findings. GPU fallback loaded 32 layers after repeated 512-token contexts. Scalar plan rejected in this run, Python fallback retained. 106 targeted tests passed. No independent semantic validation, full soak or CI acceptance.",
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/cc5132ba55a2925d1160a7ec0940fe177b0142ee"
+    },
+    {
+      "id": "rust-repair-b41b32a",
+      "kind": "implementation",
+      "subject_sha": "b41b32a9ba3efd3030cc49640dd8da1e950f7fca",
+      "subject_tree_sha": "9bc70f6f4d03b0e114e3ec243d434e949b91cf56",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python 3.12, Rust 1.85.1, RTX 3060, Qwen2.5 14B Q4_K_M",
+      "outcome": "recorded",
+      "skips": 1,
+      "observed_at": "2026-12-18T08:40:53Z",
+      "summary": "STABLE ffd0265 Rust-specific hash-bound compiler spans via shared Point Edit, 31f0667 Paeth decoder parity + CI, 05043f1 canonical test roots, b41b32a configured GPU offload display. Shared diagnostic routing pending generalization. Historical 16 matching hashes, 1 compiled, 11/15 failures include path resolution. Synthetic E0308 Qwen repair via Rust passed 7 bounded cases, 12.05 tok/s. Discovery 3/5 searches, 8 documents, Kilo verified, zero new admissions. Windows line edit p50 10.57x/6.52x at 64KB/8MB, other six slower (0.77-0.92x). No acceptance or new integration.",
+      "checks": [
+        {
+          "name": "Migration, PCMM, Guardian, sandbox and Point Edit",
+          "platform": "Windows",
+          "tests": 386,
+          "skips": 1
+        },
+        {
+          "name": "Cargo release",
+          "platform": "Windows",
+          "tests": 11,
+          "skips": 0
+        },
+        {
+          "name": "Native adapter",
+          "platform": "Windows",
+          "tests": 17,
+          "skips": 0
+        },
+        {
+          "name": "Point Edit differential",
+          "platform": "Windows",
+          "tests": 7489,
+          "skips": 0
+        },
+        {
+          "name": "Paeth frame differential",
+          "platform": "Windows",
+          "tests": 6,
+          "skips": 0
+        }
+      ],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b41b32a9ba3efd3030cc49640dd8da1e950f7fca"
+    },
+    {
+      "id": "ci-migration-b41b32a",
+      "kind": "ci",
+      "subject_sha": "b41b32a9ba3efd3030cc49640dd8da1e950f7fca",
+      "subject_tree_sha": "9bc70f6f4d03b0e114e3ec243d434e949b91cf56",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "environment": "GitHub hosted Rust Point Edit candidate",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T08:40:53Z",
+      "summary": "Windows and Linux passed, macOS pending. Targeted STABLE workflow only.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50258823656"
     }
   ],
   "requirements": [
@@ -7435,8 +7512,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Check bounded retry outcomes and full queue, validate module semantics independently before activation. Monitor CI, reconcile moved main. Classify each migration improvement for shared reuse or mode-specific adapter; verify inheritance through existing agent and task-queue paths. Preserve all admitted external APIs as tools of local AI, not migration-exclusive providers.",
-      "blocker": "Exact GitHub CI unavailable at check. Full desktop soak and cross-platform acceptance pending. Drafts remain inert and review-only.",
+      "next_action": "Recheck failed drafts in approved Guardian with primary locations, verify targeted repair through full metadata and functional gates. Check bounded retry outcomes and full queue, validate module semantics independently before activation. Monitor CI, reconcile moved main. Classify each migration improvement for shared reuse or mode-specific adapter; verify inheritance through existing agent and task-queue paths. Preserve all admitted external APIs as tools of local AI, not migration-exclusive providers.",
+      "blocker": "Guardian Rust approval configuration absent in this session (isolation-unavailable). Historical receipts have no primary positions. Physical soak, full functional coverage, mixed benchmark regressions and a moved main still block acceptance.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -7473,7 +7550,9 @@
         "rust-local-gpu-dcb4724",
         "rust-overnight-ccd3fc2",
         "rust-files-cc2e5e7",
-        "rust-review-cc5132b"
+        "rust-review-cc5132b",
+        "rust-repair-b41b32a",
+        "ci-migration-b41b32a"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7516,7 +7595,9 @@
         "blackchpok_ide/autonomous.py",
         "blackchpok_ide/autonomous_migration.py",
         "blackchpok_ide/native/api.py",
-        "tests/test_autonomous_continuous.py"
+        "tests/test_autonomous_continuous.py",
+        "blackchpok_ide/migration_monitor.py",
+        "blackchpok_ide/autonomous_panel.py"
       ]
     }
   ],
@@ -7865,7 +7946,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "cc5132ba55a2925d1160a7ec0940fe177b0142ee",
+    "expected_ref": "b41b32a9ba3efd3030cc49640dd8da1e950f7fca",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -8288,17 +8369,16 @@
     "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "18aa7dcb3e2cb684e91be16cd2b8845210262a1d",
-    "observed_at": "2026-12-17T22:44:49Z",
-    "successful_jobs": 8,
+    "subject_sha": "b41b32a9ba3efd3030cc49640dd8da1e950f7fca",
+    "observed_at": "2026-12-18T08:40:53Z",
+    "successful_jobs": 2,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
     "pending_jobs": 1,
     "evidence_ids": [
-      "ci-point-baseline-18aa7dc",
-      "ci-point-full-18aa7dc"
+      "ci-migration-b41b32a"
     ],
-    "note": "Agent runtime run 50173306704: eight successful, macOS Point Edit queued. New optimized code f4b477f run 50176029656 pending; local exact core tests passed separately."
+    "note": "Targeted migration workflow only. No isolated main acceptance."
   },
   "rolling_component": {
     "id": "workspace-authoritative-settings",
