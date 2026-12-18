@@ -541,6 +541,30 @@ class SweepProgressTests(unittest.TestCase):
 
 
 class StagedArtifactAuditTests(unittest.TestCase):
+    def test_cargo_failures_are_counted_only_for_matching_artifacts(self):
+        import hashlib
+        from blackchpok_ide.autonomous_migration import audit_staged_outputs
+        source = "fn f() {}"
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root / "fixture"
+            folder.mkdir()
+            (folder / "module.rs.txt").write_text(source, encoding="utf8")
+            cargo = {"state": "failed", "sha256": digest, "target": "linux-cargo-container",
+                     "compiler": "1.85.1", "profile": "a"*64, "image": "sha256:"+"b"*64}
+            item = {"folder": "fixture", "ai_status": "review_only", "module_sha256": digest,
+                    "compile_receipt": {"state": "failed", "sha256": digest, "codes": ["E0432"]},
+                    "cargo_receipt": cargo}
+            report = {"items": [item]}
+            (folder / "cargo-receipt.json").write_text(json.dumps(cargo), encoding="utf8")
+            counts = audit_staged_outputs(report, root)
+            self.assertEqual(counts["verified_cargo_failed"], 1)
+            self.assertEqual(counts["verified_cargo_eligible"], 1)
+            self.assertEqual(counts["verified_cargo_checked"], 0)
+            (folder / "cargo-receipt.json").write_text("{}", encoding="utf8")
+            self.assertEqual(audit_staged_outputs(report, root)["verified_cargo_failed"], 0)
+
     def test_report_cannot_count_nonexistent_or_changed_rust_output(self):
         import hashlib
         from blackchpok_ide.autonomous_migration import audit_staged_outputs, queue_progress

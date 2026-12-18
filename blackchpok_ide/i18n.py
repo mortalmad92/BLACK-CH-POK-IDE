@@ -1050,7 +1050,8 @@ _STRINGS.update({
 
 _STRINGS.update({
   "rust.model.open_log": {"uk": "Відкрити журнал · LIVE", "en": "Open log · LIVE"},
-  "rust.dependency_stats": {"uk": "Cargo із залежностями (окремо): {cargo} · Транспільовано та META: {transpiled}", "en": "Cargo with dependencies (separate): {cargo} · Transpiled and META: {transpiled}"},
+  "rust.dependency_stats": {"uk": "Cargo успішно (окремо): {cargo} · Транспільовано та META: {transpiled}", "en": "Cargo passed (separate): {cargo} · Transpiled and META: {transpiled}"},
+  "rust.cargo_outcomes": {"uk": "Cargo: потребують перевірки {eligible} · помилки {failed} · блок {blocked} · скасовано {cancelled}", "en": "Cargo: eligible {eligible} · failed {failed} · blocked {blocked} · cancelled {cancelled}"},
   "rust.model.copy_debug": {"uk": "Копіювати для відладки", "en": "Copy debug report"},
   "rust.model.debug_copied": {"uk": "Діагностику скопійовано. Можна вставити в чат.", "en": "Diagnostics copied. Ready to paste into chat."},
   "rust.model.debug_copy_failed": {"uk": "Не вдалося скопіювати діагностику", "en": "Could not copy diagnostics"},

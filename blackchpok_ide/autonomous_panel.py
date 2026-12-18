@@ -157,6 +157,12 @@ class MigrationProgress(tk.Frame):
             if "verified_cargo_checked" in data:
                 summary += "\n" + i18n.tr("rust.dependency_stats",
                     cargo=data["verified_cargo_checked"], transpiled=data.get("verified_transpiled", 0))
+            if "verified_cargo_eligible" in data:
+                summary += "\n" + i18n.tr("rust.cargo_outcomes",
+                    eligible=data["verified_cargo_eligible"],
+                    failed=data.get("verified_cargo_failed", 0),
+                    blocked=data.get("verified_cargo_blocked", 0),
+                    cancelled=data.get("verified_cargo_cancelled", 0))
             if "integrated_modules" in data:
                 summary += "\n" + i18n.tr("rust.integrated_modules", count=data["integrated_modules"], total=data["total"])
             if "quality_locked" in data:

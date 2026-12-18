@@ -1442,6 +1442,20 @@ class MigrationEfficiencyTests(unittest.TestCase):
 
 
 class FocusedCompilerRepairTests(unittest.TestCase):
+    def test_dependency_feedback_uses_only_shared_metadata_locations(self):
+        meta = {"codes": ["E0432", "E0308"], "locations": [
+            {"code": "E0432", "line": 1, "column": 1},
+            {"code": "E0308", "line": 4, "column": 1}]}
+        parts = ["fn a() {\n}", "fn b() {\n}", "fn c() {}"]
+        evidence = nightly.repair_location_evidence(meta, ["E0308"])
+        self.assertEqual(nightly.compiler_repair_focus(evidence, parts), {2})
+        self.assertEqual(len(meta["locations"]), 2)
+        evidence = nightly.repair_location_evidence(meta, ["E0412"])
+        self.assertEqual(evidence["locations"], [])
+        self.assertEqual(nightly.compiler_repair_focus(evidence, parts), set())
+        self.assertIn("placeholder", nightly.compiler_hints(["E0412"]))
+        self.assertIn("Guardian", nightly.compiler_hints(["E0133"]))
+
     def test_locations_target_only_affected_part(self):
         parts = ["fn a() {\n}", "fn b() {\n}", "fn c() {}"]
         receipt = {"codes": ["E0308"], "locations": [

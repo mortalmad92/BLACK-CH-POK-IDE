@@ -167,7 +167,9 @@ def audit_staged_outputs(report, staging):
               "artifact_missing": 0, "artifact_files": 0, "artifact_bytes": 0,
               "quality_locked": 0, "quality_functional_passed": 0,
               "quality_functional_failed": 0, "quality_not_covered": 0,
-              "quality_conflicts": 0, "verified_cargo_checked": 0, "verified_transpiled": 0}
+              "quality_conflicts": 0, "verified_cargo_checked": 0, "verified_transpiled": 0,
+              "verified_cargo_failed": 0, "verified_cargo_blocked": 0,
+              "verified_cargo_eligible": 0, "verified_cargo_cancelled": 0}
     def verify(path, expected):
         if (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)
                 or not path.is_relative_to(staging)
@@ -214,10 +216,15 @@ def audit_staged_outputs(report, staging):
                 if (item.get("producer") in ("native-ast", "py2many", "depyler")
                         and receipt.get("sha256") == digest and receipt.get("state") == "compiled"):
                     counts["verified_transpiled"] += 1
+                if (receipt.get("sha256") == digest and receipt.get("state") == "failed"
+                        and any(code in ("E0432", "E0433", "E0463", "E0583")
+                                for code in receipt.get("codes", []))):
+                    counts["verified_cargo_eligible"] += 1
                 cargo = item.get("cargo_receipt", {})
-                if (isinstance(cargo, dict) and cargo.get("state") == "compiled"
+                if (isinstance(cargo, dict) and cargo.get("state") in ("compiled", "failed", "blocked", "cancelled")
                         and cargo.get("target") == "linux-cargo-container"
-                        and cargo.get("compiler") == "1.85.1" and cargo.get("sha256") == digest
+                        and (cargo.get("compiler") == "1.85.1" or cargo.get("state") in ("blocked", "cancelled"))
+                        and cargo.get("sha256") == digest
                         and re.fullmatch(r"[a-f0-9]{64}", str(cargo.get("profile", "")))
                         and re.fullmatch(r"sha256:[a-f0-9]{64}", str(cargo.get("image", "")))):
                     try:
@@ -226,7 +233,9 @@ def audit_staged_outputs(report, staging):
                             with cargo_path.open("rb") as stream:
                                 persisted = json.loads(stream.read(16385))
                             if persisted == cargo:
-                                counts["verified_cargo_checked"] += 1
+                                key = {"compiled": "verified_cargo_checked", "failed": "verified_cargo_failed",
+                                       "blocked": "verified_cargo_blocked", "cancelled": "verified_cargo_cancelled"}[cargo["state"]]
+                                counts[key] += 1
                     except (OSError, ValueError, TypeError, RecursionError):
                         pass
                 if item.get("quality_locked"):

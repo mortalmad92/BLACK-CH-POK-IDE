@@ -877,6 +877,16 @@ def compiler_hints(codes):
         hints.append("Check generated signatures, argument types, return types and trait bounds.")
     if codes & {"E0015", "E0493"}:
         hints.append("Avoid dynamic collections or owned strings in const/static initializers; use immutable tables or safe runtime initialization.")
+    if codes & {"E0412", "E0425"}:
+        hints.append("Resolve missing types and values from pinned dependency signatures and explicit inputs; never invent placeholder definitions.")
+    if codes & {"E0063", "E0560", "E0609"}:
+        hints.append("Match real struct fields and constructors; do not drop required fields or invent attributes.")
+    if "E0106" in codes:
+        hints.append("Express valid borrow lifetimes or use owned data where the original contract permits.")
+    if "E0107" in codes:
+        hints.append("Match the actual number of generic parameters in the type or method declaration.")
+    if "E0133" in codes:
+        hints.append("Keep the reviewed Python or safe Rust boundary for privileged or FFI operations; never introduce unsafe or weaken Guardian.")
     if "E0119" in codes:
         hints.append("Reconcile conflicting implementations without deleting required behavior.")
     if codes & {"E0583", "E0463"}:
@@ -915,6 +925,21 @@ def compiler_repair_focus(receipt, prior_parts):
     return targets if len(targets) < len(prior_parts) else set()
 
 
+def repair_location_evidence(metadata, dependency_codes):
+    """Only reuse existing META positions for shared codes, never invent Cargo spans."""
+    if not dependency_codes:
+        return metadata
+    from blackchpok_ide.guardian_sandbox import rust_diagnostic_locations
+    locations = rust_diagnostic_locations(metadata.get("locations", []))
+    # Truncated or incomplete META positions cannot establish a focused trial.
+    if len(locations) >= 16:
+        return {"codes": dependency_codes, "locations": []}
+    retained = [loc for loc in locations if loc["code"] in dependency_codes]
+    if not set(dependency_codes).issubset({loc["code"] for loc in retained}):
+        retained = []
+    return {"codes": dependency_codes, "locations": retained}
+
+
 def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, sweep, *, mesh=None, raw=None):
     """Bounded compiler-guided trial. Keep the previous draft on any failed trial."""
     receipt = item.get("compile_receipt", {})
@@ -932,6 +957,7 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
     dependency_codes = dependency_diagnostic_codes(item)
     if dependency_codes:
         codes = dependency_codes
+    location_evidence = repair_location_evidence(receipt, dependency_codes)
     allow_dependency = receipt.get("state") == "failed"
     archive = Path(tempfile.mkdtemp(prefix=folder.name + "-recovery-", dir=folder.parent))
     trial = archive / "trial"
@@ -946,10 +972,10 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
         prior_parts = [read_staged_text(folder / f"part-{index:04d}" / "reviewed.rs.txt", MAX_DRAFT * 4)
                        for index in range(1, len(parts) + 1)]
         focus = set()
-        if (not functional_failed and not dependency_codes
+        if (not functional_failed
                 and item.get("focused_repair_sha256") != receipt.get("sha256")
                 and "\n\n".join(prior_parts) == old):
-            focus = compiler_repair_focus(receipt, prior_parts)
+            focus = compiler_repair_focus(location_evidence, prior_parts)
         preserved = {}
         if focus:
             # Revalidate every retained part against the pinned Python input
@@ -986,9 +1012,9 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
                 write_verified_rust(directory / "best-draft.rs.txt", prior)
         candidate = {key: item[key] for key in ("path", "function", "folder",
                      "source_sha256", "revision", "retry_round", "status") if key in item}
-        if not functional_failed and not dependency_codes and "\n\n".join(prior_parts) == old:
+        if not functional_failed and "\n\n".join(prior_parts) == old:
             from blackchpok_ide.guardian_sandbox import rust_diagnostic_locations
-            locations = rust_diagnostic_locations(receipt.get("locations", []))
+            locations = rust_diagnostic_locations(location_evidence.get("locations", []))
             start = 1
             for index, prior in enumerate(prior_parts, 1):
                 end = start + prior.count("\n")
@@ -999,7 +1025,7 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
                         "sha256": hashlib.sha256(prior.encode()).hexdigest(), "errors": local_errors}
                 start = end + 2
         candidate.update(accepted=False, compiler_feedback=codes, functional_feedback=functional_failed,
-                         compiler_locations=[] if dependency_codes else receipt.get("locations", []))
+                         compiler_locations=location_evidence.get("locations", []))
         # Only the original proven-public Python part may go to peers;
         # the failed Rust draft and compiler feedback remain local.
         context_keys = ("context_rag_hits", "context_memory_hits", "context_dependency_hits")
