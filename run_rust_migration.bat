@@ -10,5 +10,5 @@ echo [Migration] Compile Rust modules
 cargo +1.85.1 build --locked --offline --release
 if errorlevel 1 exit /b 1
 echo [Migration] Launch IDE with explicitly hashed local native artifact
-powershell.exe -NoLogo -NoProfile -Command "$ErrorActionPreference='Stop'; $hash=(Get-FileHash '.\target\release\blackchpok_point_edit.dll' -Algorithm SHA256).Hash.ToLower(); & '.\run_ide.bat' --rust-point-edit $hash; exit $LASTEXITCODE"
+powershell.exe -NoLogo -NoProfile -Command "$ErrorActionPreference='Stop'; $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes('.\target\release\blackchpok_point_edit.dll'))).Replace('-','').ToLowerInvariant(); & '.\run_ide.bat' --rust-point-edit $hash; exit $LASTEXITCODE"
 exit /b %ERRORLEVEL%

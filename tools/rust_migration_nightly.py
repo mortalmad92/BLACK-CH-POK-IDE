@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Start with computation-heavy, non-security modules. Avoid credentials,
 # Guardian, chain, user files, settings, executable scripts and network code.
 MODULES = (
+    "blackchpok_ide/layout.py",
     "blackchpok_ide/multiscale.py",
     "blackchpok_ide/context_budget.py",
     "blackchpok_ide/context_stats.py",
@@ -96,6 +97,8 @@ def discover(read):
                 counts[n.name] = counts.get(n.name, 0) + 1
         for n in tree.body:
             if not isinstance(n, ast.FunctionDef) or counts[n.name] != 1:
+                continue
+            if path == "blackchpok_ide/layout.py" and n.name != "clamp":
                 continue
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n.name):
                 continue

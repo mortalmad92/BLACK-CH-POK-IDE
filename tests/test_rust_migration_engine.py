@@ -4,6 +4,17 @@ from tools.rust_migration_engine import generate
 
 
 class MigrationEngineTests(unittest.TestCase):
+    def test_layout_clamp_is_staged_with_reversed_bounds_handled(self):
+        from tools.rust_migration_nightly import discover
+        root = Path(__file__).resolve().parents[1]
+        tasks = discover(lambda path: (root / path).read_bytes())
+        raw, = [data for path, data, name, _ in tasks
+                if path == "blackchpok_ide/layout.py" and name == "clamp"]
+        rust, manifest = generate(raw, ["clamp"])
+        self.assertIn("let py_high = if py_high < py_low { py_low } else { py_high };", rust)
+        self.assertIn("i64::max(py_low, i64::min(py_value, py_high))", rust)
+        self.assertFalse(manifest["accepted"])
+
     def test_real_generated_paeth_matches_checked_in_candidate(self):
         root = Path(__file__).resolve().parents[1]
         rust, manifest = generate((root / "blackchpok_ide/multiscale.py").read_bytes(), ["_paeth"])

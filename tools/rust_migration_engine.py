@@ -50,6 +50,12 @@ class Generator:
         if isinstance(n, ast.IfExp):
             return f"(if {self.condition(n.test)} {{ {self.expr(n.body)} }} else {{ {self.expr(n.orelse)} }})"
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and not n.keywords:
+            if n.func.id not in self.names and n.func.id not in self.params:
+                if n.func.id in ("min", "max") and len(n.args) == 2:
+                    return f"i64::{n.func.id}({self.expr(n.args[0])}, {self.expr(n.args[1])})"
+                if (n.func.id == "int" and len(n.args) == 1 and isinstance(n.args[0], ast.Name)
+                        and n.args[0].id in self.params):
+                    return self.expr(n.args[0])
             if n.func.id == "abs" and len(n.args) == 1 and "abs" not in self.names:
                 return f"({self.expr(n.args[0])}).checked_abs().expect(\"candidate integer overflow\")"
             if n.func.id in self.names:
@@ -85,6 +91,17 @@ class Generator:
                 result.append(f"{pad}let {self.pattern(target)} = {self.expr(n.value)};")
                 seen.update(names)
             elif isinstance(n, ast.If):
+                # A single conditional update of an existing integer can
+                # shadow its old binding after evaluating both RHS scopes.
+                if not n.orelse and len(n.body) == 1 and isinstance(n.body[0], ast.Assign):
+                    update = n.body[0]
+                    if len(update.targets) == 1 and isinstance(update.targets[0], ast.Name):
+                        name = update.targets[0].id
+                        if name in self.params:
+                            var = ident(name)
+                            result.append(f"{pad}let {var} = if {self.condition(n.test)} {{ "
+                                          f"{self.expr(update.value)} }} else {{ {var} }};")
+                            continue
                 result.append(f"{pad}if {self.condition(n.test)} {{")
                 result.extend(self.body(n.body, depth + 1, set(seen)))
                 if n.orelse:
@@ -108,6 +125,7 @@ class Generator:
             raise ValueError("only int parameters supported")
         if not isinstance(n.returns, ast.Name) or n.returns.id != "int":
             raise ValueError("only int return supported")
+        self.params = {x.arg for x in args.args}
         params = ", ".join(f"{ident(x.arg)}: i64" for x in args.args)
         return "\n".join([f"pub fn {ident(n.name)}({params}) -> i64 {{",
                           *self.body(n.body, 1, {x.arg for x in args.args}), "}"])
