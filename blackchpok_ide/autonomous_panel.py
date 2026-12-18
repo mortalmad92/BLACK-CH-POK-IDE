@@ -75,8 +75,18 @@ class MigrationProgress(tk.Frame):
         self.fill = tk.Frame(track, bg=theme.SUCCESS)
         self.current = label(2, 0, theme.FG, 9)
         self.stats = label(3, 0, theme.FG_DIM, 8)
+        self.staging_path = ""
+        self.copy_staging = tk.Button(self, text=i18n.tr("rust.copy_staging"),
+                                      command=self._copy_staging, bg=theme.BG_CARD,
+                                      fg=theme.FG, relief="flat", font=theme.font(8))
+        self.copy_staging.grid(row=4, column=0, columnspan=2, sticky="ew")
         self.bind("<Configure>", self._resize)
         self.display(None)
+
+    def _copy_staging(self):
+        if self.staging_path:
+            self.clipboard_clear()
+            self.clipboard_append(self.staging_path)
 
     def _resize(self, event):
         for widget in (self.current, self.stats):
@@ -101,6 +111,12 @@ class MigrationProgress(tk.Frame):
             summary += "\n" + i18n.tr("rust.compile_stats", **data)
             summary += "\n" + i18n.tr("rust.point_stats", count=data.get("point_repairs", 0),
                                          blocked=data.get("isolation_blocked", 0))
+        self.staging_path = (data or {}).get("staging_path", "")
+        self.copy_staging.configure(state="normal" if self.staging_path else "disabled")
+        if known and self.staging_path:
+            checked = time.strftime("%H:%M:%S", time.localtime(data["artifact_checked_at"]))
+            summary += "\n" + i18n.tr("rust.artifact_stats", checked=checked, **data)
+            summary += "\n" + self.staging_path
         self.stats.configure(text=summary)
 
 

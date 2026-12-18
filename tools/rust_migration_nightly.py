@@ -176,9 +176,32 @@ def discover(read, revision):
     return sorted(tasks, key=lambda t: (not t[0].startswith("blackchpok_ide/"), len(t[1]), t[0]))
 
 
+def write_verified_rust(path, source):
+    """Persist exact UTF-8 bytes atomically and confirm the stored preimage."""
+    raw = source.replace("\r\n", "\n").replace("\r", "\n").encode("utf8")
+    if not raw or len(raw) > 1024 * 1024 or not source.strip():
+        raise ValueError("Empty or oversized Rust artifact")
+    if path.resolve() != path:
+        raise ValueError("Redirected Rust artifact")
+    fd, name = tempfile.mkstemp(prefix=".rust-artifact-", suffix=".tmp", dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        if path.read_bytes() != raw:
+            raise ValueError("Rust artifact reread mismatch")
+        return hashlib.sha256(raw).hexdigest()
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def stage_module(item, folder, raw):
     """Keep deterministic candidates separate from all model-produced text."""
     item["compiled_functions"] = []
+    item["compiled_function_hashes"] = {}
     try:
         candidates = integer_candidates(lambda _: raw, [item["path"]])
     except (SyntaxError, ValueError, UnicodeError, RecursionError) as exc:
@@ -189,7 +212,8 @@ def stage_module(item, folder, raw):
             rust, _ = generate(raw, [name])
             ok, diagnostic = compile_candidate(rust)
             if ok:
-                (folder / ("candidate-" + name + ".rs")).write_text(rust, encoding="utf8")
+                digest = write_verified_rust(folder / ("candidate-" + name + ".rs"), rust)
+                item["compiled_function_hashes"][name] = digest
                 item["compiled_functions"].append(name)
             else:
                 (folder / ("compile-" + name + ".log")).write_text(diagnostic, encoding="utf8")
@@ -328,6 +352,7 @@ def restore_reviewed_module(item, folder, source, deadline):
     item["point_repairs_by_part"] = restored_points
     item.pop("reason", None)
     digest = hashlib.sha256(combined.encode("utf8")).hexdigest()
+    item["module_sha256"] = digest
     receipt = item.get("compile_receipt")
     if (type(receipt) is dict and receipt.get("sha256") == digest
             and receipt.get("state") in ("compiled", "failed")
@@ -387,7 +412,8 @@ def recover_mismatched_module(item, folder, raw, *, compiler_repair=False):
                 except (OSError, ValueError):
                     continue
     for key in ("compile_receipt", "compile_retry_after", "restored", "findings",
-                "best_findings_count", "attempt", "parts", "part", "reason", "point_repairs_by_part"):
+                "best_findings_count", "attempt", "parts", "part", "reason", "point_repairs_by_part",
+                "module_sha256"):
         item.pop(key, None)
     item.update(ai_status="retrying", status="manual_review", accepted=False)
     if compiler_repair:
@@ -463,8 +489,10 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
             return
     if len(outputs) == len(parts):
         # Never include this directory in Cargo. No model output is executed.
-        combined = "\n\n".join(outputs)
-        (folder / "module.rs.txt").write_text(combined, encoding="utf8")
+        combined = "\n\n".join(outputs).replace("\r\n", "\n").replace("\r", "\n")
+        item["module_sha256"] = write_verified_rust(folder / "module.rs.txt", combined)
+        print(f"[Migration] Saved Rust draft: {folder / 'module.rs.txt'} "
+              f"sha256={item['module_sha256']}", flush=True)
         check_module_metadata(item, folder, combined, deadline)
         item["ai_status"] = "review_only"
     else:
@@ -1124,7 +1152,8 @@ def run_pass(args, rev, deadline):
 def queue_has_unfinished_work(report):
     """Metadata success is only the currently available staging gate."""
     items = report.get("items", [])
-    if len(items) != report.get("discovered") or report.get("state") != "finished":
+    if (len(items) != report.get("discovered") or report.get("state") != "finished"
+            or report.get("artifact_audit", {}).get("verified_drafts", len(items)) != len(items)):
         return True
     return any(item.get("ai_status") != "review_only"
                or item.get("compile_receipt", {}).get("state") != "compiled"
@@ -1148,17 +1177,28 @@ def _run_pass(args, rev, deadline):
               "state": "running", "accepted": False, "items": [], "model_error": None,
               "sweep_round": 1}
     report_path = out / "report.json"
-    def publish_progress():
+    staging = ROOT / "rust" / "staging" / (progress_root(args).name if args.continuous else out.name)
+    def output_audit():
+        from blackchpok_ide.autonomous_migration import audit_staged_outputs
+        if report.get("unit") == "file":
+            return audit_staged_outputs(report, staging)
+        return None
+
+    def publish_progress(audit=None):
         if args.continuous and args.stop_file and getattr(args, "heartbeat_file", None):
             from blackchpok_ide.autonomous_migration import queue_progress
             try:
-                atomic_json(args.heartbeat_file.with_suffix(".progress.json"), queue_progress(report))
+                atomic_json(args.heartbeat_file.with_suffix(".progress.json"),
+                            queue_progress(report, audit=audit if audit is not None else output_audit()))
             except (OSError, ValueError):
                 pass  # Display updates must never interrupt staging.
 
     def checkpoint():
+        audit = output_audit()
+        if audit is not None:
+            report["artifact_audit"] = audit
         atomic_json(report_path, report)
-        publish_progress()
+        publish_progress(audit)
 
     if report_path.is_file():
         saved = json.loads(report_path.read_text(encoding="utf-8"))
@@ -1204,7 +1244,7 @@ def _run_pass(args, rev, deadline):
         report["integrated_files"] = []
         report["sources"] = [t[0] for t in tasks]
         if tasks:
-            out = ROOT / "rust" / "staging" / (progress_root(args).name if args.continuous else out.name)
+            out = staging
             if out.resolve() != out:
                 raise ValueError("Staging directory must not redirect")
             out.mkdir(parents=True, exist_ok=True)
@@ -1232,6 +1272,11 @@ def _run_pass(args, rev, deadline):
             elif item.get("source_sha256") != digest or item.get("folder") != str(folder.relative_to(out)):
                 raise ValueError("migration resume candidate identity mismatch")
             item["revision"] = rev
+            # Old reports counted deterministic functions without a file hash.
+            # Revalidate against freshly generated deterministic source; never
+            # grant credit just because the report contains a function name.
+            if item.get("compiled_functions") and not item.get("compiled_function_hashes"):
+                stage_module(item, folder, raw)
             if not args.no_ai:
                 restored = restore_reviewed_module(item, folder, snippet, deadline)
                 if restored and item.get("ai_status") == "review_only":

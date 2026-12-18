@@ -467,3 +467,69 @@ class SweepProgressTests(unittest.TestCase):
         report["sweep_round"] = 3
         self.assertEqual(queue_progress(report)["done"], 0)
         self.assertEqual(queue_progress(report)["ai_compiled"], 1)
+
+
+class StagedArtifactAuditTests(unittest.TestCase):
+    def test_report_cannot_count_nonexistent_or_changed_rust_output(self):
+        import hashlib
+        from blackchpok_ide.autonomous_migration import audit_staged_outputs, queue_progress
+        source = "fn f() -> i32 { 1 }"
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root / "f.py" / "digest"
+            folder.mkdir(parents=True)
+            item = {"status": "manual_review", "ai_status": "review_only",
+                    "restored": True, "folder": "f.py/digest", "module_sha256": digest,
+                    "compile_receipt": {"state": "compiled", "sha256": digest}}
+            report = {"unit": "file", "discovered": 1, "items": [item]}
+            def progress():
+                return queue_progress(report, audit=audit_staged_outputs(report, root))
+            self.assertEqual(progress()["drafts"], 0)
+            self.assertEqual(progress()["ai_compiled"], 0)
+            self.assertEqual(progress()["artifact_missing"], 1)
+            file = folder / "module.rs.txt"
+            file.write_text(source, encoding="utf8")
+            self.assertEqual(progress()["drafts"], 1)
+            self.assertEqual(progress()["ai_compiled"], 1)
+            self.assertEqual(progress()["artifact_bytes"], len(source.encode()))
+            self.assertEqual(progress()["staging_path"], str(root))
+            file.write_text("changed", encoding="utf8")
+            self.assertEqual(progress()["drafts"], 0)
+            self.assertEqual(progress()["ai_compiled"], 0)
+            self.assertEqual(progress()["ai_restored"], 0)
+
+    def test_wrong_queue_never_credits_other_queue_output(self):
+        import hashlib
+        from blackchpok_ide.autonomous_migration import audit_staged_outputs
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            other = root / "other"
+            other.mkdir()
+            (other / "module.rs.txt").write_text("fn f() {}")
+            item = {"ai_status": "review_only", "folder": "../other",
+                    "module_sha256": hashlib.sha256(b"fn f() {}").hexdigest()}
+            result = audit_staged_outputs({"items": [item]}, root / "current")
+            self.assertEqual(result["verified_drafts"], 0)
+            self.assertEqual(result["artifact_missing"], 1)
+
+
+    def test_compilation_status_is_not_credited_for_missing_artifact(self):
+        import hashlib
+        from blackchpok_ide.autonomous_migration import audit_staged_outputs, queue_progress
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root / "digest"
+            folder.mkdir()
+            source = "fn f() {}"
+            digest = hashlib.sha256(source.encode()).hexdigest()
+            report = {"unit": "file", "discovered": 1, "items": [
+                {"status": "manual_review", "ai_status": "review_only", "folder": "digest",
+                 "module_sha256": digest, "compile_receipt": {"state": "blocked",
+                    "reason": "isolation-unavailable", "sha256": digest}}]}
+            def progress():
+                return queue_progress(report, audit=audit_staged_outputs(report, root))
+            self.assertEqual(progress()["isolation_blocked"], 0)
+            (folder / "module.rs.txt").write_bytes(source.encode())
+            self.assertEqual(progress()["isolation_blocked"], 1)
+            self.assertEqual(progress()["ai_compile_blocked"], 1)

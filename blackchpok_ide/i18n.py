@@ -125,6 +125,8 @@ _STRINGS: dict[str, dict[str, str]] = {
     "rust.compile_stats": {"uk": "AI Rust (metadata): {ai_compiled} · помилок {ai_compile_failed} · заблоковано {ai_compile_blocked}\nВідновлено чернеток: {ai_restored}", "en": "AI Rust (metadata): {ai_compiled} · failed {ai_compile_failed} · blocked {ai_compile_blocked}\nRestored drafts: {ai_restored}"},
     "rust.point_stats": {"uk": "Точкових правок: {count} · Без ізоляції: {blocked}", "en": "Point repairs: {count} · Isolation unavailable: {blocked}"},
     "rust.point_diagnostics": {"uk": "Point Edit: запитів {requested} · успішно {applied} · пропущено {skipped} · відхилено {rejected}", "en": "Point Edit: requests {requested} · applied {applied} · skipped {skipped} · rejected {rejected}"},
+    "rust.copy_staging": {"uk": "Копіювати фактичний шлях до Rust-файлів", "en": "Copy actual Rust output path"},
+    "rust.artifact_stats": {"uk": "На диску перевірено ({checked}): {artifact_files} файлів · {artifact_bytes} байтів\nВідсутні або непідтверджені: {artifact_missing}", "en": "Verified on disk ({checked}): {artifact_files} files · {artifact_bytes} bytes\nMissing or unverified: {artifact_missing}"},
     "rust.sweep_stats": {"uk": "Прохід №{sweep_round} · Залишилось перевірити metadata: {metadata_remaining}", "en": "Sweep #{sweep_round} · Metadata pending: {metadata_remaining}"},
     "rust.stage_wait": {"uk": "Metadata перевірено; функціональне приймання окремо", "en": "Metadata checked; functional acceptance is separate"},
     "rust.wait": {"uk": "Очікування нової ревізії", "en": "Waiting for a new revision"},

@@ -1,8 +1,10 @@
 """Host-owned continuous Rust staging under the existing autonomous UI."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -22,7 +24,86 @@ def review_order(answer):
     return order
 
 
-def queue_progress(report):
+def audit_staged_outputs(report, staging):
+    """Read actual bounded artifacts, never infer saved code from status flags.
+
+    The caller supplies the host-owned staging root, not a path from model
+    output. Do not follow redirected directories or files.
+    """
+    staging = Path(staging)
+    counts = {"verified_drafts": 0, "verified_compiled": 0,
+              "verified_functions": 0, "verified_restored": 0,
+              "verified_compile_failed": 0, "verified_compile_blocked": 0,
+              "verified_isolation_blocked": 0,
+              "artifact_missing": 0, "artifact_files": 0, "artifact_bytes": 0}
+    def verify(path, expected):
+        if (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)
+                or not path.is_relative_to(staging)
+                or staging.resolve() != staging or path.resolve() != path
+                or not path.is_file()):
+            return False
+        with path.open("rb") as stream:
+            raw = stream.read(1024 * 1024 + 1)
+        if not raw or len(raw) > 1024 * 1024:
+            return False
+        canonical = raw.decode("utf8").replace("\r\n", "\n").replace("\r", "\n")
+        if not canonical.strip() or hashlib.sha256(canonical.encode("utf8")).hexdigest() != expected:
+            return False
+        counts["artifact_files"] += 1
+        counts["artifact_bytes"] += len(raw)
+        return True
+
+    for item in report.get("items", []):
+        reviewed = item.get("ai_status") == "review_only"
+        names = item.get("compiled_functions", [])
+        if not reviewed and not names:
+            continue
+        try:
+            relative = Path(item["folder"])
+            if relative.anchor or ".." in relative.parts:
+                raise ValueError("Invalid artifact location")
+            folder = staging / relative
+            if not relative.parts or folder.resolve() != folder:
+                raise ValueError("Redirected artifact location")
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            counts["artifact_missing"] += int(reviewed) + len(names)
+            continue
+        if reviewed:
+            receipt = item.get("compile_receipt", {})
+            digest = item.get("module_sha256") or receipt.get("sha256")
+            try:
+                valid = verify(folder / "module.rs.txt", digest)
+            except (OSError, UnicodeError, RuntimeError, ValueError):
+                valid = False
+            if valid:
+                counts["verified_drafts"] += 1
+                counts["verified_restored"] += int(item.get("restored") is True)
+                if receipt.get("sha256") == digest:
+                    if receipt.get("state") == "compiled":
+                        counts["verified_compiled"] += 1
+                    elif receipt.get("state") == "failed":
+                        counts["verified_compile_failed"] += 1
+                    elif receipt.get("state") == "blocked":
+                        counts["verified_compile_blocked"] += 1
+                        counts["verified_isolation_blocked"] += int(
+                            receipt.get("reason") == "isolation-unavailable")
+            else:
+                counts["artifact_missing"] += 1
+        for name in names:
+            try:
+                valid = (isinstance(name, str) and name.isidentifier()
+                         and verify(folder / ("candidate-" + name + ".rs"),
+                                    item.get("compiled_function_hashes", {}).get(name)))
+            except (OSError, UnicodeError, RuntimeError, ValueError):
+                valid = False
+            if valid:
+                counts["verified_functions"] += 1
+            else:
+                counts["artifact_missing"] += 1
+    return dict(counts, staging_path=str(staging), artifact_checked_at=int(time.time()))
+
+
+def queue_progress(report, *, audit=None):
     items = report["items"]
     total = report.get("discovered", 0)
     compiled = drafts = failed = 0
@@ -72,6 +153,17 @@ def queue_progress(report):
                       point_repairs=sum(v for x in items for v in x.get("point_repairs_by_part", {}).values()
                                         if type(v) is int and v >= 0),
                       isolation_blocked=sum(x.get("compile_receipt", {}).get("reason") == "isolation-unavailable" for x in items))
+    if audit is not None and report.get("unit") == "file":
+        result.update(audit)
+        result.update(drafts=audit["verified_drafts"],
+                      compiled=audit["verified_functions"],
+                      ai_compiled=audit["verified_compiled"],
+                      ai_compile_failed=audit["verified_compile_failed"],
+                      ai_compile_blocked=audit["verified_compile_blocked"],
+                      isolation_blocked=audit["verified_isolation_blocked"],
+                      ai_restored=audit["verified_restored"])
+        if "metadata_remaining" in result:
+            result["metadata_remaining"] = total - audit["verified_compiled"]
     return result
 
 

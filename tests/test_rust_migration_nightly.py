@@ -916,3 +916,28 @@ class RepeatedMigrationSweepTests(unittest.TestCase):
             self.assertFalse(nightly.queue_has_unfinished_work(second))
             self.assertFalse(second["accepted"])
             self.assertTrue(second["items"][1]["recovery_archives"])
+
+
+class DurableRustArtifactTests(unittest.TestCase):
+    def test_verified_write_creates_actual_code_and_digest(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "module.rs.txt"
+            source = "fn f() -> i32 { 1 }\n"
+            self.assertEqual(nightly.write_verified_rust(path, source),
+                             hashlib.sha256(source.encode()).hexdigest())
+            self.assertEqual(path.read_bytes(), source.encode())
+            self.assertEqual(list(path.parent.iterdir()), [path])
+            with self.assertRaises(ValueError):
+                nightly.write_verified_rust(path, "")
+            self.assertEqual(path.read_bytes(), source.encode())
+
+    def test_failed_replace_preserves_old_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "module.rs.txt"
+            path.write_text("old", encoding="utf8")
+            with patch.object(nightly.os, "replace", side_effect=PermissionError()):
+                with self.assertRaises(PermissionError):
+                    nightly.write_verified_rust(path, "new")
+            self.assertEqual(path.read_text(), "old")
+            self.assertEqual(list(path.parent.iterdir()), [path])
