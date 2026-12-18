@@ -54,7 +54,7 @@ fn change(out: &mut Vec<u8>, c: &Change) {
 
 fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static str> {
     let mut r = Reader { rest: payload };
-    let mut out = vec![0]; // success tag
+    let mut out = Vec::new(); // payload only; the ABI writes its tag separately
     match op {
         1 => {
             let (a, b) = (r.number()?, r.number()?);
@@ -87,7 +87,7 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
         4 => {
             let value = r.text()?;
             r.done()?;
-            out.extend_from_slice(&append_text(base, value)?);
+            out = append_text(base, value)?;
         }
         5 => {
             let count = r.number()?;
@@ -102,11 +102,11 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
                 changes.push(Change { start, end, replacement });
             }
             r.done()?;
-            out.extend_from_slice(&apply_changes(base, &changes)?);
+            out = apply_changes(base, &changes)?;
         }
         _ => return Err("Unknown Point Edit operation"),
     }
-    if out.len() > MAX_OUTPUT {
+    if out.len() >= MAX_OUTPUT {
         return Err("Point Edit response exceeds limit");
     }
     Ok(out)
@@ -152,26 +152,30 @@ pub unsafe extern "C" fn chpok_point_edit_v1(
         let payload = if payload_len == 0 { &[] } else {
             unsafe { std::slice::from_raw_parts(payload, payload_len) }
         };
-        match dispatch(op, base, payload) {
-            Ok(value) => value,
-            Err(message) => {
-                let mut value = vec![1];
-                value.extend_from_slice(message.as_bytes());
-                value
-            }
-        }
+        dispatch(op, base, payload)
     }));
     let result = match result {
         Ok(value) => value,
         Err(_) => return -2,
     };
-    if result.len() > output_capacity {
+    let (tag, payload): (u8, &[u8]) = match &result {
+        Ok(value) => (0, value.as_slice()),
+        Err(message) => (1, message.as_bytes()),
+    };
+    let size = payload.len() + 1;
+    if size > output_capacity {
         return -3;
     }
-    // SAFETY: the caller guarantees a writable non-overlapping output region;
-    // capacity is checked above, and result is an independent owned Vec.
-    unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), output, result.len()) };
-    result.len() as isize
+    // SAFETY: the caller guarantees a writable non-overlapping output region.
+    // Capacity includes the tag; the payload is owned Rust data or static
+    // error text, not an alias into the output buffer.
+    unsafe {
+        output.write(tag);
+        if !payload.is_empty() {
+            std::ptr::copy_nonoverlapping(payload.as_ptr(), output.add(1), payload.len());
+        }
+    }
+    size as isize
 }
 
 #[cfg(test)]
@@ -194,7 +198,13 @@ mod abi_tests {
     #[test]
     fn valid_span_and_small_output() {
         let payload = [1, 0, 0, 0, 1, 0, 0, 0];
-        assert_eq!(dispatch(1, b"x", &payload).unwrap(), vec![0, 0, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(dispatch(1, b"x", &payload).unwrap(), vec![0, 0, 0, 0, 1, 0, 0, 0]);
+        let mut complete = [255; 9];
+        let result = unsafe {
+            chpok_point_edit_v1(1, b"x".as_ptr(), 1, payload.as_ptr(), payload.len(), complete.as_mut_ptr(), complete.len())
+        };
+        assert_eq!(result, 9);
+        assert_eq!(complete, [0, 0, 0, 0, 0, 1, 0, 0, 0]);
         let mut out = [0; 1];
         let result = unsafe {
             chpok_point_edit_v1(1, b"x".as_ptr(), 1, payload.as_ptr(), payload.len(), out.as_mut_ptr(), out.len())
