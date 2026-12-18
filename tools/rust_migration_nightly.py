@@ -641,7 +641,7 @@ def check_module_metadata(item, folder, combined, deadline, *, trial_receipt=Non
         check_dependency_candidate(item, folder, combined, deadline, trial_receipt=cargo_trial_receipt)
 
 
-def bounded_expression_comparison(source, rust, *, legacy=False, extended=True):
+def bounded_expression_comparison(source, rust, *, legacy=False, extended=True, division=True):
     """Independent, non-executing oracle for one bounded pure function.
 
     No imports, eval, Rust execution, user callbacks or LLM-generated tests.
@@ -649,7 +649,9 @@ def bounded_expression_comparison(source, rust, *, legacy=False, extended=True):
     """
     import itertools
 
-    def parse_expr(text, names):
+    division = division and extended and not legacy
+
+    def parse_expr(text, names, *, division_ops=()):
         if len(text) > 512:
             raise ValueError("expression size")
         node = ast.parse(text.strip(), mode="eval").body
@@ -664,7 +666,7 @@ def bounded_expression_comparison(source, rust, *, legacy=False, extended=True):
                 if type(child.value) is not int or abs(child.value) > 2**31:
                     raise ValueError("unsupported literal")
             elif not isinstance(child, (ast.Load, ast.BinOp, ast.UnaryOp, ast.Add,
-                                        ast.Sub, ast.Mult, ast.USub, ast.UAdd)):
+                                        ast.Sub, ast.Mult, ast.USub, ast.UAdd) + division_ops):
                 raise ValueError("unsupported expression")
         return node
 
@@ -684,8 +686,25 @@ def bounded_expression_comparison(source, rust, *, legacy=False, extended=True):
                 value = left + right
             elif isinstance(node.op, ast.Sub):
                 value = left - right
-            else:
+            elif isinstance(node.op, ast.Mult):
                 value = left * right
+            elif isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)):
+                if right == 0:
+                    raise ZeroDivisionError("division by zero")
+                if bounds is None:
+                    value = left % right if isinstance(node.op, ast.Mod) else left // right
+                else:
+                    # Rust signed quotient truncates toward zero; avoid floats
+                    # (including for large integers). MIN / -1 and MIN % -1
+                    # are overflow even when ordinary overflow checks are off.
+                    if left == bounds[0] and right == -1:
+                        raise OverflowError("signed division overflow")
+                    quotient = abs(left) // abs(right)
+                    if (left < 0) != (right < 0):
+                        quotient = -quotient
+                    value = left - quotient * right if isinstance(node.op, ast.Mod) else quotient
+            else:
+                raise ValueError("unsupported operator")
         else:
             raise ValueError("unsupported node")
         if bounds is not None and not bounds[0] <= value <= bounds[1]:
@@ -712,8 +731,9 @@ def bounded_expression_comparison(source, rust, *, legacy=False, extended=True):
                       ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
         return operations[type(op)](interpret(left, env, bounds), interpret(right, env, bounds))
 
-    def rust_arithmetic(text, typ):
-        if not re.fullmatch(r"[A-Za-z0-9_+*() \t\r\n-]+", text):
+    def rust_arithmetic(text, typ, *, allow_division=False):
+        alphabet = r"[A-Za-z0-9_+*%/() \t\r\n-]+" if allow_division else r"[A-Za-z0-9_+*() \t\r\n-]+"
+        if not re.fullmatch(alphabet, text):
             raise ValueError("unsupported Rust arithmetic")
         if any(token in text for token in ("**", "++", "--", "//", "/*")):
             raise ValueError("unsupported Rust arithmetic token")
@@ -814,10 +834,17 @@ def bounded_expression_comparison(source, rust, *, legacy=False, extended=True):
             py_test = parse_condition(ast.unparse(direct), py_args)
             rs_test = rust_condition(expression, typ, rust_args)
         else:
-            py_expr = parse_expr(ast.unparse(direct), py_args)
-            rs_expr = parse_expr(rust_arithmetic(expression, typ), rust_args)
+            py_expr = parse_expr(ast.unparse(direct), py_args,
+                                 division_ops=(ast.FloorDiv, ast.Mod) if division else ())
+            rs_expr = parse_expr(rust_arithmetic(expression, typ, allow_division=division), rust_args,
+                                 division_ops=(ast.Div, ast.Mod) if division else ())
     except (SyntaxError, ValueError, RecursionError, TypeError):
         return result
+    uses_division = (branches is None and not predicate
+        and any(isinstance(node, (ast.Div, ast.FloorDiv, ast.Mod))
+                for expr in (py_expr, rs_expr) for node in ast.walk(expr)))
+    if uses_division:
+        result.update(contract="integer-expression-v3", skipped=0)
     bits = int(typ[1:])
     bounds = (-(2**(bits-1)), 2**(bits-1)-1)
     samples = (-1000, -17, -1, 0, 1, 17, 1000)
@@ -849,14 +876,21 @@ def bounded_expression_comparison(source, rust, *, legacy=False, extended=True):
                 expected = compare(py_test, py_env)
                 actual = compare(rs_test, rs_env, bounds)
             else:
-                expected = interpret(py_expr, py_env)
+                try:
+                    expected = interpret(py_expr, py_env)
+                except ZeroDivisionError:
+                    # Undefined Python inputs are not successful cases.
+                    result["skipped"] += 1
+                    continue
                 actual = interpret(rs_expr, rs_env, bounds)
+        except ZeroDivisionError:
+            return dict(result, state="failed", reason="unexpected-zero-division")
         except OverflowError:
             return dict(result, state="failed", reason="integer-overflow")
         result["cases"] += 1
         if expected != actual:
             return dict(result, state="failed", reason="different-result")
-    return dict(result, state="passed")
+    return dict(result, state="passed") if result["cases"] else result
 
 
 def prefer_functional_candidates(source, scored):
@@ -879,13 +913,13 @@ def part_functional_regression(source, before, after):
         and bounded_expression_comparison(source, before)["state"] == "passed")
 
 
-def module_functional_comparison(source, code, *, part_pairs=(), legacy=False, extended=True):
+def module_functional_comparison(source, code, *, part_pairs=(), legacy=False, extended=True, division=True):
     """Retain whole-module evidence, but never hide a known part failure."""
-    result = bounded_expression_comparison(source, code, legacy=legacy, extended=extended)
+    result = bounded_expression_comparison(source, code, legacy=legacy, extended=extended, division=division)
     if result["state"] == "failed":
         return result
     for index, (snippet, body) in enumerate(part_pairs, 1):
-        part = bounded_expression_comparison(snippet, body, extended=extended)
+        part = bounded_expression_comparison(snippet, body, extended=extended, division=division)
         if part["state"] == "failed":
             return dict(part, part=index)
     # Passing fragments do not imply parity for the assembled module.
@@ -1081,7 +1115,9 @@ def quality_lock(item, folder, source, code, *, part_pairs=()):
         metadata = record.get("metadata", {})
         contract = record.get("functional", {}).get("contract")
         functional = module_functional_comparison(source, code, part_pairs=part_pairs,
-            legacy=contract == "integer-expression-v1", extended=contract == "integer-control-v3")
+            legacy=contract == "integer-expression-v1",
+            extended=contract in ("integer-control-v3", "integer-expression-v3"),
+            division=contract == "integer-expression-v3")
         if (record.get("version") != 1 or record.get("source_sha256") != source_digest
                 or record.get("rust_sha256") != digest
                 or read_staged_text(golden_path, 1024*1024) != code

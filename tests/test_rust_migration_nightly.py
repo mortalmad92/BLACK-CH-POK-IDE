@@ -1267,6 +1267,84 @@ class CodeQualityLockTests(unittest.TestCase):
             self.assertFalse((root / "quality-lock.json").exists())
             self.assertFalse(item.get("quality_locked", False))
 
+    def test_signed_division_and_remainder_do_not_confuse_python_and_rust(self):
+        for py_op, rust_op in (("//", "/"), ("%", "%")):
+            source = f"def f(x): return x {py_op} 3"
+            code = f"fn f(x: i64) -> i64 {{ x {rust_op} 3 }}"
+            receipt = nightly.bounded_expression_comparison(source, code)
+            self.assertEqual(receipt["contract"], "integer-expression-v3")
+            self.assertEqual(receipt["state"], "failed")
+            self.assertEqual(receipt["reason"], "different-result")
+            self.assertEqual(nightly.bounded_expression_comparison(source, code, extended=False)["state"],
+                             "not-covered")
+        good = nightly.bounded_expression_comparison("def f(x): return (x*3)//3",
+                    "fn f(x: i64) -> i64 { (x*3)/3 }")
+        self.assertEqual((good["state"], good["cases"], good["skipped"]), ("passed", 7, 0))
+
+    def test_division_undefined_inputs_are_not_counted_as_passes(self):
+        compare = nightly.bounded_expression_comparison
+        good = compare("def f(x): return x//x", "fn f(x: i64) -> i64 { x/x }")
+        self.assertEqual((good["state"], good["cases"], good["skipped"]), ("passed", 6, 1))
+        empty = compare("def f(): return 1//0", "fn f() -> i64 { 1/0 }")
+        self.assertEqual((empty["state"], empty["cases"], empty["skipped"]), ("not-covered", 0, 1))
+        bad = compare("def f(x): return x", "fn f(x: i64) -> i64 { x/x }")
+        self.assertEqual(bad["state"], "failed")
+        zero = compare("def f(x): return 0", "fn f(x: i64) -> i64 { 0/x }")
+        self.assertEqual(zero["reason"], "unexpected-zero-division")
+        for code in ("fn f(x: i64) -> i64 { x // 3 }",
+                     "fn f(x: i64) -> i64 { x /* comment */ / 3 }"):
+            self.assertEqual(compare("def f(x): return x//3", code)["state"], "not-covered")
+        self.assertEqual(compare("def f(x): return x/3", "fn f(x: i64) -> i64 { x/3 }")["state"],
+                         "not-covered")
+
+    def test_signed_division_overflow_is_not_a_passing_remainder(self):
+        receipt = nightly.bounded_expression_comparison("def f(): return 0",
+            "fn f() -> i32 { (-2147483647 - 1) % (-1) }")
+        self.assertEqual((receipt["state"], receipt["reason"]), ("failed", "integer-overflow"))
+
+    def test_old_division_lock_replayed_without_overwriting_but_new_failure_blocks(self):
+        import hashlib
+        source = "def f(x): return x//3"
+        for code, blocked in (("fn f(x: i64) -> i64 { x/3 }", True),
+                              ("fn f(x: i64) -> i64 { x }", True),
+                              ("fn f(x: i64) -> i64 { (x - ((x%3)+3)%3)/3 }", False)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                item = {"path": "fixture.py", "compile_receipt": {
+                    "state": "compiled", "compiler": "1.85.1", "target": "linux-container",
+                    "sha256": hashlib.sha256(code.encode()).hexdigest()}}
+                original = nightly.bounded_expression_comparison(source, code, extended=False)
+                nightly.write_verified_rust(root / "golden.rs.txt", code)
+                record = {"version": 1, "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+                          "rust_sha256": item["compile_receipt"]["sha256"],
+                          "metadata": item["compile_receipt"], "functional": original, "level": "metadata"}
+                nightly.atomic_json(root / "quality-lock.json", record)
+                before = (root / "quality-lock.json").read_bytes()
+                if blocked:
+                    with self.assertRaises(ValueError):
+                        nightly.quality_lock(item, root, source, code)
+                else:
+                    nightly.quality_lock(item, root, source, code)
+                    self.assertTrue(item["quality_locked"])
+                    self.assertEqual(item["functional_receipt"], original)
+                self.assertEqual((root / "quality-lock.json").read_bytes(), before)
+                self.assertEqual((root / "golden.rs.txt").read_text(), code)
+
+    def test_v3_lock_roundtrip_retains_exact_receipt(self):
+        import hashlib
+        source = "def f(x): return x//x"
+        code = "fn f(x: i64) -> i64 { x/x }"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            item = {"path": "fixture.py", "compile_receipt": {
+                "state": "compiled", "compiler": "1.85.1", "target": "linux-container",
+                "sha256": hashlib.sha256(code.encode()).hexdigest()}}
+            nightly.quality_lock(item, root, source, code)
+            receipt = item["functional_receipt"].copy()
+            self.assertEqual(receipt["contract"], "integer-expression-v3")
+            nightly.quality_lock(item, root, source, code)
+            self.assertEqual(item["functional_receipt"], receipt)
+
     def test_three_argument_oracle_preserves_legacy_evidence(self):
         source = '"""module"""\ndef f(a,b,c):\n    """linear"""\n    return a*b+c'
         rust = "fn f(x:i64, y:i64, z:i64) -> i64 { x*y+z }"
