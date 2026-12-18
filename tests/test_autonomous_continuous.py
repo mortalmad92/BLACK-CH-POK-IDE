@@ -1487,20 +1487,20 @@ class DiscoveryClipboardTests(unittest.TestCase):
         from blackchpok_ide.migration_monitor import MigrationMonitor, copy_api_inventory
         from blackchpok_ide.migration_telemetry import publish_inventory
         pool = DreamApiPool()
-        pool.candidates = tuple(f"endpoint:p{i}.example.org/v1" for i in range(90)) + (
+        pool.candidates = tuple(f"endpoint:p{i}.example.org/v1" for i in range(1205)) + (
             "endpoint:api.example.org/v1?key=secret", "web:example.org", "org/repo")
         monitor = MigrationMonitor(Path("unused"))
         def emit(provider, phase, **data):
             monitor.ingest(dict(provider=provider, phase=phase, **data))
         publish_inventory(emit, "translation", [], pool)
         snapshot = monitor.snapshot()
-        self.assertEqual(len(snapshot["providers"]), 90)
+        self.assertEqual(len(snapshot["providers"]), 1205)
         addresses = copy_api_inventory(snapshot, addresses_only=True)
-        self.assertEqual(len(addresses.splitlines()), 90)
+        self.assertEqual(len(addresses.splitlines()), 1205)
         self.assertNotIn("secret", addresses)
-        name = pool._protected_key("p89.example.org/v1")
+        name = pool._protected_key("p1204.example.org/v1")
         self.assertEqual(copy_api_inventory(snapshot, name, addresses_only=True),
-                         "https://p89.example.org/v1")
+                         "https://p1204.example.org/v1")
         self.assertIn("[pending]", copy_api_inventory(snapshot, name))
 
 
@@ -1615,3 +1615,28 @@ class DurableDiscoveryRegistryTests(unittest.TestCase):
             self.assertEqual(len(urls), len(set(urls)))
             with closing(sqlite3.connect(store)) as db:
                 self.assertEqual(set(urls), {r[0] for r in db.execute("SELECT url FROM probes")})
+
+
+class UnboundedDiscoveryInventoryTests(unittest.TestCase):
+    def test_directory_and_registry_keep_all_1500_unique_addresses(self):
+        import sqlite3
+        from contextlib import closing
+        from blackchpok_ide.web_ai import DreamApiPool
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "discovery.sqlite3"
+            pool = DreamApiPool(discovery_store=store)
+            rows = [{"status": "verified", "noCardRequired": True,
+                     "openaiCompatible": True,
+                     "baseUrl": f"https://p{i}.example.org/v1"}
+                    for i in range(1500)]
+            candidates = pool._directory_candidates("llms.free", {"providers": rows + rows})
+            self.assertEqual(len(candidates), 1500)
+            pool.candidates = tuple(candidates)
+            pool._sync_candidates(restore=True)
+            again = DreamApiPool(discovery_store=store)
+            again._sync_candidates(restore=True)
+            self.assertTrue(candidates.issubset(set(again.candidates)))
+            with closing(sqlite3.connect(store)) as db:
+                urls = [row[0] for row in db.execute("SELECT url FROM probes")]
+            self.assertEqual(len(urls), len(set(urls)))
+            self.assertEqual(sum(url.endswith(".example.org/v1") for url in urls), 1500)

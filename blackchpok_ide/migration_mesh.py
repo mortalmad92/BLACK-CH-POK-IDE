@@ -397,7 +397,7 @@ class CloudMigrationMesh:
                   reason="admitted-protected-review-only")
         if scans > getattr(self, "last_discovery_scan", 0):
             self.last_discovery_scan = scans
-            for name in self.pool.candidates[:100]:
+            for name in self.pool.candidates:
                 event("discovery", "discovery_candidate", model=safe_label(name))
 
     def _health_event(self, route, model):

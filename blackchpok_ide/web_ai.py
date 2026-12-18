@@ -957,14 +957,14 @@ class DreamApiPool:
                 # by merging the copies on the next run. Avoid idle disk writes.
                 if backup is None or records != backup:
                     write_mirror(records)
-                original_urls = {row[0] for row in original}
+                original_states = {url: (pos, due) for url, pos, due in original}
                 for raw_url, _, _ in original:
                     if raw_url not in records:
                         db.execute("DELETE FROM probes WHERE url=?", (raw_url,))
                 db.executemany("INSERT INTO probes VALUES (?,?,?) ON CONFLICT(url) DO UPDATE "
                                "SET position=excluded.position,due=excluded.due",
-                               [(url, *state) for url, state in records.items() if disk.get(url) != state
-                                or url not in original_urls])
+                               [(url, *state) for url, state in records.items()
+                                if original_states.get(url) != state])
             self._restored_queue = True
 
         try:
@@ -1183,7 +1183,9 @@ class DreamApiPool:
         if not isinstance(data, dict) or not isinstance(data.get("providers"), list):
             raise DreamApiError("Invalid directory")
         found = set()
-        for row in data["providers"][:512]:
+        # A directory response is not a lifetime capacity limit. Preserve every
+        # validated endpoint; the durable registry deduplicates across scans.
+        for row in data["providers"]:
             if not isinstance(row, dict):
                 continue
             if source == "llms.free":
@@ -1280,7 +1282,7 @@ class DreamApiPool:
                 parser = Results()
                 parser.feed(data)
                 found = set()
-                for href in parser.links[:20]:
+                for href in parser.links:
                     try:
                         url = urlsplit(href)
                         if not url.hostname and url.path == "/l/":
@@ -1313,8 +1315,8 @@ class DreamApiPool:
                 names = ["npm:" + r["package"]["name"] for r in rows if isinstance(r, dict)
                          and isinstance(r.get("package"), dict) and isinstance(r["package"].get("name"), str)]
                 pattern = r"npm:(?:@[A-Za-z0-9_.-]{1,80}/)?[A-Za-z0-9_.-]{1,100}"
-            found = {name for name in names[:20] if isinstance(name, str) and re.fullmatch(pattern, name)}
-            for row in rows[:20]:
+            found = {name for name in names if isinstance(name, str) and re.fullmatch(pattern, name)}
+            for row in rows:
                 if not isinstance(row, dict):
                     continue
                 if kind == "github":

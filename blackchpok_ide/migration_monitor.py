@@ -40,7 +40,8 @@ def validated_inventory(value):
     result = {}
     if not isinstance(value, list):
         return result
-    for entry in value[:65]:
+    # Transport pages are bounded, not the total number of validated entries.
+    for entry in value:
         if not isinstance(entry, dict):
             continue
         name, endpoint, access = (entry.get(k) for k in ("name", "endpoint", "access"))
