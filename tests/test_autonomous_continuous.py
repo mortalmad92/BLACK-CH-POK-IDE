@@ -824,6 +824,52 @@ class LatePeerCacheTests(unittest.TestCase):
 
 
 class ProtectedDiscoveryAdmissionTests(unittest.TestCase):
+    def test_discovery_covers_large_inventory_late_models_and_review_only(self):
+        from blackchpok_ide.web_ai import DreamApiPool, CONSULT_TASKS
+        from blackchpok_ide.migration_monitor import MigrationMonitor, model_groups
+        from blackchpok_ide.migration_telemetry import publish_inventory
+        calls = []
+        def transport(host, path, payload=None, *, should_stop):
+            if path.endswith("/models"):
+                return {"data": [{"id": f"m{i:03}"} for i in range(130 if host == "p0.example.org" else 5)]}
+            calls.append(payload)
+            good = payload["model"] == ("m129" if host == "p0.example.org" else "m004")
+            text = '["unsafe","stub","platform","panic","missing"]' if good else "invalid"
+            return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+        pool = DreamApiPool(transport=transport, clock=lambda: 10)
+        pool.next_catalog = pool.next_discovery = 100
+        pool.candidates = tuple(f"endpoint:p{i}.example.org/openai/v1" for i in range(90))
+        pool.maintain()
+        self.assertEqual(len(pool.protected_providers), 90)
+        self.assertTrue(set(pool.providers).isdisjoint(pool.protected_providers))
+        self.assertTrue(all(c["messages"] == [{"role":"user", "content": CONSULT_TASKS["rust_review"]}] for c in calls))
+        monitor = MigrationMonitor(Path("unused"))
+        inventory = [{"name": k, "endpoint": v["endpoint"], "access": "protected"}
+                     for k,v in pool.protected_checks.items()]
+        def emit(provider, phase, **data):
+            monitor.ingest(dict(provider=provider, phase=phase, **data))
+        publish_inventory(emit, "review", inventory, pool)
+        self.assertEqual(len(model_groups(monitor.snapshot())[2]), 90)
+
+    def test_failed_cards_stay_hidden_until_verified_recovery(self):
+        from blackchpok_ide.migration_monitor import MigrationMonitor, model_groups
+        import time
+        monitor = MigrationMonitor(Path("unused"))
+        monitor.ingest(dict(provider="discovery", phase="provider_inventory", origin="translation",
+                            providers=[dict(name="newapi", endpoint="https://example.org/v1", access="translation")]))
+        def send(phase, **data):
+            monitor.ingest(dict(time=time.strftime("%Y-%m-%dT%H:%M:%S%z"), provider="newapi",
+                                phase=phase, **data))
+            return model_groups(monitor.snapshot())
+        self.assertEqual(send("request_failed")[2], ())
+        self.assertEqual(send("review_failed")[3], ())
+        self.assertEqual(send("request_started")[2], ())
+        self.assertEqual(send("response_received", chars=5, finish="length")[2], ())
+        self.assertEqual(send("review_started")[3], ())
+        self.assertEqual(send("review_response", chars=10)[3], ("newapi review",))
+        self.assertEqual(send("probe_pass")[2], ("newapi",))
+        self.assertEqual(monitor.snapshot()["rows"]["newapi"]["failures"], 1)
+
     def test_unknown_endpoint_earns_review_only_after_anonymous_response(self):
         from blackchpok_ide.web_ai import DreamApiPool, CONSULT_TASKS
         calls = []

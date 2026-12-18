@@ -19,7 +19,16 @@ REVIEW_ORDER = ("stub", "unsafe", "platform", "panic", "missing")
 
 def review_order(answer):
     """External ranking can reorder checks, never remove one or supply instructions."""
-    order = tuple(x.strip().lower() for x in answer.split(","))
+    if type(answer) is not str or len(answer) > 256:
+        raise ValueError("Invalid review priorities")
+    answer = answer.strip()
+    if answer.startswith("["):
+        values = json.loads(answer)
+        if type(values) is not list or not all(type(v) is str for v in values):
+            raise ValueError("Invalid review priorities")
+    else:
+        values = re.split(r"[,;\n]+", answer)
+    order = tuple(x.strip().lower() for x in values)
     if len(order) != len(REVIEW_ORDER) or set(order) != set(REVIEW_ORDER):
         raise ValueError("Invalid review priorities")
     return order
@@ -451,7 +460,7 @@ class MigrationSession:
         from concurrent.futures import ThreadPoolExecutor, as_completed
         if not routes or cancelled():
             return
-        with ThreadPoolExecutor(max_workers=len(routes), thread_name_prefix="migration-review") as executor:
+        with ThreadPoolExecutor(thread_name_prefix="migration-review") as executor:
             futures = {executor.submit(run, route): route for route in routes}
             for future in as_completed(futures):
                 route = futures[future]
@@ -510,7 +519,8 @@ class MigrationSession:
                 if gemini_ready:
                     inventory.append({"name": "Gemini", "endpoint": "https://generativelanguage.googleapis.com/v1beta",
                                       "access": "review"})
-                self._write_review_event("discovery", "provider_inventory", origin="review", providers=inventory[:65])
+                from .migration_telemetry import publish_inventory
+                publish_inventory(self._write_review_event, "review", inventory, pool)
                 routes = self._review_routes(health, previous, time.monotonic(),
                                              (*pool.review_providers, *(("Gemini",) if gemini_ready else ())))
                 def run_review(route):

@@ -16,6 +16,23 @@ _PRIVATE = re.compile(r"AIza[0-9A-Za-z_-]{30,}|(?:ghp_|github_pat_|sk_live_|sk-p
                       r"-----BEGIN [A-Z ]*PRIVATE KEY-----|dpapi:v1:[A-Za-z0-9+/=]{16,}")
 
 
+def publish_inventory(emit, origin, inventory, pool):
+    """Keep each JSON line below the monitor limit without truncating a catalog."""
+    import uuid
+    batch = uuid.uuid4().hex
+    checks = getattr(pool, "protected_checks", {})
+    failures = getattr(pool, "protected_reasons", {})
+    rows = list(inventory)
+    if isinstance(checks, dict) and isinstance(failures, dict):
+        for name, check in list(checks.items()):
+            if name in failures:
+                rows.append({"name": name, "endpoint": check["endpoint"], "access": "pending",
+                             "reason": safe_label(failures[name]), "catalog_ok": check["catalog_ok"]})
+    for start in range(0, max(1, len(rows)), 48):
+        emit("discovery", "provider_inventory", origin=origin, providers=rows[start:start+48],
+             batch=batch, page=start//48, final=start+48 >= len(rows))
+
+
 def event(provider, phase, **fields):
     """Single-line JSON avoids multiline/control-character log injection."""
     print("[Model] " + json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),

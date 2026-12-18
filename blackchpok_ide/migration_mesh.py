@@ -70,7 +70,7 @@ class PeerTicket(queue.Queue):
     """A bounded, part-specific result channel. Cancellation never waits on HTTP."""
     def __init__(self, *, retain_late=False):
         self.retain_late = retain_late
-        # Bounded by the registry's maximum 32 providers x 128 models.
+        # Bound retained results independently of discovery catalog size.
         # No result is dropped just because more than three models respond.
         super().__init__(maxsize=32 * 128 + 128 + 1)
         self.finished = threading.Event()
@@ -241,7 +241,8 @@ class CloudMigrationMesh:
         if gemini_free_confirmed(getattr(self, "settings", None)):
             inventory.append({"name": "Gemini", "endpoint": "https://generativelanguage.googleapis.com/v1beta",
                               "access": "translation"})
-        event("discovery", "provider_inventory", origin="translation", providers=inventory[:65])
+        from .migration_telemetry import publish_inventory
+        publish_inventory(event, "translation", inventory, self.pool)
         proofs = getattr(self.pool, "admission_proofs", {})
         proofs = proofs if isinstance(proofs, dict) else {}
         event("discovery", "catalog_received", eligible_models=len(current),
@@ -687,8 +688,7 @@ class CloudMigrationMesh:
                 finally:
                     self.route_locks[route].release()
 
-            with ThreadPoolExecutor(max_workers=len(routes),
-                                    thread_name_prefix="migration-provider") as executor:
+            with ThreadPoolExecutor(thread_name_prefix="migration-provider") as executor:
                 # Even cancelled routes must enter run_route to release
                 # their reserved lock in its finally block.
                 for route in routes:
@@ -698,7 +698,11 @@ class CloudMigrationMesh:
             try:
                 run()
             finally:
-                result.put_nowait(None)
+                try:
+                    result.put_nowait(None)
+                except queue.Full:
+                    # A full result buffer still completes. Never evict a peer draft.
+                    pass
                 result.finished.set()
 
         worker = threading.Thread(target=guarded_run, name="cloud-migration-peer", daemon=True)
@@ -734,6 +738,8 @@ def receive_peers(ticket, stop, seconds=12):
         return [] if stop() else drafts
     while not stop() and time.monotonic() < deadline:
         try:
+            if isinstance(ticket, PeerTicket) and ticket.finished.is_set() and ticket.empty():
+                break
             draft = ticket.get(timeout=min(0.25, max(0.001, deadline - time.monotonic())))
         except queue.Empty:
             continue

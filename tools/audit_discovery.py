@@ -49,6 +49,7 @@ def audit(pool):
             "pending": [{"name": key, "endpoint": "https://" + row[1] + row[2],
                          "reason": pool.admission_reasons.get(key, "not-probed")}
                         for key, row in pool.pending_providers.items()],
+            "protected_access": getattr(pool, "protected_checks", {}),
             "protected_failures": dict(pool.protected_reasons),
             "providers": sorted(results, key=lambda r: r["provider"]),
             "verified_work_count": sum(r["work_verified"] for r in results),

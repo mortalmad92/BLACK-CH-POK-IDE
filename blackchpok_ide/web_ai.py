@@ -593,7 +593,7 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
                     pass
                 raise DreamApiError("HTTP " + str(response.status), retry)
             limit = (131072 if public_readme else 4 * 1024 * 1024 if payload is None and
-                     host == "ai-gateway.kilo.ai" and path == "/api/v1/models"
+                     path.endswith("/models")
                      else 512 * 1024)
             body = response.read(limit + 1)
         if len(body) > limit or should_stop():
@@ -632,6 +632,8 @@ class DreamApiPool:
         self.protected_providers = {}
         self.protected_retry = {}
         self.protected_reasons = {}
+        self.protected_checks = {}
+        self.protected_cursor = {}
         self.admission_retry = {}
         self.admission_reasons = {}
         self.admission_proofs = {}
@@ -650,9 +652,10 @@ class DreamApiPool:
         if not isinstance(data, dict) or data.get("version") != 1:
             raise DreamApiError("Invalid catalog")
         rows = data.get("providers")
-        if not isinstance(rows, list) or len(rows) > 32:
+        if not isinstance(rows, list):
             raise DreamApiError("Invalid catalog size")
         result = {}
+        seen = set()
         for row in rows:
             if not isinstance(row, dict):
                 raise DreamApiError("Invalid provider")
@@ -662,8 +665,9 @@ class DreamApiPool:
                     or not _DREAM_HOST.fullmatch(host)
                     or not re.fullmatch(r"(?:/[A-Za-z0-9_-]+){1,5}", base)
                     or rule not in ("suffix", "billing") or key in result
-                    or any(old[1:3] == (host, base) for old in result.values())):
+                    or (host, base) in seen):
                 raise DreamApiError("Invalid provider declaration")
+            seen.add((host, base))
             result[key] = (key, host, base, rule)
         return result
 
@@ -680,7 +684,7 @@ class DreamApiPool:
                     or url.username or url.password or url.query or url.fragment
                     or url.port not in (None, 443)):
                 return None
-            match = re.fullmatch(r"(/(?:api/)?v1)(?:/(?:models|chat/completions))?/?", url.path)
+            match = re.fullmatch(r"(/(?:(?:api|openai|compatible-mode|api/openai)/)?v1)(?:/(?:models|chat/completions))?/?", url.path)
             if match:
                 base = match[1]
             else:
@@ -705,7 +709,7 @@ class DreamApiPool:
                 self.protected_providers.pop(key, None)
                 self.admission_proofs.pop(key, None)
         jobs = []
-        for candidate in self.candidates:
+        for candidate in dict.fromkeys(self.candidates):
             if not candidate.startswith("endpoint:"):
                 continue
             endpoint = candidate[len("endpoint:"):]
@@ -722,15 +726,24 @@ class DreamApiPool:
         # Fresh endpoints must not be starved by repeatedly failing routes.
         jobs.sort(key=lambda row: (row[0] in self.protected_retry,
                                    self.protected_retry.get(row[0], 0), row[0]))
-        jobs = jobs[:max(0, min(8, 32-len(self.protected_providers)))]
+        # Queue every eligible endpoint. The executor bounds simultaneous sockets.
         def probe(row):
+            if should_stop():
+                raise DreamApiError("Paused")
+            self.protected_checks[row[0]] = {"endpoint": "https://" + row[1] + row[2],
+                                            "catalog_ok": False, "eligible": 0, "attempts": 0}
+            check = self.protected_checks[row[0]]
             models = self._models(row, should_stop)
+            check.update(catalog_ok=True, eligible=len(models))
             if not models:
                 raise DreamApiError("No anonymous text models")
-            for model in models[:4]:
+            offset = self.protected_cursor.get(row[0], 0) % len(models)
+            for index, model in enumerate(models[offset:] + models[:offset], offset):
                 if should_stop():
                     raise DreamApiError("Paused")
                 try:
+                    self.protected_cursor[row[0]] = index + 1
+                    check["attempts"] += 1
                     data = self._get(row[1], row[2] + "/chat/completions", {
                         "model": model, "messages": [{"role": "user", "content": CONSULT_TASKS["rust_review"]}],
                         "max_tokens": 128, "stream": False}, should_stop=should_stop)
@@ -746,12 +759,12 @@ class DreamApiPool:
                     review_order(answer)
                     return len(models), model, data.get("model", model)
                 except Exception as exc:
-                    if getattr(exc, "retry_after", 0) or str(exc) in ("HTTP 401", "HTTP 403", "HTTP 429"):
+                    if (isinstance(exc, OSError) or getattr(exc, "retry_after", 0) or str(exc) in ("HTTP 401", "HTTP 403", "HTTP 429", "Connection unavailable")):
                         raise
             raise DreamApiError("Synthetic review probe refused")
         if not jobs or should_stop():
             return
-        with ThreadPoolExecutor(max_workers=min(4, len(jobs)), thread_name_prefix="protected-admission") as executor:
+        with ThreadPoolExecutor(thread_name_prefix="protected-admission") as executor:
             futures = {executor.submit(probe, row): row for row in jobs}
             for future in as_completed(futures):
                 row = futures[future]
@@ -764,20 +777,23 @@ class DreamApiPool:
                     self.admission_proofs[key] = {"row": row, "requested": requested,
                         "model": actual, "probe": "synthetic-review", "time": time.time()}
                     self.protected_retry.pop(key, None)
+                    self.protected_cursor.pop(key, None)
                     self.protected_reasons.pop(key, None)
                     self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": count}
                 except Exception as exc:
                     self.protected_retry[key] = self.clock() + max(120, getattr(exc, "retry_after", 0))
                     reason = str(exc)
                     self.protected_reasons[key] = reason if reason in (
-                        "No anonymous text models", "Synthetic review probe refused",
+                        "No anonymous text models", "Synthetic review probe refused", "Invalid model catalog", "Response unavailable",
                         "Non-public network target", "Connection unavailable") or re.fullmatch(
                             r"HTTP [1-5][0-9]{2}", reason) else type(exc).__name__
-        # Keep metadata bounded even if search results change every scan.
-        if len(self.protected_retry) > 256:
-            for key in list(self.protected_retry)[:-128]:
+        # Never evict live Retry-After fences to make room for new endpoints.
+        for key, until in list(self.protected_retry.items()):
+            if until <= now:
                 self.protected_retry.pop(key, None)
                 self.protected_reasons.pop(key, None)
+                self.protected_checks.pop(key, None)
+                self.protected_cursor.pop(key, None)
 
     @classmethod
     def _explicit_api_mentions(cls, text):
@@ -785,7 +801,7 @@ class DreamApiPool:
         if not isinstance(text, str):
             return set()
         result = set()
-        for url in re.findall(r"https://[^\s<>\"'`\]\)]+", text[:131072])[:256]:
+        for url in re.findall(r"https://[^\s<>\"'`\]\)]+", text[:131072]):
             endpoint = cls._endpoint_candidate(url.rstrip(".,;"))
             if endpoint:
                 result.add(endpoint)
@@ -812,7 +828,7 @@ class DreamApiPool:
         if not names or should_stop():
             return set()
         start = self.documentation_cursor % len(names)
-        batch = (names[start:] + names[:start])[:8]
+        batch = names[start:] + names[:start]
         self.documentation_cursor += len(batch)
         def read(name):
             if (not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}/[A-Za-z0-9_.-]{1,100}", name)
@@ -844,7 +860,7 @@ class DreamApiPool:
                 raise DreamApiError("Invalid README")
             return self._explicit_api_mentions(body.decode("utf8", errors="replace")), "github-api"
         found = set()
-        with ThreadPoolExecutor(max_workers=min(4, len(batch)), thread_name_prefix="api-readme") as executor:
+        with ThreadPoolExecutor(thread_name_prefix="api-readme") as executor:
             futures = {executor.submit(read, name): name for name in batch}
             for future in as_completed(futures):
                 self.documentation_checked += 1
@@ -862,9 +878,14 @@ class DreamApiPool:
         """Search public indexes concurrently. Results are metadata, not executable adapters."""
         from concurrent.futures import ThreadPoolExecutor, as_completed
         from urllib.parse import urlencode
+        import hashlib
+        searches = ("free llm api openai compatible in:name,description",
+                    '"no api key" "openai" in:readme topic:llm',
+                    '"keyless" "chat/completions" in:readme',
+                    '"free" "openai compatible" "no signup" in:readme')
         queries = (
             ("github", "api.github.com", "/search/repositories?" + urlencode({
-                "q": "free llm api openai compatible in:name,description", "sort": "updated", "per_page": 20})),
+                "q": searches[self.discovery_scans % len(searches)], "sort": "updated", "per_page": 20})),
             ("gitlab", "gitlab.com", "/api/v4/projects?" + urlencode({
                 "search": "free llm api", "visibility": "public", "simple": "true", "per_page": 20})),
             ("npm", "registry.npmjs.org", "/-/v1/search?" + urlencode({
@@ -974,6 +995,9 @@ class DreamApiPool:
             self.discovery_queries += len(queries)
             self.discovery_successes += completed
             if completed:
+                # Keep endpoints awaiting a quota retry across rotating searches.
+                found.update(c for c in self.candidates if c.startswith("endpoint:") and
+                             self.protected_retry.get("discovered-" + hashlib.sha256(c[9:].encode()).hexdigest()[:16], 0) > self.clock())
                 self.candidates = tuple(sorted(found))
                 self.discovery_scans += 1
 
@@ -1025,7 +1049,8 @@ class DreamApiPool:
             candidates = [model for model in models if not re.search(
                 r"(?:^|[-/])(?:vl|vision|audio|image|omni|reasoning|thinking)(?:[-/:]|$)",
                 model, re.I)]
-            for model in (candidates or models):
+            preferred = set(candidates)
+            for model in sorted(models, key=lambda name: name not in preferred):
                 if should_stop():
                     raise DreamApiError("Paused")
                 try:
@@ -1052,7 +1077,7 @@ class DreamApiPool:
                     continue
             raise DreamApiError("Free completion probe refused")
         if jobs and not should_stop():
-            with ThreadPoolExecutor(max_workers=min(4, len(jobs)), thread_name_prefix="api-admission") as executor:
+            with ThreadPoolExecutor(thread_name_prefix="api-admission") as executor:
                 futures = {executor.submit(probe, job): job for job in jobs}
                 for future in as_completed(futures):
                     key, row = futures[future]
@@ -1111,10 +1136,10 @@ class DreamApiPool:
                             continue
                     except (ValueError, TypeError, OverflowError):
                         continue
-                if re.search(r"(?:^|[-/])(?:vl|vision|audio|image|omni|embedding|embeddings|rerank)(?:[-/:]|$)", model, re.I):
+                if re.search(r"(?:^|[-/])(?:audio|image|embedding|embeddings|rerank)(?:[-/:]|$)", model, re.I):
                     continue
                 models.add(model)
-        return sorted(models)[:128]
+        return sorted(models)
 
     @staticmethod
     def model_matches(row, requested, actual, models):
@@ -1276,7 +1301,7 @@ class DreamApiPool:
                     verified = self.admission_proofs.get(key, {}).get("requested")
                     choices = sorted(eligible, key=lambda name: (
                         health.get(name, {}).get("attempts", 0),
-                        name == "kilo-auto/free", name != verified, name))[:3]
+                        name == "kilo-auto/free", name != verified, name))
                 else:
                     choices = [models[self.consult_cursor % len(models)]]
                 for model in choices:

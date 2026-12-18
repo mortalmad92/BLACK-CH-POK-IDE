@@ -170,6 +170,9 @@ class MigrationModels(tk.Frame):
             header = self.group_headers[group_no]
             header.configure(text=i18n.tr(("rust.group.discovery", "rust.group.local",
                                           "rust.group.cloud", "rust.group.review")[group_no]))
+            if not group:
+                header.grid_remove()
+                continue
             header.grid(row=index, column=0, sticky="ew", pady=(7, 3))
             index += 1
             for route in group:
@@ -329,6 +332,8 @@ class MigrationModels(tk.Frame):
                 for key, entry in snapshot.get("providers", {}).items():
                     if entry["access"] == "pending":
                         bits.append(i18n.tr("rust.model.pending_name", name=key, endpoint=entry["endpoint"]))
+                        if entry.get("reason"):
+                            bits.append(("/models OK · " if entry.get("catalog_ok") else "") + entry["reason"])
                 bits.append(i18n.tr("rust.model.discovery_counts", scans=row.get("catalog_scans", 0),
                                     apis=row.get("eligible_models", 0), candidates=row.get("candidates", 0)))
                 if "search_queries" in row:

@@ -30,6 +30,7 @@ HEALTH_FIELDS = ("health_known", "health_unreliable", "health_quarantined", "hea
 MAX_READ = 128 * 1024
 MAX_LINE = 32 * 1024
 MAX_ACTIVITY = 40
+ERROR_PHASES = frozenset(("probe_failed", "request_failed", "review_failed", "watchdog_timeout", "probe_unexpected"))
 
 
 def validated_inventory(value):
@@ -57,6 +58,8 @@ def validated_inventory(value):
         except ValueError:
             continue
         result[name] = {"endpoint": endpoint, "access": access}
+        if access == "pending" and "reason" in entry:
+            result[name].update(reason=safe_label(entry["reason"]), catalog_ok=entry.get("catalog_ok") is True)
     return result
 
 
@@ -71,7 +74,12 @@ def model_groups(snapshot):
     reviews = [k + " review" for k in approved if rows.get(k + " review")]
     if rows.get("Free AI review"):
         reviews.append("Free AI review")
-    return (("discovery",), ("local",), tuple(approved), tuple(reviews))
+    def visible(route):
+        if inventory.get(route, {}).get("access") in ("protected", "review"):
+            route += " review"
+        row = rows.get(route, {})
+        return not row.get("awaiting_recovery") and row.get("phase") not in ERROR_PHASES
+    return (("discovery",), ("local",), tuple(filter(visible, approved)), tuple(filter(visible, reviews)))
 
 
 def display_preview(value):
@@ -122,6 +130,7 @@ class MigrationMonitor:
         self.discard = False
         self.rows = {}
         self.inventories = {}
+        self.pages = {}
         self.providers = {}
         self.recent = deque(maxlen=12)
         self.activity = {route: deque(maxlen=MAX_ACTIVITY) for route in ROUTES}
@@ -136,7 +145,23 @@ class MigrationMonitor:
             origin = data.get("origin")
             if provider != "discovery" or origin not in ("translation", "review"):
                 return
-            self.inventories[origin] = validated_inventory(data.get("providers"))
+            entries = validated_inventory(data.get("providers"))
+            if "batch" in data:
+                batch, page = data["batch"], data.get("page")
+                if type(batch) is not str or not re.fullmatch("[a-f0-9]{32}", batch) or type(page) is not int:
+                    return
+                if page == 0:
+                    self.pages[origin] = (batch, 0, {})
+                pending = self.pages.get(origin)
+                if not pending or pending[:2] != (batch, page):
+                    return
+                pending[2].update(entries)
+                if data.get("final") is not True:
+                    self.pages[origin] = (batch, page+1, pending[2])
+                    return
+                entries = pending[2]
+            self.pages.pop(origin, None)
+            self.inventories[origin] = entries
             self.providers = {}
             for source in ("review", "translation"):
                 for name, entry in self.inventories.get(source, {}).items():
@@ -148,7 +173,7 @@ class MigrationMonitor:
         if route not in ROUTES and provider not in self.providers:
             return
         if route not in self.activity:
-            if len(self.activity) >= 160:
+            if len(self.activity) >= 160 and provider not in self.providers:
                 return
             self.activity[route] = deque(maxlen=MAX_ACTIVITY)
         row = self.rows.setdefault(route, {"phase": "unknown", "responses": 0, "failures": 0,
@@ -160,6 +185,13 @@ class MigrationMonitor:
             return
         stamp = min(now, stamp)
         row["last_event"] = stamp
+        if phase in ERROR_PHASES:
+            row["awaiting_recovery"] = True
+        elif (phase == "probe_pass" or
+              (phase in ("review_response", "response_received") and number(data, "chars")
+               and (phase == "review_response" or data.get("finish") in ("stop", "STOP")))):
+            row.pop("awaiting_recovery", None)
+            row.pop("reason", None)
         if route == "discovery" and phase == "catalog_received":
             count = number(data, "scans")
             previous = row.get("catalog_scans", 0)
@@ -271,6 +303,7 @@ class MigrationMonitor:
                     self.discard = False
                     self.rows.clear()
                     self.inventories.clear()
+                    self.pages.clear()
                     self.providers.clear()
                     self.recent.clear()
                     self.activity = {route: deque(maxlen=MAX_ACTIVITY) for route in ROUTES}
@@ -324,7 +357,7 @@ def display_state(row, now, online=True, route="local"):
         return "catalog_ready", "accent"
     if phase in ("loading", "worker_started", "request_started", "review_started", "model_selected", "catalog_received"):
         return ("working", "accent") if age <= 100 else ("waiting", "warn")
-    if phase in ("probe_failed", "request_failed", "review_failed", "watchdog_timeout", "probe_unexpected"):
+    if phase in ERROR_PHASES:
         return "error", "error"
     if phase == "request_cancelled":
         return "cancelled", "dim"
