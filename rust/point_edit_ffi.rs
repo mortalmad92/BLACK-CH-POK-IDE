@@ -7,6 +7,10 @@ pub use point_edit::*;
 mod png_filter;
 #[path = "rgb_transform.rs"]
 mod rgb_transform;
+#[cfg(feature = "local-formulas")]
+#[allow(unused_parens)]
+#[path = "generated_local.rs"]
+mod generated_local;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 

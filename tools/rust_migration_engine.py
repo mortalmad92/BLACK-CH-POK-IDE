@@ -142,6 +142,119 @@ def generate(raw, names):
     return source, manifest
 
 
+def formula_prompt(root):
+    """Pin the actual Python oracles; never send unrelated source to inference."""
+    import hashlib
+    functions = []
+    for module, name, digest in (
+        ("layout", "clamp", "1033972456085c3a82ff7ce4ff7e2e3b1edfa8f6118ca1049449464a9a5632d3"),
+        ("context_budget", "_snap_up", "5da37b08e9662944cc280c01b492446c0ca0490849f8cd794ec177569b0c1cc3"),
+    ):
+        path = root / "blackchpok_ide" / (module + ".py")
+        tree = ast.parse(path.read_text(encoding="utf8"))
+        fn, = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+               and n.name == "_python_" + name.lstrip("_")]
+        fn.name = name
+        if hashlib.sha256(ast.unparse(fn).encode()).hexdigest() != digest:
+            raise ValueError("Python oracle changed; review the translation contract")
+        fn.body = fn.body[1:]
+        fn.name = name.lstrip("_")
+        functions.append(ast.unparse(fn))
+    return ("Translate both functions to integer expressions for a Rust generator. "
+            "Return only a JSON object with keys clamp and snap_up, values are Python expression strings. "
+            "Use only min, max, +, -, *, // and integer parameters. Omit int conversions. "
+            "Use step as a positive parameter instead of CONTEXT_STEP. Keep the outer max(step, ...). "
+            "For clamp simplify the redundant high assignment. No prose or markdown.\n"
+            + "\n".join(functions))
+
+
+def formula_source(reply):
+    """Only proven expression trees can reach the host-owned Rust emitter."""
+    if len(reply) > 1024:
+        raise ValueError("Oversized plan")
+    reply = reply.strip()
+    if reply.startswith("```json\n") and reply.endswith("```"):
+        reply = reply[8:-3]
+    plan = json.loads(reply)
+    if type(plan) is not dict or set(plan) != {"clamp", "snap_up"}:
+        raise ValueError("Unexpected formula names")
+    contracts = {
+        "clamp": ("max(low, min(value, high))", "max(low, min(high, value))",
+                  "max(low, min(value, high)) if high >= low else max(low, low)"),
+        "snap_up": ("max(step, ((max(0, target) + step - 1) // step) * step)",
+                    "max(step, ((max(target, 0) + step - 1) // step) * step)"),
+    }
+
+    def emit(node):
+        if isinstance(node, ast.IfExp):
+            return f"if high >= low {{ {emit(node.body)} }} else {{ {emit(node.orelse)} }}"
+        if isinstance(node, ast.Name):
+            return f"i128::from({node.id})"
+        if isinstance(node, ast.Constant):
+            return str(node.value)
+        if isinstance(node, ast.Call):
+            return f"i128::{node.func.id}({emit(node.args[0])}, {emit(node.args[1])})"
+        op = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.FloorDiv: "/"}[type(node.op)]
+        return f"({emit(node.left)} {op} {emit(node.right)})"
+
+    lines = ["// Generated from verified local integer expressions. No model text is executed."]
+    for name, allowed in contracts.items():
+        text = plan[name]
+        if type(text) is not str or len(text) > 160 or not text.isascii():
+            raise ValueError("Invalid expression")
+        try:
+            expr = ast.parse(text.strip(), mode="eval")
+        except SyntaxError as exc:
+            raise ValueError("Invalid formula syntax") from exc
+        if ast.dump(expr) not in {ast.dump(ast.parse(s, mode="eval")) for s in allowed}:
+            raise ValueError("Unproven expression: " + name)
+        args = "value: i64, low: i64, high: i64" if name == "clamp" else "target: i64, step: i64"
+        lines += ["#[no_mangle]", f'pub extern "C" fn chpok_{name}_v1({args}) -> i64 {{']
+        if name == "snap_up":
+            lines.append("    if step <= 0 { return 0; }")
+        lines += [f"    let result = {emit(expr.body)};",
+                  "    i64::try_from(result).unwrap_or(0)", "}"]
+    return "\n".join(lines) + "\n"
+
+
+def install_formulas(root, reply, stopped):
+    """Check deterministic output before exclusive publication. Never replace user files."""
+    import itertools
+    import os
+    source = formula_source(reply)
+    from blackchpok_ide.layout import _python_clamp
+    from blackchpok_ide.context_budget import _python_snap_up, CONTEXT_STEP
+    directory = root / "rust"
+    if directory.resolve() != directory or directory.is_symlink():
+        raise ValueError("Unexpected Rust output directory")
+    dest = directory / "generated_local.rs"
+    values = [-2**63, -1, 0, 1, 2047, 2048, 2049, 65535, 2**63-1]
+    checks = [f"assert_eq!(chpok_clamp_v1({a},{b},{c}),{_python_clamp(a,b,c)});"
+              for a,b,c in itertools.product(values, repeat=3)]
+    for a in values:
+        expected = _python_snap_up(a)
+        checks.append(f"assert_eq!(chpok_snap_up_v1({a},{CONTEXT_STEP}),{expected if expected < 2**63 else 0});")
+    with tempfile.TemporaryDirectory(dir=directory, prefix=".migration-") as tmp:
+        path = Path(tmp) / "candidate.rs"
+        exe = Path(tmp) / ("verify.exe" if os.name == "nt" else "verify")
+        path.write_text(source + "fn main(){\n" + "\n".join(checks) + "\n}", encoding="utf8")
+        subprocess.run(["rustc", "+1.85.1", "--edition=2021", str(path), "-o", str(exe)],
+                       check=True, timeout=60, stdin=subprocess.DEVNULL,
+                       env=dict(os.environ, RUSTUP_AUTO_INSTALL="0"))
+        if stopped():
+            raise InterruptedError("Migration stopped")
+        subprocess.run([str(exe)], check=True, timeout=10, stdin=subprocess.DEVNULL)
+        if stopped():
+            raise InterruptedError("Migration stopped")
+        path.write_bytes(source.encode())
+        try:
+            os.link(path, dest)
+        except FileExistsError:
+            if dest.is_symlink() or dest.read_text(encoding="utf8") != source:
+                raise ValueError("Existing Rust module differs; preserving it")
+        print(f"[Migration] {len(checks)} differential checks passed")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path)

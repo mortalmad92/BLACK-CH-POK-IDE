@@ -13,4 +13,7 @@ resolver = "2"
 path = "rust/point_edit_ffi.rs"
 crate-type = ["rlib", "cdylib"]
 
+[features]
+local-formulas = []
+
 [dependencies]

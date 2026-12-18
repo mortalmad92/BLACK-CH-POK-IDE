@@ -4,6 +4,31 @@ from tools.rust_migration_engine import generate
 
 
 class MigrationEngineTests(unittest.TestCase):
+    def test_self_migration_rejects_wrong_or_untrusted_formulas(self):
+        import json
+        from tools.rust_migration_engine import formula_source, formula_prompt
+        prompt = formula_prompt(Path(__file__).resolve().parents[1])
+        self.assertIn("def snap_up", prompt)
+        plan = {"clamp": "max(low, min(value, high))",
+                "snap_up": "max(step, ((max(0, target) + step - 1) // step) * step)"}
+        self.assertIn("chpok_snap_up_v1", formula_source(json.dumps(plan)))
+        for wrong in ("target", "((target + step - 1) // step) * step",
+                      "__import__('os')", "target + 1; panic!()"):
+            with self.assertRaises(ValueError):
+                formula_source(json.dumps(dict(plan, snap_up=wrong)))
+
+    def test_self_migration_preserves_python_integer_semantics(self):
+        from unittest.mock import Mock, patch
+        from blackchpok_ide import context_budget, layout, point_edit
+        clamp, snap = Mock(return_value=5), Mock(return_value=0)
+        with patch.object(point_edit, "local_formulas", (clamp, snap)):
+            self.assertEqual(layout.clamp(7, 1, 5), 5)
+            self.assertEqual(layout.clamp(2**100, 1, 8), 8)
+            clamp.assert_called_once_with(7, 1, 5)
+            self.assertEqual(context_budget._snap_up(2**63-1), 2**63)
+            self.assertEqual(context_budget._snap_up("1"), 2048)
+            snap.assert_called_once_with(2**63-1, 2048)
+
     def test_png_frame_adapter_and_legacy_fallback(self):
         from unittest.mock import Mock, patch
         from blackchpok_ide import point_edit as pe
@@ -29,8 +54,8 @@ class MigrationEngineTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         tasks = discover(lambda path: (root / path).read_bytes())
         raw, = [data for path, data, name, _ in tasks
-                if path == "blackchpok_ide/layout.py" and name == "clamp"]
-        rust, manifest = generate(raw, ["clamp"])
+                if path == "blackchpok_ide/layout.py" and name == "_python_clamp"]
+        rust, manifest = generate(raw, ["_python_clamp"])
         self.assertIn("let py_high = if py_high < py_low { py_low } else { py_high };", rust)
         self.assertIn("i64::max(py_low, i64::min(py_value, py_high))", rust)
         self.assertFalse(manifest["accepted"])
