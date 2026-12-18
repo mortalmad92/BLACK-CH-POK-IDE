@@ -395,6 +395,8 @@ class Neuromesh:
         memory = self.repository.get(memory_id)
         if memory is None:
             return False
+        if memory.source == "bundled-public-knowledge" or memory.task.startswith("bundle:"):
+            return not mutate and memory.is_active
         if memory.source == "dream-web" or memory.task.startswith("dream-web:"):
             return not mutate and not memory.superseded_by and memory.valid_from <= time.time()
         archival = (_historical_archive(memory.content, memory.source)

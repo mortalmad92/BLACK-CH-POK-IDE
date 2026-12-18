@@ -246,6 +246,11 @@ class RagService:
         clean = (query or "").strip()
         if not clean:
             return RagAnswer(message="Порожній запит.")
+        if path_prefix == "core:" or (not path_prefix and clean.casefold().startswith("core:")):
+            from .knowledge_pack import public_knowledge_text
+            text = clean[5:].strip() if clean.casefold().startswith("core:") else clean
+            return RagAnswer(message=public_knowledge_text(text, limit=top_k)
+                             or "No matching bundled public reference.")
         engine = self._ensure()
         if engine is None:
             return RagAnswer(error=self._error or "Рушій RAG недоступний.")
@@ -268,6 +273,11 @@ class RagService:
         clean = (query or "").strip()
         if not clean:
             return RagAnswer(message="Порожній запит.")
+        if path_prefix == "core:" or (not path_prefix and clean.casefold().startswith("core:")):
+            answer = self.search(clean, top_k=top_k, path_prefix=path_prefix, semantic=False)
+            if len(answer.message) > max(0, max_chars):
+                answer.message = ""
+            return answer
         engine = self._ensure()
         if engine is None:
             return RagAnswer(error=self._error or "Рушій RAG недоступний.")

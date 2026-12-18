@@ -11663,6 +11663,11 @@ class BlackChpokIDE(tk.Tk):
             from .pcmm import Neuromesh
 
             service = Neuromesh()
+            try:
+                from .knowledge_pack import seed_public_knowledge
+                LOG.info("%s", seed_public_knowledge(service).describe())
+            except Exception:
+                LOG.warning("Bundled public knowledge unavailable", exc_info=True)
             service.attach_engine(self.native_runtime.engine)
             return service
         except Exception as exc:                     # noqa: BLE001

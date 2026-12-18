@@ -1011,6 +1011,11 @@ class ToolRegistry:
                 or not isinstance(path_prefix, str) or len(path_prefix) > 4096
                 or type(top_k) is not int or not 1 <= top_k <= 8):
             return ToolResult(False, "Invalid RAG search arguments.")
+        if path_prefix == "core:" or (not path_prefix and query.casefold().startswith("core:")):
+            from .knowledge_pack import public_knowledge_text
+            text = query[5:].strip() if query.casefold().startswith("core:") else query
+            return ToolResult(True, public_knowledge_text(text, limit=top_k)
+                              or "No matching bundled public reference.")
         root = self.root
         engine = self._point_rag_engine(root)
         if engine is None:
