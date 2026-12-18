@@ -977,6 +977,9 @@ _STRINGS.update({
     "uk": "остання відповідь",
     "en": "last response"
   },
+  "rust.model.catalog_ready": {"uk": "каталог оновлено", "en": "catalog refreshed"},
+  "rust.model.discovery_counts": {"uk": "Сканувань: {scans} · допущено API: {apis} · знайдено кандидатів: {candidates}", "en": "Scans: {scans} · admitted APIs: {apis} · candidates: {candidates}"},
+  "rust.model.discovery_last": {"uk": "Останнє сканування: {seconds} с тому", "en": "Last scan: {seconds}s ago"},
   "rust.model.loaded": {
     "uk": "модель завантажено",
     "en": "model loaded"

@@ -430,6 +430,88 @@ def check_module_metadata(item, folder, combined, deadline):
     atomic_json(folder / "compile-receipt.json", receipt)
 
 
+def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, sweep):
+    """Bounded compiler-guided trial. Keep the previous draft on any failed trial."""
+    receipt = item.get("compile_receipt", {})
+    if (item.get("ai_status") != "review_only" or receipt.get("state") != "failed"
+            or item.get("compiler_repair_sweep") == sweep
+            or stopped() or time.monotonic() >= deadline):
+        return False
+    old = read_staged_text(folder / "module.rs.txt", 1024 * 1024)
+    if receipt.get("sha256") != hashlib.sha256(old.encode("utf8")).hexdigest():
+        raise ValueError("Compiler receipt no longer matches candidate")
+    codes = [x for x in receipt.get("codes", []) if isinstance(x, str)
+             and re.fullmatch(r"E[0-9]{4}", x)][:32]
+    archive = Path(tempfile.mkdtemp(prefix=folder.name + "-recovery-", dir=folder.parent))
+    trial = archive / "trial"
+    trial.mkdir()
+    item.setdefault("recovery_archives", []).append(archive.name)
+    item["compiler_repair_sweep"] = sweep
+    item["compiler_repair_result"] = "running"
+    checkpoint()
+    print(f"[Migration] Immediate compiler repair: {item['path']} ({','.join(codes) or 'syntax'})", flush=True)
+    try:
+        parts = list(module_parts(source)) or ["# Empty module"]
+        for index in range(1, len(parts) + 1):
+            name = f"part-{index:04d}"
+            prior = read_staged_text(folder / name / "reviewed.rs.txt", MAX_DRAFT * 4)
+            directory = trial / name
+            directory.mkdir()
+            write_verified_rust(directory / "best-draft.rs.txt", prior)
+        candidate = {key: item[key] for key in ("path", "function", "folder",
+                     "source_sha256", "revision", "retry_round", "status") if key in item}
+        candidate.update(accepted=False, compiler_feedback=codes)
+        # Prior source and compiler evidence remain local.
+        translate_module(local, candidate, trial, source, deadline, lambda: None)
+        atomic_json(archive / "trial-report.json", candidate)
+        new_receipt = candidate.get("compile_receipt", {})
+        item["compiler_repair_result"] = new_receipt.get("state", candidate.get("ai_status", "interrupted"))
+        if (stopped() or time.monotonic() >= deadline
+                or candidate.get("ai_status") != "review_only"
+                or new_receipt.get("state") != "compiled"
+                or new_receipt.get("sha256") != candidate.get("module_sha256")):
+            return False
+        if not restore_reviewed_module(candidate, trial, source, deadline):
+            return False
+        if (candidate.get("ai_status") != "review_only"
+                or candidate.get("compile_receipt", {}).get("state") != "compiled"):
+            return False
+        for name, expected in item.get("compiled_function_hashes", {}).items():
+            if not name.isidentifier():
+                raise ValueError("Invalid deterministic candidate name")
+            filename = "candidate-" + name + ".rs"
+            body = read_staged_text(folder / filename, 1024 * 1024)
+            if hashlib.sha256(body.encode("utf8")).hexdigest() != expected:
+                raise ValueError("Deterministic candidate changed")
+            write_verified_rust(trial / filename, body)
+        if stopped() or time.monotonic() >= deadline:
+            return False
+        original = archive / "original"
+        folder.rename(original)
+        try:
+            trial.rename(folder)
+        except OSError:
+            original.rename(folder)
+            raise
+        for key in ("compile_receipt", "compile_retry_after", "module_sha256", "parts",
+                    "part", "findings", "producer", "reviewer", "attempt", "ai_status",
+                    "point_repairs_by_part", "mesh_peers"):
+            if key in candidate:
+                item[key] = candidate[key]
+            else:
+                item.pop(key, None)
+        item["restored"] = False
+        item["compiler_repair_result"] = "compiled"
+        print(f"[Migration] Compiler repair succeeded: {item['path']}", flush=True)
+        return True
+    except (OSError, ValueError, KeyError) as exc:
+        item["compiler_repair_result"] = type(exc).__name__
+        print(f"[Migration] Compiler repair deferred: {item['path']} ({type(exc).__name__})", flush=True)
+        return False
+    finally:
+        checkpoint()
+
+
 def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=None, raw=None):
     parts = list(module_parts(source)) or ["# Empty module"]
     item["parts"] = len(parts)
@@ -1237,6 +1319,7 @@ def _run_pass(args, rev, deadline):
     local = None
     mesh = None
     pending = []
+    compiler_pending = []
     try:
         tasks = discover(lambda path: git("show", f"{rev}:{path}"), rev)
         report["discovered"] = len(tasks)
@@ -1281,14 +1364,9 @@ def _run_pass(args, rev, deadline):
                 restored = restore_reviewed_module(item, folder, snippet, deadline)
                 if restored and item.get("ai_status") == "review_only":
                     receipt = item.get("compile_receipt", {})
-                    if (args.continuous and sweep > 1 and receipt.get("state") == "failed"
-                            and item.get("sweep_seen", 0) < sweep):
-                        if recover_mismatched_module(item, folder, raw, compiler_repair=True):
-                            item["retry_round"] = report.get("retry_round", 0)
-                            print(f"[Migration] Archived compiler-failed draft; queued repair: {path}", flush=True)
-                            pending.append((item, folder, snippet))
-                            checkpoint()
-                            continue
+                    if (args.continuous and receipt.get("state") == "failed"
+                            and item.get("compiler_repair_sweep") != sweep):
+                        compiler_pending.append((item, folder, snippet))
                     item["sweep_seen"] = sweep
                     print(f"[Migration] Reused staged draft: {path}", flush=True)
                     checkpoint()
@@ -1314,7 +1392,7 @@ def _run_pass(args, rev, deadline):
                 item["sweep_seen"] = sweep
         checkpoint()
         # Second pass: supervised local model, no interaction or execution of its output.
-        if pending and not args.no_ai and time.monotonic() < deadline:
+        if (pending or compiler_pending) and not args.no_ai and time.monotonic() < deadline:
             local = WatchedDrafts(args.model)
             if getattr(args, "cloud_mesh", False) and getattr(args, "heartbeat_file", None):
                 try:
@@ -1332,12 +1410,22 @@ def _run_pass(args, rev, deadline):
                         args._mesh_probed = True
                 except Exception:
                     print("[Migration] Cloud mesh unavailable; continuing locally.", flush=True)
+            for item, folder, snippet in compiler_pending:
+                if stopped() or time.monotonic() >= deadline:
+                    break
+                try:
+                    repair_compiler_failure(local, item, folder, snippet, deadline, checkpoint, sweep)
+                except (OSError, ValueError, KeyError) as exc:
+                    item["compiler_repair_result"] = type(exc).__name__
+                    checkpoint()
             for item, folder, snippet in pending:
                 if stopped() or time.monotonic() >= deadline:
                     break
                 try:
                     raw = git("show", f"{rev}:{item['path']}") if mesh is not None else None
                     translate_module(local, item, folder, snippet, deadline, checkpoint, mesh=mesh, raw=raw)
+                    if args.continuous:
+                        repair_compiler_failure(local, item, folder, snippet, deadline, checkpoint, sweep)
                 except (ValueError, OSError, KeyError) as exc:
                     item["ai_status"] = "failed"
                     item["reason"] = type(exc).__name__

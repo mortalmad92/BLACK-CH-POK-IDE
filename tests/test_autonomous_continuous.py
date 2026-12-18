@@ -533,3 +533,20 @@ class StagedArtifactAuditTests(unittest.TestCase):
             (folder / "module.rs.txt").write_bytes(source.encode())
             self.assertEqual(progress()["isolation_blocked"], 1)
             self.assertEqual(progress()["ai_compile_blocked"], 1)
+
+
+class DiscoveryCatalogTelemetryTests(unittest.TestCase):
+    def test_catalog_scan_is_not_a_model_completion(self):
+        import datetime
+        from blackchpok_ide.migration_monitor import MigrationMonitor, display_state
+        monitor = MigrationMonitor(Path("unused"))
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S%z")
+        monitor.ingest({"provider": "discovery", "phase": "catalog_received", "time": stamp,
+                        "eligible_models": 2, "candidates": 20})
+        monitor.ingest({"provider": "discovery", "phase": "discovery_candidate", "time": stamp,
+                        "model": "example/catalog"})
+        row = monitor.rows["discovery"]
+        self.assertEqual(row["catalog_scans"], 1)
+        self.assertEqual(row["responses"], 0)
+        self.assertEqual(row["candidates"], 20)
+        self.assertEqual(display_state(row, time.time(), True, "discovery")[0], "catalog_ready")

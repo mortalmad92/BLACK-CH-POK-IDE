@@ -254,9 +254,9 @@ class MigrationModels(tk.Frame):
             state, color = display_state(row, now, online, route)
             name.configure(text=f"● {route} · {i18n.tr('rust.model.' + state)}", fg=colors[color])
             bits = []
-            if row.get("model"):
+            if row.get("model") and route != "discovery":
                 bits.append(row["model"])
-            if row:
+            if row and route != "discovery":
                 bits.append(i18n.tr("rust.model.counts", responses=row.get("responses", 0),
                                     failed=row.get("failures", 0), selected=row.get("selected", 0)))
             if row.get("probe") in ("probe_pass", "probe_failed", "probe_unexpected"):
@@ -264,7 +264,10 @@ class MigrationModels(tk.Frame):
             if "translation_responses" in row:
                 bits.append(i18n.tr("rust.model.translation_count", count=row["translation_responses"]))
             if route == "discovery":
-                bits.append(f"API: {row.get('eligible_models', 0)} · candidates: {row.get('candidates', 0)}")
+                bits.append(i18n.tr("rust.model.discovery_counts", scans=row.get("catalog_scans", 0),
+                                    apis=row.get("eligible_models", 0), candidates=row.get("candidates", 0)))
+                if "last_catalog" in row:
+                    bits.append(i18n.tr("rust.model.discovery_last", seconds=int(max(0, now-row["last_catalog"]))))
             if route == "local" and "point_reason" in row:
                 bits.append(i18n.tr("rust.point_diagnostics", requested=row.get("point_requests", 0),
                                     applied=row.get("point_repairs", 0), skipped=row.get("point_skips", 0),

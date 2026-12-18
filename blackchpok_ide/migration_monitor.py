@@ -89,6 +89,9 @@ class MigrationMonitor:
             return
         stamp = min(now, stamp)
         row["last_event"] = stamp
+        if route == "discovery" and phase == "catalog_received":
+            row["catalog_scans"] = row.get("catalog_scans", 0) + 1
+            row["last_catalog"] = stamp
         if phase == "candidate_triaged":
             if data.get("selected") is True:
                 row["selected"] += 1
@@ -213,7 +216,7 @@ def display_state(row, now, online=True, route="local"):
     if phase == "busy":
         return "working", "accent"
     if route == "discovery" and phase in ("catalog_received", "discovery_candidate"):
-        return "loaded", "accent"
+        return "catalog_ready", "accent"
     if phase in ("loading", "worker_started", "request_started", "model_selected", "catalog_received"):
         return ("working", "accent") if age <= 100 else ("waiting", "warn")
     if phase in ("probe_failed", "request_failed", "review_failed", "watchdog_timeout", "probe_unexpected"):

@@ -876,7 +876,7 @@ class RepeatedMigrationSweepTests(unittest.TestCase):
             self.assertEqual((folder / "module.rs.txt").read_text(), "fn f() {}")
 
 
-    def test_second_sweep_repairs_compiler_failure_without_regenerating_good_file(self):
+    def test_immediate_repair_preserves_good_file_and_avoids_extra_sweep(self):
         import hashlib
         tasks = [("good.py", b"def f(): return 1", "def f(): return 1"),
                  ("bad.py", b"def g(): return 2", "def g(): return 2")]
@@ -902,12 +902,9 @@ class RepeatedMigrationSweepTests(unittest.TestCase):
             self.assertEqual(nightly.run_pass(args, rev, float("inf")), 0)
             first = json.loads(report_path.read_text(encoding="utf8"))
             self.assertEqual(first["sweep_round"], 1)
-            self.assertTrue(nightly.queue_has_unfinished_work(first))
-            first["retry_not_before"] = 0
-            nightly.atomic_json(report_path, first)
-            self.assertEqual(nightly.run_pass(args, rev, float("inf")), 0)
-            second = json.loads(report_path.read_text(encoding="utf8"))
-            self.assertEqual(second["sweep_round"], 2)
+            self.assertFalse(nightly.queue_has_unfinished_work(first))
+            second = first
+            self.assertEqual(second["sweep_round"], 1)
             self.assertEqual([call.args[0] for call in worker.draft.call_args_list],
                              ["good.py", "bad.py", "bad.py"])
             self.assertIn("E0308", worker.draft.call_args.args[1])
@@ -941,3 +938,32 @@ class DurableRustArtifactTests(unittest.TestCase):
                     nightly.write_verified_rust(path, "new")
             self.assertEqual(path.read_text(), "old")
             self.assertEqual(list(path.parent.iterdir()), [path])
+
+
+    def test_failed_compiler_trial_keeps_original_candidate(self):
+        import hashlib
+        source = "def f(): return 1"
+        old = 'fn f() -> i32 { "wrong" }'
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve() / "digest"
+            folder.mkdir()
+            part = folder / "part-0001"
+            part.mkdir()
+            (part / "reviewed.rs.txt").write_text(old, encoding="utf8")
+            (folder / "module.rs.txt").write_text(old, encoding="utf8")
+            item = {"path": "f.py", "function": "module", "ai_status": "review_only",
+                    "compile_receipt": {"state": "failed", "sha256": hashlib.sha256(old.encode()).hexdigest(),
+                                        "codes": ["E0308"]}}
+            local = Mock()
+            local.draft.return_value = (old, "stop")
+            with patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot",
+                       return_value=item["compile_receipt"]):
+                self.assertFalse(nightly.repair_compiler_failure(local, item, folder, source,
+                                 float("inf"), lambda: None, 1))
+                calls = local.draft.call_count
+                self.assertFalse(nightly.repair_compiler_failure(local, item, folder, source,
+                                 float("inf"), lambda: None, 1))
+                self.assertEqual(local.draft.call_count, calls)
+            self.assertEqual((folder / "module.rs.txt").read_text(), old)
+            self.assertEqual(item["compile_receipt"]["state"], "failed")
+            self.assertEqual(item["compiler_repair_result"], "failed")

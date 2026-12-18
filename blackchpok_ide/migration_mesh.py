@@ -131,8 +131,13 @@ class CloudMigrationMesh:
             explicit = [m for m in choices if m != "kilo-auto/free"]
             choices = explicit or choices
             text_models = [m for m in choices if not re.search(
-                r"(?:^|[-/])(?:vl|vision|tts|audio|image)(?:[-/:]|$)", m, re.I)]
+                r"(?:^|[-/])(?:vl|vision|tts|audio|image|omni)(?:[-/:]|$)", m, re.I)]
             choices = text_models or choices
+            non_reasoning = [m for m in choices if not re.search(
+                r"(?:^|[-/])(?:reasoning|thinking|think)(?:[-/:]|$)", m, re.I)]
+            choices = non_reasoning or choices
+            coding = [m for m in choices if re.search(r"(?:coder|code|devstral)", m, re.I)]
+            choices = coding or choices
         untested = [m for m in choices if not health.get(m, {}).get("ok")]
         if (probe or self.cursor % 4 == 1) and untested:
             return "kilo-auto/free" if "kilo-auto/free" in untested else untested[self.cursor % len(untested)]
