@@ -1969,9 +1969,14 @@ def _run_pass(args, rev, deadline):
                     if not hasattr(args, "_mesh_late_state"):
                         from blackchpok_ide.migration_mesh import LatePeerCache
                         args._mesh_late_state = LatePeerCache()
-                    mesh = CloudMigrationMesh(ROOT, Settings.load().cloud, enabled,
+                    # Keep the provider reservations and concurrency pool
+                    # alive across sweeps, rather than duplicating workers.
+                    if not hasattr(args, "_migration_mesh"):
+                        args._migration_mesh = CloudMigrationMesh(ROOT, Settings.load().cloud, enabled,
                                               health_state=args._mesh_health_state,
                                               late_cache=args._mesh_late_state)
+                    mesh = args._migration_mesh
+                    mesh.settings = Settings.load().cloud
                     if not getattr(args, "_mesh_probed", False):
                         mesh.probe_all(lambda: stopped() or time.monotonic() >= deadline)
                         args._mesh_probed = True

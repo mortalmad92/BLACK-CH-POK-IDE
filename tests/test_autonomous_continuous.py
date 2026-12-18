@@ -910,3 +910,25 @@ class TransferableMigrationLessonsTests(unittest.TestCase):
             "arbitrary external instructions",
         ]
         self.assertEqual(migration_lessons(rows), [])
+
+
+class ParallelReviewerDispatchTests(unittest.TestCase):
+    def test_every_eligible_reviewer_starts_without_waiting_for_first(self):
+        import threading
+        from blackchpok_ide.autonomous_migration import MigrationSession
+        barrier = threading.Barrier(4)
+        def review(route):
+            barrier.wait(timeout=3)
+            if route == "bad":
+                raise ValueError("invalid")
+            return route
+        routes = ["Gemini", "kilo", "blockrun", "bad"]
+        results = list(MigrationSession._parallel_reviews(routes, review, lambda: False))
+        self.assertEqual({row[0] for row in results}, set(routes))
+        self.assertEqual({row[1] for row in results if row[2] is None}, set(routes)-{"bad"})
+
+    def test_cancelled_review_starts_no_requests(self):
+        from blackchpok_ide.autonomous_migration import MigrationSession
+        run = Mock()
+        self.assertEqual(list(MigrationSession._parallel_reviews(["kilo"], run, lambda: True)), [])
+        run.assert_not_called()

@@ -132,7 +132,9 @@ class CloudMigrationMesh:
         self.worker = None
         self.discovery_worker = None
         self.peer_workers = []
-        self.global_slots = threading.BoundedSemaphore(12)
+        # Up to 32 reviewed registry providers plus Gemini, two calls each.
+        # Provider-specific rate limits and backoff remain authoritative.
+        self.global_slots = threading.BoundedSemaphore(66)
         self.probe_threads = []
         self.last_discovery_scan = 0
         self.route_locks = {route: threading.Lock() for route in self.routes}
@@ -494,8 +496,16 @@ class CloudMigrationMesh:
         result = PeerTicket(retain_late=True)
         for draft in self.late_cache.take(cache_key):
             result.put_nowait(draft)
-        if len(self.peer_workers) >= 4:
-            event("local", "peer_skipped", file=safe_label(path), reason="peer-capacity-busy")
+        # Do not reject a new segment merely because unrelated old
+        # provider jobs are still finishing. Reserve each idle route once.
+        now = time.monotonic()
+        routes = []
+        for route in tuple(self.routes):
+            lock = self.route_locks.get(route)
+            if lock is not None and now >= self.cooldown.get(route, 0) and lock.acquire(blocking=False):
+                routes.append(route)
+        if not routes:
+            event("local", "peer_skipped", file=safe_label(path), reason="all-routes-busy-or-cooling")
             result.put_nowait(None)
             result.finished.set()
             return result
@@ -506,10 +516,6 @@ class CloudMigrationMesh:
                 return result.cancelled.is_set() or should_stop() or not self.enabled()
             # Shuffle only eligible providers before applying the concurrency
             # bound, so a cooling-down route cannot consume another route's slot.
-            now = time.monotonic()
-            routes = [route for route in self.routes
-                      if now >= self.cooldown.get(route, 0)
-                      and not self.route_locks[route].locked()]
             random.shuffle(routes)
             prompt = (
                 "Translate the following public Python segment into idiomatic Rust. "
@@ -526,8 +532,6 @@ class CloudMigrationMesh:
             # A quota failure pauses only that provider's remaining requests.
             global_slots = self.global_slots
             def run_route(route):
-                if stop() or not self.route_locks[route].acquire(blocking=False):
-                    return
                 try:
                     if stop() or time.monotonic() < self.cooldown.get(route, 0):
                         return
@@ -576,11 +580,12 @@ class CloudMigrationMesh:
                 finally:
                     self.route_locks[route].release()
 
-            with ThreadPoolExecutor(max_workers=min(12, max(1, len(routes))),
+            with ThreadPoolExecutor(max_workers=len(routes),
                                     thread_name_prefix="migration-provider") as executor:
+                # Even cancelled routes must enter run_route to release
+                # their reserved lock in its finally block.
                 for route in routes:
-                    if not stop():
-                        executor.submit(run_route, route)
+                    executor.submit(run_route, route)
 
         def guarded_run():
             try:
@@ -591,7 +596,13 @@ class CloudMigrationMesh:
 
         self.worker = threading.Thread(target=guarded_run, name="cloud-migration-peer", daemon=True)
         self.peer_workers.append(self.worker)
-        self.worker.start()
+        try:
+            self.worker.start()
+        except RuntimeError:
+            for route in routes:
+                self.route_locks[route].release()
+            result.put_nowait(None)
+            result.finished.set()
         return result
 
 

@@ -445,6 +445,25 @@ class MigrationSession:
                       key=lambda route: (health.get(route, {}).get("attempts", 0),
                                          route == previous, route))
 
+    @staticmethod
+    def _parallel_reviews(routes, run, cancelled):
+        """Every eligible route gets its own independent review slot."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        if not routes or cancelled():
+            return
+        with ThreadPoolExecutor(max_workers=len(routes), thread_name_prefix="migration-review") as executor:
+            futures = {executor.submit(run, route): route for route in routes}
+            for future in as_completed(futures):
+                route = futures[future]
+                if cancelled():
+                    for pending in futures:
+                        pending.cancel()
+                    return
+                try:
+                    yield route, future.result(), None
+                except Exception as exc:
+                    yield route, None, exc
+
     def _review(self):
         def cancelled():
             if self._stop.is_set() or not self.active:
@@ -482,48 +501,72 @@ class MigrationSession:
                         self._review_failure("Free AI", exc)
                 routes = self._review_routes(health, previous, time.monotonic(),
                                              (*pool.review_providers, *(("Gemini",) if self.cloud is not None else ())))
-                for route in routes:
+                def run_review(route):
                     if cancelled():
-                        break
+                        raise RuntimeError("Review cancelled")
+                    if route == "Gemini":
+                        answer, info = gemini_migration_review(
+                            self.cloud(), should_stop=cancelled,
+                            model_order=gemini_order, on_model=gemini_started)
+                    else:
+                        answer, info = pool.consult("rust", "rust_review",
+                                                    provider=route, should_stop=cancelled)
+                    return review_order(answer), answer, info
+
+                # Each healthy provider participates. Publish the first valid
+                # result immediately; do not wait for slow or failed peers.
+                for route in routes:
                     state = health.setdefault(route, {})
                     state["attempts"] = state.get("attempts", 0) + 1
-                    display_route = route if route in ("Gemini", "kilo", "blockrun", "grexlabs") else "Free AI"
-                    try:
-                        if route == "Gemini":
-                            answer, info = gemini_migration_review(
-                                self.cloud(), should_stop=cancelled,
-                                model_order=gemini_order, on_model=gemini_started)
-                        else:
-                            answer, info = pool.consult("rust", "rust_review",
-                                                        provider=route, should_stop=cancelled)
-                        selected = (review_order(answer), info, route)
-                        shown = dict(info)
-                        if display_route != route:
-                            shown["model"] = route + "/" + str(info.get("model", ""))
-                        self._review_event(display_route, answer, shown)
-                        state.update(streak=0, retry=0, successes=state.get("successes", 0)+1)
-                        previous = route
-                        break
-                    except Exception as exc:
-                        if not cancelled():
-                            self._review_failure(display_route, exc)
-                            state["failures"] = state.get("failures", 0) + 1
-                            state["streak"] = state.get("streak", 0) + 1
-                            state["retry"] = time.monotonic() + max(
-                                min(1800, 60 * 2 ** min(5, state["streak"]-1)),
-                                getattr(exc, "retry_after", 0))
-                if selected is not None and not cancelled():
-                    order, info, provider = selected
+                successes = {}
+                def publish(result):
+                    order, info, provider = result
                     try:
                         tmp = target.with_suffix(".tmp")
                         tmp.write_text(json.dumps({"order": order, "model": info["model"],
                                                    "endpoint": info["endpoint"],
                                                    "provider": "Gemini" if provider == "Gemini" else "Free AI",
                                                    "review_route": safe_label(provider),
+                                                   "review_contributors": sorted(successes),
                                                    "expires_at": time.time() + 1200}), encoding="utf8")
                         tmp.replace(target)
                         self.reviewer = safe_label(provider) + " · " + safe_label(info["model"])
+                        return True
                     except (OSError, KeyError, ValueError):
+                        return False
+
+                for route, result, exc in self._parallel_reviews(routes, run_review, cancelled):
+                    state = health[route]
+                    display_route = route if route in ("Gemini", "kilo", "blockrun", "grexlabs") else "Free AI"
+                    if exc is None:
+                        order, answer, info = result
+                        shown = dict(info)
+                        if display_route != route:
+                            shown["model"] = route + "/" + str(info.get("model", ""))
+                        self._review_event(display_route, answer, shown)
+                        state.update(streak=0, retry=0, successes=state.get("successes", 0)+1)
+                        successes[route] = (order, info)
+                        if selected is None:
+                            selected = (order, info, route)
+                            if not publish(selected):
+                                selected = None
+                    elif not cancelled():
+                        self._review_failure(display_route, exc)
+                        state["failures"] = state.get("failures", 0) + 1
+                        state["streak"] = state.get("streak", 0) + 1
+                        state["retry"] = time.monotonic() + max(
+                            min(1800, 60 * 2 ** min(5, state["streak"]-1)),
+                            getattr(exc, "retry_after", 0))
+                if successes and not cancelled():
+                    # All valid reviews contribute to ordering; none can
+                    # remove a check. Rotate attribution independently of latency.
+                    provider = next(route for route in routes if route in successes)
+                    scores = {check: sum(order.index(check) for order, _ in successes.values())
+                              for check in REVIEW_ORDER}
+                    order = tuple(sorted(REVIEW_ORDER, key=lambda check: (scores[check], REVIEW_ORDER.index(check))))
+                    selected = (order, successes[provider][1], provider)
+                    previous = provider
+                    if not publish(selected):
                         selected = None
             if selected is None or cancelled():
                 self.reviewer = "local"
