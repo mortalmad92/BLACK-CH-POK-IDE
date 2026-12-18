@@ -205,6 +205,8 @@ Write phase: branch creation/switch, explicit file changes with expected revisio
 
 ### 3.0.3. Universal autonomous runtime 24/7 (owner requirement 2026-12-17)
 
+dcb4724: run_rust_migration.bat --self-migrate uses local GPU model expression plans for layout.clamp and context_budget._snap_up only. Trusted AST contracts, deterministic Rust emitter, 738 differential cases, exclusive output, local-formulas feature and validated DLL startup. Windows RTX 3060 14B GPU run reached the IDE banner. Final adapter tested separately: 1344 parity, 41 Python and 11 Rust tests. Median us Python vs adapter 0.301/0.881 and 0.395/0.640. Slower; experimental only, no default switch or credit. Normal staging stays read-only.
+
 a988bd6 integrates bounded RGB/RGBA frame reconstruction in rust/png_filter.rs through multiscale.read_png. Windows IDE startup image 7/7, Point Edit 6/6, Rust 11 and Python 39 passed. All 16 docs/ui-redesign PNGs matched the prior row adapter. Workspace overview and two tiles identical across Python, prior row and new frame paths. Public read_png median ms (2 warmups, 11 samples) for first three files: 31.901/28.594, 4.433/2.805, 9.570/7.052. Local observation only. No CI/platform acceptance or migration credit.
 
 30f090f shows processed queue percentage, current function, compiled candidates, drafts and failures. 29 targeted tests passed. Windows Tk panel visibility tested and standalone widget observed against live 67e18d8 report. Full integrated session after restart and CI pending. No migration credit.
