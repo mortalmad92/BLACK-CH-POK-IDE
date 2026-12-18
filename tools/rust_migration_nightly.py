@@ -448,7 +448,7 @@ def check_module_metadata(item, folder, combined, deadline):
     atomic_json(folder / "compile-receipt.json", receipt)
 
 
-def bounded_expression_comparison(source, rust):
+def bounded_expression_comparison(source, rust, *, legacy=False):
     """Independent, non-executing oracle for ONE pure integer return expression.
 
     No imports, eval, Rust execution, user callbacks or LLM-generated tests.
@@ -501,17 +501,22 @@ def bounded_expression_comparison(source, rust):
             raise OverflowError("oracle bound")
         return value
 
-    result = {"state": "not-covered", "cases": 0, "contract": "integer-expression-v1"}
+    result = {"state": "not-covered", "cases": 0,
+              "contract": "integer-expression-v1" if legacy else "integer-expression-v2"}
     try:
         if len(source) > 4096 or len(rust) > 4096:
             return result
         tree = ast.parse(source)
+        if not legacy and ast.get_docstring(tree) is not None:
+            tree.body = tree.body[1:]
         if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
             return result
         fn = tree.body[0]
+        if not legacy and ast.get_docstring(fn) is not None:
+            fn.body = fn.body[1:]
         args = fn.args
         if (fn.decorator_list or args.posonlyargs or args.kwonlyargs or args.vararg
-                or args.kwarg or args.defaults or len(args.args) > 2
+                or args.kwarg or args.defaults or len(args.args) > (2 if legacy else 3)
                 or len(fn.body) != 1 or not isinstance(fn.body[0], ast.Return)
                 or fn.body[0].value is None):
             return result
@@ -585,7 +590,8 @@ def quality_lock(item, folder, source, code):
     if record_path.exists() or record_path.is_symlink() or item.get("quality_locked"):
         record = json.loads(read_staged_text(record_path, 16384))
         metadata = record.get("metadata", {})
-        functional = bounded_expression_comparison(source, code)
+        functional = bounded_expression_comparison(source, code,
+            legacy=record.get("functional", {}).get("contract") == "integer-expression-v1")
         if (record.get("version") != 1 or record.get("source_sha256") != source_digest
                 or record.get("rust_sha256") != digest
                 or read_staged_text(golden_path, 1024*1024) != code
@@ -1210,7 +1216,7 @@ def point_repair_history(item, revision):
     return history["attempts"]
 
 
-def try_point_repair(local, item, folder, snippet, deadline, sequence):
+def try_point_repair(local, item, folder, snippet, deadline, sequence, *, evidence=""):
     """One bounded local repair of a rejected draft; never touch Python source."""
     from blackchpok_ide import point_edit
     from blackchpok_ide.endpoint_security import scan_findings
@@ -1297,6 +1303,7 @@ def try_point_repair(local, item, folder, snippet, deadline, sequence):
         "previous_failure": prior_reason,
         "mode": "append_missing" if append_missing else "replace_lines",
         "python_source": snippet, "rust_context": context,
+        "local_evidence_untrusted": evidence[:1100],
         "rustc": diagnostics, "guidance": compiler_hints(loc["code"] for loc in diagnostics),
         "selected_lines": selected, "start": start, "end": end,
     }, ensure_ascii=False)
@@ -1630,6 +1637,7 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
             checkpoint()
             try:
                 name = item["function"]
+                extra = ""
                 context = getattr(local, "migration_context", None)
                 if isinstance(context, MigrationContext):
                     try:
@@ -1698,7 +1706,8 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                 try:
                     repaired = None
                     if previous.is_file() and (item.get("findings") or item.get("compiler_span")):
-                        repaired = try_point_repair(local, item, folder, snippet, deadline, sequence)
+                        repaired = try_point_repair(local, item, folder, snippet, deadline, sequence,
+                                                    evidence=extra)
                     if stopped() or time.monotonic() >= deadline:
                         raise TimeoutError("migration interrupted")
                     if repaired is None:
@@ -2145,6 +2154,8 @@ def _run_pass(args, rev, deadline):
                         args._migration_mesh = CloudMigrationMesh(ROOT, Settings.load().cloud, enabled,
                                               health_state=args._mesh_health_state,
                                               late_cache=args._mesh_late_state)
+                        # The supervisor owns anonymous admission and dispatches its reviews.
+                        args._migration_mesh.pool.probe_unknown = False
                     mesh = args._migration_mesh
                     mesh.settings = Settings.load().cloud
                     if not getattr(args, "_mesh_probed", False):

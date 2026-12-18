@@ -391,6 +391,10 @@ class CloudMigrationMesh:
         self.gemini_prefer_lite = not model.endswith("-lite")
 
     def _call(self, route, prompt, stop, *, probe=False, requested=None, catalog=None):
+        if stop() or not self.enabled():
+            raise web_ai.DreamApiError("Paused")
+        if not safe_text(prompt, getattr(self.settings, "api_key", "") or ""):
+            raise ValueError("Peer prompt not admitted")
         started = time.monotonic()
         purpose = "probe" if probe else "translation"
         event(route, "request_started", purpose=purpose)
@@ -428,7 +432,7 @@ class CloudMigrationMesh:
                          "total_tokens": raw_usage.get("totalTokenCount")} if isinstance(raw_usage, dict) else {}
                 event(route, "response_received", purpose=purpose, model=safe_label(actual),
                       finish=finish, seconds=round(time.monotonic()-started, 2),
-                      **usage_fields(usage), **response_fields(answer, key=key))
+                      **usage_fields(usage), **response_fields(answer, key=key, preview=False))
                 if not answer.strip():
                     raise ValueError("Empty peer text")
                 if finish != "STOP":
@@ -452,7 +456,7 @@ class CloudMigrationMesh:
                 actual = data.get("model", model)
                 event(route, "response_received", purpose=purpose, model=safe_label(actual),
                       finish=safe_label(choice.get("finish_reason")), seconds=round(time.monotonic()-started, 2),
-                      **usage_fields(data.get("usage")), **response_fields(msg.get("content")))
+                      **usage_fields(data.get("usage")), **response_fields(msg.get("content"), preview=False))
                 if not isinstance(msg.get("content"), str) or not msg["content"].strip():
                     raise ValueError("Empty peer text")
                 if (choice.get("finish_reason") != "stop" or msg.get("tool_calls")
@@ -461,7 +465,7 @@ class CloudMigrationMesh:
                 answer = msg["content"]
             if stop():
                 raise web_ai.DreamApiError("Paused")
-            if not safe_text(answer, key) or (probe and answer.strip() != "CHPOK_OK"):
+            if not self.enabled() or not safe_text(answer, key) or (probe and answer.strip() != "CHPOK_OK"):
                 raise ValueError("Peer draft not admitted")
             self._peer_success(route, model, time.monotonic() - started, probe=probe)
             return answer, actual
@@ -626,6 +630,7 @@ class CloudMigrationMesh:
             random.shuffle(routes)
             prompt = (
                 "Translate the following public Python segment into idiomatic Rust. "
+                "Target stable Rust 1.85.1 on Linux, edition 2021, std only, no Cargo dependencies. "
                 "Preserve every function, class, error path, return value and side effect. "
                 "Use Result where failure is possible; no panic, unwrap, expect or unsafe. "
                 "Do not invent successful operations, empty methods, mock dependencies or TODOs. "
@@ -664,7 +669,13 @@ class CloudMigrationMesh:
                             if stop() or time.monotonic() < self.cooldown.get(route, 0):
                                 return
                             try:
-                                code, actual = self._call(route, prompt, stop, requested=model, catalog=catalog)
+                                if not public_part(self.manifest, path, raw, snippet):
+                                    return
+                                focus = ("Check boundary values and overflow.", "Check types and ownership.",
+                                         "Check error propagation.", "Check imports and signatures.")
+                                role = int(hashlib.sha256((route + "/" + model).encode()).hexdigest()[:8], 16)
+                                code, actual = self._call(route, focus[role % len(focus)] + " " + prompt,
+                                                          stop, requested=model, catalog=catalog)
                                 if not stop():
                                     draft = {"provider": route, "model": actual, "code": code}
                                     self.late_cache.remember(cache_key, draft)

@@ -606,7 +606,7 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
 class DreamApiPool:
     """Data-driven, bounded provider pool; no arbitrary user/agent URLs or keys."""
 
-    def __init__(self, *, transport=None, clock=time.monotonic):
+    def __init__(self, *, transport=None, clock=time.monotonic, discovery_store=None):
         self.transport = transport or _dream_http
         self.clock = clock
         self.providers = {row[0]: row for row in DREAM_API_SEEDS}
@@ -634,6 +634,9 @@ class DreamApiPool:
         self.protected_reasons = {}
         self.protected_checks = {}
         self.protected_cursor = {}
+        self.discovery_store = discovery_store
+        self.probe_unknown = True
+        self._restored_queue = False
         self.admission_retry = {}
         self.admission_reasons = {}
         self.admission_proofs = {}
@@ -645,6 +648,18 @@ class DreamApiPool:
     def _get(self, host, path, payload=None, *, should_stop):
         if should_stop():
             raise DreamApiError("Paused")
+        if payload is not None:
+            from .migration_mesh import safe_text
+            messages = payload.get("messages")
+            if (not isinstance(messages, list) or not messages
+                    or any(not isinstance(m, dict) or not safe_text(m.get("content")) for m in messages)):
+                raise DreamApiError("Guardian rejected consultation")
+            reviewed = any((host, path) == (row[1], row[2] + "/chat/completions")
+                           for row in (*self.providers.values(), *self.pending_providers.values()))
+            if not reviewed and (messages != [{"role": "user", "content": CONSULT_TASKS["rust_review"]}]
+                                 or set(payload) != {"model", "messages", "max_tokens", "stream"}
+                                 or not _DREAM_MODEL_ID.fullmatch(payload.get("model") or "")):
+                raise DreamApiError("Public consultation not admitted")
         return self.transport(host, path, payload, should_stop=should_stop)
 
     @staticmethod
@@ -696,6 +711,50 @@ class DreamApiPool:
     @property
     def review_providers(self):
         return {**self.protected_providers, **self.providers}
+
+    def _sync_candidates(self, restore=False):
+        """Persist only public URLs, next model positions and quota deadlines.
+
+        A restart always requires fresh admission. Never restore access or replies.
+        """
+        if self.discovery_store is None:
+            return
+        import hashlib
+        import sqlite3
+        from contextlib import closing
+        wall, now = time.time(), self.clock()
+        try:
+            with closing(sqlite3.connect(self.discovery_store, timeout=1)) as db, db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("CREATE TABLE IF NOT EXISTS probes (url TEXT PRIMARY KEY, position INTEGER, due REAL)")
+                if restore:
+                    found = set(self.candidates)
+                    for url, position, due in db.execute("SELECT url, position, due FROM probes ORDER BY due"):
+                        candidate = self._endpoint_candidate(url)
+                        if (not candidate or url != "https://" + candidate[9:]
+                                or type(position) is not int or position < 0
+                                or type(due) not in (int, float) or not 0 <= due < float("inf")):
+                            continue
+                        found.add(candidate)
+                        key = "discovered-" + hashlib.sha256(candidate[9:].encode()).hexdigest()[:16]
+                        self.protected_cursor[key] = position
+                        if due > wall:
+                            self.protected_retry[key] = now + due - wall
+                    self.candidates = tuple(sorted(found))
+                    self._restored_queue = True
+                else:
+                    for candidate in self.candidates:
+                        if not candidate.startswith("endpoint:"):
+                            continue
+                        url = "https://" + candidate[9:]
+                        if self._endpoint_candidate(url) != candidate:
+                            continue
+                        key = "discovered-" + hashlib.sha256(candidate[9:].encode()).hexdigest()[:16]
+                        due = max(self.protected_retry.get(key, 0), self.health.get(key, {}).get("retry", 0))
+                        db.execute("INSERT OR REPLACE INTO probes VALUES (?,?,?)",
+                                   (url, self.protected_cursor.get(key, 0), wall + max(0, due-now)))
+        except (sqlite3.Error, OSError):
+            logging.getLogger(__name__).warning("Discovery checkpoint unavailable")
 
     def _admit_protected(self, should_stop):
         """Anonymous, fixed synthetic tasks only; successful catalog is not enough."""
@@ -997,7 +1056,8 @@ class DreamApiPool:
             if completed:
                 # Keep endpoints awaiting a quota retry across rotating searches.
                 found.update(c for c in self.candidates if c.startswith("endpoint:") and
-                             self.protected_retry.get("discovered-" + hashlib.sha256(c[9:].encode()).hexdigest()[:16], 0) > self.clock())
+                             (self.discovery_store is not None or
+                              self.protected_retry.get("discovered-" + hashlib.sha256(c[9:].encode()).hexdigest()[:16], 0) > self.clock()))
                 self.candidates = tuple(sorted(found))
                 self.discovery_scans += 1
 
@@ -1100,8 +1160,14 @@ class DreamApiPool:
                                             "Invalid model catalog", "Non-public network target",
                                             "Connection unavailable") or re.fullmatch(r"HTTP [1-5][0-9]{2}", reason))
                                 else type(exc).__name__)
-        if not should_stop():
-            self._admit_protected(should_stop)
+        if self.probe_unknown and not should_stop():
+            if not self._restored_queue:
+                self._sync_candidates(restore=True)
+            self._sync_candidates()
+            try:
+                self._admit_protected(should_stop)
+            finally:
+                self._sync_candidates()
 
     def _models(self, row, should_stop):
         _, host, base, rule = row

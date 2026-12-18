@@ -485,7 +485,7 @@ class MigrationSession:
         # A separate pool cannot be starved by the Dream memory lock.
         from .web_ai import DreamApiPool, gemini_migration_review
         from .migration_telemetry import safe_label
-        pool = DreamApiPool()
+        pool = DreamApiPool(discovery_store=self.folder.parent / "discovery.sqlite3")
         gemini_attempts = {}
 
         def gemini_order(models):
@@ -580,6 +580,7 @@ class MigrationSession:
                         state["retry"] = time.monotonic() + max(
                             min(1800, 60 * 2 ** min(5, state["streak"]-1)),
                             getattr(exc, "retry_after", 0))
+                pool._sync_candidates()
                 if successes and not cancelled():
                     # All valid reviews contribute to ordering; none can
                     # remove a check. Rotate attribution independently of latency.

@@ -1039,6 +1039,13 @@ class DurableRustArtifactTests(unittest.TestCase):
 
 
 class CodeQualityLockTests(unittest.TestCase):
+    def test_three_argument_oracle_preserves_legacy_evidence(self):
+        source = '"""module"""\ndef f(a,b,c):\n    """linear"""\n    return a*b+c'
+        rust = "fn f(x:i64, y:i64, z:i64) -> i64 { x*y+z }"
+        good = nightly.bounded_expression_comparison(source, rust)
+        self.assertEqual((good["state"], good["cases"]), ("passed", 343))
+        self.assertEqual(nightly.bounded_expression_comparison(source, rust.replace("+z", "-z"))["state"], "failed")
+        self.assertEqual(nightly.bounded_expression_comparison(source, rust, legacy=True)["state"], "not-covered")
     def test_pure_expression_comparison_detects_wrong_result(self):
         source = "def f(x: int) -> int: return x + 1"
         good = nightly.bounded_expression_comparison(source, "fn f(x: i64) -> i64 { x + 1 }")

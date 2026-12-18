@@ -824,6 +824,47 @@ class LatePeerCacheTests(unittest.TestCase):
 
 
 class ProtectedDiscoveryAdmissionTests(unittest.TestCase):
+    def test_discovery_restart_keeps_quota_and_cursor_without_restoring_access(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        with tempfile.TemporaryDirectory() as folder:
+            store = Path(folder) / "discovery.sqlite3"
+            now = [10]
+            attempts = []
+            def transport(host, path, payload=None, *, should_stop):
+                if payload is None:
+                    return {"data": [{"id": "a"}, {"id": "b"}]}
+                attempts.append(payload["model"])
+                if payload["model"] == "a":
+                    raise DreamApiError("HTTP 429", 900)
+                return {"choices": [{"message": {"content": "unsafe,stub,platform,panic,missing"}}]}
+            def fresh():
+                p = DreamApiPool(transport=transport, clock=lambda: now[0], discovery_store=store)
+                p.next_catalog = p.next_discovery = 9999
+                return p
+            pool = fresh()
+            pool.candidates = ("endpoint:api.example.org/v1",)
+            pool.maintain()
+            pool = fresh()
+            pool.maintain()
+            self.assertEqual(attempts, ["a"])
+            now[0] += 901
+            pool.maintain()
+            self.assertEqual(attempts, ["a", "b"])
+            self.assertTrue(pool.protected_providers)
+            self.assertFalse(fresh().protected_providers)
+            self.assertNotIn(b"unsafe,stub", store.read_bytes())
+
+    def test_last_hop_rejects_private_or_non_synthetic_unknown_payload(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        transport = Mock()
+        pool = DreamApiPool(transport=transport)
+        for content in ("internal context", "ghp_" + "A"*40):
+            with self.assertRaises(DreamApiError):
+                pool._get("api.example.org", "/v1/chat/completions",
+                          {"model": "a", "messages": [{"role": "user", "content": content}],
+                           "max_tokens": 128, "stream": False}, should_stop=lambda: False)
+        transport.assert_not_called()
+
     def test_discovery_covers_large_inventory_late_models_and_review_only(self):
         from blackchpok_ide.web_ai import DreamApiPool, CONSULT_TASKS
         from blackchpok_ide.migration_monitor import MigrationMonitor, model_groups
