@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T02:03:06Z",
-  "last_code_sha": "cc2e5e7ba54bc485f21331ab37b244ed0817cae2",
+  "updated_at": "2026-12-18T02:14:48Z",
+  "last_code_sha": "cc5132ba55a2925d1160a7ec0940fe177b0142ee",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5456,6 +5456,29 @@
       "summary": "a42c3ff replaced the fixed module list with 361 regular non-test Python files in the pinned Git tree. Inert drafts and deterministic candidates staged under ignored rust/staging by model, path and source digest. Three module drafts observed. cc2e5e7 integrates manually reviewed retention logic from the local context_policy draft and shared clamp for adaptive layout. Windows developer IDE banner confirms Rust selection. 6144 policy and 24609 adaptive comparisons, 54 targeted Python tests and 12 Rust tests passed. CI 50206049769 queued at check. No arbitrary draft activation, full file migration credit, performance or soak acceptance. Architecture exception: rust/context_policy.rs isolates pure agent policy with forbid(unsafe_code) from FFI exports. Existing point_edit, png_filter and rgb_transform are unrelated and generated_local must match generator. Reused existing ABI, tests and feature, no new dependency.",
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/cc2e5e7ba54bc485f21331ab37b244ed0817cae2"
+    },
+    {
+      "id": "rust-review-cc5132b",
+      "kind": "implementation",
+      "subject_sha": "cc5132ba55a2925d1160a7ec0940fe177b0142ee",
+      "subject_tree_sha": "d37ed074d6df09dfb850704b61b941f1864fb13c",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows RTX 3060, Qwen2.5-14B-Instruct Q4_K_M",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T02:14:48Z",
+      "summary": "0579c44 + cc5132b: Free AI ranks five synthetic defect categories only, no file text or paths sent. Local static checks and bounded retries apply to drafts, including previously saved parts. Live BlockRun Nemotron-3-super-120b ranking observed and durable_io.py retried for unsafe, platform and panic findings. GPU fallback loaded 32 layers after repeated 512-token contexts. Scalar plan rejected in this run, Python fallback retained. 106 targeted tests passed. No independent semantic validation, full soak or CI acceptance.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/cc5132ba55a2925d1160a7ec0940fe177b0142ee"
     }
   ],
   "requirements": [
@@ -7412,7 +7435,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Inspect staged module completeness and dependency contracts, extend verified adapter coverage only with parity and measurements. Monitor overnight completion and CI. Reconcile moved main.",
+      "next_action": "Check bounded retry outcomes and full queue, validate module semantics independently before activation. Monitor CI, reconcile moved main.",
       "blocker": "Exact GitHub CI unavailable at check. Full desktop soak and cross-platform acceptance pending. Drafts remain inert and review-only.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
@@ -7449,7 +7472,8 @@
         "rust-png-frame-a988bd6",
         "rust-local-gpu-dcb4724",
         "rust-overnight-ccd3fc2",
-        "rust-files-cc2e5e7"
+        "rust-files-cc2e5e7",
+        "rust-review-cc5132b"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7841,7 +7865,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "cc2e5e7ba54bc485f21331ab37b244ed0817cae2",
+    "expected_ref": "cc5132ba55a2925d1160a7ec0940fe177b0142ee",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
