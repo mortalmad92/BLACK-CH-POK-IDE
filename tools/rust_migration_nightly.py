@@ -641,8 +641,8 @@ def check_module_metadata(item, folder, combined, deadline, *, trial_receipt=Non
         check_dependency_candidate(item, folder, combined, deadline, trial_receipt=cargo_trial_receipt)
 
 
-def bounded_expression_comparison(source, rust, *, legacy=False):
-    """Independent, non-executing oracle for ONE pure integer return expression.
+def bounded_expression_comparison(source, rust, *, legacy=False, extended=True):
+    """Independent, non-executing oracle for one bounded pure function.
 
     No imports, eval, Rust execution, user callbacks or LLM-generated tests.
     Finite input samples are evidence only for the supported expression subset.
@@ -694,6 +694,61 @@ def bounded_expression_comparison(source, rust, *, legacy=False):
             raise OverflowError("oracle bound")
         return value
 
+    def parse_condition(text, names):
+        # Only a single comparison of arithmetic operands. In particular,
+        # Python chained comparisons and Rust boolean operators are excluded.
+        node = ast.parse(text.strip(), mode="eval").body
+        if (not isinstance(node, ast.Compare) or len(node.ops) != 1
+                or not isinstance(node.ops[0], (ast.Eq, ast.NotEq, ast.Lt,
+                                                 ast.LtE, ast.Gt, ast.GtE))):
+            raise ValueError("unsupported comparison")
+        return (parse_expr(ast.unparse(node.left), names), node.ops[0],
+                parse_expr(ast.unparse(node.comparators[0]), names))
+
+    def compare(condition, env, bounds=None):
+        import operator
+        left, op, right = condition
+        operations = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
+                      ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
+        return operations[type(op)](interpret(left, env, bounds), interpret(right, env, bounds))
+
+    def rust_arithmetic(text, typ):
+        if not re.fullmatch(r"[A-Za-z0-9_+*() \t\r\n-]+", text):
+            raise ValueError("unsupported Rust arithmetic")
+        if any(token in text for token in ("**", "++", "--", "//", "/*")):
+            raise ValueError("unsupported Rust arithmetic token")
+        # Match a complete decimal token, not a fragment of a name or hex literal.
+        return re.sub(r"\b([0-9]+)" + typ + r"\b", r"\1", text)
+
+    def rust_condition(text, typ, names):
+        match = re.fullmatch(r"([^<>=!]+)(==|!=|<=|>=|<|>)([^<>=!]+)", text.strip())
+        if not match:
+            raise ValueError("unsupported Rust comparison")
+        parsed = parse_condition(rust_arithmetic(match[1].strip(), typ) + match[2]
+                                 + rust_arithmetic(match[3].strip(), typ), names)
+        # Comparison operands are not constrained by the enclosing function's
+        # return type. A literal-only comparison may default to i32 even in an
+        # i64 function. Require an actual typed parameter or explicit suffix.
+        if typ == "i64" and not any(isinstance(child, ast.Name)
+                for node in (parsed[0], parsed[2]) for child in ast.walk(node)):
+            if not re.search(r"\b[0-9]+i64\b", text):
+                raise ValueError("ambiguous Rust comparison width")
+        return parsed
+
+    def python_branches(body):
+        if len(body) == 1 and isinstance(body[0], ast.Return):
+            node = body[0].value
+            if isinstance(node, ast.IfExp):
+                return node.test, node.body, node.orelse
+        if len(body) in (1, 2) and isinstance(body[0], ast.If):
+            first = body[0]
+            otherwise = first.orelse if len(body) == 1 else body[1:]
+            if (len(body) == 1 or not first.orelse) and len(first.body) == len(otherwise) == 1:
+                yes, no = first.body[0], otherwise[0]
+                if isinstance(yes, ast.Return) and isinstance(no, ast.Return) and yes.value and no.value:
+                    return first.test, yes.value, no.value
+        return None
+
     result = {"state": "not-covered", "cases": 0,
               "contract": "integer-expression-v1" if legacy else "integer-expression-v2"}
     try:
@@ -709,25 +764,35 @@ def bounded_expression_comparison(source, rust, *, legacy=False):
             fn.body = fn.body[1:]
         args = fn.args
         if (fn.decorator_list or args.posonlyargs or args.kwonlyargs or args.vararg
-                or args.kwarg or args.defaults or len(args.args) > (2 if legacy else 3)
-                or len(fn.body) != 1 or not isinstance(fn.body[0], ast.Return)
-                or fn.body[0].value is None):
+                or args.kwarg or args.defaults or len(args.args) > (2 if legacy else 3)):
             return result
-        if fn.returns is not None and not (isinstance(fn.returns, ast.Name) and fn.returns.id == "int"):
+        branches = python_branches(fn.body) if extended and not legacy else None
+        direct = (fn.body[0].value if len(fn.body) == 1 and isinstance(fn.body[0], ast.Return) else None)
+        predicate = extended and not legacy and isinstance(direct, ast.Compare)
+        if branches is None and direct is None:
+            return result
+        expected_type = "bool" if predicate else "int"
+        if fn.returns is not None and not (isinstance(fn.returns, ast.Name) and fn.returns.id == expected_type):
             return result
         if any(a.annotation is not None and not (isinstance(a.annotation, ast.Name)
                and a.annotation.id == "int") for a in args.args):
             return result
-        match = re.fullmatch(r"\s*(?:pub\s+)?fn\s+([A-Za-z_]\w*)\s*\(([^()]*)\)\s*->\s*(i32|i64)\s*\{\s*(.*?)\s*\}\s*", rust, re.S)
-        if not match or match[1] != fn.name:
+        match = re.fullmatch(r"\s*(?:pub\s+)?fn\s+([A-Za-z_]\w*)\s*\(([^()]*)\)\s*->\s*(i32|i64|bool)\s*\{\s*(.*?)\s*\}\s*", rust, re.S)
+        if not match or match[1] != fn.name or (match[3] == "bool") != bool(predicate):
             return result
         params = [part.strip() for part in match[2].split(",")] if match[2].strip() else []
         rust_args = []
+        typ = None if predicate else match[3]
         for param in params:
-            arg = re.fullmatch(r"([A-Za-z_]\w*)\s*:\s*" + match[3], param)
-            if not arg:
+            arg = re.fullmatch(r"([A-Za-z_]\w*)\s*:\s*(i32|i64)", param)
+            if not arg or (typ is not None and arg[2] != typ):
                 return result
+            typ = arg[2]
             rust_args.append(arg[1])
+        if typ is None:
+            # Rust infers literal types in parameter-free comparisons; avoid
+            # claiming width-dependent arithmetic parity in that case.
+            return result
         if len(rust_args) != len(args.args) or len(set(rust_args)) != len(rust_args):
             return result
         py_args = [arg.arg for arg in args.args]
@@ -737,22 +802,55 @@ def bounded_expression_comparison(source, rust, *, legacy=False):
             if not expression.endswith(";"):
                 return result
             expression = expression[:-1]
-        # Restrict the actual Rust syntax before borrowing Python's parser.
-        if not re.fullmatch(r"[A-Za-z0-9_+*() \t\r\n-]+", expression):
-            return result
-        if any(token in expression for token in ("**", "++", "--", "//", "/*")):
-            return result
-        expression = re.sub(r"\b([0-9]+)" + match[3] + r"\b", r"\1", expression)
-        py_expr = parse_expr(ast.unparse(fn.body[0].value), py_args)
-        rs_expr = parse_expr(expression, rust_args)
+        if branches is not None:
+            conditional = re.fullmatch(r"if\s+([^{}]+)\{\s*([^{}]+)\s*\}\s*else\s*\{\s*([^{}]+)\s*\}", expression, re.S)
+            if not conditional:
+                return result
+            py_test = parse_condition(ast.unparse(branches[0]), py_args)
+            rs_test = rust_condition(conditional[1], typ, rust_args)
+            py_expr = tuple(parse_expr(ast.unparse(node), py_args) for node in branches[1:])
+            rs_expr = tuple(parse_expr(rust_arithmetic(conditional[i].strip(), typ), rust_args) for i in (2, 3))
+        elif predicate:
+            py_test = parse_condition(ast.unparse(direct), py_args)
+            rs_test = rust_condition(expression, typ, rust_args)
+        else:
+            py_expr = parse_expr(ast.unparse(direct), py_args)
+            rs_expr = parse_expr(rust_arithmetic(expression, typ), rust_args)
     except (SyntaxError, ValueError, RecursionError, TypeError):
         return result
-    bits = int(match[3][1:])
+    bits = int(typ[1:])
     bounds = (-(2**(bits-1)), 2**(bits-1)-1)
-    for vector in itertools.product((-1000, -17, -1, 0, 1, 17, 1000), repeat=len(py_args)):
+    samples = (-1000, -17, -1, 0, 1, 17, 1000)
+    vectors = itertools.product(samples, repeat=len(py_args))
+    if branches is not None or predicate:
+        result["contract"] = "integer-control-v3"
+        # Probe literal thresholds and adjacent integers in addition to the
+        # original grid. Bound the extra probes independently of arity.
+        literals = sorted({child.value for node in (py_test[0], py_test[2], rs_test[0], rs_test[2])
+                           for child in ast.walk(node) if isinstance(child, ast.Constant)})
+        edges = sorted({sign * value + delta for value in literals for sign in (-1, 1)
+                        for delta in (-1, 0, 1) if bounds[0] <= sign * value + delta <= bounds[1]},
+                       key=lambda value: (abs(value), value))[:48]
+        extra = []
+        for value in edges:
+            for index in range(len(py_args)):
+                for anchor in (0, 1, -1, value):
+                    vector = [anchor] * len(py_args)
+                    vector[index] = value
+                    extra.append(tuple(vector))
+        vectors = dict.fromkeys(itertools.chain(vectors, extra))
+    for vector in vectors:
         try:
-            expected = interpret(py_expr, dict(zip(py_args, vector)))
-            actual = interpret(rs_expr, dict(zip(rust_args, vector)), bounds)
+            py_env, rs_env = dict(zip(py_args, vector)), dict(zip(rust_args, vector))
+            if branches is not None:
+                expected = interpret(py_expr[0 if compare(py_test, py_env) else 1], py_env)
+                actual = interpret(rs_expr[0 if compare(rs_test, rs_env, bounds) else 1], rs_env, bounds)
+            elif predicate:
+                expected = compare(py_test, py_env)
+                actual = compare(rs_test, rs_env, bounds)
+            else:
+                expected = interpret(py_expr, py_env)
+                actual = interpret(rs_expr, rs_env, bounds)
         except OverflowError:
             return dict(result, state="failed", reason="integer-overflow")
         result["cases"] += 1
@@ -781,13 +879,13 @@ def part_functional_regression(source, before, after):
         and bounded_expression_comparison(source, before)["state"] == "passed")
 
 
-def module_functional_comparison(source, code, *, part_pairs=(), legacy=False):
+def module_functional_comparison(source, code, *, part_pairs=(), legacy=False, extended=True):
     """Retain whole-module evidence, but never hide a known part failure."""
-    result = bounded_expression_comparison(source, code, legacy=legacy)
+    result = bounded_expression_comparison(source, code, legacy=legacy, extended=extended)
     if result["state"] == "failed":
         return result
     for index, (snippet, body) in enumerate(part_pairs, 1):
-        part = bounded_expression_comparison(snippet, body)
+        part = bounded_expression_comparison(snippet, body, extended=extended)
         if part["state"] == "failed":
             return dict(part, part=index)
     # Passing fragments do not imply parity for the assembled module.
@@ -981,8 +1079,9 @@ def quality_lock(item, folder, source, code, *, part_pairs=()):
     if record_path.exists() or record_path.is_symlink() or item.get("quality_locked"):
         record = json.loads(read_staged_text(record_path, 16384))
         metadata = record.get("metadata", {})
+        contract = record.get("functional", {}).get("contract")
         functional = module_functional_comparison(source, code, part_pairs=part_pairs,
-            legacy=record.get("functional", {}).get("contract") == "integer-expression-v1")
+            legacy=contract == "integer-expression-v1", extended=contract == "integer-control-v3")
         if (record.get("version") != 1 or record.get("source_sha256") != source_digest
                 or record.get("rust_sha256") != digest
                 or read_staged_text(golden_path, 1024*1024) != code
@@ -991,6 +1090,11 @@ def quality_lock(item, folder, source, code, *, part_pairs=()):
                 or record.get("functional") != functional or functional["state"] == "failed"
                 or record.get("level") != ("bounded-expression" if functional["state"] == "passed" else "metadata")):
             raise ValueError("Quality lock mismatch")
+        # Old records keep their original evidence and immutable bytes,
+        # but a new independently proven regression must fail closed.
+        fresh = module_functional_comparison(source, code, part_pairs=part_pairs)
+        if fresh["state"] == "failed":
+            raise ValueError("Quality lock functional regression")
         item.update(quality_locked=True, functional_receipt=functional)
         return
     receipt = item.get("compile_receipt", {})

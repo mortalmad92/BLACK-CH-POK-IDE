@@ -1095,6 +1095,82 @@ class DurableRustArtifactTests(unittest.TestCase):
 
 
 class CodeQualityLockTests(unittest.TestCase):
+    def test_conditional_oracle_checks_threshold_and_return_forms(self):
+        source = "def f(x: int) -> int:\n    if x < 42:\n        return x+1\n    return x-1"
+        good = "fn f(a: i64) -> i64 { if a < 42 { a+1 } else { a-1 } }"
+        result = nightly.bounded_expression_comparison(source, good)
+        self.assertEqual(result["state"], "passed")
+        self.assertEqual(result["contract"], "integer-control-v3")
+        self.assertGreater(result["cases"], 7)
+        self.assertEqual(nightly.bounded_expression_comparison(source, good.replace("< 42", "<= 42"))["state"], "failed")
+        self.assertEqual(nightly.bounded_expression_comparison(source, good, extended=False)["state"], "not-covered")
+        ternary = "def f(x): return x+1 if x < 42 else x-1"
+        self.assertEqual(nightly.bounded_expression_comparison(ternary, good)["state"], "passed")
+
+    def test_predicate_oracle_checks_arithmetic_and_comparison(self):
+        source = "def f(x: int, y: int) -> bool: return x*2 >= y"
+        good = "fn f(a: i64, b: i64) -> bool { a*2 >= b }"
+        self.assertEqual(nightly.bounded_expression_comparison(source, good)["state"], "passed")
+        self.assertEqual(nightly.bounded_expression_comparison(source, good.replace(">=", ">"))["state"], "failed")
+        self.assertEqual(nightly.bounded_expression_comparison(source, good.replace("a*2", "helper(a)"))["state"], "not-covered")
+        self.assertEqual(nightly.bounded_expression_comparison(source, good.replace(">= b", ">= b && a > 0"))["state"], "not-covered")
+        self.assertEqual(nightly.bounded_expression_comparison("def f(x,y): return x < y < 4", good)["state"], "not-covered")
+
+    def test_control_oracle_large_threshold_and_ambiguous_literal_width(self):
+        source = "def f(x): return x if x < 2000000000 else 0"
+        code = "fn f(x: i64) -> i64 { if x <= 2000000000 { x } else { 0 } }"
+        self.assertEqual(nightly.bounded_expression_comparison(source, code)["state"], "failed")
+        source = "def f(x): return x if 2000000000*2 > 1 else 0"
+        code = "fn f(x: i64) -> i64 { if 2000000000*2 > 1 { x } else { 0 } }"
+        self.assertEqual(nightly.bounded_expression_comparison(source, code)["state"], "not-covered")
+        self.assertEqual(nightly.bounded_expression_comparison(source,
+            code.replace("2000000000", "2000000000i64"))["state"], "passed")
+
+    def test_conditional_oracle_does_not_evaluate_unselected_branch(self):
+        source = "def f(x): return x if x < 2000 else x*2147483647"
+        code = "fn f(x: i32) -> i32 { if x < 2000 { x } else { x*2147483647 } }"
+        # The threshold probes deliberately reach the overflowing branch.
+        self.assertEqual(nightly.bounded_expression_comparison(source, code)["reason"], "integer-overflow")
+        source = "def f(x): return x if x == x else x*2147483647"
+        code = "fn f(x: i32) -> i32 { if x == x { x } else { x*2147483647 } }"
+        self.assertEqual(nightly.bounded_expression_comparison(source, code)["state"], "passed")
+
+    def test_old_quality_lock_is_preserved_but_new_regression_is_blocked(self):
+        import hashlib
+        source = "def f(x): return x if x < 42 else 0"
+        for wrong in (False, True):
+            code = "fn f(x: i64) -> i64 { if x " + ("<=" if wrong else "<") + " 42 { x } else { 0 } }"
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                digest = hashlib.sha256(code.encode()).hexdigest()
+                item = {"path": "fixture.py", "compile_receipt": {"state": "compiled",
+                    "compiler": "1.85.1", "target": "linux-container", "sha256": digest}}
+                old = nightly.bounded_expression_comparison(source, code, extended=False)
+                with patch.object(nightly, "module_functional_comparison", return_value=old):
+                    nightly.quality_lock(item, root, source, code)
+                before = (root / "quality-lock.json").read_bytes()
+                if wrong:
+                    with self.assertRaises(ValueError):
+                        nightly.quality_lock(item, root, source, code)
+                else:
+                    nightly.quality_lock(item, root, source, code)
+                self.assertEqual((root / "quality-lock.json").read_bytes(), before)
+                self.assertEqual((root / "golden.rs.txt").read_text(), code)
+
+    def test_new_conditional_quality_lock_revalidates(self):
+        import hashlib
+        source = "def f(x): return x if x < 42 else 0"
+        code = "fn f(x: i64) -> i64 { if x < 42 { x } else { 0 } }"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            item = {"path": "fixture.py", "compile_receipt": {"state": "compiled",
+                "compiler": "1.85.1", "target": "linux-container",
+                "sha256": hashlib.sha256(code.encode()).hexdigest()}}
+            nightly.quality_lock(item, root, source, code)
+            self.assertEqual(item["functional_receipt"]["contract"], "integer-control-v3")
+            nightly.quality_lock(item, root, source, code)
+            self.assertTrue(item["quality_locked"])
+
     def test_known_bad_candidate_does_not_outrank_uncovered_clean_candidate(self):
         source = "def f(): return 1"
         wrong = ((0, 0), "local", "", "fn f() -> i64 { 2 }", [], "local")
