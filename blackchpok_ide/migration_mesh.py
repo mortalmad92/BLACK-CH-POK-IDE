@@ -97,6 +97,7 @@ class CloudMigrationMesh:
         self.model_health = {}
         self.worker = None
         self.probe_threads = []
+        self.last_discovery_scan = 0
         self.route_locks = {route: threading.Lock() for route in self.routes}
 
     def _refresh_routes(self, stop):
@@ -113,10 +114,15 @@ class CloudMigrationMesh:
                 self.route_locks.setdefault(key, threading.Lock())
         self.rows = current
         self.routes = ("Gemini", *current)
+        scans = getattr(self.pool, "discovery_scans", 0)
+        if type(scans) is not int:
+            scans = 0
         event("discovery", "catalog_received", eligible_models=len(current),
-              candidates=len(self.pool.candidates))
-        for name in self.pool.candidates[:20]:
-            event("discovery", "discovery_candidate", model=safe_label(name))
+              candidates=len(self.pool.candidates), scans=scans)
+        if scans > getattr(self, "last_discovery_scan", 0):
+            self.last_discovery_scan = scans
+            for name in self.pool.candidates[:20]:
+                event("discovery", "discovery_candidate", model=safe_label(name))
 
     def _choose_model(self, route, models, probe=False):
         now = time.monotonic()
@@ -253,6 +259,17 @@ class CloudMigrationMesh:
         if not self.enabled() or should_stop():
             return None
         if not public_part(self.manifest, path, raw, snippet):
+            # Discovery must not depend on whether private source is shareable.
+            # Only metadata and fixed synthetic probes leave the host here.
+            if ((self.worker is None or not self.worker.is_alive())
+                    and not any(thread.is_alive() for thread in self.probe_threads)
+                    and (self.pool.clock() >= min(self.pool.next_catalog, self.pool.next_discovery)
+                         or any(self.pool.clock() >= self.pool.admission_retry.get(row, 0)
+                                for row in self.pool.pending_providers.values()))):
+                self.worker = threading.Thread(target=self._refresh_routes,
+                    args=(lambda: should_stop() or not self.enabled(),),
+                    name="migration-discovery", daemon=True)
+                self.worker.start()
             print(f"[Mesh] {path}: local-only (source policy)", flush=True)
             event("local", "peer_skipped", file=safe_label(path), reason="local-only-source-policy")
             return None

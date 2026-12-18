@@ -9,7 +9,7 @@ import unicodedata
 
 from .migration_telemetry import safe_label, response_fields
 
-ROUTES = ("local", "Gemini", "kilo", "blockrun", "Free AI review", "Gemini review", "discovery")
+ROUTES = ("local", "Gemini", "kilo", "blockrun", "grexlabs", "Free AI review", "Gemini review", "discovery")
 PHASES = frozenset({
     "request_started", "model_selected", "catalog_received", "response_received",
     "probe_pass", "probe_unexpected", "probe_failed", "request_failed", "busy",
@@ -90,8 +90,11 @@ class MigrationMonitor:
         stamp = min(now, stamp)
         row["last_event"] = stamp
         if route == "discovery" and phase == "catalog_received":
-            row["catalog_scans"] = row.get("catalog_scans", 0) + 1
-            row["last_catalog"] = stamp
+            count = number(data, "scans")
+            previous = row.get("catalog_scans", 0)
+            row["catalog_scans"] = int(count) if count is not None else previous + 1
+            if row["catalog_scans"] > previous:
+                row["last_catalog"] = stamp
         if phase == "candidate_triaged":
             if data.get("selected") is True:
                 row["selected"] += 1

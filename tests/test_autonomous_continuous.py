@@ -550,3 +550,46 @@ class DiscoveryCatalogTelemetryTests(unittest.TestCase):
         self.assertEqual(row["responses"], 0)
         self.assertEqual(row["candidates"], 20)
         self.assertEqual(display_state(row, time.time(), True, "discovery")[0], "catalog_ready")
+
+
+class AutomaticFreeProviderAdmissionTests(unittest.TestCase):
+    def test_new_reviewed_route_requires_real_free_completion(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DREAM_API_SEEDS
+        new = {"key": "grexlabs", "host": "www.grexlabs.in",
+               "base": "/api/v1", "rule": "suffix"}
+        manifest = {"version": 1, "providers": [
+            dict(zip(("key", "host", "base", "rule"), row)) for row in DREAM_API_SEEDS
+        ] + [new]}
+        calls = []
+        def transport(host, path, payload=None, *, should_stop):
+            calls.append((host, path, payload))
+            if host == "raw.githubusercontent.com":
+                return manifest
+            if host == "api.github.com":
+                return {"items": [{"full_name": "unknown/free-api"}]}
+            if path.endswith("/models"):
+                return {"data": [{"id": "vendor/paid"}, {"id": "vendor/coder:free"}]}
+            return {"model": "vendor/coder:free", "choices": [
+                {"finish_reason": "stop", "message": {"content": "CHPOK_OK"}}]}
+        pool = DreamApiPool(transport=transport)
+        pool.maintain()
+        self.assertIn("grexlabs", pool.providers)
+        self.assertEqual(pool.discovery_scans, 1)
+        self.assertEqual(pool.candidates, ("unknown/free-api",))
+        self.assertEqual(calls[-1][2]["model"], "vendor/coder:free")
+        self.assertEqual(calls[-1][2]["messages"][0]["content"],
+                         "Reply with exactly CHPOK_OK and nothing else.")
+        self.assertNotIn("unknown/free-api", pool.providers)
+
+    def test_empty_probe_does_not_admit_provider(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        row = ("grexlabs", "www.grexlabs.in", "/api/v1", "suffix")
+        transport = Mock(side_effect=[{"data": [{"id": "vendor/coder:free"}]},
+                       {"choices": [{"finish_reason": "stop", "message": {"content": ""}}]}])
+        pool = DreamApiPool(transport=transport, clock=lambda: 10)
+        pool.next_catalog = pool.next_discovery = 100
+        pool.pending_providers[row[0]] = row
+        pool.maintain()
+        self.assertNotIn(row[0], pool.providers)
+        self.assertIn(row[0], pool.pending_providers)
+        self.assertGreater(pool.admission_retry[row], 10)

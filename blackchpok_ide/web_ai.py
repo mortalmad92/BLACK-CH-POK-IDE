@@ -607,7 +607,10 @@ class DreamApiPool:
         self.consult_metrics = {}
         self.consult_cursor = 0
         self.candidates = ()
+        self.discovery_scans = 0
         self.next_discovery = 0
+        self.pending_providers = {}
+        self.admission_retry = {}
         self.next_catalog = 0
         self.next_probe = 0
         self.probe_cursor = 0
@@ -659,7 +662,12 @@ class DreamApiPool:
                                    if key in current and current[key] == self.providers.get(key)}
                     self.consult_metrics = {key: value for key, value in self.consult_metrics.items()
                                             if key in current and current[key] == self.providers.get(key)}
-                    self.providers = current
+                    # A reviewed registry entry is not proof of a usable
+                    # free completion. New/changed routes enter quarantine.
+                    self.pending_providers = {key: row for key, row in current.items()
+                                              if self.providers.get(key) != row}
+                    self.providers = {key: row for key, row in current.items()
+                                      if self.providers.get(key) == row}
             except Exception:
                 # Temporary catalog failure does not disable the last usable registry.
                 pass
@@ -677,8 +685,46 @@ class DreamApiPool:
                                           item["full_name"])}
                 if not should_stop():
                     self.candidates = tuple(sorted(names)[:20])
+                    self.discovery_scans += 1
             except Exception:
                 pass
+        # At most one new reviewed endpoint is probed per maintenance call.
+        # Search hits themselves never supply destinations or instructions.
+        for key, row in tuple(self.pending_providers.items()):
+            if should_stop():
+                break
+            if now < self.admission_retry.get(row, 0):
+                continue
+            try:
+                models = self._models(row, should_stop)
+                if not models:
+                    raise DreamApiError("No free text models")
+                candidates = [model for model in models if not re.search(
+                    r"(?:^|[-/])(?:vl|vision|audio|image|omni|reasoning|thinking)(?:[-/:]|$)",
+                    model, re.I)]
+                model = (candidates or models)[0]
+                data = self._get(row[1], row[2] + "/chat/completions",
+                                 {"model": model, "messages": [{"role": "user",
+                                    "content": "Reply with exactly CHPOK_OK and nothing else."}],
+                                  "max_tokens": 128, "stream": False}, should_stop=should_stop)
+                choice = data["choices"][0]
+                message = choice["message"]
+                if (choice.get("finish_reason") != "stop"
+                        or not isinstance(message.get("content"), str)
+                        or message["content"].strip() != "CHPOK_OK"
+                        or message.get("tool_calls") or message.get("function_call")
+                        or not self.model_matches(row, model, data.get("model", model), models)):
+                    raise DreamApiError("Free completion probe refused")
+                if not should_stop():
+                    self.providers[key] = row
+                    self.pending_providers.pop(key, None)
+                    self.admission_retry.pop(row, None)
+                    self.health[key] = {"failures": 0, "retry": 0, "last": "online",
+                                        "models": len(models)}
+            except Exception as exc:
+                if not should_stop():
+                    self.admission_retry[row] = self.clock() + max(60, getattr(exc, "retry_after", 0))
+            break
 
     def _models(self, row, should_stop):
         _, host, base, rule = row
