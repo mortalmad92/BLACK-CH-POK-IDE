@@ -136,7 +136,7 @@ class MigrationMonitor:
                 row[key] = safe_label(data[key])
         for key in ("chars", "seconds", "tokens_per_second", "completion_tokens",
                     "context", "gpu_layers", "eligible_models", "elapsed_seconds", "candidates",
-                    "search_queries", "search_successes"):
+                    "search_queries", "search_successes", "admission_pending", "admission_backoff"):
             value = number(data, key)
             if value is not None:
                 row[key] = value

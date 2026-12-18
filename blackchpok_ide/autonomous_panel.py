@@ -293,6 +293,9 @@ class MigrationModels(tk.Frame):
                 if "search_queries" in row:
                     bits.append(i18n.tr("rust.model.discovery_requests", total=row["search_queries"],
                                         ok=row.get("search_successes", 0)))
+                if "admission_pending" in row:
+                    bits.append(i18n.tr("rust.model.discovery_admission",
+                        pending=row["admission_pending"], backoff=row.get("admission_backoff", 0)))
                 if "last_catalog" in row:
                     bits.append(i18n.tr("rust.model.discovery_last", seconds=int(max(0, now-row["last_catalog"]))))
             if route == "local" and "point_reason" in row:

@@ -603,6 +603,7 @@ class AutomaticFreeProviderAdmissionTests(unittest.TestCase):
         self.assertNotIn(row[0], pool.providers)
         self.assertIn(row[0], pool.pending_providers)
         self.assertGreater(pool.admission_retry[row], 10)
+        self.assertEqual(pool.admission_reasons[row[0]], "Free completion probe refused")
 
 
 class AdaptiveCloudHealthTests(unittest.TestCase):
@@ -762,3 +763,30 @@ class MigrationMemoryAdmissionTests(unittest.TestCase):
         self.assertEqual(data["done"], 1)
         self.assertIn("a.py", data["current"])
         self.assertIn("compiler repair", data["current"])
+
+class IndependentDiscoveryDispatchTests(unittest.TestCase):
+    def test_discovery_does_not_block_ready_peer(self):
+        import hashlib
+        import json
+        from types import SimpleNamespace
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh, receive_peers
+        raw = b"def f(): return 1"
+        digest = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "rust_public_sources.json").write_text(
+                json.dumps({"blobs": {"f.py": digest}}), encoding="utf8")
+            mesh = CloudMigrationMesh(root, SimpleNamespace(), lambda: True)
+            release = threading.Event()
+            mesh._refresh_routes = Mock(side_effect=lambda stop: release.wait(5))
+            mesh._available_models = Mock(return_value=("fixture",))
+            mesh._call = Mock(return_value=("fn f() -> i32 { 1 }", "fixture"))
+            try:
+                ticket = mesh.submit("f.py", raw, raw.decode(), lambda: False)
+                self.assertTrue(ticket.finished.wait(3))
+                self.assertTrue(mesh.discovery_worker.is_alive())
+                self.assertEqual(len(receive_peers(ticket, lambda: False, seconds=0)), 3)
+            finally:
+                release.set()
+                mesh.discovery_worker.join(5)

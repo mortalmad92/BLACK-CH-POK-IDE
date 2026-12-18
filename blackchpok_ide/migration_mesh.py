@@ -101,6 +101,9 @@ class CloudMigrationMesh:
         self.model_health, self.cooldown, self.health_lock = (
             health_state if health_state is not None else ({}, {}, threading.RLock()))
         self.worker = None
+        self.discovery_worker = None
+        self.peer_workers = []
+        self.global_slots = threading.BoundedSemaphore(12)
         self.probe_threads = []
         self.last_discovery_scan = 0
         self.route_locks = {route: threading.Lock() for route in self.routes}
@@ -129,7 +132,13 @@ class CloudMigrationMesh:
         event("discovery", "catalog_received", eligible_models=len(current),
               candidates=len(self.pool.candidates), scans=scans,
               search_queries=queries if type(queries) is int else 0,
-              search_successes=successes if type(successes) is int else 0)
+              search_successes=successes if type(successes) is int else 0,
+              admission_pending=len(self.pool.pending_providers),
+              admission_backoff=sum(self.pool.clock() < self.pool.admission_retry.get(row, 0)
+                                    for row in self.pool.pending_providers.values()))
+        for key, reason in getattr(self.pool, "admission_reasons", {}).items():
+            if key in self.pool.pending_providers:
+                event("discovery", "discovery_candidate", model=safe_label(key), reason=safe_label(reason))
         if scans > getattr(self, "last_discovery_scan", 0):
             self.last_discovery_scan = scans
             for name in self.pool.candidates[:100]:
@@ -377,9 +386,28 @@ class CloudMigrationMesh:
             for thread in self.probe_threads:
                 thread.join()
 
-        if self.worker is None or not self.worker.is_alive():
-            self.worker = threading.Thread(target=startup, name="migration-discovery-startup", daemon=True)
-            self.worker.start()
+        if self.discovery_worker is None or not self.discovery_worker.is_alive():
+            self.discovery_worker = threading.Thread(target=startup, name="migration-discovery-startup", daemon=True)
+            self.worker = self.discovery_worker
+            self.discovery_worker.start()
+
+    def _schedule_discovery(self, should_stop):
+        """Metadata refresh never occupies the translator or a peer job."""
+        if self.discovery_worker is not None and self.discovery_worker.is_alive():
+            return
+        if (self.pool.clock() < min(self.pool.next_catalog, self.pool.next_discovery)
+                and not any(self.pool.clock() >= self.pool.admission_retry.get(row, 0)
+                            for row in tuple(self.pool.pending_providers.values()))):
+            return
+        def refresh():
+            stop = lambda: should_stop() or not self.enabled()
+            try:
+                self._refresh_routes(stop)
+            except Exception as exc:
+                if not stop():
+                    event("discovery", "request_failed", reason=diagnostic_reason(exc))
+        self.discovery_worker = threading.Thread(target=refresh, name="migration-discovery", daemon=True)
+        self.discovery_worker.start()
 
     def _available_models(self, route, stop):
         if route == "Gemini":
@@ -413,24 +441,15 @@ class CloudMigrationMesh:
         """Run independent peers on the same admitted public segment."""
         if not self.enabled() or should_stop():
             return None
+        self._schedule_discovery(should_stop)
         if not public_part(self.manifest, path, raw, snippet):
-            # Discovery must not depend on whether private source is shareable.
-            # Only metadata and fixed synthetic probes leave the host here.
-            if ((self.worker is None or not self.worker.is_alive())
-                    and not any(thread.is_alive() for thread in self.probe_threads)
-                    and (self.pool.clock() >= min(self.pool.next_catalog, self.pool.next_discovery)
-                         or any(self.pool.clock() >= self.pool.admission_retry.get(row, 0)
-                                for row in self.pool.pending_providers.values()))):
-                self.worker = threading.Thread(target=self._refresh_routes,
-                    args=(lambda: should_stop() or not self.enabled(),),
-                    name="migration-discovery", daemon=True)
-                self.worker.start()
             print(f"[Mesh] {path}: local-only (source policy)", flush=True)
             event("local", "peer_skipped", file=safe_label(path), reason="local-only-source-policy")
             return None
-        if self.worker is not None and self.worker.is_alive():
-            print(f"[Mesh] {path}: previous peer job still active", flush=True)
-            event("local", "peer_skipped", file=safe_label(path), reason="previous-peer-job-active")
+        # An old slow API must not exclude unrelated healthy providers.
+        self.peer_workers = [worker for worker in self.peer_workers if worker.is_alive()]
+        if len(self.peer_workers) >= 4:
+            event("local", "peer_skipped", file=safe_label(path), reason="peer-capacity-busy")
             return None
         result = PeerTicket()
         self.cursor += 1
@@ -438,8 +457,6 @@ class CloudMigrationMesh:
         def run():
             def stop():
                 return result.cancelled.is_set() or should_stop() or not self.enabled()
-            if not any(thread.is_alive() for thread in self.probe_threads):
-                self._refresh_routes(stop)
             # Shuffle only eligible providers before applying the concurrency
             # bound, so a cooling-down route cannot consume another route's slot.
             now = time.monotonic()
@@ -460,7 +477,7 @@ class CloudMigrationMesh:
             # Fetch catalogs independently. Each provider then schedules all
             # eligible models, two at a time, with a shared global worker bound.
             # A quota failure pauses only that provider's remaining requests.
-            global_slots = threading.BoundedSemaphore(12)
+            global_slots = self.global_slots
             def run_route(route):
                 if stop() or not self.route_locks[route].acquire(blocking=False):
                     return
@@ -524,6 +541,7 @@ class CloudMigrationMesh:
                 result.finished.set()
 
         self.worker = threading.Thread(target=guarded_run, name="cloud-migration-peer", daemon=True)
+        self.peer_workers.append(self.worker)
         self.worker.start()
         return result
 

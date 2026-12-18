@@ -618,6 +618,7 @@ class DreamApiPool:
         self.next_discovery = 0
         self.pending_providers = {}
         self.admission_retry = {}
+        self.admission_reasons = {}
         self.next_catalog = 0
         self.next_probe = 0
         self.probe_cursor = 0
@@ -806,10 +807,17 @@ class DreamApiPool:
                             self.providers[key] = row
                             self.pending_providers.pop(key, None)
                             self.admission_retry.pop(row, None)
+                            self.admission_reasons.pop(key, None)
                             self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": count}
                     except Exception as exc:
                         if not should_stop():
                             self.admission_retry[row] = self.clock() + max(60, getattr(exc, "retry_after", 0))
+                            reason = str(exc)
+                            self.admission_reasons[key] = (reason if isinstance(exc, DreamApiError) and
+                                (reason in ("No free text models", "Free completion probe refused",
+                                            "Invalid model catalog", "Non-public network target",
+                                            "Connection unavailable") or re.fullmatch(r"HTTP [1-5][0-9]{2}", reason))
+                                else type(exc).__name__)
 
     def _models(self, row, should_stop):
         _, host, base, rule = row
