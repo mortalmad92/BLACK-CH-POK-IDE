@@ -14,9 +14,9 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-18T08:55:18Z`.
+- Оновлено: `2026-12-18T09:13:23Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
-- Остання база коду продукту: `1e4dbc8a9121080454bc9149cb0efa765d8d5773`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `b0a39673734779a62fd8dd91c9d0cab3b6898770`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `0acd9ef6eac499012846d8e4b2d25705362420ec`.
 - Digest критеріїв §1–8.1: `b560addf1f16b097100728b3a0fcdd38585019f18b414574d0a8cc9ed8b1ae6f`.
 - [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51): `merged`.
@@ -65,7 +65,7 @@ Linux 6.18.64 x86_64, Python 3.13.5, AMD EPYC 9V74 shared container; isolated ex
 | exact_edit_apply | 8000019 | 24.992 | 30.785 | 25.003 | 40000532 |
 | apply_256 | 8000019 | 17.182 | 22.477 | 17.192 | 40015268 |
 
-CI snapshot `1e4dbc8a9121`: 3 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-18T08:55:18Z`. Migration workflow only, no rolling candidate acceptance.
+CI snapshot `b0a396737347`: 2 successful, 0 failed, 0 cancelled, 1 pending. Observed `2026-12-18T09:13:23Z`. Targeted Discovery and migration workflow, macOS pending at observation.
 
 ## Продовження роботи
 
@@ -107,7 +107,7 @@ CI snapshot `1e4dbc8a9121`: 3 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
 | LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. Then extend existing knowledge_pack/tool_specs/LazyToolRouter with verified offline self-knowledge of all built-in tools/modules, language/backend metadata and bounded on-demand discovery; preserve active phase and Point Edit order. First 13 CORE KNOWLEDGE cards and existing discovery route published in 50bbfeb; verify fresh offline and actual model behavior, then expand generated metadata and bounded retrieval incrementally. Mandatory shared-agent inheritance: expose admitted external AI APIs as lazy local-agent tools outside migration; reuse common task planning/queue, dispatch, Guardian, recovery, verified results and telemetry. Verify ordinary agent, Inline Edit and autonomous task execution. | Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. CORE KNOWLEDGE initial implementation is not runtime/CI accepted. |
-| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Monitor compiler-guided trials with primary spans and verify semantic parity before integration. Preserve migration-only approvals and shared Guardian isolation. | Guardian metadata isolation verified locally. Generated Rust dependency and type errors still require repair and functional validation. No new integration credit. |
+| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Monitor compiler-guided trials with primary spans and verify semantic parity before integration. Preserve migration-only approvals and shared Guardian isolation. Verify fresh worker Discovery and first new anonymous admission through useful work. Check shared quotas and long-run recovery across pools. | Guardian metadata isolation verified locally. Generated Rust dependency and type errors still require repair and functional validation. No new integration credit. |
 
 ### Rolling main candidate (not accepted)
 
@@ -528,13 +528,14 @@ CI snapshot `1e4dbc8a9121`: 3 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | ↳ Paeth frame differential | | Windows | tests=6; skips=0 | |
 | [ci-migration-b41b32a](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50258823656) | `b41b32a9ba3efd3030cc49640dd8da1e950f7fca` | S1, IDE-02, QA-01, RUST-RUNTIME-MIGRATION; Windows, Linux, macOS | recorded; skips=unknown | Windows and Linux passed, macOS pending. Targeted STABLE workflow only. |
 | [ci-guardian-1e4dbc8](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50260974237) | `1e4dbc8a9121080454bc9149cb0efa765d8d5773` | S1, QA-01, RUST-RUNTIME-MIGRATION; Windows, macOS, Linux | passed; skips=unknown | Migration-only Windows worker reads explicit HKCU pins when environment is unset. 93 nightly tests passed locally. Three hosted jobs passed. Local Guardian Rust 1.85.1 compiled a valid fixture and returned primary E0308 coordinates for an invalid fixture. Staging scan including historical trials: 44 metadata checks, 1 compiled and 43 failures with locations, no isolation blocks. Not a unique module count. |
+| [discovery-b0a3967](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50263875824) | `b0a39673734779a62fd8dd91c9d0cab3b6898770` | S1, QA-01, RUST-RUNTIME-MIGRATION; Windows, Linux | recorded; skips=1 | Shared DreamApiPool expands protected synthetic admission and rotating discovery. Migration-only paged inventory and failed card recovery verified in Tk. 355 local passes, one Windows skip. Synthetic 90 endpoints including model 130. Live consultations verified Kilo and BlockRun, zero new anonymous admissions. No private source sharing expansion. Hosted Windows/Linux passed and macOS pending at observation. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `1e4dbc8a9121080454bc9149cb0efa765d8d5773`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `b0a39673734779a62fd8dd91c9d0cab3b6898770`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
