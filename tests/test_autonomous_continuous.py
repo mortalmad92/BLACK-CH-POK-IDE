@@ -679,3 +679,23 @@ class RandomReviewerRotationTests(unittest.TestCase):
                              ["Gemini", "Free AI"])
             weights = pick.call_args_list[0].kwargs["weights"]
             self.assertLess(weights[0], weights[1])
+
+
+class StartupDiscoveryTests(unittest.TestCase):
+    def test_discovery_runs_without_submitting_source(self):
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh
+        from types import SimpleNamespace
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "rust_public_sources.json").write_text(
+                json.dumps({"blobs": {}}), encoding="utf8")
+            mesh = CloudMigrationMesh(root, SimpleNamespace(), lambda: True)
+            mesh._refresh_routes = Mock()
+            mesh._call = Mock(return_value=("CHPOK_OK", "fixture"))
+            mesh.probe_all(lambda: False)
+            mesh.worker.join(5)
+            self.assertFalse(mesh.worker.is_alive())
+            mesh._refresh_routes.assert_called_once()
+            self.assertEqual(mesh._call.call_count, 3)

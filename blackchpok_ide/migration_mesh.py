@@ -345,10 +345,30 @@ class CloudMigrationMesh:
                     if not stop():
                         self._provider_failure(route, exc)
                         event(route, "probe_failed", reason=diagnostic_reason(exc))
-        for route in self.routes:
-            thread = threading.Thread(target=probe, args=(route,), name="migration-probe-"+route, daemon=True)
-            self.probe_threads.append(thread)
-            thread.start()
+        def startup():
+            def stop():
+                return should_stop() or not self.enabled()
+            # Discovery must run even if all queued work is compiler repair
+            # or private source. No project text is involved in this task.
+            if stop():
+                return
+            try:
+                self._refresh_routes(stop)
+            except Exception as exc:
+                if not stop():
+                    event("discovery", "request_failed", reason=diagnostic_reason(exc))
+            if stop():
+                return
+            for route in self.routes:
+                thread = threading.Thread(target=probe, args=(route,), name="migration-probe-"+route, daemon=True)
+                self.probe_threads.append(thread)
+                thread.start()
+            for thread in self.probe_threads:
+                thread.join()
+
+        if self.worker is None or not self.worker.is_alive():
+            self.worker = threading.Thread(target=startup, name="migration-discovery-startup", daemon=True)
+            self.worker.start()
 
     def submit(self, path, raw, snippet, should_stop):
         """Run independent peers on the same admitted public segment."""

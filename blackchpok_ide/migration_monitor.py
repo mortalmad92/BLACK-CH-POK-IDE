@@ -18,7 +18,7 @@ PHASES = frozenset({
     "worker_terminate", "worker_exited", "candidate_triaged", "review_response",
     "review_failed", "discovery_candidate", "point_repair_applied",
     "point_repair_requested", "point_repair_skipped", "point_repair_rejected",
-    "request_cancelled", "peer_skipped", "model_health",
+    "request_cancelled", "peer_skipped", "model_health", "duplicate_candidate",
 })
 HEALTH_FIELDS = ("health_known", "health_unreliable", "health_quarantined", "health_recoverable",
                  "health_failures", "health_empty", "health_incomplete",
@@ -116,6 +116,8 @@ class MigrationMonitor:
                 row["selected"] += 1
             defects = data.get("findings")
             row["findings"] = [x for x in defects if x in ("stub", "unsafe", "platform", "panic", "missing")] if isinstance(defects, list) else []
+        elif phase == "duplicate_candidate":
+            row["duplicate_candidates"] = row.get("duplicate_candidates", 0) + 1
         elif phase == "peer_skipped":
             row["peer_skips"] = row.get("peer_skips", 0) + 1
         elif phase.startswith("point_repair_"):

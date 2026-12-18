@@ -611,7 +611,7 @@ def repair_needed(item):
             or item.get("functional_receipt", {}).get("state") == "failed")
 
 
-def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, sweep):
+def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, sweep, *, mesh=None, raw=None):
     """Bounded compiler-guided trial. Keep the previous draft on any failed trial."""
     receipt = item.get("compile_receipt", {})
     functional_failed = item.get("functional_receipt", {}).get("state") == "failed"
@@ -644,8 +644,10 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
         candidate = {key: item[key] for key in ("path", "function", "folder",
                      "source_sha256", "revision", "retry_round", "status") if key in item}
         candidate.update(accepted=False, compiler_feedback=codes, functional_feedback=functional_failed)
-        # Prior source and compiler evidence remain local.
-        translate_module(local, candidate, trial, source, deadline, lambda: None)
+        # Only the original proven-public Python part may go to peers;
+        # the failed Rust draft and compiler feedback remain local.
+        translate_module(local, candidate, trial, source, deadline, lambda: None,
+                         mesh=mesh, raw=raw)
         atomic_json(archive / "trial-report.json", candidate)
         new_receipt = candidate.get("compile_receipt", {})
         functional_state = candidate.get("functional_receipt", {}).get("state")
@@ -1230,6 +1232,7 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
     for attempt in attempts:
         if attempt.get("state") == "running":
             attempt["state"] = "interrupted"
+    duplicate_exhausted = False
     try:
         for number in range(len(attempts) + 1, MAX_ATTEMPTS + 1):
             if stopped() or time.monotonic() >= deadline:
@@ -1250,9 +1253,17 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                              + (", ".join(codes) or "not reported"))
                 if item.get("functional_feedback"):
                     name += "\nBounded arithmetic comparison failed. Preserve the Python result on every tested input; do not substitute constants or ignore arguments."
-                if item.get("findings"):
+                # The best retained draft can have zero static findings while
+                # the last rejected alternative introduced unsafe code. Use both.
+                last = attempts[-2] if len(attempts) > 1 else {}
+                feedback = list(dict.fromkeys(item.get("findings", []) + last.get("findings", [])))
+                if feedback:
                     name += "\nCorrect these defects in priority order: " + " ".join(
-                        REPAIRS[k] for k in item["findings"] if k in REPAIRS)
+                        REPAIRS[k] for k in feedback if k in REPAIRS)
+                if number > 1:
+                    name += ("\nRetry strategy " + str(number) + ": do not reproduce the last rejected candidate. "
+                             "Use a different safe implementation approach, preserve error paths and public contracts; "
+                             "never add fake success or unsafe FFI to make it compile.")
                 # Repairs must see the actual earlier candidate, not only generic advice.
                 previous = folder / "best-draft.rs.txt"
                 if previous.is_file():
@@ -1351,7 +1362,27 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                 else:
                     item.update(findings=old_findings, reviewer=old_reviewer,
                                 best_findings_count=len(old_findings))
-                attempt.update(findings=findings, reviewer=reviewer)
+                digest = hashlib.sha256(code.encode("utf8")).hexdigest()
+                repeated = any(a.get("candidate_sha256") == digest for a in attempts[:-1])
+                same_failed_seed = (old_rank is not None and code == old_code
+                                    and ("compiler_feedback" in item or item.get("functional_feedback")))
+                attempt.update(findings=findings, reviewer=reviewer, candidate_sha256=digest)
+                if repeated and (findings or same_failed_seed):
+                    (folder / f"rejected-{sequence}.rs.txt").write_text(body, encoding="utf8")
+                    attempt.update(state="rejected", reason="duplicate-no-improvement")
+                    item["duplicate_candidates"] = item.get("duplicate_candidates", 0) + 1
+                    item["ai_status"] = "failed"
+                    duplicate_exhausted = True
+                    event("local", "duplicate_candidate", file=safe_label(item["path"]),
+                          attempt=sequence, reason="duplicate-no-improvement")
+                    print(f"[Migration] Duplicate rejected candidate: {item['path']}; defer to next round", flush=True)
+                    checkpoint()
+                    break
+                if same_failed_seed and not findings:
+                    attempt.update(state="rejected", reason="unchanged-failed-seed")
+                    item["ai_status"] = "retrying"
+                    checkpoint()
+                    continue
                 if findings:
                     (folder / f"rejected-{sequence}.rs.txt").write_text(body, encoding="utf8")
                     attempt["state"] = "rejected"
@@ -1384,7 +1415,7 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                 checkpoint()
                 print(f"[Migration] {item['function']}: attempt {number}/{MAX_ATTEMPTS} failed; recovering", flush=True)
                 local.close()
-        item["ai_status"] = "failed" if len(attempts) == MAX_ATTEMPTS else "time_budget_reached"
+        item["ai_status"] = "failed" if duplicate_exhausted or len(attempts) == MAX_ATTEMPTS else "time_budget_reached"
         checkpoint()
     finally:
         # A finished/exhausted/interrupted part relinquishes its peer job.
@@ -1619,7 +1650,9 @@ def _run_pass(args, rev, deadline):
                 if stopped() or time.monotonic() >= deadline:
                     break
                 try:
-                    repair_compiler_failure(local, item, folder, snippet, deadline, checkpoint, sweep)
+                    raw = git("show", f"{rev}:{item['path']}") if mesh is not None else None
+                    repair_compiler_failure(local, item, folder, snippet, deadline, checkpoint, sweep,
+                                            mesh=mesh, raw=raw)
                 except (OSError, ValueError, KeyError) as exc:
                     item["compiler_repair_result"] = type(exc).__name__
                     checkpoint()
@@ -1630,7 +1663,8 @@ def _run_pass(args, rev, deadline):
                     raw = git("show", f"{rev}:{item['path']}") if mesh is not None else None
                     translate_module(local, item, folder, snippet, deadline, checkpoint, mesh=mesh, raw=raw)
                     if args.continuous:
-                        repair_compiler_failure(local, item, folder, snippet, deadline, checkpoint, sweep)
+                        repair_compiler_failure(local, item, folder, snippet, deadline, checkpoint, sweep,
+                                                mesh=mesh, raw=raw)
                 except (ValueError, OSError, KeyError) as exc:
                     item["ai_status"] = "failed"
                     item["reason"] = type(exc).__name__

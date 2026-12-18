@@ -1065,3 +1065,35 @@ class CodeQualityLockTests(unittest.TestCase):
             self.assertTrue(item["quality_locked"])
             self.assertEqual(item["functional_receipt"]["state"], "passed")
             self.assertEqual((root / "module.rs.txt").read_text(), "fn f(x: i64) -> i64 { x+1 }")
+
+
+class DuplicateMigrationCandidateTests(unittest.TestCase):
+    def test_identical_rejected_code_changes_prompt_and_stops_early(self):
+        local = Mock()
+        bad = "fn f() -> i32 { unsafe { 1 } }"
+        local.draft.return_value = (bad, "stop")
+        item = {"path": "fixture.py", "function": "f"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(nightly, "try_point_repair", return_value=None):
+            folder = Path(tmp).resolve()
+            nightly.draft_with_retry(local, item, folder, "def f(): return 1",
+                                     float("inf"), lambda: None)
+            self.assertEqual(local.draft.call_count, 2)
+            self.assertIn("Retry strategy 2", local.draft.call_args.args[1])
+            self.assertIn("Remove unsafe code", local.draft.call_args.args[1])
+            self.assertEqual(item["ai_status"], "failed")
+            self.assertEqual(item["duplicate_candidates"], 1)
+            self.assertEqual((folder / "best-draft.rs.txt").read_text(), bad)
+
+    def test_repeated_failed_seed_never_compiled_again(self):
+        local = Mock()
+        bad = 'fn f() -> i32 { "wrong" }'
+        local.draft.return_value = (bad, "stop")
+        item = {"path": "fixture.py", "function": "f", "compiler_feedback": ["E0308"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            (folder / "best-draft.rs.txt").write_text(bad, encoding="utf8")
+            nightly.draft_with_retry(local, item, folder, "def f(): return 1",
+                                     float("inf"), lambda: None)
+            self.assertEqual(local.draft.call_count, 2)
+            self.assertEqual(item["ai_status"], "failed")
+            self.assertFalse((folder / "reviewed.rs.txt").exists())
