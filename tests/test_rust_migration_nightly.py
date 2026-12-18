@@ -1670,6 +1670,15 @@ class NativeExpressionFastPathTests(unittest.TestCase):
 
 
 class OfflineProvisionTests(unittest.TestCase):
+    def test_linux_harness_normalizes_windows_checkout(self):
+        from tools.rust_migration_provision import linux_harness_bytes
+        lf = b"#!/usr/local/bin/python3 -I\nimport sys\n"
+        self.assertEqual(linux_harness_bytes(lf), lf)
+        self.assertEqual(linux_harness_bytes(lf.replace(b"\n", b"\r\n")), lf)
+        for bad in (b"#!/bin/sh\n", lf + b"\r", b"\xef\xbb\xbf" + lf):
+            with self.assertRaises(ValueError):
+                linux_harness_bytes(bad)
+
     def test_cargo_toolchain_normalizes_fixed_real_binaries(self):
         from tools.rust_migration_provision import cargo_toolchain_steps
         steps = cargo_toolchain_steps()
@@ -1812,7 +1821,9 @@ class ProvisionImageSmokeTests(unittest.TestCase):
             self.assertNotEqual(provision.smoke_image("docker", image, spec)["state"], "smoke-passed-not-approved")
             factory.return_value.run.side_effect = None
             factory.return_value.run.return_value = SandboxResult("failed")
-            self.assertEqual(provision.smoke_image("docker", image, spec)["state"], "smoke-failed-not-approved")
+            failed = provision.smoke_image("docker", image, spec)
+            self.assertEqual(failed["state"], "smoke-failed-not-approved")
+            self.assertEqual(failed["diagnostics"], [{"protocol": "rust-metadata-v1", "sandbox_status": "failed"}])
 
     def test_build_rejects_unreviewed_base_triggers(self):
         from tools import rust_migration_provision as provision

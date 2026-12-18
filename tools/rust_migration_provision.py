@@ -439,6 +439,14 @@ def verify_prepared_context(root, preparation):
         raise ValueError("Prepared context changed")
 
 
+def linux_harness_bytes(raw):
+    """A Windows Git checkout may contain CRLF; Linux shebangs require LF."""
+    normalized = raw.replace(b"\r\n", b"\n")
+    if (b"\r" in normalized or not normalized.startswith(b"#!/usr/local/bin/python3 -I\n")):
+        raise ValueError("Invalid Guardian Linux harness")
+    return normalized
+
+
 def cargo_toolchain_steps():
     """Normalize only fixed paths inside the reviewed immutable Linux base.
 
@@ -526,7 +534,7 @@ def prepare_context(bundle, manifest_sha256, output, *, precompile_cargo=False, 
         profile = cargo_digest(stage, progress=notify) if has_cargo else None
         notify("Preparing fixed Docker context")
         harness = Path(__file__).with_name("guardian_sandbox") / "guardian_harness.py"
-        shutil.copyfile(harness, stage / "guardian_harness.py")
+        (stage / "guardian_harness.py").write_bytes(linux_harness_bytes(harness.read_bytes()))
         (stage / "bundle.json").write_bytes(raw)
         docker = ["FROM " + spec["base"], "USER 0:0",
                   "COPY guardian_harness.py /opt/blackchpok/guardian_harness.py",
@@ -597,7 +605,8 @@ def smoke_image(executable, image, preparation):
     A successful smoke is not permission to activate the image.
     """
     import base64
-    from blackchpok_ide.codemesh_sandbox import DockerSandbox, SandboxProfile, BackendReleaseUncertain
+    from blackchpok_ide.codemesh_sandbox import (DockerSandbox, SandboxProfile, BackendReleaseUncertain,
+                                               SandboxPreflightDenied)
     from .rust_migration_nightly import bounded_expression_comparison, draft_review
 
     if not isinstance(image, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
@@ -606,14 +615,28 @@ def smoke_image(executable, image, preparation):
     backend = DockerSandbox(prefix[0], endpoint, SandboxProfile(
         image=image, entrypoint="/opt/blackchpok/guardian_harness.py",
         memory_mib=256, timeout_seconds=60, output_bytes=65536), approved=True)
+    diagnostics = []
     def call(payload):
         result = backend.run(json.dumps(payload, ensure_ascii=False).encode("utf8"), lambda: False)
+        entry = {"protocol": payload["protocol"], "sandbox_status": result.status}
+        diagnostics.append(entry)
         if result.status != "completed":
             return None
         try:
             value = json.loads(result.body)
-            return value if type(value) is dict else None
+            if type(value) is not dict:
+                entry["receipt"] = "invalid"
+                return None
+            state = value.get("state")
+            if state in ("compiled", "failed", "blocked"):
+                entry["compiler_state"] = state
+            codes = value.get("codes")
+            if isinstance(codes, list):
+                entry["codes"] = [code for code in codes[:32] if isinstance(code, str)
+                                  and re.fullmatch(r"E[0-9]{4}", code)]
+            return value
         except (ValueError, UnicodeError, RecursionError):
+            entry["receipt"] = "invalid"
             return None
 
     def metadata(code):
@@ -625,7 +648,7 @@ def smoke_image(executable, image, preparation):
 
     report = {"image": image, "manifest_sha256": preparation["manifest_sha256"],
               "cargo_profile": preparation.get("cargo_profile"), "checks": {},
-              "state": "smoke-failed-not-approved"}
+              "diagnostics": diagnostics, "state": "smoke-failed-not-approved"}
     checks = report["checks"]
     try:
         checks["metadata"] = metadata("pub fn fixture(x: i64) -> i64 { x + 1 }")
@@ -667,6 +690,9 @@ def smoke_image(executable, image, preparation):
             report["state"] = "smoke-passed-not-approved"
     except BackendReleaseUncertain:
         report["state"] = "cleanup-uncertain-not-approved"
+    except SandboxPreflightDenied as exc:
+        report["state"] = "sandbox-unavailable-not-approved"
+        report["preflight_code"] = exc.code
     except (OSError, ValueError, RuntimeError):
         report["state"] = "sandbox-unavailable-not-approved"
     return report
