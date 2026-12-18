@@ -361,6 +361,51 @@ def check_screenshot_pipeline(reference=None):
     return results
 
 
+def check_rag_pipeline(reference=None):
+    """Verify real RAG scores, streaming top-k, ties and invalid-row fallback."""
+    import json
+    import math
+    import random
+    import sys
+    import time
+    from unittest.mock import patch
+    from rag_engine import LocalRAG
+    rng = random.Random(981)
+    rag = object.__new__(LocalRAG)
+    query = [rng.uniform(-1, 1) for _ in range(768)]
+    vectors = [[rng.uniform(-1, 1) for _ in query] for _ in range(129)]
+    vectors.extend([query[:], query[:], [-x for x in query], [0.0]*len(query)])
+    rows = [{"id": i, "embedding": json.dumps(row)} for i, row in enumerate(vectors)]
+    rows.extend([{"id": 200, "embedding": "bad-json"},
+                 {"id": 201, "embedding": json.dumps([1]*len(query))},
+                 {"id": 202, "embedding": json.dumps([float("nan")]*len(query))},
+                 {"id": 203, "embedding": json.dumps([1e200]*len(query))},
+                 {"id": 204, "embedding": "[]"}])
+    start = time.perf_counter()
+    with patch.object(pe, "_native_call", wraps=pe._native_call) as calls:
+        ranking = rag._rank_vectors(iter(rows), query, 20)
+        threshold = rag._cosine(query, vectors[17])
+        limited = rag._rank_vectors(iter(rows), query, 20, threshold=threshold)
+        native_ops = [call.args[1] for call in calls.call_args_list]
+    elapsed = (time.perf_counter() - start)*1000
+    result = (ranking, limited)
+    if reference is None:
+        assert not native_ops
+    else:
+        assert result == reference
+        if sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 12):
+            assert native_ops and set(native_ops) == {14}, native_ops
+            prepared = pe.native_rag_query(query)
+            for offset in range(0, len(vectors), pe.RAG_VECTOR_BATCH):
+                batch = vectors[offset:offset+pe.RAG_VECTOR_BATCH]
+                scores = pe.native_rag_scores(prepared, batch)
+                assert scores == [rag._cosine(query, row) for row in batch], offset
+            assert pe.native_rag_scores(prepared, [[math.nan]*len(query)]) == [None]
+            assert pe.native_rag_scores(prepared, [[1]*len(query)]) is None
+    print(f"RAG ranking 138 rows x 768 dimensions, two queries: {elapsed:.1f} ms; native batches={len(native_ops)}")
+    return result
+
+
 def run_rust_adapter_checks(*, benchmark=False):
     """Run the same public API tests through the explicitly selected native ABI."""
     import contextlib
@@ -386,6 +431,7 @@ def run_rust_adapter_checks(*, benchmark=False):
         png_reference = check_png_migration(directory)
         image_reference = check_image_pipeline(directory)
         screenshot_reference = check_screenshot_pipeline()
+        rag_reference = check_rag_pipeline()
         if benchmark:
             python_output = io.StringIO()
             with contextlib.redirect_stdout(python_output):
@@ -399,6 +445,7 @@ def run_rust_adapter_checks(*, benchmark=False):
         check_png_migration(directory, png_reference)
         check_image_pipeline(directory, image_reference)
         check_screenshot_pipeline(screenshot_reference)
+        check_rag_pipeline(rag_reference)
         print(f"PNG Paeth public decoder differential cases via Rust frame ABI: {len(png_reference)}")
         print("Point Edit public API backend: Rust (explicit test process)")
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(PointEditTests)
@@ -538,6 +585,7 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
         png_reference = check_png_migration(directory)
         image_reference = check_image_pipeline(directory)
         screenshot_reference = check_screenshot_pipeline()
+        rag_reference = check_rag_pipeline()
         if benchmark_path is not None:
             from blackchpok_ide.bench import point_edit_benchmark
             baseline = point_edit_benchmark(samples=7, trace_allocations=False)
@@ -550,6 +598,7 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
         check_png_migration(directory, png_reference)
         check_image_pipeline(directory, image_reference)
         check_screenshot_pipeline(screenshot_reference)
+        check_rag_pipeline(rag_reference)
         # Reject excessive image bounds without allocating the requested buffer.
         with unittest.TestCase().assertRaises(ValueError):
             pe._pyo3_module.dispatch(10, b"abc", b"", pe.MAX_IMAGE + 2)
@@ -593,6 +642,7 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
             print("Hybrid Point Edit differential cases:", count)
             check_image_pipeline(directory, image_reference)
             check_screenshot_pipeline(screenshot_reference)
+            check_rag_pipeline(rag_reference)
 
 
 def compare_pyo3_benchmarks(baseline, native):

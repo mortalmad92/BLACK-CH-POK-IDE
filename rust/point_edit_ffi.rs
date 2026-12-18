@@ -7,6 +7,8 @@ pub use point_edit::*;
 mod png_filter;
 #[path = "rgb_transform.rs"]
 mod rgb_transform;
+#[path = "vector_rank.rs"]
+mod vector_rank;
 #[cfg(feature = "local-formulas")]
 #[allow(unused_parens)]
 #[path = "generated_local.rs"]
@@ -149,6 +151,11 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
             r.done()?;
             out = rgb_transform::shrink_bgra(base, w, h, step)?;
         }
+        14 => {
+            let count = r.number()?;
+            let matrix = r.rest;
+            out = vector_rank::cosine_batch(base, matrix, count)?;
+        }
         _ => return Err("Unknown Point Edit operation"),
     }
     let output_limit = if image_operation(op) { MAX_IMAGE + 1 } else { MAX_OUTPUT };
@@ -235,6 +242,9 @@ pub extern "C" fn chpok_png_pack_abi() -> u32 { 1 }
 pub extern "C" fn chpok_screenshot_abi() -> u32 { 1 }
 
 #[no_mangle]
+pub extern "C" fn chpok_rag_cosine_abi() -> u32 { 1 }
+
+#[no_mangle]
 pub extern "C" fn chpok_point_edit_abi() -> u32 {
     1
 }
@@ -259,6 +269,9 @@ pub unsafe extern "C" fn chpok_point_edit_v1(
 ) -> isize {
     let (base_limit, payload_limit, output_limit) = if image_operation(op) {
         (MAX_IMAGE, if op == 6 { MAX_IMAGE + 2 } else { 24 }, MAX_IMAGE + 1)
+    } else if op == 14 {
+        (vector_rank::MAX_DIM * 8, 4 + vector_rank::MAX_DIM * vector_rank::MAX_ROWS * 8,
+         vector_rank::MAX_ROWS * 8 + 1)
     } else {
         (MAX_FILE, MAX_WIRE, MAX_OUTPUT)
     };

@@ -8,6 +8,7 @@ on:
       - rust/*.rs
       - Cargo.toml
       - blackchpok_ide/point_edit.py
+      - rag_engine.py
       - blackchpok_ide/bench.py
       - blackchpok_ide/cli_logger.py
       - tests/test_runtime_logging.py

@@ -246,6 +246,7 @@ def enable_rust_candidate(path, expected_sha256):
     candidate = (library, call)
     _smoke_native_candidate(candidate)
     _smoke_native_images(candidate)
+    _smoke_native_rag(candidate)
     global local_formulas, local_retention
     retention = getattr(library, "chpok_retention_v1", None)
     if retention is not None:
@@ -329,6 +330,7 @@ def enable_pyo3_candidate(path, expected_sha256):
     try:
         _smoke_native_candidate(candidate)
         _smoke_native_images(candidate)
+        _smoke_native_rag(candidate)
         direct = getattr(module, "apply_exact", None)
         if direct is not None:
             request = _native_number(1) + _native_number(0) + _native_number(1) + _native_blob(b"yz")
@@ -770,3 +772,57 @@ def native_screenshot_transform(op, raw, width, height, extra=None):
     if len(result) != size:
         raise RuntimeError("Invalid Rust screenshot result length")
     return result
+
+# Exact float-only CPython 3.12 scoring contract, separate from image limits.
+RAG_VECTOR_DIM = 8192
+RAG_VECTOR_BATCH = 64
+
+
+def _smoke_native_rag(candidate):
+    if _image_capability(candidate, "chpok_rag_cosine_abi") != 1:
+        return
+    import struct
+    query = struct.pack("<2d", 1.0, 0.0)
+    rows = struct.pack("<6d", 1.0, 0.0, -1.0, 0.0, 0.0, 0.0)
+    result = _native_call(candidate, 14, query, _native_number(3) + rows, 25)
+    if result != struct.pack("<3d", 1.0, -1.0, 0.0):
+        raise RuntimeError("Native RAG scoring ABI smoke mismatch")
+
+
+def native_rag_backend():
+    import sys
+    if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12):
+        return "python"
+    return "rust" if _image_capability(_rust_candidate, "chpok_rag_cosine_abi") == 1 else "python"
+
+
+def native_rag_query(query):
+    """Prepare a bounded float-only query once; other values stay in Python."""
+    if (native_rag_backend() != "rust" or type(query) is not list
+            or not 0 < len(query) <= RAG_VECTOR_DIM
+            or any(type(value) is not float for value in query)):
+        return None
+    import struct
+    return struct.pack(f"<{len(query)}d", *query)
+
+
+def native_rag_scores(query, rows):
+    """Return per-row scores or None for unsupported values, without reordering."""
+    import math
+    import struct
+    candidate = _rust_candidate
+    if (native_rag_backend() != "rust" or type(query) is not bytes
+            or not 0 < len(query) <= RAG_VECTOR_DIM * 8 or len(query) % 8
+            or not 0 < len(rows) <= RAG_VECTOR_BATCH):
+        return None
+    dim = len(query) // 8
+    if any(type(row) is not list or len(row) != dim
+           or any(type(value) is not float for value in row) for row in rows):
+        return None
+    fmt = f"<{dim}d"
+    matrix = b"".join(struct.pack(fmt, *row) for row in rows)
+    raw = _native_call(candidate, 14, query, _native_number(len(rows)) + matrix, len(rows)*8+1)
+    if len(raw) != len(rows)*8:
+        raise RuntimeError("Invalid Rust RAG score length")
+    return [score if math.isfinite(score) else None
+            for score in struct.unpack(f"<{len(rows)}d", raw)]

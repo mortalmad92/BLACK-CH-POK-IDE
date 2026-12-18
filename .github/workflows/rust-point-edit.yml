@@ -12,6 +12,7 @@ on:
       - blackchpok_ide/web_ai.py
       - blackchpok_ide/guardian_sandbox.py
       - blackchpok_ide/multiscale.py
+      - rag_engine.py
       - tests/test_rust_migration*.py
       - tests/test_autonomous_continuous.py
       - docs/free_ai_providers.json
@@ -34,6 +35,7 @@ on:
       - blackchpok_ide/web_ai.py
       - blackchpok_ide/guardian_sandbox.py
       - blackchpok_ide/multiscale.py
+      - rag_engine.py
       - tests/test_rust_migration*.py
       - tests/test_autonomous_continuous.py
       - docs/free_ai_providers.json
