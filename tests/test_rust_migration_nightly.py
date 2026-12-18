@@ -1334,3 +1334,18 @@ class MigrationEfficiencyTests(unittest.TestCase):
                                      float("inf"), lambda: None, ticket=ticket)
             self.assertEqual(item["producer"], "Gemini")
             self.assertEqual((Path(tmp) / "reviewed.rs.txt").read_text(), "fn f() -> i32 { 1 }")
+
+
+class FocusedCompilerRepairTests(unittest.TestCase):
+    def test_locations_target_only_affected_part(self):
+        parts = ["fn a() {\n}", "fn b() {\n}", "fn c() {}"]
+        receipt = {"codes": ["E0308"], "locations": [
+            {"code": "E0308", "line": 4, "column": 1}]}
+        self.assertEqual(nightly.compiler_repair_focus(receipt, parts), {2})
+        receipt["locations"][0]["line"] = 3
+        self.assertEqual(nightly.compiler_repair_focus(receipt, parts), set())
+
+    def test_missing_error_location_requires_full_repair(self):
+        receipt = {"codes": ["E0308", "E0432"], "locations": [
+            {"code": "E0308", "line": 1, "column": 1}]}
+        self.assertEqual(nightly.compiler_repair_focus(receipt, ["fn a() {}", "fn b() {}"]), set())

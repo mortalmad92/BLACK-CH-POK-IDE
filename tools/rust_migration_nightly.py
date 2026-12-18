@@ -623,6 +623,33 @@ def repair_needed(item):
             or item.get("functional_receipt", {}).get("state") == "failed")
 
 
+def compiler_repair_focus(receipt, prior_parts):
+    """Map typed compiler positions to the original assembled parts.
+
+    Unknown locations, cross-part gaps, or unlocated error codes require
+    a full trial. This only chooses what to regenerate, never what to accept.
+    """
+    from blackchpok_ide.guardian_sandbox import rust_diagnostic_locations
+    locations = rust_diagnostic_locations(receipt.get("locations", []))
+    if (len(prior_parts) < 2 or not locations
+            or len(locations) >= 16
+            or not set(receipt.get("codes", [])).issubset({loc["code"] for loc in locations})):
+        return set()
+    spans = []
+    start = 1
+    for index, body in enumerate(prior_parts, 1):
+        end = start + body.count("\n")
+        spans.append((start, end, index))
+        start = end + 2
+    targets = set()
+    for loc in locations:
+        matches = [index for first, last, index in spans if first <= loc["line"] <= last]
+        if len(matches) != 1:
+            return set()
+        targets.add(matches[0])
+    return targets if len(targets) < len(prior_parts) else set()
+
+
 def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, sweep, *, mesh=None, raw=None):
     """Bounded compiler-guided trial. Keep the previous draft on any failed trial."""
     receipt = item.get("compile_receipt", {})
@@ -647,12 +674,46 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
     print(f"[Migration] Immediate compiler repair: {item['path']} ({','.join(codes) or 'syntax'})", flush=True)
     try:
         parts = list(module_parts(source)) or ["# Empty module"]
-        for index in range(1, len(parts) + 1):
-            name = f"part-{index:04d}"
-            prior = read_staged_text(folder / name / "reviewed.rs.txt", MAX_DRAFT * 4)
-            directory = trial / name
+        prior_parts = [read_staged_text(folder / f"part-{index:04d}" / "reviewed.rs.txt", MAX_DRAFT * 4)
+                       for index in range(1, len(parts) + 1)]
+        focus = set()
+        if (not functional_failed and item.get("focused_repair_sha256") != receipt.get("sha256")
+                and "\n\n".join(prior_parts) == old):
+            focus = compiler_repair_focus(receipt, prior_parts)
+        preserved = {}
+        if focus:
+            # Revalidate every retained part against the pinned Python input
+            # before preserving its exact code. A bad cache forces full repair.
+            try:
+                for index, snippet in enumerate(parts, 1):
+                    if index in focus:
+                        continue
+                    body = read_staged_text(folder / f"part-{index:04d}" / "ai-draft.rs.txt", MAX_DRAFT * 4)
+                    cleaned, findings, reviewer = draft_review(snippet, body)
+                    if findings or cleaned != prior_parts[index-1]:
+                        raise ValueError("Unverified preserved part")
+                    preserved[index] = (body, reviewer)
+            except (OSError, ValueError, UnicodeError):
+                focus.clear()
+                preserved.clear()
+        if focus:
+            item["focused_repair_sha256"] = receipt["sha256"]
+            item["compiler_repair_focus"] = sorted(focus)
+            print(f"[Migration] Focused repair: {item['path']} parts {sorted(focus)}/{len(parts)}", flush=True)
+        else:
+            item.pop("compiler_repair_focus", None)
+        for index, prior in enumerate(prior_parts, 1):
+            directory = trial / f"part-{index:04d}"
             directory.mkdir()
-            write_verified_rust(directory / "best-draft.rs.txt", prior)
+            if index in preserved:
+                body, reviewer = preserved[index]
+                write_verified_rust(directory / "ai-draft.rs.txt", body)
+                write_verified_rust(directory / "reviewed.rs.txt", prior)
+                atomic_json(directory / "state.json", {"path": item["path"],
+                    "function": f"module part {index}/{len(parts)}", "ai_status": "review_only",
+                    "review_version": 1, "findings": [], "reviewer": reviewer})
+            else:
+                write_verified_rust(directory / "best-draft.rs.txt", prior)
         candidate = {key: item[key] for key in ("path", "function", "folder",
                      "source_sha256", "revision", "retry_round", "status") if key in item}
         candidate.update(accepted=False, compiler_feedback=codes, functional_feedback=functional_failed,
