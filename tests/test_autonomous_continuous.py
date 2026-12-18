@@ -1640,3 +1640,34 @@ class UnboundedDiscoveryInventoryTests(unittest.TestCase):
                 urls = [row[0] for row in db.execute("SELECT url FROM probes")]
             self.assertEqual(len(urls), len(set(urls)))
             self.assertEqual(sum(url.endswith(".example.org/v1") for url in urls), 1500)
+
+
+class MigrationLogRetentionTests(unittest.TestCase):
+    def test_compaction_preserves_unread_events_and_counters(self):
+        import json
+        from blackchpok_ide.migration_monitor import MigrationMonitor, read_log_tail
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "supervisor.log"
+            event = b"[Model] " + json.dumps({"provider": "local", "phase": "response_received",
+                                             "model": "local", "chars": 5,
+                                             "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}).encode() + b"\n"
+            path.write_bytes(b"old discarded line\n" * 100 + event)
+            monitor = MigrationMonitor(path)
+            monitor.poll()
+            before = monitor.snapshot()["rows"]["local"]["responses"]
+            with path.open("ab") as stream:
+                stream.write(event)
+            self.assertTrue(monitor.compact_log(high_water=1000, keep=500))
+            self.assertLess(path.stat().st_size, 1000)
+            monitor.poll()
+            self.assertEqual(monitor.snapshot()["rows"]["local"]["responses"], before + 1)
+            self.assertIn("response_received", read_log_tail(path))
+
+    def test_permission_status_distinguishes_pending_from_admitted(self):
+        from blackchpok_ide.migration_monitor import api_permission_status
+        snapshot = {"providers": {"p": {"access": "pending", "reason": "HTTP 401"}}, "rows": {}}
+        self.assertEqual(api_permission_status(snapshot, "p", True, True, 1000), ("pending", "HTTP 401"))
+        self.assertEqual(api_permission_status(snapshot, "p", True, False, 1000)[0], "disabled")
+        snapshot["providers"]["p"] = {"access": "protected", "verified_at": 990}
+        self.assertEqual(api_permission_status(snapshot, "p", True, True, 1000)[0], "ready")
+        self.assertEqual(api_permission_status(snapshot, "p", False, True, 1000)[0], "offline")

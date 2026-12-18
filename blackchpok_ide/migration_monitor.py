@@ -31,6 +31,20 @@ HEALTH_FIELDS = ("health_known", "health_unreliable", "health_quarantined", "hea
 MAX_READ = 128 * 1024
 MAX_LINE = 32 * 1024
 MAX_ACTIVITY = 40
+LOG_HIGH_WATER = 16 * 1024 * 1024
+LOG_KEEP_TAIL = 12 * 1024 * 1024
+LOG_VIEW_TAIL = 256 * 1024
+
+
+def read_log_tail(path, limit=LOG_VIEW_TAIL):
+    with path.open("rb") as stream:
+        size = stream.seek(0, 2)
+        start = max(0, size - limit)
+        stream.seek(start)
+        data = stream.read(limit)
+    if start:
+        data = data.partition(b"\n")[2]
+    return data.decode("utf8", errors="replace")
 ERROR_PHASES = frozenset(("probe_failed", "request_failed", "review_failed", "watchdog_timeout", "probe_unexpected"))
 
 
@@ -86,6 +100,21 @@ def api_toggle_ready(snapshot, name, online, now=None):
             return True
     stamp = entry.get("verified_at", 0)
     return not any(row.get("awaiting_recovery") for row in states) and 0 <= now - stamp <= 300
+
+
+def api_permission_status(snapshot, name, online, allowed, now=None):
+    entry = snapshot.get("providers", {}).get(name, {})
+    rows = snapshot.get("rows", {})
+    reason = entry.get("reason") or rows.get(name, {}).get("reason") or rows.get(name + " review", {}).get("reason") or ""
+    if not allowed:
+        return "disabled", reason
+    if not online:
+        return "offline", reason
+    if entry.get("access") in (None, "pending"):
+        return "pending", reason
+    if api_toggle_ready(snapshot, name, online, now):
+        return "ready", reason
+    return "retry", reason
 
 
 def copy_api_inventory(snapshot, route="discovery", *, addresses_only=False):
@@ -438,6 +467,49 @@ class MigrationMonitor:
                 self.ingest(json.loads(line[8:].decode("utf8")))
             except (ValueError, UnicodeError, RecursionError, TypeError):
                 continue
+
+    def compact_log(self, high_water=LOG_HIGH_WATER, keep=LOG_KEEP_TAIL):
+        """Serialize with writers; preserve unread events and monitor counters."""
+        import os
+        import shutil
+        import tempfile
+        from pathlib import Path
+        if not 0 < keep < high_water:
+            raise ValueError("Invalid log retention")
+        tmp = None
+        try:
+            with self.path.open("rb") as source:
+                size = source.seek(0, 2)
+                if size <= high_water:
+                    return False
+                safe = min(self.offset - len(self.partial), size)
+                start = size - keep
+                if start >= safe:
+                    return False
+                source.seek(start - 1)
+                if source.read(1) != b"\n":
+                    skipped = source.readline(min(MAX_LINE, safe - start))
+                    if not skipped.endswith(b"\n"):
+                        return False
+                cut = source.tell()
+                if cut > safe:
+                    return False
+                fd, tmp = tempfile.mkstemp(prefix=self.path.name + ".", suffix=".tmp", dir=self.path.parent)
+                with os.fdopen(fd, "wb") as target:
+                    shutil.copyfileobj(source, target, length=128 * 1024)
+                    target.flush()
+                    os.fsync(target.fileno())
+            os.replace(tmp, self.path)
+            self.offset -= cut
+            return True
+        except OSError:
+            return False
+        finally:
+            if tmp is not None:
+                try:
+                    Path(tmp).unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def snapshot(self):
         return {"rows": {route: dict(self.rows.get(route, {})) for route in dict.fromkeys((*ROUTES, *self.rows))},

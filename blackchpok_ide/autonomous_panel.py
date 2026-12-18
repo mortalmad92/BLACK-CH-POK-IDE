@@ -185,10 +185,10 @@ class MigrationModels(tk.Frame):
         self.history = tk.Label(self, bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(8),
                                 anchor="w", justify="left", wraplength=240)
         self.log_path = ""
-        self.api_switches = {}
-        self.api_list = None
-        self.api_list_open = False
-        self.copy_log = tk.Button(self, text=i18n.tr("rust.model.copy_log"), command=self._copy_log,
+        self.api_window = None
+        self.api_signature = None
+        self.log_window = None
+        self.open_log_button = tk.Button(self, text=i18n.tr("rust.model.open_log"), command=self._open_log,
                                   bg=theme.BG_CARD, fg=theme.FG, relief="flat", font=theme.font(8))
         self.activity_window = None
         self.activity_snapshot = {}
@@ -284,14 +284,10 @@ class MigrationModels(tk.Frame):
                     toggle.configure(command=lambda d=detail, b=toggle: self._expand(d, b))
                     toggle.grid(row=0, column=3, rowspan=2, padx=3)
                     if route == "discovery":
-                        self.api_list = tk.Frame(box, bg=theme.BG_CARD)
-                        self.api_list.columnconfigure(0, weight=1)
                         self.api_list_button = tk.Button(box, text=i18n.tr("rust.api_controls"),
                             bg=theme.BG_CARD, fg=theme.ACCENT, relief="flat", cursor="hand2",
                             font=theme.font(8), command=self._toggle_api_list)
                         self.api_list_button.grid(row=4, column=0, columnspan=4, sticky="ew")
-                        self.api_list.grid(row=5, column=0, columnspan=4, sticky="ew")
-                        self.api_list.grid_remove()
                     if route != "local":
                         copy_address = tk.Button(box, text=i18n.tr("rust.copy_api_addresses" if route == "discovery" else "rust.copy_api_address"),
                             bg=theme.BG_CARD, fg=theme.ACCENT, relief="flat", cursor="hand2", font=theme.font(8),
@@ -308,7 +304,7 @@ class MigrationModels(tk.Frame):
                 index += 1
         self.activity_button.grid(row=index, column=0, sticky="ew", pady=(3, 4))
         self.history.grid(row=index+1, column=0, sticky="ew", pady=(4, 2))
-        self.copy_log.grid(row=index+2, column=0, sticky="ew", pady=(3, 2))
+        self.open_log_button.grid(row=index+2, column=0, sticky="ew", pady=(3, 2))
         if self.activity_window is not None and self.activity_window.winfo_exists():
             menu = self.activity_menu["menu"]
             menu.delete(0, "end")
@@ -399,70 +395,208 @@ class MigrationModels(tk.Frame):
             brief.configure(wraplength=max(100, width-50))
         self.history.configure(wraplength=width)
 
-    def _copy_log(self):
-        if self.log_path:
-            self.clipboard_clear()
-            self.clipboard_append(self.log_path)
+    def _open_log(self):
+        if not self.log_path:
+            return
+        if self.log_window is not None and self.log_window.winfo_exists():
+            self.log_window.lift()
+            return
+        from pathlib import Path
+        from .migration_monitor import read_log_tail
+        window = self.log_window = tk.Toplevel(self)
+        window.title(i18n.tr("rust.model.open_log"))
+        window.geometry("960x620")
+        toolbar = tk.Frame(window, bg=theme.BG_ALT)
+        toolbar.pack(fill="x")
+        status = tk.Label(toolbar, bg=theme.BG_ALT, fg=theme.FG_DIM, anchor="w")
+        status.pack(side="left", fill="x", expand=True)
+        follow = tk.BooleanVar(master=window, value=True)
+        tk.Checkbutton(toolbar, text=i18n.tr("rust.model.follow_log"), variable=follow,
+                       bg=theme.BG_ALT, fg=theme.FG, selectcolor=theme.BG_CARD).pack(side="right")
+        body = tk.Frame(window)
+        body.pack(fill="both", expand=True)
+        scroll = tk.Scrollbar(body)
+        scroll.pack(side="right", fill="y")
+        view = tk.Text(body, bg=theme.BG_CARD, fg=theme.FG, wrap="none",
+                       font=("Consolas", 10), yscrollcommand=scroll.set, state="disabled")
+        view.pack(fill="both", expand=True)
+        scroll.configure(command=view.yview)
+        horizontal = tk.Scrollbar(window, orient="horizontal", command=view.xview)
+        horizontal.pack(fill="x")
+        view.configure(xscrollcommand=horizontal.set)
+        signature = None
+        timer = None
+
+        def close():
+            if timer is not None:
+                window.after_cancel(timer)
+            self.log_window = None
+            window.destroy()
+
+        def refresh():
+            nonlocal signature, timer
+            try:
+                if not self.log_path:
+                    raise FileNotFoundError()
+                path = Path(self.log_path)
+                stat = path.stat()
+                current = (str(path), stat.st_size, stat.st_mtime_ns)
+                if current != signature:
+                    data = read_log_tail(path)
+                    position = view.yview()[0]
+                    view.configure(state="normal")
+                    view.delete("1.0", "end")
+                    view.insert("end", data)
+                    view.configure(state="disabled")
+                    if follow.get():
+                        view.see("end")
+                    else:
+                        view.yview_moveto(position)
+                    status.configure(text=str(path))
+                    signature = current
+                elif follow.get():
+                    view.see("end")
+            except (OSError, ValueError):
+                status.configure(text=i18n.tr("rust.model.log_unavailable"))
+            timer = window.after(1000, refresh)
+
+        window.protocol("WM_DELETE_WINDOW", close)
+        refresh()
 
     def _toggle_api_list(self):
-        self.api_list_open = not self.api_list_open
-        if self.api_list_open:
-            self.api_list.grid()
-            self._refresh_api_switches()
-        else:
-            self.api_list.grid_remove()
+        """A searchable table, not hundreds of widgets inside the narrow sidebar."""
+        if self.api_window is not None and self.api_window.winfo_exists():
+            self.api_window.lift()
+            return
+        from tkinter import ttk
+        window = self.api_window = tk.Toplevel(self)
+        window.title(i18n.tr("rust.api_controls"))
+        window.geometry("1120x620")
+        window.minsize(600, 320)
+        toolbar = ttk.Frame(window)
+        toolbar.pack(fill="x", padx=8, pady=8)
+        ttk.Label(toolbar, text=i18n.tr("rust.api_search")).pack(side="left")
+        self.api_filter = tk.StringVar(master=window)
+        ttk.Entry(toolbar, textvariable=self.api_filter).pack(side="left", fill="x", expand=True, padx=8)
+        self.api_count = ttk.Label(toolbar)
+        self.api_count.pack(side="right")
+        area = ttk.Frame(window)
+        area.pack(fill="both", expand=True, padx=8)
+        area.columnconfigure(0, weight=1)
+        area.rowconfigure(0, weight=1)
+        columns = ("endpoint", "provider", "permission", "status", "reason")
+        self.api_table = ttk.Treeview(area, columns=columns, show="headings", selectmode="browse")
+        for column, width in zip(columns, (370, 180, 90, 150, 250)):
+            self.api_table.heading(column, text=i18n.tr("rust.api_col_" + column))
+            self.api_table.column(column, width=width, minwidth=70, stretch=column in ("endpoint", "reason"))
+        vertical = ttk.Scrollbar(area, orient="vertical", command=self.api_table.yview)
+        horizontal = ttk.Scrollbar(area, orient="horizontal", command=self.api_table.xview)
+        self.api_table.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        self.api_table.grid(row=0, column=0, sticky="nsew")
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        actions = ttk.Frame(window)
+        actions.pack(fill="x", padx=8, pady=8)
+        self.api_permission = tk.BooleanVar(master=window)
+        self.api_toggle = ttk.Checkbutton(actions, text=i18n.tr("rust.api_permission"),
+            variable=self.api_permission, command=self._set_api_switch)
+        self.api_toggle.pack(side="left")
+        ttk.Button(actions, text=i18n.tr("rust.copy_api_address"), command=self._copy_selected_api).pack(side="left", padx=8)
+        self.api_hint = ttk.Label(actions, wraplength=580)
+        self.api_hint.pack(side="left", fill="x", expand=True)
+        self.api_filter.trace_add("write", lambda *_: self._refresh_api_switches())
+        self.api_table.bind("<<TreeviewSelect>>", lambda _: self._sync_api_selection())
+        self.api_table.bind("<Double-1>", self._double_click_api)
+        self.api_signature = None
+
+        def close():
+            self.api_window = None
+            self.api_signature = None
+            window.destroy()
+        window.protocol("WM_DELETE_WINDOW", close)
+        self._refresh_api_switches()
 
     def _api_base(self):
         from pathlib import Path
         return Path(self.log_path).parent.parent if self.log_path else None
 
-    def _set_api_switch(self, name, endpoint, variable):
-        from .migration_mesh import api_allowed, set_api_allowed
-        from .migration_monitor import api_toggle_ready
+    def _selected_api(self):
+        selection = self.api_table.selection()
+        entries = getattr(self, "_api_snapshot", {}).get("providers", {})
+        return entries.get(selection[0]) if selection else None
+
+    def _sync_api_selection(self):
+        from .migration_mesh import api_allowed
+        entry = self._selected_api()
         base = self._api_base()
-        if base is None:
-            return
-        if variable.get() and not api_toggle_ready(self._api_snapshot, name, self._api_online):
-            variable.set(api_allowed(base, endpoint))
+        self.api_toggle.configure(state="normal" if entry and base is not None else "disabled")
+        self.api_permission.set(bool(entry and base is not None and api_allowed(base, entry["endpoint"])))
+
+    def _double_click_api(self, event):
+        name = self.api_table.identify_row(event.y)
+        if name and self.api_table.identify_column(event.x) == "#3":
+            self.api_table.selection_set(name)
+            self._sync_api_selection()
+            self.api_permission.set(not self.api_permission.get())
+            self._set_api_switch()
+
+    def _set_api_switch(self):
+        from .migration_mesh import set_api_allowed
+        entry = self._selected_api()
+        base = self._api_base()
+        if entry is None or base is None:
             return
         try:
-            set_api_allowed(base, endpoint, bool(variable.get()))
+            # Permission is persistent owner intent, NOT admission. Pending
+            # endpoints remain unable to receive source until a real test passes.
+            set_api_allowed(base, entry["endpoint"], bool(self.api_permission.get()))
+            self.api_hint.configure(text=i18n.tr("rust.api_permission_hint"))
         except (OSError, ValueError):
-            variable.set(api_allowed(base, endpoint))
+            self.api_hint.configure(text=i18n.tr("rust.api_permission_error"))
+        self.api_signature = None
         self._refresh_api_switches()
 
+    def _copy_selected_api(self):
+        entry = self._selected_api()
+        if entry:
+            self.clipboard_clear()
+            self.clipboard_append(entry["endpoint"])
+
     def _refresh_api_switches(self):
-        if self.api_list is None or not self.api_list_open:
+        if self.api_window is None or not self.api_window.winfo_exists():
             return
         from .migration_mesh import api_allowed
-        from .migration_monitor import api_toggle_ready
-        entries = getattr(self, "_api_snapshot", {}).get("providers", {})
+        from .migration_monitor import api_permission_status
+        snapshot = getattr(self, "_api_snapshot", {})
+        entries = snapshot.get("providers", {})
         base = self._api_base()
-        for name in list(self.api_switches):
-            if name not in entries or self.api_switches[name][3] != entries[name]["endpoint"]:
-                self.api_switches.pop(name)[0].destroy()
-        for index, (name, entry) in enumerate(sorted(entries.items())):
+        query = self.api_filter.get().strip().casefold()
+        values = {}
+        for name, entry in sorted(entries.items(), key=lambda item: item[1]["endpoint"]):
             endpoint = entry["endpoint"]
-            if name not in self.api_switches:
-                row = tk.Frame(self.api_list, bg=theme.BG_CARD)
-                row.columnconfigure(0, weight=1)
-                label = tk.Label(row, text=name + "\n" + endpoint, bg=theme.BG_CARD,
-                    fg=theme.FG, font=theme.font(8), anchor="w", justify="left",
-                    wraplength=max(100, self.winfo_width()-90))
-                label.grid(row=0, column=0, sticky="ew")
-                variable = tk.BooleanVar(master=row)
-                switch = tk.Checkbutton(row, variable=variable, bg=theme.BG_CARD,
-                    activebackground=theme.BG_CARD, fg=theme.FG, selectcolor=theme.BG_ALT,
-                    command=lambda n=name, e=endpoint, v=variable: self._set_api_switch(n,e,v))
-                switch.grid(row=0, column=1, sticky="e")
-                self.api_switches[name] = (row, variable, switch, endpoint)
-            row, variable, switch, _ = self.api_switches[name]
-            enabled = base is not None and api_allowed(base, endpoint)
-            ready = api_toggle_ready(self._api_snapshot, name, self._api_online)
-            variable.set(enabled and entry["access"] != "pending")
-            switch.configure(text=i18n.tr("rust.api_on" if enabled and entry["access"] != "pending" else "rust.api_off"),
-                             state="normal" if base is not None and (ready or (enabled and entry["access"] != "pending")) else "disabled")
-            row.grid(row=index, column=0, sticky="ew", pady=1)
+            allowed = base is not None and api_allowed(base, endpoint)
+            status, reason = api_permission_status(snapshot, name, getattr(self, "_api_online", False), allowed)
+            row = (endpoint, name, i18n.tr("rust.api_on" if allowed else "rust.api_off"),
+                   i18n.tr("rust.api_status_" + status), reason)
+            if not query or query in " ".join(row).casefold():
+                values[name] = row
+        signature = tuple(values.items())
+        if signature != self.api_signature:
+            tree = self.api_table
+            existing = set(tree.get_children())
+            for key in existing - values.keys():
+                tree.delete(key)
+            for index, (key, row) in enumerate(values.items()):
+                if key in existing:
+                    if tuple(tree.item(key, "values")) != row:
+                        tree.item(key, values=row)
+                    if tree.index(key) != index:
+                        tree.move(key, "", index)
+                else:
+                    tree.insert("", index, iid=key, values=row)
+            self.api_signature = signature
+        self.api_count.configure(text=f"{len(values)} / {len(entries)}")
+        self._sync_api_selection()
 
     def _copy_api(self, route, *, addresses_only=False):
         from .migration_monitor import copy_api_inventory
@@ -473,7 +607,7 @@ class MigrationModels(tk.Frame):
 
     def display(self, snapshot, online=True, log_path=""):
         self.log_path = str(log_path) if log_path else ""
-        self.copy_log.configure(state="normal" if self.log_path else "disabled")
+        self.open_log_button.configure(state="normal" if self.log_path else "disabled")
         from .migration_monitor import display_state
         snapshot = snapshot or {}
         self._api_snapshot = snapshot

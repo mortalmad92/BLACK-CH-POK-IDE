@@ -1047,10 +1047,23 @@ _STRINGS.update({
 })
 
 _STRINGS.update({
-  "rust.model.copy_log": {
-    "uk": "Копіювати шлях до журналу",
-    "en": "Copy log path"
-  },
+  "rust.model.open_log": {"uk": "Відкрити журнал · LIVE", "en": "Open log · LIVE"},
+  "rust.model.follow_log": {"uk": "Стежити за кінцем", "en": "Follow tail"},
+  "rust.model.log_unavailable": {"uk": "Журнал ще недоступний", "en": "Log not yet available"},
+  "rust.api_search": {"uk": "Пошук API", "en": "Search APIs"},
+  "rust.api_col_endpoint": {"uk": "Адреса API", "en": "API endpoint"},
+  "rust.api_col_provider": {"uk": "Провайдер", "en": "Provider"},
+  "rust.api_col_permission": {"uk": "Дозвіл", "en": "Permission"},
+  "rust.api_col_status": {"uk": "Стан", "en": "Status"},
+  "rust.api_col_reason": {"uk": "Причина / перевірка", "en": "Reason / check"},
+  "rust.api_permission": {"uk": "Автоматично використовувати після перевірки", "en": "Automatically use after verification"},
+  "rust.api_permission_hint": {"uk": "Дозвіл збережено. До успішної перевірки робочі запити не надсилаються.", "en": "Permission saved. Work requires successful admission."},
+  "rust.api_permission_error": {"uk": "Не вдалося зберегти дозвіл", "en": "Unable to save permission"},
+  "rust.api_status_disabled": {"uk": "Вимкнено", "en": "Disabled"},
+  "rust.api_status_offline": {"uk": "Без мережі", "en": "Offline"},
+  "rust.api_status_pending": {"uk": "Очікує тесту", "en": "Awaiting test"},
+  "rust.api_status_ready": {"uk": "Перевірено", "en": "Verified"},
+  "rust.api_status_retry": {"uk": "Очікує відновлення", "en": "Awaiting recovery"},
   "rust.model.probe_pass": {
     "uk": "Тест відповіді: пройдено",
     "en": "Response probe: passed"

@@ -360,6 +360,7 @@ class MigrationSession:
         self.heartbeat_file = self.folder / "heartbeat"
         self.mesh_file = self.folder / "mesh.enabled"
         self.log_path = self.folder / "supervisor.log"
+        self._log_lock = threading.Lock()
         self._stop = threading.Event()
         self.status = "preparing"
         self.progress = None
@@ -432,10 +433,29 @@ class MigrationSession:
         try:
             line = "[Model] " + json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                      "provider": provider, "phase": phase, **fields}, ensure_ascii=True) + "\n"
-            with self.log_path.open("ab", buffering=0) as log:
-                log.write(line.encode("utf8"))
+            self._append_log(line.encode("utf8"))
         except OSError:
             pass
+
+    def _append_log(self, data):
+        with self._log_lock:
+            with self.log_path.open("ab", buffering=0) as log:
+                log.write(data)
+
+    def _drain_worker_log(self, stream):
+        """Drain stdout independently; rotating log has only host-owned writers."""
+        with stream:
+            while True:
+                try:
+                    data = stream.readline(64 * 1024)
+                except OSError:
+                    return
+                if not data:
+                    return
+                try:
+                    self._append_log(data)
+                except OSError:
+                    pass
 
     def _review_event(self, provider, answer, info):
         from .migration_telemetry import response_fields, safe_label
@@ -488,7 +508,12 @@ class MigrationSession:
         pool = DreamApiPool(discovery_store=self.folder.parent / "discovery.sqlite3", migration_reviews=True)
 
         def publish_discovery():
+            from .migration_mesh import publish_public_peer_routes
             from .migration_telemetry import publish_inventory
+            try:
+                publish_public_peer_routes(self.folder / "public-peer-routes.json", pool)
+            except OSError:
+                pass
             inventory = [{"name": key, "endpoint": "https://" + row[1] + row[2],
                           "access": "protected" if key in pool.protected_providers else "review"}
                          for key, row in pool.review_providers.items()]
@@ -689,8 +714,10 @@ class MigrationSession:
     def _poll_telemetry(self):
         """Observability failures must not interrupt worker ownership."""
         try:
-            self.monitor.poll()
-            self.model_activity = self.monitor.snapshot()
+            with self._log_lock:
+                self.monitor.poll()
+                self.monitor.compact_log()
+                self.model_activity = self.monitor.snapshot()
         except Exception as exc:
             self.status = "running; telemetry temporarily unavailable (" + type(exc).__name__ + ")"
         try:
@@ -737,7 +764,7 @@ class MigrationSession:
                         reserved = True
                     if self._stop.is_set():
                         break
-                    command = [sys.executable, "-X", "utf8", "-m",
+                    command = [sys.executable, "-u", "-X", "utf8", "-m",
                                "tools.rust_migration_nightly", "--continuous",
                                "--model", self.model, "--stop-file", str(self.stop_file),
                                "--heartbeat-file", str(self.heartbeat_file), "--cloud-mesh"]
@@ -745,14 +772,23 @@ class MigrationSession:
                     trusted_digest = local_development_digest()
                     if trusted_digest:
                         command.extend(["--rust-point-edit", trusted_digest])
-                    with self.log_path.open("ab", buffering=0) as log:
-                        self.heartbeat_file.touch(exist_ok=True)
-                        self._refresh_mesh_gate()
-                        self.status = "running"
-                        child = subprocess.Popen(command, cwd=self.checkout, stdin=subprocess.DEVNULL,
-                                                 stdout=log, stderr=subprocess.STDOUT,
-                                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                        code = self._wait_worker(child)
+                    self.heartbeat_file.touch(exist_ok=True)
+                    self._refresh_mesh_gate()
+                    self.status = "running"
+                    child = subprocess.Popen(command, cwd=self.checkout, stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    drain = threading.Thread(target=self._drain_worker_log, args=(child.stdout,),
+                                             name="migration-log-drain", daemon=True)
+                    try:
+                        drain.start()
+                    except RuntimeError:
+                        child.stdout.close()
+                        self.request_stop()
+                        self._wait_worker(child)
+                        raise
+                    code = self._wait_worker(child)
+                    drain.join(timeout=2)
                     self._poll_telemetry()
                     if not self._stop.is_set():
                         self.status = f"worker exited ({code}); retrying in 30s"

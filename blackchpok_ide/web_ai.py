@@ -1078,6 +1078,9 @@ class DreamApiPool:
                     self.protected_cursor.pop(key, None)
                     self.protected_reasons.pop(key, None)
                     self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": count}
+                    # Do not hide a successful admission behind the slowest
+                    # remaining endpoint in a large discovery batch.
+                    self._notify_discovery()
                 except Exception as exc:
                     self.protected_retry[key] = self.clock() + max(120, getattr(exc, "retry_after", 0))
                     reason = str(exc)
