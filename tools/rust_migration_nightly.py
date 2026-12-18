@@ -205,51 +205,26 @@ def dependency_order(tasks):
     Conditional imports can introduce conservative edges; dynamic imports are
     not inferred. All tasks remain eligible even when a cycle exists.
     """
-    import heapq
+    from blackchpok_ide.point_edit import dependency_order_indices
     rows = {row[0]: row for row in tasks}
     def key(path):
         return (not path.startswith("blackchpok_ide/"), len(rows[path][1]), path)
-    dependencies = {}
-    dependents = {path: set() for path in rows}
-    for path, _, source in tasks:
+    paths = sorted(rows, key=key)
+    indices = {path: i for i, path in enumerate(paths)}
+    graph = []
+    for path in paths:
+        _, _, source = rows[path]
         deps = set()
         if len(source) <= 512*1024:
             try:
                 tree = ast.parse(source)
-                deps = {dep for dep, _ in pinned_import_targets(path, tree)
+                deps = {indices[dep] for dep, _ in pinned_import_targets(path, tree)
                         if dep in rows and dep != path}
             except (SyntaxError, ValueError, RecursionError):
                 pass
-        dependencies[path] = deps
-        for dep in deps:
-            dependents[dep].add(path)
-    ready = [key(path) for path, deps in dependencies.items() if not deps]
-    heapq.heapify(ready)
-    remaining = set(rows)
-    ordered = []
-    while remaining:
-        if ready:
-            path = heapq.heappop(ready)[2]
-            if path not in remaining:
-                continue
-        else:
-            # Every remaining node has an unresolved dependency. Follow an
-            # edge until an actual cycle is found; never discard a consumer.
-            chain, positions = [], {}
-            path = min(remaining, key=key)
-            while path not in positions:
-                positions[path] = len(chain)
-                chain.append(path)
-                path = min(dependencies[path], key=key)
-            path = min(chain[positions[path]:], key=key)
-        remaining.remove(path)
-        ordered.append(rows[path])
-        for consumer in dependents[path]:
-            if consumer in remaining:
-                dependencies[consumer].discard(path)
-                if not dependencies[consumer]:
-                    heapq.heappush(ready, key(consumer))
-    return ordered
+        graph.append(deps)
+    order = dependency_order_indices(graph, advisory=True)
+    return [rows[paths[i]] for i in order]
 
 
 def discover(read, revision):

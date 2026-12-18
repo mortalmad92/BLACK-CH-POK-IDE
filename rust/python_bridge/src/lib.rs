@@ -35,6 +35,9 @@ fn chpok_rag_cosine_abi() -> u32 { blackchpok_point_edit::chpok_rag_cosine_abi()
 fn chpok_autonomous_abi() -> u32 { blackchpok_point_edit::chpok_autonomous_abi() }
 
 #[pyfunction]
+fn chpok_dependency_graph_abi() -> u32 { blackchpok_point_edit::chpok_dependency_graph_abi() }
+
+#[pyfunction]
 fn chpok_image_capacity_v1() -> u32 { blackchpok_point_edit::chpok_image_capacity_v1() }
 
 #[pyfunction]
@@ -51,6 +54,7 @@ fn dispatch<'py>(
         14 => (8192 * 8, 4 + 8192 * 64 * 8, 64 * 8 + 1),
         15 => (6, 0, 2),
         16 => (0, 8, 65537),
+        17 => (4 * (2 + 8192 + 262144), 0, 8192 * 4 + 1),
         _ => return Err(PyValueError::new_err("Unknown native operation")),
     };
     if base.len() > base_limit || payload.len() > payload_limit
@@ -118,6 +122,7 @@ fn _blackchpok_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(chpok_screenshot_abi, m)?)?;
     m.add_function(wrap_pyfunction!(chpok_rag_cosine_abi, m)?)?;
     m.add_function(wrap_pyfunction!(chpok_autonomous_abi, m)?)?;
+    m.add_function(wrap_pyfunction!(chpok_dependency_graph_abi, m)?)?;
     m.add_function(wrap_pyfunction!(chpok_image_capacity_v1, m)?)?;
     m.add_function(wrap_pyfunction!(apply_exact, m)?)?;
     m.add_function(wrap_pyfunction!(append_direct, m)?)?;

@@ -420,6 +420,33 @@ def check_native_scheduler():
             assert pe.native_migration_order(repairs,pending) == expected
     assert pe.native_migration_order(65536,1) is None
     print("Native scheduler: 96 state combinations and 100 migration orders matched")
+    import random
+    rng = random.Random(991)
+    cases = [[], [{1}, {0}], [{2}, set(), set()], [{0}]]
+    for n in (1, 2, 3, 8, 32, 128, 256):
+        for _ in range(12):
+            cases.append([{rng.randrange(n) for _ in range(rng.randrange(5))} for i in range(n)])
+            cases.append([{rng.randrange(i) for _ in range(rng.randrange(5))} if i else set()
+                          for i in range(n)])
+    for rows in cases:
+        for advisory in (False, True):
+            expected = pe.python_dependency_order(rows, advisory=advisory)
+            assert pe.native_dependency_order(rows, advisory=advisory) == expected, (rows, advisory)
+    # Exercise the actual callers, not only the numeric ABI.
+    from unittest.mock import patch
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    from blackchpok_ide.queue_engine import TaskQueue
+    from tools.rust_migration_nightly import dependency_order
+    with TemporaryDirectory() as tmp, patch.object(pe, "_native_call", wraps=pe._native_call) as calls:
+        queue = TaskQueue(Path(tmp) / "queue.json")
+        assert not queue.add_steps([{"text": "a", "depends_on": [2]}, {"text": "b", "depends_on": [1]}])
+        assert len(queue.add_steps(["a", "b"])) == 2
+        tasks = [("pkg/a.py", b"from .b import b", "from .b import b"),
+                 ("pkg/b.py", b"def b(): pass", "def b(): pass")]
+        assert [row[0] for row in dependency_order(tasks)] == ["pkg/b.py", "pkg/a.py"]
+        assert [c.args[1] for c in calls.call_args_list] == [17,17,17]
+    print(f"Dependency graph: {len(cases)*2} parity cases and real queue/migration dispatch matched")
 
 
 def run_rust_adapter_checks(*, benchmark=False):

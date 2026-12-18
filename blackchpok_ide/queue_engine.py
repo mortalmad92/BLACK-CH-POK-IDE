@@ -839,13 +839,12 @@ class TaskQueue:
                     deps.append(created[offset-1].id)
             task.depends_on=list(dict.fromkeys(deps))
         # Reject cycles rather than dropping prerequisites to make work runnable.
-        pending={t.id:set(t.depends_on) for t in created}
-        while pending:
-            ready={key for key,deps in pending.items() if not deps}
-            if not ready:
-                LOG.warning("Rejected cyclic task plan")
-                return []
-            pending={key:deps-ready for key,deps in pending.items() if key not in ready}
+        from .point_edit import dependency_order_indices
+        indices = {t.id: i for i, t in enumerate(created)}
+        graph = [{indices[dep] for dep in t.depends_on} for t in created]
+        if dependency_order_indices(graph) is None:
+            LOG.warning("Rejected cyclic task plan")
+            return []
         if created:
             self.tasks.extend(created)
             self._changed()

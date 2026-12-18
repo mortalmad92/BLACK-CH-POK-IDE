@@ -10,6 +10,7 @@ on:
       - tools/guardian_sandbox/**
       - blackchpok_ide/*migration*.py
       - blackchpok_ide/web_ai.py
+      - blackchpok_ide/queue_engine.py
       - blackchpok_ide/guardian_sandbox.py
       - blackchpok_ide/multiscale.py
       - rag_engine.py
@@ -33,6 +34,7 @@ on:
       - tools/guardian_sandbox/**
       - blackchpok_ide/*migration*.py
       - blackchpok_ide/web_ai.py
+      - blackchpok_ide/queue_engine.py
       - blackchpok_ide/guardian_sandbox.py
       - blackchpok_ide/multiscale.py
       - rag_engine.py

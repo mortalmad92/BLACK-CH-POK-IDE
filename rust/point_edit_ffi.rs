@@ -168,6 +168,10 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
             r.done()?;
             out = autonomous_policy::migration_order(repairs, pending)?;
         }
+        17 => {
+            r.done()?;
+            out = autonomous_policy::dependency_order(base)?;
+        }
         _ => return Err("Unknown Point Edit operation"),
     }
     let output_limit = if image_operation(op) { MAX_IMAGE + 1 } else { MAX_OUTPUT };
@@ -260,6 +264,9 @@ pub extern "C" fn chpok_rag_cosine_abi() -> u32 { 1 }
 pub extern "C" fn chpok_autonomous_abi() -> u32 { 1 }
 
 #[no_mangle]
+pub extern "C" fn chpok_dependency_graph_abi() -> u32 { 1 }
+
+#[no_mangle]
 pub extern "C" fn chpok_point_edit_abi() -> u32 {
     1
 }
@@ -291,6 +298,8 @@ pub unsafe extern "C" fn chpok_point_edit_v1(
         (6, 0, 2)
     } else if op == 16 {
         (0, 8, autonomous_policy::MAX_ORDER + 1)
+    } else if op == 17 {
+        (autonomous_policy::GRAPH_WIRE, 0, autonomous_policy::GRAPH_NODES * 4 + 1)
     } else {
         (MAX_FILE, MAX_WIRE, MAX_OUTPUT)
     };

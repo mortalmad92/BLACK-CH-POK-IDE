@@ -248,6 +248,7 @@ def enable_rust_candidate(path, expected_sha256):
     _smoke_native_images(candidate)
     _smoke_native_rag(candidate)
     _smoke_native_autonomy(candidate)
+    _smoke_native_graph(candidate)
     global local_formulas, local_retention
     retention = getattr(library, "chpok_retention_v1", None)
     if retention is not None:
@@ -333,6 +334,7 @@ def enable_pyo3_candidate(path, expected_sha256):
         _smoke_native_images(candidate)
         _smoke_native_rag(candidate)
         _smoke_native_autonomy(candidate)
+        _smoke_native_graph(candidate)
         direct = getattr(module, "apply_exact", None)
         if direct is not None:
             request = _native_number(1) + _native_number(0) + _native_number(1) + _native_blob(b"yz")
@@ -866,3 +868,101 @@ def native_migration_order(repairs, pending):
     except (ValueError, RuntimeError, OverflowError):
         pass
     return None
+
+
+GRAPH_NODES = 8192
+GRAPH_EDGES = 262144
+
+
+def _graph_wire(rows, advisory):
+    import struct
+    n = len(rows)
+    if n > GRAPH_NODES or sum(map(len, rows)) > GRAPH_EDGES:
+        return None
+    data = bytearray(struct.pack("<II", n, int(advisory)))
+    for deps in rows:
+        if len(deps) > n or any(type(dep) is not int or not 0 <= dep < n for dep in deps):
+            return None
+        data.extend(struct.pack(f"<{len(deps)+1}I", len(deps), *deps))
+    return bytes(data)
+
+
+def _smoke_native_graph(candidate):
+    if _image_capability(candidate, "chpok_dependency_graph_abi") != 1:
+        return
+    if (_native_call(candidate, 17, _graph_wire([{2}, set(), set()], False), b"", 13)
+            != b"\x01\0\0\0\x02\0\0\0\0\0\0\0"):
+        raise RuntimeError("Dependency graph ABI mismatch")
+    try:
+        _native_call(candidate, 17, _graph_wire([{1}, {0}], False), b"", 128)
+    except ValueError:
+        pass
+    else:
+        raise RuntimeError("Native task graph admitted a cycle")
+
+
+def python_dependency_order(rows, *, advisory=False):
+    """Deterministic priority order. Strict task graphs never break cycles."""
+    import heapq
+    deps = [set(row) for row in rows]
+    reverse = [[] for _ in deps]
+    for node, parents in enumerate(deps):
+        for parent in parents:
+            reverse[parent].append(node)
+    remaining = set(range(len(deps)))
+    ready = [node for node in remaining if not deps[node]]
+    heapq.heapify(ready)
+    ordered = []
+    while remaining:
+        if ready:
+            node = heapq.heappop(ready)
+        elif not advisory:
+            return None
+        else:
+            chain, positions = [], {}
+            node = min(remaining)
+            while node not in positions:
+                positions[node] = len(chain)
+                chain.append(node)
+                node = min(deps[node])
+            node = min(chain[positions[node]:])
+        remaining.remove(node)
+        ordered.append(node)
+        for consumer in reverse[node]:
+            if consumer in remaining:
+                deps[consumer].discard(node)
+                if not deps[consumer]:
+                    heapq.heappush(ready, consumer)
+    return ordered
+
+
+def native_dependency_order(rows, *, advisory=False):
+    """A native success is a permutation, and a strict success proves all edges."""
+    candidate = _rust_candidate
+    if _image_capability(candidate, "chpok_dependency_graph_abi") != 1:
+        return None
+    wire = _graph_wire(rows, advisory)
+    if wire is None:
+        return None
+    import struct
+    n = len(rows)
+    try:
+        result = _native_call(candidate, 17, wire, b"", max(128, n*4+1))
+        if len(result) != n*4:
+            return None
+        order = list(struct.unpack(f"<{n}I", result))
+        if set(order) != set(range(n)):
+            return None
+        if not advisory:
+            rank = {node: index for index, node in enumerate(order)}
+            if any(rank[dep] >= rank[node] for node, deps in enumerate(rows) for dep in deps):
+                return None
+        return order
+    except (ValueError, RuntimeError, OverflowError):
+        return None
+
+
+def dependency_order_indices(rows, *, advisory=False):
+    """Shared graph kernel, with the Python reference as a compatibility fallback."""
+    native = native_dependency_order(rows, advisory=advisory)
+    return native if native is not None else python_dependency_order(rows, advisory=advisory)
