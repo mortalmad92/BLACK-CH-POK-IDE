@@ -610,6 +610,7 @@ class DreamApiPool:
         self.health = {}
         self.consult_metrics = {}
         self.review_model_health = {}
+        self.review_attempts = {}
         self.consult_cursor = 0
         self.candidates = ()
         self.discovery_scans = 0
@@ -1225,6 +1226,8 @@ class DreamApiPool:
             progress({"phase": "active", "endpoint": endpoint, "model": ""})
             model = None
             review = task == "rust_review" and not file_mode
+            if review:
+                self.review_attempts[key] = []
             try:
                 models = self._models(row, should_stop)
                 if not models:
@@ -1239,33 +1242,59 @@ class DreamApiPool:
                     if not eligible:
                         continue
                     verified = self.admission_proofs.get(key, {}).get("requested")
-                    model = min(eligible, key=lambda name: (
-                        health.get(name, {}).get("attempts", 0), name != verified, name))
-                    state = health.setdefault(model, {})
-                    state["attempts"] = state.get("attempts", 0) + 1
+                    choices = sorted(eligible, key=lambda name: (
+                        health.get(name, {}).get("attempts", 0), name != verified, name))[:3]
                 else:
-                    model = models[self.consult_cursor % len(models)]
-                progress({"phase": "active", "endpoint": endpoint, "model": model})
-                sent = self.clock()
-                data = self._get(host, base + "/chat/completions", {
-                    "model": model, "messages": messages,
-                    "max_tokens": 1024, "stream": False}, should_stop=should_stop)
-                elapsed = max(0.0, self.clock() - sent)
-                message = data["choices"][0]["message"]
-                answer = message["content"]
-                actual = data.get("model", model)
-                if (should_stop() or not self.model_matches(row, model, actual, models) or message.get("tool_calls")
-                        or message.get("function_call") or type(answer) is not str
-                        or len(answer) > 12000 or external_reference_findings(answer)):
-                    raise DreamApiError("Guardian rejected consultation")
-                if review:
-                    from .autonomous_migration import review_order
-                    finish = data["choices"][0].get("finish_reason")
-                    if finish != "stop" and not (row[3] == "anonymous" and finish is None):
-                        raise ValueError("Incomplete peer draft")
-                    review_order(answer)
-                    state = health.setdefault(model, {})
-                    state.update(streak=0, retry=0, successes=state.get("successes", 0)+1)
+                    choices = [models[self.consult_cursor % len(models)]]
+                for model in choices:
+                    if should_stop():
+                        raise DreamApiError("Paused")
+                    if review:
+                        state = health.setdefault(model, {})
+                        state["attempts"] = state.get("attempts", 0) + 1
+                    try:
+                        progress({"phase": "active", "endpoint": endpoint, "model": model})
+                        sent = self.clock()
+                        data = self._get(host, base + "/chat/completions", {
+                            "model": model, "messages": messages,
+                            "max_tokens": 1024, "stream": False}, should_stop=should_stop)
+                        elapsed = max(0.0, self.clock() - sent)
+                        message = data["choices"][0]["message"]
+                        answer = message["content"]
+                        actual = data.get("model", model)
+                        if (should_stop() or not self.model_matches(row, model, actual, models) or message.get("tool_calls")
+                                or message.get("function_call") or type(answer) is not str
+                                or len(answer) > 12000 or external_reference_findings(answer)):
+                            raise DreamApiError("Guardian rejected consultation")
+                        if review:
+                            from .autonomous_migration import review_order
+                            finish = data["choices"][0].get("finish_reason")
+                            if finish != "stop" and not (row[3] == "anonymous" and finish is None):
+                                raise ValueError("Incomplete peer draft")
+                            review_order(answer)
+                            state.update(streak=0, retry=0, successes=state.get("successes", 0)+1)
+                            self.review_attempts[key].append({"model": model, "result": "verified"})
+                        break
+                    except Exception as exc:
+                        if not review:
+                            raise
+                        reason = str(exc)
+                        if not (re.fullmatch(r"HTTP [1-5][0-9]{2}", reason)
+                                or reason in ("Guardian rejected consultation", "Incomplete peer draft",
+                                              "Paused")):
+                            reason = type(exc).__name__
+                        self.review_attempts[key].append({"model": model, "result": reason})
+                        if (should_stop() or getattr(exc, "retry_after", 0)
+                                or not (str(exc) in ("HTTP 400", "HTTP 404", "HTTP 422")
+                                        or (isinstance(exc, ValueError) and not isinstance(exc, DreamApiError)))):
+                            raise
+                        streak = state.get("streak", 0)+1
+                        state.update(streak=streak, failures=state.get("failures", 0)+1,
+                                     retry=self.clock()+min(1800, 60*2**min(5, streak-1)))
+                else:
+                    # All attempted models failed locally. Do not mark a
+                    # provider unavailable merely because some models failed.
+                    continue
                 if file_mode and (data["choices"][0].get("finish_reason") in ("length", "content_filter")
                                   or external_file_findings(answer)):
                     raise DreamApiError("Guardian rejected generated source")

@@ -30,6 +30,8 @@ def audit(pool):
                           seconds=round(info["seconds"], 2), checks=list(review_order(answer)))
         except Exception as exc:
             record["failure"] = safe_label(str(exc)) if type(exc).__name__ == "DreamApiError" else type(exc).__name__
+        record["attempts"] = [{"model": safe_label(entry.get("model")), "result": safe_label(entry.get("result"))}
+                              for entry in pool.review_attempts.get(name, [])]
         return record
     if rows:
         with ThreadPoolExecutor(max_workers=min(32, len(rows))) as executor:

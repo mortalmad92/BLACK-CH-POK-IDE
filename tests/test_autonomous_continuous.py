@@ -1122,3 +1122,36 @@ class DocumentationDiscoveryTests(unittest.TestCase):
             "https://user:pass@api.example.org/v1 "
             "https://api.example.org/v1/chat/completions#fragment"),
             {"endpoint:api.example.org/v1"})
+
+
+class ReviewModelFallbackTests(unittest.TestCase):
+    def test_unsupported_model_does_not_hide_working_provider(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        calls = []
+        def transport(host, path, payload=None, *, should_stop):
+            if path.endswith("/models"):
+                return {"data": [{"id": "a:free"}, {"id": "b:free"}]}
+            calls.append(payload["model"])
+            if payload["model"] == "a:free":
+                raise DreamApiError("HTTP 400")
+            return {"model": "b:free", "choices": [{"finish_reason": "stop",
+                    "message": {"content": "unsafe,stub,platform,panic,missing"}}]}
+        pool = DreamApiPool(transport=transport)
+        _, info = pool.consult("rust", "rust_review", provider="kilo")
+        self.assertEqual(calls, ["a:free", "b:free"])
+        self.assertEqual(info["model"], "b:free")
+        self.assertEqual([x["result"] for x in pool.review_attempts["kilo"]], ["HTTP 400", "verified"])
+
+    def test_quota_error_stops_model_fallback(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        calls = []
+        def transport(host, path, payload=None, *, should_stop):
+            if path.endswith("/models"):
+                return {"data": [{"id": "a:free"}, {"id": "b:free"}]}
+            calls.append(payload["model"])
+            raise DreamApiError("HTTP 429", 300)
+        pool = DreamApiPool(transport=transport, clock=lambda: 10)
+        with self.assertRaises(DreamApiError):
+            pool.consult("rust", "rust_review", provider="kilo")
+        self.assertEqual(calls, ["a:free"])
+        self.assertGreaterEqual(pool.health["kilo"]["retry"], 310)
