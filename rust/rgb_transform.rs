@@ -1,13 +1,13 @@
 //! Bounded RGB screenshot kernels; no filesystem, GPU, or unsafe code.
 #![forbid(unsafe_code)]
-use crate::MAX_FILE;
+use crate::MAX_IMAGE;
 
 fn rgb_len(w: usize, h: usize) -> Result<usize, &'static str> {
     if w == 0 || h == 0 {
         return Err("Invalid RGB dimensions");
     }
     w.checked_mul(h).and_then(|n| n.checked_mul(3))
-        .filter(|&n| n <= MAX_FILE).ok_or("RGB buffer exceeds limit")
+        .filter(|&n| n <= MAX_IMAGE).ok_or("RGB buffer exceeds limit")
 }
 
 pub fn crop(rgb: &[u8], w: usize, h: usize, x0: usize, y0: usize,

@@ -33,7 +33,7 @@ fn reconstruct(out: &mut [u8], previous: &[u8], channels: usize, filter: u8) {
 /// unfiltered row (including alpha) until the next predictor has used it.
 pub fn decode(raw: &[u8], width: usize, height: usize, channels: usize) -> Result<Vec<u8>, &'static str> {
     const BAD: &str = "Invalid PNG frame";
-    if !matches!(channels, 3 | 4) || width == 0 || height == 0 || raw.len() > super::MAX_FILE {
+    if !matches!(channels, 3 | 4) || width == 0 || height == 0 || raw.len() > super::MAX_IMAGE {
         return Err(BAD);
     }
     let stride = width.checked_mul(channels).ok_or(BAD)?;
@@ -63,9 +63,42 @@ pub fn decode(raw: &[u8], width: usize, height: usize, channels: usize) -> Resul
     Ok(rgb)
 }
 
+/// Encode the filter-none scanlines consumed by the existing Python zlib
+/// encoder. No compression, filesystem access or change to PNG format.
+pub fn pack_rgb(rgb: &[u8], width: usize, height: usize) -> Result<Vec<u8>, &'static str> {
+    const BAD: &str = "Invalid RGB frame";
+    if width == 0 || height == 0 || rgb.len() > super::MAX_IMAGE {
+        return Err(BAD);
+    }
+    let stride = width.checked_mul(3).ok_or(BAD)?;
+    if stride.checked_mul(height) != Some(rgb.len()) {
+        return Err(BAD);
+    }
+    let size = stride.checked_add(1).and_then(|n| n.checked_mul(height))
+        .filter(|&n| n <= super::MAX_IMAGE).ok_or(BAD)?;
+    let mut raw = Vec::with_capacity(size);
+    for row in rgb.chunks_exact(stride) {
+        raw.push(0);
+        raw.extend_from_slice(row);
+    }
+    Ok(raw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pack_roundtrip_and_invalid_frames() {
+        let rgb = [1,2,3,4,5,6,7,8,9,10,11,12];
+        let raw = pack_rgb(&rgb, 2, 2).unwrap();
+        assert_eq!(raw, [0,1,2,3,4,5,6,0,7,8,9,10,11,12]);
+        assert_eq!(decode(&raw, 2, 2, 3).unwrap(), rgb);
+        assert!(pack_rgb(&rgb, 1, 1).is_err());
+        assert!(pack_rgb(&[], 0, 1).is_err());
+        assert!(pack_rgb(&[], usize::MAX, 1).is_err());
+        assert!(pack_rgb(&[], 1, usize::MAX).is_err());
+    }
+
     #[test]
     fn frames() {
         assert_eq!(decode(&[0, 1, 2, 3, 255, 2, 4, 5, 6, 1], 1, 2, 4).unwrap(), [1,2,3,5,7,9]);

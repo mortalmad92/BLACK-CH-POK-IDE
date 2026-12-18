@@ -208,11 +208,14 @@ def write_png(path: Path | str, width: int, height: int, rgb: bytes) -> Path:
     """Записати RGB-буфер у PNG (власний кодер, без Pillow)."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    stride = width * 3
-    raw = bytearray()
-    for row in range(height):
-        raw.append(0)                   # фільтр «none» — швидко й без втрат
-        raw.extend(rgb[row * stride:(row + 1) * stride])
+    from .point_edit import native_png_pack
+    raw = native_png_pack(rgb, width, height)
+    if raw is None:
+        stride = width * 3
+        raw = bytearray()
+        for row in range(height):
+            raw.append(0)               # фільтр «none» — швидко й без втрат
+            raw.extend(rgb[row * stride:(row + 1) * stride])
 
     def chunk(tag: bytes, body: bytes) -> bytes:
         return (struct.pack(">I", len(body)) + tag + body

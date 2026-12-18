@@ -283,6 +283,40 @@ def check_png_migration(directory, reference=None):
     return results
 
 
+def check_image_pipeline(directory, reference=None):
+    """Compare exact public PNG bytes and RGB transforms; prove dispatch at ultrawide size."""
+    import hashlib
+    import time
+    from pathlib import Path
+    from unittest.mock import patch
+    from blackchpok_ide import multiscale as png
+
+    results = []
+    for width, height in ((1, 1), (257, 19), (3440, 1440)):
+        rgb = (bytes(range(256)) * ((width * height * 3 + 255) // 256))[:width * height * 3]
+        path = Path(directory) / "image-pipeline.png"
+        with patch.object(pe, "_native_call", wraps=pe._native_call) as calls:
+            start = time.perf_counter()
+            png.write_png(path, width, height, rgb)
+            assert png.read_png(path) == (width, height, bytearray(rgb))
+            cropped = png.crop_rgb(rgb, width, height, (0, 0, max(1, width-1), height))
+            resized = png.resize_rgb(rgb, width, height, max(1, width//4), max(1, height//4))
+            elapsed = time.perf_counter() - start
+            ops = [call.args[1] for call in calls.call_args_list]
+        result = (hashlib.sha256(path.read_bytes()).hexdigest(), cropped[:2],
+                  hashlib.sha256(cropped[2]).hexdigest(), resized[:2],
+                  hashlib.sha256(resized[2]).hexdigest())
+        if reference is None:
+            assert not ops, ops
+        else:
+            assert result == reference[len(results)], (width, height)
+            expected = [10, 9, 7] + ([8] if width > 1 or height > 1 else [])
+            assert ops == expected, (width, height, ops)
+        print(f"Image pipeline {width}x{height}: {elapsed*1000:.1f} ms; native ops={ops}")
+        results.append(result)
+    return results
+
+
 def run_rust_adapter_checks(*, benchmark=False):
     """Run the same public API tests through the explicitly selected native ABI."""
     import contextlib
@@ -306,6 +340,7 @@ def run_rust_adapter_checks(*, benchmark=False):
         before, after = (Path(directory) / n for n in ("python.tsv", "rust.tsv"))
         write_rust_oracle(before)
         png_reference = check_png_migration(directory)
+        image_reference = check_image_pipeline(directory)
         if benchmark:
             python_output = io.StringIO()
             with contextlib.redirect_stdout(python_output):
@@ -317,6 +352,7 @@ def run_rust_adapter_checks(*, benchmark=False):
         pe.enable_local_rust_candidate(digest)
         assert pe.runtime_backend() == "rust"
         check_png_migration(directory, png_reference)
+        check_image_pipeline(directory, image_reference)
         print(f"PNG Paeth public decoder differential cases via Rust frame ABI: {len(png_reference)}")
         print("Point Edit public API backend: Rust (explicit test process)")
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(PointEditTests)

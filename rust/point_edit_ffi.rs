@@ -25,6 +25,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 const MAX_WIRE: usize = MAX_FILE + 256 * 12 + 16;
 const MAX_OUTPUT: usize = MAX_WIRE + 1;
+// Image operations have an independent bounded budget. Text edits retain
+// their original 8 MiB input limit and original wire/output limits.
+pub const MAX_IMAGE: usize = 32 * 1024 * 1024;
+
+fn image_operation(op: u32) -> bool { matches!(op, 6..=10) }
 
 struct Reader<'a> {
     rest: &'a [u8],
@@ -124,9 +129,15 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
             r.done()?;
             out = png_filter::decode(base, w, h, channels)?;
         }
+        10 => {
+            let (w, h) = (r.number()?, r.number()?);
+            r.done()?;
+            out = png_filter::pack_rgb(base, w, h)?;
+        }
         _ => return Err("Unknown Point Edit operation"),
     }
-    if out.len() >= MAX_OUTPUT {
+    let output_limit = if image_operation(op) { MAX_IMAGE + 1 } else { MAX_OUTPUT };
+    if out.len() >= output_limit {
         return Err("Point Edit response exceeds limit");
     }
     Ok(out)
@@ -200,6 +211,12 @@ pub extern "C" fn chpok_png_frame_abi() -> u32 { 1 }
 pub extern "C" fn chpok_rgb_transform_abi() -> u32 { 1 }
 
 #[no_mangle]
+pub extern "C" fn chpok_image_capacity_v1() -> u32 { MAX_IMAGE as u32 }
+
+#[no_mangle]
+pub extern "C" fn chpok_png_pack_abi() -> u32 { 1 }
+
+#[no_mangle]
 pub extern "C" fn chpok_point_edit_abi() -> u32 {
     1
 }
@@ -222,8 +239,13 @@ pub unsafe extern "C" fn chpok_point_edit_v1(
     output: *mut u8,
     output_capacity: usize,
 ) -> isize {
-    if base_len > MAX_FILE || payload_len > MAX_WIRE
-        || output_capacity == 0 || output_capacity > MAX_OUTPUT
+    let (base_limit, payload_limit, output_limit) = if image_operation(op) {
+        (MAX_IMAGE, if op == 6 { MAX_IMAGE + 2 } else { 24 }, MAX_IMAGE + 1)
+    } else {
+        (MAX_FILE, MAX_WIRE, MAX_OUTPUT)
+    };
+    if base_len > base_limit || payload_len > payload_limit
+        || output_capacity == 0 || output_capacity > output_limit
         || output.is_null()
         || (base_len != 0 && base.is_null())
         || (payload_len != 0 && payload.is_null())
@@ -284,6 +306,39 @@ mod abi_tests {
         dispatch_into(op, base, payload, out.len(), |offset, bytes| {
             out[offset..offset + bytes.len()].copy_from_slice(bytes);
         })
+    }
+
+    #[test]
+    fn large_image_budget_does_not_raise_text_limit() {
+        let (w, h) = (3440usize, 1440usize);
+        let base = vec![37u8; w*h*3];
+        let mut request = Vec::new();
+        number(&mut request, w);
+        number(&mut request, h);
+        let mut output = vec![0xa5; (w*3+1)*h+1];
+        let size = unsafe {
+            chpok_point_edit_v1(10, base.as_ptr(), base.len(), request.as_ptr(),
+                request.len(), output.as_mut_ptr(), output.len())
+        };
+        assert_eq!(size as usize, output.len());
+        assert_eq!(output[0], 0);
+        assert!(output[1..].chunks_exact(w*3+1).all(|row|
+            row[0] == 0 && row[1..].iter().all(|&v| v == 37)));
+        let rejected = unsafe {
+            chpok_point_edit_v1(1, base.as_ptr(), base.len(), request.as_ptr(),
+                request.len(), output.as_mut_ptr(), output.len())
+        };
+        assert_eq!(rejected, -1);
+        // Reject excessive declared length before any pointer is read.
+        let rejected = unsafe {
+            chpok_point_edit_v1(10, base.as_ptr(), MAX_IMAGE + 1, request.as_ptr(),
+                request.len(), output.as_mut_ptr(), output.len())
+        };
+        assert_eq!(rejected, -1);
+        assert!(dispatch(10, &base[..3], &request).is_err());
+        let mut small = [0xa5; 3];
+        assert_eq!(dispatch_slice(10, &base, &request, &mut small), Ok(None));
+        assert_eq!(small, [0xa5; 3]);
     }
 
     #[test]

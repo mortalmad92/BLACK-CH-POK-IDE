@@ -9,6 +9,7 @@ from hashlib import sha256
 import re
 
 MAX_FILE = 8 * 1024 * 1024
+MAX_IMAGE = 32 * 1024 * 1024
 local_formulas = None
 local_retention = None
 MAX_REPLACEMENT = 256 * 1024
@@ -591,6 +592,39 @@ def apply_changes(base, changes):
     return text_bytes(response)
 
 
+def _native_image_limit():
+    # Old hash-approved DLLs keep their original limit. No new loading.
+    candidate = _rust_candidate
+    if candidate is None:
+        return MAX_FILE
+    version = getattr(candidate[0], "chpok_image_capacity_v1", None)
+    if version is None:
+        return MAX_FILE
+    import ctypes
+    version.argtypes = []
+    version.restype = ctypes.c_uint32
+    return MAX_IMAGE if version() == MAX_IMAGE else MAX_FILE
+
+
+def native_png_pack(rgb, width, height):
+    """Prepare filter-none PNG scanlines with the selected bounded image ABI."""
+    candidate = _rust_candidate
+    if candidate is None or _png_backend("chpok_png_pack_abi") != "rust":
+        return None
+    limit = _native_image_limit()
+    if (type(rgb) not in (bytes, bytearray)
+            or any(type(v) is not int or not 0 < v <= limit for v in (width, height))
+            or width * height * 3 != len(rgb)
+            or (width * 3 + 1) * height > limit):
+        return None
+    request = _native_number(width) + _native_number(height)
+    size = (width * 3 + 1) * height
+    response = _native_call(candidate, 10, bytes(rgb), request, max(128, size + 1))
+    if len(response) != size:
+        raise RuntimeError("Invalid Rust PNG pack length")
+    return response
+
+
 def native_png_row(line, previous, channels, filter_type):
     """Optional scanline accelerator from the explicitly selected local DLL.
 
@@ -598,7 +632,7 @@ def native_png_row(line, previous, channels, filter_type):
     retain the existing Python route. A real native failure is not hidden.
     """
     candidate = _rust_candidate
-    if candidate is None or len(line) > MAX_FILE or len(line) != len(previous):
+    if candidate is None or len(line) > _native_image_limit() or len(line) != len(previous):
         return None
     if channels not in (3, 4) or filter_type not in (1, 2, 3, 4) or len(line) % channels:
         return None
@@ -615,7 +649,7 @@ def native_png_frame(raw, width, height, channels):
     """Use only the selected frame ABI and preserve legacy handling of unusual rows."""
     candidate = _rust_candidate
     if (candidate is None or channels not in (3, 4) or width <= 0 or height <= 0
-            or len(raw) > MAX_FILE or len(raw) != height * (1 + width * channels)
+            or len(raw) > _native_image_limit() or len(raw) != height * (1 + width * channels)
             or native_png_frame_backend() != "rust"):
         return None
     if max(raw[::1 + width * channels]) > 4:
@@ -669,11 +703,12 @@ def native_rgb_transform(op, rgb, width, height, params, out_w, out_h):
     if candidate is None or native_rgb_backend() != "rust":
         return None
     dims = (width, height, *params, out_w, out_h)
+    limit = _native_image_limit()
     if (type(rgb) not in (bytes, bytearray)
-            or any(type(v) is not int or not 0 <= v <= MAX_FILE for v in dims)
+            or any(type(v) is not int or not 0 <= v <= limit for v in dims)
             or not width or not height or not out_w or not out_h
-            or width * height * 3 != len(rgb) or len(rgb) > MAX_FILE
-            or out_w * out_h * 3 > MAX_FILE):
+            or width * height * 3 != len(rgb) or len(rgb) > limit
+            or out_w * out_h * 3 > limit):
         return None
     request = b"".join(_native_number(v) for v in (width, height, *params))
     size = out_w * out_h * 3
