@@ -67,6 +67,53 @@ def merge_migration_evidence(previous, current, limit=512):
     return list(rows)[-limit:]
 
 
+MIGRATION_LESSON_SOURCE = "rust-migration-lesson-v1"
+# Host-authored advice, not instructions supplied by a model or API.
+_MIGRATION_LESSONS = {
+    "E0308": "Check expected and actual Rust types, return signatures and conversions against the original contract.",
+    "E0382": "Check ownership and use-after-move; prefer borrowing when the contract allows it.",
+    "E0499": "Check overlapping mutable borrows and narrow their lifetimes.",
+    "E0502": "Check overlapping mutable and immutable borrows and shorten the borrow scope.",
+    "E0597": "Check lifetime of borrowed values against their owners.",
+    "E0599": "Check method availability, receiver type and trait imports.",
+    "E0432": "Check imports, module boundaries and actual dependency availability.",
+    "E0433": "Check the declared module path and dependency resolution.",
+    "E0425": "Check missing symbols and scope against the original source.",
+    "E0277": "Check trait bounds and concrete types rather than inventing an implementation.",
+    "E0061": "Check function arity and caller signatures.",
+}
+
+
+def migration_lessons(evidence):
+    """Extract bounded, transferable lessons from paired typed observations.
+
+    A later successful candidate establishes a useful repair history, not
+    causation or full behavioral equivalence. Never expose source paths,
+    hashes, code, provider text or permissions as general agent knowledge.
+    """
+    groups = {}
+    for value in evidence:
+        row = parse_migration_evidence(value)
+        if row:
+            groups.setdefault(row[:2], []).append(row)
+    learned = set()
+    for rows in groups.values():
+        passed = set()
+        for row in rows:
+            if row[3:5] == ("compiled", "passed"):
+                passed.add(row[2])
+        for row in rows:
+            if row[3] != "failed" or not (passed - {row[2]}):
+                continue
+            learned.update(code for code in row[5].split(",") if code in _MIGRATION_LESSONS)
+    return [
+        "Rust migration repair experience: " + code + ". " + _MIGRATION_LESSONS[code]
+        + " A different candidate for the same source passed metadata and bounded functional checks. "
+          "This is a diagnostic hint, not proof of the repair cause or current correctness; retest."
+        for code in sorted(learned)
+    ]
+
+
 def recall_migration_evidence(service):
     """Only typed migration observations from the same memory namespace.
 
@@ -335,6 +382,7 @@ class MigrationSession:
         from tools.rust_migration_nightly import atomic_json
         bridge = MemoryBridge(self.memory)
         seen = set()
+        learned = set()
         next_recall = 0.0
         while self.active and not self._stop.is_set():
             try:
@@ -355,6 +403,15 @@ class MigrationSession:
                         recalled = recall_migration_evidence(self.memory)
                         atomic_json(self.folder / "migration-memory.json", recalled)
                         self.memory_recalled = len(recalled)
+                        # Share only fixed, transferable diagnostic facts with
+                        # normal agent memory retrieval, never model instructions.
+                        for lesson in migration_lessons(merge_migration_evidence(recalled, evidence)):
+                            if self._stop.is_set():
+                                break
+                            if lesson not in learned and bridge.remember_fact(
+                                    lesson, kind="fact", source=MIGRATION_LESSON_SOURCE,
+                                    task="rust-diagnostics", confidence=0.8):
+                                learned.add(lesson)
             except Exception:
                 # Neither memory latency nor storage errors own the worker lease.
                 next_recall = time.monotonic() + 30

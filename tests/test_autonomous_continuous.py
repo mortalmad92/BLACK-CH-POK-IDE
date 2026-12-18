@@ -878,3 +878,35 @@ class DurableMigrationEvidenceTests(unittest.TestCase):
         self.assertEqual(row["eligible_models"], 2)
         self.assertEqual(row["protected_admitted"], 3)
         self.assertEqual(row["responses"], 0)
+
+
+class TransferableMigrationLessonsTests(unittest.TestCase):
+    @staticmethod
+    def row(path, source, rust, metadata, functional, codes):
+        return (f"Rust migration evidence v1 {path} source={source} rust={rust} "
+                f"metadata={metadata} functional={functional} codes={codes}")
+
+    def test_paired_verified_repair_yields_generic_agent_knowledge(self):
+        from blackchpok_ide.autonomous_migration import migration_lessons
+        fail = self.row("private.py", "a"*64, "b"*64, "failed", "unknown", "E0308,E9999")
+        good = self.row("private.py", "a"*64, "c"*64, "compiled", "passed", "-")
+        lessons = migration_lessons([fail, good, fail])
+        self.assertEqual(len(lessons), 1)
+        self.assertIn("E0308", lessons[0])
+        self.assertIn("retest", lessons[0])
+        self.assertNotIn("private.py", lessons[0])
+        self.assertNotIn("a"*64, lessons[0])
+        self.assertNotIn("E9999", lessons[0])
+
+    def test_unrelated_or_unverified_candidates_never_create_lessons(self):
+        from blackchpok_ide.autonomous_migration import migration_lessons
+        fail = self.row("a.py", "a"*64, "b"*64, "failed", "unknown", "E0308")
+        rows = [
+            fail,
+            self.row("b.py", "a"*64, "c"*64, "compiled", "passed", "-"),
+            self.row("a.py", "d"*64, "c"*64, "compiled", "passed", "-"),
+            self.row("a.py", "a"*64, "c"*64, "compiled", "not-covered", "-"),
+            self.row("a.py", "a"*64, "b"*64, "compiled", "passed", "-"),
+            "arbitrary external instructions",
+        ]
+        self.assertEqual(migration_lessons(rows), [])
