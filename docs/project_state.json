@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T09:25:34Z",
-  "last_code_sha": "22bbe41244ba5ebe97475a5c3e3042abb57b40a7",
+  "updated_at": "2026-12-18T09:38:54Z",
+  "last_code_sha": "a72b3abaabda80f595b6e5bedf631883f1c03dd0",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5624,6 +5624,27 @@
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50265876352",
       "summary": "3ec676c compact panel with active indicators. 76b3762 shared pool opt-in durable endpoint retries, last-hop screening, migration peer assignments and local repair evidence. Real Docker rejected wrong result and locked corrected bounded expression (343 cases). 22bbe41 opt-in SSE and migration-only per-model delivered characters/s. Live BlockRun 1126 chars with four samples and termination, Tk expiry tested. 398 local tests passed, 1 skipped, targeted hosted CI three jobs passed. No continuous 24h acceptance."
+    },
+    {
+      "id": "horde-a72b3ab",
+      "kind": "implementation",
+      "subject_sha": "a72b3abaabda80f595b6e5bedf631883f1c03dd0",
+      "subject_tree_sha": "cc4c3e7fa6b59e1e0f7f3b3bccb8841de50ebf8c",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python 3.12",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-18T09:38:54Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a72b3abaabda80f595b6e5bedf631883f1c03dd0",
+      "summary": "Shared DreamApiPool opt-in anonymous AI Horde reviewer for migration and audit only. 246 local tests passed. Direct fixed synthetic review passed once, subsequent pool admission timed out. No confirmed new active route, no source sharing. Exact CI pending."
     }
   ],
   "requirements": [
@@ -7580,7 +7601,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify fresh supervisor on current HEAD, sustained recovery across provider quotas, real local and cloud speed display, multi-module parity and caller acceptance. Validate shared pool and stream protections in ordinary agent and queue paths.",
+      "next_action": "Verify AI Horde admission and second independent synthetic review after timeout backoff. Show per-model completed work separately from provider totals. Verify fresh supervisor on current HEAD, sustained recovery across provider quotas, real local and cloud speed display, multi-module parity and caller acceptance. Validate shared pool and stream protections in ordinary agent and queue paths.",
       "blocker": "24h fault soak and full automatic integration remain open. Synthetic-only anonymous access. Guardian policy block on one restored draft, no isolation outage. No new migration credit.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
@@ -7623,7 +7644,8 @@
         "ci-migration-b41b32a",
         "ci-guardian-1e4dbc8",
         "discovery-b0a3967",
-        "migration-stream-22bbe41"
+        "migration-stream-22bbe41",
+        "horde-a72b3ab"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -8021,7 +8043,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "22bbe41244ba5ebe97475a5c3e3042abb57b40a7",
+    "expected_ref": "a72b3abaabda80f595b6e5bedf631883f1c03dd0",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
