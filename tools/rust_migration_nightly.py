@@ -618,6 +618,121 @@ def select_compiler_alternative(source, scored, preferred, deadline, *, receipts
     return preferred
 
 
+def select_assembly_alternative(source, parts, outputs, alternatives, receipt, deadline, *, budget=8):
+    """Compile whole assemblies, changing only clean alternate parts.
+
+    The caller owns an isolated recovery directory, not the accepted module.
+    Try single substitutions first; then pairs when independent parts fail.
+    Compiler locations prioritize the search but do not establish correctness.
+    """
+    from blackchpok_ide.guardian_sandbox import compile_rust_snapshot
+    def assemble(rows):
+        return "\n\n".join(rows).replace("\r\n", "\n").replace("\r", "\n")
+
+    original = assemble(outputs)
+    if (len(parts) != len(outputs) or receipt.get("state") != "failed"
+            or not exact_metadata_receipt(receipt, original)):
+        return None
+    focus = compiler_repair_focus(receipt, outputs)
+    choices = {}
+    for index in sorted(alternatives, key=lambda i: (i+1 not in focus, i)):
+        if not 0 <= index < len(parts):
+            continue
+        seen = {outputs[index]}
+        for candidate in alternatives[index]:
+            body = candidate["body"]
+            code, findings, reviewer = draft_review(parts[index], body)
+            if (findings or code != candidate["code"] or code in seen
+                    or bounded_expression_comparison(parts[index], code)["state"] == "failed"):
+                continue
+            seen.add(code)
+            choices.setdefault(index, []).append(dict(candidate, reviewer=reviewer))
+    # Round-robin by alternate rank, so one prolific provider cannot
+    # consume the entire compiler budget for the first part.
+    singles = [(index, rows[rank]) for rank in range(max(map(len, choices.values()), default=0))
+               for index, rows in choices.items() if rank < len(rows)]
+    # Reserve a few trials for paired changes when two parts have alternatives.
+    # This is a bound on expensive compiler trials, not on model dispatch.
+    pair_budget = min(3, budget // 2) if len(choices) > 1 else 0
+    def plans():
+        from itertools import combinations
+        for index, candidate in singles[:budget-pair_budget]:
+            yield ((index, candidate),)
+        if pair_budget:
+            for left, right in combinations(singles, 2):
+                if left[0] != right[0]:
+                    yield (left, right)
+        for index, candidate in singles[budget-pair_budget:]:
+            yield ((index, candidate),)
+
+    attempted = {hashlib.sha256(original.encode("utf8")).hexdigest()}
+    calls = 0
+    for plan in plans():
+        if stopped() or time.monotonic() >= deadline or calls >= budget:
+            break
+        variant = list(outputs)
+        for index, candidate in plan:
+            variant[index] = candidate["code"]
+        combined = assemble(variant)
+        digest = hashlib.sha256(combined.encode("utf8")).hexdigest()
+        if digest in attempted:
+            continue
+        attempted.add(digest)
+        if bounded_expression_comparison(source, combined)["state"] == "failed":
+            continue
+        calls += 1
+        result = compile_rust_snapshot(combined, stop=lambda: stopped() or time.monotonic() >= deadline)
+        if not exact_metadata_receipt(result, combined):
+            break
+        if result["state"] == "compiled" and not stopped() and time.monotonic() < deadline:
+            return variant, result, dict(plan)
+    return None
+
+
+def apply_assembly_alternative(item, folder, parts, outputs, result):
+    """Publish only a fully compiled assembly in the recovery staging tree."""
+    variant, receipt, changes = result
+    combined = "\n\n".join(variant).replace("\r\n", "\n").replace("\r", "\n")
+    if not exact_metadata_receipt(receipt, combined) or receipt["state"] != "compiled":
+        raise ValueError("Assembly receipt mismatch")
+    states = {}
+    # Validate every preimage before modifying even the recovery directory.
+    for index, snippet in enumerate(parts):
+        directory = folder / f"part-{index+1:04d}"
+        state = json.loads(read_staged_text(directory / "state.json", 1024*1024))
+        old = read_staged_text(directory / "reviewed.rs.txt", MAX_DRAFT * 4)
+        body = read_staged_text(directory / "ai-draft.rs.txt", MAX_DRAFT * 4)
+        clean, findings, _ = draft_review(snippet, body)
+        if (old != outputs[index] or clean != old or findings
+                or state.get("path") != item["path"] or state.get("ai_status") != "review_only"
+                or state.get("function") != f"module part {index+1}/{len(parts)}"):
+            raise ValueError("Assembly part preimage mismatch")
+        if index in changes:
+            candidate = changes[index]
+            clean, findings, reviewer = draft_review(snippet, candidate["body"])
+            if findings or clean != variant[index] or bounded_expression_comparison(snippet, clean)["state"] == "failed":
+                raise ValueError("Assembly alternative review mismatch")
+            state.update(producer=candidate["producer"], reviewer=reviewer, findings=[])
+            state.pop("reviewed_peer", None)
+            peer = candidate.get("peer")
+            if isinstance(peer, dict):
+                state["reviewed_peer"] = dict(peer, sha256=hashlib.sha256(clean.encode("utf8")).hexdigest())
+            states[index] = (directory, state, candidate["body"])
+        elif variant[index] != old:
+            raise ValueError("Unexpected assembly change")
+    for index, (directory, state, body) in states.items():
+        write_verified_rust(directory / "ai-draft.rs.txt", body)
+        write_verified_rust(directory / "reviewed.rs.txt", variant[index])
+        state["assembly_selection"] = {"sha256": hashlib.sha256(variant[index].encode("utf8")).hexdigest(),
+                                       "module_sha256": receipt["sha256"]}
+        atomic_json(directory / "state.json", state)
+    item["assembly_repair_parts"] = sorted(index+1 for index in changes)
+    item["assembly_repair_sha256"] = receipt["sha256"]
+    item["producer"] = changes[next(reversed(changes))]["producer"]
+    item["module_sha256"] = write_verified_rust(folder / "module.rs.txt", combined)
+    return combined
+
+
 def quality_lock(item, folder, source, code):
     """Freeze a verified metadata candidate; never replace a golden snapshot.
 
@@ -852,7 +967,8 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
             raise
         for key in ("compile_receipt", "compile_retry_after", "module_sha256", "parts",
                     "part", "findings", "producer", "reviewer", "attempt", "ai_status",
-                    "point_repairs_by_part", "mesh_peers", "quality_locked", "functional_receipt"):
+                    "point_repairs_by_part", "mesh_peers", "quality_locked", "functional_receipt",
+                    "assembly_repair_parts", "assembly_repair_sha256"):
             if key in candidate:
                 item[key] = candidate[key]
             else:
@@ -882,6 +998,7 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
     single_peer = None
     # Short-lived receipts never become cross-session admission evidence.
     trial_receipts = {} if mesh is not None and len(parts) == 1 and "compiler_feedback" in item else None
+    assembly_alternatives = {} if mesh is not None and len(parts) > 1 and "compiler_feedback" in item else None
     for index, snippet in enumerate(parts, 1):
         if stopped() or time.monotonic() >= deadline:
             return
@@ -944,7 +1061,9 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
                     return mesh.submit(item["path"], raw, snippet, stop, compiler_codes=codes)
                 return mesh.submit(item["path"], raw, snippet, stop)
             draft_with_retry(local, part, part_dir, snippet, deadline, save, peer_factory=submit_peer,
-                             mesh=mesh, trial_receipts=trial_receipts)
+                             mesh=mesh, trial_receipts=trial_receipts,
+                             assembly_alternatives=assembly_alternatives.setdefault(index-1, [])
+                             if assembly_alternatives is not None else None)
         item.setdefault("point_repairs_by_part", {})[str(index)] = part.get("point_repairs", 0)
         if part.get("ai_status") == "review_only":
             reviewed = (part_dir / "reviewed.rs.txt").read_text(encoding="utf8")
@@ -966,6 +1085,14 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
         else:
             check_module_metadata(item, folder, combined, deadline)
         receipt = item.get("compile_receipt", {})
+        if assembly_alternatives and receipt.get("state") == "failed":
+            alternative = select_assembly_alternative(source, parts, outputs, assembly_alternatives, receipt, deadline)
+            if alternative is not None and not stopped() and time.monotonic() < deadline:
+                combined = apply_assembly_alternative(item, folder, parts, outputs, alternative)
+                check_module_metadata(item, folder, combined, deadline, trial_receipt=alternative[1])
+                receipt = item["compile_receipt"]
+                digest = hashlib.sha256(combined.encode("utf8")).hexdigest()
+                print(f"[Migration] Assembly repair: {item['path']} parts {item['assembly_repair_parts']}", flush=True)
         # A whole-module failure cannot be blamed on a model that wrote
         # only one of several pieces. Credit only exact single-part receipts.
         if (mesh is not None and isinstance(single_peer, dict) and single_peer.get("sha256") == digest
@@ -1694,7 +1821,7 @@ def migration_evidence(item, folder):
 
 
 def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, ticket=None, peer_factory=None,
-                     mesh=None, trial_receipts=None):
+                     mesh=None, trial_receipts=None, assembly_alternatives=None):
     """Save each attempt, recover automatically and skip exhausted tasks."""
     attempts = item.setdefault("ai_attempts", [])
     for attempt in attempts:
@@ -1854,6 +1981,17 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                 if trial_receipts is not None and len(eligible) > 1:
                     winner = select_compiler_alternative(snippet, eligible, winner, deadline,
                                                          receipts=trial_receipts)
+                if assembly_alternatives is not None:
+                    seen_codes = {entry["code"] for entry in assembly_alternatives}
+                    for row in eligible:
+                        if row[4] or row[3] in seen_codes or bounded_expression_comparison(snippet, row[3])["state"] == "failed":
+                            continue
+                        seen_codes.add(row[3])
+                        observation = peer_candidates.get((row[1], row[2]), [])
+                        peer = observation[0] if observation else None
+                        assembly_alternatives.append({"producer": row[1], "body": row[2], "code": row[3],
+                            "peer": {key: peer.get(key) for key in ("provider", "model", "endpoint")}
+                            if peer else None})
                 _, producer, body, code, findings, reviewer = winner
                 finish = "stop"
                 item["producer"] = producer

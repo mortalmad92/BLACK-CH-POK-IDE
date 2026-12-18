@@ -1444,3 +1444,69 @@ class IndependentCompilerAlternativeTests(unittest.TestCase):
             self.assertIs(nightly.select_compiler_alternative("def f(): pass", [local, peer], local,
                                                               float("inf"), receipts={}), local)
             self.assertEqual(compiler.call_count, 1)
+
+
+class MultiPartAssemblyRepairTests(unittest.TestCase):
+    def test_full_assembly_alternative_preserves_other_parts(self):
+        import hashlib
+        parts = ["def f(): return 1", "def g(): return 2", "def h(): return 3"]
+        first = "fn f() -> i32 { 1 }"
+        bad = 'fn g() -> i32 { "bad" }'
+        last = "fn h() -> i32 { 3 }"
+        good = "fn g() -> i32 { 2 }"
+        original = "\n\n".join((first, bad, last))
+        fixed = "\n\n".join((first, good, last))
+        def compile_fixture(code, *, stop):
+            return {"state": "compiled" if code == fixed else "failed",
+                    "sha256": hashlib.sha256(code.encode()).hexdigest(),
+                    "compiler": "1.85.1", "target": "linux-container",
+                    "codes": ["E0308"], "locations": [{"line": 3, "column": 1, "code": "E0308"}]}
+        alternatives = {1: [{"producer": "peer", "body": good, "code": good, "peer": None}]}
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "blackchpok_ide.guardian_sandbox.compile_rust_snapshot", side_effect=compile_fixture) as compiler:
+            root = Path(tmp).resolve()
+            item = {"path": "fixture.py"}
+            for index, body in enumerate((first, bad, last), 1):
+                folder = root / f"part-{index:04d}"
+                folder.mkdir()
+                for filename in ("ai-draft.rs.txt", "reviewed.rs.txt"):
+                    nightly.write_verified_rust(folder / filename, body)
+                nightly.atomic_json(folder / "state.json", {"path": "fixture.py",
+                    "function": f"module part {index}/3", "ai_status": "review_only"})
+            nightly.write_verified_rust(root / "module.rs.txt", original)
+            before = (root / "part-0001" / "state.json").read_bytes()
+            result = nightly.select_assembly_alternative("\n".join(parts), parts,
+                [first, bad, last], alternatives, compile_fixture(original, stop=None), float("inf"))
+            self.assertIsNotNone(result)
+            self.assertEqual(compiler.call_args.args[0], fixed)
+            self.assertEqual(nightly.apply_assembly_alternative(item, root, parts, [first, bad, last], result), fixed)
+            self.assertEqual((root / "part-0001" / "state.json").read_bytes(), before)
+            self.assertEqual((root / "part-0003" / "reviewed.rs.txt").read_text(), last)
+            self.assertEqual(item["assembly_repair_parts"], [2])
+            self.assertEqual((root / "module.rs.txt").read_text(), fixed)
+
+    def test_paired_alternatives_and_no_write_on_failed_trials(self):
+        import hashlib
+        parts = ["def f(): return 1", "def g(): return 2"]
+        old = ['fn f() -> i32 { "bad" }', 'fn g() -> i32 { "bad" }']
+        good = ["fn f() -> i32 { 1 }", "fn g() -> i32 { 2 }"]
+        alternatives = {i: [{"producer": "peer", "body": code, "code": code}]
+                        for i, code in enumerate(good)}
+        def receipt(code, state):
+            return {"state": state, "sha256": hashlib.sha256(code.encode()).hexdigest(),
+                    "compiler": "1.85.1", "target": "linux-container"}
+        baseline = receipt("\n\n".join(old), "failed")
+        def compile_fixture(code, *, stop):
+            return receipt(code, "compiled" if code == "\n\n".join(good) else "failed")
+        with patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot", side_effect=compile_fixture) as compiler:
+            result = nightly.select_assembly_alternative("\n".join(parts), parts, old, alternatives,
+                                                        baseline, float("inf"))
+            self.assertEqual(result[0], good)
+            self.assertEqual(set(result[2]), {0, 1})
+            self.assertEqual(compiler.call_count, 3)
+        with patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot",
+                   side_effect=lambda code, **kwargs: receipt(code, "failed")) as compiler:
+            self.assertIsNone(nightly.select_assembly_alternative("\n".join(parts), parts, old, alternatives,
+                                                                baseline, float("inf"), budget=2))
+            self.assertLessEqual(compiler.call_count, 2)
+            self.assertIn('"bad"', old[0])
