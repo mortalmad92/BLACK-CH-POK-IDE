@@ -78,7 +78,7 @@ def run_rust_metadata(data):
     if not source or len(source) > 64 * 1024:
         return 2
     receipt = {"protocol": "rust-metadata-v1", "sha256": hashlib.sha256(source).hexdigest(),
-               "compiler": "1.85.1", "state": "blocked", "codes": []}
+               "compiler": "1.85.1", "state": "blocked", "codes": [], "locations": []}
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         root = Path(directory)
         path = root / "candidate.rs"
@@ -106,9 +106,23 @@ def run_rust_metadata(data):
                     try:
                         diagnostic = json.loads(line)
                         code = (diagnostic.get("code") or {}).get("code")
-                        if (diagnostic.get("level") == "error" and isinstance(code, str)
-                                and re.fullmatch(r"E[0-9]{4}", code)):
+                        if diagnostic.get("level") != "error":
+                            continue
+                        typed = isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code)
+                        if typed:
                             codes.add(code)
+                        for span in diagnostic.get("spans", []):
+                            if len(receipt["locations"]) >= 16:
+                                break
+                            if (not isinstance(span, dict) or span.get("is_primary") is not True
+                                    or span.get("file_name") != str(path)):
+                                continue
+                            line_no, column = span.get("line_start"), span.get("column_start")
+                            if (type(line_no) is int and 1 <= line_no <= 65536
+                                    and type(column) is int and 1 <= column <= 65536):
+                                entry = {"code": code if typed else "syntax", "line": line_no, "column": column}
+                                if entry not in receipt["locations"]:
+                                    receipt["locations"].append(entry)
                     except (ValueError, TypeError, AttributeError):
                         pass
                 receipt["codes"] = sorted(codes)[:32]

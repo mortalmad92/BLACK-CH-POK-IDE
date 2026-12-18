@@ -646,7 +646,8 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
             write_verified_rust(directory / "best-draft.rs.txt", prior)
         candidate = {key: item[key] for key in ("path", "function", "folder",
                      "source_sha256", "revision", "retry_round", "status") if key in item}
-        candidate.update(accepted=False, compiler_feedback=codes, functional_feedback=functional_failed)
+        candidate.update(accepted=False, compiler_feedback=codes, functional_feedback=functional_failed,
+                         compiler_locations=receipt.get("locations", []))
         # Only the original proven-public Python part may go to peers;
         # the failed Rust draft and compiler feedback remain local.
         def trial_progress():
@@ -749,6 +750,7 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
         part["retry_round"] = round_id
         if "compiler_feedback" in item:
             part["compiler_feedback"] = item["compiler_feedback"]
+            part["compiler_locations"] = item.get("compiler_locations", [])
         if item.get("functional_feedback"):
             part["functional_feedback"] = True
         item["part"] = index
@@ -1392,6 +1394,8 @@ class MigrationContext:
                     scope = "same source" if same else "older source"
                     if row[3] == "failed" and row[5] != "-":
                         message = "Historical compiler errors for this path (" + scope + "): " + row[5]
+                    elif row[3] == "failed":
+                        message = "Historical metadata failure (" + scope + "): compiler reported no typed error code; inspect syntax and item boundaries."
                     elif row[4] == "failed":
                         message = "Historical functional mismatch (" + scope + "): preserve Python behavior."
                     else:
@@ -1405,8 +1409,26 @@ class MigrationContext:
                 if any(row[1] == digest and row[3:5] == ("compiled", "passed") for row in relevant):
                     blocks.append("Historical same-source compilation and bounded functional checks passed; revalidate current candidate.")
                     stats["context_memory_hits"] += 1
+                # Transfer only host-authored advice linked to the active
+                # compiler codes, never other modules' source or raw messages.
+                from blackchpok_ide.autonomous_migration import migration_lessons
+                codes = {code for code in item.get("compiler_feedback", [])
+                         if isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code)}
+                for lesson in migration_lessons(current + recalled):
+                    if any(lesson.startswith("Rust migration repair experience: " + code + ".") for code in codes):
+                        blocks.append("Cross-module memory: " + lesson)
+                        if sum(x.startswith("Cross-module memory:") for x in blocks) >= 2:
+                            break
             except (OSError, ValueError, TypeError) as exc:
                 print("[Migration] Memory retrieval unavailable: " + type(exc).__name__, flush=True)
+        # The shipped reference works even before any successful repair exists.
+        from blackchpok_ide.knowledge_pack import public_knowledge_text
+        codes = [code for code in item.get("compiler_feedback", [])
+                 if isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code)]
+        if codes:
+            reference = public_knowledge_text(" ".join(codes), limit=1)
+            if reference:
+                blocks.append("Pinned RAG public reference: " + reference)
         if not SENSITIVE_PATH.search(path):
             for dep, signature in self.dependencies(path):
                 blocks.append("Pinned dependency " + dep + ": " + signature)
@@ -1512,6 +1534,11 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                              "Preserve the original behavior and fix type/import/signature errors. "
                              "Compiler error codes (module-wide, not necessarily this part): "
                              + (", ".join(codes) or "not reported"))
+                    from blackchpok_ide.guardian_sandbox import rust_diagnostic_locations
+                    locations = rust_diagnostic_locations(item.get("compiler_locations", []))
+                    if locations:
+                        name += "\nCompiler locations in the previous assembled Rust module (not Python lines): " + "; ".join(
+                            f"{loc['code']} line {loc['line']} column {loc['column']}" for loc in locations[:8])
                 if item.get("functional_feedback"):
                     name += "\nBounded arithmetic comparison failed. Preserve the Python result on every tested input; do not substitute constants or ignore arguments."
                 # The best retained draft can have zero static findings while
@@ -1609,9 +1636,17 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                     cleaned, defects, policy = draft_review(snippet, draft)
                     scored.append((point_candidate_rank(snippet, cleaned, defects),
                                    producer, draft, cleaned, defects, policy))
-                local_row = next((row for row in scored if row[1] == "local"), None)
+                eligible = scored
+                if previous.is_file() and ("compiler_feedback" in item or item.get("functional_feedback")):
+                    failed_body = read_staged_text(previous.absolute(), MAX_DRAFT * 4)
+                    failed_code, _, _ = draft_review(snippet, failed_body)
+                    # A known failed seed cannot win over a distinct clean candidate.
+                    alternatives = [row for row in scored if not row[4] and row[3] != failed_code]
+                    if alternatives:
+                        eligible = alternatives
+                local_row = next((row for row in eligible if row[1] == "local"), None)
                 winner = (local_row if local_row is not None and not local_row[4]
-                          else min(scored, key=lambda row: (row[0], row[1] != "local")))
+                          else min(eligible, key=lambda row: (row[0], row[1] != "local")))
                 _, producer, body, code, findings, reviewer = winner
                 finish = "stop"
                 item["producer"] = producer

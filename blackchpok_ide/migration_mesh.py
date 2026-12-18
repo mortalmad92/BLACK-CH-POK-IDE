@@ -36,7 +36,8 @@ def diagnostic_reason(exc):
                    "Non-public network target", "Connection unavailable", "Paused",
                    "Response unavailable", "Credential destination refused", "Invalid model catalog",
                    "Gemini Free Tier confirmation required", "No approved Gemini Free Tier text models",
-                   "No healthy free peer models"}:
+                   "No healthy free peer models", "No usable free consultation",
+                   "Free completion probe refused", "No free text models", "Synthetic review probe refused"}:
             return msg
     if isinstance(exc, ValueError) and str(exc) in {
             "Incomplete peer draft", "Incomplete or unexpected peer draft",
@@ -441,7 +442,9 @@ class CloudMigrationMesh:
             return
         if (self.pool.clock() < min(self.pool.next_catalog, self.pool.next_discovery)
                 and not any(self.pool.clock() >= self.pool.admission_retry.get(row, 0)
-                            for row in tuple(self.pool.pending_providers.values()))):
+                            for row in tuple(self.pool.pending_providers.values()))
+                and not any(self.pool.clock() >= until for until in tuple(
+                            getattr(self.pool, "protected_retry", {}).values()))):
             return
         def refresh():
             stop = lambda: should_stop() or not self.enabled()

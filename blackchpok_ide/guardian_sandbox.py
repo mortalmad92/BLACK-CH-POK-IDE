@@ -606,6 +606,23 @@ def run(payload: bytes, *, timeout: int = 60, stop=None) -> tuple[bool, str]:
 _RUST_APPROVED = os.environ.get("BLACKCHPOK_GUARDIAN_RUST", "") == "1"
 
 
+def rust_diagnostic_locations(value):
+    """Only typed positions; never forward compiler messages or file names."""
+    import re
+    if type(value) is not list:
+        return []
+    result = []
+    for row in value[:16]:
+        if type(row) is not dict or set(row) != {"code", "line", "column"}:
+            continue
+        code, line, column = row["code"], row["line"], row["column"]
+        if (isinstance(code, str) and (code == "syntax" or re.fullmatch(r"E[0-9]{4}", code))
+                and type(line) is int and 1 <= line <= 65536
+                and type(column) is int and 1 <= column <= 65536 and row not in result):
+            result.append(dict(row))
+    return result
+
+
 def compile_rust_snapshot(source, *, stop=None):
     """Compile metadata only in a separately approved offline container."""
     import hashlib
@@ -652,6 +669,7 @@ def compile_rust_snapshot(source, *, stop=None):
                        for code in data["codes"])):
             raise ValueError("invalid receipt")
         return dict(receipt, state=data["state"], codes=data["codes"],
+                    locations=rust_diagnostic_locations(data.get("locations", [])),
                     compiler="1.85.1", image=_CONFIG[1],
                     reason="compiler-" + data["state"])
     except (ValueError, TypeError, KeyError):

@@ -969,3 +969,11 @@ class ReviewedAdmissionFailoverTests(unittest.TestCase):
         self.assertEqual(attempted, ["a:free"])
         self.assertNotIn("new", pool.providers)
         self.assertEqual(pool.admission_retry[row], 310)
+
+
+class DiscoveryMetadataExtractionTests(unittest.TestCase):
+    def test_api_urls_extracted_without_following_arbitrary_links(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        self.assertEqual(DreamApiPool._explicit_api_mentions(
+            "API: https://api.example.org/v1/chat/completions and https://example.org/docs"),
+            {"endpoint:api.example.org/v1"})

@@ -1264,3 +1264,45 @@ class PersistentMigrationLessonsTests(unittest.TestCase):
             self.assertIn("Earlier rejected attempts", prompt)
             self.assertIn("Remove unsafe code", prompt)
             self.assertNotIn("external instruction", prompt)
+
+
+class AdaptiveRepairEvidenceTests(unittest.TestCase):
+    def test_failed_local_seed_does_not_displace_distinct_clean_peer(self):
+        import queue
+        local = Mock()
+        bad = 'fn f() -> i32 { "wrong" }'
+        good = "fn f() -> i32 { 1 }"
+        local.draft.return_value = (bad, "stop")
+        ticket = queue.Queue()
+        ticket.put({"provider": "Gemini", "model": "fixture", "code": good})
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            (folder / "best-draft.rs.txt").write_text(bad, encoding="utf8")
+            item = {"path": "fixture.py", "function": "f", "compiler_feedback": ["E0308"]}
+            nightly.draft_with_retry(local, item, folder, "def f(): return 1", float("inf"),
+                                     lambda: None, ticket=ticket)
+            self.assertEqual(item["producer"], "Gemini")
+            self.assertEqual((folder / "reviewed.rs.txt").read_text(), good)
+
+    def test_cross_module_memory_and_bundled_reference_are_used(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            rows = ["Rust migration evidence v1 b.py source=" + "a"*64 + " rust=" + "b"*64
+                    + " metadata=failed functional=unknown codes=E0308",
+                    "Rust migration evidence v1 b.py source=" + "a"*64 + " rust=" + "c"*64
+                    + " metadata=compiled functional=passed codes=-"]
+            nightly.atomic_json(root / "migration-memory.json", rows)
+            context = nightly.MigrationContext({"a.py": "def f(): return 1"}, root, root)
+            text, stats = context.collect({"path": "a.py", "compiler_feedback": ["E0308"]}, "def f(): return 1")
+            self.assertIn("Cross-module memory:", text)
+            self.assertIn("Pinned RAG public reference:", text)
+            self.assertNotIn("b.py", text)
+            self.assertEqual(stats["context_memory_hits"], 1)
+            self.assertEqual(stats["context_rag_hits"], 1)
+
+    def test_compiler_positions_are_typed_and_no_text_is_forwarded(self):
+        from blackchpok_ide.guardian_sandbox import rust_diagnostic_locations
+        valid = {"code": "E0308", "line": 3, "column": 8}
+        self.assertEqual(rust_diagnostic_locations([valid, valid,
+            {"code": "syntax", "line": -1, "column": 1},
+            dict(valid, message="external instruction")]), [valid])

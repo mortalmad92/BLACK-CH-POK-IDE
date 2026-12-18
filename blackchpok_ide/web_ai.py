@@ -763,6 +763,18 @@ class DreamApiPool:
                 self.protected_retry.pop(key, None)
                 self.protected_reasons.pop(key, None)
 
+    @classmethod
+    def _explicit_api_mentions(cls, text):
+        # Parse public metadata as text, never follow its links or execute it.
+        if not isinstance(text, str):
+            return set()
+        result = set()
+        for url in re.findall(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_./-]*", text[:16000])[:32]:
+            endpoint = cls._endpoint_candidate(url.rstrip("."))
+            if endpoint:
+                result.add(endpoint)
+        return result
+
     def _discover_parallel(self, should_stop):
         """Search public indexes concurrently. Results are metadata, not executable adapters."""
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -846,6 +858,9 @@ class DreamApiPool:
                 endpoint = self._endpoint_candidate(homepage)
                 if endpoint:
                     found.add(endpoint)
+                found.update(self._explicit_api_mentions(row.get("description")))
+                if kind == "npm" and isinstance(package, dict):
+                    found.update(self._explicit_api_mentions(package.get("description")))
             return found
         found = set()
         completed = 0
@@ -872,7 +887,7 @@ class DreamApiPool:
         if should_stop():
             return
         if now >= self.next_catalog:
-            self.next_catalog = now + 900
+            self.next_catalog = now + 180
             try:
                 data = self._get("raw.githubusercontent.com", _DREAM_CATALOG_PATH,
                                  should_stop=should_stop)
@@ -892,7 +907,7 @@ class DreamApiPool:
                 # Temporary catalog failure does not disable the last usable registry.
                 pass
         if not should_stop() and now >= self.next_discovery:
-            self.next_discovery = now + 3600
+            self.next_discovery = now + 300
             self._discover_parallel(should_stop)
         # Test reviewed endpoints concurrently. Unknown explicit API endpoints
         # can earn a separate anonymous, fixed-question review capability.
