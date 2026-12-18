@@ -61,7 +61,9 @@ class MigrationEngineTests(unittest.TestCase):
         raw = bytes([0, 1, 2, 3, 255])
         with patch.object(pe, "_rust_candidate", (object(), None)):
             self.assertIsNone(pe.native_png_frame(raw, 1, 1, 4))
-        lib = Mock()
+        # Model a legacy DLL with only the PNG frame capability. An open
+        # Mock invents every missing export and does not represent a DLL.
+        lib = Mock(spec=["chpok_png_frame_abi"])
         lib.chpok_png_frame_abi.return_value = 1
         with patch.object(pe, "_rust_candidate", (lib, None)), patch.object(pe, "_native_call") as call:
             self.assertIsNone(pe.native_png_frame(raw[:-1], 1, 1, 4))
