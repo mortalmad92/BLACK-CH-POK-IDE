@@ -1170,6 +1170,100 @@ class TransferableMigrationLessonsTests(unittest.TestCase):
         self.assertEqual(migration_lessons(rows), [])
 
 
+class SharedAgentConsultationTests(unittest.TestCase):
+    def make_pool(self, send):
+        from blackchpok_ide.web_ai import DreamApiPool
+        pool = DreamApiPool(transport=send, clock=lambda: 10)
+        pool.providers = {
+            "first": ("first", "first.example.org", "/v1", "suffix"),
+            "second": ("second", "second.example.org", "/v1", "suffix"),
+            "failed": ("failed", "failed.example.org", "/v1", "suffix"),
+            "alias": ("alias", "first.example.org", "/other", "suffix"),
+            "cooldown": ("cooldown", "cooldown.example.org", "/v1", "suffix"),
+        }
+        pool.protected_providers = {"protected": ("protected", "protected.example.org", "/v1", "anonymous")}
+        pool.health["cooldown"] = {"retry": 11}
+        return pool
+
+    def test_agent_consults_every_eligible_host_and_retains_partial_success(self):
+        from blackchpok_ide.web_ai import CONSULT_TASKS, DreamApiError
+        barrier = threading.Barrier(3)
+        sent = []
+        states = []
+        def send(host, path, payload=None, *, should_stop):
+            if path.endswith("/models"):
+                return {"data": [{"id": "coder:free"}, {"id": "paid"}]}
+            sent.append((host, path, payload))
+            barrier.wait(timeout=4)
+            if host == "failed.example.org":
+                raise DreamApiError("HTTP 429", retry_after=90)
+            return {"model": "coder:free", "choices": [{"finish_reason": "stop",
+                    "message": {"content": "Compare independent unit test results."}}]}
+        pool = self.make_pool(send)
+        answers = pool.consult_all("general", "planning", progress=states.append)
+        self.assertEqual(len(answers), 2)
+        self.assertEqual([x[1]["endpoint"] for x in answers],
+                         ["https://first.example.org/v1", "https://second.example.org/v1"])
+        self.assertEqual({host for host, _, _ in sent},
+                         {"first.example.org", "second.example.org", "failed.example.org"})
+        for _, _, payload in sent:
+            self.assertEqual(payload["model"], "coder:free")
+            self.assertIn(CONSULT_TASKS["planning"], payload["messages"][0]["content"])
+        self.assertGreaterEqual(pool.health["failed"]["retry"], 100)
+        self.assertEqual(states[-1]["successful"], 2)
+        self.assertEqual(states[-1]["attempted"], 3)
+
+    def test_each_host_rotates_models_independently(self):
+        seen = {}
+        def send(host, path, payload=None, *, should_stop):
+            if path.endswith("/models"):
+                return {"data": [{"id": "a:free"}, {"id": "b:free"}]}
+            seen.setdefault(host, []).append(payload["model"])
+            return {"model": payload["model"], "choices": [
+                {"message": {"content": "Compare unit test results."}}]}
+        pool = self.make_pool(send)
+        pool.providers.pop("failed")
+        pool.consult_all("general", "planning")
+        pool.consult_all("general", "planning")
+        self.assertEqual(seen, {"first.example.org": ["a:free", "b:free"],
+                                "second.example.org": ["a:free", "b:free"]})
+
+    def test_agent_tool_uses_shared_pool_and_preserves_host_authority(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.agent_tools import ToolRegistry
+        registry = object.__new__(ToolRegistry)
+        registry.free_ai_status = {}
+        pool = Mock()
+        pool.consult_all.return_value = [
+            ("Compare unit tests.", {"endpoint": "https://one.example", "model": "a", "seconds": 1}),
+            ("Check recovery behavior.", {"endpoint": "https://two.example", "model": "b", "seconds": 2}),
+        ]
+        lock = threading.Lock()
+        registry.memory_service = SimpleNamespace(_dream_api_pool=pool, _dream_api_lock=lock)
+        self.assertFalse(registry.consult_free_ai("general", "planning").ok)
+        pool.consult_all.assert_not_called()
+        result = registry.consult_free_ai("general", "planning", owner="turn", stop=lambda: False)
+        self.assertTrue(result.ok)
+        self.assertEqual(len(result.details["peers"]), 2)
+        pool.consult.assert_not_called()
+        self.assertTrue(lock.acquire(blocking=False))
+        lock.release()
+        self.assertFalse(registry.consult_free_ai("general", "planning", owner="turn", stop=lambda: True).ok)
+        self.assertEqual(pool.consult_all.call_count, 1)
+
+    def test_invalid_or_cancelled_batch_never_sends(self):
+        from blackchpok_ide.web_ai import DreamApiError
+        send = Mock()
+        pool = self.make_pool(send)
+        for language, task, stop in (("general", "rust_review", lambda: False),
+                                     ("secret", "planning", lambda: False),
+                                     ("general", "arbitrary prompt", lambda: False),
+                                     ("general", "planning", lambda: True)):
+            with self.assertRaises(DreamApiError):
+                pool.consult_all(language, task, should_stop=stop)
+        send.assert_not_called()
+
+
 class ParallelReviewerDispatchTests(unittest.TestCase):
     def test_every_eligible_reviewer_starts_without_waiting_for_first(self):
         import threading

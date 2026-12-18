@@ -543,21 +543,8 @@ class MigrationSession:
     @staticmethod
     def _parallel_reviews(routes, run, cancelled):
         """Every eligible route gets its own independent review slot."""
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-        if not routes or cancelled():
-            return
-        with ThreadPoolExecutor(thread_name_prefix="migration-review") as executor:
-            futures = {executor.submit(run, route): route for route in routes}
-            for future in as_completed(futures):
-                route = futures[future]
-                if cancelled():
-                    for pending in futures:
-                        pending.cancel()
-                    return
-                try:
-                    yield route, future.result(), None
-                except Exception as exc:
-                    yield route, None, exc
+        from .web_ai import parallel_peer_results
+        yield from parallel_peer_results(routes, run, cancelled, thread_name="migration-review")
 
     def _review(self):
         def cancelled():

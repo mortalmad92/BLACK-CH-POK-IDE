@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Sequence
@@ -920,6 +921,34 @@ def keyless_response(data, model, tools=()):
     return data
 
 
+def parallel_peer_results(routes, run, cancelled, *, thread_name="ai-peer"):
+    """Independent slots for eligible routes; no success short-circuit.
+
+    Workers cooperate with the existing stop/deadline and transport policy.
+    The caller owns provider admission and reservations for the whole batch.
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    routes = tuple(dict.fromkeys(routes))
+    if not routes or cancelled():
+        return
+    def work(route):
+        if cancelled():
+            raise DreamApiError("Paused")
+        return run(route)
+    with ThreadPoolExecutor(max_workers=len(routes), thread_name_prefix=thread_name) as executor:
+        futures = {executor.submit(work, route): route for route in routes}
+        for future in as_completed(futures):
+            if cancelled():
+                for pending in futures:
+                    pending.cancel()
+                return
+            route = futures[future]
+            try:
+                yield route, future.result(), None
+            except Exception as exc:
+                yield route, None, exc
+
+
 class DreamApiPool:
     """Data-driven, bounded provider pool; no arbitrary user/agent URLs or keys."""
 
@@ -933,6 +962,8 @@ class DreamApiPool:
         self.review_model_health = {}
         self.review_attempts = {}
         self.consult_cursor = 0
+        self._consult_cursor_lock = threading.Lock()
+        self._consult_model_cursor = {}
         self.keyless_config = {}
         self.keyless_catalog = {}
         self.keyless_cursor = 0
@@ -2081,20 +2112,24 @@ class DreamApiPool:
             messages = [{"role": "user", "content": question}]
         available = self.review_providers if task == "rust_review" and not file_mode else self.providers
         if provider is not None:
-            if task != "rust_review" or file_mode or provider not in available:
+            # Ordinary explicit routing is restricted to the regular admitted
+            # provider pool, never protected synthetic-review-only routes.
+            if file_mode or provider not in available:
                 raise DreamApiError("Public consultation not admitted")
             rows = [available[provider]]
         else:
             rows = list(available.values())
-        self.consult_cursor += 1
+        with self._consult_cursor_lock:
+            self.consult_cursor += 1
+            cursor = self.consult_cursor
         # Reviewer calls are independent consultations; randomize only the
         # admitted free routes, never the credential destination.
         if task == "rust_review" and not file_mode:
             import random
             random.shuffle(rows)
         # Explore occasionally, otherwise prefer measured end-to-end speed.
-        elif self.consult_cursor % 4 == 1 and rows:
-            offset = (self.consult_cursor // 4) % len(rows)
+        elif cursor % 4 == 1 and rows:
+            offset = (cursor // 4) % len(rows)
             rows = rows[offset:] + rows[:offset]
         else:
             rows.sort(key=lambda row: self.consult_metrics.get(row[0], {}).get("mean_seconds", float("inf")))
@@ -2130,7 +2165,12 @@ class DreamApiPool:
                         health.get(name, {}).get("attempts", 0),
                         name == "kilo-auto/free", name != verified, rank[name]))
                 else:
-                    choices = [models[self.consult_cursor % len(models)]]
+                    # Per-route rotation avoids starvation when several hosts
+                    # advance the global consultation cursor concurrently.
+                    with self._consult_cursor_lock:
+                        index = self._consult_model_cursor.get(key, 0)
+                        self._consult_model_cursor[key] = (index + 1) % len(models)
+                    choices = [models[index % len(models)]]
                 for model in choices:
                     if should_stop():
                         raise DreamApiError("Paused")
@@ -2149,7 +2189,7 @@ class DreamApiPool:
                         actual = data.get("model", model)
                         if (should_stop() or not self.model_matches(row, model, actual, models) or message.get("tool_calls")
                                 or message.get("function_call") or type(answer) is not str
-                                or len(answer) > 12000 or external_reference_findings(answer)):
+                                or not answer.strip() or len(answer) > 12000 or external_reference_findings(answer)):
                             raise DreamApiError("Guardian rejected consultation")
                         if review:
                             from .autonomous_migration import review_order
@@ -2217,6 +2257,65 @@ class DreamApiPool:
                 self._failed(key, exc)
         progress({"phase": "cancelled" if should_stop() else "unavailable"})
         raise DreamApiError("No usable free consultation")
+
+    def consult_all(self, language, task, *, should_stop=lambda: False,
+                    progress=lambda state: None):
+        """Parallel public advice from every distinct eligible admitted host.
+
+        Only the fixed public consultation vocabulary crosses the boundary.
+        File generation and synthetic-only migration reviews keep their
+        specialized paths. The caller holds the existing Dream pool lock.
+        """
+        if (type(language) is not str or language not in CONSULT_LANGUAGES
+                or type(task) is not str or task not in CONSULT_TASKS
+                or task == "rust_review" or should_stop()):
+            raise DreamApiError("Public consultation not admitted")
+        now = self.clock()
+        routes = []
+        hosts = set()
+        for key, row in tuple(self.providers.items()):
+            if now < self.health.get(key, {}).get("retry", 0) or row[1] in hosts:
+                continue
+            hosts.add(row[1])
+            routes.append(key)
+        if not routes:
+            progress({"phase": "unavailable"})
+            raise DreamApiError("No eligible free providers")
+        states = {key: {"phase": "queued"} for key in routes}
+        state_lock = threading.Lock()
+        started = self.clock()
+
+        def update(key, state):
+            with state_lock:
+                states[key] = dict(state)
+                progress({**state, "phase": "active",
+                          "peers": {k: dict(v) for k, v in states.items()}})
+
+        def run(key):
+            return self.consult(language, task, provider=key,
+                                should_stop=should_stop,
+                                progress=lambda state: update(key, state))
+
+        results = {}
+        progress({"phase": "active", "peers": {k: dict(v) for k, v in states.items()}})
+        for key, result, error in parallel_peer_results(routes, run, should_stop,
+                                                        thread_name="agent-consult"):
+            if error is None:
+                results[key] = result
+            else:
+                update(key, {"phase": "unavailable"})
+        if should_stop():
+            progress({"phase": "cancelled"})
+            raise DreamApiError("Paused")
+        # Deterministic result order, independent of which peer was fastest.
+        answers = [results[key] for key in routes if key in results]
+        if not answers:
+            progress({"phase": "unavailable", "peers": states})
+            raise DreamApiError("No usable free consultation")
+        progress({**answers[0][1], "phase": "done",
+                  "seconds": max(0.0, self.clock() - started),
+                  "peers": states, "successful": len(answers), "attempted": len(routes)})
+        return answers
 
     def status(self):
         providers = {key: dict(self.health.get(key, {"last": "unknown", "models": 0}))
