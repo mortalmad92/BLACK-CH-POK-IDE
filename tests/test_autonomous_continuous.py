@@ -1841,3 +1841,29 @@ class TargetedMigrationRecallTests(unittest.TestCase):
         self.assertEqual(service.search.call_args.args[0], "Rust migration evidence v1 a.py")
         recall_migration_evidence(service, path="../a.py")
         self.assertEqual(service.search.call_args.args[0], "Rust migration evidence v1")
+
+
+class DiscoverySummaryTests(unittest.TestCase):
+    def test_summary_counts_large_inventory_without_dropping_addresses(self):
+        from blackchpok_ide.migration_monitor import discovery_summary
+        providers = {"p" + str(i): {"endpoint": "https://p" + str(i) + ".example.org/v1",
+                     "access": "pending", "reason": "HTTP 401"} for i in range(1500)}
+        providers["healthy"] = {"endpoint": "https://healthy.example.org/v1", "access": "translation"}
+        self.assertEqual(discovery_summary({"providers": providers}),
+                         {"total": 1501, "admitted": 1, "pending": 1500, "reasons": {"HTTP 401": 1500}})
+        self.assertEqual(len(providers), 1501)
+
+    def test_inventory_coalesces_only_optional_failure_updates(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        now = [100.0]
+        pool = DreamApiPool(clock=lambda: now[0])
+        pool.on_discovery = Mock()
+        pool._notify_discovery()
+        for _ in range(1500):
+            pool._notify_discovery(coalesce=True)
+        self.assertEqual(pool.on_discovery.call_count, 1)
+        pool._notify_discovery()
+        self.assertEqual(pool.on_discovery.call_count, 2)
+        now[0] += 1.1
+        pool._notify_discovery(coalesce=True)
+        self.assertEqual(pool.on_discovery.call_count, 3)

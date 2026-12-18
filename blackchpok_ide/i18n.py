@@ -1068,6 +1068,8 @@ _STRINGS.update({
   "rust.api_recovery_model": {"uk": "Карантин моделі, інші працюють", "en": "Model quarantine; others continue"},
   "rust.api_recovery_recheck": {"uk": "Повторна фонова перевірка", "en": "Background recheck"},
   "rust.model.quality_score": {"uk": "Якість {model}: {score}% · спостережень: {samples}", "en": "Quality {model}: {score}% · observations: {samples}"},
+  "rust.model.discovery_registry": {"uk": "Реєстр: {total} · допущено: {admitted} · очікує: {pending}", "en": "Registry: {total} · admitted: {admitted} · pending: {pending}"},
+  "rust.model.discovery_more_reasons": {"uk": "Інші категорії помилок: {count} (див. таблицю API)", "en": "Other error categories: {count} (see API table)"},
   "rust.api_col_models": {"uk": "Моделі", "en": "Models"},
   "rust.api_col_reason": {"uk": "Причина / перевірка", "en": "Reason / check"},
   "rust.api_permission": {"uk": "Автоматично використовувати після перевірки", "en": "Automatically use after verification"},

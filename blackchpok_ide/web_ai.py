@@ -806,6 +806,7 @@ class DreamApiPool:
         self.protected_cursor = {}
         self.discovery_store = discovery_store
         self.on_discovery = None
+        self.last_inventory_publication = float("-inf")
         self.probe_unknown = True
         self._restored_queue = False
         self.admission_retry = {}
@@ -1054,10 +1055,16 @@ class DreamApiPool:
         except (sqlite3.Error, OSError, WalletProcessLockError):
             logger.warning("Discovery checkpoint unavailable; retaining in-memory endpoints")
 
-    def _notify_discovery(self):
+    def _notify_discovery(self, *, coalesce=False):
+        # Only never-admitted failure updates may be coalesced. Admission,
+        # revocation and final batch snapshots remain immediate.
         if callable(self.on_discovery):
+            now = self.clock()
+            if coalesce and now - self.last_inventory_publication < 1:
+                return
             try:
                 self.on_discovery()
+                self.last_inventory_publication = now
             except Exception:
                 logging.getLogger(__name__).warning("Discovery inventory publication unavailable")
 
@@ -1154,7 +1161,7 @@ class DreamApiPool:
                 except Exception as exc:
                     # Keep the address forever, but revoke its working lane
                     # until another real synthetic completion succeeds.
-                    self.protected_providers.pop(key, None)
+                    revoked = self.protected_providers.pop(key, None) is not None
                     self.admission_proofs.pop(key, None)
                     self.recheck_at.pop(key, None)
                     self.model_catalogs.pop(key, None)
@@ -1162,7 +1169,9 @@ class DreamApiPool:
                     _, delay, _ = connection_recovery(reason, catalog=not self.protected_checks.get(key, {}).get("catalog_ok"))
                     self.protected_retry[key] = self.clock() + max(120, delay, getattr(exc, "retry_after", 0))
                     self.protected_reasons[key] = reason
-                    self._notify_discovery()
+                    self._notify_discovery(coalesce=not revoked)
+        # Flush the final inventory even if the last failures were coalesced.
+        self._notify_discovery()
         # Never evict live Retry-After fences to make room for new endpoints.
         for key, until in list(self.protected_retry.items()):
             if until <= now:

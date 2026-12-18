@@ -576,6 +576,8 @@ class MigrationModels(tk.Frame):
         query = self.api_filter.get().strip().casefold()
         values = {}
         for name, entry in sorted(entries.items(), key=lambda item: item[1]["endpoint"]):
+            if not self.api_show_all.get() and entry["access"] == "pending":
+                continue  # Avoid filesystem permission reads for hidden rows.
             endpoint = entry["endpoint"]
             allowed = base is not None and api_allowed(base, endpoint)
             status, reason = api_permission_status(snapshot, name, getattr(self, "_api_online", False), allowed)
@@ -701,11 +703,17 @@ class MigrationModels(tk.Frame):
                 bits.append(i18n.tr("rust.model.catalog_names", count=len(row["models"])))
                 bits.extend(row["models"])
             if route == "discovery":
-                for key, entry in snapshot.get("providers", {}).items():
-                    if entry["access"] == "pending":
-                        bits.append(i18n.tr("rust.model.pending_name", name=key, endpoint=entry["endpoint"]))
-                        if entry.get("reason"):
-                            bits.append(("/models OK · " if entry.get("catalog_ok") else "") + entry["reason"])
+                from .migration_monitor import discovery_summary
+                summary = discovery_summary(snapshot)
+                bits.append(i18n.tr("rust.model.discovery_registry", total=summary["total"],
+                                    admitted=summary["admitted"], pending=summary["pending"]))
+                # A large inventory must not turn the sidebar into a
+                # multiline log. Detailed rows remain searchable separately.
+                reasons = sorted(summary["reasons"].items(), key=lambda pair: (-pair[1], pair[0]))
+                if reasons:
+                    bits.append(" · ".join(f"{reason}: {count}" for reason, count in reasons[:5]))
+                    if len(reasons) > 5:
+                        bits.append(i18n.tr("rust.model.discovery_more_reasons", count=len(reasons)-5))
                 bits.append(i18n.tr("rust.model.discovery_counts", scans=row.get("catalog_scans", 0),
                                     apis=row.get("eligible_models", 0), candidates=row.get("candidates", 0)))
                 if "search_queries" in row:

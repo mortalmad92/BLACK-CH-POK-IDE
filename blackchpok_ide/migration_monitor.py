@@ -157,6 +157,20 @@ def live_speeds(row, now):
             if 0 <= now - stamp < 3]
 
 
+def discovery_summary(snapshot):
+    """Compact aggregate for the sidebar; the full registry stays in the table."""
+    counts = {"total": 0, "admitted": 0, "pending": 0, "reasons": {}}
+    for entry in snapshot.get("providers", {}).values():
+        counts["total"] += 1
+        if entry["access"] == "pending":
+            counts["pending"] += 1
+            reason = entry.get("reason") or "awaiting probe"
+            counts["reasons"][reason] = counts["reasons"].get(reason, 0) + 1
+        else:
+            counts["admitted"] += 1
+    return counts
+
+
 def model_groups(snapshot):
     """The UI shows actual providers, not fabricated static model rows."""
     inventory = snapshot.get("providers", {})
