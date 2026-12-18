@@ -955,6 +955,42 @@ class DurableRustArtifactTests(unittest.TestCase):
             self.assertEqual(list(path.parent.iterdir()), [path])
 
 
+    def test_compiler_span_repairs_clean_part_only_and_rechecks_assembly(self):
+        import hashlib
+        digest = lambda code: hashlib.sha256(code.encode()).hexdigest()
+        first = "fn f() -> i32 { 1 }"
+        second = 'fn g() -> i32 {\n    "wrong"\n}'
+        old = first + "\n\n" + second
+        fixed = old.replace('"wrong"', '2')
+        for passed in (True, False):
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp).resolve() / "module"
+                folder.mkdir()
+                for i, text in enumerate((first, second), 1):
+                    part = folder / f"part-{i:04d}"
+                    part.mkdir()
+                    for filename in ("reviewed.rs.txt", "ai-draft.rs.txt"):
+                        (part / filename).write_text(text, encoding="utf8")
+                (folder / "module.rs.txt").write_text(old, encoding="utf8")
+                item = {"path": "f.py", "function": "module", "ai_status": "review_only",
+                        "compile_receipt": {"state": "failed", "sha256": digest(old),
+                            "codes": ["E0308"], "locations": [{"line": 4, "column": 5, "code": "E0308"}]}}
+                local = Mock()
+                local.draft.return_value = (json.dumps({"sha256": digest(second), "replacement": "    2"}), "stop")
+                parts = ["def f(): return 1", "def g(): return 2"]
+                with patch.object(nightly, "module_parts", return_value=parts), patch(
+                        "blackchpok_ide.guardian_sandbox.compile_rust_snapshot", return_value={
+                            "state": "compiled" if passed else "failed", "sha256": digest(fixed),
+                            "compiler": "1.85.1", "target": "linux-container"}) as compile_check:
+                    result = nightly.repair_compiler_failure(local, item, folder, "\n".join(parts),
+                                                             float("inf"), lambda: None, 1)
+                self.assertEqual(local.draft.call_count, 1)
+                request = json.loads(local.draft.call_args.args[2])
+                self.assertEqual(request["rustc"], [{"line": 2, "column": 5, "code": "E0308"}])
+                self.assertEqual(compile_check.call_args.args[0], fixed)
+                self.assertEqual(result, passed)
+                self.assertEqual((folder / "module.rs.txt").read_text(), fixed if passed else old)
+
     def test_failed_compiler_trial_keeps_original_candidate(self):
         import hashlib
         source = "def f(): return 1"
