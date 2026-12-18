@@ -3,7 +3,7 @@
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyBytesMethods};
-use blackchpok_point_edit::{chpok_point_edit_abi, chpok_point_edit_v1, point_edit_apply_exact, append_suffix, MAX_FILE};
+use blackchpok_point_edit::{chpok_point_edit_abi, chpok_point_edit_v1, point_edit_apply_exact, append_suffix, MAX_FILE, MAX_IMAGE};
 
 const MAX_WIRE: usize = MAX_FILE + 256 * 12 + 16;
 
@@ -12,6 +12,22 @@ fn abi_version() -> u32 {
     chpok_point_edit_abi()
 }
 
+// Advertise exactly the same optional image operations as the root ABI.
+#[pyfunction]
+fn chpok_png_filter_abi() -> u32 { blackchpok_point_edit::chpok_png_filter_abi() }
+
+#[pyfunction]
+fn chpok_png_frame_abi() -> u32 { blackchpok_point_edit::chpok_png_frame_abi() }
+
+#[pyfunction]
+fn chpok_rgb_transform_abi() -> u32 { blackchpok_point_edit::chpok_rgb_transform_abi() }
+
+#[pyfunction]
+fn chpok_png_pack_abi() -> u32 { blackchpok_point_edit::chpok_png_pack_abi() }
+
+#[pyfunction]
+fn chpok_image_capacity_v1() -> u32 { blackchpok_point_edit::chpok_image_capacity_v1() }
+
 #[pyfunction]
 fn dispatch<'py>(
     py: Python<'py>, op: u32, base: &Bound<'py, PyBytes>,
@@ -19,8 +35,14 @@ fn dispatch<'py>(
 ) -> PyResult<Bound<'py, PyBytes>> {
     let base = base.as_bytes();
     let payload = payload.as_bytes();
-    if !(1..=5).contains(&op) || base.len() > MAX_FILE || payload.len() > MAX_WIRE
-        || capacity == 0 || capacity > MAX_WIRE + 1 {
+    let (base_limit, payload_limit, output_limit) = match op {
+        1..=5 => (MAX_FILE, MAX_WIRE, MAX_WIRE + 1),
+        6 => (MAX_IMAGE, MAX_IMAGE + 2, MAX_IMAGE + 1),
+        7..=10 => (MAX_IMAGE, 24, MAX_IMAGE + 1),
+        _ => return Err(PyValueError::new_err("Unknown native operation")),
+    };
+    if base.len() > base_limit || payload.len() > payload_limit
+        || capacity == 0 || capacity > output_limit {
         return Err(PyValueError::new_err("Invalid bounded Point Edit request"));
     }
     let mut output = vec![0u8; capacity];
@@ -77,6 +99,11 @@ fn append_direct<'py>(
 fn _blackchpok_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(abi_version, m)?)?;
     m.add_function(wrap_pyfunction!(dispatch, m)?)?;
+    m.add_function(wrap_pyfunction!(chpok_png_filter_abi, m)?)?;
+    m.add_function(wrap_pyfunction!(chpok_png_frame_abi, m)?)?;
+    m.add_function(wrap_pyfunction!(chpok_rgb_transform_abi, m)?)?;
+    m.add_function(wrap_pyfunction!(chpok_png_pack_abi, m)?)?;
+    m.add_function(wrap_pyfunction!(chpok_image_capacity_v1, m)?)?;
     m.add_function(wrap_pyfunction!(apply_exact, m)?)?;
     m.add_function(wrap_pyfunction!(append_direct, m)?)?;
     Ok(())

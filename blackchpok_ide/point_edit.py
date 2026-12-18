@@ -245,6 +245,7 @@ def enable_rust_candidate(path, expected_sha256):
     # reporting selected Rust; failure leaves the original backend selected.
     candidate = (library, call)
     _smoke_native_candidate(candidate)
+    _smoke_native_images(candidate)
     global local_formulas, local_retention
     retention = getattr(library, "chpok_retention_v1", None)
     if retention is not None:
@@ -327,6 +328,7 @@ def enable_pyo3_candidate(path, expected_sha256):
     candidate = (module, module.dispatch)
     try:
         _smoke_native_candidate(candidate)
+        _smoke_native_images(candidate)
         direct = getattr(module, "apply_exact", None)
         if direct is not None:
             request = _native_number(1) + _native_number(0) + _native_number(1) + _native_blob(b"yz")
@@ -592,18 +594,51 @@ def apply_changes(base, changes):
     return text_bytes(response)
 
 
-def _native_image_limit():
-    # Old hash-approved DLLs keep their original limit. No new loading.
-    candidate = _rust_candidate
+def _image_capability(candidate, symbol):
     if candidate is None:
-        return MAX_FILE
-    version = getattr(candidate[0], "chpok_image_capacity_v1", None)
+        return None
+    version = getattr(candidate[0], symbol, None)
     if version is None:
-        return MAX_FILE
-    import ctypes
-    version.argtypes = []
-    version.restype = ctypes.c_uint32
-    return MAX_IMAGE if version() == MAX_IMAGE else MAX_FILE
+        return None
+    if not callable(version):
+        raise RuntimeError("Invalid native image capability")
+    if candidate[0] is not _pyo3_module:
+        import ctypes
+        version.argtypes = []
+        version.restype = ctypes.c_uint32
+    result = version()
+    if type(result) is not int:
+        raise RuntimeError("Invalid native image capability result")
+    return result
+
+
+def _smoke_native_images(candidate):
+    """Test every advertised image operation before selecting the backend."""
+    def wire(*numbers):
+        return b"".join(_native_number(n) for n in numbers)
+
+    capabilities = {
+        "chpok_png_filter_abi": ((6, b"\x01\x02\x03", b"\x03\x02\x04\x05\x06", b"\x05\x07\x09"),),
+        "chpok_png_frame_abi": ((9, b"\x00\x01\x02\x03\xff", wire(1, 1, 4), b"\x01\x02\x03"),),
+        "chpok_rgb_transform_abi": (
+            (7, b"\x01\x02\x03\x04\x05\x06", wire(2, 1, 1, 0, 2, 1), b"\x04\x05\x06"),
+            (8, b"\x02\x04\x06\x04\x06\x08", wire(2, 1, 1, 1), b"\x03\x05\x07")),
+        "chpok_png_pack_abi": ((10, b"\x01\x02\x03", wire(1, 1), b"\x00\x01\x02\x03"),),
+    }
+    for symbol, probes in capabilities.items():
+        if _image_capability(candidate, symbol) != 1:
+            continue
+        for op, base, request, expected in probes:
+            if _native_call(candidate, op, base, request, 128) != expected:
+                raise RuntimeError(f"Native image ABI smoke mismatch (operation {op})")
+    limit = _image_capability(candidate, "chpok_image_capacity_v1")
+    if limit == MAX_IMAGE and _image_capability(candidate, "chpok_png_pack_abi") != 1:
+        raise RuntimeError("Incomplete native image ABI")
+
+
+def _native_image_limit():
+    # Old hash-approved libraries retain their original limit and fallback.
+    return MAX_IMAGE if _image_capability(_rust_candidate, "chpok_image_capacity_v1") == MAX_IMAGE else MAX_FILE
 
 
 def native_png_pack(rgb, width, height):
@@ -672,29 +707,11 @@ def native_png_backend():
 
 
 def _png_backend(symbol):
-    candidate = _rust_candidate
-    if candidate is None:
-        return "python"
-    import ctypes
-    version = getattr(candidate[0], symbol, None)
-    if version is None:
-        return "python"
-    version.argtypes = []
-    version.restype = ctypes.c_uint32
-    return "rust" if version() == 1 else "python"
+    return "rust" if _image_capability(_rust_candidate, symbol) == 1 else "python"
 
 
 def native_rgb_backend():
-    candidate = _rust_candidate
-    if candidate is None:
-        return "python"
-    import ctypes
-    version = getattr(candidate[0], "chpok_rgb_transform_abi", None)
-    if version is None:
-        return "python"
-    version.argtypes = []
-    version.restype = ctypes.c_uint32
-    return "rust" if version() == 1 else "python"
+    return _png_backend("chpok_rgb_transform_abi")
 
 
 def native_rgb_transform(op, rgb, width, height, params, out_w, out_h):

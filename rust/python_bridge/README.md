@@ -1,7 +1,8 @@
 # Optional PyO3 / Maturin migration bridge
 
-The extension wraps the existing five Point Edit wire operations; the Python
-validation, preimage checks and fallback remain authoritative. The independent
+The extension wraps the existing five Point Edit wire operations and five
+optional image wire operations; Python validation, preimage checks and fallback
+remain authoritative. The independent
 Cargo workspace keeps the root dependency-free offline build and Cargo.lock
 unchanged. No package download or extension import occurs at normal startup.
 
@@ -27,8 +28,11 @@ to its independently trusted SHA-256. Then from the repository root:
 The same explicit environment opt-in applies to a normal IDE launch and the
 migration worker. Existing --rust-point-edit takes precedence. Absent or
 invalid PyO3 configuration leaves Python selected; no automatic search of
-sys.path or DLL folders. The bridge does not select image accelerators or local
-formula extensions. It is a candidate, not evidence of integrated migration.
+sys.path or DLL folders. Current wheels also advertise the bounded image operations (PNG scanline
+reconstruction, full-frame decode, RGB crop/resize and PNG row packing).
+They use the existing Rust implementation and 32 MiB image limit; old wheels
+retain Python image fallback. Local formula extensions remain separate.
+The bridge is a candidate, not evidence of release acceptance.
 
 ## Native CI candidate
 
@@ -101,4 +105,7 @@ The original full-native mode remains available for benchmarking. The
 extension is temporary and no wheel or environment is installed persistently.
 Preflight failure uses the existing ctypes launcher; IDE failure is not
 silently retried. A verified native backend is still required for overnight
-migration. PyO3 does not activate the ctypes-only image/formula accelerators.
+migration. Current PyO3 wheels support image accelerators; the older pinned
+wheel does not. Formula accelerators still require the separate ctypes build.
+
+Current wheel CI runs the same public image differential tests as ctypes, including 3440x1440 RGB, exact PNG bytes, crop/resize hashes, actual native dispatch and hybrid-policy behavior. Startup checks each advertised image operation before backend selection. The previous pinned Windows wheel predates these capabilities; refresh its verified artifact pin before running the current owner-side test suite. No dependency or lockfile changes.

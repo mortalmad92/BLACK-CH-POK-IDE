@@ -252,7 +252,7 @@ def write_rust_oracle(path):
 
 
 def check_png_migration(directory, reference=None):
-    """Exercise generated _paeth through read_png, including RGB and alpha stripping."""
+    """Exercise Paeth and all PNG filter types through RGB/RGBA public decoding."""
     import struct
     import zlib
     from pathlib import Path
@@ -266,7 +266,8 @@ def check_png_migration(directory, reference=None):
     for width, height in ((1, 1), (2, 3), (257, 19)):
         for channels, kind in ((3, 2), (4, 6)):
             stride = width * channels
-            raw = b"".join(b"\x04" + bytes((i * 137 + y * 73) % 256 for i in range(stride))
+            raw = b"".join(bytes([4 if height < 5 else y % 5])
+                           + bytes((i * 137 + y * 73) % 256 for i in range(stride))
                            for y in range(height))
             header = struct.pack(">IIBBBBB", width, height, 8, kind, 0, 0, 0)
             path = Path(directory) / "paeth.png"
@@ -383,6 +384,36 @@ def run_rust_adapter_checks(*, benchmark=False):
 
 
 class PyO3BindingTests(unittest.TestCase):
+    def test_image_capabilities_and_legacy_fallback(self):
+        from unittest.mock import patch, Mock
+        from types import SimpleNamespace
+        module = SimpleNamespace(chpok_png_pack_abi=lambda: 1,
+                                 chpok_image_capacity_v1=lambda: pe.MAX_IMAGE)
+        call = Mock(return_value=b"\0\0abc")
+        with patch.object(pe, "_pyo3_module", module), patch.object(pe, "_rust_candidate", (module, call)):
+            self.assertEqual(pe._native_image_limit(), pe.MAX_IMAGE)
+            self.assertEqual(pe.native_png_pack(b"abc", 1, 1), b"\0abc")
+            call.assert_called_once_with(10, b"abc", pe._native_number(1)*2, 128)
+            self.assertIsNone(pe.native_png_pack(b"ab", 1, 1))
+            self.assertEqual(pe.native_rgb_backend(), "python")
+        legacy = SimpleNamespace()
+        with patch.object(pe, "_pyo3_module", legacy), patch.object(pe, "_rust_candidate", (legacy, call)):
+            self.assertEqual(pe._native_image_limit(), pe.MAX_FILE)
+            self.assertIsNone(pe.native_png_pack(b"abc", 1, 1))
+
+    def test_image_smoke_rejects_invalid_advertised_operation(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        module = SimpleNamespace(chpok_png_pack_abi=lambda: 1)
+        with patch.object(pe, "_pyo3_module", module):
+            with self.assertRaisesRegex(RuntimeError, "smoke mismatch"):
+                pe._smoke_native_images((module, lambda *a: b"\0wrong"))
+            pe._smoke_native_images((module, lambda *a: b"\0\0\x01\x02\x03"))
+            module.chpok_image_capacity_v1 = lambda: pe.MAX_IMAGE
+            del module.chpok_png_pack_abi
+            with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+                pe._smoke_native_images((module, lambda *a: b""))
+
     def test_pyo3_wire_adapter_preserves_error_and_size_contract(self):
         from unittest.mock import patch
         from types import SimpleNamespace
@@ -459,6 +490,8 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
     with tempfile.TemporaryDirectory() as directory:
         before, after = (Path(directory) / name for name in ("python.tsv", "pyo3.tsv"))
         write_rust_oracle(before)
+        png_reference = check_png_migration(directory)
+        image_reference = check_image_pipeline(directory)
         if benchmark_path is not None:
             from blackchpok_ide.bench import point_edit_benchmark
             baseline = point_edit_benchmark(samples=7, trace_allocations=False)
@@ -466,6 +499,15 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
         assert pe.native_binding() == "pyo3"
         assert callable(pe._pyo3_module.apply_exact), "current wheel must expose direct output"
         assert callable(pe._pyo3_module.append_direct), "current wheel must expose direct append"
+        assert pe._native_image_limit() == pe.MAX_IMAGE, "current wheel must expose image capacity"
+        assert pe.native_png_frame_backend() == pe.native_png_backend() == pe.native_rgb_backend() == "rust"
+        check_png_migration(directory, png_reference)
+        check_image_pipeline(directory, image_reference)
+        # Reject excessive image bounds without allocating the requested buffer.
+        with unittest.TestCase().assertRaises(ValueError):
+            pe._pyo3_module.dispatch(10, b"abc", b"", pe.MAX_IMAGE + 2)
+        with unittest.TestCase().assertRaises(ValueError):
+            pe._pyo3_module.dispatch(1, b"abc", b"", pe.MAX_IMAGE)
         result = unittest.TextTestRunner(verbosity=2).run(
             unittest.defaultTestLoader.loadTestsFromTestCase(PointEditTests))
         if not result.wasSuccessful() or result.skipped:
@@ -502,6 +544,7 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
             if before.read_bytes() != after.read_bytes():
                 raise AssertionError("Hybrid public API oracle differs")
             print("Hybrid Point Edit differential cases:", count)
+            check_image_pipeline(directory, image_reference)
 
 
 def compare_pyo3_benchmarks(baseline, native):
