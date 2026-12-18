@@ -10,6 +10,7 @@ import re
 
 MAX_FILE = 8 * 1024 * 1024
 local_formulas = None
+local_retention = None
 MAX_REPLACEMENT = 256 * 1024
 MAX_FRAGMENT = 32 * 1024
 BOM = b"\xef\xbb\xbf"
@@ -253,7 +254,14 @@ def enable_rust_candidate(path, expected_sha256):
         pass
     else:
         raise RuntimeError("Point Edit ABI invalid-boundary smoke mismatch")
-    global local_formulas
+    global local_formulas, local_retention
+    retention = getattr(library, "chpok_retention_v1", None)
+    if retention is not None:
+        retention.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32]
+        retention.restype = ctypes.c_uint32
+        if (retention(1, 2, -1, 15), retention(0, 2, 0, 8),
+                retention(0, 0, 6, 8), retention(0, 0, 0, 16)) != (1, 2, 3, 0):
+            raise RuntimeError("Context policy ABI mismatch")
     clamp = getattr(library, "chpok_clamp_v1", None)
     snap = getattr(library, "chpok_snap_up_v1", None)
     if clamp is not None or snap is not None:
@@ -266,6 +274,7 @@ def enable_rust_candidate(path, expected_sha256):
                 snap(2**63-1, 2048)) != (4, 1, 2048, 4096, 0):
             raise RuntimeError("Local formula ABI mismatch")
         local_formulas = (clamp, snap)
+    local_retention = retention
     _rust_candidate = candidate
 
 

@@ -4,6 +4,32 @@ from tools.rust_migration_engine import generate
 
 
 class MigrationEngineTests(unittest.TestCase):
+    def test_retention_preserves_malformed_metadata_and_mode_precedence(self):
+        from unittest.mock import Mock, patch
+        from blackchpok_ide import context_policy as policy, point_edit
+        native = Mock(return_value=2)
+        with patch.object(point_edit, "local_retention", native):
+            self.assertIs(policy.retention(steps_used=True), policy.Retention.DEEP)
+            self.assertIs(policy.retention(mode="fresh", steps_used=None), policy.Retention.SHALLOW)
+            self.assertIs(policy.retention(steps_used=2**63), policy.Retention.DEEP)
+            native.assert_not_called()
+            self.assertIs(policy.retention(intent="edit", semantic_known=True), policy.Retention.MEDIUM)
+            native.assert_called_once_with(0, 2, 0, 8)
+            native.return_value = 0
+            with self.assertRaises(RuntimeError):
+                policy.retention()
+
+    def test_adaptive_layout_shares_validated_clamp_and_rollback(self):
+        from unittest.mock import Mock, patch
+        from blackchpok_ide import adaptive, layout, point_edit
+        self.assertIs(adaptive._clamp, layout.clamp)
+        with patch.object(point_edit, "local_formulas", None):
+            expected = [adaptive.chat_width_for(n) for n in (240, 640, 1920)]
+        native = Mock(side_effect=layout._python_clamp)
+        with patch.object(point_edit, "local_formulas", (native, None)):
+            self.assertEqual([adaptive.chat_width_for(n) for n in (240, 640, 1920)], expected)
+            self.assertTrue(native.called)
+
     def test_self_migration_rejects_wrong_or_untrusted_formulas(self):
         import json
         from tools.rust_migration_engine import formula_source, formula_prompt

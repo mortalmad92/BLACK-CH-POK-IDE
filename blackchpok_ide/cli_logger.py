@@ -215,6 +215,8 @@ def print_startup_banner(chain_address: str = "", measured_tps: float | None = N
     from . import point_edit
     formulas = "Rust (i64)" if point_edit.local_formulas else "Python"
     print(f"{dim}  Layout clamp / context snap: {formulas}{rst}")
+    policy = "Rust" if point_edit.local_retention is not None else "Python"
+    print(f"{dim}  Context retention: {policy}{rst}")
     if addr_short:
         print(f"{dim}  Wallet: {addr_short}{rst}")
     print(f"{c1}===================================================================={rst}")

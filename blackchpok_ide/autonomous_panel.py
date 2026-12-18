@@ -83,8 +83,9 @@ class MigrationProgress(tk.Frame):
     def display(self, data):
         known = bool(data and data["total"])
         self.title.configure(text=i18n.tr("rust.queue", **data) if known else "Rust")
-        self.percent.configure(text=f'{data["percent"]}%' if known else "—")
-        self.fill.place(x=0, y=0, relheight=1, relwidth=data["percent"]/100 if known else 0)
+        fraction = data["done"] / data["total"] if known else 0
+        self.percent.configure(text=f"{fraction:.1%}" if known else "—")
+        self.fill.place(x=0, y=0, relheight=1, relwidth=fraction)
         waiting = known and data["done"] == data["total"]
         self.current.configure(text=(data or {}).get("current") or
                                i18n.tr("rust.wait" if waiting else "rust.prepare"))

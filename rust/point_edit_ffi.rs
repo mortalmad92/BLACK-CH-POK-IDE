@@ -11,6 +11,15 @@ mod rgb_transform;
 #[allow(unused_parens)]
 #[path = "generated_local.rs"]
 mod generated_local;
+#[cfg(feature = "local-formulas")]
+#[path = "context_policy.rs"]
+mod context_policy;
+
+#[cfg(feature = "local-formulas")]
+#[no_mangle]
+pub extern "C" fn chpok_retention_v1(mode: u32, intent: u32, steps: i32, flags: u32) -> u32 {
+    context_policy::retention(mode, intent, steps, flags)
+}
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
