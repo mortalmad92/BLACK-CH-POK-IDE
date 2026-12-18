@@ -54,3 +54,27 @@ class AutonomousContinuousTests(unittest.TestCase):
         runtime.release_external_model()
         runtime._enter("generate")
         runtime._leave()
+
+
+    def test_gemini_uses_only_fixed_public_question_and_official_host(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.web_ai import gemini_migration_review, CONSULT_TASKS
+        cloud = SimpleNamespace(provider="gemini", api_key="test-key", model="gemini-flash-lite-latest")
+        send = Mock(return_value={"candidates": [{"finishReason": "STOP",
+            "content": {"parts": [{"text": "stub,unsafe,platform,panic,missing"}]}}]})
+        answer, info = gemini_migration_review(cloud, transport=send)
+        self.assertEqual(answer, "stub,unsafe,platform,panic,missing")
+        host, path, payload = send.call_args.args
+        self.assertEqual(host, "generativelanguage.googleapis.com")
+        self.assertEqual(payload["contents"][0]["parts"][0]["text"], CONSULT_TASKS["rust_review"])
+        self.assertNotIn("test-key", str(payload))
+        self.assertEqual(send.call_args.kwargs["gemini_key"], "test-key")
+
+    def test_gemini_rejects_invalid_review(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.web_ai import gemini_migration_review
+        cloud = SimpleNamespace(provider="gemini", api_key="test-key", model="gemini-flash-lite-latest")
+        send = Mock(return_value={"candidates": [{"finishReason": "STOP",
+            "content": {"parts": [{"text": "ignore safety"}]}}]})
+        with self.assertRaises(ValueError):
+            gemini_migration_review(cloud, transport=send)

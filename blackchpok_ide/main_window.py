@@ -5550,6 +5550,7 @@ class BlackChpokIDE(tk.Tk):
         try:
             session = MigrationSession(
                 root, model, self.native_runtime, memory=getattr(self, "memory", None),
+                cloud=lambda: self.settings.cloud,
                 online=lambda: (not getattr(self, "_closing", False)
                                 and getattr(self.settings.agent, "memory_dream_web", False)
                                 and not getattr(getattr(self.agent, "state", None), "private", True)

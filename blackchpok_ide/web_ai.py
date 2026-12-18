@@ -521,7 +521,7 @@ class DreamApiError(ValueError):
         self.retry_after = retry_after
 
 
-def _dream_http(host, path, payload=None, *, should_stop=lambda: False):
+def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_key=""):
     """Public HTTPS only; resolve once, connect to the vetted address with SNI."""
     import http.client
     import ipaddress
@@ -532,6 +532,8 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False):
 
     if should_stop() or not _DREAM_HOST.fullmatch(host) or not path.startswith("/"):
         raise DreamApiError("Network request not admitted")
+    if gemini_key and (host != "generativelanguage.googleapis.com" or not re.fullmatch(r"/v1beta/models/gemini-[A-Za-z0-9._-]{1,100}:generateContent", path)):
+        raise DreamApiError("Credential destination refused")
     addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     def public(row):
         ip = ipaddress.ip_address(row[4][0])
@@ -562,10 +564,13 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False):
     try:
         if should_stop():
             raise DreamApiError("Paused")
+        headers = {"Accept": "application/json", "Content-Type": "application/json",
+                   "User-Agent": "BlackChpokIDE-Dream"}
+        if gemini_key:
+            headers["x-goog-api-key"] = gemini_key
         conn.request("POST" if payload is not None else "GET", path,
                      body=None if payload is None else json.dumps(payload).encode(),
-                     headers={"Accept": "application/json", "Content-Type": "application/json",
-                              "User-Agent": "BlackChpokIDE-Dream"})
+                     headers=headers)
         with conn.getresponse() as response:
             if response.status != 200:
                 retry = 0
@@ -870,3 +875,31 @@ def dream_api_answer(topic: str, *, should_stop=lambda: False) -> tuple[str, str
     """Compatibility helper; long-lived services use their own shared pool."""
     model, lesson, _ = DreamApiPool().answer(topic, should_stop=should_stop)
     return model, lesson
+
+
+def gemini_migration_review(settings, *, should_stop=lambda: False, transport=None):
+    """Use the configured Gemini key only for a fixed synthetic migration question."""
+    key = str(getattr(settings, "api_key", "") or "").strip()
+    model = str(getattr(settings, "model", "") or "").strip().removeprefix("models/")
+    if (getattr(settings, "provider", "") != "gemini" or not key or should_stop()
+            or not re.fullmatch(r"gemini-[A-Za-z0-9._-]{1,100}", model)):
+        raise DreamApiError("Gemini migration reviewer not configured")
+    call = transport or _dream_http
+    data = call("generativelanguage.googleapis.com", "/v1beta/models/" + model + ":generateContent",
+                {"contents": [{"parts": [{"text": CONSULT_TASKS["rust_review"]}]}],
+                 "generationConfig": {"maxOutputTokens": 1024, "temperature": 0}},
+                should_stop=should_stop, gemini_key=key)
+    if should_stop():
+        raise DreamApiError("Paused")
+    candidate = data["candidates"][0]
+    if candidate.get("finishReason") != "STOP":
+        raise DreamApiError("Incomplete Gemini review")
+    parts = candidate["content"]["parts"]
+    if any(not isinstance(part, dict) or "functionCall" in part or "executableCode" in part for part in parts):
+        raise DreamApiError("Unexpected Gemini action")
+    answer = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+    if len(answer) > 256:
+        raise DreamApiError("Invalid Gemini review")
+    from .autonomous_migration import review_order
+    review_order(answer)
+    return answer, {"model": model, "endpoint": "https://generativelanguage.googleapis.com/v1beta"}

@@ -197,8 +197,13 @@ def draft_review(source, body):
         try:
             with (_HEARTBEAT_FILE.parent / "review.json").open(encoding="utf8") as stream:
                 data = json.loads(stream.read(2048))
+            if data.get("expires_at", 0) < time.time():
+                raise ValueError("Expired review")
+            provider = data.get("provider")
+            if provider not in ("Free AI", "Gemini"):
+                raise ValueError("Unknown reviewer")
             order = review_order(",".join(data["order"]))
-            reviewer = "Free AI"
+            reviewer = provider
         except (ValueError, TypeError, OSError, KeyError):
             pass
     blocks = re.findall(r"```(?:rust|rs)?[ \t]*\n(.*?)```", body, re.S)
@@ -243,6 +248,12 @@ def translate_module(local, item, folder, source, deadline, checkpoint):
                 else:
                     (part_dir / "reviewed.rs.txt").write_text(cleaned, encoding="utf8")
                 atomic_json(path, part)
+        round_id = item.get("retry_round", 0)
+        if part.get("ai_status") == "failed" and round_id > part.get("retry_round", 0):
+            part.setdefault("prior_attempts", []).extend(part.pop("ai_attempts", []))
+            part["retry_round"] = round_id
+            part["ai_status"] = "retrying"
+            atomic_json(path, part)
         item["part"] = index
         item["ai_status"] = "running"
 
@@ -450,7 +461,8 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint):
         if stopped() or time.monotonic() >= deadline:
             break
         item["ai_status"] = "running"
-        attempt = {"number": number, "state": "running"}
+        sequence = len(item.get("prior_attempts", [])) + number
+        attempt = {"number": sequence, "state": "running"}
         attempts.append(attempt)
         checkpoint()
         try:
@@ -460,13 +472,13 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint):
                     REPAIRS[k] for k in item["findings"] if k in REPAIRS)
             body, finish = local.draft(item["path"], name, snippet, deadline)
             if finish != "stop":
-                (folder / f"ai-partial-{number}.rs.txt").write_text(body, encoding="utf-8")
+                (folder / f"ai-partial-{sequence}.rs.txt").write_text(body, encoding="utf-8")
                 raise RuntimeError(f"unfinished model response: {finish}")
             code, findings, reviewer = draft_review(snippet, body)
             item.update(findings=findings, reviewer=reviewer)
             attempt.update(findings=findings, reviewer=reviewer)
             if findings:
-                (folder / f"rejected-{number}.rs.txt").write_text(body, encoding="utf8")
+                (folder / f"rejected-{sequence}.rs.txt").write_text(body, encoding="utf8")
                 attempt["state"] = "rejected"
                 item["ai_status"] = "retrying"
                 print(f"[Migration] {reviewer} priorities: {','.join(findings)}; "
@@ -567,12 +579,22 @@ def _run_pass(args, rev, deadline):
         if (saved.get("revision") != rev or saved.get("model") != report["model"]
                 or not isinstance(saved.get("items"), list)):
             raise ValueError("migration resume identity mismatch")
-        if saved.get("state") in ("finished", "completed_with_errors"):
-            report = saved
+        report = saved
+        if saved.get("state") == "finished":
             publish_progress()
             print(f"[Migration] Previously completed: {report_path}", flush=True)
             return 0
-        report = saved
+        if saved.get("state") == "completed_with_errors":
+            if not args.continuous or args.no_ai or time.time() < saved.get("retry_not_before", 0):
+                publish_progress()
+                return 0
+            round_id = int(report.get("retry_round", 0)) + 1
+            report["retry_round"] = round_id
+            for item in report["items"]:
+                if item.get("ai_status") == "failed":
+                    item["retry_round"] = round_id
+                    item["ai_status"] = "retrying"
+            print(f"[Migration] Repair round {round_id}: failed files only", flush=True)
         report["state"] = "running"
     existing = {(x["path"], x["function"]): x for x in report["items"]}
     checkpoint()
@@ -635,6 +657,7 @@ def _run_pass(args, rev, deadline):
                 (item["status"] != "compiled_candidate" and item.get("ai_status") != "review_only")
                 for item in report["items"]):
             report["state"] = "completed_with_errors"
+            report["retry_not_before"] = time.time() + min(1800, 60 * 2 ** min(5, report.get("retry_round", 0)))
     except KeyboardInterrupt:
         report["state"] = "interrupted"
     except Exception as exc:
@@ -747,8 +770,12 @@ def main(argv=None):
                 if stopped():
                     break
                 if result == 0:
-                    previous = rev
-                    print("[Migration] Queue drained; waiting for a new local revision (24/7).", flush=True)
+                    saved = json.loads((progress_root(args) / rev / "report.json").read_text(encoding="utf8"))
+                    if saved.get("state") == "finished" or args.no_ai:
+                        previous = rev
+                        print("[Migration] Queue drained; waiting for a new local revision (24/7).", flush=True)
+                    else:
+                        print("[Migration] Repair queue retained; retry after backoff.", flush=True)
                 else:
                     print("[Migration] Pass failed; automatic retry after backoff.", flush=True)
             until = time.monotonic() + 60

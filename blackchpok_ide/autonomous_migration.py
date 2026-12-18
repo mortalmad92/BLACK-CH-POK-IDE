@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 
 REVIEW_ORDER = ("stub", "unsafe", "platform", "panic", "missing")
@@ -62,7 +63,7 @@ def prevent_sleep(enabled: bool) -> bool:
 
 class MigrationSession:
     """One supervisor, one model owner, cooperative stop, no automatic source edits."""
-    def __init__(self, checkout: Path, model: str, runtime, *, memory=None, online=None):
+    def __init__(self, checkout: Path, model: str, runtime, *, memory=None, online=None, cloud=None):
         self.checkout = checkout
         self.model = model
         self.runtime = runtime
@@ -77,6 +78,7 @@ class MigrationSession:
         self.progress = None
         self.memory = memory
         self.online = online
+        self.cloud = cloud
         self.reviewer = "local"
         self.thread = threading.Thread(target=self._run, name="rust-migration-supervisor", daemon=True)
 
@@ -86,7 +88,7 @@ class MigrationSession:
 
     def start(self):
         self.thread.start()
-        if self.memory is not None and self.online is not None:
+        if self.online is not None:
             threading.Thread(target=self._review, name="migration-review", daemon=True).start()
 
     def _review(self):
@@ -95,31 +97,44 @@ class MigrationSession:
 
         lock = getattr(self.memory, "_dream_api_lock", None)
         pool = getattr(self.memory, "_dream_api_pool", None)
-        if lock is None or pool is None:
-            return
         target = self.folder / "review.json"
+        gemini_after = 0.0
         while self.active and not self._stop.is_set():
-            if not cancelled() and lock.acquire(blocking=False):
-                try:
-                    answer, info = pool.consult("rust", "rust_review", should_stop=cancelled)
-                    order = review_order(answer)
-                    if not cancelled():
+            selected = None
+            if not cancelled():
+                if lock is not None and pool is not None and lock.acquire(blocking=False):
+                    try:
+                        answer, info = pool.consult("rust", "rust_review", should_stop=cancelled)
+                        selected = (review_order(answer), info, "Free AI")
+                    except Exception:
+                        pass
+                    finally:
+                        lock.release()
+                if selected is None and self.cloud is not None and not cancelled() and time.monotonic() >= gemini_after:
+                    try:
+                        from .web_ai import gemini_migration_review
+                        answer, info = gemini_migration_review(self.cloud(), should_stop=cancelled)
+                        selected = (review_order(answer), info, "Gemini")
+                    except Exception as exc:
+                        gemini_after = time.monotonic() + max(60, min(86400, getattr(exc, "retry_after", 0)))
+                if selected is not None and not cancelled():
+                    order, info, provider = selected
+                    try:
                         tmp = target.with_suffix(".tmp")
                         tmp.write_text(json.dumps({"order": order, "model": info["model"],
-                                                   "endpoint": info["endpoint"]}), encoding="utf8")
+                                                   "endpoint": info["endpoint"], "provider": provider,
+                                                   "expires_at": time.time() + 1200}), encoding="utf8")
                         tmp.replace(target)
-                        self.reviewer = "Free AI"
-                except Exception:
-                    self.reviewer = "local"
-                finally:
-                    lock.release()
-            if cancelled() or self.reviewer == "local":
+                        self.reviewer = provider
+                    except (OSError, KeyError, ValueError):
+                        selected = None
+            if selected is None or cancelled():
                 self.reviewer = "local"
                 try:
                     target.unlink(missing_ok=True)
                 except OSError:
                     pass
-            if self._stop.wait(900):
+            if self._stop.wait(900 if selected is not None else 60):
                 break
 
     def request_stop(self):
