@@ -188,3 +188,11 @@ within the acquisition call, and a failed fetch leaves no published bundle.
 A provider Retry-After is not bypassed. The existing approved image remains
 unchanged. No real dependency set or independent review pin is shipped by
 this change.
+
+
+The preparation receipt also pins the complete generated context inventory
+(including Dockerfile, harness and wheel lock). Build verifies the in-process
+pin before contacting the daemon, again immediately before build and after
+build before smoke. Extra or changed files invalidate it. This detects
+ordinary local mutation, not a hostile concurrent writer; keep the context
+in an operator-controlled directory.

@@ -1724,8 +1724,9 @@ class ProvisionImageSmokeTests(unittest.TestCase):
         base = "example/base@sha256:" + "a"*64
         with tempfile.TemporaryDirectory() as tmp, \
              patch.object(provision, "docker_command", return_value=(["docker"], "unix:///var/run/docker.sock", {})), \
-             patch.object(provision.subprocess, "run") as run:
-            context = Path(tmp)
+             patch.object(provision.subprocess, "run") as run, \
+             patch.object(provision, "verify_prepared_context"):
+            context = Path(tmp).resolve()
             raw = json.dumps({"base": base}).encode()
             (context / "bundle.json").write_bytes(raw)
             run.return_value.stdout = json.dumps([{"RepoDigests": [base], "Os": "linux",
@@ -1844,3 +1845,33 @@ class PinnedDependencyAcquisitionTests(unittest.TestCase):
             self.assertFalse(path.exists())
             self.assertEqual(provision.fetch_pinned(url, provision.digest(b"abc"), path, "wheel"), 3)
             self.assertEqual(path.read_bytes(), b"abc")
+
+
+class PreparedContextIntegrityTests(unittest.TestCase):
+    def test_mutated_dockerfile_or_extra_payload_is_rejected_before_daemon(self):
+        from tools import rust_migration_provision as provision
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            bundle = root / "bundle"
+            (bundle / "notices").mkdir(parents=True)
+            (bundle / "bin").mkdir()
+            files = {"notices/LICENSE": b"fixture", "bin/depyler": b"inert"}
+            for name, data in files.items():
+                (bundle / name).write_bytes(data)
+            raw = json.dumps({"version": 1, "base": "example/base@sha256:"+"a"*64,
+                "files": {name: provision.digest(data) for name, data in files.items()}}).encode()
+            (bundle / "bundle.json").write_bytes(raw)
+            context = root / "context"
+            receipt = provision.prepare_context(bundle, provision.digest(raw), context)
+            provision.verify_prepared_context(context, receipt)
+            original = (context / "Dockerfile").read_bytes()
+            (context / "Dockerfile").write_bytes(original+b"\n# changed\n")
+            with patch.object(provision, "docker_command", return_value=(["docker"], "local", {})), \
+                 patch.object(provision.subprocess, "run") as run:
+                with self.assertRaises(ValueError):
+                    provision.build_prepared_image("docker", context, receipt)
+                run.assert_not_called()
+            (context / "Dockerfile").write_bytes(original)
+            (context / ".dockerignore").write_text("*", encoding="ascii")
+            with self.assertRaises(ValueError):
+                provision.verify_prepared_context(context, receipt)

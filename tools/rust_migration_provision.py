@@ -286,6 +286,8 @@ def acquire_bundle(plan, plan_sha256, output):
                 raise ValueError("Invalid locked packages")
             (stage / "rust-deps/vendor").mkdir()
             for package in packages:
+                if not isinstance(package, dict):
+                    raise ValueError("Invalid locked package")
                 if "source" not in package:
                     continue
                 name, version, checksum = (package.get(k) for k in ("name", "version", "checksum"))
@@ -402,6 +404,39 @@ def cargo_digest(root):
     return digest(len(manifest).to_bytes(8, "big") + manifest + lock)
 
 
+def context_digest(root):
+    """Bind both downloaded bytes and generated build instructions."""
+    root = Path(root)
+    if root.resolve(strict=True) != root or not root.is_dir():
+        raise ValueError("Redirected build context")
+    inventory = {}
+    seen = set()
+    total = 0
+    for path in sorted(root.rglob("*")):
+        if path.resolve(strict=True) != path or path.is_symlink():
+            raise ValueError("Redirected context entry")
+        if path.is_dir():
+            continue
+        name = path.relative_to(root).as_posix()
+        if name == "preparation.json":
+            continue
+        if name.casefold() in seen or len(seen) >= 100010:
+            raise ValueError("Invalid context inventory")
+        seen.add(name.casefold())
+        data = read_file(path, root, LIMIT + 16*1024*1024-total)
+        total += len(data)
+        inventory[name] = digest(data)
+    return digest(json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode("utf8"))
+
+
+def verify_prepared_context(root, preparation):
+    if not isinstance(preparation, dict) or not isinstance(preparation.get("context_sha256"), str):
+        raise ValueError("Missing in-process context pin")
+    saved = unique_json(read_file(root / "preparation.json", root, 64*1024))
+    if saved != preparation or context_digest(root) != preparation["context_sha256"]:
+        raise ValueError("Prepared context changed")
+
+
 def prepare_context(bundle, manifest_sha256, output):
     if not isinstance(manifest_sha256, str) or not HEX.fullmatch(manifest_sha256):
         raise ValueError("Explicit manifest SHA-256 required")
@@ -484,6 +519,7 @@ def prepare_context(bundle, manifest_sha256, output):
                    "wheels": len(wheel_names), "depyler": "bin/depyler" in files,
                    "py2many": any(PurePosixPath(name).name.lower().startswith("py2many-") for name in wheel_names),
                    "state": "prepared-not-built-not-approved"}
+        receipt["context_sha256"] = context_digest(stage)
         (stage / "preparation.json").write_text(json.dumps(receipt, indent=2)+"\n", encoding="utf8")
         if output.exists() or output.is_symlink():
             raise ValueError("Output already exists")
@@ -586,8 +622,9 @@ def build_prepared_image(executable, context, preparation):
     steps, not the daemon itself; the operator owns daemon/network trust.
     """
     prefix, _, env = docker_command(executable)
-    context = Path(context).resolve(strict=True)
-    spec = json.loads((context / "bundle.json").read_bytes())
+    context = Path(context).absolute()
+    verify_prepared_context(context, preparation)
+    spec = unique_json(read_file(context / "bundle.json", context, 8*1024*1024))
     if digest((context / "bundle.json").read_bytes()) != preparation["manifest_sha256"]:
         raise ValueError("Prepared manifest changed")
     base = spec["base"]
@@ -609,10 +646,12 @@ def build_prepared_image(executable, context, preparation):
     # No user-controlled Dockerfile flags, tags, mounts or build arguments.
     with tempfile.TemporaryDirectory(prefix=".guardian-build-", dir=context.parent) as tmp:
         iid = Path(tmp) / "image-id"
+        verify_prepared_context(context, preparation)
         subprocess.run(prefix + ["build", "--network=none", "--pull=false", "--force-rm",
                                  "--iidfile", str(iid), str(context)], env=env, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900, check=True)
         image = iid.read_text(encoding="ascii").strip()
+    verify_prepared_context(context, preparation)
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", image) or inspect(image).get("Id") != image:
         raise ValueError("Built image identity mismatch")
     return smoke_image(executable, image, preparation)
