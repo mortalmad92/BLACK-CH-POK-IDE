@@ -69,6 +69,37 @@ def run_snapshot(data):
         return 0
 
 
+def machine_suggestions(diagnostic, path, source):
+    """Collect complete machine-applicable groups from error diagnostics only."""
+    if diagnostic.get("level") != "error":
+        return []
+    result = []
+    for child in [diagnostic] + diagnostic.get("children", [])[:32]:
+        if not isinstance(child, dict):
+            continue
+        spans = [span for span in child.get("spans", []) if isinstance(span, dict)
+                 and span.get("suggested_replacement") is not None]
+        if not 1 <= len(spans) <= 8:
+            continue
+        group = []
+        for span in spans:
+            start, end = span.get("byte_start"), span.get("byte_end")
+            replacement = span.get("suggested_replacement")
+            if (span.get("suggestion_applicability") != "MachineApplicable"
+                    or span.get("file_name") != str(path) or span.get("expansion") is not None
+                    or type(start) is not int or type(end) is not int
+                    or not 0 <= start <= end <= len(source)
+                    or type(replacement) is not str or len(replacement.encode("utf8")) > 256
+                    or "\r" in replacement or "\x00" in replacement):
+                break
+            group.append({"start": start, "end": end, "replacement": replacement})
+        if len(group) == len(spans) and group not in result:
+            result.append(group)
+        if len(result) >= 4:
+            break
+    return result
+
+
 def run_rust_metadata(data):
     """Fixed dependency-free compiler invocation; no linking or execution."""
     import hashlib
@@ -78,7 +109,7 @@ def run_rust_metadata(data):
     if not source or len(source) > 64 * 1024:
         return 2
     receipt = {"protocol": "rust-metadata-v1", "sha256": hashlib.sha256(source).hexdigest(),
-               "compiler": "1.85.1", "state": "blocked", "codes": [], "locations": []}
+               "compiler": "1.85.1", "state": "blocked", "codes": [], "locations": [], "suggestions": []}
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         root = Path(directory)
         path = root / "candidate.rs"
@@ -111,6 +142,10 @@ def run_rust_metadata(data):
                         typed = isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code)
                         if typed:
                             codes.add(code)
+                        if len(receipt["suggestions"]) < 4:
+                            for group in machine_suggestions(diagnostic, path, source):
+                                if group not in receipt["suggestions"] and len(receipt["suggestions"]) < 4:
+                                    receipt["suggestions"].append(group)
                         for span in diagnostic.get("spans", []):
                             if len(receipt["locations"]) >= 16:
                                 break
@@ -126,6 +161,8 @@ def run_rust_metadata(data):
                     except (ValueError, TypeError, AttributeError):
                         pass
                 receipt["codes"] = sorted(codes)[:32]
+                if receipt["state"] != "failed" or len(json.dumps(receipt["suggestions"])) > 6000:
+                    receipt["suggestions"] = []
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     sys.stdout.write(json.dumps(receipt))
@@ -297,11 +334,18 @@ def run_precompiled_cargo(source, pin, directory, receipt):
                 code = (row.get("code") or {}).get("code")
                 if row.get("level") == "error" and isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code):
                     codes.add(code)
+                groups = receipt.setdefault("suggestions", [])
+                if len(groups) < 4:
+                    for group in machine_suggestions(row, candidate, source):
+                        if group not in groups and len(groups) < 4:
+                            groups.append(group)
             except (ValueError, TypeError, AttributeError):
                 pass
         receipt["state"] = ("compiled" if result.returncode == 0 and (root / "candidate.rmeta").is_file()
                             else "failed" if result.returncode > 0 else "blocked")
         receipt["codes"] = sorted(codes)[:32]
+        if receipt["state"] != "failed" or len(json.dumps(receipt.get("suggestions", []))) > 6000:
+            receipt["suggestions"] = []
 
 
 def run_cargo_check(data):

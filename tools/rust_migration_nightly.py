@@ -1063,6 +1063,64 @@ def repair_location_evidence(metadata, dependency_codes):
     return {"codes": dependency_codes, "locations": retained}
 
 
+def machine_repair_parts(parts, group):
+    """Apply one whole suggestion group to exact UTF-8 parts, never separators."""
+    raw_parts = [part.encode("utf8") for part in parts]
+    edits = [[] for _ in parts]
+    start = 0
+    for index, raw in enumerate(raw_parts):
+        end = start + len(raw)
+        for row in group:
+            if start <= row["start"] <= row["end"] <= end:
+                edits[index].append(dict(row, start=row["start"]-start, end=row["end"]-start))
+        start = end + 2
+    if sum(map(len, edits)) != len(group):
+        return None
+    result = []
+    for raw, rows in zip(raw_parts, edits):
+        for row in reversed(rows):
+            raw = raw[:row["start"]] + row["replacement"].encode("utf8") + raw[row["end"]:]
+        result.append(raw.decode("utf8"))
+    return result if result != parts else None
+
+
+def compiler_machine_trial(item, source, snippets, parts, deadline):
+    """Try compiler-supplied edits before asking a model; no source writes."""
+    from blackchpok_ide import guardian_sandbox as sandbox
+    old = "\n\n".join(parts)
+    raw = old.encode("utf8")
+    receipt = current_dependency_receipt(item) or item.get("compile_receipt", {})
+    if (receipt.get("state") != "failed" or receipt.get("sha256") != hashlib.sha256(raw).hexdigest()
+            or receipt.get("compiler") != "1.85.1" or receipt.get("image") != sandbox._CONFIG[1]
+            or not sandbox._CONFIG[1]):
+        return None
+    groups = sandbox.rust_machine_suggestions(receipt.get("suggestions"), raw)
+    for group in groups:
+        if stopped() or time.monotonic() >= deadline:
+            return None
+        patched = machine_repair_parts(parts, group)
+        if patched is None:
+            continue
+        reviewed = [draft_review(snippet, code) for snippet, code in zip(snippets, patched)]
+        if any(findings or clean != code for (clean, findings, _), code in zip(reviewed, patched)):
+            continue
+        combined = "\n\n".join(patched)
+        if bounded_expression_comparison(source, combined)["state"] == "failed":
+            continue
+        check = sandbox.compile_rust_snapshot(combined, stop=lambda: stopped() or time.monotonic() >= deadline)
+        if exact_metadata_receipt(check, combined) and check["state"] == "compiled":
+            return patched, reviewed, check
+        if check.get("state") in ("blocked", "cancelled"):
+            return None
+        if (receipt.get("target") == "linux-cargo-container" and exact_metadata_receipt(check, combined)
+                and check.get("state") == "failed"):
+            cargo = sandbox.check_cargo_snapshot(combined, stop=lambda: stopped() or time.monotonic() >= deadline)
+            candidate = dict(item, module_sha256=check["sha256"], compile_receipt=check, cargo_receipt=cargo)
+            if dependency_candidate_ready(candidate):
+                return patched, reviewed, check
+    return None
+
+
 def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, sweep, *, mesh=None, raw=None):
     """Bounded trial; archive the previous draft before retaining any improvement."""
     receipt = item.get("compile_receipt", {})
@@ -1115,6 +1173,13 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
             except (OSError, ValueError, UnicodeError):
                 focus.clear()
                 preserved.clear()
+        machine = (compiler_machine_trial(item, source, parts, prior_parts, deadline)
+                   if not functional_failed and "\n\n".join(prior_parts) == old else None)
+        if machine is not None:
+            prior_parts, reviews, machine_receipt = machine
+            preserved = {index: (body, reviews[index-1][2]) for index, body in enumerate(prior_parts, 1)}
+            focus.clear()
+            event("local", "compiler_machine_repair", file=safe_label(item.get("path")), state="verified-trial")
         if focus:
             item["focused_repair_sha256"] = receipt["sha256"]
             item["compiler_repair_focus"] = sorted(focus)
@@ -1159,8 +1224,16 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
             for key in context_keys:
                 item[key] = baseline[key] + candidate.get(key, 0)
             checkpoint()
-        translate_module(local, candidate, trial, source, deadline, trial_progress,
-                         mesh=mesh, raw=raw)
+        if machine is None:
+            translate_module(local, candidate, trial, source, deadline, trial_progress,
+                             mesh=mesh, raw=raw)
+        else:
+            combined = "\n\n".join(prior_parts)
+            candidate.update(ai_status="review_only", parts=len(parts), part=len(parts),
+                             producer="rustc-machine", findings=[], accepted=False)
+            candidate["module_sha256"] = write_verified_rust(trial / "module.rs.txt", combined)
+            check_module_metadata(candidate, trial, combined, deadline, trial_receipt=machine_receipt)
+            quality_lock(candidate, trial, source, combined)
         for key in context_keys:
             item[key] = baseline[key] + candidate.get(key, 0)
         atomic_json(archive / "trial-report.json", candidate)

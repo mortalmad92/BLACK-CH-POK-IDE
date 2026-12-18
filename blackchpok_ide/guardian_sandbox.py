@@ -625,6 +625,42 @@ def rust_diagnostic_locations(value):
     return result
 
 
+def rust_machine_suggestions(value, source):
+    """Validate a bounded local patch receipt without applying or executing it."""
+    if type(value) is not list or not 1 <= len(value) <= 4:
+        return []
+    result = []
+    for group in value:
+        if type(group) is not list or not 1 <= len(group) <= 8:
+            continue
+        checked = []
+        for row in group:
+            if type(row) is not dict or set(row) != {"start", "end", "replacement"}:
+                break
+            start, end, replacement = row["start"], row["end"], row["replacement"]
+            if (type(start) is not int or type(end) is not int
+                    or not 0 <= start <= end <= len(source)
+                    or type(replacement) is not str or "\r" in replacement or "\x00" in replacement):
+                break
+            try:
+                if len(replacement.encode("utf8")) > 256:
+                    break
+                source[:start].decode("utf8")
+                source[:end].decode("utf8")
+            except UnicodeError:
+                break
+            checked.append(dict(row))
+        if len(checked) != len(group):
+            continue
+        checked.sort(key=lambda row: (row["start"], row["end"]))
+        if any(left["end"] > right["start"] or left["start"] == right["start"]
+               for left, right in zip(checked, checked[1:])):
+            continue
+        if checked not in result:
+            result.append(checked)
+    return result
+
+
 # Cache negative compiler evidence only, never successful acceptance.
 _RUST_FAILURE_CACHE = OrderedDict()
 _RUST_FAILURE_LOCK = Lock()
@@ -685,6 +721,8 @@ def compile_rust_snapshot(source, *, stop=None):
                         locations=rust_diagnostic_locations(data.get("locations", [])),
                         compiler="1.85.1", image=_CONFIG[1],
                         reason="compiler-" + data["state"])
+        if verified["state"] == "failed" and "suggestions" in data:
+            verified["suggestions"] = rust_machine_suggestions(data["suggestions"], raw)
         if verified["state"] == "failed" and (verified["codes"] or verified["locations"]):
             with _RUST_FAILURE_LOCK:
                 _RUST_FAILURE_CACHE[cache_key] = deepcopy(verified)
@@ -800,6 +838,8 @@ def check_cargo_snapshot(source, *, stop=None):
             return dict(receipt, reason="invalid-sandbox-receipt")
         verified = dict(receipt, state=data["state"], codes=data["codes"], compiler="1.85.1",
                         reason="cargo-"+data["state"])
+        if verified["state"] == "failed" and "suggestions" in data:
+            verified["suggestions"] = rust_machine_suggestions(data["suggestions"], raw)
         if verified["state"] == "failed" and verified["codes"]:
             with _RUST_FAILURE_LOCK:
                 _RUST_FAILURE_CACHE[cache_key] = deepcopy(verified)

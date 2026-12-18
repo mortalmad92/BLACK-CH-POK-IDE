@@ -1497,6 +1497,47 @@ class MigrationEfficiencyTests(unittest.TestCase):
 
 
 class FocusedCompilerRepairTests(unittest.TestCase):
+    def test_machine_suggestions_require_full_group_and_utf8_boundaries(self):
+        from tools.guardian_sandbox.guardian_harness import machine_suggestions
+        from blackchpok_ide.guardian_sandbox import rust_machine_suggestions
+        source = "é abc".encode()
+        span = {"file_name": "candidate.rs", "byte_start": 3, "byte_end": 4,
+                "suggested_replacement": "z", "suggestion_applicability": "MachineApplicable"}
+        diag = {"level": "error", "children": [{"spans": [span]}]}
+        groups = machine_suggestions(diag, "candidate.rs", source)
+        self.assertEqual(groups, [[{"start": 3, "end": 4, "replacement": "z"}]])
+        self.assertEqual(rust_machine_suggestions(groups, source), groups)
+        self.assertEqual(rust_machine_suggestions([[dict(groups[0][0], start=1)]], source), [])
+        diag["children"][0]["spans"].append(dict(span, suggestion_applicability="MaybeIncorrect"))
+        self.assertEqual(machine_suggestions(diag, "candidate.rs", source), [])
+
+    def test_machine_repair_never_edits_part_separator(self):
+        self.assertEqual(nightly.machine_repair_parts(["é", "abc"],
+            [{"start": 4, "end": 5, "replacement": "z"}]), ["é", "zbc"])
+        self.assertIsNone(nightly.machine_repair_parts(["é", "abc"],
+            [{"start": 2, "end": 4, "replacement": ""}]))
+
+    def test_machine_trial_compiles_exact_patch_before_retaining(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        old = "fn f() -> i64 { 1 }"
+        fixed = old.replace("i64", "i32")
+        image = "sha256:" + "a"*64
+        receipt = {"state": "failed", "sha256": hashlib.sha256(old.encode()).hexdigest(),
+                   "compiler": "1.85.1", "image": image, "target": "linux-container",
+                   "suggestions": [[{"start": old.index("i64"), "end": old.index("i64")+3, "replacement": "i32"}]]}
+        success = dict(receipt, state="compiled", sha256=hashlib.sha256(fixed.encode()).hexdigest())
+        with patch.object(sandbox, "_CONFIG", ("docker", image, "1")), \
+                patch.object(sandbox, "cargo_profile", return_value=None), \
+                patch.object(sandbox, "compile_rust_snapshot", return_value=success) as compiler:
+            result = nightly.compiler_machine_trial({"compile_receipt": receipt},
+                "def f(): return 1", ["def f(): return 1"], [old], float("inf"))
+            self.assertEqual(result[0], [fixed])
+            self.assertEqual(compiler.call_args.args[0], fixed)
+            success["sha256"] = "b"*64
+            self.assertIsNone(nightly.compiler_machine_trial({"compile_receipt": receipt},
+                "def f(): return 1", ["def f(): return 1"], [old], float("inf")))
+
     def test_dependency_feedback_uses_only_shared_metadata_locations(self):
         meta = {"codes": ["E0432", "E0308"], "locations": [
             {"code": "E0432", "line": 1, "column": 1},
