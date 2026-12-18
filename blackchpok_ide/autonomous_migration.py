@@ -25,6 +25,63 @@ def review_order(answer):
     return order
 
 
+MIGRATION_MEMORY_SOURCE = "rust-migration-evidence-v1"
+MIGRATION_EVIDENCE = re.compile(
+    r"Rust migration evidence v1 ([A-Za-z0-9_./-]{1,180}\.py) "
+    r"source=([0-9a-f]{64}) rust=([0-9a-f]{64}) "
+    r"metadata=(compiled|failed) functional=(passed|failed|not-covered|unknown) "
+    r"codes=(-|E[0-9]{4}(?:,E[0-9]{4}){0,7})")
+
+
+def parse_migration_evidence(value):
+    if not isinstance(value, str) or len(value) > 512:
+        return None
+    match = MIGRATION_EVIDENCE.fullmatch(value)
+    if not match or any(p in ("", ".", "..") for p in match[1].split("/")):
+        return None
+    if match[4] == "failed" and match[5] != "unknown":
+        return None
+    return match.groups()
+
+
+def read_migration_exchange(path):
+    if path.is_symlink() or path.resolve() != path or not path.is_file():
+        return []
+    with path.open("rb") as stream:
+        raw = stream.read(256*1024 + 1)
+    if len(raw) > 256*1024:
+        return []
+    data = json.loads(raw)
+    if not isinstance(data, list):
+        return []
+    return list(dict.fromkeys(row for row in data[:512] if parse_migration_evidence(row)))
+
+
+def recall_migration_evidence(service):
+    """Only typed migration observations from the same memory namespace.
+
+    Never expose ordinary chat memory, model instructions, or source bodies.
+    """
+    if not callable(getattr(service, "search", None)):
+        return []
+    try:
+        result = service.search("Rust migration evidence v1", limit=24, task="rust-migration")
+    except TypeError:
+        result = service.search("Rust migration evidence v1", limit=24)
+    hits = result.get("hits", []) if isinstance(result, dict) else result
+    if not isinstance(hits, list):
+        return []
+    rows = []
+    for hit in hits[:24]:
+        if not isinstance(hit, dict):
+            continue
+        row = hit.get("memory", hit)
+        if (isinstance(row, dict) and row.get("source") == MIGRATION_MEMORY_SOURCE
+                and row.get("kind") == "fact" and parse_migration_evidence(row.get("content"))):
+            rows.append(row["content"])
+    return list(dict.fromkeys(rows))
+
+
 def audit_staged_outputs(report, staging):
     """Read actual bounded artifacts, never infer saved code from status flags.
 
@@ -145,6 +202,13 @@ def queue_progress(report, *, audit=None):
     current_priority = 0
     for item in items:
         status = item.get("ai_status")
+        if item.get("compiler_repair_result") == "running":
+            current_priority = 3
+            current = item["path"] + " · compiler repair"
+            if item.get("repair_part"):
+                current += f" · {item['repair_part']}/{item.get('parts', 1)}"
+            if item.get("repair_attempt"):
+                current += f" · ↻ {item['repair_attempt']}"
         if item["status"] == "compiled_candidate":
             compiled += 1
         elif status == "review_only":
@@ -172,6 +236,9 @@ def queue_progress(report, *, audit=None):
     result = dict(total=total, done=done, compiled=compiled, drafts=drafts,
                   failed=failed, current=current, percent=100 * done // total if total else 0)
     if report.get("unit") == "file":
+        result.update(context_rag_hits=sum(x.get("context_rag_hits", 0) for x in items),
+                      context_memory_hits=sum(x.get("context_memory_hits", 0) for x in items),
+                      context_dependency_hits=sum(x.get("context_dependency_hits", 0) for x in items))
         checks = [x.get("compile_receipt", {}).get("state") for x in items]
         if "sweep_round" in report:
             sweep = report["sweep_round"]
@@ -232,6 +299,8 @@ class MigrationSession:
         self.monitor = MigrationMonitor(self.log_path)
         self.model_activity = self.monitor.snapshot()
         self.memory = memory
+        self.memory_records = 0
+        self.memory_recalled = 0
         self.online = online
         self.cloud = cloud
         self.reviewer = "local"
@@ -243,8 +312,42 @@ class MigrationSession:
 
     def start(self):
         self.thread.start()
+        if self.memory is not None:
+            threading.Thread(target=self._migration_memory_loop, name="migration-memory", daemon=True).start()
         if self.online is not None:
             threading.Thread(target=self._review, name="migration-review", daemon=True).start()
+
+    def _migration_memory_loop(self):
+        """The IDE remains the sole owner of its existing memory service."""
+        from .memory_bridge import MemoryBridge
+        from tools.rust_migration_nightly import atomic_json
+        bridge = MemoryBridge(self.memory)
+        seen = set()
+        next_recall = 0.0
+        while self.active and not self._stop.is_set():
+            try:
+                if bridge.ready():
+                    evidence = read_migration_exchange(self.folder / "migration-evidence.json")
+                    for row in evidence:
+                        if row in seen or self._stop.is_set():
+                            continue
+                        path, *_ = parse_migration_evidence(row)
+                        if bridge.remember_fact(row, kind="fact", source=MIGRATION_MEMORY_SOURCE,
+                                                task="rust-migration", files=[path], confidence=1.0):
+                            seen.add(row)
+                            self.memory_records += 1
+                        if len(seen) > 4096:
+                            seen.clear()
+                    if time.monotonic() >= next_recall and not self._stop.is_set():
+                        next_recall = time.monotonic() + 30
+                        recalled = recall_migration_evidence(self.memory)
+                        atomic_json(self.folder / "migration-memory.json", recalled)
+                        self.memory_recalled = len(recalled)
+            except Exception:
+                # Neither memory latency nor storage errors own the worker lease.
+                next_recall = time.monotonic() + 30
+            if self._stop.wait(5):
+                break
 
     def _write_review_event(self, provider, phase, **fields):
         import time
@@ -417,6 +520,7 @@ class MigrationSession:
                     and 0 <= data["done"] <= data["total"]
                     and all(type(data.get(k)) is int and data[k] >= 0
                             for k in ("compiled", "drafts", "failed"))):
+                data.update(memory_records=self.memory_records, memory_recalled=self.memory_recalled)
                 self.progress = data
         except Exception:
             # Keep the last good progress snapshot during atomic replacement.

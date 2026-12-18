@@ -111,6 +111,11 @@ class MigrationProgress(tk.Frame):
             summary += "\n" + i18n.tr("rust.compile_stats", **data)
             if "quality_locked" in data:
                 summary += "\n" + i18n.tr("rust.quality_stats", **data)
+            if "context_rag_hits" in data:
+                summary += "\n" + i18n.tr("rust.migration_context",
+                    rag=data.get("context_rag_hits", 0), deps=data.get("context_dependency_hits", 0),
+                    recall=data.get("context_memory_hits", 0), stored=data.get("memory_records", 0),
+                    remembered=data.get("memory_recalled", 0))
             summary += "\n" + i18n.tr("rust.point_stats", count=data.get("point_repairs", 0),
                                          blocked=data.get("isolation_blocked", 0))
         self.staging_path = (data or {}).get("staging_path", "")

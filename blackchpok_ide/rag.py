@@ -241,7 +241,7 @@ class RagService:
             return f"Помилка видалення з індексу: {type(exc).__name__}: {exc}"
 
     # ── пошук ──────────────────────────────────────────────────────────────
-    def search(self, query: str, *, top_k: int = 8, path_prefix: str = "") -> RagAnswer:
+    def search(self, query: str, *, top_k: int = 8, path_prefix: str = "", semantic: bool = True) -> RagAnswer:
         """Пошук фрагментів у проіндексованому проєкті."""
         clean = (query or "").strip()
         if not clean:
@@ -250,7 +250,8 @@ class RagService:
         if engine is None:
             return RagAnswer(error=self._error or "Рушій RAG недоступний.")
         try:
-            raw_text = engine.search(clean, top_k=top_k, path_prefix=path_prefix)
+            kwargs = {} if semantic else {"semantic": False}
+            raw_text = engine.search(clean, top_k=top_k, path_prefix=path_prefix, **kwargs)
             # Project file retrieval is not a cross-chat memory API.
             # NEUROMESH is queried separately by the agent's governed bridge.
             # Never append global plaintext/JSON to the structured result.

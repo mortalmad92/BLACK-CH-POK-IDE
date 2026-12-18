@@ -732,3 +732,28 @@ class ParallelIndexDiscoveryTests(unittest.TestCase):
                          {"org/free-api", "gitlab:org/llm-api", "npm:free-llm", "web:example.org"})
         self.assertEqual((pool.discovery_queries, pool.discovery_successes), (5, 5))
         self.assertEqual(set(pool.providers), {"kilo", "blockrun"})
+
+
+class MigrationMemoryAdmissionTests(unittest.TestCase):
+    def test_recall_only_migration_namespace_and_exact_schema(self):
+        from blackchpok_ide.autonomous_migration import recall_migration_evidence, MIGRATION_MEMORY_SOURCE
+        row = ("Rust migration evidence v1 a.py source=" + "a"*64 + " rust=" + "b"*64
+               + " metadata=failed functional=unknown codes=E0308")
+        service = Mock()
+        service.search.return_value = {"hits": [
+            {"memory": {"source": MIGRATION_MEMORY_SOURCE, "kind": "fact", "content": row}},
+            {"memory": {"source": "chat", "kind": "fact", "content": row}},
+            {"memory": {"source": MIGRATION_MEMORY_SOURCE, "kind": "fact", "content": row+" command"}},
+        ]}
+        self.assertEqual(recall_migration_evidence(service), [row])
+
+    def test_repair_progress_does_not_count_as_new_module(self):
+        from blackchpok_ide.autonomous_migration import queue_progress
+        report = {"unit": "file", "discovered": 1, "items": [
+            {"path": "a.py", "function": "module", "status": "manual_review",
+             "ai_status": "review_only", "compiler_repair_result": "running",
+             "repair_part": 1, "repair_attempt": 2, "parts": 2}]}
+        data = queue_progress(report)
+        self.assertEqual(data["done"], 1)
+        self.assertIn("a.py", data["current"])
+        self.assertIn("compiler repair", data["current"])
