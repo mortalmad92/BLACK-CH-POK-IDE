@@ -168,6 +168,90 @@ def integer_candidates(read, paths):
     return tasks
 
 
+def pinned_import_targets(path, tree):
+    """Resolve static module names only; never import or execute Python."""
+    imports = []
+    package = path.split("/")[:-1]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                if node.level > len(package):
+                    continue
+                prefix = package[:len(package)-node.level+1]
+            else:
+                prefix = []
+            module = prefix + (node.module.split(".") if node.module else [])
+            for alias in node.names:
+                if node.module:
+                    imports.append(("/".join(module)+".py", alias.name))
+                    imports.append(("/".join(module)+"/__init__.py", alias.name))
+                if not node.module:
+                    imports.append(("/".join(module+[alias.name])+".py", ""))
+                    imports.append(("/".join(module+[alias.name])+"/__init__.py", ""))
+                elif alias.name.isidentifier():
+                    imports.append(("/".join(module+[alias.name])+".py", ""))
+                    imports.append(("/".join(module+[alias.name])+"/__init__.py", ""))
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.append((alias.name.replace(".", "/")+".py", ""))
+                imports.append((alias.name.replace(".", "/")+"/__init__.py", ""))
+    return list(dict.fromkeys(imports))
+
+
+def dependency_order(tasks):
+    """Prefer pinned dependencies before consumers; break static cycles deterministically.
+
+    This is scheduling advice, not proof of Rust linkage or module acceptance.
+    Conditional imports can introduce conservative edges; dynamic imports are
+    not inferred. All tasks remain eligible even when a cycle exists.
+    """
+    import heapq
+    rows = {row[0]: row for row in tasks}
+    def key(path):
+        return (not path.startswith("blackchpok_ide/"), len(rows[path][1]), path)
+    dependencies = {}
+    dependents = {path: set() for path in rows}
+    for path, _, source in tasks:
+        deps = set()
+        if len(source) <= 512*1024:
+            try:
+                tree = ast.parse(source)
+                deps = {dep for dep, _ in pinned_import_targets(path, tree)
+                        if dep in rows and dep != path}
+            except (SyntaxError, ValueError, RecursionError):
+                pass
+        dependencies[path] = deps
+        for dep in deps:
+            dependents[dep].add(path)
+    ready = [key(path) for path, deps in dependencies.items() if not deps]
+    heapq.heapify(ready)
+    remaining = set(rows)
+    ordered = []
+    while remaining:
+        if ready:
+            path = heapq.heappop(ready)[2]
+            if path not in remaining:
+                continue
+        else:
+            # Every remaining node has an unresolved dependency. Follow an
+            # edge until an actual cycle is found; never discard a consumer.
+            chain, positions = [], {}
+            path = min(remaining, key=key)
+            while path not in positions:
+                positions[path] = len(chain)
+                chain.append(path)
+                path = min(dependencies[path], key=key)
+            path = min(chain[positions[path]:], key=key)
+        remaining.remove(path)
+        ordered.append(rows[path])
+        for consumer in dependents[path]:
+            if consumer in remaining:
+                dependencies[consumer].discard(path)
+                if not dependencies[consumer]:
+                    heapq.heappush(ready, key(consumer))
+    return ordered
+
+
 def discover(read, revision):
     tasks = []
     for path in python_sources(revision):
@@ -175,7 +259,7 @@ def discover(read, revision):
             break
         raw = read(path)
         tasks.append((path, raw, raw.decode("utf-8-sig", errors="replace")))
-    return sorted(tasks, key=lambda t: (not t[0].startswith("blackchpok_ide/"), len(t[1]), t[0]))
+    return dependency_order(tasks)
 
 
 def write_verified_rust(path, source):
@@ -1880,31 +1964,7 @@ class MigrationContext:
             tree = ast.parse(source)
         except (SyntaxError, ValueError, RecursionError):
             return []
-        imports = []
-        package = path.split("/")[:-1]
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                if node.level:
-                    if node.level > len(package):
-                        continue
-                    prefix = package[:len(package)-node.level+1]
-                else:
-                    prefix = []
-                module = prefix + (node.module.split(".") if node.module else [])
-                for alias in node.names:
-                    if node.module:
-                        imports.append(("/".join(module)+".py", alias.name))
-                        imports.append(("/".join(module)+"/__init__.py", alias.name))
-                    if not node.module:
-                        imports.append(("/".join(module+[alias.name])+".py", ""))
-                        imports.append(("/".join(module+[alias.name])+"/__init__.py", ""))
-                    elif alias.name.isidentifier():
-                        imports.append(("/".join(module+[alias.name])+".py", ""))
-                        imports.append(("/".join(module+[alias.name])+"/__init__.py", ""))
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    imports.append((alias.name.replace(".", "/")+".py", ""))
-                    imports.append((alias.name.replace(".", "/")+"/__init__.py", ""))
+        imports = pinned_import_targets(path, tree)
         from blackchpok_ide import secrets
         for dep, name in dict.fromkeys(imports):
             if dep == path or SENSITIVE_PATH.search(dep) or dep not in self.sources:
@@ -2014,8 +2074,12 @@ class MigrationContext:
                 print("[Migration] Memory retrieval unavailable: " + type(exc).__name__, flush=True)
         hints = migration_crate_hints(self.sources.get(path, snippet))
         if hints:
-            blocks.append("Potential Rust library equivalents (advisory only; current isolated "
-                          "rustc gate is std-only; use explicit typed boundaries for unavailable crates): "
+            from blackchpok_ide.guardian_sandbox import cargo_profile
+            boundary = ("A pinned Cargo profile is configured; only its approved crates are available. "
+                        "The separate std-only gate cannot establish external linkage."
+                        if cargo_profile() else "The current isolated rustc gate is std-only.")
+            blocks.append("Potential Rust library equivalents (advisory only). " + boundary
+                          + " Use explicit typed boundaries for unavailable crates; never invent dependencies: "
                           + "; ".join(hints))
             stats["context_dependency_hits"] += len(hints)
         # The shipped reference works even before any successful repair exists.

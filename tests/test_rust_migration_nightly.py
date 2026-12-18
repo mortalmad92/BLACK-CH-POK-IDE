@@ -1220,6 +1220,21 @@ class DuplicateMigrationCandidateTests(unittest.TestCase):
 
 
 class MigrationContextTests(unittest.TestCase):
+    def test_dependency_order_prefers_provider_and_preserves_cycles(self):
+        sources = {"blackchpok_ide/client.py": "from .helper import load",
+                   "blackchpok_ide/helper.py": "def load():\n    return 1\n" + "# comment\n"*50,
+                   "blackchpok_ide/a.py": "from .b import b",
+                   "blackchpok_ide/b.py": "from .a import a",
+                   "blackchpok_ide/consumer.py": "from .a import a\nfrom .b import b"}
+        tasks = [(p, body.encode(), body) for p, body in sources.items()]
+        ordered = [p for p, _, _ in nightly.dependency_order(tasks)]
+        self.assertEqual(set(ordered), set(sources))
+        self.assertEqual(len(ordered), len(tasks))
+        self.assertLess(ordered.index("blackchpok_ide/helper.py"), ordered.index("blackchpok_ide/client.py"))
+        self.assertLess(ordered.index("blackchpok_ide/a.py"), ordered.index("blackchpok_ide/consumer.py"))
+        self.assertLess(ordered.index("blackchpok_ide/b.py"), ordered.index("blackchpok_ide/consumer.py"))
+        self.assertEqual(ordered, [p for p, _, _ in nightly.dependency_order(list(reversed(tasks)))])
+
     def test_package_submodule_imports_resolve_to_pinned_signatures(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
