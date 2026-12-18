@@ -123,7 +123,7 @@ def migration_lessons(evidence):
     ]
 
 
-def recall_migration_evidence(service):
+def recall_migration_evidence(service, *, path=None):
     """Only typed migration observations from the same memory namespace.
 
     Never expose ordinary chat memory, model instructions, or source bodies.
@@ -131,10 +131,14 @@ def recall_migration_evidence(service):
     if not callable(getattr(service, "search", None)):
         return []
     limit = 128
+    query = "Rust migration evidence v1"
+    if (isinstance(path, str) and re.fullmatch(r"[A-Za-z0-9_./-]{1,180}\.py", path)
+            and all(p not in ("", ".", "..") for p in path.split("/"))):
+        query += " " + path
     try:
-        result = service.search("Rust migration evidence v1", limit=limit, task="rust-migration")
+        result = service.search(query, limit=limit, task="rust-migration")
     except TypeError:
-        result = service.search("Rust migration evidence v1", limit=limit)
+        result = service.search(query, limit=limit)
     hits = result.get("hits", []) if isinstance(result, dict) else result
     if not isinstance(hits, list):
         return []
@@ -394,6 +398,8 @@ class MigrationSession:
         seen = set()
         learned = set()
         next_recall = 0.0
+        last_path = None
+        recalled = []
         while self.active and not self._stop.is_set():
             try:
                 if bridge.ready():
@@ -408,9 +414,16 @@ class MigrationSession:
                             self.memory_records += 1
                         if len(seen) > 4096:
                             seen.clear()
-                    if time.monotonic() >= next_recall and not self._stop.is_set():
+                    progress = self.progress or {}
+                    current = progress.get("current", "")
+                    match = re.match(r"^([A-Za-z0-9_./-]{1,180}\.py)(?:\s|$)", current) if isinstance(current, str) else None
+                    active_path = match[1] if match else None
+                    if (time.monotonic() >= next_recall or active_path != last_path) and not self._stop.is_set():
                         next_recall = time.monotonic() + 30
-                        recalled = recall_migration_evidence(self.memory)
+                        last_path = active_path
+                        general = recall_migration_evidence(self.memory)
+                        targeted = recall_migration_evidence(self.memory, path=active_path) if active_path else []
+                        recalled = merge_migration_evidence(recalled, general + targeted)
                         atomic_json(self.folder / "migration-memory.json", recalled)
                         self.memory_recalled = len(recalled)
                         # Share only fixed, transferable diagnostic facts with

@@ -1410,3 +1410,37 @@ class FocusedCompilerRepairTests(unittest.TestCase):
         receipt = {"codes": ["E0308", "E0432"], "locations": [
             {"code": "E0308", "line": 1, "column": 1}]}
         self.assertEqual(nightly.compiler_repair_focus(receipt, ["fn a() {}", "fn b() {}"]), set())
+
+
+class IndependentCompilerAlternativeTests(unittest.TestCase):
+    def test_clean_local_failure_does_not_hide_compiling_peer(self):
+        import hashlib
+        source = "def f(): return 1"
+        # Both drafts look static-clean, but only the second is valid Rust.
+        local = ((0, 0), "local", "bad", 'fn f() -> i32 { "bad" }', [], "local")
+        peer = ((0, 0), "peer", "good", "fn f() -> i32 { 1 }", [], "local")
+        def compile_fixture(code, *, stop):
+            return {"sha256": hashlib.sha256(code.encode()).hexdigest(),
+                    "state": "compiled" if code == peer[3] else "failed",
+                    "compiler": "1.85.1", "target": "linux-container"}
+        receipts = {}
+        with patch.object(nightly, "bounded_expression_comparison", return_value={"state": "not-covered"}), \
+             patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot", side_effect=compile_fixture) as compiler:
+            self.assertIs(nightly.select_compiler_alternative(source, [local, peer], local, float("inf"),
+                                                              receipts=receipts), peer)
+            self.assertEqual(compiler.call_count, 2)
+            with tempfile.TemporaryDirectory() as tmp:
+                item = {}
+                nightly.check_module_metadata(item, Path(tmp).resolve(), peer[3], float("inf"),
+                                              trial_receipt=receipts[hashlib.sha256(peer[3].encode()).hexdigest()])
+                self.assertEqual(item["compile_receipt"]["state"], "compiled")
+                self.assertEqual(compiler.call_count, 2)
+
+    def test_blocked_isolation_never_falls_back_to_host(self):
+        local = ((0, 0), "local", "a", "fn f() {}", [], "local")
+        peer = ((0, 0), "peer", "b", "fn f() { let x = 1; }", [], "local")
+        with patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot",
+                   return_value={"state": "blocked", "reason": "isolation-unavailable"}) as compiler:
+            self.assertIs(nightly.select_compiler_alternative("def f(): pass", [local, peer], local,
+                                                              float("inf"), receipts={}), local)
+            self.assertEqual(compiler.call_count, 1)

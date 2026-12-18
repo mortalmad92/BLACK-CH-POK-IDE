@@ -440,9 +440,18 @@ def recover_mismatched_module(item, folder, raw, *, compiler_repair=False):
     return True
 
 
-def check_module_metadata(item, folder, combined, deadline):
+def exact_metadata_receipt(receipt, code):
+    return (isinstance(receipt, dict) and receipt.get("state") in ("compiled", "failed")
+            and receipt.get("sha256") == hashlib.sha256(code.encode("utf8")).hexdigest()
+            and receipt.get("compiler") == "1.85.1" and receipt.get("target") == "linux-container")
+
+
+def check_module_metadata(item, folder, combined, deadline, *, trial_receipt=None):
     from blackchpok_ide.guardian_sandbox import compile_rust_snapshot
-    receipt = compile_rust_snapshot(combined, stop=lambda: stopped() or time.monotonic() >= deadline)
+    # Only in-process receipts from the approved compiler are supplied here.
+    # Reuse requires the exact final bytes, never a model's reported success.
+    receipt = (trial_receipt if exact_metadata_receipt(trial_receipt, combined) else
+               compile_rust_snapshot(combined, stop=lambda: stopped() or time.monotonic() >= deadline))
     item["compile_receipt"] = receipt
     item["compile_retry_after"] = time.time() + 300 if receipt.get("state") in ("blocked", "cancelled") else 0
     atomic_json(folder / "compile-receipt.json", receipt)
@@ -575,6 +584,38 @@ def prefer_functional_candidates(source, scored):
     passed = [row for row in scored if not row[4]
               and bounded_expression_comparison(source, row[3])["state"] == "passed"]
     return passed or scored
+
+
+def select_compiler_alternative(source, scored, preferred, deadline, *, receipts):
+    """Try distinct clean whole-module repairs in approved metadata isolation.
+
+    Do not compile disconnected fragments. Keep local preference unless an
+    independently checked alternative improves the result. A blocked sandbox
+    ends the trial; there is no fallback to execution on the host.
+    """
+    from blackchpok_ide.guardian_sandbox import compile_rust_snapshot
+    ordered = [preferred] + sorted((row for row in scored if row is not preferred),
+                                  key=lambda row: (row[0], row[1] != "local"))
+    candidates = {}
+    for row in ordered:
+        if not row[4] and bounded_expression_comparison(source, row[3])["state"] != "failed":
+            code = row[3].replace("\r\n", "\n").replace("\r", "\n")
+            candidates.setdefault(code, row)
+    if len(candidates) < 2:
+        return preferred
+    for code, row in candidates.items():
+        if stopped() or time.monotonic() >= deadline:
+            break
+        digest = hashlib.sha256(code.encode("utf8")).hexdigest()
+        receipt = receipts.get(digest)
+        if not exact_metadata_receipt(receipt, code):
+            receipt = compile_rust_snapshot(code, stop=lambda: stopped() or time.monotonic() >= deadline)
+        if not exact_metadata_receipt(receipt, code):
+            break
+        receipts[digest] = receipt
+        if receipt["state"] == "compiled":
+            return row
+    return preferred
 
 
 def quality_lock(item, folder, source, code):
@@ -766,6 +807,15 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
         for key in context_keys:
             item[key] = baseline[key] + candidate.get(key, 0)
         atomic_json(archive / "trial-report.json", candidate)
+        # Keep typed observations from unsuccessful repair trials too. Verify
+        # their actual staged bytes before publishing any memory fact.
+        try:
+            from blackchpok_ide.autonomous_migration import merge_migration_evidence
+            observed = migration_evidence(candidate, trial)
+            if observed:
+                item["repair_evidence"] = merge_migration_evidence(item.get("repair_evidence", []), [observed], limit=64)
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
         new_receipt = candidate.get("compile_receipt", {})
         functional_state = candidate.get("functional_receipt", {}).get("state")
         item["compiler_repair_result"] = ("functional-failed" if functional_state == "failed"
@@ -830,6 +880,8 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
     item["parts"] = len(parts)
     outputs = []
     single_peer = None
+    # Short-lived receipts never become cross-session admission evidence.
+    trial_receipts = {} if mesh is not None and len(parts) == 1 and "compiler_feedback" in item else None
     for index, snippet in enumerate(parts, 1):
         if stopped() or time.monotonic() >= deadline:
             return
@@ -891,7 +943,8 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
                 if codes:
                     return mesh.submit(item["path"], raw, snippet, stop, compiler_codes=codes)
                 return mesh.submit(item["path"], raw, snippet, stop)
-            draft_with_retry(local, part, part_dir, snippet, deadline, save, peer_factory=submit_peer, mesh=mesh)
+            draft_with_retry(local, part, part_dir, snippet, deadline, save, peer_factory=submit_peer,
+                             mesh=mesh, trial_receipts=trial_receipts)
         item.setdefault("point_repairs_by_part", {})[str(index)] = part.get("point_repairs", 0)
         if part.get("ai_status") == "review_only":
             reviewed = (part_dir / "reviewed.rs.txt").read_text(encoding="utf8")
@@ -906,9 +959,13 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
         item["module_sha256"] = write_verified_rust(folder / "module.rs.txt", combined)
         print(f"[Migration] Saved Rust draft: {folder / 'module.rs.txt'} "
               f"sha256={item['module_sha256']}", flush=True)
-        check_module_metadata(item, folder, combined, deadline)
-        receipt = item.get("compile_receipt", {})
         digest = hashlib.sha256(combined.encode("utf8")).hexdigest()
+        trial_receipt = (trial_receipts or {}).get(digest)
+        if trial_receipt is not None:
+            check_module_metadata(item, folder, combined, deadline, trial_receipt=trial_receipt)
+        else:
+            check_module_metadata(item, folder, combined, deadline)
+        receipt = item.get("compile_receipt", {})
         # A whole-module failure cannot be blamed on a model that wrote
         # only one of several pieces. Credit only exact single-part receipts.
         if (mesh is not None and isinstance(single_peer, dict) and single_peer.get("sha256") == digest
@@ -1636,7 +1693,8 @@ def migration_evidence(item, folder):
     return row if parse_migration_evidence(row) else None
 
 
-def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, ticket=None, peer_factory=None, mesh=None):
+def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, ticket=None, peer_factory=None,
+                     mesh=None, trial_receipts=None):
     """Save each attempt, recover automatically and skip exhausted tasks."""
     attempts = item.setdefault("ai_attempts", [])
     for attempt in attempts:
@@ -1793,6 +1851,9 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                 local_row = next((row for row in eligible if row[1] == "local"), None)
                 winner = (local_row if local_row is not None and not local_row[4]
                           else min(eligible, key=lambda row: (row[0], row[1] != "local")))
+                if trial_receipts is not None and len(eligible) > 1:
+                    winner = select_compiler_alternative(snippet, eligible, winner, deadline,
+                                                         receipts=trial_receipts)
                 _, producer, body, code, findings, reviewer = winner
                 finish = "stop"
                 item["producer"] = producer
@@ -1812,6 +1873,11 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                                     if parity in ("passed", "failed"):
                                         mesh.record_quality(peer["provider"], peer["model"], snippet, row[3],
                                                             "expression", parity == "passed", endpoint=peer.get("endpoint"))
+                                    normalized = row[3].replace("\r\n", "\n").replace("\r", "\n")
+                                    tested = (trial_receipts or {}).get(hashlib.sha256(normalized.encode("utf8")).hexdigest())
+                                    if exact_metadata_receipt(tested, normalized):
+                                        mesh.record_quality(peer["provider"], peer["model"], snippet, normalized,
+                                                            "metadata", tested["state"] == "compiled", endpoint=peer.get("endpoint"))
                             except Exception:
                                 pass  # Optional observations never interrupt local validation.
                 if len(scored) > 1:
@@ -2023,6 +2089,13 @@ def _run_pass(args, rev, deadline):
                             queue_progress(report, audit=audit if audit is not None else output_audit()))
                 rows = []
                 for item in report.get("items", []):
+                    # Recovery trials were checked against their physical bytes
+                    # before being appended. Only the typed record is retained.
+                    from blackchpok_ide.autonomous_migration import parse_migration_evidence
+                    for observation in item.get("repair_evidence", []):
+                        parsed = parse_migration_evidence(observation)
+                        if parsed and parsed[:2] == (item["path"], item.get("source_sha256")):
+                            rows.append(observation)
                     receipt = item.get("compile_receipt", {})
                     if item.get("ai_status") != "review_only" or receipt.get("state") not in ("compiled", "failed"):
                         continue

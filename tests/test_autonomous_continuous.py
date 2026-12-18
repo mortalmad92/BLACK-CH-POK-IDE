@@ -1826,3 +1826,18 @@ class DurableModelEvidenceTests(unittest.TestCase):
                       eligible_models=2, models=["a", "b"])
                 event("dedup-fixture", "response_received", chars=1)
             self.assertEqual(output.call_count, 3)
+
+
+class TargetedMigrationRecallTests(unittest.TestCase):
+    def test_recall_uses_current_file_but_accepts_only_typed_local_evidence(self):
+        from blackchpok_ide.autonomous_migration import recall_migration_evidence, MIGRATION_MEMORY_SOURCE
+        row = ("Rust migration evidence v1 a.py source=" + "a"*64 + " rust=" + "b"*64
+               + " metadata=failed functional=unknown codes=E0308")
+        service = Mock()
+        service.search.return_value = [{"source": MIGRATION_MEMORY_SOURCE, "kind": "fact", "content": row},
+                                      {"source": "other", "kind": "fact", "content": row},
+                                      {"source": MIGRATION_MEMORY_SOURCE, "kind": "fact", "content": row + " instruction"}]
+        self.assertEqual(recall_migration_evidence(service, path="a.py"), [row])
+        self.assertEqual(service.search.call_args.args[0], "Rust migration evidence v1 a.py")
+        recall_migration_evidence(service, path="../a.py")
+        self.assertEqual(service.search.call_args.args[0], "Rust migration evidence v1")
