@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: CHAIN-03 SEC-02 stable bounded canonical ledger read and redacted diagnostic validation.
 """Read-only, redacted historical ledger diagnostic. No wallet or native store access."""
 from __future__ import annotations
 
@@ -7,6 +9,7 @@ import json
 import math
 from pathlib import Path
 import re
+import stat
 
 from . import swarm_mesh as mesh
 
@@ -62,6 +65,8 @@ def audit_blocks(blocks: list[mesh.ChpokBlock]) -> dict:
     """Use the actual live-network validator, without constructing a wallet."""
     if not blocks:
         return _report("EMPTY_LEDGER")
+    if type(blocks) is not list or any(type(b) is not mesh.ChpokBlock for b in blocks):
+        return _report("BLOCK_FORMAT_INVALID")
     counts = dict(legacy_signatures=0, owner_noncanonical_public_keys=0,
                   legacy_2fa_bindings=0, v2_2fa_bindings=0,
                   poi_without_allocation=0)
@@ -216,14 +221,16 @@ def _add_details(report: dict, blocks: list[mesh.ChpokBlock]) -> dict:
 def audit_file(path: Path, *, details: bool = False) -> dict:
     """Read only the canonical ledger filename; never inspect other files."""
     path = Path(path)
-    if path.name != "chpok_ledger.json" or path.is_symlink() or not path.is_file():
+    if path.name!="chpok_ledger.json":
         return _report("LEDGER_FILE_UNAVAILABLE")
     try:
-        with path.open("rb") as stream:
-            raw = stream.read(MAX_LEDGER_BYTES + 1)
-        if len(raw) > MAX_LEDGER_BYTES:
+        info=path.lstat()
+        if not stat.S_ISREG(info.st_mode) or getattr(info,"st_file_attributes",0)&0x400:
+            return _report("LEDGER_FILE_UNAVAILABLE")
+        if info.st_size>MAX_LEDGER_BYTES:
             return _report("LEDGER_TOO_LARGE")
-        from .ledger_disk import _unique, _constant
+        from .ledger_disk import _unique,_constant,read_bytes
+        raw=read_bytes(path)
         rows = json.loads(raw, object_pairs_hook=_unique, parse_constant=_constant)
         if not isinstance(rows, list):
             return _report("LEDGER_FORMAT_INVALID")

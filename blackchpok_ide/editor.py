@@ -56,6 +56,8 @@ class CodeEditor(tk.Frame):
         #: Прапорець ставить :class:`live_edit.LiveEdit`, а перевіряє
         #: автозбереження (``tabs.flush_modified``).
         self.live_edit_active = False
+        self._agent_delta_summary = None
+        self._agent_delta_marks = {}
         self._highlight_job: Optional[str] = None
         self._last_line_count = -1
         self._readonly = False
@@ -173,6 +175,7 @@ class CodeEditor(tk.Frame):
         syntax.configure_tags(self.text, self.fonts.mono, self.fonts.mono_bold)
         self.text.tag_configure("syntax_error", background=theme.DIFF_DEL_BG, underline=True)
         self.text.tag_configure("agent_patch_hl", background=theme.DIFF_ADD_BG)
+        self.text.tag_configure("agent_deleted_anchor", background=theme.DIFF_DEL_BG)
         self._refresh_gutter(force=True)
         self._schedule_highlight()
 
@@ -209,9 +212,18 @@ class CodeEditor(tk.Frame):
         self._last_line_count = total
         self.gutter.configure(state="normal")
         self.gutter.delete("1.0", "end")
-        self.gutter.insert("1.0", "\n".join(str(n) for n in range(1, total + 1)))
+        marks = getattr(self, "_agent_delta_marks", {})
+        self.gutter.insert("1.0", "\n".join(
+            f"{marks.get(n, ' ')}{n}" if marks else str(n) for n in range(1, total + 1)))
+        self.gutter.tag_configure("agent_add", background=theme.DIFF_ADD_BG)
+        self.gutter.tag_configure("agent_del", background=theme.DIFF_DEL_BG)
+        for line, marker in marks.items():
+            if 1 <= line <= total:
+                self.gutter.tag_add("agent_add" if marker == "+" else "agent_del",
+                                    f"{line}.0", f"{line}.1")
         self.gutter.tag_configure("current", foreground=theme.FG_BRIGHT)
         self.gutter.configure(state="disabled")
+        self.gutter.yview_moveto(self.text.yview()[0])
 
     def _mark_current_line(self) -> None:
         self.text.tag_remove("current_line", "1.0", "end")
@@ -356,11 +368,78 @@ class CodeEditor(tk.Frame):
         except (ValueError, tk.TclError):
             return (0, 0)
 
+    def clear_agent_delta(self, *, redraw=True) -> None:
+        self._agent_delta_summary = None
+        self._agent_delta_marks = {}
+        self.text.tag_remove("agent_patch_hl", "1.0", "end")
+        self.text.tag_remove("agent_deleted_anchor", "1.0", "end")
+        if redraw:
+            self._refresh_gutter(force=True)
+
+    def apply_agent_delta(self, delta) -> bool:
+        """Project a verified disk change into a clean matching editor.
+
+        Never write disk, activate a tab, or insert deleted text in the
+        editable buffer. A stale or dirty buffer is left entirely alone.
+        """
+        from .file_evidence import EditorDelta, editor_lines
+        if (type(delta) is not EditorDelta or self.modified or self.live_edit_active
+                or self._readonly or self.text.edit_modified()):
+            return False
+        current = self.get_text()
+        if current not in (delta.before, delta.after):
+            return False
+        if current == delta.before:
+            new_lines = editor_lines(delta.after)
+            # Reverse order retains original coordinates of earlier hunks.
+            yview, xview = self.text.yview(), self.text.xview()
+            for i, k, j, m in reversed(delta.hunks):
+                start, end = f"{i+1}.0", f"{k+1}.0"
+                if self.text.compare(start, ">", "end-1c"):
+                    start = "end-1c"
+                if self.text.compare(end, ">", "end-1c"):
+                    end = "end-1c"
+                self.text.replace(start, end, "".join(new_lines[j:m]))
+            if self.get_text() != delta.after:
+                # Defensive fallback: never leave a partial display mutation.
+                self.set_text(current)
+                return False
+            # A disk refresh must not make the older disk revision undoable.
+            self.text.edit_reset()
+            self.text.edit_modified(False)
+            self.modified = False
+            if yview:
+                self.text.yview_moveto(yview[0])
+            if xview:
+                self.text.xview_moveto(xview[0])
+            self.schedule_analysis()
+            self._schedule_highlight()
+        self.clear_agent_delta(redraw=False)
+        self._agent_delta_summary = (delta.added, delta.removed)
+        last = int(self.text.index("end-1c").split(".")[0])
+        for i, k, j, m in delta.hunks:
+            if m > j:
+                self.text.tag_add("agent_patch_hl", f"{j+1}.0", f"{m+1}.0")
+                for n in range(j+1, m+1):
+                    self._agent_delta_marks[n] = "+"
+            if k > i:
+                anchor = min(last, j+1)
+                self._agent_delta_marks[anchor] = "±" if m > j else "−"
+                # Deleted text no longer exists in the editable document.
+                # Mark the gutter anchor red, not an unrelated surviving line.
+        self.text.tag_raise("agent_patch_hl")
+        self.text.tag_lower("agent_patch_hl", "sel")
+        self.text.tag_lower("agent_deleted_anchor", "sel")
+        self._refresh_gutter(force=True)
+        return True
+
     # ── події ──────────────────────────────────────────────────────────────
     def _on_modified(self, _event=None) -> None:
         if self.text.edit_modified():
             self.text.edit_modified(False)
             if not self._readonly:
+                if getattr(self, "_agent_delta_summary", None) is not None:
+                    self.clear_agent_delta()
                 self.modified = True
                 if self.on_change:
                     self.on_change(self)
@@ -525,6 +604,7 @@ class CodeEditor(tk.Frame):
         return self.text.get("1.0", "end-1c")
 
     def set_text(self, content: str, *, keep_undo: bool = False) -> None:
+        self.clear_agent_delta(redraw=False)
         state = self.text.cget("state")
         self.text.configure(state="normal")
         if not keep_undo:

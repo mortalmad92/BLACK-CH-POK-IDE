@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 QA-01 bounded writable chat rendering, strict tool JSON and no-tool admission.
+# Remaining: native template semantics, parser complexity and real model acceptance.
 """Шаблони чату й адаптер tool calling для власного рушія.
 
 llama.cpp уміє застосовувати Jinja-шаблон із метаданих GGUF
@@ -23,6 +26,7 @@ llama.cpp уміє застосовувати Jinja-шаблон із метад
 
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import re
@@ -33,6 +37,8 @@ from ._abi import LlamaChatMessage
 from ._bindings import LlamaLibrary
 
 LOG = logging.getLogger("blackchpok.native.chatfmt")
+_MAX_RENDER_BYTES = 64 * 1024 * 1024
+_MAX_TOOL_TEXT = 8 * 1024 * 1024
 
 #: Запасні шаблони, коли в GGUF їх немає (у порядку переваги).
 FALLBACK_TEMPLATES = {
@@ -78,9 +84,9 @@ class ChatFormatter:
                  template: str = "", stop: tuple[str, ...] | None = None) -> None:
         self._lib = lib
         self._model = model
+        self._builtin_warning = False
         self.template = template or self._detect_template()
         self.stop = tuple(stop or ()) or self._detect_stop()
-        self._builtin_warning = False
 
     def _detect_template(self) -> str:
         raw = self._lib.llama_model_chat_template(self._model, None)
@@ -112,34 +118,50 @@ class ChatFormatter:
         моделі, а якщо його немає — запасний chatml.
         """
         chosen = template or self.template
+        if not isinstance(chosen, str) or "\x00" in chosen:
+            raise ValueError("Invalid native chat template")
         if not chosen or "{%" not in chosen:
             chosen = FALLBACK_TEMPLATES["chatml"]
-        payload = [
-            LlamaChatMessage(
-                role=str(message.get("role") or "user").encode("utf-8"),
-                content=str(message.get("content") or "").encode("utf-8"),
-            )
-            for message in messages
-        ]
+        template_bytes = chosen.encode("utf-8")
+        if len(template_bytes) > _MAX_RENDER_BYTES // 4:
+            raise ValueError("Native chat template exceeds input limit")
+        if not isinstance(messages, list) or len(messages) > 100_000:
+            raise ValueError("Invalid native chat message list")
+        payload = []
+        byte_count = 0
+        for message in messages:
+            if not isinstance(message, dict):
+                raise ValueError("Invalid native chat message")
+            role, content = message.get("role") or "user", message.get("content")
+            content = "" if content is None else content
+            if (not isinstance(role, str) or not isinstance(content, str)
+                    or "\x00" in role or "\x00" in content):
+                raise ValueError("Native chat requires text without embedded NUL")
+            role_bytes, content_bytes = role.encode("utf-8"), content.encode("utf-8")
+            if len(role_bytes) > 128:
+                raise ValueError("Native chat role exceeds input limit")
+            byte_count += len(role_bytes) + len(content_bytes) + 64
+            if byte_count > _MAX_RENDER_BYTES // 2:
+                raise ValueError("Native chat messages exceed input limit")
+            payload.append(LlamaChatMessage(role=role_bytes, content=content_bytes))
         array = (LlamaChatMessage * len(payload))(*payload) if payload else None
-        # Рекомендований розмір буфера — 2× сумарна довжина повідомлень.
-        wanted = 2 * sum(len(message.get("content") or "") for message in messages) + 1024
-        size = max(1024, wanted)
+        size = min(_MAX_RENDER_BYTES, max(1024, 2 * byte_count + 1024))
         for _ in range(4):
-            buffer = bytes(size)
+            buffer = ctypes.create_string_buffer(size)
             produced = int(self._lib.llama_chat_apply_template(
-                chosen.encode("utf-8"), array, len(payload), add_assistant,
-                buffer, size))
+                template_bytes, array, len(payload), add_assistant, buffer, size))
             if produced <= 0:
-                LOG.debug("Шаблон не застосувався (%s) — беру chatml", produced)
-                if chosen is not FALLBACK_TEMPLATES["chatml"]:
+                LOG.warning("Native template rejected (%s); using explicit ChatML fallback", produced)
+                if chosen != FALLBACK_TEMPLATES["chatml"]:
                     return self.render(messages, add_assistant=add_assistant,
                                        template=FALLBACK_TEMPLATES["chatml"])
                 return self._manual_chatml(messages, add_assistant=add_assistant)
-            if produced <= size:
-                return buffer[:produced].decode("utf-8", "replace")
-            size = produced + 64
-        return self._manual_chatml(messages, add_assistant=add_assistant)
+            if produced < size:
+                return buffer.raw[:produced].decode("utf-8", "strict")
+            if produced >= _MAX_RENDER_BYTES:
+                raise ValueError("Native chat rendered output exceeds limit")
+            size = min(_MAX_RENDER_BYTES, produced + 64)
+        raise ValueError("Native chat template output did not stabilize")
 
     @staticmethod
     def _manual_chatml(messages: list[dict], *, add_assistant: bool) -> str:
@@ -225,20 +247,9 @@ class ParsedToolCall:
         }
 
 
-def _coerce_arguments(value: Any) -> dict[str, Any]:
-    """Аргументи з моделі бувають рядком, об'єктом або порожніми."""
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return {}
-        try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError:
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-    return {}
+def _coerce_arguments(value: Any) -> dict[str, Any] | None:
+    from ..tool_dialect import _arguments
+    return _arguments(value)
 
 
 def _call_from_object(payload: dict[str, Any]) -> ParsedToolCall | None:
@@ -260,8 +271,14 @@ def _call_from_object(payload: dict[str, Any]) -> ParsedToolCall | None:
         return None
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.\-]{0,63}", name):
         return None
-    return ParsedToolCall(name=name, arguments=_coerce_arguments(arguments),
-                          raw=json.dumps(payload, ensure_ascii=False))
+    data = _coerce_arguments(arguments)
+    if data is None:
+        return None
+    try:
+        raw = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return ParsedToolCall(name=name, arguments=data, raw=raw)
 
 
 def _balanced_objects(text: str) -> list[str]:
@@ -326,8 +343,12 @@ def extract_tool_calls(text: str, *, known: set[str] | None = None) -> list[Pars
     ``known`` — перелік дозволених імен. Якщо переданий, усе інше
     відкидається: модель не має «вигадувати» інструменти.
     """
-    if not text or not text.strip():
+    if not text or not text.strip() or len(text) > _MAX_TOOL_TEXT:
         return []
+    if known is not None and not known:
+        return []
+    from ..tool_dialect import _strict_decoder
+    decoder = _strict_decoder()
     candidates: list[str] = []
     for match in _JSON_BLOCK.finditer(text):
         candidates.append(match.group(1))
@@ -339,22 +360,17 @@ def extract_tool_calls(text: str, *, known: set[str] | None = None) -> list[Pars
         candidates.append(stripped)
     # Кілька об'єктів поспіль (модель іноді віддає список).
     try:
-        parsed = json.loads(stripped)
-    except json.JSONDecodeError:
+        parsed = decoder.decode(stripped)
+    except (ValueError, RecursionError):
         parsed = None
     if isinstance(parsed, list):
         candidates.extend(json.dumps(item, ensure_ascii=False) for item in parsed)
     calls: list[ParsedToolCall] = []
     for candidate in candidates:
-        payload = None
         try:
-            payload = json.loads(candidate)
-        except json.JSONDecodeError:
-            # Друга спроба — після лагодження типового екранування.
-            try:
-                payload = json.loads(_repair_json(candidate))
-            except json.JSONDecodeError:
-                continue
+            payload = decoder.decode(candidate)
+        except (ValueError, RecursionError):
+            continue
         items = payload if isinstance(payload, list) else [payload]
         for item in items:
             call = _call_from_object(item)
@@ -407,6 +423,10 @@ class ToolCallParser:
         """
         if not chunk:
             return ""
+        if self.known is not None and not self.known:
+            return chunk
+        if len(self._buffer) + len(self.text) + len(chunk) > _MAX_TOOL_TEXT:
+            raise ValueError("Native tool-call buffer exceeds limit")
         self._buffer += chunk
         return self._drain()
 
@@ -447,19 +467,24 @@ class ToolCallParser:
             # Те саме стосується ``<|DSML|``: модель віддає його по токенах,
             # і поки тег неповний, він виглядає як звичайний текст ``<``.
             cut = _wrapper_start(self._buffer)
-            if cut is not None:
+            brace = self._buffer.find("{")
+            if cut is not None and (brace < 0 or cut[0] < brace):
                 index, opener, closer = cut
                 if index > 0:
                     # Перед тегом є звичайний текст — віддаємо саме його.
                     visible.append(self._buffer[:index])
                     self._buffer = self._buffer[index:]
                     continue
-                end = self._buffer.find(closer)
-                if end < 0:
-                    # Обгортка ще не закрита — далі чекаємо токенів.
+                if opener == "<tool_call>":
+                    from ..tool_dialect import qwen_call_end
+                    end = qwen_call_end(self._buffer)
+                else:
+                    close_at = self._buffer.lower().find(closer, len(opener))
+                    end = close_at + len(closer) if close_at >= 0 else None
+                if end is None:
                     break
-                self.text += self._buffer[:end + len(closer)]
-                self._buffer = self._buffer[end + len(closer):]
+                self.text += self._buffer[:end]
+                self._buffer = self._buffer[end:]
                 continue
             position = self._buffer.find("{")
             if position < 0:
@@ -512,7 +537,13 @@ class ToolCallParser:
         from .. import tool_dialect
 
         dsml_at = tool_dialect.dsml_start(self._buffer)
-        if dsml_at is not None:
+        brace = self._buffer.find("{")
+        wrapper = _wrapper_start(self._buffer)
+        mistral_at = self._buffer.find("[TOOL_CALLS]")
+        earlier = [index for index in (brace, wrapper[0] if wrapper else -1)
+                   if index >= 0]
+        if dsml_at is not None and (not earlier or dsml_at < min(earlier)) and (
+                mistral_at < 0 or dsml_at < mistral_at):
             if dsml_at > 0:
                 # Перед протоколом є текст — віддаємо саме його й
                 # СУВАЄМО буфер, інакше наступний прохід побачить той
@@ -539,10 +570,11 @@ class ToolCallParser:
         if stray is not None:
             self._buffer = self._buffer[stray:]
             return "handled", ""
-        marker = getattr(self.dialect, "call_marker", "") if self.dialect else ""
-        if marker != "[TOOL_CALLS]":
-            return "none", ""
+        # Some local models emit the Mistral marker despite a generic template.
+        marker = "[TOOL_CALLS]"
         index = self._buffer.find(marker)
+        if earlier and (index < 0 or min(earlier) < index):
+            return "none", ""
         if index < 0:
             # Хвіст може бути ПОЧАТКОМ маркера (модель віддає його по
             # токенах: «[», «TOOL», «_CALLS]»). Притримуємо рівно стільки
@@ -562,9 +594,11 @@ class ToolCallParser:
             self._buffer = self._buffer[index:]
             return "hold", visible
         body_start = args_at + len("[ARGS]")
+        while body_start < len(rest) and rest[body_start].isspace():
+            body_start += 1
         try:
             _data, end = json.JSONDecoder().raw_decode(rest, body_start)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             # JSON ще не завершено (або він зламаний). Тримаємо далі — на
             # ``finish()`` все одно забере :func:`strip_native_calls`.
             self._buffer = self._buffer[index:]
@@ -621,6 +655,10 @@ class ToolCallParser:
         # аргументів, і в чаті лишалося ``let[ARGS]`` з уривком JSON.
         # Маркер виклику в залишку означає, що це службовий текст, а не
         # відповідь: віддаємо те, що стоїть ДО маркера.
+        from ..tool_dialect import has_explicit_tool_call
+        if has_explicit_tool_call(tail):
+            self.text += tail
+            return ""
         marker = getattr(self.dialect, "call_marker", "") if self.dialect else ""
         if marker and marker in tail:
             head = tail[:tail.find(marker)]

@@ -1,0 +1,99 @@
+#!/usr/local/bin/python3 -I
+"""Run a reviewed payload INSIDE the separately provisioned Guardian container."""
+import base64
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+MAX_INPUT = 128 * 1024
+
+
+def run_snapshot(data):
+    """This entry point is executed only inside the approved Linux container."""
+    if set(data) != {"protocol", "files", "test_file"}:
+        return 2
+    files, test = data["files"], data["test_file"]
+    if (type(files) is not dict or not 1 <= len(files) <= 32
+            or type(test) is not str or test not in files
+            or not Path(test).name.startswith("test_")):
+        return 2
+    total = 0
+    seen = set()
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        for name, encoded in files.items():
+            if (type(name) is not str or len(name) > 240
+                    or re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_][A-Za-z0-9_]*[.]py", name) is None
+                    or name.casefold() in seen or type(encoded) is not str):
+                return 2
+            raw = base64.b64decode(encoded, validate=True)
+            total += len(raw)
+            if total > 64 * 1024:
+                return 2
+            seen.add(name.casefold())
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+        # Fixed runner; no model-supplied command, flags or environment.
+        # Load exactly the selected file, not every matching basename below it.
+        # Empty or wholly skipped suites must not produce successful evidence.
+        bootstrap = (
+            "import importlib.util,os,sys,unittest; "
+            "root=os.getcwd(); sys.path.insert(0,root); "
+            "path=sys.argv[1]; name=path[:-3].replace('/','.'); "
+            "spec=importlib.util.spec_from_file_location(name,os.path.join(root,path)); "
+            "module=importlib.util.module_from_spec(spec); sys.modules[name]=module; "
+            "spec.loader.exec_module(module); "
+            "suite=unittest.defaultTestLoader.loadTestsFromModule(module); "
+            "result=unittest.TextTestRunner(verbosity=2).run(suite); "
+            "sys.exit(0 if result.testsRun>len(result.skipped) and result.wasSuccessful() else 1)"
+        )
+        with tempfile.TemporaryFile(dir="/tmp") as output:
+            try:
+                process = subprocess.run(
+                    [sys.executable, "-I", "-B", "-c", bootstrap, test],
+                    cwd=root, env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": directory,
+                                   "LANG": "C.UTF-8"},
+                    stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                    timeout=45, check=False)
+                code = process.returncode if 0 <= process.returncode <= 255 else 1
+            except subprocess.TimeoutExpired:
+                code = 124
+            output.seek(0)
+            body = output.read(8000).decode("utf-8", errors="replace")
+        sys.stdout.write(json.dumps({"protocol": "python-unittest-snapshot-v1",
+                                     "exit_code": code, "output": body}, ensure_ascii=False))
+        return 0
+
+
+def main():
+    raw = sys.stdin.buffer.read(MAX_INPUT + 1)
+    if len(raw) > MAX_INPUT:
+        return 2
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        if type(data) is not dict:
+            return 2
+        if data.get("protocol") == "python-unittest-snapshot-v1":
+            return run_snapshot(data)
+        if set(data) != {"code", "arguments"}:
+            return 2
+        if type(data["code"]) is not str or type(data["arguments"]) is not dict:
+            return 2
+        namespace = {"__name__": "custom_tool"}
+        exec(compile(data["code"], "<reviewed-tool>", "exec"), namespace)
+        func = namespace.get("run")
+        if not callable(func):
+            return 2
+        result = func(**data["arguments"])
+        sys.stdout.write(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
+        return 0
+    except Exception:
+        return 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

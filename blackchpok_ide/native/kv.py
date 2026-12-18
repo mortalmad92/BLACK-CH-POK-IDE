@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 QA-01 KV lifetime, fail-closed recovery and capacity validation.
+# Remaining: physical recurrent/sliding-window model behavior and native ABI acceptance.
 """Керування KV-кешем: переиспользование префікса, скидання, статистика.
 
 Навіщо це окремо: у діалозі кожен новий запит містить увесь попередній
@@ -25,6 +28,10 @@ from dataclasses import dataclass, field
 from ._bindings import LlamaLibrary
 
 LOG = logging.getLogger("blackchpok.native.kv")
+
+
+class CacheError(RuntimeError):
+    """Native cache identity or lifetime cannot be established."""
 
 
 @dataclass
@@ -55,12 +62,32 @@ class CacheManager:
     потокобезпечний для одного контексту.
     """
 
-    def __init__(self, lib: LlamaLibrary, ctx: int, *, capacity: int = 0) -> None:
+    def __init__(self, lib: LlamaLibrary, ctx: int, *, capacity: int = 0,
+                 lock=None) -> None:
         self._lib = lib
         self._ctx = ctx
-        self._lock = threading.RLock()
+        self._lock = lock if lock is not None else threading.RLock()
         self.state = CacheState()
         self.capacity = int(capacity or 0)
+        self._dirty = False
+
+    def invalidate(self) -> None:
+        """Prevent retained references from using a freed native context."""
+        with self._lock:
+            self._ctx = 0
+            self._dirty = True
+            self.state.reset()
+
+    def _require_live(self) -> None:
+        if not self._ctx:
+            raise CacheError("Native KV context has been released")
+
+    def _memory(self):
+        self._require_live()
+        memory = self._lib.llama_get_memory(self._ctx)
+        if not memory:
+            raise CacheError("Native KV memory unavailable")
+        return memory
 
     # ── стан ──────────────────────────────────────────────────────────────
     @property
@@ -87,10 +114,14 @@ class CacheManager:
     def clear(self) -> None:
         """Повністю очистити кеш (нова розмова, зміна моделі)."""
         with self._lock:
-            memory = self._lib.llama_get_memory(self._ctx)
-            if memory:
-                self._lib.llama_memory_clear(memory, True)
+            self._dirty = True
             self.state.reset()
+            memory = self._memory()
+            self._lib.llama_memory_clear(memory, True)
+            position = int(self._lib.llama_memory_seq_pos_max(memory, 0))
+            if position != -1:
+                raise CacheError("Native KV memory did not clear")
+            self._dirty = False
 
     def truncate(self, keep: int) -> int:
         """Лишити в кеші перші ``keep`` токенів; повернути фактичну довжину.
@@ -102,25 +133,24 @@ class CacheManager:
         порожнього кешу, даючи безглузді токени.
         """
         with self._lock:
+            self._verify_against_engine()
             keep = max(0, min(int(keep), self.state.length))
             if keep == self.state.length:
                 return keep
             if keep == 0:
                 self.clear()
                 return 0
-            memory = self._lib.llama_get_memory(self._ctx)
-            if not memory:
-                self.state.tokens = self.state.tokens[:keep]
-                return keep
+            memory = self._memory()
+            self._dirty = True
             removed = bool(self._lib.llama_memory_seq_rm(memory, 0, keep, -1))
-            if not removed:
+            if not removed or int(self._lib.llama_memory_seq_pos_max(memory, 0)) != keep - 1:
                 # Рушій не зміг відрізати хвіст — чистимо повністю, щоб не
                 # отримати «брудний» контекст і хибні відповіді.
                 LOG.debug("llama_memory_seq_rm відмовив — повне очищення")
-                self._lib.llama_memory_clear(memory, True)
-                self.state.tokens = []
+                self.clear()
                 return 0
             self.state.tokens = self.state.tokens[:keep]
+            self._dirty = False
             return keep
 
     def resync(self) -> int:
@@ -146,33 +176,10 @@ class CacheManager:
         Повертає фактичну кількість токенів у кеші.
         """
         with self._lock:
-            memory = self._lib.llama_get_memory(self._ctx)
-            if not memory:
-                # Рушій не дає дескриптора пам'яті — безпечно почати з нуля.
-                self.clear()
-                return 0
-            try:
-                position = int(self._lib.llama_memory_seq_pos_max(memory, 0))
-            except Exception:                        # noqa: BLE001
-                LOG.debug("Позицію KV не прочитано — очищаю", exc_info=True)
-                self.clear()
-                return 0
-            if position < 0:
-                # Порожній кеш: мітка теж мусить бути порожньою.
-                if self.state.tokens:
-                    LOG.info("KV-кеш рушія порожній, мітка мала %d — синхронізую",
-                             len(self.state.tokens))
-                self.state.tokens = []
-                return 0
-            length = position + 1
-            if self.state.length != length:
-                LOG.info("Мітку KV-кешу відновлено з рушія: %d → %d токенів",
-                         self.state.length, length)
-                # Вміст токенів відновити неможливо, а позиції мусять бути
-                # точними. Тому лишаємо порожнє дзеркало: ``prepare()``
-                # побачить розбіжність і чисто перерахує промпт.
-                self.state.tokens = []
-            return length
+            # After an aborted native decode, position alone cannot prove
+            # which tokens were retained. Clear even if lengths match.
+            self.clear()
+            return 0
 
     def _verify_against_engine(self) -> None:
         """Звірити «дзеркало» з РЕАЛЬНОЮ позицією рушія перед новим промптом.
@@ -186,23 +193,21 @@ class CacheManager:
         Часткове «відновлення» неможливе: вміст обрізаних токенів нам
         невідомий, а позиції мусять бути точними.
         """
-        memory = self._lib.llama_get_memory(self._ctx)
-        if not memory:
+        self._require_live()
+        if self._dirty:
+            self.clear()
             return
         try:
+            memory = self._memory()
             position = int(self._lib.llama_memory_seq_pos_max(memory, 0))
-        except Exception:                            # noqa: BLE001
-            LOG.debug("Позицію KV не прочитано", exc_info=True)
+        except Exception:
+            self.clear()
             return
-        real = 0 if position < 0 else position + 1
-        if real == self.state.length:
-            return
-        LOG.info("KV-кеш розійшовся з міткою (мітка %d, рушій %d) — "
-                 "очищаю перед новим промптом", self.state.length, real)
-        self._lib.llama_memory_clear(memory, True)
-        self.state.tokens = []
+        real = position + 1
+        if position < -1 or real != self.state.length:
+            self.clear()
 
-    def prepare(self, tokens: list[int]) -> int:
+    def prepare(self, tokens: list[int], *, reserve_logits: bool = False) -> int:
         """Підготувати кеш під новий промпт; повернути індекс початку декодування.
 
         Повернене значення ``skip`` означає: перші ``skip`` токенів уже
@@ -220,11 +225,12 @@ class CacheManager:
                 self.clear()
                 return 0
             if self.capacity and len(tokens) > self.capacity:
-                # Промпт довший за вікно: лишаємо хвіст, який точно влізе.
-                LOG.warning("Промпт (%d токенів) довший за контекст (%d) — обрізаю",
-                            len(tokens), self.capacity)
-                tokens = tokens[-self.capacity:]
+                raise CacheError("Prompt exceeds native KV capacity")
             common = self._common_prefix(self.state.tokens, tokens)
+            # Generation needs fresh last-position logits, even on a full
+            # prefix hit. Make that decision before truncation and accounting.
+            if reserve_logits:
+                common = min(common, len(tokens) - 1)
             actual = self.state.length
             if common < actual:
                 actual = self.truncate(common)
@@ -237,11 +243,19 @@ class CacheManager:
     def committed(self, tokens: list[int]) -> None:
         """Зафіксувати, що токени справді декодовані й лежать у кеші."""
         with self._lock:
+            self._require_live()
+            if self._dirty or (self.capacity and self.state.length + len(tokens) > self.capacity):
+                self._dirty = True
+                raise CacheError("Cannot commit unverified native KV tokens")
             self.state.tokens.extend(tokens)
 
     def set_tokens(self, tokens: list[int]) -> None:
         """Задати вміст кешу явно (після повного перерахунку)."""
         with self._lock:
+            self._require_live()
+            if self._dirty or (self.capacity and len(tokens) > self.capacity):
+                self._dirty = True
+                raise CacheError("Cannot set unverified native KV tokens")
             self.state.tokens = list(tokens)
 
     @staticmethod
@@ -270,4 +284,4 @@ def estimate_kv_bytes(layers: int, kv_heads: int, head_dim: int,
     return int(layers * kv_heads * head_dim * 2 * ctx * bytes_per_element)
 
 
-__all__ = ["CacheManager", "CacheState", "estimate_kv_bytes"]
+__all__ = ["CacheError", "CacheManager", "CacheState", "estimate_kv_bytes"]

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-02 bound native checkpoint parsing and recheck selected evidence after repair.
 """Native immutable review-only recovery checkpoint.
 
 Stores one selected encrypted historical backup and optionally one selected
@@ -35,6 +37,8 @@ def _parse(value: str | None) -> dict | None:
     if value is None:
         return None
     try:
+        if type(value) is not str or not 0<len(value)<=8192:
+            raise ValueError()
         doc = json.loads(value, object_pairs_hook=migration._unique_object,
                          parse_constant=migration._reject_constant)
         if (type(doc) is not dict or set(doc) != {
@@ -124,8 +128,10 @@ def recover_pinned(address: str, passphrase: str, local: Path, cloud: Path, *,
     if load(address) != pin or device.load_review_receipt(address) != receipt:
         raise PermissionError("Native recovery selection changed.")
     if repair is True:
-        history.recover_backup(pin["backup_id"], passphrase, local, cloud,
+        repaired=history.recover_backup(pin["backup_id"], passphrase, local, cloud,
                                expected_receipt=receipt, repair=True)
+        if repaired!=(raw,actual) or load(address)!=pin or device.load_review_receipt(address)!=receipt:
+            raise PermissionError("Native recovery selection changed during repair.")
     return raw, actual, pin
 
 
@@ -163,6 +169,12 @@ def verify_pinned_rotation(address: str, *, history_passphrase: str, rotation_pa
     if load(address) != pin or device.load_review_receipt(address) != receipt:
         raise PermissionError("Native recovery selection changed.")
     if repair is True:
-        rotation.recover_staged_review(raw, receipt, selected["revision"],
+        repaired=rotation.recover_staged_review(raw, receipt, selected["revision"],
             recovery_passphrase=rotation_passphrase, local_dir=local, cloud_dir=cloud, repair=True)
+        if (transition._hash(repaired)!=selected["staged_sha256"]
+                or load(address)!=pin or device.load_review_receipt(address)!=receipt):
+            raise PermissionError("Native rotation selection changed during repair.")
+        result=rotation.verify_staged_rotation(raw,receipt,repaired,
+            recovery_passphrase=rotation_passphrase,local_dir=local,cloud_dir=cloud,
+            repair=False,require_both=True)
     return dict(result, native_checkpoint_verified=True, activation_authorized=False)

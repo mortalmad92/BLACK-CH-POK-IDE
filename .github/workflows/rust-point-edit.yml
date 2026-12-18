@@ -1,0 +1,55 @@
+name: Rust Point Edit candidate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - rust/point_edit.rs
+      - rust/point_edit_ffi.rs
+      - Cargo.toml
+      - Cargo.lock
+      - blackchpok_ide/point_edit.py
+      - tests/test_point_edit.py
+      - .github/workflows/rust-point-edit.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  differential:
+    name: Rust Point Edit differential (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      POINT_EDIT_FIXTURES: point-edit-oracle.tsv
+      PYTHONUTF8: "1"
+      BLACKCHPOK_NO_SAVE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify pinned Python behavior
+        run: python -m unittest discover -s tests -p test_point_edit.py -v
+      - name: Generate synthetic oracle
+        run: python -c "import os, runpy; runpy.run_path('tests/test_point_edit.py')['write_rust_oracle'](os.environ['POINT_EDIT_FIXTURES'])"
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.85.1 --profile minimal
+      - name: Record candidate and toolchain
+        run: |
+          git rev-parse HEAD
+          git hash-object rust/point_edit.rs rust/point_edit_ffi.rs blackchpok_ide/point_edit.py tests/test_point_edit.py
+          rustc +1.85.1 --version
+      - name: Compile and test isolated Rust candidate
+        run: cargo +1.85.1 test --locked --offline --release -- --nocapture
+      - name: Build local native candidate
+        run: cargo +1.85.1 build --locked --offline --release
+      - name: Test public Python API through Rust candidate
+        run: python -c "import runpy; runpy.run_path('tests/test_point_edit.py')['run_rust_adapter_checks']()"

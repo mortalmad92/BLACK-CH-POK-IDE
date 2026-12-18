@@ -10,6 +10,7 @@ Vulkan або CPU), розпаковує у власну теку й підні�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -17,14 +18,17 @@ import platform
 import re
 import shutil
 import socket
+import stat
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -331,7 +335,8 @@ def server_path() -> Path:
 
 
 def engine_installed() -> bool:
-    return server_path().exists()
+    path = server_path()
+    return path.is_file() and (os.name == "nt" or os.access(path, os.X_OK))
 
 
 def engine_version() -> str:
@@ -359,6 +364,12 @@ def backend_preference(profile: HardwareProfile | None) -> list[str]:
     конкретний архів. Vulkan — універсальний варіант для будь-якої GPU
     (NVIDIA/AMD/Intel), CUDA — швидший, але лише для NVIDIA.
     """
+    if platform.system() == "Linux":
+        # Conservative official Ubuntu CPU baseline; GPU variants require
+        # independent driver/library admission before automatic selection.
+        return ["cpu"]
+    if platform.system() == "Darwin":
+        return ["metal"] if _is_arm64() else ["cpu"]
     if profile is None:
         return ["vulkan", "cpu"] if not _is_arm64() else ["cpu"]
     order: list[str] = []
@@ -373,8 +384,45 @@ def backend_preference(profile: HardwareProfile | None) -> list[str]:
     return list(dict.fromkeys(order))
 
 
+def managed_engine_download_supported() -> bool:
+    """Known desktop architectures; actual binary compatibility is probed."""
+    system = platform.system()
+    if platform.machine().lower() not in {"amd64", "x86_64", "arm64", "aarch64"}:
+        return False
+    if system == "Linux":
+        # The upstream Ubuntu assets require glibc, not a musl runtime.
+        return platform.libc_ver()[0].lower() == "glibc"
+    return system in {"Windows", "Darwin"}
+
+
+def managed_engine_upgrade_supported() -> bool:
+    """Preserve populated runtimes until a recoverable upgrade is implemented."""
+    return False
+
+
+def managed_hardware_profile(profile: HardwareProfile) -> HardwareProfile:
+    """Do not budget GPU memory for a managed CPU-only server build."""
+    backend = ""
+    installed = engine_installed()
+    if installed:
+        try:
+            backend = (runtime_dir() / "backend.txt").read_text(encoding="utf-8").strip().lower()
+        except OSError:
+            pass
+    elif platform.system() == "Linux":
+        backend = "cpu"
+    return replace(profile, gpus=[]) if backend == "cpu" else profile
+
+
 def _asset_patterns(backend: str) -> list[str]:
+    if not managed_engine_download_supported():
+        return []
     arch = "arm64" if _is_arm64() else "x64"
+    if platform.system() == "Linux":
+        return [f"bin-ubuntu-{arch}.tar.gz"] if backend == "cpu" else []
+    if platform.system() == "Darwin":
+        expected = "metal" if _is_arm64() else "cpu"
+        return [f"bin-macos-{arch}.tar.gz"] if backend == expected else []
     if backend == "cpu":
         return [f"bin-win-cpu-{arch}.zip"]
     if backend == "cuda":
@@ -411,6 +459,7 @@ def _match_asset(release: dict[str, Any], regex: re.Pattern[str], *, prefix: str
                 "name": name,
                 "size": int(asset.get("size") or 0),
                 "url": str(asset.get("url") or ""),
+                "digest": str(asset.get("digest") or ""),
             }
     return None
 
@@ -452,6 +501,8 @@ def plan_engine_install(profile: HardwareProfile | None, *, releases: list[dict[
     Повертає перший набір архівів, який реально існує в релізах, і перелік
     бекендів, які пробували — це корисно показати в журналі.
     """
+    if not managed_engine_download_supported():
+        return [], []
     data = releases if releases is not None else latest_runtime_releases(limit=3)
     tried: list[str] = []
     for backend in backend_preference(profile):
@@ -466,6 +517,45 @@ def plan_engine_install(profile: HardwareProfile | None, *, releases: list[dict[
 # ─────────────────────────────────────────────────────────────────────────────
 # Встановлення
 # ─────────────────────────────────────────────────────────────────────────────
+
+# Bounds are deliberately independent of the advertised compressed archive size.
+_MAX_RUNTIME_ARCHIVE = 4 * 1024 ** 3
+_MAX_RUNTIME_EXPANDED = 8 * 1024 ** 3
+_MAX_RUNTIME_ENTRIES = 10000
+
+
+def _validated_runtime_asset(asset: dict[str, Any]) -> tuple[str, int, str]:
+    """Require an exact official release URL, size and SHA-256 before download."""
+    name, tag = str(asset.get("name") or ""), str(asset.get("tag") or "")
+    digest = str(asset.get("digest") or "")
+    size = asset.get("size")
+    if (not re.fullmatch(r"(?:llama|cudart-llama)-[A-Za-z0-9_.-]+(?:[.]zip|[.]tar[.]gz)", name)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", tag)
+            or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest)
+            or type(size) is not int or not 0 < size <= _MAX_RUNTIME_ARCHIVE):
+        raise EngineError("Runtime release has invalid or missing verification metadata")
+    url = str(asset.get("url") or "")
+    if url != f"https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{name}":
+        raise EngineError("Runtime release URL is not the official asset URL")
+    return url, size, digest[7:].lower()
+
+
+def _verify_runtime_archive(path: Path, size: int, digest: str,
+                            cancelled: Callable[[], bool]) -> None:
+    if path.stat().st_size != size:
+        raise EngineError("Runtime archive size mismatch")
+    hasher = hashlib.sha256()
+    with path.open("rb") as stream:
+        while True:
+            if cancelled():
+                raise EngineError("Installation cancelled")
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    if hasher.hexdigest() != digest:
+        raise EngineError("Runtime archive SHA-256 mismatch")
+
 
 class EngineInstall:
     """Завантаження і розпакування llama.cpp у фоновому потоці."""
@@ -486,6 +576,7 @@ class EngineInstall:
         self.on_progress = on_progress
         self.on_status = on_status
         self.download: Download | None = None
+        self._cancel_requested = threading.Event()
         self.error = ""
         self.installed_path = ""
         self._thread: threading.Thread | None = None
@@ -506,6 +597,7 @@ class EngineInstall:
         self._thread.start()
 
     def cancel(self) -> None:
+        self._cancel_requested.set()
         if self.download:
             self.download.cancel()
 
@@ -522,6 +614,13 @@ class EngineInstall:
 
     def _run(self) -> None:
         try:
+            if self._cancel_requested.is_set():
+                self.error = "Installation cancelled"
+                return
+            if not managed_engine_download_supported():
+                self.error = ("Automatic llama.cpp installation is not available for this OS/architecture. "
+                              "Use a compatible installed runtime or configured local endpoint.")
+                return
             assets = self.assets
             if not assets:
                 self._status("Шукаю збірку llama.cpp на GitHub…")
@@ -534,24 +633,18 @@ class EngineInstall:
                     )
                     return
 
+            # Refuse the entire bundle before writing any file if its metadata
+            # is incomplete. POSIX initially supports a single official asset.
             for asset in assets:
-                if not self._fetch_and_extract(asset):
-                    return
-
-            exe = server_path()
-            if not exe.exists():
-                found = next(runtime_dir().rglob(SERVER_EXE), None)
-                if found is None:
-                    self.error = "У архіві немає llama-server — можливо, збірка неповна."
-                    return
-                # Розпакували вкладену теку — піднімаємо вміст нагору.
-                _flatten(found.parent)
-            main = assets[0]
-            (runtime_dir() / "version.txt").write_text(str(main.get("tag") or ""), encoding="utf-8")
-            (runtime_dir() / "backend.txt").write_text(str(main.get("backend") or ""), encoding="utf-8")
-            self.installed_path = str(server_path())
-            self._status("Рушій готовий.")
-            LOG.info("llama.cpp встановлено: %s (%s)", self.installed_path, main.get("tag"))
+                _validated_runtime_asset(asset)
+            if platform.system() in {"Linux", "Darwin"}:
+                if len(assets) != 1:
+                    raise EngineError("POSIX runtime requires one compatible release archive")
+                self._install_posix(assets[0])
+                return
+            if any(not str(asset["name"]).endswith(".zip") for asset in assets):
+                raise EngineError("Windows runtime requires ZIP archives")
+            self._install_windows(assets)
         except (HubError, OSError, zipfile.BadZipFile) as exc:
             self.error = f"{type(exc).__name__}: {exc}"
             LOG.exception("Встановлення рушія впало")
@@ -559,58 +652,187 @@ class EngineInstall:
             self.error = f"{type(exc).__name__}: {exc}"
             LOG.exception("Встановлення рушія впало")
 
-    def _fetch_and_extract(self, asset: dict[str, Any]) -> bool:
-        size_mb = int(asset.get("size") or 0) / 1048576
-        self._status(f"Завантажую {asset['name']} ({size_mb:.0f} МБ)…")
-        zip_path = runtime_dir() / str(asset["name"])
-        self.download = Download(
-            str(asset["url"]),
-            zip_path,
-            on_progress=self.on_progress,
-            expected_size=int(asset.get("size") or 0),
-        )
-        self.download.run_blocking()
-        if self.download.error:
-            self.error = self.download.error
-            return False
-        self._status(f"Розпаковую {asset['name']}…")
-        self._extract(zip_path)
-        zip_path.unlink(missing_ok=True)
+    @contextmanager
+    def _download_verified_archive(self, asset: dict[str, Any]):
+        url, size, digest = _validated_runtime_asset(asset)
+        self._status(f"Завантажую {asset['name']} ({size / 1048576:.0f} МБ)…")
+        with tempfile.TemporaryDirectory(prefix="chpok-runtime-") as folder:
+            archive_path = Path(folder) / str(asset["name"])
+            if shutil.disk_usage(folder).free < size:
+                raise EngineError("Insufficient disk space for runtime download")
+            self.download = Download(url, archive_path, on_progress=self.on_progress,
+                                     expected_size=size, strict_size=True)
+            if self._cancel_requested.is_set():
+                raise EngineError("Installation cancelled")
+            if not self.download.run_blocking() or self.download.error:
+                raise EngineError(self.download.error or "Runtime download incomplete")
+            _verify_runtime_archive(archive_path, size, digest, self._cancel_requested.is_set)
+            if self._cancel_requested.is_set():
+                raise EngineError("Installation cancelled")
+            self._status(f"Розпаковую {asset['name']}…")
+            yield archive_path
+
+    def _fetch_and_extract(self, asset: dict[str, Any], *, target: Path | None = None) -> bool:
+        with self._download_verified_archive(asset) as archive_path:
+            self._extract(archive_path, target=target)
         return True
 
-    def _extract(self, zip_path: Path) -> None:
+    @staticmethod
+    def _require_empty_install_target(target: Path) -> None:
+        if (target.is_symlink() or getattr(target, "is_junction", lambda: False)()
+                or (target.exists() and (not target.is_dir() or any(target.iterdir())))):
+            raise EngineError("Existing runtime preserved; automatic upgrade is not supported")
+
+    def _install_windows(self, assets: list[dict[str, Any]]) -> None:
+        """Stage the entire verified bundle before touching the live runtime.
+
+        Fresh install only. Never delete an existing binary or its libraries.
+        A real loader probe is required; GPU/model compatibility is separate.
+        """
+        if not 1 <= len(assets) <= 2:
+            raise EngineError("Invalid Windows runtime bundle")
+        main = assets[0]
+        tag, backend = str(main["tag"]), str(main.get("backend") or "")
+        patterns = _asset_patterns(backend)
+        name = str(main["name"])
+        if not any(re.fullmatch("llama-" + re.escape(tag) + "-" +
+                               re.escape(pattern).replace(r"\*", "[A-Za-z0-9_.-]+"), name)
+                   for pattern in patterns):
+            raise EngineError("Windows runtime asset does not match architecture/backend")
+        if len(assets) == 2:
+            version = re.search(r"cuda-([\d.]+)-", name)
+            extra = assets[1]
+            if (backend != "cuda" or version is None or extra.get("tag") != tag
+                    or extra.get("name") != _cudart_pattern(version.group(1))):
+                raise EngineError("Mismatched Windows CUDA companion archive")
         target = runtime_dir()
+        self._require_empty_install_target(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".chpok-runtime-", dir=target.parent) as temporary:
+            stage = Path(temporary) / "payload"
+            stage.mkdir()
+            for asset in assets:
+                if self._cancel_requested.is_set():
+                    raise EngineError("Installation cancelled")
+                if not self._fetch_and_extract(asset, target=stage):
+                    raise EngineError("Runtime extraction failed")
+            servers = [path for path in stage.rglob("llama-server.exe") if path.is_file()]
+            if len(servers) != 1:
+                raise EngineError("Expected exactly one Windows runtime executable")
+            folder = servers[0].parent
+            if folder != stage:
+                for item in folder.iterdir():
+                    destination = stage / item.name
+                    if destination.exists() or destination.is_symlink():
+                        raise EngineError("Conflicting Windows runtime archive layout")
+                    item.rename(destination)
+            executable = stage / "llama-server.exe"
+            if self._cancel_requested.is_set() or not self._probe_posix(executable):
+                raise EngineError("Windows runtime compatibility probe failed or cancelled")
+            for marker, value in (("version.txt", tag), ("backend.txt", backend)):
+                with (stage / marker).open("x", encoding="utf-8") as stream:
+                    stream.write(value)
+            if self._cancel_requested.is_set():
+                raise EngineError("Installation cancelled")
+            self._require_empty_install_target(target)
+            # Windows rename does not replace even an empty directory. rmdir
+            # refuses any concurrent content; no recursive deletion is used.
+            if target.exists():
+                target.rmdir()
+            os.rename(stage, target)
+        self.installed_path = str(target / "llama-server.exe")
+        self._status("Рушій готовий.")
+
+    def _install_posix(self, asset: dict[str, Any]) -> None:
+        from .runtime_posix_install import install_archive
+
+        backend = backend_preference(self.profile)[0]
+        tag = str(asset["tag"])
+        patterns = _asset_patterns(backend)
+        if (not patterns or asset.get("backend") != backend
+                or asset["name"] != f"llama-{tag}-{patterns[0]}"):
+            raise EngineError("Runtime asset does not match this OS, architecture and backend")
+        target = runtime_dir()
+        if target.is_symlink() or (target.exists() and
+                                   (not target.is_dir() or any(target.iterdir()))):
+            raise EngineError("Existing runtime preserved; automatic upgrade is not supported")
+        with self._download_verified_archive(asset) as archive_path:
+            path = install_archive(archive_path, target, tag=tag, backend=backend,
+                                   stop=self._cancel_requested.is_set,
+                                   smoke=self._probe_posix)
+        self.installed_path = str(path)
+        self._status("Рушій готовий.")
+        LOG.info("llama.cpp встановлено: %s (%s)", self.installed_path, tag)
+
+    def _probe_posix(self, executable: Path) -> bool:
+        """Bounded loader/CLI compatibility check, not model or GPU acceptance."""
+        if self._cancel_requested.is_set():
+            return False
+        # Do not let inherited dynamic-loader overrides make a mismatched
+        # release appear compatible by borrowing another installation's libs.
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(("LD_", "DYLD_"))}
+        try:
+            result = subprocess.run([str(executable.resolve()), "--version"],
+                                    cwd=str(executable.parent), env=env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=20, check=False)
+            return result.returncode == 0 and not self._cancel_requested.is_set()
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def _extract(self, zip_path: Path, *, target: Path | None = None) -> None:
+        target = Path(target) if target is not None else runtime_dir()
+        if target.is_symlink() or getattr(target, "is_junction", lambda: False)():
+            raise EngineError("Runtime archive destination contains a link")
+        target = target.resolve()
         with zipfile.ZipFile(zip_path) as archive:
-            for member in archive.infolist():
-                name = member.filename
-                # Захист від path traversal у zip-архіві.
-                if name.startswith("/") or ".." in Path(name).parts:
-                    LOG.warning("Пропускаю підозрілий шлях у архіві: %s", name)
-                    continue
+            members = archive.infolist()
+            if len(members) > _MAX_RUNTIME_ENTRIES:
+                raise EngineError("Runtime archive contains too many entries")
+            seen: dict[str, bool] = {}
+            total = 0
+            # Preflight every member before writing anything to the live runtime.
+            for member in members:
+                name = member.filename.rstrip("/")
+                parts = name.split("/")
+                if (not name or any(not part or part in {".", ".."}
+                                    or part.endswith((" ", "."))
+                                    or re.search(r'[<>:"\\\\|?*\x00-\x1f]', part)
+                                    or part.split(".")[0].upper() in
+                                    {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+                                     *(f"LPT{i}" for i in range(1, 10))}
+                                    for part in parts)):
+                    raise EngineError("Unsafe runtime archive path")
+                mode = stat.S_IFMT(member.external_attr >> 16)
+                if mode not in {0, stat.S_IFREG, stat.S_IFDIR}:
+                    raise EngineError("Unsupported runtime archive entry type")
+                key = name.casefold()
+                if key in seen:
+                    raise EngineError("Duplicate runtime archive path")
+                seen[key] = member.is_dir()
+                total += member.file_size
+                if total > _MAX_RUNTIME_EXPANDED:
+                    raise EngineError("Runtime archive expansion exceeds limit")
+                for index in range(1, len(parts) + 1):
+                    dest = target.joinpath(*parts[:index])
+                    if dest.is_symlink() or getattr(dest, "is_junction", lambda: False)():
+                        raise EngineError("Runtime archive destination contains a link")
+                    if dest.exists() and (index < len(parts) or member.is_dir()) and not dest.is_dir():
+                        raise EngineError("Runtime archive destination is not a directory")
+                    if index == len(parts) and not member.is_dir() and dest.exists():
+                        raise EngineError("Runtime archive would overwrite an existing file")
+            for key in seen:
+                parts = key.split("/")
+                if any(seen.get("/".join(parts[:i])) is False for i in range(1, len(parts))):
+                    raise EngineError("Runtime archive has conflicting file and directory paths")
+            if total > shutil.disk_usage(target).free:
+                raise EngineError("Insufficient disk space for runtime archive")
+            for member in members:
+                if self._cancel_requested.is_set():
+                    raise EngineError("Installation cancelled")
                 archive.extract(member, target)
 
-
-
-def _flatten(folder: Path) -> None:
-    """Перенести вміст вкладеної теки у runtime_dir()."""
-    root = runtime_dir()
-    if folder.resolve() == root.resolve():
-        return
-    for item in folder.iterdir():
-        destination = root / item.name
-        try:
-            if destination.exists():
-                if destination.is_dir():
-                    shutil.rmtree(destination, ignore_errors=True)
-                else:
-                    destination.unlink()
-            shutil.move(str(item), str(destination))
-        except OSError as exc:
-            LOG.warning("Не вдалось перемістити %s: %s", item, exc)
-    try:
-        folder.rmdir()
-    except OSError:
-        pass
 
 
 def install_engine(profile: HardwareProfile | None = None, *,
@@ -759,7 +981,13 @@ def _pid_is_our_server(pid: int) -> bool:
     if not _pid_alive(pid):
         return False
     if os.name != "nt":
-        return True                     # на інших ОС обмежуємось наявністю PID
+        # A live numeric PID alone does not establish server identity.
+        if platform.system() != "Linux":
+            return False
+        try:
+            return Path(f"/proc/{pid}/exe").resolve(strict=True) == server_path().resolve(strict=True)
+        except (OSError, RuntimeError):
+            return False
     try:
         # КОДУВАННЯ. ``tasklist`` на локалізованій Windows віддає вивід у
         # кодуванні OEM (cp866/cp1251), а не UTF-8. Спроба прочитати його як
@@ -1060,6 +1288,10 @@ def cleanup_stale_processes() -> int:
     Безпека: зупиняємо ЛИШЕ ті PID, які ми самі записали, і лише якщо
     виконуваний файл справді ``llama-server``. Чужі процеси не чіпаємо.
     """
+    # Windows uses taskkill below. Until a POSIX process-start identity
+    # and owner fence are implemented, never terminate a recovered POSIX PID.
+    if os.name != "nt":
+        return 0
     removed = 0
     survivors: list[dict[str, Any]] = []
     for item in _read_pid_file():
@@ -1476,6 +1708,7 @@ def recovery_steps(profile: HardwareProfile | None,
     if profile is None:
         return plans
     # 1–2. Штатний план і зменшений контекст.
+    profile = managed_hardware_profile(profile)
     base = fit(profile, choice)
     plans.append(base.plan)
     for target in (8192, 4096):
@@ -1707,7 +1940,7 @@ class AutoLauncher:
                 self.error = f"Немає файлу моделі: {self.model_path}"
                 return False
 
-            plan = fit(self.profile, self.choice).plan
+            plan = fit(managed_hardware_profile(self.profile), self.choice).plan
             port = free_port(DEFAULT_PORT)
             config = ServerConfig(model_path=str(self.model_path), port=port, plan=plan)
             self.server = LocalServer(config)

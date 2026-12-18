@@ -33,6 +33,36 @@ class WorkspaceBindingTests(unittest.TestCase):
                 "blackchpok_ide.config.resource_dir", return_value=self.install):
             self.assertEqual(shared_memory_dir(), self.install / "userdata")
 
+    def test_autonomous_start_refuses_stopping_and_failed_queue_storage(self):
+        from blackchpok_ide import autonomous
+        queue = Mock(storage_fault=False, paused=False)
+        engine = autonomous.AutonomousEngine(queue=queue)
+        engine.state = autonomous.STATE_STOPPING
+        self.assertFalse(engine.start(self.a)[0])
+        queue.set_paused.assert_not_called()
+        engine.state = autonomous.STATE_OFF
+        queue.set_paused.return_value = False
+        self.assertFalse(engine.start(self.a)[0])
+        self.assertEqual(engine.state, autonomous.STATE_OFF)
+
+    def test_autonomous_recovery_fences_only_own_chat_and_stop_still_works(self):
+        from blackchpok_ide import autonomous
+        scan = Mock(return_value=[])
+        queue = Mock(storage_fault=False, paused=False, tasks=[
+            SimpleNamespace(chat_id="one", recovery_required=True)])
+        engine = autonomous.AutonomousEngine(queue=queue, scan=scan)
+        engine.project = self.a
+        engine.state = autonomous.STATE_RUNNING
+        engine.chat_id = "one"
+        self.assertEqual(engine.tick(busy=False, has_pending=True), "recovery")
+        self.assertEqual(engine.seed(), 0)
+        scan.assert_not_called()
+        engine.chat_id = "two"
+        self.assertEqual(engine.tick(busy=False, has_pending=True), "run")
+        engine.chat_id = "one"
+        engine.state = autonomous.STATE_STOPPING
+        self.assertEqual(engine.tick(busy=False, has_pending=True), "stop_finish")
+
     def test_no_argument_restores_active_project_not_stale_setting(self):
         self.assertEqual(startup_workspace(saved=self.b, chosen=True,
                          active_binding=self.a, installation=self.install), self.a)
@@ -80,10 +110,35 @@ class WorkspaceBindingTests(unittest.TestCase):
         self.assertFalse(workspace_matches(self.root / "missing", self.root / "missing"))
 
 
+    def test_scoped_case_event_uses_active_settings_workspace(self):
+        """A live agent event must not fall through Tk's tkapp __getattr__."""
+        from blackchpok_ide.main_window import BlackChpokIDE
+
+        # Exercise the actual Tk subclass without starting a GUI/mainloop.
+        window = BlackChpokIDE.__new__(BlackChpokIDE)
+        window.settings = SimpleNamespace(workspace=str(self.a))
+        window.agent = SimpleNamespace(_project_turn_id="turn-one")
+        window._active_chat_id = lambda: "chat-one"
+        window._plan_step_active = False
+        window.case_book = Mock()
+        event = SimpleNamespace(
+            kind="status", text="Agent started",
+            data={"workspace": str(self.a), "chat_id": "chat-one",
+                  "task_id": "", "dispatch_id": "", "turn_id": "turn-one"},
+        )
+        window._case_on_event(event)
+        window.case_book.add_step.assert_called_once_with("Agent started")
+
+        # After switching projects, an old event cannot mutate the new case.
+        window.settings.workspace = str(self.b)
+        window._case_on_event(event)
+        window.case_book.add_step.assert_called_once()
+
+
 class OperationDispatchBindingTests(unittest.TestCase):
     def setUp(self):
         from blackchpok_ide.main_window import BlackChpokIDE
-        from blackchpok_ide import queue_engine, task_executor
+        from blackchpok_ide import autonomous, queue_engine, task_executor
 
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -93,7 +148,8 @@ class OperationDispatchBindingTests(unittest.TestCase):
         self.queue = queue_engine.TaskQueue(root / "profile" / "queue.json")
         self.task = self.queue.add("Inspect project", chat_id="one")
         self.window = SimpleNamespace(
-            task_queue=self.queue, workspace=self.workspace,
+            task_queue=self.queue, settings=SimpleNamespace(workspace=self.workspace),
+            autonomous_engine=autonomous.AutonomousEngine(queue=self.queue),
             _active_chat_id=lambda: "one", _chat_folder_ready=lambda: True,
             agent=SimpleNamespace(busy=False), chat=SimpleNamespace(_send=Mock(return_value=True)),
             set_status=Mock(), _update_queue_badge=Mock(),
@@ -121,6 +177,7 @@ class OperationDispatchBindingTests(unittest.TestCase):
     def test_storage_failure_pauses_before_any_agent_launch(self):
         from blackchpok_ide import queue_engine as q
 
+        original=self.queue.path.read_bytes()
         with patch("blackchpok_ide.queue_engine.os.fsync", side_effect=OSError("storage failure")):
             self.assertIsNone(self.window.executor.start(self.task))
         self.window.chat._send.assert_not_called()
@@ -128,7 +185,28 @@ class OperationDispatchBindingTests(unittest.TestCase):
         self.assertTrue(self.task.recovery_required)
         self.assertEqual(self.task.operation_scope, "")
         self.assertEqual(self.window.executor.current_id, "")
-        self.assertEqual(q.TaskQueue(self.queue.path).get(self.task.id).status, q.PAUSED)
+        # A pre-publication flush failure cannot persist a new pause either.
+        # Preserve the last durable PENDING record; no operation was started.
+        self.assertEqual(self.queue.path.read_bytes(),original)
+        restored=q.TaskQueue(self.queue.path).get(self.task.id)
+        self.assertEqual(restored.status,q.PENDING)
+        self.assertEqual(restored.operation_scope,"")
+        self.assertTrue(self.queue.storage_fault)
+        self.assertTrue(self.queue.paused)
+        self.assertFalse(self.window.executor.resume())
+
+    def test_post_publication_failure_preserves_uncertain_dispatch_for_recovery(self):
+        from blackchpok_ide import queue_engine as q
+        from blackchpok_ide import durable_io
+        with patch.object(durable_io,"sync_directory",side_effect=OSError("post publication flush failure")):
+            self.assertIsNone(self.window.executor.start(self.task))
+        self.window.chat._send.assert_not_called()
+        self.assertTrue(self.queue.storage_fault)
+        self.assertTrue(self.queue.paused)
+        recovered=q.TaskQueue(self.queue.path).get(self.task.id)
+        self.assertEqual(recovered.status,q.PAUSED)
+        self.assertTrue(recovered.recovery_required)
+        self.assertEqual(recovered.operation_scope,"")
 
     def test_legacy_interrupted_step_stays_paused_on_explicit_retry(self):
         from blackchpok_ide import queue_engine as q
@@ -152,6 +230,7 @@ class OperationDispatchBindingTests(unittest.TestCase):
         self.assertIsNone(self.window.executor.start(self.task))
         rejected = self.window.chat._send.call_args.kwargs["operation_context"]
         self.assertTrue(rejected.create)
+        self.assertFalse(rejected.unattended)
         self.assertEqual(self.task.status, q.PENDING)
         self.assertEqual(self.task.operation_scope, "")
         self.assertEqual(q.TaskQueue(self.queue.path).get(self.task.id).operation_scope, "")
@@ -171,6 +250,37 @@ class OperationDispatchBindingTests(unittest.TestCase):
         self.assertNotEqual(accepted_context.scope, rejected.scope)
         self.assertEqual(self.window._running_operation_dispatch_id,
                          accepted_context.dispatch_id)
+
+    def test_autonomous_dispatch_binds_unattended_authority(self):
+        self.window.show_chat = Mock()
+        self.window._set_agent_state = Mock()
+        self.window.chat_store = SimpleNamespace(active=lambda: None)
+        self.window.task_center = SimpleNamespace(refresh=Mock())
+        engine = self.window.autonomous_engine
+        engine.chat_id = "one"
+        ok, reason = engine.start(self.workspace)
+        self.assertTrue(ok, reason)
+        self.assertIs(self.window.executor.start(self.task), self.task)
+        context = self.window.chat._send.call_args.kwargs["operation_context"]
+        self.assertTrue(context.unattended)
+        self.assertEqual(context.chat_id, "one")
+        self.assertEqual(context.workspace, self.workspace.resolve())
+
+    def test_direct_dispatch_cannot_escape_active_autonomous_scope(self):
+        from blackchpok_ide import autonomous, queue_engine as q
+        engine = self.window.autonomous_engine
+        engine.chat_id = "foreign"
+        ok, reason = engine.start(self.workspace)
+        self.assertTrue(ok, reason)
+        self.assertIsNone(self.window.executor.start(self.task))
+        self.window.chat._send.assert_not_called()
+        self.assertEqual(self.task.status, q.PENDING)
+        self.assertEqual(self.task.operation_scope, "")
+        engine.chat_id = "one"
+        engine.state = autonomous.STATE_STOPPING
+        self.assertIsNone(self.window.executor.start(self.task))
+        self.window.chat._send.assert_not_called()
+        self.assertEqual(self.task.status, q.PENDING)
 
     def test_old_callback_cannot_complete_or_overwrite_new_dispatch(self):
         from blackchpok_ide.main_window import BlackChpokIDE
@@ -286,7 +396,7 @@ class ProjectResultHostTests(unittest.TestCase):
         self.tabs.open_file = lambda path, **kwargs: EditorTabs.open_file(self.tabs, path, **kwargs)
         self.workers = []
         self.ui_callbacks = []
-        self.window = SimpleNamespace(workspace=self.workspace, chat=self.chat, app=None,
+        self.window = SimpleNamespace(settings=SimpleNamespace(workspace=self.workspace), chat=self.chat, app=None,
             agent=SimpleNamespace(_project_turn_id="turn-one"), _active_chat_id=lambda: "one",
             tabs=self.tabs, task_queue=SimpleNamespace(get=Mock(return_value=None)),
             _ui_call=lambda function, *args: self.ui_callbacks.append((function, args)),
@@ -334,6 +444,11 @@ class ProjectResultHostTests(unittest.TestCase):
         self.tabs.select.assert_called_once_with("existing")
         self.assertEqual(self.path.read_text(encoding="utf-8"), self.recorded)
 
+    def test_live_scope_uses_settings_and_rejects_previous_workspace(self):
+        self.assertTrue(self.window._project_result_scope_current(self.scope))
+        self.window.settings.workspace = self.workspace / "different"
+        self.assertFalse(self.window._project_result_scope_current(self.scope))
+
     def test_scoped_tool_and_done_events_reject_old_turn_or_other_chat(self):
         import queue
         from blackchpok_ide.agent import AgentEvent, AgentRunner
@@ -367,3 +482,134 @@ class ProjectResultHostTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class McpReviewUiTests(unittest.TestCase):
+    def setUp(self):
+        from blackchpok_ide.main_window import BlackChpokIDE
+        from blackchpok_ide.mcp_client import McpManager, McpServerConfig
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.root.mkdir(exist_ok=True)
+        self.config = McpServerConfig(name="fixture", command="fixture")
+        self.manager = Mock(spec=McpManager)
+        self.manager.workspace_review_epoch.return_value = 7
+        self.manager.review_workspace_executables.return_value = {
+            "fixture": SimpleNamespace(path=self.root / "fixture", sha256="a"*64, inputs=())}
+        self.manager.approve_workspace.return_value = 8
+        self.manager.workspace_grant_current.return_value = True
+        self.manager.start_all.return_value = {"fixture": "працює"}
+        self.workers = []
+        self.callbacks = []
+        self.window = SimpleNamespace(
+            _mcp_busy=False, _mcp_loaded=False, _closing=False, mcp_manager=self.manager,
+            _project_root=lambda: self.root,
+            settings=SimpleNamespace(mcp=SimpleNamespace(enabled=True, servers=[])),
+            set_status=Mock(), _ui_call=lambda fn, *a: self.callbacks.append((fn, a)),
+            _after_mcp=Mock(), after=Mock(), _load_mcp_async=Mock())
+        self.review = lambda: BlackChpokIDE._review_workspace_mcp(self.window)
+        self.thread = patch("blackchpok_ide.main_window.threading.Thread",
+                            side_effect=lambda *, target, daemon:
+                            SimpleNamespace(start=lambda: self.workers.append(target)))
+        self.loader = patch("blackchpok_ide.mcp_client.McpManager.load_workspace_configs",
+                            return_value=[self.config])
+        self.prompt = patch("blackchpok_ide.main_window.messagebox.askyesno", return_value=True)
+        for patcher in (self.thread, self.loader, self.prompt):
+            self.addCleanup(patcher.stop)
+        self.thread.start()
+        self.load = self.loader.start()
+        self.ask = self.prompt.start()
+
+    def drain_one(self):
+        fn, args = self.callbacks.pop(0)
+        fn(*args)
+
+    def test_hashing_is_deferred_and_prompt_runs_only_in_ui_callback(self):
+        self.review()
+        self.load.assert_not_called()
+        self.ask.assert_not_called()
+        self.assertTrue(self.window._mcp_busy)
+        self.workers.pop(0)()
+        self.manager.review_workspace_executables.assert_called_once()
+        self.ask.assert_not_called()
+        self.drain_one()
+        self.ask.assert_called_once()
+        self.manager.approve_workspace.assert_called_once()
+        self.manager.start_all.assert_not_called()
+        self.workers.pop(0)()
+        self.drain_one()
+        self.assertFalse(self.window._mcp_busy)
+        self.window._after_mcp.assert_called_once()
+
+    def test_stale_review_is_discarded_before_prompt(self):
+        self.review()
+        self.workers.pop(0)()
+        self.manager.workspace_review_epoch.return_value = 8
+        self.drain_one()
+        self.ask.assert_not_called()
+        self.manager.approve_workspace.assert_not_called()
+        self.assertFalse(self.window._mcp_busy)
+
+    def test_workspace_change_during_modal_discards_approval(self):
+        self.review()
+        self.workers.pop(0)()
+        def changed(*args, **kwargs):
+            self.window._project_root = lambda: self.root / "other"
+            self.window._mcp_loaded = False
+            return True
+        self.ask.side_effect = changed
+        self.drain_one()
+        self.manager.approve_workspace.assert_not_called()
+        self.assertFalse(self.window._mcp_busy)
+        self.window.after.assert_called_once()
+
+    def test_close_during_preparation_never_prompts_or_launches(self):
+        self.review()
+        self.window._closing = True
+        self.workers.pop(0)()
+        self.drain_one()
+        self.ask.assert_not_called()
+        self.manager.approve_workspace.assert_not_called()
+        self.window.after.assert_not_called()
+
+    def test_declined_reload_revokes_old_grant_and_does_not_retry(self):
+        self.review()
+        self.manager.revoke_workspace.assert_called_once()
+        self.workers.pop(0)()
+        self.ask.return_value = False
+        self.drain_one()
+        self.manager.approve_workspace.assert_not_called()
+        self.manager.start_all.assert_not_called()
+        self.window.after.assert_not_called()
+        self.assertFalse(self.window._mcp_busy)
+
+
+class McpPolicyUiTests(unittest.TestCase):
+    def test_disabling_running_mcp_revokes_and_schedules_retirement(self):
+        from blackchpok_ide.main_window import BlackChpokIDE
+        manager = Mock()
+        window = SimpleNamespace(
+            _mcp_policy=(True, frozenset()), _mcp_busy=False, _mcp_loaded=True,
+            _closing=False, settings=SimpleNamespace(mcp=SimpleNamespace(enabled=False, servers=[])),
+            mcp_manager=manager, after=Mock(), _load_mcp_async=Mock())
+        with patch("blackchpok_ide.main_window.threading.Thread") as thread:
+            BlackChpokIDE._sync_mcp_policy(window)
+        manager.revoke_workspace.assert_called_once()
+        thread.assert_called_once_with(target=manager.stop_revoked, daemon=True)
+        thread.return_value.start.assert_called_once()
+        window.after.assert_not_called()
+        self.assertFalse(window._mcp_loaded)
+
+    def test_policy_filter_change_revokes_pending_review_before_it_can_publish(self):
+        from blackchpok_ide.main_window import BlackChpokIDE
+        manager = Mock()
+        window = SimpleNamespace(
+            _mcp_policy=(True, frozenset()), _mcp_busy=True, _mcp_loaded=True,
+            _closing=False, settings=SimpleNamespace(mcp=SimpleNamespace(enabled=True, servers=["fs"])),
+            mcp_manager=manager, after=Mock(), _load_mcp_async=Mock())
+        with patch("blackchpok_ide.main_window.threading.Thread"):
+            BlackChpokIDE._sync_mcp_policy(window)
+            BlackChpokIDE._sync_mcp_policy(window)
+        manager.revoke_workspace.assert_called_once()
+        self.assertFalse(window._mcp_loaded)
+        window.after.assert_not_called()

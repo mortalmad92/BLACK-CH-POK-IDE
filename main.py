@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: CLI stream recovery, workspace errors, self-check result and temporary directory.
 """Точка входу BlackChpok IDE.
 
 Запуск з коду:      python main.py [папка]
@@ -23,12 +25,13 @@ def _ensure_stdio() -> None:
     міг друкувати результати. Заодно переводимо потоки на UTF-8, інакше
     український текст у консолі Windows перетворюється на «кракозябри».
     """
-    if sys.stdout is not None and sys.stderr is not None:
-        for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
             try:
                 stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
             except (AttributeError, ValueError, OSError):
                 pass
+    if sys.stdout is not None and sys.stderr is not None:
         return
     try:
         from blackchpok_ide.config import app_data_dir
@@ -82,7 +85,7 @@ def run_selftest() -> int:
     check("інструмент list_dir", listing.ok and len(listing.output) > 0)
 
     tree = registry.call("project_tree", {"depth": 1})
-    check("інструмент project_tree", tree.ok and "├──" in tree.output or "└──" in tree.output)
+    check("інструмент project_tree", tree.ok and ("├──" in tree.output or "└──" in tree.output))
 
     unknown = registry.call("no_such_tool", {})
     check("невідомий інструмент відхилено", not unknown.ok)
@@ -114,10 +117,16 @@ def run_selftest() -> int:
 
     choice = hw.recommend(profile)
     fitted = hw.fit(profile, choice)
-    check("модель підібрана під залізо", choice.approx_gb <= profile.usable_gb + 0.01,
-          f"{choice.label} · {fitted.speed} · ctx {fitted.plan.ctx_size}")
-    check("план запуску не порожній", fitted.plan.ctx_size >= hw.MIN_CTX,
-          f"ngl={fitted.plan.gpu_layers} threads={fitted.plan.threads}")
+    # A host may run the editor without enough RAM for any catalog model.
+    # That is a model availability limit, not a failed application install.
+    if fitted.fits_memory:
+        check("модель підібрана під залізо", choice.approx_gb <= profile.usable_gb + 0.01,
+              f"{choice.label} · {fitted.speed} · ctx {fitted.plan.ctx_size}")
+        check("план запуску не порожній", fitted.plan.ctx_size >= hw.MIN_CTX,
+              f"ngl={fitted.plan.gpu_layers} threads={fitted.plan.threads}")
+    else:
+        check("небезпечний план моделі не дозволено", not fitted.plan.estimated_fit,
+              "Недостатньо пам'яті для рекомендованої моделі; редактор доступний")
 
     check("каталог моделей", len(hw.MODEL_CATALOG) >= 5, f"{len(hw.MODEL_CATALOG)} моделей")
     check("розбір посилань HF",
@@ -131,8 +140,19 @@ def run_selftest() -> int:
             {"name": "llama-b1-bin-win-vulkan-x64.zip", "size": 1, "url": "u"},
         ]},
     ]
-    assets, _tried = rt.plan_engine_install(profile, releases=releases)
-    check("вибір збірки рушія", bool(assets), assets[0]["name"] if assets else "—")
+    # The Windows asset matcher is tested with an explicit synthetic platform;
+    # other systems must never attempt to download a Windows executable.
+    from unittest.mock import patch
+    with patch.object(rt, "managed_engine_download_supported", return_value=True), \
+            patch.object(rt.platform, "system", return_value="Windows"), \
+            patch.object(rt, "_is_arm64", return_value=False):
+        assets, _tried = rt.plan_engine_install(profile, releases=releases)
+    check("вибір збірки рушія (синтетичний Windows-каталог)", bool(assets),
+          assets[0]["name"] if assets else "—")
+    if not rt.managed_engine_download_supported():
+        check("несумісний автоінсталятор заблоковано",
+              rt.plan_engine_install(profile, releases=releases) == ([], []),
+              "use an installed compatible runtime or external endpoint")
     # Рушій — необов'язковий: він завантажується з хабу на вимогу користувача,
     # тому його відсутність не є помилкою самоперевірки.
     engine_state = (f"є: {rt.engine_version() or 'без версії'}"
@@ -157,13 +177,14 @@ def run_selftest() -> int:
     from blackchpok_ide import queue_engine
     from blackchpok_ide import skills as skills_mod
 
-    queue_file = Path(tempfile.mkdtemp()) / "queue.json"
-    task_queue = queue_engine.TaskQueue(queue_file)
-    task = task_queue.add("перевірити проєкт")
-    task_queue.mark_running(task.id)
-    task_queue.mark_done(task.id, "готово")
-    check("черга завдань", task_queue.counts()[queue_engine.DONE] == 1,
-          task_queue.summary())
+    with tempfile.TemporaryDirectory() as temporary:
+        queue_file = Path(temporary) / "queue.json"
+        task_queue = queue_engine.TaskQueue(queue_file)
+        task = task_queue.add("перевірити проєкт")
+        task_queue.mark_running(task.id)
+        task_queue.mark_done(task.id, "готово")
+        check("черга завдань", task_queue.counts()[queue_engine.DONE] == 1,
+              task_queue.summary())
     check("розбір списку задач",
           queue_engine.split_batch("- a\n- b\n2. c") == ["a", "b", "c"])
 
@@ -243,6 +264,23 @@ def run_selftest() -> int:
 def main(argv: list[str] | None = None) -> int:
     _ensure_stdio()
     _ensure_repo_on_path()
+    actual=list(sys.argv[1:] if argv is None else argv)
+    if actual[:1]==["--chain-service"]:
+        # This private entry point works in both source and frozen builds.
+        # EOF on the parent-owned pipe requests a graceful chain shutdown.
+        import threading
+        from blackchpok_ide import chain_server
+        stop=threading.Event()
+        def watch_parent():
+            try:
+                from blackchpok_ide.chain_supervisor import wait_parent_pipe
+                wait_parent_pipe()
+            except (OSError,AttributeError):
+                pass
+            finally:
+                stop.set()
+        threading.Thread(target=watch_parent,name="chain-parent-lease",daemon=True).start()
+        return chain_server.main(actual[1:],parent_stop=stop)
     parser = argparse.ArgumentParser(prog="blackchpok", description="BlackChpok IDE")
     parser.add_argument("workspace", nargs="?", default="", help="Папка проєкту")
     parser.add_argument("--audit-tools", nargs="?", const=0, type=int, default=None, help="Run in-app E2E tool audit")
@@ -289,8 +327,12 @@ def main(argv: list[str] | None = None) -> int:
     # directory. Let run() restore the saved project under the IDE lock.
     _ws_arg = str(args.workspace or "")
     if _ws_arg:
-        folder = Path(_ws_arg).resolve()
-        if not folder.is_dir():
+        try:
+            folder = Path(_ws_arg).resolve()
+            exists = folder.is_dir()
+        except (OSError, ValueError, RuntimeError) as exc:
+            parser.error(f"Invalid or inaccessible workspace: {exc}")
+        if not exists:
             parser.error(f"Workspace does not exist: {folder}")
         _ide_dir = Path(__file__).resolve().parent
         if folder == _ide_dir or _ide_dir in folder.parents:

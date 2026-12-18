@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 SEC-01 bounded PNG decode/reduction and safe explicit output publication.
+# Remaining: Win32 native capture ownership, dimensions and physical multi-platform acceptance.
 """Скріншоти БЕЗ зовнішніх бібліотек: Win32 GDI + власний PNG-кодер.
 
 Проблема, яку це вирішує. ``app_screenshot`` вимагав Pillow, а Pillow у
@@ -31,6 +34,11 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 LOG = logging.getLogger("blackchpok.screenshot")
+
+MAX_PNG_BYTES = 32 * 1024 * 1024
+MAX_PNG_PIXELS = 16_777_216
+MAX_PNG_DIMENSION = 8192
+MAX_PNG_CHUNKS = 8192
 
 IS_WINDOWS = os.name == "nt"
 
@@ -418,8 +426,13 @@ def shrink_png(width: int, height: int, bgra: bytes, *, step: int = 2) -> tuple[
     блоки ``step × step`` пікселів — якість для оцінки вигляду сторінки
     цілком достатня, а розмір падає в ``step²`` разів.
     """
+    if (type(width) is not int or type(height) is not int or type(step) is not int
+            or width<=0 or height<=0 or width*height>MAX_PNG_PIXELS
+            or len(bgra)!=width*height*4):
+        raise ValueError("Invalid pixel buffer")
     if step < 2 or width < 4 or height < 4:
         return width, height, bgra
+    step=min(step,width,height)
     out_w = max(1, width // step)
     out_h = max(1, height // step)
     out = bytearray(out_w * out_h * 4)
@@ -476,42 +489,76 @@ def decode_png(raw: bytes) -> Optional[tuple[int, int, bytes]]:
     Win32-захоплення. Для складніших PNG повертаємо ``None`` — тоді
     викликач використає файл як є.
     """
-    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+    if (type(raw) is not bytes or len(raw)>MAX_PNG_BYTES
+            or not raw.startswith(b"\x89PNG\r\n\x1a\n")):
         return None
-    position = 8
-    width = height = 0
-    bit_depth = color_type = 0
-    idat = bytearray()
+    position=8
+    width=height=bit_depth=color_type=0
+    idat=bytearray()
+    chunks=0
+    ended=False
+    idat_closed=False
     try:
-        while position + 8 <= len(raw):
-            length = struct.unpack(">I", raw[position:position + 4])[0]
-            tag = raw[position + 4:position + 8]
-            data = raw[position + 8:position + 8 + length]
-            position += 12 + length
-            if tag == b"IHDR":
-                width, height, bit_depth, color_type = struct.unpack(
-                    ">IIBB", data[:10])
-            elif tag == b"IDAT":
+        while position+12<=len(raw):
+            chunks+=1
+            if chunks>MAX_PNG_CHUNKS:
+                return None
+            length,tag=struct.unpack_from(">I4s",raw,position)
+            end=position+12+length
+            if end>len(raw):
+                return None
+            data=raw[position+8:end-4]
+            if zlib.crc32(tag+data)&0xffffffff!=struct.unpack_from(">I",raw,end-4)[0]:
+                return None
+            position=end
+            if chunks==1 and tag!=b"IHDR":
+                return None
+            if tag==b"IHDR":
+                if chunks!=1 or length!=13:
+                    return None
+                width,height,bit_depth,color_type,compression,filter_method,interlace=struct.unpack(">IIBBBBB",data)
+                if (not 1<=width<=MAX_PNG_DIMENSION or not 1<=height<=MAX_PNG_DIMENSION
+                        or width*height>MAX_PNG_PIXELS or bit_depth!=8
+                        or color_type not in (2,6) or compression or filter_method or interlace):
+                    return None
+            elif tag==b"IDAT":
+                if idat_closed:
+                    return None
                 idat.extend(data)
-            elif tag == b"IEND":
+            elif tag==b"IEND":
+                if length or position!=len(raw):
+                    return None
+                ended=True
                 break
-    except (struct.error, IndexError):
+            else:
+                if idat:
+                    idat_closed=True
+                # PLTE is optional for truecolor; other unknown critical
+                # chunks must not be silently interpreted as ordinary pixels.
+                if tag!=b"PLTE" and not tag[0]&32:
+                    return None
+    except (struct.error,IndexError):
         return None
-    if bit_depth != 8 or color_type not in (2, 6) or not idat:
+    if not ended or not idat:
         return None
+    channels=3 if color_type==2 else 4
+    stride=width*channels
+    expected=height*(stride+1)
     try:
-        plain = zlib.decompress(bytes(idat))
+        decoder=zlib.decompressobj()
+        plain=decoder.decompress(bytes(idat),expected+1)
+        if (len(plain)!=expected or not decoder.eof
+                or decoder.unconsumed_tail or decoder.unused_data):
+            return None
     except zlib.error:
-        return None
-    channels = 3 if color_type == 2 else 4
-    stride = width * channels
-    if len(plain) < height * (stride + 1):
         return None
     out = bytearray(width * height * 4)
     previous = bytearray(stride)
     offset = 0
     for row in range(height):
         filter_type = plain[offset]
+        if filter_type>4:
+            return None
         offset += 1
         line = bytearray(plain[offset:offset + stride])
         offset += stride
@@ -548,17 +595,20 @@ def decode_png(raw: bytes) -> Optional[tuple[int, int, bytes]]:
 def shrink_png_file(source: Path, target: Path, *, limit_mb: float = 2.0) -> bool:
     """Зменшити PNG-файл на диску (для передачі моделі)."""
     try:
-        raw = Path(source).read_bytes()
-    except OSError:
+        from .skill_security import read_bounded_bytes
+        source=Path(source)
+        raw=read_bounded_bytes(source,source.parent,limit=MAX_PNG_BYTES)
+    except (OSError,ValueError,RuntimeError):
         return False
     if len(raw) / (1024 ** 2) <= limit_mb:
         return False
     reduced = reduce_png(raw, target_mb=limit_mb)
-    if reduced == raw:
+    if reduced == raw or len(reduced)>limit_mb*1024**2:
         return False
     try:
         Path(target).parent.mkdir(parents=True, exist_ok=True)
-        Path(target).write_bytes(reduced)
+        with Path(target).open("xb") as stream:
+            stream.write(reduced)
     except OSError:
         return False
     return True

@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: SEC-01 collect project and environment launch denials; never spawn on either.
+# Remaining: static server, recipe parsing, process teardown, logs and full environment audit.
 """Запуск сайтів для тестування: визначення стеку й керування сервером.
 
 IDE має сама зрозуміти, як запустити проєкт, щоб користувач не згадував
@@ -503,10 +506,22 @@ class DevServer:
             return self._start_static()
         if not self.recipe.command:
             return False, self.recipe.reason or "Немає команди для запуску."
+        from .guardian_launch import managed_findings, record_block
+        command = tuple(self.recipe.command)
+        cwd = self.recipe.cwd or None
+        launch_env = self._env()
+        from .guardian_npm import environment_findings
+        findings=managed_findings(command,Path(cwd or "."),kind=self.recipe.kind,
+                                  entry=self.recipe.entry)
+        if self.recipe.kind==NODE:
+            findings=tuple(dict.fromkeys(findings+environment_findings(launch_env)))
+        if findings:
+            record_block("managed-launch", findings)
+            return False, "Guardian: managed launch blocked (" + ", ".join(findings) + ")."
         try:
             self.process = subprocess.Popen(
-                self.recipe.command,
-                cwd=self.recipe.cwd or None,
+                list(command),
+                cwd=cwd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
@@ -514,7 +529,7 @@ class DevServer:
                 encoding="utf-8",
                 errors="replace",
                 bufsize=1,
-                env=self._env(),
+                env=launch_env,
                 creationflags=_no_window(),
             )
         except FileNotFoundError:

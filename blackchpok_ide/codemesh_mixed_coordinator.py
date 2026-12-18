@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-04/07 durable cleanup reconciliation, cooperative cancellation and absolute route expiration.
+# Remaining: adapter-side physical stop confirmation and multi-process scheduling.
 """Bounded mixed task coordinator for controlled synthetic testnet jobs.
 
 Adapters are explicitly provisioned by the trusted host, not constructed
@@ -7,7 +10,7 @@ same lease, including restart. No local execution fallback or wallet access.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from threading import Lock
+from threading import Event, Lock
 
 from .codemesh_mixed_journal import MixedJournal, MixedReceipt
 from .codemesh_protocol import commitment, digest_value, integer
@@ -19,12 +22,15 @@ class Route:
     digest: str
     quote_micro: int
     ttl: int=120
+    expires: int|None=None
 
     def __post_init__(self):
         digest_value(self.worker)
         digest_value(self.digest)
         integer(self.quote_micro,0,2**63-1)
         integer(self.ttl,1,600)
+        if self.expires is not None:
+            integer(self.expires,1,2**63-1)
 
 
 class MixedCoordinator:
@@ -50,19 +56,16 @@ class MixedCoordinator:
         self._ready_cursor=0
         self._active_cursor=0
         self._prefer_active=False
-        self._known={}
-
-    def _reconcile(self,leases):
-        active={l["attempt"]:l for l in leases}
-        for attempt,lease in tuple(self._known.items()):
-            if attempt not in active:
-                node=self.journal.nodes[lease["node"]]
-                try:
-                    self.adapters[node.kind].cancel(node,lease)
-                except Exception:
-                    pass  # Local fencing is authoritative; remote expiry remains.
-                self._known.pop(attempt,None)
-        self._known.update(active)
+        self._cancelled=Event()
+    def _reconcile(self,limit=1):
+        """Acknowledge only exact durable cleanup records after adapter success."""
+        for lease in self.journal.pending_cleanup(limit,reserve=True):
+            node=self.journal.nodes[lease["node"]]
+            try:
+                if self.adapters[node.kind].cancel(node,lease) is True:
+                    self.journal.acknowledge_cleanup(lease["attempt"])
+            except Exception:
+                pass  # Keep uncertain cleanup for explicit retry.
 
     def _start(self,ready,stop):
         if not ready:
@@ -73,17 +76,20 @@ class MixedCoordinator:
         refs=self.journal.dependency_refs(key)
         if refs is None or stop():
             return False
-        route=self.adapters[node.kind].choose(node,refs,self.journal.node_budget(key))
+        try:
+            route=self.adapters[node.kind].choose(node,refs,self.journal.node_budget(key))
+        except OSError:
+            # A transient route lookup must not stop other ready/active tasks.
+            return False
         if route is None or stop():
             return False
         if type(route) is not Route:
             raise ValueError("Unapproved route descriptor")
         inputs=commitment("mixed-inputs-v1",[self.journal.plan.digest,key,node.spec_digest,refs])
         lease=self.journal.lease(key,route.worker,quote_micro=route.quote_micro,
-            route_digest=route.digest,expected_inputs=inputs,ttl=route.ttl)
+            route_digest=route.digest,expected_inputs=inputs,ttl=route.ttl,expires=route.expires)
         if lease is None:
             return False
-        self._known[lease["attempt"]]=lease
         return True
 
     def _advance(self,leases,stop):
@@ -102,7 +108,6 @@ class MixedCoordinator:
             if (type(result) is not MixedReceipt or result.node!=node.piece_id
                     or result.attempt!=lease["attempt"] or not self.journal.accept(result)):
                 raise ValueError("Invalid mixed acceptance claim")
-            self._known.pop(lease["attempt"],None)
             return "verified"
         except PermissionError:
             self.journal.fail(node.piece_id,lease["attempt"])
@@ -116,13 +121,18 @@ class MixedCoordinator:
     def tick(self,*,stop=lambda:False):
         if not self._lock.acquire(blocking=False):
             return "busy"
+        original_stop=stop
+        def stop():
+            return self._cancelled.is_set() or original_stop()
         try:
             if stop():
                 return "paused"
             report=self.journal.snapshot()
+            if report["canceled"]:
+                return "terminal"
             leases=self.journal.active()
-            self._reconcile(leases)
-            if report["canceled"] or report["expired"] or report["claims_complete"]:
+            self._reconcile()
+            if report["expired"] or report["claims_complete"]:
                 return "terminal"
             if report["counts"].get("rejected"):
                 return "blocked"
@@ -139,20 +149,11 @@ class MixedCoordinator:
             self._lock.release()
 
     def cancel(self):
+        self._cancelled.set()
+        self.journal.cancel()
         with self._lock:
-            leases=self.journal.active()
-            self.journal.cancel()
-            self._known.update({l["attempt"]:l for l in leases})
-            unconfirmed=0
-            for lease in self._known.values():
-                node=self.journal.nodes[lease["node"]]
-                try:
-                    if self.adapters[node.kind].cancel(node,lease) is not True:
-                        unconfirmed+=1
-                except Exception:
-                    unconfirmed+=1
-            self._known.clear()
-            return unconfirmed
+            self._reconcile(limit=64)
+            return self.journal.snapshot()["remote_cancel_unconfirmed"]
 
     def progress(self):
         return self.journal.snapshot()

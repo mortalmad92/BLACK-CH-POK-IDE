@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 UX-01 fresh memory estimate at local server launch.
+# Remaining: complete model hub lifecycle, downloads, UI concurrency and physical acceptance.
 """Панель «Хаб моделей»: пошук у реальному часі, смуга завантаження, локальні моделі.
 
 Один екран закриває весь шлях «знайшов → скачав → запустив»:
@@ -389,7 +392,7 @@ class ModelHubPanel(ttk.Frame):
             self.profile = hw.detect()
         except Exception:  # noqa: BLE001 - залізо не має ламати панель
             return
-        recommendation = hw.recommend(self.profile)
+        recommendation = hw.recommend(rt.managed_hardware_profile(self.profile))
         text = f"{self.profile.summary()}\nРекомендую: {recommendation.label} ({recommendation.approx_gb:.1f} ГБ)"
         self._ui(self.hw_label.configure, text=text)
         self._ui(self.query.set, recommendation.label.replace("Qwen2.5-Coder ", "qwen2.5 coder "))
@@ -435,7 +438,24 @@ class ModelHubPanel(ttk.Frame):
                 pass
         self._search_after = self.after(450, self.start_search)
 
+    def _retire_search(self) -> None:
+        if self._search_after:
+            try:
+                self.after_cancel(self._search_after)
+            except (tk.TclError, ValueError):
+                pass
+            self._search_after = None
+        job = self.search_job
+        self.search_job = None
+        if job is not None:
+            job.cancel()
+
     def start_search(self) -> None:
+        self._retire_search()
+        self._selected = None
+        self.results.delete(*self.results.get_children(""))
+        self.hits.clear()
+        self._on_select()
         query = self.query.get().strip()
         if len(query) < 2:
             self._set_status("Введи хоча б два символи назви моделі.")
@@ -444,16 +464,11 @@ class ModelHubPanel(ttk.Frame):
         if not sources:
             self._set_status("Обери хоча б одне джерело.")
             return
-        if self.search_job is not None and self.search_job.running:
-            self.search_job.cancel()
-
-        self.results.delete(*self.results.get_children(""))
-        self.hits.clear()
         self._set_status(f"Шукаю «{query}» у {len(sources)} джерелах…")
         self.sources_note.configure(text="")
         job = hub.SearchJob(query, sources, limit=12)
-        job.start()
         self.search_job = job
+        job.start()
         threading.Thread(target=self._collect_search, args=(job,), daemon=True).start()
 
     def _collect_search(self, job: hub.SearchJob) -> None:
@@ -467,7 +482,7 @@ class ModelHubPanel(ttk.Frame):
         що частина джерел не відповіла, і звільняємо потік.
         """
         deadline = time.monotonic() + SEARCH_DEADLINE_S
-        while True:
+        while self.search_job is job:
             try:
                 source, hits, error = job.results.get(timeout=0.3)
             except Exception:  # noqa: BLE001 - queue.Empty
@@ -476,20 +491,27 @@ class ModelHubPanel(ttk.Frame):
                 if time.monotonic() > deadline:
                     LOG.warning("Пошук моделей не завершився за %s с — "
                                 "показую те, що встигло прийти", SEARCH_DEADLINE_S)
-                    self._ui(self._note_error, "пошук",
+                    self._ui(self._search_callback, job, self._note_error, "пошук",
                              f"частина джерел не відповіла за "
                              f"{int(SEARCH_DEADLINE_S)} с")
                     break
                 continue
             if error:
-                self._ui(self._note_error, source, error)
+                self._ui(self._search_callback, job, self._note_error, source, error)
                 continue
             for hit in hits:
-                self._ui(self._add_hit, hit)
+                self._ui(self._search_callback, job, self._add_hit, hit)
+        self._ui(self._search_callback, job, self._finish_search)
+
+    def _search_callback(self, job, callback, *args) -> None:
+        if self.search_job is job:
+            callback(*args)
+
+    def _finish_search(self) -> None:
         total = len(self.hits)
-        self._ui(self._set_status, f"Знайдено {total} результатів." if total else
-                 "Нічого не знайдено. Спробуй іншу назву або інше джерело.")
-        self._ui(self.nb.select, 0)
+        self._set_status(f"Знайдено {total} результатів." if total else
+                         "Нічого не знайдено. Спробуй іншу назву або інше джерело.")
+        self.nb.select(0)
 
     def _note_error(self, source: str, error: str) -> None:
         label = hub.SOURCE_LABELS.get(source, source)
@@ -502,7 +524,27 @@ class ModelHubPanel(ttk.Frame):
         caps = model_caps.from_hit(hit)
         return model_caps.split_icons(caps), caps.tooltip()
 
+    def _catalog_visible(self, hit: hub.ModelHit) -> bool:
+        ui = getattr(self.settings, "ui", None)
+        return (getattr(ui, "show_mature_catalog", False) is True
+                or not model_caps.from_hit(hit).has(model_caps.MATURE_CATALOG))
+
+    def refresh_catalog_visibility(self) -> None:
+        """Reapply metadata visibility without sending another network query."""
+        retained = [hit for hit in self.hits if self._catalog_visible(hit)]
+        if len(retained) == len(self.hits):
+            return
+        self.results.delete(*self.results.get_children(""))
+        self.hits.clear()
+        self._selected = None
+        for hit in retained:
+            self._add_hit(hit)
+        self._on_select()
+
     def _add_hit(self, hit: hub.ModelHit) -> None:
+        # Recheck current preference on UI delivery; async results may arrive late.
+        if not self._catalog_visible(hit):
+            return
         if len(self.hits) >= 200:
             return
         self.hits.append(hit)
@@ -533,9 +575,12 @@ class ModelHubPanel(ttk.Frame):
             name = hit.name
             if hit.filename and hit.filename != name:
                 name += " · " + hit.filename
-            self.selection_label.configure(text=f"{name}  |  {hit.size_text}")
+            caps = model_caps.from_hit(hit)
+            notes = caps.tooltip() if caps.any else ""
+            self.selection_label.configure(text=f"{name}  |  {hit.size_text}" + (f"  |  {notes}" if notes else ""))
 
     def _clear(self) -> None:
+        self._retire_search()
         self.query.set("")
         self.results.delete(*self.results.get_children(""))
         self.hits.clear()
@@ -579,6 +624,8 @@ class ModelHubPanel(ttk.Frame):
         self._start_download(hit)
 
     def _start_download(self, hit: hub.ModelHit) -> None:
+        if not self._catalog_visible(hit):
+            return
         if self.download is not None and self.download.running:
             self._set_status("Уже завантажую іншу модель. Дочекайся або натисни «Стоп».")
             return
@@ -834,18 +881,32 @@ class ModelHubPanel(ttk.Frame):
             backend = (rt.runtime_dir() / "backend.txt").read_text(encoding="utf-8").strip()
         except OSError:
             pass
+        supported = rt.managed_engine_download_supported()
+        can_install = supported and (not installed or rt.managed_engine_upgrade_supported())
+        self.install_btn.state(["!disabled"] if can_install else ["disabled"])
         if installed:
             text = (f"✓ Рушій встановлено{(' · ' + version) if version else ''}"
                     f"{(' · ' + backend.upper()) if backend else ''}\n"
                     f"Тека: {rt.runtime_dir()}")
-            self.install_btn.configure(text="Перевстановити рушій")
+            self.install_btn.configure(text=("Перевстановити рушій" if can_install
+                                             else "Рушій встановлено"))
+        elif not supported:
+            text = ("Автовстановлення llama.cpp для цієї системи ще недоступне. "
+                    "Налаштуйте сумісний локальний сервер у Settings.")
+            self.install_btn.configure(text="Автовстановлення недоступне")
         else:
             text = ("Рушій не встановлено. Натисни «Встановити рушій llama.cpp» — "
-                    "IDE сама скачає збірку з GitHub (Vulkan/CUDA/CPU) під твоє залізо.")
+                    "IDE завантажить сумісну збірку з GitHub та звірить SHA-256.")
             self.install_btn.configure(text="Встановити рушій llama.cpp")
         self.engine_label.configure(text=text)
 
     def install_engine(self) -> None:
+        if not rt.managed_engine_download_supported():
+            self._set_status("Автовстановлення рушія недоступне для цієї системи.")
+            return
+        if rt.engine_installed() and not rt.managed_engine_upgrade_supported():
+            self._set_status("Автоматичне оновлення цього рушія недоступне; чинні файли збережено.")
+            return
         if self.install_job is not None and self.install_job.running:
             self._set_status("Встановлення вже йде.")
             return
@@ -863,7 +924,7 @@ class ModelHubPanel(ttk.Frame):
         if job is None:
             return
         task = job.download
-        if task is not None and task.running:
+        if task is not None and job.running:
             state = task.state
             self.progress.configure(value=state.percent)
             if state.speed_text:
@@ -891,6 +952,9 @@ class ModelHubPanel(ttk.Frame):
     # ── запуск сервера ─────────────────────────────────────────────────────
     def _activate_model(self, path: Path) -> None:
         if not rt.engine_installed():
+            if not rt.managed_engine_download_supported():
+                self._set_status("Налаштуйте сумісний локальний сервер; автовстановлення недоступне.")
+                return
             if not messagebox.askyesno(
                 "Потрібен рушій",
                 "Для запуску моделі потрібен llama.cpp. Встановити його зараз (≈200–400 МБ)?",
@@ -918,10 +982,12 @@ class ModelHubPanel(ttk.Frame):
                 want_ctx = int(getattr(self.settings.engine, "ctx_size", 0) or 0)
             except (AttributeError, TypeError, ValueError):
                 want_ctx = 0
-            plan = (hw.fit(self.profile, choice, target_ctx=want_ctx).plan
-                    if self.profile.cpu_threads else None)
-            if plan is not None:
-                self._ui(self._set_status, f"План запуску: {plan.summary()}")
+            fresh = hw.detect(path=Path(path).parent, force=True)
+            fitted = hw.fit(rt.managed_hardware_profile(fresh), choice, target_ctx=want_ctx)
+            if not fitted.fits_memory:
+                raise RuntimeError("Недостатньо доступної пам'яті для запуску моделі.")
+            plan = fitted.plan
+            self._ui(self._set_status, f"План запуску: {plan.summary()}")
             port = rt.free_port(8080)
             config = rt.ServerConfig(model_path=str(path), port=port, plan=plan)
             server = rt.LocalServer(config)
@@ -1107,7 +1173,7 @@ class ModelHubPanel(ttk.Frame):
     # ── додаткові дії ──────────────────────────────────────────────────────
     def show_quants(self) -> None:
         hit = self._selected
-        if hit is None or hit.source != "huggingface":
+        if hit is None or not self._catalog_visible(hit) or hit.source != "huggingface":
             self._set_status("Варіанти квантування доступні для моделей Hugging Face.")
             return
         self._set_status(f"Читаю список файлів {hit.model_id}…")
@@ -1126,6 +1192,8 @@ class ModelHubPanel(ttk.Frame):
         self._ui(self._show_quant_dialog, hit, options)
 
     def _show_quant_dialog(self, hit: hub.ModelHit, options: list[dict[str, Any]]) -> None:
+        if self._selected is not hit or not self._catalog_visible(hit):
+            return
         dialog = tk.Toplevel(self)
         dialog.title(f"Квантування · {hit.name}")
         dialog.configure(bg=theme.BG)
@@ -1133,7 +1201,7 @@ class ModelHubPanel(ttk.Frame):
 
         ttk.Label(dialog, text=f"{hit.model_id}", style="Header.TLabel").pack(
             anchor="w", padx=12, pady=(10, 2))
-        budget = self.profile.usable_gb
+        budget = rt.managed_hardware_profile(self.profile).usable_gb
         ttk.Label(dialog, text=f"Твоє залізо вміщає приблизно {budget:.0f} ГБ ваг.",
                   style="Panel.TLabel").pack(anchor="w", padx=12, pady=(0, 6))
 
@@ -1165,6 +1233,8 @@ class ModelHubPanel(ttk.Frame):
                 size_bytes=int(item["size"]),
                 page_url=hit.page_url,
                 download_url=hub.download_url_for(hit.model_id, item["name"]),
+                tags=list(hit.tags),
+                mature_catalog=hit.mature_catalog,
             )
             self._start_download(variant)
 
@@ -1179,7 +1249,7 @@ class ModelHubPanel(ttk.Frame):
 
     def open_page(self) -> None:
         hit = self._selected
-        if hit is None or not hit.page_url:
+        if hit is None or not self._catalog_visible(hit) or not hit.page_url:
             self._set_status("Вибери результат, щоб відкрити його сторінку.")
             return
         # Сторінка моделі — у вбудованому браузері, а не в браузері ПК.

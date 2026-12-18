@@ -1,3 +1,7 @@
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-03 QA-01 cancellable watchdog and exact manager-owned recovery.
+# Pass 138: serialized inspection, exact client reports, refresh validated routes, bounded recovery.
+# Remaining: real external MCP acceptance and descendant process containment.
 """Наглядач за MCP-серверами: здоров'я, зависання, відновлення.
 
 Навіщо. ``McpManager.start_all`` вважає сервер робочим, якщо ``initialize``
@@ -25,6 +29,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 import time
@@ -105,6 +110,8 @@ class Watcher:
         self._stop = threading.Event()
         self._lock = threading.RLock()
         self._health: dict[str, Health] = {}
+        self._health_clients: dict[str, Any] = {}
+        self._check_lock = threading.Lock()
         self._configs: dict[str, Any] = {}
         #: Коли сервер перезапускали — щоб не смикати його повторно.
         self._restarted_at: dict[str, float] = {}
@@ -114,24 +121,27 @@ class Watcher:
     def remember(self, configs: list[Any]) -> None:
         """Запам'ятати конфіги, щоб уміти перезапустити сервер."""
         with self._lock:
-            for config in configs or []:
-                name = str(getattr(config, "name", "") or "").strip()
-                if name:
-                    self._configs[name] = config
+            self._configs = {
+                str(config.name).strip(): config for config in configs or []
+                if str(getattr(config, "name", "") or "").strip()
+            }
 
     # ── життєвий цикл ──────────────────────────────────────────────────────
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, daemon=True,
-                                        name="mcp-watchdog")
-        self._thread.start()
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, daemon=True,
+                                            name="mcp-watchdog")
+            self._thread.start()
 
     def stop(self) -> None:
-        self._stop.set()
-        self._thread = None
+        with self._lock:
+            self._stop.set()
+            # Keep the thread reference until it actually exits. Do not
+            # clear the cancellation event under an older live worker.
 
     @property
     def running(self) -> bool:
@@ -152,154 +162,129 @@ class Watcher:
     # ── перевірка ──────────────────────────────────────────────────────────
 
     def check_once(self) -> WatchReport:
-        """Перевірити всі сервери один раз (синхронно)."""
+        """Serialize inspection and publish only reports for current clients."""
         report = WatchReport()
+        if not self._check_lock.acquire(blocking=False):
+            return report
         try:
-            servers = dict(getattr(self.manager, "servers", {}) or {})
-        except Exception:  # noqa: BLE001
-            servers = {}
-        for name, client in servers.items():
-            report.checked += 1
-            health = self._inspect(name, client)
-            # ЛІЧИЛЬНИК СПРОБ має переживати перевірки. ``_inspect`` створює
-            # новий об'єкт, тому без перенесення ``restarts`` втрачався б і
-            # наглядач перезапускав сервер НЕСКІНЧЕННО. Саме так і було:
-            # значення завжди лишалось 1.
+            servers = self.manager.watch_snapshot()
             with self._lock:
-                previous = self._health.get(name)
-            if previous is not None and health.restarts == 0:
-                health.restarts = int(previous.restarts)
-            with self._lock:
-                self._health[name] = health
-            if health.ok:
-                report.healthy += 1
-                continue
-            if health.status == DISABLED:
-                report.skipped.append(name)
-                continue
-            # Хворий сервер — пробуємо відновити (з обмеженням).
-            if self._recover(name, client, health):
-                report.restarted.append(name)
-            else:
-                report.failed.append(name)
-        if report.restarted or report.failed:
-            self._notify(report.text())
-        return report
+                for name in list(self._health):
+                    if servers.get(name) is not self._health_clients.get(name):
+                        self._health.pop(name, None)
+                        self._health_clients.pop(name, None)
+                        self._restarted_at.pop(name, None)
+            for name, client in servers.items():
+                if self._stop.is_set():
+                    break
+                report.checked += 1
+                health = self._inspect(name, client)
+                if self._stop.is_set() or self.manager.watch_snapshot().get(name) is not client:
+                    report.skipped.append(name)
+                    continue
+                with self._lock:
+                    previous = self._health.get(name)
+                    if previous is not None and self._health_clients.get(name) is client:
+                        health.restarts = previous.restarts
+                current = client
+                if health.status == DISABLED:
+                    report.skipped.append(name)
+                elif health.ok:
+                    report.healthy += 1
+                else:
+                    current, recovered = self._recover(name, client, health)
+                    if recovered:
+                        report.restarted.append(name)
+                    else:
+                        report.failed.append(name)
+                if (current is not None and not self._stop.is_set()
+                        and self.manager.watch_snapshot().get(name) is current):
+                    with self._lock:
+                        self._health[name] = health
+                        self._health_clients[name] = current
+            if not self._stop.is_set() and (report.restarted or report.failed):
+                self._notify(report.text())
+            return report
+        finally:
+            self._check_lock.release()
 
     def _inspect(self, name: str, client: Any) -> Health:
-        """Оцінити стан сервера."""
+        """Use the same validated catalog for health and agent dispatch."""
         health = Health(name=name, checked_at=time.time())
         try:
             config = getattr(client, "config", None)
             if config is not None and not getattr(config, "enabled", True):
                 health.status = DISABLED
-                health.ok = True
+                health.ok = False
                 return health
-            # 1. Чи живий процес.
-            if not getattr(client, "running", False):
+            if not client.running:
                 health.status = DEAD
                 health.ok = False
                 health.last_error = "процес завершився"
                 return health
-            # 2. Чи відповідає (зависання ловимо таймаутом).
-            tools = client.list_tools() if hasattr(client, "list_tools") else None
-            if tools is None:
-                tools = getattr(client, "tools", []) or []
+            tools = client.refresh_tools()
             health.tools = len(tools)
-            # 3. Схеми мають бути валідні.
-            broken = 0
-            for tool in tools:
-                if not isinstance(tool, dict) or not tool.get("name"):
-                    broken += 1
-                elif not isinstance(tool.get("inputSchema"), dict):
-                    broken += 1
-            if broken:
-                health.detail = f"невалідних схем: {broken}"
-                LOG.info("MCP «%s»: %s", name, health.detail)
-            if not tools:
-                # Нуль інструментів — це проблема, і її треба ПОКАЗАТИ: без
-                # інструментів сервер для агента марний (перевірено
-                # tests/test_mcp_watch.py). Але перезапускати його щосекунди
-                # теж не можна: цикл падінь обмежує вікно підозри
-                # (:data:`SUSPECT_SECONDS`) і лічильник спроб.
-                health.status = "без інструментів"
+            # Only a genuinely callable catalog is healthy, not a raw list.
+            if not tools or not client.tool_schemas():
+                health.status = "без доступних інструментів"
                 health.ok = False
-                health.last_error = "сервер не повернув жодного інструмента"
+                health.last_error = "сервер не повернув доступних інструментів"
                 return health
             health.status = HEALTHY
             health.ok = True
             return health
-        except Exception as exc:  # noqa: BLE001 - будь-який збій = хворий
+        except Exception:
             health.ok = False
             health.status = HUNG
-            health.last_error = str(exc)[:160]
+            health.last_error = "перевірка каталогу не вдалася"
             return health
 
-    def _recover(self, name: str, client: Any, health: Health) -> bool:
-        """Спробувати підняти сервер. ``True`` — якщо вдалось."""
+    def _recover(self, name: str, client: Any, health: Health) -> tuple[Any, bool]:
         with self._lock:
-            config = self._configs.get(name)
-            health.restarts = int(health.restarts)
-            restarted_at = float(self._restarted_at.get(name, 0.0) or 0.0)
-        if config is None:
-            health.last_error = health.last_error or "немає конфігу для перезапуску"
-            return False
-        # ── Вікно підозри ──────────────────────────────────────────────────
-        # Якщо сервер упав ЗНОВУ невдовзі після перезапуску, це цикл
-        # падінь: миттєвий повтор лише крутить його по колу. ``BACKOFF``
-        # задає паузу, але раніше вона ніколи не спрацьовувала, бо
-        # ``_restarted_at`` лише записувався й ніде не читався.
-        if restarted_at:
-            since = time.time() - restarted_at
-            if since < SUSPECT_SECONDS:
-                health.status = FAILED
-                health.last_error = (
-                    f"впав через {since:.0f} с після перезапуску — "
-                    f"цикл падінь, повторю пізніше")
-                LOG.info("MCP «%s»: %s", name, health.last_error)
-                return False
+            restarted_at = self._restarted_at.get(name, 0.0)
+        if restarted_at and time.monotonic() - restarted_at < SUSPECT_SECONDS:
+            health.status = FAILED
+            health.last_error = "цикл падінь, повторю пізніше"
+            return client, False
         if health.restarts >= MAX_RESTARTS:
             health.status = FAILED
-            health.last_error = (f"вичерпано спроби ({MAX_RESTARTS}): "
-                                 f"{health.last_error[:100]}")
-            LOG.warning("MCP «%s»: %s", name, health.last_error)
-            return False
+            health.last_error = f"вичерпано спроби ({MAX_RESTARTS})"
+            return client, False
         pause = BACKOFF[min(health.restarts, len(BACKOFF) - 1)]
-        LOG.info("MCP «%s»: відновлення через %.0f с (спроба %s)",
-                 name, pause, health.restarts + 1)
-        self._notify(f"MCP «{name}» не відповідає — перезапускаю…")
-        time.sleep(min(pause, 5.0))     # не блокуємо наглядач надовго
-        try:
-            new_client = self.manager.add(config, start=True)
-        except Exception as exc:  # noqa: BLE001
-            health.last_error = str(exc)[:160]
-            health.restarts += 1
-            return False
-        try:
-            tools = new_client.list_tools() if hasattr(new_client, "list_tools") else []
-        except Exception as exc:  # noqa: BLE001
-            health.last_error = str(exc)[:160]
-            health.restarts += 1
-            return False
+        if self._stop.wait(pause):
+            return None, False
+        if self.manager.watch_snapshot().get(name) is not client:
+            return None, False
         health.restarts += 1
-        if not tools:
-            health.last_error = "після перезапуску немає інструментів"
+        try:
+            new_client = self.manager.restart_if_current(name, client, self._stop)
+        except Exception:
             health.status = FAILED
-            return False
-        health.ok = True
-        health.status = RECOVERED
-        health.tools = len(tools)
-        health.last_error = ""
-        self._restarted_at[name] = time.time()
-        LOG.info("MCP «%s» відновлено: інструментів %s", name, len(tools))
-        self._notify(f"MCP «{name}» відновлено ({len(tools)} інструментів)")
-        return True
+            health.last_error = "перезапуск відхилено"
+            return client, False
+        if (new_client is None or self._stop.is_set()
+                or self.manager.watch_snapshot().get(name) is not new_client):
+            return None, False
+        with self._lock:
+            self._restarted_at[name] = time.monotonic()
+        # Failed replacements count too; otherwise repeated failed starts
+        # can reset the retry counter on every new object.
+        fresh = self._inspect(name, new_client)
+        health.tools = fresh.tools
+        health.ok = fresh.ok
+        health.status = RECOVERED if fresh.ok else FAILED
+        health.last_error = fresh.last_error
+        health.checked_at = fresh.checked_at
+        return new_client, fresh.ok
 
     # ── діагностика ────────────────────────────────────────────────────────
 
     def report(self) -> list[Health]:
+        current = self.manager.watch_snapshot()
         with self._lock:
-            return list(self._health.values())
+            return [copy.deepcopy(health) for name, health in self._health.items()
+                    if current.get(name) is self._health_clients.get(name)
+                    and not self._stop.is_set()]
 
     def diagnostics(self) -> str:
         """Багаторядковий звіт для панелі «Діагностика»."""

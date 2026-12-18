@@ -51,7 +51,7 @@ class ProjectStateTests(unittest.TestCase):
             "gates": [{"id": identifier, "status": "open", "evidence_ids": []} for identifier in state_tool.GATES],
             "work_items": [{"id": "FIXTURE", "status": "in_progress", "title": "Synthetic task",
                             "scope": ["S1"], "next_action": "Complete fixture", "blocker": "", "evidence_ids": []}],
-            "active_work_item": "FIXTURE", "partial_work": [],
+            "active_work_item": "FIXTURE", "partial_work": [], "rust_puzzles": [],
             "coordination": {"expected_ref": integrated, "force_push_allowed": False, "claim": None},
             "release_acceptance": {"status": "open"},
             "production_authorization": {"status": "not_granted", "note": "Separate owner authorization required"},
@@ -221,6 +221,61 @@ class ProjectStateTests(unittest.TestCase):
         with self.assertRaisesRegex(state_tool.StateError, "concrete next task"):
             state_tool.validate(state, self.roadmap)
 
+    def test_public_release_requires_full_acceptance_and_separate_owner_decision(self):
+        with self.assertRaisesRegex(state_tool.StateError, "100%"):
+            state_tool.require_public_release(self.fixture(), self.roadmap)
+        with self.assertRaisesRegex(state_tool.StateError, "owner production authorization"):
+            state_tool.require_public_release(self.complete(), self.roadmap)
+
+    def public_release_fixture(self):
+        state = self.complete()
+        candidate = state["last_code_sha"]
+        state["production_authorization"] = {
+            "status": "granted", "note": "Synthetic owner decision",
+            "authorized_by": "synthetic owner",
+            "decision_url": "https://github.com/example/fixture/issues/2",
+            "authorized_at": state["updated_at"],
+        }
+        evidence = {**deepcopy(state["evidence"][1]), "id": "release-ci",
+                    "kind": "ci", "subject_sha": candidate, "scope": ["QA-01"]}
+        state["evidence"].append(evidence)
+        state["ci_snapshot"].update(subject_sha=candidate, evidence_ids=["release-ci"])
+        return state
+
+    def test_public_release_requires_exact_successful_ci_and_no_partial_work(self):
+        state = self.public_release_fixture()
+        self.assertEqual(state_tool.require_public_release(state, self.roadmap), state["last_code_sha"])
+        mutations = (
+            lambda s: s["ci_snapshot"].update(subject_sha=s["source_code_sha"]),
+            lambda s: s["ci_snapshot"].update(successful_jobs=0),
+            lambda s: s["ci_snapshot"].update(evidence_ids=["acceptance"]),
+            lambda s: s["ci_snapshot"].update(pending_jobs=1),
+            lambda s: s["partial_work"].append({
+                "work_item": "FIXTURE", "state": "published_partial",
+                "paths": ["fixture.py"], "note": "unfinished"}),
+            lambda s: s["work_items"][0].update(status="review"),
+        )
+        for mutate in mutations:
+            with self.subTest(mutate=mutate):
+                invalid = deepcopy(state)
+                mutate(invalid)
+                with self.assertRaises(state_tool.StateError):
+                    state_tool.require_public_release(invalid, self.roadmap)
+
+    def test_public_release_cli_is_fail_closed_and_read_only(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+            self.write_checkpoint(root)
+            before = {p.name: p.read_bytes() for p in (root / "docs").iterdir()}
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(state_tool.main(["--check-public-release"]), 1)
+            self.assertEqual(before, {p.name: p.read_bytes() for p in (root / "docs").iterdir()})
+            state = self.public_release_fixture()
+            self.write_checkpoint(root, state)
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(["--check-public-release"]), 0)
+            self.assertEqual(output.getvalue().strip(), state["last_code_sha"])
+
     def test_claim_is_expiring_advisory_and_force_push_stays_forbidden(self):
         state = self.fixture()
         state["coordination"]["claim"] = {"owner": "fixture-agent", "work_item": "FIXTURE",
@@ -254,6 +309,222 @@ class ProjectStateTests(unittest.TestCase):
                 self.assertEqual(state_tool.main(["--render"]), 0)
             state_tool.check(root)
             self.assertEqual(before, {path.name: path.read_bytes() for path in (root / "docs").iterdir()})
+
+    def test_rolling_component_exact_candidate_and_conflicts(self):
+        import shutil
+        import subprocess
+        if not shutil.which("git"):
+            self.skipTest("git unavailable")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", folder, *args], stderr=subprocess.STDOUT,
+                    text=True).strip()
+            def commit(message):
+                git("add", "--all")
+                git("commit", "-m", message)
+                return git("rev-parse", "HEAD")
+            git("init", "-q")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            (root / "a.py").write_text("a = 1\n", encoding="utf-8")
+            (root / "b.py").write_text("b = 1\n", encoding="utf-8")
+            base = commit("base")
+            (root / "b.py").write_text("b = 2\n", encoding="utf-8")
+            commit("unrelated change")
+            (root / "a.py").write_text("a = 2\n", encoding="utf-8")
+            source = commit("selected change")
+            git("checkout", "--detach", base)
+            (root / "a.py").write_text("a = 2\n", encoding="utf-8")
+            candidate = commit("isolated candidate")
+            tree = git("rev-parse", candidate + "^{tree}")
+            head = git("commit-tree", git("rev-parse", source + "^{tree}"),
+                       "-p", source, "-p", candidate, "-m", "retain candidate object")
+            plan = {"id": "fixture", "base": base, "source": source,
+                    "commits": [source], "candidate": candidate, "tree": tree,
+                    "paths": ["a.py"], "scope": "fixture only"}
+            before = git("status", "--porcelain")
+            result = state_tool.check_component(root, plan, base=base, head=head)
+            self.assertEqual(result["candidate"], candidate)
+            self.assertEqual(result["paths"], ["a.py"])
+            self.assertEqual(git("status", "--porcelain"), before)
+            with self.assertRaisesRegex(state_tool.StateError, "main moved"):
+                state_tool.check_component(root, plan, base=source, head=head)
+            with self.assertRaisesRegex(state_tool.StateError, "ancestry"):
+                state_tool.check_component(root, plan, base=base, head=source)
+            for bad in ({**plan, "paths": ["a.py", "b.py"]},
+                        {**plan, "tree": "0" * 40},
+                        {**plan, "commits": [source, source]},
+                        {**plan, "paths": ["../a.py"]}):
+                with self.assertRaises(state_tool.StateError):
+                    state_tool.check_component(root, bad, base=base, head=head)
+            git("checkout", "--detach", candidate)
+            (root / "b.py").write_text("b = 3\n", encoding="utf-8")
+            git("add", "b.py")
+            wrong_tree = git("write-tree")
+            wrong = git("commit-tree", wrong_tree, "-p", base, "-m", "unrelated file")
+            wrong_head = git("commit-tree", git("rev-parse", source + "^{tree}"),
+                             "-p", source, "-p", wrong, "-m", "retain wrong candidate")
+            with self.assertRaisesRegex(state_tool.StateError, "unrelated changes"):
+                state_tool.check_component(root, {**plan, "candidate": wrong, "tree": wrong_tree},
+                                           base=base, head=wrong_head)
+
+    def test_component_ci_requires_exact_successful_attempt_and_all_steps(self):
+        plan = {"id": "fixture", "base": "a" * 40, "source": "b" * 40,
+                "commits": ["c" * 40], "candidate": "d" * 40, "tree": "e" * 40,
+                "paths": ["a.py"], "scope": "fixture"}
+        head = "f" * 40
+        repo = {"full_name": state_tool._COMPONENT_REPO}
+        run = {"id": 123, "head_sha": head, "head_branch": "STABLE",
+               "path": state_tool._COMPONENT_WORKFLOW, "event": "pull_request",
+               "repository": repo, "head_repository": repo, "run_attempt": 2,
+               "status": "completed", "conclusion": "success", "pull_requests": [
+                   {"number": 51, "head": {"ref": "STABLE", "sha": head},
+                    "base": {"ref": "main", "sha": plan["base"]}}]}
+        rows = [{"name": name, "id": n, "head_sha": head, "run_attempt": 2,
+                 "run_id": 123, "status": "completed", "conclusion": "success",
+                 "steps": [{"name": step, "status": "completed", "conclusion": "success"}
+                           for step in steps]}
+                for n, (name, steps) in enumerate(state_tool._COMPONENT_JOBS.items(), 1)]
+        jobs = {"total_count": len(rows), "jobs": rows}
+        def verify(run=run, jobs=jobs):
+            return state_tool.validate_component_ci(plan, run, jobs, run_id=123, head=head)
+        receipt = verify()
+        self.assertTrue(receipt["ci_passed"])
+        self.assertFalse(receipt["publication_authorized"])
+        self.assertEqual(receipt["candidate"], plan["candidate"])
+        for field, value in (("head_sha", "0" * 40), ("status", "in_progress"),
+                             ("conclusion", "failure"), ("run_attempt", 3),
+                             ("path", ".github/workflows/other.yml")):
+            with self.subTest(field=field), self.assertRaises(state_tool.StateError):
+                verify(run={**run, field: value})
+        wrong_base = deepcopy(run)
+        wrong_base["pull_requests"][0]["base"]["sha"] = "0" * 40
+        with self.assertRaises(state_tool.StateError):
+            verify(run=wrong_base)
+        for field, value in (("conclusion", "cancelled"), ("run_attempt", 1),
+                             ("run_id", 124), ("head_sha", "0" * 40)):
+            wrong = deepcopy(jobs)
+            wrong["jobs"][-1][field] = value
+            with self.subTest(job_field=field), self.assertRaises(state_tool.StateError):
+                verify(jobs=wrong)
+        for outcome in ("skipped", "failure", None):
+            wrong = deepcopy(jobs)
+            wrong["jobs"][-1]["steps"][0]["conclusion"] = outcome
+            with self.assertRaises(state_tool.StateError):
+                verify(jobs=wrong)
+        wrong = deepcopy(jobs)
+        wrong["jobs"][-1] = wrong["jobs"][0]
+        with self.assertRaises(state_tool.StateError):
+            verify(jobs=wrong)
+
+    def test_release_progress_does_not_confuse_work_or_ci_with_acceptance(self):
+        state = self.fixture()
+        for row in state["requirements"]:
+            row["acceptance"] = "open"
+            row["implementation"] = "legacy_unrevalidated"
+            row["verification"] = "legacy_unrevalidated"
+        progress = state_tool.release_progress(state)
+        self.assertEqual(progress["requirements"]["done"], 0)
+        self.assertEqual(progress["requirements"]["total"], 47)
+        self.assertEqual(progress["requirements"]["percent"], 0)
+        self.assertEqual(progress["legacy_unrevalidated"], 47)
+        self.assertIsNone(progress["eta"])
+        state["requirements"][0]["acceptance"] = "accepted"
+        self.assertEqual(state_tool.release_progress(state)["requirements"]["done"], 1)
+        self.assertEqual(state_tool.release_progress(state)["requirements"]["remaining"], 46)
+
+    def test_rust_puzzle_credit_requires_exact_main_publication(self):
+        state = self.fixture()
+        state["work_items"].append({"id": "RUST-RUNTIME-MIGRATION", "status": "todo",
+                                    "title": "Migration", "scope": ["S1"],
+                                    "next_action": "Migrate", "blocker": "", "evidence_ids": []})
+        row = {"id": "point-edit", "source_path": "point_edit.py",
+               "source_sha": "a" * 40, "source_blob": "d" * 40, "status": "candidate"}
+        state["rust_puzzles"] = [row]
+        def progress():
+            state_tool.validate(state, self.roadmap)
+            return state_tool.release_progress(state)["rust_puzzles"]
+        self.assertEqual(progress()["migration_index_percent"], 0)
+        baseline = {**deepcopy(state["evidence"][1]), "id": "python-baseline",
+                    "scope": ["RUST-RUNTIME-MIGRATION"], "rust_puzzles": ["point-edit"]}
+        accepted = {**deepcopy(baseline), "id": "rust-accepted", "subject_sha": "b" * 40}
+        ci = {**deepcopy(accepted), "id": "rust-ci", "kind": "ci"}
+        merged = {**deepcopy(accepted), "id": "rust-main", "kind": "integration",
+                  "outcome": "recorded", "branch": "main"}
+        state["evidence"].extend([baseline, accepted, ci, merged])
+        row.update(status="accepted", replacement_paths=["core/src/lib.rs"],
+                   candidate_sha="b" * 40, candidate_tree="c" * 40,
+                   reviewed_by="synthetic", reviewed_at=state["updated_at"],
+                   evidence_ids=["python-baseline", "rust-accepted", "rust-ci"])
+        self.assertEqual(progress()["accepted"], 1)
+        self.assertEqual(progress()["published"], 0)
+        row.update(status="published", main_sha="b" * 40)
+        with self.assertRaises(state_tool.StateError):
+            progress()
+        row["evidence_ids"].append("rust-main")
+        self.assertEqual(progress()["migration_index_percent"], 1)
+        self.assertEqual(progress()["program_modernization_index_percent"], 1)
+        self.assertEqual(state_tool.release_progress(state)["requirements"]["done"], 0)
+        for proof, key, wrong in ((merged, "branch", "STABLE"),
+                                  (ci, "skips", 1), (accepted, "subject_tree_sha", "e" * 40)):
+            with self.subTest(key=key):
+                old = proof[key]
+                proof[key] = wrong
+                with self.assertRaises(state_tool.StateError):
+                    progress()
+                proof[key] = old
+        state["rust_puzzles"].append({**deepcopy(row), "id": "duplicate"})
+        with self.assertRaisesRegex(state_tool.StateError, "duplicate source file"):
+            progress()
+        state["rust_puzzles"].pop()
+        row["status"] = "revoked"
+        self.assertEqual(progress()["published"], 0)
+
+    def test_rust_index_saturates_but_preserves_file_count(self):
+        state = self.fixture()
+        state["rust_puzzles"] = [{"status": "published"} for _ in range(101)]
+        progress = state_tool.rust_puzzle_progress(state)
+        self.assertEqual(progress["published"], 101)
+        self.assertEqual(progress["migration_index_percent"], 100)
+
+    def test_rust_benchmark_is_bound_and_separate_from_migration_credit(self):
+        state = self.fixture()
+        state["work_items"].append({"id": "RUST-RUNTIME-MIGRATION", "status": "todo",
+                                    "title": "Migration", "scope": ["S1"],
+                                    "next_action": "Migrate", "blocker": "", "evidence_ids": []})
+        puzzle = {"id": "point-edit", "source_path": "point_edit.py",
+                  "source_sha": "a" * 40, "source_blob": "d" * 40,
+                  "status": "candidate", "baseline_benchmark_id": "benchmark"}
+        case = {"case": "append", "input_bytes": 100, "samples": 21, "warmups": 2,
+                "wall_p50_ns": 1000, "wall_p95_ns": 2000, "cpu_p50_ns": 800,
+                "python_traced_peak_bytes": 1024, "input_sha256": "a" * 64,
+                "output_sha256": "b" * 64}
+        proof = {**deepcopy(state["evidence"][1]), "id": "benchmark", "kind": "manual",
+                 "scope": ["RUST-RUNTIME-MIGRATION"], "rust_puzzles": ["point-edit"],
+                 "benchmark": {"schema": 1, "source_blob": "d" * 40,
+                               "source_sha256": "c" * 64, "script_sha256": "e" * 64,
+                               "environment": "synthetic", "cases": [case]}}
+        state["rust_puzzles"] = [puzzle]
+        state["evidence"].append(proof)
+        state_tool.validate(state, self.roadmap)
+        self.assertEqual(state_tool.release_progress(state)["rust_puzzles"]["published"], 0)
+        self.assertEqual(state_tool.release_progress(state)["rust_performance_baselines"][0]["cases"], [case])
+        self.assertIn("| append | 100 | 0.001 | 0.002 | 0.001 | 1024 |",
+                      state_tool.render(state, self.roadmap))
+        for target, field, invalid in ((proof, "subject_sha", "f" * 40),
+                                       (proof["benchmark"], "source_blob", "f" * 40),
+                                       (case, "samples", 20),
+                                       (case, "wall_p95_ns", 999)):
+            old = target[field]
+            target[field] = invalid
+            with self.subTest(field=field), self.assertRaises(state_tool.StateError):
+                state_tool.validate(state, self.roadmap)
+            target[field] = old
+        proof["benchmark"]["cases"].append(deepcopy(case))
+        with self.assertRaisesRegex(state_tool.StateError, "duplicate benchmark workload"):
+            state_tool.validate(state, self.roadmap)
 
     def test_malformed_nested_records_fail_cleanly_without_traceback(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):

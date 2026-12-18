@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06/08 refresh horizontal layout when account content changes; preserve metadata tags.
 """Shared presentation components for the BlackChpok network windows.
 
 This module accepts display values and existing widgets only. It never
@@ -49,19 +51,28 @@ class ScrollablePage(widgets.ScrollFrame):
         if float(self.canvas.itemcget(self._window, "width")) != target:
             self.canvas.itemconfigure(self._window, width=target)
 
-    def sync_scrollregion(self) -> None:
+    def _update_scrollregion(self) -> None:
+        # The base class coalesces inner Configure events into this method.
+        # Refit here too: content can grow without a canvas resize.
         try:
             self._fit()
-            self.canvas.configure(scrollregion=self.canvas.bbox("all") or (0, 0, 0, 0))
         except tk.TclError:
-            pass
+            return
+        super()._update_scrollregion()
+
+    def sync_scrollregion(self) -> None:
+        super().sync_scrollregion()
 
 
 def ledger_addresses(values, tags):
     """Use full addresses from the row metadata, never the abbreviated cells."""
     if len(values) < 7 or len(tags) < 2:
         return "", ""
-    return str(tags[0]), str(tags[1])
+    sender, recipient = tags[:2]
+    if any(type(value) is not str or not value
+           or value in ("crypto_even","crypto_odd") for value in (sender,recipient)):
+        return "", ""
+    return sender, recipient
 
 
 def metric_card(parent, *, title, value="", subtitle="", accent=None, icon="inspect",

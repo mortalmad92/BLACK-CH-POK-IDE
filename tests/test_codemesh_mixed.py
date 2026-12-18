@@ -93,6 +93,60 @@ class MixedGraphTests(unittest.TestCase):
         self.assertTrue(self.journal.accept(self.receipt(second)))
         self.assertEqual(self.journal.snapshot()["quote_committed_micro"],40)
 
+    def test_expired_lease_cleanup_survives_restart(self):
+        lease=self.lease("code")
+        self.now=160
+        self.assertEqual(self.journal.active(),())
+        reopened=self.open()
+        self.assertEqual(reopened.pending_cleanup(),(lease,))
+        self.assertTrue(reopened.acknowledge_cleanup(lease["attempt"]))
+        self.assertEqual(self.open().pending_cleanup(),())
+
+    def test_cancel_with_rolled_back_clock_retains_cleanup(self):
+        lease=self.lease("code")
+        self.now=99
+        self.journal.cancel()
+        reopened=self.open()
+        self.assertTrue(reopened.snapshot()["canceled"])
+        self.assertEqual(reopened.pending_cleanup(),(lease,))
+        self.assertEqual(reopened.snapshot()["remote_cancel_unconfirmed"],1)
+
+    def test_mixed_cleanup_retry_requires_exact_adapter_acknowledgment(self):
+        from unittest.mock import Mock
+        lease=self.lease("code")
+        adapter=Mock()
+        adapter.cancel.side_effect=[False,True]
+        adapters={n.kind:adapter for n in self.nodes}
+        first=MixedCoordinator(self.journal,adapters=adapters)
+        self.assertEqual(first.cancel(),1)
+        reopened=MixedCoordinator(self.open(),adapters=adapters)
+        self.assertEqual(reopened.cancel(),0)
+        self.assertEqual(adapter.cancel.call_count,2)
+        self.assertEqual(adapter.cancel.call_args.args[1],lease)
+
+    def test_cleanup_fairness_across_restart_and_old_schema_migration(self):
+        from unittest.mock import Mock
+        # Simulate the old table shape and more than one dispatch page.
+        with self.journal._db() as db:
+            db.execute("DROP TABLE mixed_cleanup")
+            db.execute("""CREATE TABLE mixed_cleanup (
+                attempt TEXT PRIMARY KEY,node TEXT NOT NULL,worker TEXT NOT NULL,
+                inputs TEXT NOT NULL,deadline INTEGER NOT NULL,quote INTEGER NOT NULL,
+                route TEXT NOT NULL)""")
+            db.executemany("INSERT INTO mixed_cleanup VALUES (?,?,?,?,?,?,?)",
+                [(f"attempt-{i:03d}","code",W,D,160,0,R) for i in range(65)])
+        adapter=Mock()
+        adapter.cancel.return_value=False
+        adapters={n.kind:adapter for n in self.nodes}
+        first=MixedCoordinator(self.open(),adapters=adapters)
+        self.assertEqual(first.cancel(),65)
+        self.assertEqual(adapter.cancel.call_count,64)
+        reopened=MixedCoordinator(self.open(),adapters=adapters)
+        adapter.cancel.return_value=True
+        reopened._reconcile()
+        self.assertEqual(adapter.cancel.call_args.args[1]["attempt"],"attempt-064")
+        self.assertEqual(reopened.progress()["remote_cancel_unconfirmed"],64)
+
     def test_visual_qa_and_integrated_assembly_cannot_be_omitted(self):
         bad=tuple(replace(n,dependencies=("code",)) if n.piece_id=="assembly" else n
                   for n in self.nodes)
@@ -211,6 +265,26 @@ class MixedMediaRecoveryTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.advance()
         self.adapter.review.assert_not_called()
+        self.adapter.signer.sign.assert_not_called()
+
+    def test_invalid_recovered_image_never_reaches_review(self):
+        import struct
+        import zlib
+        from blackchpok_ide.codemesh_media_artifacts import SIGNATURE
+        def chunk(kind,body):
+            return (struct.pack(">I",len(body))+kind+body+
+                    struct.pack(">I",zlib.crc32(kind+body)&0xffffffff))
+        raw=(SIGNATURE+chunk(b"IHDR",struct.pack(">IIBBBBB",1,1,8,2,0,0,0))
+             +chunk(b"IDAT",b"invalid zlib")+chunk(b"IEND",b""))
+        self.request.task.modality="image_generate"
+        self.request.task.output_count=1
+        self.request.task.output_width=self.request.task.output_height=1
+        self.output=self.output_type(D,images=(raw,))
+        self.adapter.candidate_for.return_value=self.output
+        with self.assertRaises(ValueError):
+            self.advance()
+        self.adapter.review.assert_not_called()
+        self.adapter.publish.assert_not_called()
         self.adapter.signer.sign.assert_not_called()
 
     def test_mismatched_recovered_bytes_rejected(self):

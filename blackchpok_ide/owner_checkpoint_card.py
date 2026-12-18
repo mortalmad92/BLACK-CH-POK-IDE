@@ -1,7 +1,10 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-02 use shared exact bounded reader for recovery cards and phrases.
 """Portable, non-secret OWNER checkpoint cards and explicit recovery TXT import."""
 from __future__ import annotations
 import os
 import re
+import stat
 from pathlib import Path
 from . import recovery_phrase
 
@@ -9,6 +12,8 @@ HEADER = "BlackChpok OWNER checkpoint v1"
 
 
 def validate_pair(revision: str, digest: str) -> tuple[str, str]:
+    if type(revision) is not str or type(digest) is not str:
+        raise ValueError("Invalid OWNER checkpoint.")
     revision, digest = revision.strip().lower(), digest.strip().lower()
     if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("Invalid OWNER checkpoint.")
@@ -21,13 +26,14 @@ def format_card(revision: str, digest: str) -> str:
 
 
 def _read_text(path: Path) -> str:
-    path = Path(path)
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("Expected a regular file.")
-    with path.open("rb") as stream:
-        raw = stream.read(8193)
-    if len(raw) > 8192:
-        raise ValueError("File too large.")
+    from .skill_security import read_bounded_bytes
+    path=Path(path)
+    try:
+        raw=read_bounded_bytes(path,path.parent,limit=8192)
+    except PermissionError as exc:
+        raise ValueError("Expected a bounded regular file.") from exc
+    if not raw:
+        raise ValueError("Expected a bounded regular file.")
     return raw.decode("utf-8-sig")
 
 

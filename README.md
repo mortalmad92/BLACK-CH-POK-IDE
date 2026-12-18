@@ -8,11 +8,11 @@
 
 [![Python 3.11 or newer](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](#system-requirements) [![Target platforms](https://img.shields.io/badge/Target-Windows%20%7C%20Linux%20%7C%20macOS-5865F2)](#system-requirements) [![Active development](https://img.shields.io/badge/Status-Active%20development-E59E36)](#roadmap-and-release-status) ![License not published](https://img.shields.io/badge/License-Not%20published-6B7280)
 
-[English](README.md) · [Українська](README_UA.md)
+[English](README.md) · [Українська](README_UA.md) · [Third-party software notices](docs/THIRD_PARTY_NOTICES.md)
 
-[Master roadmap and release gates (UA)](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/fix/live-case-workspace-binding-20261213/docs/MASTER_ROADMAP.md) · [Light Node prototype](light_node/README.md) · [Security architecture](docs/SECURITY_ARCHITECTURE.md)
+[Master roadmap and release gates (UA)](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) · [Light Node prototype](light_node/README.md) · [Security architecture](docs/SECURITY_ARCHITECTURE.md)
 
-**Resume development:** read [AGENTS.md](AGENTS.md), the [current project status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/fix/live-case-workspace-binding-20261213/docs/PROJECT_STATUS.md), then the relevant roadmap sections. Verify the recorded branch, commit and CI before continuing. [Coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) is the fallback pointer if this checkout is stale; no previous chat memory is required.
+**Resume development:** read [AGENTS.md](AGENTS.md), the [current project status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/PROJECT_STATUS.md), then the relevant roadmap sections. Verify the recorded branch, commit and CI before continuing. [Coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) is the fallback pointer if this checkout is stale; no previous chat memory is required.
 
 **BLACK CH·POK IDE** is a local-first AI development environment with an ambitious goal: unite autonomous coding agents, personal AI models and a voluntary peer-to-peer computing network in one intuitive workspace. Build, test, review and evolve software using your own hardware — or request help from a network when you need more intelligence.
 
@@ -26,7 +26,7 @@ The architecture combines three complementary AI capabilities:
 
 A unified chat, owner-first resource scheduling and a proposed CHPOK service economy connect these capabilities. The long-term goal is to make advanced AI accessible to both powerful workstations and modest CPU-only computers, without requiring users to share resources.
 
-**Development status — active, not production-ready.** The local IDE and experimental components exist. NeuralMesh distributed inference, autonomous public model sharing, complete remote agent workflows, confidential execution, finalized CHPOK payments and exchange integration remain targets, not released services. The latest consolidated [development roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/fix/live-case-workspace-binding-20261213/docs/MASTER_ROADMAP.md) is tracked in [PR #45](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45); the default branch may lag behind the candidate. No public network or financial activation is authorized.
+**Development status — active, not production-ready.** The local IDE and experimental components exist. NeuralMesh distributed inference, autonomous public model sharing, complete remote agent workflows, confidential execution, finalized CHPOK payments and exchange integration remain targets, not released services. The latest consolidated [development roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) is tracked in [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51); the default branch may lag behind the candidate. No public network or financial activation is authorized.
 
 ## Contents
 
@@ -243,7 +243,7 @@ There is no single RAM or VRAM requirement that fits every model. Check the size
 
 ## Installation & Quick Start
 
-**Important:** main contains the previous Windows installer and manual Linux/macOS source setup. A unified installer and three-platform CI are being developed in [PR #45](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45); not yet accepted or merged. The managed llama.cpp downloader on main is Windows-oriented; do not use automatic runtime installation on Linux/macOS. Configure a compatible local server manually. Full three-platform operation is not verified.
+**Installer status:** the source installer is a development candidate. Windows, Linux and macOS are target platforms; clean-install CI for Python 3.11/3.12 is pending. A successful source setup is not a native model, GUI, hardware or Guardian acceptance. The PR candidate includes verified managed llama.cpp first-install paths for Windows ZIP, Linux glibc x64/ARM64 (CPU), and macOS Intel/Apple Silicon TAR.GZ. Assets require official URLs, exact size and SHA-256; fresh POSIX publication requires a loader probe and does not overwrite existing runtimes. Physical compatibility and actual model execution remain unverified; a separately configured compatible local server is still supported. No native macOS/Linux application package is released.
 
 ### Windows
 
@@ -273,33 +273,33 @@ There is no single RAM or VRAM requirement that fits every model. Check the size
 
 The repository deliberately excludes `userdata/`, model weights, browser profiles and private keys. Do not copy another user's data directory. On Windows the default writable data location is `%APPDATA%\BlackChpokIDE`; an existing portable `userdata/` beside the source can also supply models and the runtime. Set `BLACKCHPOK_HOME` before launching to select another writable data location.
 
-The first-run wizard detects hardware. On supported Windows configurations it offers llama.cpp and local GGUF model setup; Linux/macOS require a separately configured compatible runtime. Internet access and sufficient disk space are required for downloads. You can skip the model setup and use the model hub later. Vision models may additionally require a matching mmproj file from the model hub. Settings, memory, chats and browser data are created locally; no personal data from the developer is required.
+The first-run wizard detects hardware. On supported Windows, Linux and macOS configurations it offers verified llama.cpp and local GGUF model setup, subject to compatibility checks; unsupported configurations can use a separately configured runtime. Internet access and sufficient disk space are required for downloads. You can skip the model setup and use the model hub later. Vision models may additionally require a matching mmproj file from the model hub. Settings, memory, chats and browser data are created locally; no personal data from the developer is required.
 
-### Linux / Unix-like systems
+### Linux and macOS
 
-1. Install Python 3.11 or newer and make sure Tcl/Tk support is available in your Python installation.
-2. Clone the repository:
+Install 64-bit Python 3.11+ with Tcl/Tk and venv/ensurepip. Debian/Ubuntu and Linux Mint may require the corresponding python3-tk and python3-venv packages; on macOS a python.org installer with Tk support is recommended. Git or a local repository copy is required.
 
-   ~~~bash
-   git clone https://github.com/mortalmad92/BLACK-CH-POK-IDE.git
-   cd BLACK-CH-POK-IDE
-   ~~~
+~~~bash
+git clone https://github.com/mortalmad92/BLACK-CH-POK-IDE.git
+cd BLACK-CH-POK-IDE
+bash install.sh
+bash run_ide.sh
+~~~
 
-3. Create and activate a virtual environment, then install dependencies:
+Both platform wrappers use one Python installer, validate Python and Tcl/Tk, preserve existing .venv, install compatible binary dependencies, run pip check and perform a self-test with a temporary profile. No sudo, model downloads or wallet migration. Inspect and manually rename a broken .venv if necessary; do not delete userdata.
 
-   ~~~bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   python -m pip install --upgrade pip
-   python -m pip install -r requirements.txt
-   ~~~
+Check without installing dependencies: `install.bat --check-only` or `bash install.sh --check-only`. Updating dependencies is explicit with `--upgrade`. From PowerShell use `.\install.bat` and `.\run_ide.bat`.
 
-4. Run the self-test and launch the application:
+For the consolidated development candidate, use `git switch STABLE` after cloning (or `git clone --branch STABLE`); `main` retains the earlier manual installation path. If the wrapper is unavailable, install dependencies in an isolated venv and run the self-test before launching. No automatic runtime installation on an unsupported configuration.
 
-   ~~~bash
-   python main.py --selftest
-   bash run_ide.sh
-   ~~~
+~~~bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python main.py --selftest
+bash run_ide.sh
+~~~
 
 ### Self-test
 
@@ -344,13 +344,17 @@ Actual capabilities depend on the selected model and backend. Tool calling, cont
 
 ## Roadmap and release status
 
-The [Master Roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/fix/live-case-workspace-binding-20261213/docs/MASTER_ROADMAP.md) defines implementation evidence and release gates. The engineering sequence is S0 baseline and containment; S1 local agent and integrated UX; S2 complete remote code workflow; S3 multimodal execution; S4 distributed scale; S5 confidential execution; S6 chain, wallets and Light Node; S7 final integrated acceptance. Release requires real-model, platform, network, resource, recovery and security evidence — not simply more tests or a larger codebase.
+The [Master Roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) defines implementation evidence and release gates. The engineering sequence is S0 baseline and containment; S1 local agent and integrated UX; S2 complete remote code workflow; S3 multimodal execution; S4 distributed scale; S5 confidential execution; S6 chain, wallets and Light Node; S7 final integrated acceptance. Release requires real-model, platform, network, resource, recovery and security evidence — not simply more tests or a larger codebase.
 
 **Mainnet, real rewards, public relay, live transfers and migration are not authorized.** The final product vision does not establish current production readiness or a release date.
 
 ### Licensing and pre-releases
 
 Package metadata (`pyproject.toml`) declares `Proprietary`. A standalone LICENSE file and public licensing terms have not been published; source availability does not grant an open-source license. Usage and distribution terms require the owner's decision. The first public pre-release should identify its exact commit, verified capabilities, setup steps and known limitations. Publishing a pre-release does not authorize network activation or real settlement.
+
+### Optional analyzer components
+
+The IDE uses its own Guardian Native security policy and is preparing optional Ruff (MIT) and Biome (MIT OR Apache-2.0) integrations. Reviewed release assets may be staged in the background; this revision does not automatically execute or activate them. See [third-party software notices](docs/THIRD_PARTY_NOTICES.md) for upstream attribution and remaining distribution requirements.
 
 ## Contributing
 

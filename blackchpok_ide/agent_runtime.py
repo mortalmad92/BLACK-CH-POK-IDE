@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-16 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02 QA-01 preserve path/revision checks; bound late Node results and exclude Node environment side effects.
 """Deterministic runtime checks; no natural-language intent classification."""
 from __future__ import annotations
 
@@ -18,7 +20,9 @@ JS_SUFFIXES = frozenset({".js", ".mjs", ".cjs"})
 VALIDATED_SUFFIXES = frozenset({".py", ".pyw", ".pyi", ".json"}) | JS_SUFFIXES
 # Share one file budget between CommonJS/ESM instead of giving each process
 # a fresh timeout. A cold Node startup can use the available file budget.
-JS_CHECK_TIMEOUT = 10.0
+# Windows CI observed a cold Node process exceeding 10s. Keep a bounded
+# shared budget and do not reinterpret timeouts as successful validation.
+JS_CHECK_TIMEOUT = 20.0
 JS_BATCH_TIMEOUT = 60.0
 
 
@@ -59,8 +63,10 @@ def _javascript_diagnostic(root: Path, relative: str, raw: bytes,
         return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
                           f"Node.js executable lookup failed ({type(exc).__name__})")
 
+    # Node-specific inherited settings can enable coverage/cache writes,
+    # preload modules or redirect warnings. Syntax checks need none of them.
     env = {k: val for k, val in os.environ.items()
-           if k.upper() not in {"NODE_OPTIONS", "NODE_PATH"}}
+           if not k.upper().startswith("NODE_")}
     # .js may be a browser script or ES module. Accept either syntax;
     # actual script/module loading and browser behavior require separate tests.
     modes = ("module",) if suffix == ".mjs" else (
@@ -85,6 +91,12 @@ def _javascript_diagnostic(root: Path, relative: str, raw: bytes,
             return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
                               f"Node.js syntax checker could not start in {mode} mode "
                               f"({type(exc).__name__})")
+        # subprocess timeout does not include all OS creation/cleanup time.
+        # Even a successful parser result arriving after the shared deadline
+        # cannot establish an in-budget validation or permit a second mode.
+        if time.monotonic() >= deadline:
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              f"JavaScript {budget} validation time budget exhausted during {mode}")
         if result.returncode == 0:
             return None
         # Only the ordinary parser failure with an actual diagnostic is syntax
@@ -107,6 +119,9 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
     seen = set()
     javascript_deadline = None
     for relative in paths:
+        if type(relative) is not str or not relative.strip():
+            diagnostics.append(Diagnostic("", "VALIDATION_ERROR", "Invalid source path"))
+            break
         if relative in seen:
             continue
         if len(seen) >= MAX_VALIDATION_PATHS:
@@ -115,10 +130,17 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
             break
         seen.add(relative)
         try:
-            target = (root / relative).resolve()
-            if not target.is_relative_to(root):
+            from .skill_security import checked_skill_path,read_bounded_bytes
+            lexical=Path(os.path.abspath(root/relative))
+            if not lexical.is_relative_to(root):
                 diagnostics.append(Diagnostic(relative, "OUTSIDE_WORKSPACE",
                                               "Path escapes workspace"))
+                continue
+            try:
+                target=checked_skill_path(lexical,root)
+            except PermissionError:
+                diagnostics.append(Diagnostic(relative,"VALIDATION_UNAVAILABLE",
+                                              "Linked or inaccessible source path"))
                 continue
             suffix = target.suffix.lower()
             if suffix not in VALIDATED_SUFFIXES:
@@ -135,36 +157,43 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
                 diagnostics.append(Diagnostic(relative, "VALIDATION_LIMIT",
                                               "Source exceeds syntax validation size limit"))
                 continue
-            with target.open("rb") as stream:
-                raw = stream.read(MAX_VALIDATION_BYTES + 1)
-            after = target.stat()
+            def revision(info):
+                return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+            raw=read_bounded_bytes(target,root,limit=MAX_VALIDATION_BYTES)
+            after=target.stat()
             if len(raw) > MAX_VALIDATION_BYTES:
                 diagnostics.append(Diagnostic(relative, "VALIDATION_LIMIT",
                                               "Source exceeds syntax validation size limit"))
                 continue
-            if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-                    != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
+            if (revision(before)!=revision(after) or len(raw)!=after.st_size
+                    or checked_skill_path(root/relative,root)!=target):
                 diagnostics.append(Diagnostic(relative, "VALIDATION_UNAVAILABLE",
                                               "Source changed during validation"))
                 continue
-            if suffix in JS_SUFFIXES:
-                if javascript_deadline is None:
-                    javascript_deadline = time.monotonic() + JS_BATCH_TIMEOUT
-                diagnostic = _javascript_diagnostic(
-                    root, relative, raw, suffix, batch_deadline=javascript_deadline)
-                if diagnostic is not None:
-                    diagnostics.append(diagnostic)
-            elif suffix == ".json":
-                json.loads(raw.decode("utf-8-sig"))
-            else:
-                # Python's compiler handles the source encoding declaration.
-                compile(raw, relative, "exec", dont_inherit=True)
-        except SyntaxError as exc:
-            diagnostics.append(Diagnostic(relative, "PYTHON_SYNTAX", exc.msg,
-                                          exc.lineno or 0, exc.offset or 0))
-        except json.JSONDecodeError as exc:
-            diagnostics.append(Diagnostic(relative, "JSON_SYNTAX", exc.msg,
-                                          exc.lineno, exc.colno))
+            diagnostic=None
+            try:
+                if suffix in JS_SUFFIXES:
+                    if javascript_deadline is None:
+                        javascript_deadline=time.monotonic()+JS_BATCH_TIMEOUT
+                    diagnostic=_javascript_diagnostic(
+                        root,relative,raw,suffix,batch_deadline=javascript_deadline)
+                elif suffix==".json":
+                    json.loads(raw.decode("utf-8-sig"))
+                else:
+                    compile(raw,relative,"exec",dont_inherit=True)
+            except SyntaxError as exc:
+                diagnostic=Diagnostic(relative,"PYTHON_SYNTAX",exc.msg,
+                                      exc.lineno or 0,exc.offset or 0)
+            except json.JSONDecodeError as exc:
+                diagnostic=Diagnostic(relative,"JSON_SYNTAX",exc.msg,exc.lineno,exc.colno)
+            # Do not publish even a syntax error for an obsolete revision.
+            if (checked_skill_path(lexical,root)!=target
+                    or revision(target.stat())!=revision(after)
+                    or read_bounded_bytes(target,root,limit=MAX_VALIDATION_BYTES)!=raw):
+                diagnostics.append(Diagnostic(relative,"VALIDATION_UNAVAILABLE",
+                                              "Source changed while syntax checker was running"))
+            elif diagnostic is not None:
+                diagnostics.append(diagnostic)
         except (OSError, ValueError, RuntimeError, RecursionError, OverflowError) as exc:
             diagnostics.append(Diagnostic(relative, "VALIDATION_ERROR", type(exc).__name__))
     return diagnostics
@@ -180,7 +209,10 @@ def validation_feedback(diagnostics: list[Diagnostic]) -> str:
 
 def incomplete_reason(finish_reason: str) -> bool:
     """Provider protocol status, not words in the generated answer."""
-    return finish_reason.lower() in {
+    if not isinstance(finish_reason,str):
+        return True
+    return finish_reason.strip().lower() in {
         "length", "max_tokens", "max_output_tokens", "content_filter",
-        "safety", "cancelled", "incomplete", "error",
+        "safety", "cancelled", "canceled", "incomplete", "error", "max_length",
+        "invalid_tool_call",
     }

@@ -325,8 +325,70 @@ class BindingProtocolTests(unittest.TestCase):
         self.assertEqual(self.chain.chain_path.read_bytes(), raw)
 
 
+    def test_malformed_recipient_cannot_be_signed_or_saved(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        code = mesh.compute_totp_code(self.chain.totp_secret)
+        self.assertTrue(self.chain.confirm_2fa_binding(code))
+        before = list(self.chain.blocks)
+        with patch.object(self.chain, "_save_chain") as save:
+            for address in ("chpok1", "chpok1not-a-wallet", "chpok1" + "g"*38):
+                with self.subTest(address=address), self.assertRaisesRegex(ValueError, "Canonical"):
+                    self.chain.transfer(recipient=address, amount=0.001, totp_code=code)
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, before)
+
+    def test_peer_sync_timeout_and_equal_height_conflict_are_not_success(self):
+        import io
+        import json
+        from types import SimpleNamespace
+        from blackchpok_ide import swarm_p2p
+        peer = "http://127.0.0.1:39999"
+        engine = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
+            peers={peer: {"url": peer}}, legacy_fixture_inference_available=lambda: True,
+            _allow_peer_subnet=lambda _: True)
+        with patch.object(swarm_p2p.urllib.request, "urlopen", side_effect=OSError("offline")):
+            self.assertFalse(swarm_p2p.SwarmP2PEngine.sync_with_peer(engine, peer))
+        valid = [asdict(block) for block in self.chain.blocks]
+        conflict = [dict(block) for block in valid]
+        conflict[-1]["block_hash"] = "a"*64
+        for blocks, expected in ((conflict, False), (valid, True)):
+            with self.subTest(expected=expected), patch.object(swarm_p2p.urllib.request, "urlopen",
+                side_effect=[io.BytesIO(b"{}"), io.BytesIO(json.dumps({"blocks": blocks}).encode())]), patch.object(
+                    self.chain, "accept_external_chain") as accept:
+                self.assertIs(swarm_p2p.SwarmP2PEngine.sync_with_peer(engine, peer), expected)
+                accept.assert_not_called()
+
+    def test_unbound_member_transfer_refused_even_with_valid_code(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        before = list(self.chain.blocks)
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "_save_chain") as save:
+            with self.assertRaisesRegex(PermissionError, "Bind Google Authenticator"):
+                self.chain.transfer(recipient="chpok1"+"a"*38, amount=0.001,
+                                    totp_code=mesh.compute_totp_code(self.chain.totp_secret))
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+    def test_bound_member_transfer_requires_fresh_code_even_without_cabinet_lock(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        code = mesh.compute_totp_code(self.chain.totp_secret)
+        self.assertTrue(self.chain.confirm_2fa_binding(code))
+        self.chain.save_2fa_settings(auto_lock_minutes=0, chat_require_2fa=False)
+        before = list(self.chain.blocks)
+        with patch.object(self.chain, "_save_chain") as save:
+            with self.assertRaises(PermissionError):
+                self.chain.transfer(recipient="chpok1"+"a"*38, amount=0.001)
+            wrong = "000000" if code != "000000" else "111111"
+            with patch.object(mesh, "verify_totp_code", return_value=False):
+                with self.assertRaises((PermissionError, ValueError)):
+                    self.chain.transfer(recipient="chpok1"+"a"*38, amount=0.001, totp_code=wrong)
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, before)
+
     def test_member_transfer_is_audited_before_writing(self):
         self.chain.mint_inference_block("synthetic-gpu", 1000)
+        self.assertTrue(self.chain.confirm_2fa_binding(mesh.compute_totp_code(self.chain.totp_secret)))
         before = list(self.chain.blocks)
         raw = self.chain.chain_path.read_bytes()
         recipient = "chpok1" + "a"*38
@@ -334,20 +396,37 @@ class BindingProtocolTests(unittest.TestCase):
                           return_value=(False, "synthetic refusal")), patch.object(
                               self.chain, "_save_chain") as save:
             with self.assertRaisesRegex(ValueError, "synthetic refusal"):
-                self.chain.transfer(recipient=recipient, amount=0.001)
+                self.chain.transfer(recipient=recipient, amount=0.001, totp_code=mesh.compute_totp_code(self.chain.totp_secret))
             save.assert_not_called()
         self.assertEqual(self.chain.blocks, before)
         self.assertEqual(self.chain.chain_path.read_bytes(), raw)
-        self.chain.transfer(recipient=recipient, amount=0.001)
+        self.chain.transfer(recipient=recipient, amount=0.001, totp_code=mesh.compute_totp_code(self.chain.totp_secret))
         self.assertEqual(self.chain.validate_ledger_security(self.chain.blocks), (True, "OK"))
+
+    def test_member_transfer_never_selects_owner_treasury(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        self.assertTrue(self.chain.confirm_2fa_binding(mesh.compute_totp_code(self.chain.totp_secret)))
+        with patch.object(self.chain, "is_owner", return_value=True), patch.object(
+                self.chain, "_sign_owner_block", side_effect=AssertionError("implicit owner signing")):
+            block = self.chain.transfer(recipient="chpok1"+"c"*38, amount=0.001, totp_code=mesh.compute_totp_code(self.chain.totp_secret))
+            self.assertEqual(block.sender, self.chain.address)
+            chat = self.chain.post_chat_message("Synthetic member message")
+            self.assertEqual(chat.sender, self.chain.address)
+
+    def test_explicit_treasury_route_denies_member(self):
+        before = list(self.chain.blocks)
+        with self.assertRaises(PermissionError):
+            self.chain.transfer(recipient="chpok1"+"c"*38, amount=0.001, owner_treasury=True)
+        self.assertEqual(self.chain.blocks, before)
 
     def test_member_transfer_write_failure_preserves_previous_state(self):
         self.chain.mint_inference_block("synthetic-gpu", 1000)
+        self.assertTrue(self.chain.confirm_2fa_binding(mesh.compute_totp_code(self.chain.totp_secret)))
         before = list(self.chain.blocks)
         raw = self.chain.chain_path.read_bytes()
         with patch.object(self.chain, "_save_chain", side_effect=OSError("fixture failure")):
             with self.assertRaises(OSError):
-                self.chain.transfer(recipient="chpok1"+"b"*38, amount=0.001)
+                self.chain.transfer(recipient="chpok1"+"b"*38, amount=0.001, totp_code=mesh.compute_totp_code(self.chain.totp_secret))
         self.assertEqual(self.chain.blocks, before)
         self.assertEqual(self.chain.chain_path.read_bytes(), raw)
 
@@ -381,6 +460,22 @@ class BindingProtocolTests(unittest.TestCase):
         raw = self.chain.chain_path.read_bytes()
         self.assertFalse(self.chain.accept_external_chain(candidate))
         self.assertEqual(self.chain.blocks, [genesis, invalid])
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+    def test_live_longer_valid_fork_cannot_replace_legacy_observed_history(self):
+        genesis = self.chain.blocks[0]
+        first = self.block(genesis, version=1)
+        self.assertTrue(self.chain.accept_external_block(asdict(first)))
+        alternative = self.block(genesis, version=1, commitment="b"*64)
+        later = self.block(alternative, version=1, commitment="b"*64)
+        candidate = [genesis, alternative, later]
+        self.assertEqual(self.chain.validate_ledger_security(candidate), (True, "OK"))
+        self.chain._isolated = False
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "_save_chain") as save:
+            self.assertFalse(self.chain.accept_external_chain(candidate))
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, [genesis, first])
         self.assertEqual(self.chain.chain_path.read_bytes(), raw)
 
     def test_successful_live_extension_is_not_blocked_by_history_guard(self):

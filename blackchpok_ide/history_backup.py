@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-02 CHAIN-03 exact bounded backup reads and independent-copy recheck after publication and repair.
 """Encrypted, authenticated exact historical archives, separate from active state.
 
 Uses the existing fixed Argon2id parameters and AES-256-GCM with a distinct
@@ -13,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import tempfile
 
 from . import ledger_review_bundle as bundle
@@ -68,13 +71,15 @@ def _paths(local: Path, cloud: Path, backup_id: str, *, create: bool = False):
     if (not local.is_dir() or not cloud.is_dir() or local.is_symlink() or cloud.is_symlink()
             or local.resolve() == cloud.resolve()):
         raise ValueError("Independent backup directories required.")
+    if any(getattr(p.lstat(),"st_file_attributes",0)&0x400 for p in (local,cloud)):
+        raise ValueError("Reparse-point backup directory refused.")
     roots = (local / ROOT, cloud / ROOT)
     for root in roots:
         if root.is_symlink():
             raise ValueError("Symbolic-link backup root refused.")
         if create:
             root.mkdir(mode=0o700, exist_ok=True)
-        if root.exists() and not root.is_dir():
+        if root.exists() and (not root.is_dir() or getattr(root.lstat(),"st_file_attributes",0)&0x400):
             raise ValueError("Invalid backup root.")
     if roots[0].resolve() == roots[1].resolve():
         raise ValueError("Independent backup roots required.")
@@ -87,10 +92,9 @@ def _paths(local: Path, cloud: Path, backup_id: str, *, create: bool = False):
 
 
 def _read(path: Path) -> bytes:
-    if path.is_symlink() or not path.is_file():
-        raise OSError("Backup unavailable.")
-    with path.open("rb") as stream:
-        blob = stream.read(MAX_BYTES + 1)
+    path=Path(path)
+    from .skill_security import read_bounded_bytes
+    blob=read_bounded_bytes(path,path.parent,limit=MAX_BYTES)
     if not 0 < len(blob) <= MAX_BYTES:
         raise ValueError("Invalid backup size.")
     return blob
@@ -120,6 +124,9 @@ def create_backup(raw: bytes, receipt: dict, passphrase: str,
     paths = _paths(local, cloud, backup_id, create=True)
     for path in paths:
         _publish(path, blob)
+    for path in _paths(local,cloud,backup_id):
+        if not hmac.compare_digest(_read(path),blob):
+            raise PermissionError("Backup copies changed during publication.")
     return backup_id
 
 
@@ -147,6 +154,10 @@ def recover_backup(backup_id: str, passphrase: str, local: Path, cloud: Path, *,
                 _publish(path, copies[0])
             if not hmac.compare_digest(_read(path), copies[0]):
                 raise PermissionError("Backup repair uncertain.")
+    if repair is True:
+        for path in _paths(local,cloud,backup_id):
+            if not hmac.compare_digest(_read(path),copies[0]):
+                raise PermissionError("Backup repair copies changed.")
     return raw, receipt
 
 
@@ -189,7 +200,10 @@ def extract_for_review(backup_id: str, passphrase: str, local: Path, cloud: Path
             stream.flush()
             os.fsync(stream.fileno())
         os.link(temporary, target)
-        if target.read_bytes() != raw:
+        temporary.unlink()
+        temporary=None
+        from .ledger_disk import read_bytes
+        if read_bytes(target) != raw:
             raise OSError("Review extraction uncertain.")
         return target
     finally:

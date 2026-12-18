@@ -1,3 +1,9 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02 graph admission, recovery and actual dispatch/stage persistence result.
+# Pass 42: exact append-only external queue reconciliation and durable pause results.
+# Pass 52: reject malformed UTF-8 JSON values and overflowing numbers before queue recovery.
+# Pass 87: strict durable dispatch, guarded transitions and truthful mutation results.
+# Remaining: cross-process atomicity and complete mutation/caller audit.
 """Черга завдань агента: послідовне виконання запитів без ручного запуску.
 
 Ідея: користувач складає список задач («прогнати тести», «оновити README»),
@@ -8,7 +14,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import logging
 import os
 import re
@@ -23,6 +31,8 @@ from .config import app_data_dir
 from . import project_results
 
 LOG = logging.getLogger("blackchpok.queue")
+MAX_QUEUE_BYTES=64*1024*1024
+MAX_QUEUE_TASKS=16384
 
 
 def sanitize_operation_summary(value: Any) -> dict[str, Any]:
@@ -260,8 +270,34 @@ class QueueTask:
     def from_dict(cls, data: dict[str, Any]) -> "QueueTask":
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         clean = {key: value for key, value in (data or {}).items() if key in known}
-        if not str(clean.get("text") or "").strip():
+        if not isinstance(clean.get("text"),str) or not clean["text"].strip():
             raise ValueError("порожнє завдання")
+        if "id" in clean and (type(clean["id"]) is not str or not 1<=len(clean["id"])<=256):
+            raise ValueError("Invalid task identity")
+        if "chat_id" in clean and (type(clean["chat_id"]) is not str or len(clean["chat_id"])>256):
+            raise ValueError("Invalid chat identity")
+        if "status" in clean and clean["status"] not in STATUS_ORDER:
+            raise ValueError("Invalid task status")
+        for name in ("result", "error", "skill", "file_hint", "detail", "goal", "current_step"):
+            if name in clean and not isinstance(clean[name], str):
+                raise ValueError("Invalid task text field: " + name)
+        for name in ("tools", "files_changed"):
+            if name in clean and (not isinstance(clean[name], list)
+                    or any(not isinstance(value, str) for value in clean[name])):
+                raise ValueError("Invalid task list field: " + name)
+        if "history" in clean and (not isinstance(clean["history"], list)
+                or any(not isinstance(item, dict) for item in clean["history"])):
+            raise ValueError("Invalid task history")
+        if "use_skills" in clean and type(clean["use_skills"]) is not bool:
+            raise ValueError("Invalid task skill flag")
+        if "depends_on" in clean and (type(clean["depends_on"]) is not list or any(type(d) is not str or not d for d in clean["depends_on"])):
+            raise ValueError("Invalid task dependencies")
+        if type(clean.get("attempts",0)) is not int or not 0<=clean.get("attempts",0)<=100000:
+            raise ValueError("Invalid attempt count")
+        for name in ("created_at","started_at","finished_at"):
+            value=clean.get(name,0)
+            if type(value) not in (int,float) or not math.isfinite(value) or value<0:
+                raise ValueError("Invalid task timestamp")
         # Дані зі старого queue.json можуть мати інші типи для нових полів.
         for name in ("depends_on", "tools", "files_changed"):
             value = clean.get(name)
@@ -298,6 +334,7 @@ class QueueTask:
             task.recovery_required = True
             task.current_step = ""
             task.finished_at = time.time()
+            task.add_history("interrupted", "Worker interrupted before completion")
         task.origin = normalise_origin(getattr(task, "origin", ""))
         return task
 
@@ -312,6 +349,10 @@ class TaskQueue:
         self.paused: bool = False
         self.on_change: Optional[Callable[[], None]] = None
         self._save_lock = threading.RLock()
+        self._disk_revision=None
+        self._disk_rows=()
+        self._disk_paused=False
+        self._storage_fault=False
         self._load()
 
     # ── збереження ─────────────────────────────────────────────────────────
@@ -331,35 +372,116 @@ class TaskQueue:
         відновлення одного завдання відкидає ЛИШЕ його.
         """
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            data,revision=self._read_disk()
+        except FileNotFoundError:
             return
+        except (OSError,ValueError,TypeError,RecursionError):
+            self._storage_fault=True
+            self.paused=True
+            LOG.warning("Queue storage unavailable; original file retained")
+            return
+        self._disk_revision=revision
         # ``{"tasks": [...]}`` — типовий формат; інакше файл міг бути записаний
         # просто списком. Усе, що не словник і не список, ігноруємо.
         if isinstance(data, dict):
             raw = data.get("tasks")
-            if not isinstance(raw, list):
-                raw = []
+            if not isinstance(raw,list):
+                self._storage_fault=True
+                self.paused=True
+                return
         elif isinstance(data, list):
             raw = data
         else:
-            LOG.warning("queue.json має неочікуваний тип (%s) — черга порожня",
-                        type(data).__name__)
+            self._storage_fault=True
+            self.paused=True
             return
         restored: list[QueueTask] = []
+        seen=set()
+        if len(raw)>MAX_QUEUE_TASKS:
+            self._storage_fault=True
+            self.paused=True
+            return
         for item in raw:
             if not isinstance(item, dict):
                 # Не словник — не завдання. Раніше тут летів AttributeError.
                 LOG.warning("Пропущено запис черги неочікуваного типу: %s",
                             type(item).__name__)
+                self._storage_fault=True
                 continue
             try:
-                restored.append(QueueTask.from_dict(item))
-            except (TypeError, ValueError, AttributeError, KeyError):
-                continue
-        self.tasks = restored
-        if isinstance(data, dict):
-            self.paused = bool(data.get("paused"))
+                task=QueueTask.from_dict(item)
+                if task.id in seen:
+                    raise ValueError("Duplicate task ID")
+                seen.add(task.id)
+                restored.append(task)
+            except (TypeError,ValueError,AttributeError,KeyError,OverflowError,RecursionError):
+                self._storage_fault=True
+        self.tasks=restored
+        paused=data.get("paused",False) if isinstance(data,dict) else False
+        if type(paused) is not bool:
+            self._storage_fault=True
+        if not self._storage_fault:
+            try:
+                self._disk_rows=self._row_digests(raw)
+                self._disk_paused=paused
+            except (ValueError,TypeError,OverflowError,RecursionError):
+                self._storage_fault=True
+                LOG.warning("Queue fingerprint unavailable; original file retained")
+        self.paused=self._storage_fault or paused is True
+
+    @staticmethod
+    def _row_digests(rows):
+        return tuple(hashlib.sha256(json.dumps(row,sort_keys=True,ensure_ascii=False,
+                     separators=(",",":"),allow_nan=False,default=str).encode("utf-8")).digest()
+                     for row in rows)
+
+    def _revision(self):
+        try:
+            info=self.path.lstat()
+        except FileNotFoundError:
+            return None
+        return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+
+    def _read_disk(self):
+        from .skill_security import read_bounded_bytes
+        before=self._revision()
+        if before is None:
+            raise FileNotFoundError(self.path)
+        raw=read_bounded_bytes(self.path,self.path.parent,limit=MAX_QUEUE_BYTES)
+        after=self._revision()
+        if before!=after:
+            raise OSError("Queue changed during read")
+        def unique(pairs):
+            result={}
+            for key,value in pairs:
+                if key in result:
+                    raise ValueError("Duplicate queue field")
+                result[key]=value
+            return result
+        def reject(value):
+            raise ValueError("Invalid queue constant")
+        def finite_float(value):
+            result=float(value)
+            if not math.isfinite(result):
+                raise ValueError("Invalid queue number")
+            return result
+        data=json.loads(raw.decode("utf-8"),object_pairs_hook=unique,
+                        parse_constant=reject,parse_float=finite_float)
+        # JSON permits escaped unpaired UTF-16 surrogates in Python, but they
+        # cannot be written as UTF-8 or fingerprinted by the canonical writer.
+        # Validate every string including unknown fields before admitting rows.
+        def validate(value):
+            if isinstance(value,str):
+                value.encode("utf-8",errors="strict")
+            elif isinstance(value,list):
+                for item in value:
+                    validate(item)
+            elif isinstance(value,dict):
+                for key,item in value.items():
+                    validate(key)
+                    validate(item)
+        validate(data)
+        return data,after
 
     def save(self, *, strict: bool = False) -> bool:
         with self._save_lock:
@@ -370,26 +492,30 @@ class TaskQueue:
             try:
                 from .config import write_json_atomic
 
+                if self._storage_fault or self._revision()!=self._disk_revision:
+                    self._storage_fault=True
+                    raise OSError("Queue storage requires reconciliation")
+                if len(self.tasks)>MAX_QUEUE_TASKS or len(json.dumps(payload,ensure_ascii=False,indent=2,default=str,allow_nan=False).encode("utf-8"))>MAX_QUEUE_BYTES:
+                    raise OSError("Queue storage limit")
                 write_json_atomic(self.path, payload)
-                if strict:
-                    # Dispatch depends on this identity surviving a crash.
-                    with self.path.open("r+b") as stream:
-                        os.fsync(stream.fileno())
-                    if os.name == "posix":
-                        fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-                        try:
-                            os.fsync(fd)
-                        finally:
-                            os.close(fd)
+                self._disk_revision=self._revision()
+                # write_json_atomic already flushes the staged file before
+                # publication and synchronizes the directory / write-through.
+                # Do not repeat the same durability barrier for strict saves.
+                self._disk_rows=self._row_digests(payload["tasks"])
+                self._disk_paused=payload["paused"]
                 self._mark_own_disk_write()
                 return True
-            except OSError as exc:
-                LOG.warning("Не вдалось зберегти чергу: %s", exc)
+            except (OSError,ValueError,TypeError,RecursionError) as exc:
+                self.paused=True
+                self._storage_fault=True
+                LOG.warning("Не вдалось зберегти чергу: %s", type(exc).__name__)
                 if strict:
-                    raise
+                    raise OSError("Queue persistence unavailable") from exc
                 return False
 
-    def prepare_operation_context(self, task_id: str, workspace: Path, *, chat_id: str):
+    def prepare_operation_context(self, task_id: str, workspace: Path, *, chat_id: str,
+                                  unattended: bool = False):
         """Persist an exact task binding before any worker can claim an effect."""
         with self._save_lock:
             from .task_operations import OperationContext
@@ -412,6 +538,7 @@ class TaskQueue:
                 raise ValueError("Operation task scope is missing")
             previous = (task.operation_scope, task.operation_workspace, task.operation_chat_id,
                         task.operation_dispatch_id, task.operation_summary)
+            previous_chat=task.chat_id
             if create:
                 task.operation_scope = uuid.uuid4().hex
                 task.operation_workspace = str(root)
@@ -426,11 +553,12 @@ class TaskQueue:
                 # abandon an existing task's receipts after a persistence failure.
                 (task.operation_scope, task.operation_workspace, task.operation_chat_id,
                  task.operation_dispatch_id, task.operation_summary) = previous
+                task.chat_id=previous_chat
                 raise
             return OperationContext(task.operation_scope, task.id, chat_id, root,
                                     task.operation_dispatch_id, create=create,
                                     recovering=task.recovery_required,
-                                    profile=self.path.parent.resolve())
+                                    profile=self.path.parent.resolve(), unattended=unattended)
 
     def operation_task(self, context) -> Optional[QueueTask]:
         """Reject callbacks from a different task, workspace or older attempt."""
@@ -527,9 +655,15 @@ class TaskQueue:
         except Exception:
             pass
 
-    def _changed(self) -> None:
-        self._mark_own_disk_write()
-        self.save()
+    def _changed(self, *, strict: bool = False) -> bool:
+        try:
+            saved = self.save(strict=True) if strict else self.save()
+        except OSError:
+            saved = False
+        self._notify_changed()
+        return saved
+
+    def _notify_changed(self) -> None:
         if self.on_change:
             try:
                 self.on_change()
@@ -556,7 +690,9 @@ class TaskQueue:
         ``number``, ``detail``, ``goal``, ``depends_on`` і ``tools``
         заповнює планувальник: це дані плану, який склала локальна модель.
         """
-        text = (text or "").strip()
+        if self._storage_fault or not isinstance(text,str):
+            return None
+        text=text.strip()
         if not text:
             return None
         task = QueueTask(
@@ -570,11 +706,17 @@ class TaskQueue:
             tools=[str(tool) for tool in tools or () if str(tool).strip()],
             idea_key=(idea_key or "").strip(),
         )
-        if front:
-            self.tasks.insert(0, task)
-        else:
-            self.tasks.append(task)
-        self._changed()
+        with self._save_lock:
+            if self._storage_fault or len(self.tasks) >= MAX_QUEUE_TASKS:
+                return None
+            if front:
+                self.tasks.insert(0, task)
+            else:
+                self.tasks.append(task)
+            if not self._changed():
+                # Keep the local row for inspection, but do not advertise
+                # successful admission into a durable queue.
+                return None
         return task
 
     def replace_plan(self, steps: Iterable[Any], *, chat_id: str = "",
@@ -593,11 +735,19 @@ class TaskQueue:
         keep: list[QueueTask] = []
         for task in self.tasks:
             same = (task.chat_id == clean_chat) if clean_chat else not task.chat_id
-            if same and task.status == PENDING:
+            if same and task.number and task.status==PENDING and not task.recovery_required and not task.operation_scope:
                 continue
             keep.append(task)
-        self.tasks = keep
-        added = self.add_steps(steps, chat_id=clean_chat, goal=goal)
+        previous=self.tasks
+        self.tasks=keep
+        try:
+            added=self.add_steps(steps,chat_id=clean_chat,goal=goal)
+        except BaseException:
+            self.tasks=previous
+            raise
+        if not added:
+            self.tasks=previous
+            return []
         if added:
             # Новий план починається з 01. Без цього номери продовжувались
             # із попереднього плану (перевірено: замість 1,2 — 2,3), і
@@ -620,8 +770,19 @@ class TaskQueue:
         крок N-1. Модель може скасувати це полем ``depends_on_previous:
         false``, якщо крок справді незалежний.
         """
-        rows = list(steps or ())
-        if not rows:
+        if self._storage_fault:
+            return []
+        from itertools import islice
+        rows=list(islice(steps or (),257))
+        if not rows or len(rows)>256:
+            return []
+        # Validate every original row before mutating the live queue. Skipping
+        # malformed rows would silently renumber their dependents.
+        if any(not isinstance(row,(str,dict)) for row in rows):
+            return []
+        if any(not isinstance(row if isinstance(row,str) else row.get("text"),str)
+               or not (row if isinstance(row,str) else row["text"]).strip()
+               for row in rows):
             return []
         created: list[QueueTask] = []
         # Нумерація продовжує НАЯВНИЙ план цього чату (дозапис кроків після
@@ -651,7 +812,6 @@ class TaskQueue:
                 tools=[str(t) for t in (data.get("tools") or []) if str(t).strip()],
             )
             created.append(task)
-            self.tasks.append(task)
         # Тепер, коли всі id відомі, прив'язуємо залежності за номерами.
         for offset, task in enumerate(created):
             source = rows[offset] if offset < len(rows) else None
@@ -660,19 +820,34 @@ class TaskQueue:
             deps: list[str] = []
             if isinstance(explicit, (list, tuple)):
                 for item in explicit:
-                    index = 0
-                    try:
-                        index = int(item)
-                    except (TypeError, ValueError):
-                        continue
-                    if 1 <= index <= len(created):
-                        deps.append(created[index - 1].id)
+                    if type(item) is int:
+                        index=item
+                    elif type(item) is str and re.fullmatch(r"[0-9]{1,3}",item.strip()):
+                        index=int(item)
+                    else:
+                        return []
+                    if not 1<=index<=len(created) or index==offset+1:
+                        return []
+                    deps.append(created[index-1].id)
             else:
-                keep_chain = bool(data.get("depends_on_previous", True))
-                if keep_chain and offset > 0:
-                    deps.append(created[offset - 1].id)
-            task.depends_on = deps
+                if explicit is not None:
+                    return []
+                keep_chain=data.get("depends_on_previous",True)
+                if type(keep_chain) is not bool:
+                    return []
+                if keep_chain and offset>0:
+                    deps.append(created[offset-1].id)
+            task.depends_on=list(dict.fromkeys(deps))
+        # Reject cycles rather than dropping prerequisites to make work runnable.
+        pending={t.id:set(t.depends_on) for t in created}
+        while pending:
+            ready={key for key,deps in pending.items() if not deps}
+            if not ready:
+                LOG.warning("Rejected cyclic task plan")
+                return []
+            pending={key:deps-ready for key,deps in pending.items() if key not in ready}
         if created:
+            self.tasks.extend(created)
             self._changed()
         return created
 
@@ -717,15 +892,17 @@ class TaskQueue:
         Активний крок лишаємо (його не можна «переписати» під руками
         агента), якщо ``keep_active`` істинне.
         """
-        clean_chat = str(chat_id or "").strip()
-        removed = 0
-        keep: list[QueueTask] = []
+        if self._storage_fault:
+            return 0
+        clean_chat=str(chat_id or "").strip()
+        removed=0
+        keep:list[QueueTask]=[]
         for task in self.tasks:
             same = (task.chat_id == clean_chat) if clean_chat else not task.chat_id
             if not same:
                 keep.append(task)
                 continue
-            if task.active and keep_active:
+            if not task.number or task.active or task.recovery_required or task.operation_scope:
                 keep.append(task)
                 continue
             removed += 1
@@ -745,38 +922,60 @@ class TaskQueue:
         return added
 
     def remove(self, task_id: str) -> bool:
+        if self._storage_fault:
+            return False
         for index, task in enumerate(self.tasks):
             if task.id == task_id:
-                if task.active:
+                if task.active or task.recovery_required:
                     return False
                 del self.tasks[index]
+                if task.status==DONE and not task.recovery_required:
+                    self._forget_completed_dependencies({task.id:task.chat_id})
                 self._changed()
                 return True
         return False
 
+    def _forget_completed_dependencies(self, completed):
+        # Explicit deletion of a confirmed completed prerequisite may detach
+        # it from the graph. Failed, unknown and cross-chat IDs remain blocked.
+        for task in self.tasks:
+            task.depends_on=[dep for dep in task.depends_on
+                             if not (isinstance(dep,str) and dep in completed
+                                     and completed[dep]==task.chat_id)]
+
     def clear_finished(self, chat_id: str = "") -> int:
         """Прибрати завершені кроки. З ``chat_id`` — лише цього чату."""
-        keep = {PENDING, ANALYZING, RUNNING, VERIFYING}
+        if self._storage_fault:
+            return 0
+        keep = {PENDING, ANALYZING, RUNNING, VERIFYING, PAUSED}
         mine = str(chat_id or "").strip()
         before = len(self.tasks)
         kept: list[QueueTask] = []
         for task in self.tasks:
-            if task.status in keep:
+            if task.status in keep or task.recovery_required:
                 kept.append(task)
                 continue
             if mine and str(getattr(task, "chat_id", "") or "") != mine:
                 kept.append(task)
-        self.tasks = kept
+        kept_ids={task.id for task in kept}
+        completed={task.id:task.chat_id for task in self.tasks
+                   if task.id not in kept_ids and task.status==DONE and not task.recovery_required}
+        self.tasks=kept
+        self._forget_completed_dependencies(completed)
         removed = before - len(self.tasks)
         if removed:
             self._changed()
         return removed
 
     def clear(self) -> None:
-        if not self.tasks:
+        if self._storage_fault or not self.tasks:
             return
-        self.tasks = []
-        self.running_id = ""
+        retained=[t for t in self.tasks if t.active or t.recovery_required or t.operation_scope]
+        if len(retained)==len(self.tasks):
+            return
+        self.tasks=retained
+        if self.running_id and self.get(self.running_id) is None:
+            self.running_id=""
         self._changed()
 
     def remove_for_chat(self, chat_id: str) -> int:
@@ -787,10 +986,10 @@ class TaskQueue:
         вже після того, як розмова зникла.
         """
         clean = str(chat_id or "").strip()
-        if not clean:
+        if not clean or self._storage_fault:
             return 0
-        before = len(self.tasks)
-        self.tasks = [task for task in self.tasks if task.chat_id != clean]
+        before=len(self.tasks)
+        self.tasks=[task for task in self.tasks if task.chat_id!=clean or task.active or task.recovery_required or task.operation_scope]
         removed = before - len(self.tasks)
         if removed:
             # Активна задача могла належати цьому чату.
@@ -812,14 +1011,16 @@ class TaskQueue:
         нема до чого.
         """
         clean = str(chat_id or "").strip()
-        if not clean:
+        if not clean or self._storage_fault:
             return 0
-        adopted = 0
+        adopted=0
         for task in self.tasks:
             if str(getattr(task, "chat_id", "") or "").strip():
                 continue
-            task.chat_id = clean
-            adopted += 1
+            if task.active or task.recovery_required or task.operation_scope:
+                continue
+            task.chat_id=clean
+            adopted+=1
         if adopted:
             self._changed()
         return adopted
@@ -837,13 +1038,23 @@ class TaskQueue:
             other = self.get(str(dep_id))
             if other is None or other.id == task.id:
                 continue
-            if other.status != DONE:
+            if other.status != DONE or other.recovery_required:
                 blockers.append(other)
         return blockers
 
     def is_ready(self, task: QueueTask) -> bool:
         """Чи можна брати задачу: усі її залежності вже завершені."""
-        return not self.blocked_by(task)
+        return not self.invalid_dependencies(task) and not self.blocked_by(task)
+
+    def invalid_dependencies(self,task: QueueTask) -> bool:
+        """Unknown, self or foreign-chat prerequisites cannot authorize work."""
+        for dep in getattr(task,"depends_on",[]) or []:
+            if type(dep) is not str or not dep or dep==task.id:
+                return True
+            other=self.get(dep)
+            if other is None or other.chat_id!=task.chat_id:
+                return True
+        return False
 
     def dependents_of(self, task_id: str) -> list[QueueTask]:
         """Задачі, які чекають на цю (для каскадного скасування)."""
@@ -894,36 +1105,126 @@ class TaskQueue:
                 continue
             if mine and task.chat_id and task.chat_id != mine:
                 continue
-            if any(blocker.status in (FAILED, CANCELLED)
+            if self.invalid_dependencies(task) or any(blocker.status in (FAILED, CANCELLED)
                    for blocker in self.blocked_by(task)):
                 result.append(task)
         return result
 
     def _hot_sync_disk(self) -> int:
         """Hot-reload newly appended external tasks from queue.json without losing RAM state."""
-        try:
-            if not self.path or not self.path.exists():
+        with self._save_lock:
+            if self._storage_fault:
                 return 0
-            mtime = self.path.stat().st_mtime
-            last_m = getattr(self, "_last_disk_mtime", 0.0)
-            if mtime <= last_m:
+            try:
+                if self._revision()==self._disk_revision:
+                    return 0
+                raw,revision=self._read_disk()
+                items=raw if isinstance(raw,list) else raw.get("tasks") if isinstance(raw,dict) else None
+                if type(items) is not list or len(items)>MAX_QUEUE_TASKS:
+                    raise ValueError("Invalid external queue")
+                paused=raw.get("paused",False) if isinstance(raw,dict) else False
+                if type(paused) is not bool or paused!=self._disk_paused:
+                    raise ValueError("External queue pause changed")
+                digests=self._row_digests(items)
+                if digests[:len(self._disk_rows)]!=self._disk_rows:
+                    raise ValueError("External queue modified existing rows")
+                known={t.id for t in self.tasks}
+                seen=set()
+                added=[]
+                for item in items:
+                    if type(item) is not dict or type(item.get("id")) is not str or item["id"] in seen:
+                        raise ValueError("Invalid external task identity")
+                    tid=item["id"]
+                    seen.add(tid)
+                    if tid not in known:
+                        task=QueueTask.from_dict(item)
+                        # External append cannot import prior acceptance or
+                        # a worker's receipts into the running IDE.
+                        if (task.status!=PENDING or task.recovery_required
+                                or task.operation_scope or task.operation_workspace
+                                or task.operation_chat_id or task.operation_dispatch_id
+                                or task.attempts or task.result_files or task.files_changed
+                                or task.history or task.result or task.error or task.current_step
+                                or task.started_at or task.finished_at
+                                or task.operation_summary.get("status")!="not_started"):
+                            raise ValueError("External task is not a fresh request")
+                        added.append(task)
+                if not known.issubset(seen) or len(self.tasks)+len(added)>MAX_QUEUE_TASKS:
+                    raise ValueError("External queue is not append-only")
+                if self._revision()!=revision:
+                    raise OSError("External queue changed")
+                self._disk_revision=revision
+                self._disk_rows=digests
+                self._disk_paused=paused
+                if added:
+                    self.tasks.extend(added)
+                    if not self._changed():
+                        return 0
+                return len(added)
+            except (OSError,ValueError,TypeError,AttributeError,KeyError,OverflowError,RecursionError):
+                self.paused=True
+                self._storage_fault=True
+                LOG.warning("External queue requires reconciliation; no automatic dispatch")
                 return 0
-            self._last_disk_mtime = mtime
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-            items = raw if isinstance(raw, list) else raw.get("tasks", [])
-            known = {t.id for t in self.tasks}
-            added = 0
-            for item in items:
-                tid = str(item.get("id") or "")
-                if tid and tid not in known:
-                    self.tasks.append(QueueTask.from_dict(item))
-                    known.add(tid)
-                    added += 1
-            if added:
-                self._changed()
-            return added
-        except Exception:
-            return 0
+
+    def admit_empty_journal_recovery(self, *, chat_id: str, workspace: Path,
+                                     max_attempts: int = 3) -> bool:
+        """Resume an interrupted worker automatically only if its actual journal is empty."""
+        from .task_operations import OperationContext, TaskOperationSession
+        with self._save_lock:
+            self._hot_sync_disk()
+            if not chat_id or self.paused or self.running_id or self._storage_fault:
+                return False
+            try:
+                root = Path(workspace).resolve(strict=True)
+            except (OSError, RuntimeError, ValueError, TypeError):
+                return False
+            for task in self.tasks:
+                if (task.chat_id != chat_id or task.status != PAUSED
+                        or not task.recovery_required or not task.operation_scope
+                        or task.operation_chat_id != chat_id
+                        or task.operation_workspace != str(root)
+                        or not 1 <= task.attempts < max_attempts
+                        or not task.history or not isinstance(task.history[-1], dict)
+                        or task.history[-1].get("kind") != "interrupted"
+                        or not self.is_ready(task)):
+                    continue
+                try:
+                    context = OperationContext(task.operation_scope, task.id, chat_id,
+                        root, task.operation_dispatch_id, recovering=True,
+                        profile=self.path.parent.resolve(), unattended=True)
+                    with TaskOperationSession(context) as journal:
+                        summary = journal.summary()
+                    if summary != {"status": "available", "pending": 0,
+                                   "confirmed": 0, "uncertain": 0}:
+                        continue
+                except Exception:
+                    continue
+                task.status = PENDING
+                task.started_at = task.finished_at = 0.0
+                task.current_step = ""
+                task.add_history("auto_recovery", "Verified empty operation journal")
+                if not self._changed(strict=True):
+                    task.status = PAUSED
+                    return False
+                return True
+            return False
+
+    def next_recovery(self, *, chat_id: str) -> Optional[QueueTask]:
+        """Only explicitly retried or verified empty-journal recovery may cross the fence."""
+        with self._save_lock:
+            self._hot_sync_disk()
+            if not chat_id or self.paused or self.running_id or self._storage_fault:
+                return None
+            for task in self.tasks:
+                if (task.chat_id == chat_id and task.status == PENDING
+                        and task.recovery_required and task.operation_scope
+                        and task.operation_chat_id == chat_id
+                        and task.history and isinstance(task.history[-1], dict)
+                        and task.history[-1].get("kind") in {"retry", "auto_recovery"}
+                        and self.is_ready(task)):
+                    return task
+            return None
 
     def next_pending(self, *, chat_id: str = "") -> Optional[QueueTask]:
         self._hot_sync_disk()
@@ -942,7 +1243,7 @@ class TaskQueue:
         в іншій теці. Порожній ``chat_id`` — без обмеження (усі задачі),
         як було раніше.
         """
-        if self.paused or self.running_id:
+        if self.paused or self.running_id or self._storage_fault:
             return None
         mine = str(chat_id or "").strip()
 
@@ -976,7 +1277,7 @@ class TaskQueue:
         return [t for t in self.tasks
                 if t.status == PENDING
                 and (not mine or not t.chat_id or t.chat_id == mine)
-                and self.blocked_by(t)]
+                and not self.is_ready(t)]
 
     def pending_of(self, origin: str) -> list[QueueTask]:
         """Усі задачі в черзі від заданого автора (у порядку виконання)."""
@@ -992,9 +1293,14 @@ class TaskQueue:
         return result
 
     def mark_running(self, task_id: str) -> Optional[QueueTask]:
-        """Почати виконання задачі (лічильник спроб зростає)."""
+        """Serialize admission and persist it before a worker can start."""
+        with self._save_lock:
+            return self._mark_running_locked(task_id)
+
+    def _mark_running_locked(self, task_id: str) -> Optional[QueueTask]:
         task = self.get(task_id)
-        if task is None:
+        if (task is None or task.status!=PENDING or self.paused or self._storage_fault
+                or self.running_id or not self.is_ready(task)):
             return None
         task.status = RUNNING
         task.started_at = time.time()
@@ -1003,11 +1309,27 @@ class TaskQueue:
         task.result = ""
         task.attempts = int(getattr(task, "attempts", 0) or 0) + 1
         task.add_history("start", f"спроба {task.attempts}")
-        self.running_id = task_id
-        self._changed()
+        self.running_id=task_id
+        try:
+            saved = self.save(strict=True)
+        except OSError:
+            saved = False
+        if not saved:
+            task.status = PAUSED
+            task.recovery_required = True
+            self.running_id = ""
+            self.paused = True
+            self._storage_fault = True
+            self._notify_changed()
+            return None
+        self._notify_changed()
         return task
 
     def set_stage(self, task_id: str, status: str, *, step: str = "") -> bool:
+        with self._save_lock:
+            return self._set_stage_locked(task_id, status, step=step)
+
+    def _set_stage_locked(self, task_id: str, status: str, *, step: str = "") -> bool:
         """Перевести активну задачу в проміжний стан (аналіз / перевірка).
 
         Статуси ``аналіз`` і ``перевірка`` показують, ЩО робить модель
@@ -1017,33 +1339,66 @@ class TaskQueue:
         task = self.get(task_id)
         if task is None:
             return False
-        if status not in (ANALYZING, RUNNING, VERIFYING):
+        if self.running_id!=task_id or not task.active or status not in (ANALYZING, RUNNING, VERIFYING):
             return False
         task.status = status
         if step:
             task.current_step = " ".join(step.split())[:200]
             task.add_history(status, step)
-        self._changed()
-        return True
+        return self._changed()
 
-    def mark_done(self, task_id: str, result: str = "") -> None:
-        task = self.get(task_id)
-        if task is None:
-            return
+    def mark_done(self, task_id: str, result: str = "") -> bool:
+        with self._save_lock:
+            return self._mark_done(task_id,result)
+
+    def _mark_done(self,task_id,result):
+        task=self.get(task_id)
+        if (task is None or self._storage_fault or self.running_id != task_id
+                or not task.active):
+            return False
+        if task.operation_scope:
+            summary=sanitize_operation_summary(task.operation_summary)
+            if (self.running_id!=task_id or not task.active
+                    or summary["status"]!="available" or summary["pending"] or summary["uncertain"]):
+                return False
         task.status = DONE
         task.recovery_required = False
         task.finished_at = time.time()
         task.result = (result or "")[:4000]
         task.current_step = ""
         task.add_history("done", "завершено")
-        if self.running_id == task_id:
-            self.running_id = ""
-        self._changed()
+        if self.running_id==task_id:
+            self.running_id=""
+        try:
+            self.save(strict=True)
+        except OSError:
+            task.status=PAUSED
+            task.recovery_required=True
+            task.error="Queue completion persistence unavailable"
+            task.add_history("paused",task.error)
+            if self.on_change:
+                try:
+                    self.on_change()
+                except Exception:
+                    LOG.debug("Queue callback failed",exc_info=True)
+            return False
+        if self.on_change:
+            try:
+                self.on_change()
+            except Exception:
+                LOG.debug("Queue callback failed",exc_info=True)
+        return True
 
-    def mark_failed(self, task_id: str, error: str) -> None:
+    def mark_failed(self, task_id: str, error: str) -> bool:
+        with self._save_lock:
+            return self._mark_failed_locked(task_id, error)
+
+    def _mark_failed_locked(self, task_id: str, error: str) -> bool:
         task = self.get(task_id)
-        if task is None:
-            return
+        if task is None or task.settled or self._storage_fault:
+            return False
+        if task.active and self.running_id != task_id:
+            return False
         task.status = FAILED
         task.finished_at = time.time()
         task.error = (error or "")[:2000]
@@ -1051,13 +1406,22 @@ class TaskQueue:
         task.add_history("failed", error or "невідома помилка")
         if self.running_id == task_id:
             self.running_id = ""
-        self._changed()
+        return self._changed(strict=True)
 
     def mark_paused(self, task_id: str, reason: str = "") -> bool:
+        with self._save_lock:
+            return self._mark_paused_locked(task_id, reason)
+
+    def _mark_paused_locked(self, task_id: str, reason: str = "") -> bool:
         """Призупинити задачу (зупинка користувачем, не помилка)."""
         task = self.get(task_id)
-        if task is None:
+        if task is None or task.status not in (*ACTIVE_STATUSES,PENDING,PAUSED):
             return False
+        # A storage fault still requires a fail-closed in-memory pause.
+        # save() refuses to overwrite the uncertain disk revision and returns False.
+        if self._storage_fault:
+            self.paused=True
+            task.recovery_required=True
         if task.active:
             # A stopped worker may already have produced an unconfirmed effect.
             task.recovery_required = True
@@ -1069,12 +1433,15 @@ class TaskQueue:
         task.add_history("paused", reason or "зупинено користувачем")
         if self.running_id == task_id:
             self.running_id = ""
-        self._changed()
-        return True
+        return self._changed()
 
     def cancel(self, task_id: str) -> bool:
+        with self._save_lock:
+            return self._cancel_locked(task_id)
+
+    def _cancel_locked(self, task_id: str) -> bool:
         task = self.get(task_id)
-        if task is None:
+        if task is None or task.status in (DONE,FAILED,CANCELLED) or self._storage_fault:
             return False
         # Активну задачу теж можна скасувати. Раніше тут стояло
         # ``if task.active: return False``, і кнопка «Скасувати» для
@@ -1091,13 +1458,16 @@ class TaskQueue:
         task.add_history("cancelled", "скасовано")
         if self.running_id == task_id:
             self.running_id = ""
-        self._changed()
-        return True
+        return self._changed(strict=True)
 
     def retry(self, task_id: str) -> bool:
+        with self._save_lock:
+            return self._retry_locked(task_id)
+
+    def _retry_locked(self, task_id: str) -> bool:
         """Повернути задачу в чергу (невдалу, скасовану або призупинену)."""
         task = self.get(task_id)
-        if task is None or task.active:
+        if task is None or task.status not in (FAILED, CANCELLED, PAUSED) or self._storage_fault:
             return False
         task.status = PENDING
         task.started_at = 0.0
@@ -1111,10 +1481,13 @@ class TaskQueue:
         # Повтор тут — це СВІДОМИЙ намір користувача, а не автоматика.
         task.attempts = 0
         task.add_history("retry", "повернуто в чергу")
-        self._changed()
-        return True
+        return self._changed(strict=True)
 
     def requeue_running(self, *, confirmed_unstarted: bool = False) -> Optional[QueueTask]:
+        with self._save_lock:
+            return self._requeue_running_locked(confirmed_unstarted=confirmed_unstarted)
+
+    def _requeue_running_locked(self, *, confirmed_unstarted: bool) -> Optional[QueueTask]:
         """Release a stale active task; only a confirmed non-start may auto-requeue.
 
         Викликається, коли агент завершив роботу без звіту про статус
@@ -1126,23 +1499,29 @@ class TaskQueue:
         if task is None:
             return None
         if task.active:
-            if confirmed_unstarted:
+            if confirmed_unstarted and not task.recovery_required:
                 task.status = PENDING
                 task.current_step = ""
                 task.finished_at = 0.0
                 task.add_history("requeue", "повернено в чергу: старт не відбувся")
                 self._changed()
             else:
+                # Distinguish a vanished worker from an explicit user pause.
+                # An empty durable journal is still required before auto-retry.
                 task.recovery_required = True
-                self.mark_paused(task.id)
+                task.status = PAUSED
+                task.finished_at = time.time()
+                task.current_step = ""
+                task.add_history("interrupted", "Worker completion was not observed")
+                self._changed(strict=True)
         return task
 
     def move(self, task_id: str, delta: int) -> bool:
         task = self.get(task_id)
-        if task is None:
+        if task is None or task.status!=PENDING or self._storage_fault or type(delta) is not int:
             return False
-        index = self.tasks.index(task)
-        target = max(0, min(len(self.tasks) - 1, index + delta))
+        index=self.tasks.index(task)
+        target=max(0,min(len(self.tasks)-1,index+delta))
         if target == index:
             return False
         self.tasks.insert(target, self.tasks.pop(index))
@@ -1152,19 +1531,24 @@ class TaskQueue:
     def reorder(self, task_id: str, position: int) -> bool:
         """Поставити задачу на конкретну позицію (1 = початок черги)."""
         task = self.get(task_id)
-        if task is None:
+        if task is None or task.status!=PENDING or self._storage_fault or type(position) is not int:
             return False
-        index = self.tasks.index(task)
-        target = max(0, min(len(self.tasks) - 1, int(position) - 1))
+        index=self.tasks.index(task)
+        target=max(0,min(len(self.tasks)-1,position-1))
         if target == index:
             return False
         self.tasks.insert(target, self.tasks.pop(index))
         self._changed()
         return True
 
-    def set_paused(self, paused: bool) -> None:
-        self.paused = bool(paused)
-        self._changed()
+    @property
+    def storage_fault(self) -> bool:
+        return self._storage_fault
+
+    def set_paused(self, paused: bool) -> bool:
+        with self._save_lock:
+            self.paused = self._storage_fault or bool(paused)
+            return self._changed(strict=True)
 
     def toggle_paused(self) -> bool:
         self.set_paused(not self.paused)
@@ -1222,26 +1606,34 @@ class TaskQueue:
             parts.append("виконується")
         return " · ".join(parts)
 
-    def suspend_pending(self, *, origin: str = "") -> int:
+    def suspend_pending(self, *, origin: str = "", chat_id: str | None = None) -> int:
+        with self._save_lock:
+            return self._suspend_pending_locked(origin=origin, chat_id=chat_id)
+
+    def _suspend_pending_locked(self, *, origin: str, chat_id: str | None) -> int:
         """Прибрати задачі з черги на паузу (не скасовуючи їх).
 
         Використовується, коли автономний режим вимикають: задачі агента,
         які він сам собі напланував, не мають виконуватись після зупинки.
         Задачі користувача лишаються, якщо ``origin`` не задано.
         """
+        self._hot_sync_disk()
+        if self._storage_fault:
+            raise OSError("Queue suspension requires reconciliation")
         removed = 0
-        keep: list[QueueTask] = []
         want = normalise_origin(origin) if origin else ""
         for task in self.tasks:
-            if task.status == PENDING and (not want or task.origin == want):
-                task.status = CANCELLED
+            if (task.status == PENDING and (not want or task.origin == want)
+                    and (chat_id is None or task.chat_id == chat_id)):
+                # Journal-bound work must remain recoverable, but must not
+                # be dispatched by the ordinary queue pump after stop.
+                task.status = PAUSED if task.recovery_required or task.operation_scope else CANCELLED
                 task.finished_at = time.time()
                 task.error = "автономний режим вимкнено"
+                task.add_history("paused" if task.status == PAUSED else "cancelled", task.error)
                 removed += 1
-            keep.append(task)
-        if removed:
-            self.tasks = keep
-            self._changed()
+        if removed and not self._changed(strict=True):
+            raise OSError("Queue suspension persistence unavailable")
         return removed
 
 

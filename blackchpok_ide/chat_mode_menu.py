@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 keyboard dismissal, constrained popover placement and nonnegative queue metadata.
 """Спливне меню «режим чату»: автономний і автоматизації — належать сесії.
 
 Раніше «Автономний» і «Автоматизації» стояли окремими пунктами лівого меню.
@@ -59,7 +61,7 @@ class ChatModeMenu(tk.Toplevel):
         self.project = project
         self.autonomous_on = bool(autonomous_on)
         self.autonomous_state = autonomous_state or ""
-        self.queue_count = int(queue_count or 0)
+        self.queue_count=queue_count if type(queue_count) is int and queue_count>=0 else 0
         self.on_autonomous = on_autonomous
         self.on_automations = on_automations
         self.on_pick_project = on_pick_project
@@ -70,6 +72,7 @@ class ChatModeMenu(tk.Toplevel):
         widgets.register_popover(self)
         self.configure(bg=theme.BORDER_SOFT)
         self._build()
+        self.bind("<Escape>",lambda _event:self.hide())
 
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
@@ -119,7 +122,7 @@ class ChatModeMenu(tk.Toplevel):
     def _autonomous_note(self) -> str:
         if self.autonomous_on:
             return "працює" + (f" · {self.autonomous_state}" if self.autonomous_state else "")
-        return "вимкнено"
+        return "вимкнено" if self.project else "оберіть теку проєкту"
 
     def _automations_note(self) -> str:
         if self.queue_count == 1:
@@ -183,6 +186,7 @@ class ChatModeMenu(tk.Toplevel):
             self.on_automations()
 
     def _pick_project(self) -> None:
+        self.hide()
         if self.on_pick_project is not None:
             self.on_pick_project()
 
@@ -193,10 +197,11 @@ class ChatModeMenu(tk.Toplevel):
             # Спершу показуємо, щоб Tk обчислив СПРАВЖНЮ ширину картки:
             # інакше береться оцінка, і меню виходить за правий край екрана
             # (на скріншоті обрізались підписи «Автоматизації»).
-            self.deiconify()
+            if not anchor.winfo_exists() or not anchor.winfo_viewable():
+                return
             self.update_idletasks()
-            width = max(280, self.winfo_reqwidth())
-            height = max(80, self.winfo_reqheight())
+            width=min(max(280,self.winfo_reqwidth()),max(1,self.winfo_screenwidth()-16))
+            height=min(max(80,self.winfo_reqheight()),max(1,self.winfo_screenheight()-16))
             x = anchor.winfo_rootx()
             y = anchor.winfo_rooty() + anchor.winfo_height() + 4
             screen_w = self.winfo_screenwidth()
@@ -209,6 +214,7 @@ class ChatModeMenu(tk.Toplevel):
             if y + height > screen_h - 8:
                 y = max(8, screen_h - height - 8)
             self.wm_geometry(f"{width}x{height}+{x}+{y}")
+            self.deiconify()
             self.lift()
         except tk.TclError:
             return

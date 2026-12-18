@@ -25,3 +25,7 @@ Set-Location "C:\AI\blackchpock_ai"
 ```
 
 Під час змін блокчейну запускайте `blockchain`, під час редизайну — `ui`, під час змін агента — `runtime`. Якщо зміна торкається кількох підсистем, запускайте відповідні групи; перед злиттям або релізом — повний набір `all`. Тести використовують тестові дані, а не справжні ключі власника. Назва групи UI не означає повноцінного візуального тестування за скріншотами.
+
+## Stable consolidation / Оптимізація
+
+Follow MASTER_ROADMAP §8.3 and AGENTS.md: extend existing test modules and benchmark harnesses rather than create new files. The independent Chain supervisor tests belong to the blockchain suite. Use `python run_tests.py --list` before running focused and full suites; do not skip manifest validation. Existing `tools/benchmark_chain_hotpath.py` is local audit microbenchmark only, `blackchpok_ide/bench.py` measures engine/memory, Light Node benchmark/metrics measure reachability/resources, and `tools/ide_startup_smoke.py` measures actual UI lifecycle (not GPU/network acceptance). Record exact revision, environment, baseline/candidate, at least five comparable runs and p50/p95/p99 where applicable. All §8.3 numerical budgets are provisional targets, not passed tests. Preserve signature, consent, privacy, durable commit and finality rules when measuring performance.

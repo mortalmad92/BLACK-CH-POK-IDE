@@ -1,3 +1,7 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: NET-02 GPU-18 explicit trust collection admission at loopback handler.
+# Pass 90: absolute post-connect exchange deadline, TLS revalidation and bounded response ownership.
+# Remaining: OS DNS/connect deadline, TLS lifecycle and physical network tests.
 """Explicit testnet HTTPS transport for signed CodeMesh frames.
 
 No automatic listener, public relay, peer discovery or real-wallet action.
@@ -17,21 +21,50 @@ from threading import Timer
 from time import monotonic, time
 
 from .codemesh_protocol import canonical, digest_value, integer
-from .codemesh_wire import MAX_BODY, MAX_FRAME, open_frame, public_key_hex, seal, _strict_json
+from .pq_migration import require_hybrid_tls_context, require_hybrid_tls_socket
+from .codemesh_wire import (MAX_BODY, MAX_FRAME, open_frame, public_key_hex, seal,
+                            _strict_json, validate_trusted_keys)
 
 PATH = "/codemesh/v1/frame"
 MEDIA = "application/vnd.blackchpok.codemesh+json"
 
 
+def _require_verified_tls(context):
+    if (not isinstance(context, ssl.SSLContext)
+            or context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname):
+        raise ValueError("TLS hostname and certificate validation required")
+
+
+def _remaining(deadline):
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("CodeMesh exchange deadline exceeded")
+    return remaining
+
+
+def _interrupt_socket(connected):
+    # Interrupt the retained TCP socket without clearing the TLS object's
+    # internal state while OpenSSL may be reading on the caller's thread.
+    try:
+        socket.shutdown(connected, SHUT_RDWR)
+    except OSError:
+        pass
+
+
 class TestnetClient:
     def __init__(self, *, host, port, tls, certificate_digest, identity,
-                 peer_key, manifest, network="testnet", timeout=5):
+                 peer_key, manifest, network="testnet", timeout=5, require_hybrid_tls=False):
         if network != "testnet":
             raise ValueError("Only controlled testnet transport is enabled")
-        if (not isinstance(tls, ssl.SSLContext) or tls.verify_mode != ssl.CERT_REQUIRED
-                or not tls.check_hostname):
-            raise ValueError("TLS hostname and certificate validation required")
-        if type(host) is not str or not host or len(host) > 253 or "/" in host:
+        _require_verified_tls(tls)
+        if type(require_hybrid_tls) is not bool:
+            raise ValueError("Explicit hybrid TLS policy must be boolean")
+        if require_hybrid_tls:
+            require_hybrid_tls_context(tls)
+        self.require_hybrid_tls = require_hybrid_tls
+        if (type(host) is not str or not host or len(host) > 253
+                or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in host)
+                or any(ch in host for ch in "/\\@?#")):
             raise ValueError("Invalid configured endpoint")
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("Invalid port")
@@ -119,20 +152,42 @@ class TestnetClient:
         return self._exchange(kind,body,request,privacy)
 
     def _exchange(self, kind, body, request, privacy):
+        _require_verified_tls(self.tls)
+        if self.require_hybrid_tls:
+            require_hybrid_tls_context(self.tls)
+        deadline = monotonic() + self.timeout
         now = int(time())
         header, raw = seal(self.identity, network=self.network, manifest=self.manifest,
                            recipient=self.peer_key, kind=kind, body=body, now=now)
-        conn = HTTPSConnection(self.host, self.port, context=self.tls, timeout=self.timeout)
+        conn = HTTPSConnection(self.host, self.port, context=self.tls, timeout=_remaining(deadline))
+        timer = None
+        response = None
         try:
+            # DNS resolution is performed by the OS and is not interruptible
+            # here. Reject any connection that already exhausted the budget.
             conn.connect()
-            certificate = conn.sock.getpeercert(binary_form=True)
+            connected = conn.sock
+            if connected is None:
+                raise ConnectionError("Missing authenticated TLS socket")
+            remaining = _remaining(deadline)
+            connected.settimeout(remaining)
+            timer = Timer(remaining, _interrupt_socket, args=(connected,))
+            timer.daemon = True
+            timer.start()
+            certificate = connected.getpeercert(binary_form=True)
             if not certificate or sha256(certificate).hexdigest() != self.pin:
                 raise PermissionError("Peer TLS certificate pin mismatch")
+            _require_verified_tls(self.tls)
+            if self.require_hybrid_tls:
+                require_hybrid_tls_socket(connected)
             self._authorize_outgoing(kind,body,request,privacy)
+            _remaining(deadline)
             conn.request("POST", PATH, body=raw, headers={
                 "Content-Type": MEDIA, "Content-Length": str(len(raw)),
                 "Connection": "close"})
+            _remaining(deadline)
             response = conn.getresponse()
+            _remaining(deadline)
             media = [v for k,v in response.getheaders() if k.lower()=="content-type"]
             if response.status != 200 or media != [MEDIA]:
                 raise ConnectionError("Remote frame refused")
@@ -148,14 +203,25 @@ class TestnetClient:
             if not 1 <= size <= MAX_FRAME:
                 raise ValueError("Oversized response")
             data = response.read(size)
+            _remaining(deadline)
             if len(data) != size:
                 raise ConnectionError("Truncated remote frame")
             _, result = open_frame(data, network=self.network, manifest=self.manifest,
                 recipient=public_key_hex(self.identity), trusted_keys={self.peer_key},
                 now=int(time()), expected_kind="reply", expected_reply_to=header.nonce)
+            _remaining(deadline)
             return result
         finally:
-            conn.close()
+            try:
+                if timer is not None:
+                    timer.cancel()
+                    timer.join()
+            finally:
+                try:
+                    if response is not None:
+                        response.close()
+                finally:
+                    conn.close()
 
 
 def testnet_handler(*, identity, manifest, trusted_keys, replay_store, authorize, dispatch):
@@ -166,7 +232,7 @@ def testnet_handler(*, identity, manifest, trusted_keys, replay_store, authorize
     """
     key = public_key_hex(identity)
     manifest = digest_value(manifest)
-    trust = frozenset(digest_value(value) for value in trusted_keys)
+    trust = validate_trusted_keys(trusted_keys)
     if not trust or replay_store.manifest != manifest or replay_store.recipient != key:
         raise ValueError("Invalid handler trust scope")
     if not callable(authorize) or not callable(dispatch):
@@ -187,6 +253,8 @@ def testnet_handler(*, identity, manifest, trusted_keys, replay_store, authorize
             self._input_timer.start()
             try:
                 self.request.do_handshake()
+                if getattr(self.server, "require_hybrid_tls", False):
+                    require_hybrid_tls_socket(self.request)
                 super().setup()
             except BaseException:
                 self._stop_input_timer()
@@ -281,7 +349,7 @@ def testnet_handler(*, identity, manifest, trusted_keys, replay_store, authorize
     return Handler
 
 
-def loopback_server(port, tls, handler, *, request_timeout=5):
+def loopback_server(port, tls, handler, *, request_timeout=5, require_hybrid_tls=False):
     """Manual loopback-only TLS listener; caller owns serve/stop lifecycle.
 
     Single connection at a time by design. Incoming TLS/HTTP has a total
@@ -294,8 +362,13 @@ def loopback_server(port, tls, handler, *, request_timeout=5):
         raise ValueError("Invalid listener port")
     if type(request_timeout) not in (int, float) or not 0 < request_timeout <= 15:
         raise ValueError("Invalid incoming request timeout")
+    if type(require_hybrid_tls) is not bool:
+        raise ValueError("Explicit hybrid TLS policy must be boolean")
+    if require_hybrid_tls:
+        require_hybrid_tls_context(tls)
     server = HTTPServer(("127.0.0.1", port), handler, bind_and_activate=False)
     server.request_timeout = request_timeout
+    server.require_hybrid_tls = require_hybrid_tls
     try:
         server.server_bind()
         server.socket = tls.wrap_socket(server.socket, server_side=True,

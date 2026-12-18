@@ -28,6 +28,7 @@ class OwnerAuthorizationTests(unittest.TestCase):
         # No live wallet, network, cloud sync or production private key.
         self.chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
         self.chain.owner_key_path = self.path
+        self.chain.address = "chpok1fixture-member"
         self.chain.google_email = ""
         self.chain._isolated = False
         self.chain._force_non_owner = False
@@ -187,7 +188,8 @@ class OwnerAuthorizationTests(unittest.TestCase):
 
     def test_owner_page_is_created_when_verified_key_becomes_available(self):
         ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
-                             _owner_page=None, _role_badge=None)
+                             _wallet_authorized=True, _login_identity=self.chain.address,
+                             _vault_owner_status="SYNCED", _owner_page=None, _role_badge=None)
         ui._owner_access_allowed = lambda: WalletCabinetDialog._owner_access_allowed(ui)
         def build_page():
             ui._owner_page = object()
@@ -281,10 +283,34 @@ class OwnerAuthorizationTests(unittest.TestCase):
 
     def test_owner_tab_requires_synced_owner_copies(self):
         self.write()
-        ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain), _vault_owner_status="CONFLICT")
+        ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain), _vault_owner_status="CONFLICT",
+                             _wallet_authorized=True, _login_identity=self.chain.address)
         self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
         ui._vault_owner_status = "SYNCED"
         self.assertTrue(WalletCabinetDialog._owner_access_allowed(ui))
+
+    def test_personal_cabinet_opt_out_cannot_promote_later_owner_sync(self):
+        self.write()
+        ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
+                             _wallet_authorized=True, _login_identity=self.chain.address,
+                             _vault_owner_status="ABSENT", _cabinet_entry_bypassed=True)
+        self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
+        ui._vault_owner_status = "SYNCED"
+        self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
+        ui._cabinet_entry_bypassed = False
+        self.assertTrue(WalletCabinetDialog._owner_access_allowed(ui))
+
+    def test_owner_cabinet_denies_missing_login_sync_and_wrong_identity(self):
+        self.write()
+        ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain))
+        self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
+        ui._wallet_authorized = True
+        ui._login_identity = self.chain.address
+        self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
+        ui._vault_owner_status = "SYNCED"
+        self.assertTrue(WalletCabinetDialog._owner_access_allowed(ui))
+        ui._login_identity = "different"
+        self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
 
     def test_revoked_key_removes_open_owner_page_and_badge(self):
         import tkinter as tk
@@ -302,7 +328,8 @@ class OwnerAuthorizationTests(unittest.TestCase):
         nb.select(owner)
         badge = tk.Label(root, text="OWNER")
         ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain), nb=nb,
-                             _owner_page=owner, _role_badge=badge)
+                             _wallet_authorized=True, _login_identity=self.chain.address,
+                             _vault_owner_status="SYNCED", _owner_page=owner, _role_badge=badge)
         ui._owner_access_allowed = lambda: WalletCabinetDialog._owner_access_allowed(ui)
         ui._sync_owner_access = lambda: WalletCabinetDialog._sync_owner_access(ui)
         self.write()
@@ -507,7 +534,18 @@ class EncryptedOwnerSigningTests(unittest.TestCase):
     def test_encrypted_owner_transfer_signs_treasury_and_audits_ledger(self):
         chain, auth = self._operation_fixture()
         with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
-            block = chain.transfer(recipient=chain.address, amount=1, encrypted_owner=auth)
+            with self.assertRaises(PermissionError):
+                chain.transfer(recipient=chain.address, amount=1, encrypted_owner=auth)
+            self.assertEqual(len(chain.blocks), 1)
+            wallet = json.loads(chain.wallet_path.read_text(encoding="utf-8"))
+            wallet.update(totp_confirmed=True, totp_secret=chain.totp_secret)
+            chain.wallet_path.write_text(json.dumps(wallet), encoding="utf-8")
+            chain.is_2fa_confirmed.return_value = True
+            with self.assertRaises(PermissionError):
+                chain.transfer(recipient=chain.address, amount=1, encrypted_owner=auth)
+            self.assertEqual(len(chain.blocks), 1)
+            block = chain.transfer(recipient=chain.address, amount=1, encrypted_owner=auth,
+                                   totp_code=mesh.compute_totp_code(chain.totp_secret))
         self.assertEqual(block.sender, mesh.OWNER_TREASURY_ADDRESS)
         self.assertTrue(block.signature.startswith("owner_ed25519:"))
         self.assertEqual(chain.validate_ledger_security(chain.blocks), (True, "OK"))

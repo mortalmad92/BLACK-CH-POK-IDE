@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-05/18 serialize sandbox ownership and check cancellation before returning output.
 """Controlled Linux-container testnet runner for a trusted local provider.
 
 No automatic Docker installation, daemon startup, arbitrary commands, mounts,
@@ -7,12 +9,13 @@ image and harness and test its actual isolation before enabling sharing.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Thread, Lock
 from time import monotonic
 from uuid import uuid4
 
@@ -22,6 +25,19 @@ MAX_INPUT = 8*1024*1024
 MAX_OUTPUT = 262144
 _IMAGE = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _ENTRY = re.compile(r"/[A-Za-z0-9_./-]{1,240}\Z")
+
+
+class SandboxPreflightDenied(RuntimeError):
+    """Fixed safe diagnostic, never raw CLI output or environment contents."""
+
+    CODES = frozenset({"engine-query", "engine-response", "linux-required",
+                       "memory-limit", "swap-limit", "cpu-quota", "pids-limit",
+                       "seccomp-required", "image-query", "image-response",
+                       "image-identity", "image-volumes"})
+
+    def __init__(self, code):
+        self.code = code if code in self.CODES else "engine-response"
+        super().__init__(self.code)
 
 
 class BackendReleaseUncertain(RuntimeError):
@@ -96,6 +112,7 @@ class DockerSandbox:
         self._env={k:os.environ[k] for k in ("PATH","SYSTEMROOT","WINDIR","TEMP","TMP","HOME","USERPROFILE","APPDATA","LOCALAPPDATA") if k in os.environ}
         self._env["DOCKER_CONFIG"]=str(path.parent/"blackchpok-empty-docker-config")
         self._uncertain=None
+        self._run_lock=Lock()
 
     def _control(self,*args,timeout=5):
         return subprocess.run(self._prefix+list(args),stdin=subprocess.DEVNULL,
@@ -106,18 +123,58 @@ class DockerSandbox:
         """Local capability probe; does not pull images or start containers."""
         # Refuse engines that report missing controller support rather
         # than trusting CLI flags that the engine might silently ignore.
-        info=self._control("info","--format",
-            "{{.OSType}} {{.MemoryLimit}} {{.SwapLimit}} {{.CpuCfsQuota}} {{.PidsLimit}} {{json .SecurityOptions}}").stdout.strip()
-        fields=info.split(b" ",5)
-        if (len(fields)!=6 or fields[:5]!=[b"linux",b"true",b"true",b"true",b"true"]
-                or b"name=seccomp" not in fields[5]):
-            raise RuntimeError("Required Linux resource controllers or seccomp unavailable")
-        # Reject images that would implicitly create persistent volumes.
-        raw=self._control("image","inspect","--format",
-                          "{{.Id}} {{json .Config.Volumes}}",self.profile.image).stdout.strip()
-        if raw not in (self.profile.image.encode("ascii")+b" null",
-                       self.profile.image.encode("ascii")+b" {}"):
-            raise RuntimeError("Image identity or implicit volume policy mismatch")
+        # Use the Engine's JSON field names rather than Go struct field
+        # selectors. Newer Moby types use CPUCfsQuota internally while the
+        # documented JSON property remains CpuCfsQuota.
+        def unique(pairs):
+            data = {}
+            for key, value in pairs:
+                if key in data:
+                    raise ValueError("duplicate field")
+                data[key] = value
+            return data
+
+        def query(code, response_code, *args):
+            try:
+                raw = self._control(*args).stdout
+            except (OSError, subprocess.SubprocessError):
+                raise SandboxPreflightDenied(code) from None
+            try:
+                if type(raw) is not bytes or not 0 < len(raw) <= 1024 * 1024:
+                    raise ValueError("response size")
+                return json.loads(raw, object_pairs_hook=unique)
+            except (ValueError, UnicodeError, TypeError):
+                raise SandboxPreflightDenied(response_code) from None
+
+        info = query("engine-query", "engine-response", "info", "--format", "{{json .}}")
+        if type(info) is not dict:
+            raise SandboxPreflightDenied("engine-response")
+        if info.get("OSType") != "linux":
+            raise SandboxPreflightDenied("linux-required")
+        for field, code in (("MemoryLimit", "memory-limit"), ("SwapLimit", "swap-limit"),
+                            ("CpuCfsQuota", "cpu-quota"), ("PidsLimit", "pids-limit")):
+            if info.get(field) is not True:
+                raise SandboxPreflightDenied(code)
+        options = info.get("SecurityOptions")
+        if (type(options) is not list or not all(type(item) is str for item in options)
+                or not any(item.split(",")[0] == "name=seccomp" for item in options)):
+            raise SandboxPreflightDenied("seccomp-required")
+
+        # Raw image-inspect JSON also avoids Go struct spelling differences.
+        # An absent/null Volumes field means no image-declared volumes;
+        # any nonempty mapping or malformed value is refused.
+        images = query("image-query", "image-response", "image", "inspect", self.profile.image)
+        if type(images) is not list or len(images) != 1 or type(images[0]) is not dict:
+            raise SandboxPreflightDenied("image-response")
+        image = images[0]
+        if image.get("Id") != self.profile.image:
+            raise SandboxPreflightDenied("image-identity")
+        config = image.get("Config")
+        if type(config) is not dict:
+            raise SandboxPreflightDenied("image-response")
+        volumes = config.get("Volumes")
+        if volumes is not None and (type(volumes) is not dict or volumes):
+            raise SandboxPreflightDenied("image-volumes")
 
     def create_arguments(self,name):
         p=self.profile
@@ -144,6 +201,14 @@ class DockerSandbox:
             raise BackendReleaseUncertain("Cannot confirm container removal") from None
 
     def run(self,body,stop):
+        if not self._run_lock.acquire(blocking=False):
+            raise RuntimeError("Sandbox already owns a backend slot")
+        try:
+            return self._run(body,stop)
+        finally:
+            self._run_lock.release()
+
+    def _run(self,body,stop):
         if type(body) is not bytes or not 1<=len(body)<=MAX_INPUT or not callable(stop):
             raise ValueError("Invalid bounded sandbox input")
         if self._uncertain is not None:
@@ -252,4 +317,6 @@ class DockerSandbox:
                     for pipe in (proc.stdin,proc.stdout):
                         if pipe is not None:
                             pipe.close()
+        if status=="completed" and stop():
+            return SandboxResult("canceled")
         return SandboxResult(status,bytes(output) if status=="completed" else b"")

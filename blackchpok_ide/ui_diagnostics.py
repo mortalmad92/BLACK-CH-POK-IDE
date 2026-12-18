@@ -1,7 +1,9 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06/08 QA-01 compile source without execution, bound source reads and handle audit publication failures.
 """Non-destructive UI diagnostics: inspect actual controls and compile source."""
 from __future__ import annotations
 
-import ast
+import logging
 import threading
 import time
 import tkinter as tk
@@ -90,21 +92,37 @@ def run_full_ui_audit(header_bar) -> None:
         top._ui_audit_busy = False
         result = "\n".join(report)
         print(result, flush=True)
-        top.clipboard_clear()
-        top.clipboard_append(result)
-        top.set_status(f"Аудит прив'язок та синтаксису: {sum(checks)}/{len(checks)}. Звіт у буфері.")
+        try:
+            top.clipboard_clear()
+            top.clipboard_append(result)
+        except tk.TclError:
+            logging.getLogger(__name__).warning("UI audit clipboard unavailable")
+            top.set_status(f"Аудит: {sum(checks)}/{len(checks)}. Буфер недоступний.")
+        else:
+            top.set_status(f"Аудит прив'язок та синтаксису: {sum(checks)}/{len(checks)}. Звіт у буфері.")
 
     def work():
         try:
             package = Path(__file__).resolve().parent
-            for path in sorted(package.rglob("*.py")):
+            sources = sorted(package.rglob("*.py"))
+            if not sources:
+                report.append("[SKIP] Python compilation: source unavailable")
+            for path in sources:
                 try:
-                    ast.parse(path.read_bytes(), filename=str(path))
-                    record(True, f"Python syntax: {path.relative_to(package)}")
-                except (SyntaxError, OSError) as exc:
-                    record(False, f"Python syntax: {path.name}: {exc}")
-            report.append(f"=== {sum(checks)}/{len(checks)} checks | {time.perf_counter() - started:.2f}s ===")
+                    from .skill_security import read_bounded_bytes
+                    raw = read_bounded_bytes(path, package, limit=8*1024*1024)
+                    compile(raw, str(path), "exec", dont_inherit=True)
+                    record(True, f"Python compilation: {path.relative_to(package)}")
+                except (SyntaxError, OSError, ValueError, RecursionError, MemoryError) as exc:
+                    record(False, f"Python compilation: {path.name}: {type(exc).__name__}")
+        except Exception as exc:
+            record(False, f"Source audit unavailable: {type(exc).__name__}")
         finally:
+            report.append(f"=== {sum(checks)}/{len(checks)} checks | {time.perf_counter() - started:.2f}s ===")
             top._ui_call(publish)
 
-    threading.Thread(target=work, daemon=True, name="ui-binding-audit").start()
+    try:
+        threading.Thread(target=work, daemon=True, name="ui-binding-audit").start()
+    except BaseException:
+        top._ui_audit_busy = False
+        raise

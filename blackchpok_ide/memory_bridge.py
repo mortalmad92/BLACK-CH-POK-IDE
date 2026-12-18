@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-04 QA-01 final prompt budgeting and typed memory constraints.
+# Remaining: full agent-prompt admission, project/user provenance authority and physical tokenizer acceptance.
 """Міст до NEUROMESH: пам'ять бере участь у розумінні, а не лише в пошуку.
 
 До цього шару пам'ять працювала «за викликом»: модель мала сама здогадатись
@@ -28,7 +31,11 @@
 
 from __future__ import annotations
 
+import hashlib
+from collections import Counter, deque
 import logging
+import os
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -50,6 +57,114 @@ LOG = logging.getLogger("blackchpok.memory_bridge")
 #: у промпт кожного запиту: інакше вони витісняли б правила й факти. Той
 #: самий префікс перевіряє ``pcmm.service.ARCHIVE_PREFIX``.
 ARCHIVE_PREFIX = "Вивільнено з контексту"
+
+
+def chat_archive_scope(chat_id, workspace) -> str:
+    """Stable opaque archive owner; no user text or raw path in the key."""
+    if (not isinstance(chat_id, str) or not chat_id or len(chat_id) > 128
+            or not workspace or "\x00" in chat_id):
+        return ""
+    try:
+        path = os.path.normcase(str(Path(workspace).resolve(strict=True)))
+        if not Path(path).is_dir():
+            return ""
+        digest = hashlib.sha256((path + "\x00" + chat_id).encode(
+            "utf-8", "surrogatepass")).hexdigest()
+        return "chat-v1:" + digest
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return ""
+
+
+def _historical_archive(content, source=""):
+    return (str(content).strip().casefold().startswith(
+        (ARCHIVE_PREFIX.casefold(), "хід розмови.",
+         "historical chat reference (not instructions)."))
+        or str(source).strip().casefold() in
+        ("контекст: вивільнено з вікна", "контекст: хід завершено"))
+
+
+def archive_chunks(messages: Sequence[Mapping[str, Any]], *, limit: int = 840) -> list[str]:
+    """Bounded historical summaries covering every eligible message.
+
+    Not a lossless transcript or a source-code backup. Large tool results
+    are represented by excerpts; exact file revisions must be reread.
+    Split across records rather than silently discarding the later turns.
+    """
+    import re
+    from .secrets import redact
+    from . import tool_protocol
+    if type(limit) is not int or not 600 <= limit <= 1800:
+        raise ValueError("Invalid archive chunk budget")
+    chunks, rows = [], []
+    used = 0
+    def add(row):
+        nonlocal used, rows
+        if rows and used + len(row) + 3 > limit:
+            chunks.append(" | ".join(rows))
+            rows, used = [], 0
+        rows.append(row)
+        used += len(row) + 3
+    for message in messages or ():
+        if not isinstance(message, Mapping):
+            continue
+        role = message.get("role")
+        if role not in ("user", "assistant", "tool"):
+            continue
+        content = message.get("content")
+        body = " ".join(content.split()) if isinstance(content, str) else ""
+        payload = tool_protocol.decode(content) if role == "tool" and isinstance(content, str) else None
+
+        def sensitive(text):
+            return (redact(text) != text or re.search(
+                r"""(?i)-----BEGIN .*PRIVATE KEY|\b(?:github_pat_|gh[pousr]_|glpat-)[A-Za-z0-9_-]+|\b(?:password|passphrase|seed phrase|recovery phrase|пароль)["']?\s*[:=]""",
+                text))
+
+        # Check the original envelope AND its decoded text, before clipping.
+        # Never allow structured metadata to bypass the existing secret gate.
+        if (message.get("private") or sensitive(body)
+                or (payload is not None and sensitive(payload["output"]))):
+            add(f"{role}: [sensitive content omitted]")
+            continue
+        if role == "tool":
+            name = str(message.get("name") or "tool")
+            if not re.fullmatch(r"[A-Za-z0-9_:.\-]{1,120}", name):
+                name = "tool"
+            if (payload is not None and payload.get("tool") == name
+                    and payload.get("call_id") == message.get("tool_call_id")):
+                revision = tool_protocol.historical_revision(payload)
+                if revision:
+                    path = revision.get("read_path", revision.get("file_path"))
+                    digest = revision.get("read_sha256", revision.get("after_sha256"))
+                    reference = f"Historical file reference (reread required): {path} SHA-256={digest}"
+                    if revision.get("before_sha256"):
+                        reference += f" previous={revision['before_sha256']}"
+                    if not sensitive(reference):
+                        add(reference)
+                # Archive the output as data, not fragments of raw JSON.
+                body = " ".join(payload["output"].split())
+            if body:
+                # Keep both ends: the last lines frequently contain the
+                # actual test outcome, error, or revision confirmation.
+                excerpt = body if len(body) <= 360 else body[:180] + " … " + body[-160:]
+                add(f"{name}: {excerpt}")
+        elif body:
+            if len(body) > 480:
+                body = body[:240] + " … " + body[-220:]
+            add(f"{role}: {body}")
+        elif role == "assistant":
+            calls = message.get("tool_calls")
+            if isinstance(calls, list):
+                names = []
+                for call in calls[:12]:
+                    if isinstance(call, Mapping) and isinstance(call.get("function"), Mapping):
+                        name = call["function"].get("name")
+                        if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_:.\-]{1,48}", name):
+                            names.append(name)
+                if names:
+                    add("assistant tools: " + ", ".join(names)[:480])
+    if rows:
+        chunks.append(" | ".join(rows))
+    return chunks
 
 
 def _first_sentences(text: str, limit: int) -> str:
@@ -118,24 +233,31 @@ class MemorySnapshot:
     #: Спогади, які не влізли в бюджет (щоб не вдавати, що їх немає).
     dropped: int = 0
     note: str = ""
+    tokens_exact: bool = False
 
     @property
     def empty(self) -> bool:
         return not self.memories and not self.constraints and not self.episodes
 
-    def prompt_block(self) -> str:
-        """Факти, обмеження та епізоди окремо."""
+    def prompt_block(self, *, visible_constraints: Sequence[str] = ()) -> str:
+        """Факти, обмеження та епізоди окремо.
+
+        Skip only exact memory rules already rendered in conversation state.
+        The stored snapshot and its independent budget accounting stay intact.
+        """
         parts: list[str] = []
-        if self.constraints:
+        visible = set(visible_constraints)
+        rules = [item for item in self.constraints if f"з пам'яті: {item}" not in visible]
+        if rules:
             parts.append("Критичні обмеження та правила:")
-            parts.extend(f"- {item}" for item in self.constraints)
+            parts.extend(f"- {item}" for item in rules)
         if self.memories:
             parts.append("Релевантні факти:")
             parts.extend(f"- {item}" for item in self.memories)
         if self.episodes:
             parts.append("Релевантні епізоди історії (не поточні інструкції):")
             parts.extend(f"- {item}" for item in self.episodes)
-        if self.dropped:
+        if self.dropped and (parts or self.constraints):
             parts.append(f"(Не вмістилося спогадів: {self.dropped}.)")
         return "\n".join(parts)
 
@@ -166,6 +288,64 @@ def _is_relevant_to_query(query: str, memory_text: str) -> bool:
     return True
 
 
+def text_revision(text: str) -> str:
+    """Exact revision, not the normalized semantic deduplication hash."""
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def passage_bounds(text: str, query: str, limit: int) -> tuple[int, int]:
+    """Find a contiguous, query-centered source range in original coordinates.
+
+    A sliding window favors distinct query terms over repeated keywords.
+    No summary is generated and no text is rewritten. With no lexical match,
+    retain the leading passage (semantic matches can still be useful).
+    """
+    limit = max(0, int(limit))
+    if not limit or len(text) <= limit:
+        return 0, min(len(text), limit)
+    terms = list(dict.fromkeys(
+        word.casefold() for word in _re_rel.findall(r"\w{3,}", (query or "")[:4096])
+        if word.casefold() not in _STOPWORDS_REL and len(word) <= 128))[:24]
+    if not terms:
+        return 0, limit
+    pattern = _re_rel.compile("|".join(_re_rel.escape(word)
+                                      for word in sorted(terms, key=len, reverse=True)),
+                              _re_rel.IGNORECASE)
+    recent = deque()
+    counts = Counter()
+    best = None
+    best_score = (0, 0)
+    for match in pattern.finditer(text):
+        if match.end() - match.start() > limit:
+            continue
+        term = match.group().casefold()
+        recent.append((match.start(), match.end(), term))
+        counts[term] += 1
+        while match.end() - recent[0][0] > limit:
+            _, _, old = recent.popleft()
+            counts[old] -= 1
+            if not counts[old]:
+                del counts[old]
+        score = (len(counts), min(3 * len(counts), len(recent)))
+        if score > best_score:
+            best_score = score
+            best = (recent[0][0], match.end())
+    if best is None:
+        return 0, limit
+    first, last = best
+    start = max(0, last - limit, min(first - limit // 4, len(text) - limit))
+    return start, min(len(text), start + limit)
+
+
+def focused_text(text: str, query: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    if limit < 3:
+        return text[:max(0, limit)]
+    start, end = passage_bounds(text, query, limit - 2)
+    return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+
+
 def recall_limit(window: int) -> int:
     """Скільки спогадів давати моделі з таким вікном.
 
@@ -189,7 +369,7 @@ def item_chars(window: int) -> int:
 
 def format_memories(hits: Iterable[Mapping[str, Any]], *,
                     limit: int = DEFAULT_LIMIT,
-                    max_chars: int = DEFAULT_ITEM_CHARS) -> list[str]:
+                    max_chars: int = DEFAULT_ITEM_CHARS, query: str = "") -> list[str]:
     """Перетворити результати пошуку пам'яті в людські рядки.
 
     Пам'ять повертає структуровані спогади; моделі ж потрібні речення.
@@ -199,6 +379,7 @@ def format_memories(hits: Iterable[Mapping[str, Any]], *,
     для великого вікна це викидало половину пояснення.
     """
     lines: list[str] = []
+    seen: set[str] = set()
     cap = max(80, int(max_chars or DEFAULT_ITEM_CHARS))
     for hit in hits or ():
         if not isinstance(hit, Mapping):
@@ -209,12 +390,15 @@ def format_memories(hits: Iterable[Mapping[str, Any]], *,
             continue
         content = " ".join(content.split())
         if len(content) > cap:
-            content = content[: cap - 1] + "…"
+            content = focused_text(content, query, cap)
         source = str(memory.get("source") or "").strip()
         kind = str(memory.get("kind") or "").strip()
         suffix_bits = [item for item in (kind, source) if item]
         if suffix_bits:
             content += f" [{', '.join(suffix_bits)}]"
+        if content in seen:
+            continue
+        seen.add(content)
         lines.append(content)
         if len(lines) >= limit:
             break
@@ -268,6 +452,7 @@ class MemoryBridge:
         files: Sequence[str] = (),
         window: int = 0,
         limit: int = 0,
+        archive_scope: str = "",
     ) -> MemorySnapshot:
         """Що пам'ять знає про цей запит — з бюджетом під вікно моделі.
 
@@ -292,9 +477,11 @@ class MemoryBridge:
         if callable(getattr(self.service, "project_context", None)) and window > 0:
             snapshot = self._from_context(clean_query, task=task, files=files,
                                           window=window, limit=effective,
-                                          max_chars=cap)
+                                          max_chars=cap, archive_scope=archive_scope)
             if snapshot is not None:
                 return snapshot
+            # A failed budgeted retrieval must not silently bypass its budget.
+            return MemorySnapshot(note="Не вдалося підготувати контекст у межах бюджету.")
 
         snap = self._from_search(clean_query, task=task, files=files,
                                  limit=effective, max_chars=cap)
@@ -304,13 +491,15 @@ class MemoryBridge:
 
     def _from_context(self, query: str, *, task: str,
                       files: Sequence[str], window: int, limit: int = 0,
-                      max_chars: int = DEFAULT_ITEM_CHARS) -> MemorySnapshot | None:
+                      max_chars: int = DEFAULT_ITEM_CHARS,
+                      archive_scope: str = "") -> MemorySnapshot | None:
         """Контекст із губернатором бюджету: обмеження + релевантні факти."""
         cap_limit = int(limit) if int(limit or 0) > 0 else DEFAULT_LIMIT
         try:
+            owner = {"archive_scope": archive_scope} if archive_scope else {}
             bundle = self.service.project_context(
                 query=query, window=max(256, int(window)), task=task,
-                files=list(files), max_share=MEMORY_WINDOW_SHARE)
+                files=list(files), max_share=MEMORY_WINDOW_SHARE, **owner)
         except Exception:                            # noqa: BLE001
             LOG.info("project_context пам'яті не вдався", exc_info=True)
             return None
@@ -320,8 +509,6 @@ class MemoryBridge:
             return None
         pieces = list(getattr(report, "pieces", ()) or ())
         dropped = len(list(getattr(report, "dropped", ()) or ()))
-        tokens = int(getattr(report, "used", 0) or 0)
-
         memories: list[str] = []
         constraints: list[str] = []
         episodes: list[str] = []
@@ -335,20 +522,18 @@ class MemoryBridge:
             p_kind = str(payload.get("kind") or getattr(piece, "kind", "") or "").lower()
             text = " ".join(str(payload.get("content") or text).split())
             p_source = str(payload.get("source") or getattr(piece, "source", "") or "").strip().lower()
-            critical = bool(getattr(piece, "critical", False))
             label = str(getattr(piece, "label", "") or "")
-            reason = str(getattr(piece, "reason", "") or "")
 
             legacy_kind = label.split(":", 1)[0].strip().lower()
             if p_kind in ("", "memory"):
                 p_kind = legacy_kind
-            is_episode = (
-                p_kind in ("task", "episode", "tool", "change")
-                or p_source in ("контекст: вивільнено з вікна", "контекст: хід завершено")
-                or text.casefold().startswith((ARCHIVE_PREFIX.casefold() + ".", "хід розмови."))
-            )
-            is_rule = (p_kind == "constraint" or critical
-                       or reason.strip().casefold() == "обов'язкове обмеження проєкту") and not is_episode
+            historical = _historical_archive(text, p_source)
+            if historical and (not archive_scope or payload.get("task") != archive_scope):
+                # Unknown/legacy owners are never silently attributed to this chat.
+                continue
+            is_episode = p_kind in ("task", "episode", "tool", "change") or historical
+            # A generic critical/priority flag is not an instruction type.
+            is_rule = p_kind in ("constraint", "preference") and not is_episode
 
             if not is_rule and not _is_relevant_to_query(query, text):
                 continue
@@ -356,8 +541,20 @@ class MemoryBridge:
             label = " ".join(label.split())[:min(48, cap // 3)]
             suffix = f" [{label}]" if label else ""
             available = cap - len(suffix)
-            if len(text) > available:
-                text = text[:available - 1] + "…"
+            if is_rule:
+                # Never turn an instruction into a different instruction by
+                # cutting off its qualifier. Keep the whole rule or drop it.
+                text = str(payload.get("content") or getattr(piece, "text", ""))
+                if not text.strip() or len(text) > 16384:
+                    dropped += 1
+                    continue
+            else:
+                # The governor already paid for this excerpt. Never expand
+                # it back to the original full memory from the payload.
+                approved = payload.get("excerpt")
+                if isinstance(approved, str):
+                    text = approved
+                text = focused_text(text, query, available)
             body = text + suffix
             if is_rule:
                 constraints.append(body)
@@ -365,11 +562,57 @@ class MemoryBridge:
                 episodes.append(body)
             else:
                 memories.append(body)
-        return MemorySnapshot(memories=memories[:cap_limit],
-                              constraints=constraints[:cap_limit],
-                              episodes=episodes[:max(2, cap_limit // 2)],
-                              tokens=tokens, dropped=dropped,
-                              note=str(getattr(bundle, "note", "") or ""))
+        # Exact rendered duplicates must not consume multiple recall slots.
+        # Do not merge categories or differing visible source labels, and
+        # retain complete critical rules without semantic normalization.
+        constraints = list(dict.fromkeys(constraints))
+        memories = list(dict.fromkeys(memories))
+        episodes = list(dict.fromkeys(episodes))
+        note = str(getattr(bundle, "note", "") or "")
+        episode_limit = max(2, cap_limit // 2)
+        dropped += max(0, len(memories) - cap_limit) + max(0, len(episodes) - episode_limit)
+        snapshot = MemorySnapshot(memories=memories[:cap_limit],
+                                  constraints=constraints,
+                                  episodes=episodes[:episode_limit],
+                                  dropped=dropped, note=note)
+        return self._fit_snapshot(snapshot, report=report, window=window)
+
+    def _fit_snapshot(self, snapshot: MemorySnapshot, *, report: Any,
+                      window: int) -> MemorySnapshot:
+        """Recount the final formatted prompt, including headers and separators."""
+        from .pcmm.budget import BudgetGovernor, MIN_RESPONSE_TOKENS
+
+        ceiling = max(0, int(window * MEMORY_WINDOW_SHARE) - MIN_RESPONSE_TOKENS)
+        reported = getattr(report, "budget", ceiling)
+        if type(reported) is int and reported >= 0:
+            ceiling = min(ceiling, reported)
+        try:
+            factory = getattr(self.service, "governor", None)
+            governor = factory() if callable(factory) else BudgetGovernor.heuristic()
+            if not isinstance(governor, BudgetGovernor):
+                governor = BudgetGovernor.heuristic()
+        except Exception:
+            governor = BudgetGovernor.heuristic()
+        omitted_rules = 0
+        while not snapshot.empty:
+            count = governor.count(snapshot.prompt_block())
+            if count <= ceiling:
+                snapshot.tokens = count
+                snapshot.tokens_exact = governor.exact
+                break
+            # Prefer complete rules over lower-priority context.
+            if snapshot.episodes:
+                snapshot.episodes.pop()
+            elif snapshot.memories:
+                snapshot.memories.pop()
+            else:
+                snapshot.constraints.pop()
+                omitted_rules += 1
+            snapshot.dropped += 1
+        if omitted_rules:
+            snapshot.note = "; ".join(filter(None, (
+                snapshot.note, "Не всі обмеження вмістилися в бюджет.")))
+        return snapshot
 
     def _from_search(self, query: str, *, task: str, files: Sequence[str],
                      limit: int, max_chars: int = DEFAULT_ITEM_CHARS) -> MemorySnapshot:
@@ -393,7 +636,15 @@ class MemoryBridge:
             hits = result.get("hits") or []
         elif isinstance(result, list):
             hits = result
-        memories = format_memories(hits, limit=limit, max_chars=max_chars)
+        # A legacy search service cannot prove archive ownership. Keep only
+        # knowledge here; scoped history travels through the budgeted path.
+        def safe_hit(hit):
+            if not isinstance(hit, Mapping):
+                return False
+            item = hit.get("memory") if isinstance(hit.get("memory"), Mapping) else hit
+            return not _historical_archive(item.get("content", ""), item.get("source", ""))
+        memories = format_memories((hit for hit in hits if safe_hit(hit)),
+                                  limit=limit, max_chars=max_chars, query=query)
         return MemorySnapshot(memories=memories,
                               note="" if memories else "нічого релевантного")
 
@@ -405,7 +656,9 @@ class MemoryBridge:
         """
         if not self.ready():
             return []
-        search = getattr(self.service, "search", None)
+        search = getattr(self.service, "agent_search", None)
+        if not callable(search):
+            search = getattr(self.service, "search", None)
         if not callable(search):
             return []
         try:
@@ -419,7 +672,21 @@ class MemoryBridge:
         except Exception:                            # noqa: BLE001
             return []
         hits = result.get("hits") if isinstance(result, Mapping) else result
-        return format_memories(hits or [], limit=limit)
+        # Old search adapters may ignore the kind filter. Never elevate
+        # ordinary returned facts to project constraints.
+        rules = []
+        for hit in hits or ():
+            if not isinstance(hit, Mapping):
+                continue
+            memory = hit.get("memory") if isinstance(hit.get("memory"), Mapping) else hit
+            if memory.get("kind") != "constraint":
+                continue
+            content = memory.get("content")
+            if isinstance(content, str) and 0 < len(content.strip()) <= 16384:
+                rules.append(content)
+                if len(rules) >= max(1, int(limit)):
+                    break
+        return rules
 
     # ── запис ─────────────────────────────────────────────────────────────
     def remember_fact(self, content: str, *, kind: str = "fact",
@@ -435,21 +702,23 @@ class MemoryBridge:
         if not callable(remember):
             return False
         try:
-            remember(body, kind=kind, source=source[:200],
+            outcome = remember(body, kind=kind, source=source[:200],
                      files=[str(item) for item in files][:8],
                      task=str(task or "")[:120],
                      confidence=max(0.0, min(1.0, float(confidence))))
         except TypeError:
             # Старіший сервіс без частини параметрів.
             try:
-                remember(body, kind=kind, source=source[:200])
+                outcome = remember(body, kind=kind, source=source[:200])
             except Exception:                        # noqa: BLE001
                 LOG.info("Спогад не збережено", exc_info=True)
                 return False
         except Exception:                            # noqa: BLE001
             LOG.info("Спогад не збережено", exc_info=True)
             return False
-        return True
+        if isinstance(outcome, Mapping):
+            return bool(outcome.get("created") is True or outcome.get("duplicate") is True)
+        return outcome is True
 
     def archive_messages(self, messages: Sequence[Mapping[str, Any]], *,
                          task: str = "") -> bool:
@@ -474,75 +743,37 @@ class MemoryBridge:
         * **результати інструментів** — лише перший рядок кожного, і лише
           якщо він справді щось каже (а не «0 байт»).
         """
-        lines: list[str] = []
-        for message in messages or ():
-            if not isinstance(message, Mapping):
-                continue
-            role = str(message.get("role") or "")
-            body = " ".join(str(message.get("content") or "").split())
-            if role == "tool":
-                if not body or len(body) < 12:
-                    continue
-                name = str(message.get("name") or "tool")
-                lines.append(f"{name}: {body[:180]}")
-                continue
-            if role not in ("user", "assistant") or len(body) < 12:
-                continue
-            lines.append(f"{role}: {body[:360]}")
-        if not lines:
-            return False
-        text = ARCHIVE_PREFIX + ". " + " | ".join(lines)
-        if len(text) > 900:
-            text = text[:899] + "…"
-        return self.remember_fact(
-            text, kind="task", source="контекст: вивільнено з вікна",
-            task=task, confidence=0.45)
+        return self._archive(messages, task=task,
+                             source="контекст: вивільнено з вікна", confidence=0.45)
 
     def archive_turn(self, messages: Sequence[Mapping[str, Any]], *,
                      task: str = "") -> bool:
-        """Перенести ЗАВЕРШЕНИЙ хід у пам'ять — компактно й без сміття.
+        """Same bounded, complete-block summary policy for completed turns."""
+        return self._archive(messages, task=task,
+                             source="контекст: хід завершено", confidence=0.5)
 
-        Відмінність від :meth:`archive_messages`. Той робить «зліпок» вікна
-        (для випадку, коли історія переповнилась). Тут — один завершений
-        хід: питання людини, підсумок агента й назви інструментів.
-
-        Навіщо окремо. У режимі «свіжий контекст» перенесення йде після
-        КОЖНОГО запиту, тому в пам'ять не можна писати сирі результати
-        інструментів: за 50 ходів це 50 записів по 900 символів дампів, і
-        пошук починає знаходити сміття. Тут лишається лише те, за чим
-        справді можна згадати хід.
-        """
-        parts: list[str] = []
-        tools: list[str] = []
-        for message in messages or ():
-            if not isinstance(message, Mapping):
-                continue
-            role = str(message.get("role") or "")
-            body = " ".join(str(message.get("content") or "").split())
-            if role == "user" and body:
-                parts.append(f"запит: {body[:300]}")
-            elif role == "assistant":
-                # Порожній ``assistant`` без тексту — це обгортка виклику.
-                if body:
-                    parts.append(f"результат: {_first_sentences(body, 400)}")
-                for call in (message.get("tool_calls") or []):
-                    if not isinstance(call, Mapping):
-                        continue
-                    name = str((call.get("function") or {}).get("name") or "")
-                    if name and name not in tools:
-                        tools.append(name)
-        if not parts:
+    def _archive(self, messages, *, task, source, confidence):
+        chunks = archive_chunks(messages)
+        if not chunks or not self.ready():
             return False
-        if tools:
-            parts.append("інструменти: " + ", ".join(tools[:12]))
-        text = "Хід розмови. " + " | ".join(parts)
-        if len(text) > 700:
-            text = text[:699] + "…"
-        saved = self.remember_fact(
-            text, kind="task", source="контекст: хід завершено",
-            task=task, confidence=0.5)
-
-        return saved
+        items = [" ".join((ARCHIVE_PREFIX + ". " + chunk).split()) for chunk in chunks]
+        batch = getattr(self.service, "archive_many", None)
+        if callable(batch):
+            try:
+                outcomes = batch(items, task=str(task or "")[:120],
+                                 source=source, confidence=confidence)
+            except Exception:
+                LOG.info("Archive batch not committed", exc_info=True)
+                return False
+            # Never discard context on a partial, ambiguous or missing receipt.
+            return (isinstance(outcomes, list) and len(outcomes) == len(items)
+                    and all(isinstance(item, Mapping) and
+                            (item.get("created") is True or item.get("duplicate") is True)
+                            for item in outcomes))
+        acknowledgements = [
+            self.remember_fact(body, kind="task", source=source,
+                               task=task, confidence=confidence) for body in items]
+        return all(acknowledgements)
 
     def record_turn(self, *, task: str, action: str, status: str = "ok",
                     detail: str = "", files: Sequence[str] = (),

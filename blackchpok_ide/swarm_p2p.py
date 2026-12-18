@@ -316,7 +316,11 @@ class SwarmP2PEngine:
                     from .chain_http import control_response
                     try:
                         response = control_response(self, engine_ref._control_session,
-                                                    engine_ref._relay_health)
+                                                    engine_ref._authenticated_relay_health,
+                                                    transfer_provider=engine_ref.node.chain.member_transfer_quote
+                                                    if engine_ref.relay_only else None,
+                                                    receipt_provider=engine_ref.node.chain.member_transfer_receipt
+                                                    if engine_ref.relay_only else None)
                     except TimeoutError:
                         return
                     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
@@ -438,6 +442,7 @@ class SwarmP2PEngine:
                 continue
 
         if self._server is None:
+            self.start_failure_code = "BIND_FAILED"
             return False
 
         if self.authenticated_control:
@@ -446,8 +451,9 @@ class SwarmP2PEngine:
             lease = ExitStack()
             try:
                 key = lease.enter_context(native_session(self.port))
-                self._control_session = ControlSession(key)
+                self._control_session = ControlSession(key, account_ui=getattr(self, "_local_account_ui", None))
             except (OSError, ValueError, RuntimeError):
+                self.start_failure_code = "NATIVE_CONTROL_UNAVAILABLE"
                 try:
                     lease.close()
                 finally:
@@ -486,18 +492,33 @@ class SwarmP2PEngine:
         return bool(self._running and self._server_thread is not None
                     and self._server_thread.is_alive())
 
-    def _relay_health(self) -> dict:
+    def _relay_health(self, *, include_financial=False) -> dict:
         from . import ledger_audit
         from .chain_client import HEALTH_PROTOCOL
         chain = self.node.chain
         with chain._lock:
             blocks = list(chain.blocks)
             recovery = getattr(chain, "_ledger_recovery_required", False) is True
+            wallet = chain.address if include_financial else None
+            balance = chain.balance(wallet) if include_financial and not recovery else None
         audit = ({"status": "BLOCKED", "code": "RECOVERY_REQUIRED",
                   "block_count": len(blocks), "first_block": None}
                  if recovery else ledger_audit.audit_blocks(blocks))
-        return {"protocol": HEALTH_PROTOCOL, "mode": "LOCAL_RELAY",
+        result={"protocol": HEALTH_PROTOCOL, "mode": "LOCAL_RELAY",
                 "activation_authorized": False, "audit": audit}
+        if include_financial and audit["status"]=="PASS" and blocks and wallet and balance is not None:
+            from decimal import Decimal
+            from .chain_control import validate_financial_snapshot
+            atomic=Decimal(str(balance))*100_000_000
+            if atomic.is_finite() and atomic==atomic.to_integral_value():
+                result["financial"]=validate_financial_snapshot(dict(wallet=wallet,height=len(blocks),
+                    tip=blocks[-1].block_hash,local_balance_atomic=int(atomic),finality_verified=False,
+                    available_atomic=None,reserved_atomic=None,spent_ai_atomic=None,earned_ai_atomic=None,
+                    refunded_atomic=None,pending_atomic=None))
+        return result
+
+    def _authenticated_relay_health(self):
+        return self._relay_health(include_financial=True)
 
     def stop(self) -> None:
         global ACTIVE_SWARM_ENGINE
@@ -634,13 +655,20 @@ class SwarmP2PEngine:
                 data = json.loads(resp.read().decode("utf-8"))
             raw_blocks = data.get("blocks") or []
             cand = [self.node.chain.blocks[0].__class__(**b) for b in raw_blocks]
-            if len(cand) > len(self.node.chain.blocks):
-                if not self.node.chain.accept_external_chain(cand):
+            local = self.node.chain.blocks
+            if not cand or len(cand) < len(local):
+                return False
+            if len(cand) == len(local):
+                if cand != local:
                     return False
+            elif not self.node.chain.accept_external_chain(cand):
+                return False
             self.peers[peer_url]["last_seen"] = time.time()
             return True
         except Exception:
-            return True
+            # A timeout, malformed response or unavailable peer is not
+            # evidence of synchronization or network confirmation.
+            return False
 
     def broadcast_governance(self, params: dict[str, Any]) -> int:
         block = params.get("_last_gov_block")
@@ -732,17 +760,12 @@ class SwarmP2PEngine:
                     with urllib.request.urlopen(req, timeout=30) as resp:
                         res = json.loads(resp.read().decode("utf-8"))
                     if res.get("text"):
-                        w_addr = str(peer.get("wallet") or "")
                         toks = int(res.get("tokens") or 64)
-                        rate = float(self.node.chain.params.get("reward_per_1k_tokens", 0.5))
-                        fee_chpok = round(max(0.001, (toks / 1000.0) * rate), 6)
-                        if w_addr.startswith("chpok1") and w_addr != self.node.chain.address and self.node.chain.balance() >= fee_chpok:
-                            try:
-                                tx_blk = self.node.chain.transfer(recipient=w_addr, amount=fee_chpok)
-                                self.broadcast_block(tx_blk)
-                            except Exception:
-                                pass
-                        return {"index": idx, "role": role, "node": peer["url"], "ping_ms": peer["ping_ms"], "text": res["text"], "tokens": toks}
+                        # Legacy fixture inference has no funded escrow or
+                        # accepted delivery proof. Never debit a user's wallet
+                        # automatically or misrepresent a response as paid.
+                        return {"index": idx, "role": role, "node": peer["url"], "ping_ms": peer["ping_ms"], "text": res["text"], "tokens": toks,
+                                "settlement_state": "REVIEW_ONLY"}
                 except Exception as peer_exc:
                     body_err = ""
                     if hasattr(peer_exc, "read"):

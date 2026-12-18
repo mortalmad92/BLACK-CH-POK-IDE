@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "providers": [
+    {
+      "key": "kilo",
+      "host": "ai-gateway.kilo.ai",
+      "base": "/api/v1",
+      "rule": "suffix",
+      "docs": "https://kilo.ai/docs/gateway/authentication"
+    },
+    {
+      "key": "blockrun",
+      "host": "blockrun.ai",
+      "base": "/api/v1",
+      "rule": "billing",
+      "docs": "https://blockrun.ai/docs/api-reference/models"
+    }
+  ]
+}

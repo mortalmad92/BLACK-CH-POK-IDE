@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "team_id": "blackchpok-maxdev-v1",
+  "worker_key": "w01",
+  "assignment_id": "blackchpok-maxdev-v1-w01-g1",
+  "generation": 1,
+  "branch": "automation/w01-chain-lifetime",
+  "task_id": "S0-LOCAL-CHAIN-REQUEST-LIFETIME",
+  "roadmap_ids": [
+    "S0",
+    "P0",
+    "NET-02",
+    "CHAIN-01",
+    "QA-01"
+  ],
+  "rationale": "Slow trickle can retain all eight local handler slots despite idle timeouts; server close must interrupt socket I/O without canceling accepted ledger operations.",
+  "dependencies": [
+    "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+  ],
+  "scope_paths": [
+    "blackchpok_ide/chain_http.py",
+    "blackchpok_ide/chain_server.py",
+    "blackchpok_ide/swarm_p2p.py",
+    "tests/test_ledger_audit.py"
+  ],
+  "overlap": "Peer w02 handles CodeMesh transport, separate from local chain. No overlap with current w04/w05 receipts.",
+  "lease": {
+    "run_id": "72cd8a76f04341b2ad9e77bb39c1d8f5",
+    "generation": 1,
+    "base_head": "5687be97c5a532357446bd6867132468ee27da93",
+    "scope": [
+      "blackchpok_ide/chain_http.py",
+      "blackchpok_ide/chain_server.py",
+      "blackchpok_ide/swarm_p2p.py",
+      "tests/test_ledger_audit.py"
+    ],
+    "started_at": "2026-12-12T22:12:42Z",
+    "expires_at": "2026-12-13T00:12:42Z"
+  },
+  "ready_batches": []
+}

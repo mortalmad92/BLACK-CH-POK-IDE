@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-04/15/19 deterministic downstream impact analysis for mixed code and media repairs.
 """Mixed code/media task graph, separate versioned testnet contract.
 
 This is a control plane only. Nodes reference frozen specifications and
@@ -26,7 +28,7 @@ class MixedNode:
 
     def __post_init__(self):
         identifier(self.piece_id)
-        if self.kind not in KINDS:
+        if type(self.kind) is not str or self.kind not in KINDS:
             raise ValueError("Unsupported mixed task kind")
         digest_value(self.spec_digest)
         identifiers(self.dependencies,32,allow_empty=True)
@@ -106,3 +108,18 @@ class MixedPlan:
     @cached_property
     def order(self):
         return topological_order(self.nodes)
+
+    def affected_nodes(self, changed: tuple[str,...]) -> tuple[str,...]:
+        """Return changed nodes and downstream dependents in execution order.
+
+        Repair planning only; does not invalidate evidence or authorize runs.
+        """
+        identifiers(changed,MAX_NODES,allow_empty=True)
+        if not set(changed).issubset(self.order):
+            raise ValueError("Unknown changed task")
+        affected=set(changed)
+        by_id={n.piece_id:n for n in self.nodes}
+        for key in self.order:
+            if affected.intersection(by_id[key].dependencies):
+                affected.add(key)
+        return tuple(key for key in self.order if key in affected)

@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-05/18 final authorization outside executor lock, explicit clock fault, release never-started backend.
+# Remaining: consent and publication cannot be atomic across external policy adapters; actual backend stop confirmation.
 """Owner-first bounded background execution adapter (review/testnet).
 
 No actual GPU or OS sandbox implementation here. A trusted backend adapter
@@ -9,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from queue import Full, Queue
+import math
 from threading import Event, Lock, Thread
 
 from .codemesh_execution import RemoteRequest
@@ -30,8 +34,8 @@ class Outcome:
             raise ValueError("Unknown execution state")
         if type(self.output) is not bytes or len(self.output) > MAX_OUTPUT:
             raise ValueError("Invalid bounded output")
-        if self.status != "completed" and self.output:
-            raise ValueError("Failed jobs cannot publish successful output")
+        if (self.status == "completed") != bool(self.output):
+            raise ValueError("Only nonempty completed jobs may publish output")
 
 
 class BackgroundExecutor:
@@ -52,7 +56,12 @@ class BackgroundExecutor:
         if clock is None:
             from time import time
             clock = time
-        self.clock = clock
+        if not callable(clock):
+            raise ValueError("Expected trusted clock")
+        self.clock=clock
+        self._clock_lock=Lock()
+        self._last_now=None
+        self._clock_fault=False
         self._queue = Queue(maxsize=queue_limit)
         self._lock = Lock()
         self._wake = Event()
@@ -66,13 +75,33 @@ class BackgroundExecutor:
         self._max_results = self._capacity * 4
         self._acknowledged = set()
 
+    def _now(self):
+        with self._clock_lock:
+            if self._clock_fault:
+                raise RuntimeError("Executor clock unavailable")
+            try:
+                value=self.clock()
+                if type(value) not in (int,float) or not math.isfinite(value) or not 0<=value<2**63-1:
+                    raise ValueError("Invalid executor clock")
+                if self._last_now is not None and value<self._last_now:
+                    raise ValueError("Executor clock rollback")
+                self._last_now=value
+                return int(value)
+            except Exception as exc:
+                self._clock_fault=True
+                raise RuntimeError("Executor clock unavailable") from exc
+
     def start(self):
         with self._lock:
             if self._thread is not None:
                 raise RuntimeError("Executor already started; create a new instance after stop")
             self._thread = Thread(target=self._loop, daemon=True,
                                   name="BlackChpokBackground")
-            self._thread.start()
+            try:
+                self._thread.start()
+            except BaseException:
+                self._thread=None
+                raise
 
     def submit(self, request, *, token_cap, authorized=None):
         """Fast bounded enqueue. No blocking remote call on the UI thread."""
@@ -83,8 +112,12 @@ class BackgroundExecutor:
             raise ValueError("Expected local authorization callback")
         key = request.digest
         with self._lock:
-            if (self._thread is None or self._stopping.is_set()
-                    or int(self.clock()) >= request.deadline):
+            try:
+                now=self._now()
+            except RuntimeError:
+                return False
+            if (self._thread is None or not self._thread.is_alive() or self._stopping.is_set()
+                    or now>=request.deadline):
                 return False
             if key in self._states or key in self._acknowledged or len(self._acknowledged)>=16384:
                 return False  # A duplicate is not another inference.
@@ -162,15 +195,20 @@ class BackgroundExecutor:
             self._states[key] = Outcome(key, status, output)
             self._active = None
 
-    def _publish_candidate(self, request, key, lease, output):
+    def _publish_candidate(self, request, key, lease, output, permitted):
+        # Local policy callbacks can reenter cancel(), stop() or state().
+        # Never execute them under the non-reentrant executor lock.
+        allowed = permitted()
         # Serialize publication with cancel()/stop(). An accepted cancel
         # cannot be followed by a completed outcome for the same request.
         # The gate separately serializes actual release with owner demand.
         with self._lock:
             if self._cancel[key].is_set() or self._stopping.is_set():
                 status = "canceled"
-            elif int(self.clock()) >= request.deadline:
+            elif self._now() >= request.deadline:
                 status = "expired"
+            elif not allowed:
+                status = "canceled"
             elif not self.gate.complete_remote(lease):
                 status = "canceled"
             else:
@@ -190,8 +228,10 @@ class BackgroundExecutor:
                 continue
             try:
                 self._run(request, cap, key, authorized)
-            except Exception:
-                self._finish(key, "failed")
+            except BaseException:
+                self._finish(key,"failed")
+                self.stop()
+                # Keep draining canceled queued work; do not admit new jobs.
             finally:
                 self._queue.task_done()
 
@@ -206,7 +246,7 @@ class BackgroundExecutor:
         if cancel.is_set() or self._stopping.is_set():
             self._finish(key, "canceled")
             return
-        if int(self.clock()) >= request.deadline:
+        if self._now() >= request.deadline:
             self._finish(key, "expired")
             return
         if not permitted() or self.admit(request) is not True:
@@ -224,7 +264,7 @@ class BackgroundExecutor:
 
             def should_stop():
                 return (cancel.is_set() or self._stopping.is_set()
-                        or self.gate.remote_should_stop(lease) or int(self.clock()) >= request.deadline
+                        or self.gate.remote_should_stop(lease) or self._now() >= request.deadline
                         or not permitted())
 
             if should_stop():
@@ -236,13 +276,16 @@ class BackgroundExecutor:
             backend_returned = False
             output = self.execute(request, should_stop)
             backend_returned = True
-            if should_stop():
-                self._finish(key, "expired" if int(self.clock()) >= request.deadline
-                             else "canceled")
-            elif type(output) is not bytes or not 1 <= len(output) <= MAX_OUTPUT:
-                self._finish(key, "failed")
+            if type(output) is not bytes or not 1 <= len(output) <= MAX_OUTPUT:
+                if should_stop():
+                    self._finish(key, "expired" if self._now() >= request.deadline
+                                 else "canceled")
+                else:
+                    self._finish(key, "failed")
             else:
-                self._publish_candidate(request, key, lease, output)
+                # Exactly one final policy callback, then check cancellation,
+                # deadline and owner gate under the respective locks.
+                self._publish_candidate(request,key,lease,output,permitted)
         finally:
             if backend_returned:
                 # Candidate publication may already have released this lease.

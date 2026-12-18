@@ -33,6 +33,59 @@ MIN_IDLE_SECONDS = 60
 #: Найдовший поріг — пів години: далі модель майже напевно не потрібна.
 MAX_IDLE_SECONDS = 1800
 
+DREAM_IDLE_SECONDS = 60
+DREAM_INTERVAL_SECONDS = 60
+DREAM_MAX_CPU_PERCENT = 15.0
+DREAM_MIN_FREE_RAM = 2 * 1024 ** 3
+
+
+def dream_resources_available(*, sampler=None) -> bool:
+    """Fail closed on unknown resource pressure; sample outside the UI thread."""
+    try:
+        if sampler is None:
+            import psutil
+            cpu = psutil.cpu_percent(interval=0.1, percpu=True)
+            available = psutil.virtual_memory().available
+            battery = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
+            plugged = battery is None or battery.power_plugged is True
+        else:
+            cpu, available, plugged = sampler()
+        import math
+        return (bool(cpu) and all(isinstance(v, (int, float)) and math.isfinite(v)
+                                  and 0 <= v <= 100 for v in cpu)
+                and sum(cpu) / len(cpu) <= DREAM_MAX_CPU_PERCENT
+                and max(cpu) <= 50.0
+                and isinstance(available, (int, float)) and available >= DREAM_MIN_FREE_RAM
+                and plugged is True)
+    except Exception:
+        return False
+
+
+def dream_gpu_available(*, sampler=None) -> bool:
+    """Admit optional GPU work only with fresh measured device headroom.
+
+    NVIDIA telemetry is supported first. Unknown devices, incomplete readings
+    and external GPU pressure leave the inexpensive CPU Dream path available.
+    """
+    try:
+        import math
+        if sampler is None:
+            from .hardware import _run
+            raw = _run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.free",
+                        "--format=csv,noheader,nounits"], timeout=2)
+            rows = [tuple(float(v.strip()) for v in line.split(","))
+                    for line in raw.splitlines() if line.strip()]
+        else:
+            rows = sampler()
+        # Check every GPU because a loaded model may span multiple devices.
+        return bool(rows) and all(len(row) == 2 and
+                                  all(math.isfinite(v) for v in row)
+                                  and 0 <= row[0] <= 10 and row[1] >= 1024
+                                  for row in rows)
+    except Exception:
+        return False
+
+
 STATE_LOADED = "завантажена"
 STATE_UNLOADED = "вивантажена"
 STATE_UNKNOWN = "невідомо"
@@ -218,35 +271,61 @@ class ModelKeeper:
         return bool(self.tracker.should_unload(busy=busy, autonomous=autonomous,
                                                loaded=self.loaded))
 
-    def poll(self, *, busy: bool, autonomous: bool) -> bool:
-        """Перевірити простій і, якщо час, вивантажити. True — вивантажили."""
-        if not self.should_unload(busy=busy, autonomous=autonomous):
+    def poll(self, *, busy: bool, autonomous: bool, expected_touch=None) -> bool:
+        """Recheck idle policy at execution time; never race a keeper reload."""
+        if not self._reload_lock.acquire(blocking=False):
             return False
-        return self.unload()
+        try:
+            if (expected_touch is not None and self.tracker.last_touch != expected_touch
+                    or not self.should_unload(busy=busy, autonomous=autonomous)):
+                return False
+            return self._unload_owned(idle=True)
+        finally:
+            self._reload_lock.release()
 
     def unload(self) -> bool:
-        """Звільнити пам'ять відеокарти: вивантажити рушій або зупинити сервер."""
+        """Explicit resource release; do not race a keeper reload."""
+        if not self._reload_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._unload_owned(idle=False)
+        finally:
+            self._reload_lock.release()
+
+    def _unload_owned(self, *, idle: bool) -> bool:
         native = self._native()
-        if native is not None:
+        if native is not None and bool(getattr(native, "loaded", False)):
             try:
-                result = native.unload_model()
-                if isinstance(result, dict) and result.get("unloaded"):
+                if idle:
+                    release = getattr(native, "try_unload_idle_model", None)
+                    if not callable(release) or not release():
+                        return False
+                    result = {"unloaded": True}
+                else:
+                    result = native.unload_model()
+                if (isinstance(result, dict) and result.get("unloaded") is True
+                        and not getattr(native, "loaded", True)):
                     self.tracker.mark_unloaded()
                     self._status("Модель вивантажено з відеокарти — пам'ять вільна.")
                     LOG.info("Власний рушій вивантажено після %s простою",
                              self.tracker.idle_text)
                     return True
+                # Never stop a different server to disguise native refusal.
+                return False
             except Exception as exc:  # noqa: BLE001 - показуємо причину
                 LOG.warning("Власний рушій не вивантажився: %s", exc, exc_info=True)
                 self._status(f"Не вдалось вивантажити модель: {exc}")
                 return False
         server = self._server()
-        if server is None:
+        if server is None or not getattr(server, "running", False):
             return False
         try:
             stop = getattr(server, "stop", None)
-            if callable(stop):
-                stop()
+            if not callable(stop):
+                return False
+            stop()
+            if getattr(server, "running", True):
+                return False
         except Exception as exc:  # noqa: BLE001 - показуємо причину
             LOG.warning("Не вдалось вивантажити модель: %s", exc, exc_info=True)
             self._status(f"Не вдалось вивантажити модель: {exc}")

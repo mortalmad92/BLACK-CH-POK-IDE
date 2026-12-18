@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: CHAIN-02/03 SEC-02 reject overlapping rotation identities and structurally invalid summary inputs.
 """Deterministic, review-only opening state derived from a verified staged rotation.
 
 The signed rotation certifies a proposed accounting state, not authorization
@@ -32,6 +34,8 @@ def prepare(raw: bytes, receipt: dict, staged: dict) -> dict:
     new_address = plan["new_canonical_address"]
     old_addresses = (plan["legacy_address"], plan["old_canonical_address"])
     treasury = mesh.OWNER_TREASURY_ADDRESS
+    if new_address in (*old_addresses,treasury) or treasury in old_addresses or len(set(old_addresses))!=2:
+        raise PermissionError("Rotation identities overlap.")
     unresolved = {address: _amount(value) for address, value in before.items()
                   if address not in (*old_addresses, treasury)}
     if unresolved != plan["unresolved_accounts_micro_chpok"]:
@@ -81,7 +85,15 @@ def summarize(candidate: dict) -> dict:
     """Redacted summary of an already verified candidate, not a consensus decision."""
     attributed = candidate["attributed_accounts_micro_chpok"]
     quarantined = candidate["quarantined_accounts_micro_chpok"]
-    total = sum(attributed.values()) + sum(quarantined.values())
+    if (candidate.get("format")!=FORMAT or candidate.get("activation_authorized") is not False
+            or candidate.get("governance_policy")!="FRESH_AUTHORIZATION_REQUIRED"
+            or type(attributed) is not dict or type(quarantined) is not dict
+            or set(attributed)&set(quarantined)):
+        raise ValueError("Invalid opening review summary.")
+    total = sum(_amount(value) for value in attributed.values()) + sum(
+        _amount(value) for value in quarantined.values())
+    if total != _amount(candidate["minted_micro_chpok"])-_amount(candidate["burned_micro_chpok"]):
+        raise ValueError("Opening supply does not reconcile.")
     return {
         "status": "OPENING_STATE_REHEARSAL_VERIFIED",
         "opening_state_sha256": transition._hash(candidate),

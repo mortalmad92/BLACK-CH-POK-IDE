@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: CHAIN-02 preserve denied-transfer semantics for malformed signed integer fields.
 """Deterministic v2 transfer-rule rehearsal, never connected to live consensus.
 
 The opening candidate is authenticated by the existing three-party rotation.
@@ -38,9 +40,24 @@ def replay(raw: bytes, receipt: dict, staged: dict, events: list[dict]) -> dict:
     There is no chain selection, finality, public network acceptance or active
     ledger publication. Caller-supplied balances and checkpoints are not trusted.
     """
-    candidate = opening_state.prepare(raw, receipt, staged)
     if type(events) is not list or len(events) > MAX_TRANSFERS:
         raise ValueError("Invalid transfer batch.")
+    # Snapshot only scalar protocol fields before costly opening verification.
+    # This also prevents nested/mutable event values entering canonical hashing.
+    frozen = []
+    for event in events:
+        if type(event) is not dict or set(event) != _FIELDS:
+            raise ValueError("Invalid transfer shape.")
+        event = dict(event)
+        for field, value in event.items():
+            if field in ("sequence", "amount_micro_chpok"):
+                if type(value) is not int:
+                    raise PermissionError("Invalid integer transfer field.")
+            elif type(value) is not str or len(value)>256:
+                raise PermissionError("Invalid text transfer field.")
+        frozen.append(event)
+    events = frozen
+    candidate = opening_state.prepare(raw, receipt, staged)
     root = transition._hash(candidate)
     previous = root
     balances = dict(candidate["attributed_accounts_micro_chpok"])

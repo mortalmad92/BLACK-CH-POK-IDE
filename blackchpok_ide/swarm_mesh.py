@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -579,6 +580,29 @@ def verify_ed25519_signature(pub_hex: str, message: str, sig_hex: str) -> bool:
         return False
 
 
+@lru_cache(maxsize=4096)
+def _valid_ledger_signature(verifier,public,message,signature):
+    # Cache only successful cryptographic checks on exact immutable inputs.
+    # Authorization, owner role, balances, replay and all other consensus
+    # checks remain outside this cache and run for every audit.
+    if verifier(public,message,signature) is not True:
+        raise ValueError("Invalid signature")
+    return True
+
+
+def _verify_ledger_signature(public,message,signature):
+    # Ledger messages only, bounded cache; never cache arbitrary user data
+    # from generic signing/verification APIs or cache failed signatures.
+    if (type(public) is not str or len(public)!=64
+            or type(signature) is not str or len(signature)!=128
+            or type(message) is not str or len(message)>1024):
+        return verify_ed25519_signature(public,message,signature)
+    try:
+        return _valid_ledger_signature(verify_ed25519_signature,public,message,signature)
+    except ValueError:
+        return False
+
+
 def default_chain_dir(*, create: bool = True) -> Path:
     """Resolve the legacy chain location without creating it for read-only callers."""
     if platform.system() == "Windows":
@@ -619,7 +643,9 @@ def find_desktop_gdrive_vault() -> Path | None:
         try:
             vault = Path(configured).expanduser()
             if vault.is_absolute() and vault.is_dir() and not vault.is_symlink():
-                if vault.resolve() != default_chain_dir().resolve():
+                resolved = vault.resolve()
+                local = default_chain_dir().resolve()
+                if resolved != local and local not in resolved.parents and resolved not in local.parents:
                     return vault
         except (OSError, RuntimeError, ValueError):
             pass
@@ -641,33 +667,53 @@ def find_desktop_gdrive_vault() -> Path | None:
         for letter in "GHIJKLMNOPQRSTUVWXYZDEF":
             for sub in ("My Drive", "\u041c\u0456\u0439 \u0434\u0438\u0441\u043a", "\u041c\u043e\u0439 \u0434\u0438\u0441\u043a", ""):
                 candidates.append(Path(f"{letter}:/{sub}") if sub else Path(f"{letter}:/"))
-    candidates.extend([Path.home() / "Google Drive" / "My Drive", Path.home() / "Google Drive"])
-    for root in candidates:
+    home = Path.home()
+    candidates.extend([home / "Google Drive" / "My Drive", home / "Google Drive"])
+    # Drive for desktop on macOS uses per-account File Provider roots.
+    # Never choose an account by ordering or by possession of an owner key.
+    if platform.system() == "Darwin":
         try:
-            vault = root / "BlackChpokIDE_Vault"
-            if vault.is_dir() and (vault / "owner_master.key").is_file():
-                return vault
+            for account in (home / "Library" / "CloudStorage").glob("GoogleDrive-*"):
+                candidates.extend((account / "My Drive", account))
         except OSError:
-            continue
-    for root in candidates:
-        try:
-            vault = root / "BlackChpokIDE_Vault"
-            if vault.is_dir() and (vault / "chpok_wallet.key").is_file():
-                return vault
-        except OSError:
-            continue
-    for root in candidates:
-        try:
-            if root.is_dir() and (root / "desktop.ini").exists() or (root.parent == root and root.exists() and "google" in str(root).lower()):
-                vdir = root / "BlackChpokIDE_Vault"
-                vdir.mkdir(parents=True, exist_ok=True)
-                return vdir
-            if root.is_dir() and root.name in ("My Drive", "\u041c\u0456\u0439 \u0434\u0438\u0441\u043a", "\u041c\u043e\u0439 \u0434\u0438\u0441\u043a", "Google Drive"):
-                vdir = root / "BlackChpokIDE_Vault"
-                vdir.mkdir(parents=True, exist_ok=True)
-                return vdir
-        except Exception:
             pass
+
+    existing = {}
+    roots = {}
+    try:
+        local = default_chain_dir().resolve()
+        for root in candidates:
+            if not root.is_dir():
+                continue
+            vault = root / "BlackChpokIDE_Vault"
+            resolved = vault.resolve()
+            if resolved == local or local in resolved.parents or resolved in local.parents:
+                continue
+            if vault.is_symlink():
+                continue
+            if vault.is_dir():
+                existing[str(resolved)] = vault
+            elif not vault.exists() and root.name in (
+                    "My Drive", "Мій диск", "Мой диск", "Google Drive"):
+                roots[str(root.resolve())] = root
+        # A second account with an existing vault is a recovery/selection
+        # decision, not permission to pick the first discovered identity.
+        if len(existing) == 1:
+            return next(iter(existing.values()))
+        if len(existing) > 1:
+            return None
+        # Only initialize an empty folder when there is one candidate root.
+        # For ambiguous mounts the user must configure BLACKCHPOK_VAULT_DIR.
+        # Parent Google Drive and its My Drive child are one candidate account.
+        leaf_roots = [root for key, root in roots.items()
+                      if not any(Path(key) in Path(other).parents for other in roots if other != key)]
+        if len(leaf_roots) == 1:
+            vault = leaf_roots[0] / "BlackChpokIDE_Vault"
+            vault.mkdir(parents=False, exist_ok=True)
+            if vault.is_dir() and not vault.is_symlink():
+                return vault
+    except (OSError, RuntimeError, ValueError):
+        return None
     return None
 
 
@@ -1226,6 +1272,37 @@ def _2fa_binding_signature_message(index: int, previous: str, sender: str,
     version, _ = _parse_2fa_binding_payload(payload)
     base = f"TX:{index}:{previous}:{sender}:CHPOK_2FA_BIND:0.0:0.0:0.0"
     return f"{base}:{payload}" if version == 2 else base
+
+
+class _RewardWindow:
+    """Per-recipient ordered history for the existing floating-point audit.
+
+    Monotone timestamps use binary search; historical out-of-order times
+    fall back to exact insertion-order summation for that recipient.
+    Preserve the old subtraction predicate and summation order (including
+    boundary rounding); do not change consensus amounts or rounding.
+    """
+    def __init__(self):
+        self.rows=[]
+        self.ordered=True
+
+    def previous_sum(self,now):
+        if not self.ordered or self.rows and now<self.rows[-1][0]:
+            return sum(amount for stamp,amount in self.rows
+                       if 0.0<=now-stamp<=86400.0)
+        lo,hi=0,len(self.rows)
+        while lo<hi:
+            mid=(lo+hi)//2
+            if now-self.rows[mid][0]>86400.0:
+                lo=mid+1
+            else:
+                hi=mid
+        return sum(self.rows[i][1] for i in range(lo,len(self.rows)))
+
+    def append(self,stamp,amount):
+        if self.rows and stamp<self.rows[-1][0]:
+            self.ordered=False
+        self.rows.append((stamp,amount))
 
 
 class BlackChpokChain:
@@ -2157,7 +2234,9 @@ class BlackChpokChain:
             raise PermissionError("Encrypted wallet recovery required; no replacement was generated.")
         if getattr(self, "_uses_desktop_vault", False):
             vault = find_desktop_gdrive_vault()
-            if vault is not None and has_encrypted_wallet_artifacts(vault):
+            if vault is None:
+                raise PermissionError("Select and connect the existing cloud vault before wallet creation or recovery; no replacement was generated.")
+            if has_encrypted_wallet_artifacts(vault):
                 raise PermissionError("Encrypted wallet recovery required; no replacement was generated.")
         secret = secrets.token_hex(32)
         _, public_key = generate_ed25519_keypair(secret)
@@ -2591,7 +2670,11 @@ class BlackChpokChain:
         expected = getattr(self, "_ledger_disk_digest", None)
         if expected is None and hasattr(self, "blocks"):
             raise PermissionError("Ledger publication requires a loaded disk checkpoint.")
-        self._ledger_disk_digest = ledger_disk.publish(self.chain_path, document, expected)
+        try:
+            self._ledger_disk_digest = ledger_disk.publish(self.chain_path, document, expected)
+        except ledger_disk.PublicationUncertain:
+            self._ledger_recovery_required = True
+            raise
         # The atomic replace already succeeded. Publish the committed list
         # in memory before touching secondary caches, so a later cache error
         # cannot make the caller retry against the pre-commit history.
@@ -2621,39 +2704,56 @@ class BlackChpokChain:
         return self.chain_path.with_name("chpok_mempool.json")
 
     def enqueue_mempool_tx(self, recipient: str, amount: float) -> dict[str, Any]:
-        _recent_bh = self.blocks[-1].block_hash if self.blocks else self.chrono_clock.head_hash
-        self.replay_guard.register_blockhash(_recent_bh)
-        _tx_nonce = secrets.token_hex(12)
-        _ok_replay, _why_replay = self.replay_guard.validate_and_consume(_recent_bh, _tx_nonce)
-        if not _ok_replay:
-            raise ValueError(_why_replay)
-        _chrono_stamp = self.chrono_clock.tick(f"{self.address}:{recipient}:{amount}:{_tx_nonce}")
-        tx = {
-            "recent_blockhash": _recent_bh,
-            "tx_nonce": _tx_nonce,
-            "chrono_hash": _chrono_stamp,
-            "tx_id": secrets.token_hex(16),
-            "sender": self.address,
-            "pub_key": self.public_key_hex,
-            "recipient": str(recipient).strip(),
-            "amount": round(float(amount), 6),
-            "timestamp": time.time(),
-        }
-        payload = f"{tx['tx_id']}:{tx['sender']}:{tx['recipient']}:{tx['amount']}:{tx['timestamp']}"
-        tx["signature"] = sign_ed25519_message(self.private_key_hex, payload)
-        mp = self.get_mempool()
-        mp.append(tx)
-        self._mempool_path().write_text(json.dumps(mp[-200:], indent=2), encoding="utf-8")
-        return tx
+        with self._lock:
+            if getattr(self,"_ledger_recovery_required",False):
+                raise PermissionError("Ledger requires reconciliation")
+            mp=self.get_mempool(strict=True)
+            if len(mp)>=200:
+                raise PermissionError("Pending transaction capacity reached; reconcile before retrying")
+            _recent_bh = self.blocks[-1].block_hash if self.blocks else self.chrono_clock.head_hash
+            self.replay_guard.register_blockhash(_recent_bh)
+            _tx_nonce = secrets.token_hex(12)
+            _ok_replay, _why_replay = self.replay_guard.validate_and_consume(_recent_bh, _tx_nonce)
+            if not _ok_replay:
+                raise ValueError(_why_replay)
+            _chrono_stamp = self.chrono_clock.tick(f"{self.address}:{recipient}:{amount}:{_tx_nonce}")
+            tx = {
+                "recent_blockhash": _recent_bh,
+                "tx_nonce": _tx_nonce,
+                "chrono_hash": _chrono_stamp,
+                "tx_id": secrets.token_hex(16),
+                "sender": self.address,
+                "pub_key": self.public_key_hex,
+                "recipient": str(recipient).strip(),
+                "amount": round(float(amount), 6),
+                "timestamp": time.time(),
+            }
+            payload = f"{tx['tx_id']}:{tx['sender']}:{tx['recipient']}:{tx['amount']}:{tx['timestamp']}"
+            tx["signature"] = sign_ed25519_message(self.private_key_hex, payload)
+            mp.append(tx)
+            from .config import write_json_atomic
+            write_json_atomic(self._mempool_path(),mp)
+            return tx
 
-    def get_mempool(self) -> list[dict[str, Any]]:
-        mp_file = self._mempool_path()
-        if not mp_file.is_file():
+    def get_mempool(self, *, strict=False) -> list[dict[str, Any]]:
+        from .skill_security import read_bounded_bytes
+        from .ledger_disk import _unique, _constant
+        mp_file=self._mempool_path()
+        try:
+            mp_file.lstat()
+        except FileNotFoundError:
             return []
         try:
-            raw = json.loads(mp_file.read_text(encoding="utf-8"))
-            return raw if isinstance(raw, list) else []
-        except Exception:
+            raw=json.loads(read_bounded_bytes(mp_file,mp_file.parent,limit=2*1024*1024),
+                           object_pairs_hook=_unique,parse_constant=_constant)
+            if (type(raw) is not list or len(raw)>200 or any(type(row) is not dict for row in raw)
+                    or any(type(row.get("tx_id")) is not str or not row["tx_id"] for row in raw)
+                    or len({row["tx_id"] for row in raw})!=len(raw)):
+                raise ValueError("Invalid pending transaction file")
+            return raw
+        except (OSError,ValueError,TypeError,RecursionError):
+            if strict:
+                raise PermissionError("Pending transactions require recovery; original retained") from None
             return []
 
     def daily_mined_stats(self, addr: str | None = None) -> tuple[int, float]:
@@ -2743,6 +2843,7 @@ class BlackChpokChain:
         binding_versions: dict[str, int] = {}
         seen_sigs: set[str] = set()
         balances: dict[str, float] = {}
+        reward_windows: dict[str, _RewardWindow] = {}
         total_minted = 0.0
         now_ts = time.time()
         reward_rate = DEFAULT_NETWORK_PARAMS["reward_per_1k_tokens"]
@@ -2789,10 +2890,11 @@ class BlackChpokChain:
                     return False, f"COINBASE_POI reward inflation exploit ({amt + fee + burn:.6f} > {max_gross_b:.6f}) at #{b.index}"
                 # ????????? ???????? ?????? 8.0 $CHPOK ?? ?????? ?? 24 ?????? ? ????????
                 b_ts = float(b.timestamp)
-                day_sum = amt + sum(
-                    float(prev_b.amount_chpok) for prev_b in chain_blocks[:b.index]
-                    if prev_b.sender == "COINBASE_POI" and prev_b.recipient == b.recipient and 0.0 <= (b_ts - float(prev_b.timestamp)) <= 86400.0
-                )
+                window=reward_windows.get(b.recipient)
+                if window is None:
+                    window=reward_windows[b.recipient]=_RewardWindow()
+                day_sum=amt+window.previous_sum(b_ts)
+                window.append(b_ts,amt)
                 if day_sum > 8.0001:
                     return False, f"Daily 8.0 $CHPOK node cap exceeded ({day_sum:.4f}) at #{b.index}"
             raw_sig_main, _, raw_sig_2fa = b.signature.partition("|2FA:") if isinstance(b.signature, str) else ("", "", "")
@@ -2859,7 +2961,7 @@ class BlackChpokChain:
                     _msg = f"TX:{b.index}:{b.prev_hash}:{b.sender}:{b.recipient}:{amt}:{fee}:{burn}"
                 if binding_message is not None:
                     _msg = binding_message
-                if not verify_ed25519_signature(_pub_h, _msg, _sig_h):
+                if not _verify_ledger_signature(_pub_h, _msg, _sig_h):
                     return False, f"Invalid Ed25519 signature at #{b.index}"
 
             if b.sender in ("GENESIS", "COINBASE_POI", "OWNER_MINT"):
@@ -2903,6 +3005,13 @@ class BlackChpokChain:
                 # A longer valid remote chain is not authorization to discard
                 # an unaudited local history. Preserve it for explicit migration.
                 if getattr(self, "_isolated", False) is not True:
+                    # Until independently authenticated fork choice and finality
+                    # exist, a longer peer history is not authority to replace
+                    # an already observed balance or transaction. Conflicts
+                    # require reconciliation; only exact prefix extensions
+                    # may be imported through this legacy review route.
+                    if proposed[:len(self.blocks)] != self.blocks:
+                        return False
                     # Importing a self-signed legacy reward is not authority
                     # for new issuance. Keep exact already observed rewards
                     # valid as history without admitting new or replaced ones.
@@ -3012,29 +3121,114 @@ class BlackChpokChain:
             self.blocks = candidate
             return blk
 
+    def _member_signing_address(self) -> str:
+        """Never implicitly spend the treasury from a member route."""
+        address = address_from_pubkey(getattr(self, "public_key_hex", ""))
+        if not address or address == OWNER_TREASURY_ADDRESS or self.address != address:
+            raise PermissionError("Independent member wallet required; treasury access is explicit.")
+        return address
+
+    def _transfer_cost(self, amt):
+        fee = round(amt * (float(self.params.get("treasury_fee_pct", 7.0)) / 100.0), 6)
+        burn = round(amt * (float(self.params.get("burn_pct", 3.0)) / 100.0), 6)
+        if not all(math.isfinite(v) and v >= 0 for v in (fee, burn)):
+            raise ValueError("Invalid transfer fees.")
+        return fee, burn, round(amt + fee + burn, 6)
+
+    def member_transfer_quote(self, request):
+        """Read-only estimate for the exact member and audited local tip."""
+        from .chain_control import validate_transfer_request, validate_transfer_quote
+        from decimal import Decimal
+        request=validate_transfer_request(request)
+        with self._lock:
+            if (getattr(self,"_ledger_recovery_required",False) or not self.blocks
+                    or request["wallet"]!=self._member_signing_address()
+                    or request["tip"]!=self.blocks[-1].block_hash):
+                raise PermissionError("Member wallet or local ledger tip changed.")
+            from . import ledger_audit
+            valid,_reason=self.validate_ledger_security(self.blocks)
+            if not valid or ledger_audit.audit_blocks(self.blocks)["status"]!="PASS":
+                raise PermissionError("Local ledger audit failed.")
+            fee,burn,total=self._transfer_cost(request["amount_micro"]/1_000_000)
+            def exact(value,scale):
+                number=Decimal(str(value))*scale
+                if not number.is_finite() or number!=number.to_integral_value():
+                    raise ValueError("Invalid local ledger amount.")
+                return int(number)
+            balance=exact(self.balance(request["wallet"]),100_000_000)
+            total_micro=exact(total,1_000_000)
+            quote=dict(request,fee_micro=exact(fee,1_000_000),
+                       burn_micro=exact(burn,1_000_000),total_micro=total_micro,
+                       local_balance_atomic=balance,sufficient_local_balance=balance>=100*total_micro,
+                       finality_verified=False,spend_authorized=False)
+            return validate_transfer_quote(quote,request)
+
     def transfer(self, *, recipient: str, amount: float, totp_code: str = "",
-                 encrypted_owner: tuple[str, str, str] | None = None) -> ChpokBlock:
+                 encrypted_owner: tuple[str, str, str] | None = None,
+                 owner_treasury: bool = False, expected_quote: dict | None = None) -> ChpokBlock:
+        if expected_quote is not None:
+            from .chain_control import validate_transfer_quote, validate_transfer_request
+            if type(expected_quote) is not dict:
+                raise ValueError("Expected frozen member transfer quote.")
+            request=validate_transfer_request({k:expected_quote.get(k) for k in
+                ("wallet","recipient","amount_micro","tip")})
+            expected_quote=validate_transfer_quote(expected_quote,request)
+            if owner_treasury or encrypted_owner is not None:
+                raise PermissionError("Member quote cannot authorize treasury spending.")
+        if type(owner_treasury) is not bool:
+            raise ValueError("Explicit treasury selection must be boolean.")
+        # An existing explicit encrypted-owner credential is itself a treasury
+        # selection. No ordinary caller is promoted based on file presence.
+        treasury = owner_treasury or encrypted_owner is not None
+        if treasury and encrypted_owner is None:
+            self._require_owner_key()
+        elif not treasury:
+            self._member_signing_address()
         rcp = str(recipient or "").strip()
-        if not rcp.startswith("chpok1"):
-            raise ValueError("Recipient address must start with 'chpok1'.")
+        if rcp != OWNER_TREASURY_ADDRESS and not re.fullmatch(r"chpok1[0-9a-f]{38}", rcp):
+            raise ValueError("Canonical CHPOK recipient address required.")
         amt = round(float(amount), 6)
         if not math.isfinite(amt) or amt <= 0:
             raise ValueError("Amount must be finite and positive.")
-        if self.is_2fa_confirmed():
-            if not totp_code or not verify_totp_code(self.totp_secret, totp_code):
-                raise PermissionError("2FA Google Authenticator required: invalid or missing 6-digit code!")
-        elif totp_code and not verify_totp_code(self.totp_secret, totp_code):
-            raise ValueError("Invalid Google Authenticator 6-digit code.")
-        fee = round(amt * (float(self.params.get("treasury_fee_pct", 7.0)) / 100.0), 6)
-        burn = round(amt * (float(self.params.get("burn_pct", 3.0)) / 100.0), 6)
-        total_need = round(amt + fee + burn, 6)
-        if encrypted_owner is None and self.balance() < total_need:
-            raise ValueError(f"Insufficient balance ({self.balance()} CHPOK < {total_need} CHPOK).")
         with self._lock:
+            # Cabinet access preferences never authorize spending. Require an
+            # enrolled authenticator and verify a code at the signing boundary.
+            # This is local signer enforcement, not distributed proof of TOTP.
+            snd_addr = OWNER_TREASURY_ADDRESS if treasury else self._member_signing_address()
+            if expected_quote is not None:
+                # Tip comparison and amount/fee checks share the commit lock.
+                # Never refresh a stale quote into a new debit automatically.
+                from decimal import Decimal
+                from . import ledger_audit,ledger_disk
+                if (getattr(self,"_ledger_recovery_required",False) or not self.blocks
+                        or snd_addr!=expected_quote["wallet"] or rcp!=expected_quote["recipient"]
+                        or self.blocks[-1].block_hash!=expected_quote["tip"]
+                        or Decimal(str(amt))*1_000_000!=expected_quote["amount_micro"]
+                        or expected_quote["sufficient_local_balance"] is not True
+                        or ledger_audit.audit_blocks(self.blocks)["status"]!="PASS"):
+                    raise PermissionError("Member quote stale, invalid or insufficient.")
+                ledger_disk.require_current(self.chain_path,self._ledger_disk_digest)
+                costs=self._transfer_cost(amt)
+                if any(Decimal(str(v))*1_000_000!=expected_quote[k] for v,k in
+                        zip(costs,("fee_micro","burn_micro","total_micro"))):
+                    raise PermissionError("Member quote fees changed.")
+                if Decimal(str(self.balance(snd_addr)))*100_000_000!=expected_quote["local_balance_atomic"]:
+                    raise PermissionError("Member quote balance changed.")
+            active_binding = self.get_onchain_2fa_commitment(self.address)
+            sender_binding = self.get_onchain_2fa_commitment(snd_addr)
+            if not (self.is_2fa_confirmed() or active_binding or sender_binding):
+                raise PermissionError("Bind Google Authenticator before transferring CHPOK.")
+            if not isinstance(totp_code, str) or not re.fullmatch(r"[0-9]{6}", totp_code):
+                raise PermissionError("A fresh six-digit Google Authenticator code is required.")
+            if self.verify_authenticator_login(totp_code) is not True:
+                raise PermissionError("Wallet authenticator verification failed.")
+            if sender_binding:
+                actual = hashlib.sha256(f"CHPOK_2FA_COMMIT:{self.totp_secret}".encode()).hexdigest()
+                if not hmac.compare_digest(sender_binding, actual):
+                    raise PermissionError("Sender authenticator commitment mismatch.")
+            fee, burn, total_need = self._transfer_cost(amt)
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
-            snd_addr = OWNER_TREASURY_ADDRESS if (encrypted_owner is not None or
-                (self.is_owner() and self.balance(OWNER_TREASURY_ADDRESS) >= total_need)) else self.address
             if rcp == snd_addr:
                 raise ValueError("Cannot transfer $CHPOK to your own active address.")
             if self.balance(snd_addr) + 1e-9 < total_need:
@@ -3042,7 +3236,7 @@ class BlackChpokChain:
             _tx_msg = f"TX:{idx}:{prev.block_hash}:{snd_addr}:{rcp}:{amt}:{fee}:{burn}"
             if encrypted_owner is not None:
                 sig = self._sign_authorized_owner_operation(_tx_msg, totp_code, encrypted_owner)
-            elif snd_addr == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
+            elif treasury:
                 sig = self._sign_owner_block(_tx_msg)
             else:
                 _tx_ed = sign_ed25519_message(self.private_key_hex, _tx_msg)
@@ -3062,10 +3256,71 @@ class BlackChpokChain:
             return blk
 
 
+    def execute_member_transfer_review(self, quote, *, totp_code, consent=False):
+        """Exercise the real signing boundary only on isolated fixture ledgers.
+
+        No live RPC or automatic retries. A real deployment requires
+        protected user authorization, durable operation identity and finality.
+        """
+        from .chain_control import validate_transfer_quote,validate_transfer_request
+        if consent is not True or getattr(self,"_isolated",False) is not True:
+            raise PermissionError("Explicit isolated member transfer review required.")
+        if type(quote) is not dict:
+            raise ValueError("Expected frozen member transfer quote.")
+        request=validate_transfer_request({k:quote.get(k) for k in
+            ("wallet","recipient","amount_micro","tip")})
+        quote=validate_transfer_quote(quote,request)
+        return self.transfer(recipient=request["recipient"],amount=request["amount_micro"]/1_000_000,
+                             totp_code=totp_code,expected_quote=quote)
+
+    def member_transfer_receipt(self, quote):
+        """Recover a matching local ledger append; never create a transaction.
+
+        The immutable predecessor is a conservative one-shot fence. An exact
+        matching transfer may have been created independently; this is not a
+        proof that a particular RPC request or user consent caused the append.
+        """
+        from .chain_control import validate_transfer_quote,validate_transfer_request
+        from . import ledger_audit,ledger_disk
+        from decimal import Decimal
+        if type(quote) is not dict:
+            raise ValueError("Expected frozen member transfer quote.")
+        request=validate_transfer_request({k:quote.get(k) for k in
+            ("wallet","recipient","amount_micro","tip")})
+        quote=validate_transfer_quote(quote,request)
+        with self._lock:
+            if (getattr(self,"_ledger_recovery_required",False)
+                    or request["wallet"]!=self._member_signing_address()):
+                raise PermissionError("Restart and reconcile the member ledger.")
+            ledger_disk.require_current(self.chain_path,self._ledger_disk_digest)
+            if ledger_audit.audit_blocks(self.blocks)["status"]!="PASS":
+                raise PermissionError("Local ledger audit failed.")
+            state="PREDECESSOR_UNKNOWN"
+            match=None
+            for i,block in enumerate(self.blocks):
+                if block.block_hash!=request["tip"]:
+                    continue
+                state="NOT_RECORDED_AT_TIP"
+                if i+1<len(self.blocks):
+                    next_block=self.blocks[i+1]
+                    state="TIP_CONSUMED_BY_OTHER_APPEND"
+                    if (next_block.prev_hash==request["tip"] and next_block.sender==request["wallet"]
+                            and next_block.recipient==request["recipient"]
+                            and next_block.gpu_fingerprint=="TX"
+                            and all(Decimal(str(v))*1_000_000==quote[k] for v,k in
+                                    ((next_block.amount_chpok,"amount_micro"),
+                                     (next_block.fee_treasury,"fee_micro"),
+                                     (next_block.burned_chpok,"burn_micro")))):
+                        state="MATCHING_LOCAL_TRANSFER"
+                        match=next_block.block_hash
+                break
+            return dict(status=state,transaction_hash=match,tip=request["tip"],
+                        finality_verified=False,spend_authorized=False)
+
     def get_chat_fee_quote(self, sender_addr: str | None = None) -> tuple[float, int, int]:
         """Returns (effective_fee_chpok, multiplier, burst_count_last_60s) with x2/x4/x8 anti-spam escalation."""
         base = max(0.0000001, float(self.params.get("chat_base_fee_chpok", 0.0000034)))
-        addr = sender_addr or (OWNER_TREASURY_ADDRESS if (self.is_owner() and self.balance(OWNER_TREASURY_ADDRESS) >= base) else self.address)
+        addr = sender_addr or self.address
         now = time.time()
         recent = [
             b for b in self.blocks[-64:]
@@ -3075,7 +3330,9 @@ class BlackChpokChain:
         mult = 1 if burst < 3 else (2 ** min(burst - 2, 10))
         return round(base * mult, 8), mult, burst
 
-    def post_chat_message(self, text: str) -> ChpokBlock:
+    def post_chat_message(self, text: str, *, totp_code: str = "") -> ChpokBlock:
+        # Ordinary global chat is a member operation, never a treasury debit.
+        self._member_signing_address()
         clean = " ".join(str(text or "").strip().split())
         if not clean:
             raise ValueError("Повідомлення не може бути порожнім.")
@@ -3084,8 +3341,10 @@ class BlackChpokChain:
         with self._lock:
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
-            base_min = max(0.0000001, float(self.params.get("chat_base_fee_chpok", 0.0000034)))
-            snd_addr = OWNER_TREASURY_ADDRESS if (self.is_owner() and self.owner_key_path.is_file() and self.balance(OWNER_TREASURY_ADDRESS) >= base_min) else (address_from_pubkey(self.public_key_hex) if self.address == OWNER_TREASURY_ADDRESS and not self.owner_key_path.is_file() else self.address)
+            snd_addr = self._member_signing_address()
+            if (self.is_2fa_confirmed() or self.get_onchain_2fa_commitment(snd_addr)) and self.get_2fa_settings().get("chat_require_2fa", False):
+                if self.verify_authenticator_login(totp_code) is not True:
+                    raise PermissionError("Chat authenticator verification failed.")
             fee_total, _mult, _burst = self.get_chat_fee_quote(snd_addr)
             if self.balance(snd_addr) + 1e-10 < fee_total:
                 raise ValueError(f"Недостатньо $CHPOK (потрібно {fee_total:.8f} $CHPOK — заробіть на GPU або поповніть гаманець).")
@@ -3093,11 +3352,8 @@ class BlackChpokChain:
             treasury_cut = round(fee_total, 8)
             fp = f"CHAT:{clean}"
             tx_msg = f"TX:{idx}:{prev.block_hash}:{snd_addr}:CHPOK_GLOBAL_CHAT:0.0:{treasury_cut}:{burn}"
-            if snd_addr == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
-                sig = self._sign_owner_block(tx_msg)
-            else:
-                _tx_ed = sign_ed25519_message(self.private_key_hex, tx_msg)
-                sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
+            _tx_ed = sign_ed25519_message(self.private_key_hex, tx_msg)
+            sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
             bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, "CHPOK_GLOBAL_CHAT", 0.0, treasury_cut, burn, fp, 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, "CHPOK_GLOBAL_CHAT", 0.0, treasury_cut, burn, fp, 0, sig, bh)
             candidate = self.blocks + [blk]

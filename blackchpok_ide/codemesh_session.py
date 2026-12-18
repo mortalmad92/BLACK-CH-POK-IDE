@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-04/17 preserve durable cancellation and permit explicit retry of pending code cleanup.
 """Non-blocking session wrapper for the testnet coordinator.
 
 UI adapters can read the small progress snapshot without performing SQLite
@@ -25,14 +27,26 @@ class MeshSession:
         self._wake = Event()
         self._cancel = Event()
         self._thread = None
+        self._finished = False
+        self._cancel_attempted = False
         self._snapshot = {"state":"idle","spend_authorized":False}
 
     def start(self):
         with self._lock:
             if self._thread is not None:
                 raise RuntimeError("Session already started")
-            self._thread = Thread(target=self._loop,name="BlackChpokMeshSession",daemon=True)
+            self._start_locked()
+
+    def _start_locked(self):
+        self._finished=False
+        self._thread=Thread(target=self._run,name="BlackChpokMeshSession",daemon=True)
+        try:
             self._thread.start()
+        except BaseException:
+            self._thread=None
+            self._finished=True
+            self._snapshot={"state":"error","spend_authorized":False}
+            raise
 
     def snapshot(self):
         with self._lock:
@@ -52,8 +66,16 @@ class MeshSession:
 
     def cancel(self):
         """Schedule durable local cancellation; no network or DB on UI thread."""
-        self._cancel.set()
-        self._wake.set()
+        with self._lock:
+            self._cancel.set()
+            self._wake.set()
+            if self._thread is None or self._finished:
+                if self._snapshot.get("state")=="canceled":
+                    pending = self._snapshot.get("remote_cancel_unconfirmed")
+                    if type(pending) is not int or pending <= 0:
+                        return
+                self._cancel_attempted=False
+                self._start_locked()
 
     def stop(self):
         """Stop local scheduling, preserving the job for restart."""
@@ -62,21 +84,44 @@ class MeshSession:
 
     def stopped(self):
         with self._lock:
-            return self._thread is not None and not self._thread.is_alive()
+            return self._thread is not None and self._finished
 
     def _publish(self,state,report=None):
         with self._lock:
             self._snapshot = dict(report or {},state=state,spend_authorized=False)
+
+    def _cancel_job(self):
+        self._cancel_attempted=True
+        unconfirmed=self.coordinator.cancel()
+        report=self.coordinator.progress()
+        report["remote_cancel_unconfirmed"]=unconfirmed
+        self._publish("canceled",report)
+
+    def _run(self):
+        try:
+            self._loop()
+        finally:
+            # Serialize the terminal transition with cancel(). If cancellation
+            # arrived during final publication, this worker still persists it.
+            with self._lock:
+                pending=self._cancel.is_set() and not self._cancel_attempted
+                if not pending:
+                    self._finished=True
+            if pending:
+                try:
+                    self._cancel_job()
+                except Exception:
+                    self._publish("error")
+                finally:
+                    with self._lock:
+                        self._finished=True
 
     def _loop(self):
         while not self._stop.is_set() or self._cancel.is_set():
             self._wake.clear()
             try:
                 if self._cancel.is_set():
-                    unconfirmed = self.coordinator.cancel()
-                    report = self.coordinator.progress()
-                    report["remote_cancel_unconfirmed"] = unconfirmed
-                    self._publish("canceled",report)
+                    self._cancel_job()
                     return
                 if self._pause.is_set():
                     self._publish("paused",self.coordinator.progress())

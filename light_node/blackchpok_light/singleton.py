@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: LIGHT-02 explicit local lease availability diagnostic; classify socket setup failure.
 """Cooperative host-wide single-instance lease, independent of key and install paths.
 
 A fixed loopback TCP port is held exclusively for the life of the service.
@@ -16,19 +18,29 @@ LOCK_PORT = 39932
 @contextmanager
 def host_lease():
     """Acquire an exclusive loopback lease or raise PermissionError."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as guard:
-        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-            # Windows: prevent other binds to the same port.
-            guard.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        else:
-            # POSIX: SO_REUSEADDR is intentionally NOT set so a second bind fails.
-            pass
+    try:
+        guard = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                guard.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            # POSIX deliberately does not enable SO_REUSEADDR.
             guard.bind(("127.0.0.1", LOCK_PORT))
             guard.listen(1)
-        except OSError as exc:
-            raise PermissionError(
-                "Light Node already running (singleton port 39932 held) or "
-                "the port is unavailable on this host."
-            ) from exc
+        except BaseException:
+            guard.close()
+            raise
+    except OSError as exc:
+        raise PermissionError(
+            "Light Node singleton port 39932 is held or unavailable."
+        ) from exc
+    with guard:
         yield
+
+
+def lease_status() -> str:
+    """Instantaneous availability, never a claim about process identity."""
+    try:
+        with host_lease():
+            return "AVAILABLE"
+    except PermissionError:
+        return "HELD_OR_UNAVAILABLE"

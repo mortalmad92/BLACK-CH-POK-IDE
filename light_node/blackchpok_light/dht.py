@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: NET-01 LIGHT-05 strict bounded datagrams, compact hints and bounded send/receive work.
+# Remaining: DNS deadline, authenticated peer admission and real dual-stack network tests.
 """Zero-Server Decentralized Peer Discovery via BitTorrent Mainline DHT.
 
 Kademlia UDP (BEP-5) with dual-stack IPv4 + IPv6 compact format (BEP-32).
@@ -10,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import os
+import re
 import socket
 import struct
 import time
@@ -39,8 +43,12 @@ PEER_V4 = 6    # 4 ip + 2 port
 PEER_V6 = 18   # 16 ip + 2 port
 
 
+MAX_DATAGRAM = 4096
+MAX_COMPACT_PEERS = 128
+
+
 def bencode(val: Any) -> bytes:
-    if isinstance(val, int):
+    if type(val) is int:
         return f"i{val}e".encode("ascii")
     if isinstance(val, bytes):
         return f"{len(val)}:".encode("ascii") + val
@@ -50,18 +58,27 @@ def bencode(val: Any) -> bytes:
     if isinstance(val, (list, tuple)):
         return b"l" + b"".join(bencode(x) for x in val) + b"e"
     if isinstance(val, dict):
-        items = sorted((k.encode("utf-8") if isinstance(k, str) else k, v) for k, v in val.items())
-        return b"d" + b"".join(bencode(k) + bencode(v) for k, v in items) + b"e"
+        keys = {}
+        for key, value in val.items():
+            encoded = key.encode("utf-8") if isinstance(key, str) else key
+            if not isinstance(encoded, bytes) or encoded in keys:
+                raise ValueError("Invalid or duplicate dictionary key")
+            keys[encoded] = value
+        return b"d" + b"".join(bencode(k) + bencode(keys[k]) for k in sorted(keys)) + b"e"
     raise TypeError(f"Unsupported bencode type: {type(val)}")
 
 
 def bdecode(data: bytes, idx: int = 0, depth: int = 0) -> tuple[Any, int]:
-    if depth > 24 or idx >= len(data):
+    if (type(data) is not bytes or len(data) > MAX_DATAGRAM or depth > 24
+            or type(idx) is not int or idx < 0 or idx >= len(data)):
         raise ValueError("Unexpected end of bencode data")
     ch = data[idx : idx + 1]
     if ch == b"i":
         end = data.index(b"e", idx + 1)
-        return int(data[idx + 1 : end]), end + 1
+        token = data[idx + 1 : end]
+        if len(token) > 21 or not re.fullmatch(rb"(?:0|-?[1-9][0-9]*)", token):
+            raise ValueError("Invalid bencode integer")
+        return int(token), end + 1
     if ch == b"l":
         res = []
         idx += 1
@@ -81,7 +98,10 @@ def bdecode(data: bytes, idx: int = 0, depth: int = 0) -> tuple[Any, int]:
         return res_d, idx + 1
     if ch.isdigit():
         colon = data.index(b":", idx)
-        length = int(data[idx:colon])
+        token = data[idx:colon]
+        if len(token) > 9 or not re.fullmatch(rb"(?:0|[1-9][0-9]*)", token):
+            raise ValueError("Invalid bencode string length")
+        length = int(token)
         start = colon + 1
         end = start + length
         if end > len(data):
@@ -92,7 +112,10 @@ def bdecode(data: bytes, idx: int = 0, depth: int = 0) -> tuple[Any, int]:
 
 def _is_global(ip: str) -> bool:
     try:
-        return ipaddress.ip_address(ip).is_global
+        address = ipaddress.ip_address(ip)
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            return False
+        return address.is_global and not address.is_multicast and not address.is_reserved
     except ValueError:
         return False
 
@@ -100,7 +123,7 @@ def _is_global(ip: str) -> bool:
 def parse_compact_nodes_v4(compact: bytes) -> list[tuple[str, int]]:
     """Parse BEP-5 IPv4 compact node info (26 bytes each)."""
     nodes: list[tuple[str, int]] = []
-    if len(compact) % NODE_V4 != 0:
+    if type(compact) is not bytes or len(compact) > MAX_DATAGRAM or len(compact) % NODE_V4 != 0:
         return nodes
     for off in range(0, len(compact), NODE_V4):
         try:
@@ -116,7 +139,7 @@ def parse_compact_nodes_v4(compact: bytes) -> list[tuple[str, int]]:
 def parse_compact_nodes_v6(compact: bytes) -> list[tuple[str, int]]:
     """Parse BEP-32 IPv6 compact node info (38 bytes each)."""
     nodes: list[tuple[str, int]] = []
-    if len(compact) % NODE_V6 != 0:
+    if type(compact) is not bytes or len(compact) > MAX_DATAGRAM or len(compact) % NODE_V6 != 0:
         return nodes
     for off in range(0, len(compact), NODE_V6):
         try:
@@ -132,7 +155,9 @@ def parse_compact_nodes_v6(compact: bytes) -> list[tuple[str, int]]:
 def parse_compact_peers(values: list[bytes]) -> list[str]:
     """Parse mixed IPv4 (6-byte) and IPv6 (18-byte) compact peer values."""
     peers: list[str] = []
-    for entry in values:
+    if not isinstance(values, (list, tuple)):
+        return peers
+    for entry in values[:MAX_COMPACT_PEERS]:
         if not isinstance(entry, bytes):
             continue
         try:
@@ -226,10 +251,14 @@ class MainlineDhtClient:
 
     def __init__(
         self,
-        service_port: int = 38901,
+        service_port: int = 39931,
         info_hash: bytes = BLACKCHPOK_NETWORK_INFO_HASH,
     ) -> None:
-        self.service_port = int(service_port)
+        if type(service_port) is not int or not 1 <= service_port <= 65535:
+            raise ValueError("Invalid service port")
+        if type(info_hash) is not bytes or len(info_hash) != 20:
+            raise ValueError("Invalid DHT info hash")
+        self.service_port = service_port
         self.info_hash = info_hash
         self.node_id = os.urandom(20)
 
@@ -281,8 +310,10 @@ class MainlineDhtClient:
                 )[:16]
                 if not batch:
                     break
-                frontier = []
+                frontier = [ep for ep in dict.fromkeys(frontier)
+                            if ep not in attempted and ep not in batch][:128]
                 pending: dict[tuple[tuple[str, int], bytes], bool] = {}
+                deadline = time.monotonic() + timeout
 
                 for ep in batch:
                     # Failed sends still consume this scan's attempt budget
@@ -302,13 +333,16 @@ class MainlineDhtClient:
                         }
                     )
                     try:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        sock.settimeout(remaining)
                         sock.sendto(query, ep)
                         queried.add(ep)
                         pending[(ep, tid)] = True
                     except OSError:
                         continue
 
-                deadline = time.monotonic() + timeout
                 packets = 0
                 while pending and packets < 128:
                     remaining = deadline - time.monotonic()
@@ -316,13 +350,14 @@ class MainlineDhtClient:
                         break
                     sock.settimeout(remaining)
                     try:
-                        pkt, addr = sock.recvfrom(4096)
+                        pkt, addr = sock.recvfrom(MAX_DATAGRAM + 1)
                     except socket.timeout:
                         break
                     except OSError:
                         break
                     packets += 1
-
+                    if len(pkt) > MAX_DATAGRAM:
+                        continue
                     try:
                         msg, end = bdecode(pkt)
                         norm = _normalize_addr(addr)
@@ -347,6 +382,8 @@ class MainlineDhtClient:
                         values = result.get(b"values")
                         if isinstance(values, list):
                             peers.update(parse_compact_peers(values[:128]))
+                            if len(peers) > 512:
+                                peers = set(sorted(peers)[:512])
 
                         # A family-specific socket cannot query the other
                         # family's candidates. Filter before the next bounded
@@ -369,9 +406,12 @@ class MainlineDhtClient:
                                 if ep not in attempted
                             )
 
+                        # Retain a bounded, deduplicated candidate frontier.
+                        frontier = list(dict.fromkeys(frontier))[:128]
                         token = result.get(b"token")
                         if (
                             announce is True
+                            and time.monotonic() < deadline
                             and isinstance(token, bytes)
                             and 0 < len(token) <= 256
                         ):
@@ -390,6 +430,7 @@ class MainlineDhtClient:
                                 }
                             )
                             try:
+                                sock.settimeout(max(0.001, deadline - time.monotonic()))
                                 sock.sendto(announce_msg, norm)
                             except OSError:
                                 pass
@@ -417,7 +458,8 @@ class MainlineDhtClient:
         """Discover untrusted candidates on both families. Only literal True announces a port."""
         if not 1 <= self.service_port <= 65535 or len(self.info_hash) != 20:
             raise ValueError("Invalid DHT parameters")
-        if not 0.1 <= timeout <= 10 or not 1 <= max_hops <= 8:
+        if (type(timeout) not in (int, float) or not 0.1 <= timeout <= 10
+                or type(max_hops) is not int or not 1 <= max_hops <= 8):
             raise ValueError("Invalid DHT scan bounds")
 
         v4 = self._scan_family(socket.AF_INET, timeout, max_hops, announce)

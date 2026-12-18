@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Reject invalid/deleted workspaces before selecting saved chats and check every participant.
 """Workspace identity and startup selection; no UI or model side effects."""
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ def startup_workspace(*, explicit="", saved="", chosen=False,
                 if folder == installed or installed in folder.parents:
                     return None
             return folder
-        except (OSError, ValueError, RuntimeError):
+        except (OSError, ValueError, RuntimeError, TypeError):
             return None
 
     if str(explicit or "").strip():
@@ -40,6 +42,15 @@ def startup_workspace(*, explicit="", saved="", chosen=False,
 
 def select_workspace_chat(store, workspace):
     """Select only a matching chat or an empty draft; never rebind history."""
+    # A deleted/invalid project cannot be used to reopen historical chat state.
+    try:
+        ready = bool(str(workspace or "").strip()) and Path(workspace).is_dir()
+    except (OSError, ValueError, RuntimeError, TypeError):
+        ready = False
+    if not ready:
+        if store.active_id:
+            store.set_active("")
+        return None
     active = store.active()
     if active is not None and same_folder(active.workspace, workspace):
         return active
@@ -57,7 +68,8 @@ def workspace_matches(bound, *paths) -> bool:
         return False
     try:
         return Path(bound).is_dir() and all(
-            str(path or "").strip() and same_folder(bound, str(path))
+            str(path or "").strip() and Path(path).is_dir()
+            and same_folder(bound, str(path))
             for path in paths)
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError, TypeError):
         return False

@@ -44,6 +44,43 @@ class MeshNetworkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse(data,now,manifest)
 
+    def test_replay_expiry_pruning_cannot_reopen_on_clock_rollback(self):
+        old, _ = seal(self.sender, network="testnet", manifest=D, recipient=self.b,
+                      kind="status", body=b"old", now=100)
+        new, _ = seal(self.sender, network="testnet", manifest=D, recipient=self.b,
+                      kind="status", body=b"new", now=200)
+        self.assertTrue(self.store.consume_nonce(old, 100))
+        self.assertTrue(self.store.consume_nonce(new, 200))
+        reopened = TransferStore(self.path, manifest=D, recipient=self.b)
+        self.assertFalse(reopened.consume_nonce(old, 101))
+        self.assertFalse(reopened.consume_nonce(new, 200))
+
+    def test_job_claim_cannot_reopen_after_pruning_and_rollback(self):
+        self.assertTrue(self.store.claim_job(D, 120, now=100))
+        self.assertTrue(self.store.claim_job("b"*64, 250, now=200))
+        reopened = TransferStore(self.path, manifest=D, recipient=self.b)
+        self.assertFalse(reopened.claim_job(D, 120, now=101))
+
+    def test_wire_rejects_scalar_and_mapping_trust(self):
+        _, raw = seal(self.sender, network="testnet", manifest=D, recipient=self.b,
+                      kind="status", body=b"hello", now=100)
+        for trust in (self.a, {self.a: True}, [self.a, "invalid"], []):
+            with self.subTest(trust=type(trust).__name__):
+                with self.assertRaises(ValueError):
+                    open_frame(raw, network="testnet", manifest=D, recipient=self.b,
+                               trusted_keys=trust, now=100)
+
+    def test_tiny_completed_artifacts_cannot_bypass_count_quota(self):
+        from unittest.mock import patch
+        from blackchpok_ide import codemesh_transfer
+        first, second = sha256(b"a").hexdigest(), sha256(b"b").hexdigest()
+        with patch.object(codemesh_transfer, "MAX_ARTIFACTS", 1):
+            self.store.begin(first, 1, authorized={first})
+            self.assertEqual(self.store.put(first, 0, b"a", first, authorized={first}), (1, True))
+            with self.assertRaises(ValueError):
+                self.store.begin(second, 1, authorized={second})
+            self.assertEqual(self.store.begin(first, 1, authorized={first}), 1)
+
     def test_resumable_transfer_exact_hash_and_scope(self):
         first,second = b"x"*MAX_CHUNK,b"tail"
         digest = sha256(first+second).hexdigest()
@@ -68,6 +105,92 @@ class MeshNetworkTests(unittest.TestCase):
         self.store = TransferStore(self.path,manifest=D,recipient=self.b)
         self.assertFalse(self.store.claim_job(D,200,now=101))
         self.assertFalse(self.store.claim_job(D,200,now=200))
+
+    def test_worker_clock_rollback_blocks_further_admission(self):
+        from blackchpok_ide.codemesh_worker import WorkerRoleAdapter
+        from blackchpok_ide.codemesh_execution import RemoteRequest
+        manifest = Manifest("testnet","job",D,D,D,
+            (PieceSpec("piece",D,(),GATES),),GROUP,100,1000)
+        store = TransferStore(Path(self.tmp.name)/"worker.db",
+                              manifest=manifest.digest,recipient=self.b)
+        body = b"synthetic input"
+        digest = sha256(body).hexdigest()
+        store.begin(digest,len(body),authorized={digest})
+        store.put(digest,0,body,digest,authorized={digest})
+        request = RemoteRequest(manifest.digest,"piece","attempt",D,"coder",self.b,D,
+                                (digest,),len(body),0,900)
+        now = [100.0]
+        adapter = WorkerRoleAdapter(manifest=manifest,store=store,identity=self.receiver,
+            granted_requests=(request.digest,),plans={},registry={},
+            coder=lambda req,blobs,stop: b"candidate",clock=lambda:now[0])
+        self.assertTrue(adapter.admit(request))
+        now[0] = 99.5
+        self.assertFalse(adapter.admit(request))
+        now[0] = 101
+        self.assertFalse(adapter.admit(request))
+
+    def test_worker_cancelled_before_admission_never_reads_inputs(self):
+        from unittest.mock import Mock
+        from blackchpok_ide.codemesh_worker import WorkerRoleAdapter
+        adapter = WorkerRoleAdapter.__new__(WorkerRoleAdapter)
+        adapter.admit = Mock(return_value=True)
+        adapter._read = Mock()
+        self.assertEqual(adapter.execute(None, lambda: True), b"")
+        adapter.admit.assert_not_called()
+        adapter._read.assert_not_called()
+
+    def test_background_publication_rechecks_withdrawn_consent(self):
+        from threading import Event
+        from unittest.mock import Mock
+        from blackchpok_ide.codemesh_background import BackgroundExecutor, Outcome
+        from blackchpok_ide.provider_admission import OwnerFirstAdmission
+        from blackchpok_ide.codemesh_execution import RemoteRequest
+        gate = OwnerFirstAdmission(idle_grace_s=0)
+        gate.configure(enabled=True,cancellation_verified=True)
+        gate.set_spare_capacity(True)
+        executor = BackgroundExecutor(gate,admit=lambda req:True,
+                                      execute=Mock(),clock=lambda:100)
+        request = RemoteRequest(D,"piece","attempt",D,"coder",self.b,D,(D,),1,0,200)
+        lease = gate.try_remote(1)
+        self.assertIsNotNone(lease)
+        try:
+            executor._cancel[request.digest] = Event()
+            executor._publish_candidate(request,request.digest,lease,b"candidate",lambda:False)
+            self.assertEqual(executor.state(request.digest),Outcome(request.digest,"canceled"))
+        finally:
+            gate.finish_remote(lease)
+
+    def test_completed_outcome_requires_nonempty_candidate(self):
+        from blackchpok_ide.codemesh_background import Outcome
+        with self.assertRaises(ValueError):
+            Outcome(D,"completed",b"")
+
+    def test_expired_disclosure_cannot_reopen_after_clock_rollback(self):
+        from blackchpok_ide.codemesh_execution import RemoteRequest
+        from blackchpok_ide.codemesh_privacy import BlobDisclosure, DisclosureGrant, DisclosurePolicy, RevocationStore
+        blob = BlobDisclosure.from_approved_bytes(b"synthetic",classification="synthetic")
+        request = RemoteRequest(D,"piece","attempt",D,"coder",self.b,D,
+                                (blob.digest,),blob.size,0,200)
+        grant = DisclosureGrant(request.digest,self.b,150,(blob,))
+        path = Path(self.tmp.name)/"consent.sqlite"
+        now = [100]
+        def policy():
+            return DisclosurePolicy(D,(grant,),clock=lambda:now[0],
+                                    revocations=RevocationStore(path,manifest=D))
+        first = policy()
+        self.assertEqual(first.authorize(request,recipient=self.b),grant)
+        now[0] = 160
+        with self.assertRaises(PermissionError):
+            first.authorize(request,recipient=self.b)
+        now[0] = 101
+        with self.assertRaises(PermissionError):
+            policy().authorize(request,recipient=self.b)
+
+    def test_consent_clock_rejects_boolean_and_nonfinite_values(self):
+        from blackchpok_ide.codemesh_privacy import _consent_clock
+        for value in (True, float("nan"), float("inf"), -1, "100"):
+            with self.assertRaises(ValueError):
+                _consent_clock(lambda:value)
 
     def test_dependency_impact_and_unknown_escalation(self):
         idx = DependencyIndex(D,D,True,(
@@ -210,6 +333,59 @@ class LoopbackTLSRegression(unittest.TestCase):
             with self.assertRaises(ConnectionError):
                 self.transport(port,identity=Ed25519PrivateKey.generate()).exchange("status",body)
             self.assertEqual(calls,[body])
+
+    def test_strict_hybrid_route_never_sends_body_after_downgrade(self):
+        from unittest.mock import patch
+        from blackchpok_ide.codemesh_protocol import canonical
+        body = canonical({"job": D})
+        store = TransferStore(self.path,manifest=D,recipient=self.b)
+        calls = []
+        # Synthetic policy fault injection over actual loopback TLS. This
+        # checks the placement of the guard, not a real PQ handshake.
+        with self.listening(store,lambda h,b: True,lambda h,b: calls.append(b) or b"ok") as port:
+            with patch("blackchpok_ide.codemesh_transport.require_hybrid_tls_context"), patch(
+                    "blackchpok_ide.codemesh_transport.require_hybrid_tls_socket",
+                    side_effect=PermissionError("synthetic downgrade")) as guard:
+                with self.assertRaises(PermissionError):
+                    self.transport(port,require_hybrid_tls=True).exchange("status",body)
+                guard.assert_called_once()
+        self.assertEqual(calls, [])
+
+    def test_client_refuses_mutated_tls_policy_before_connect(self):
+        import ssl
+        from unittest.mock import patch
+        from blackchpok_ide.codemesh_protocol import canonical
+        client = self.transport(443)
+        self.client_tls.check_hostname = False
+        self.client_tls.verify_mode = ssl.CERT_NONE
+        with patch("blackchpok_ide.codemesh_transport.HTTPSConnection") as connect:
+            with self.assertRaises(ValueError):
+                client.exchange("status", canonical({"job": D}))
+            connect.assert_not_called()
+
+    def test_client_exchange_deadline_rejects_late_reply(self):
+        from time import sleep, monotonic
+        from blackchpok_ide.codemesh_protocol import canonical
+        body = canonical({"job": D})
+        store = TransferStore(self.path, manifest=D, recipient=self.b)
+        calls = []
+        def dispatch(header, payload):
+            calls.append(payload)
+            sleep(0.8)
+            return b"late reply"
+        with self.listening(store, lambda h,b: b==body, dispatch) as port:
+            started = monotonic()
+            with self.assertRaises((OSError, TimeoutError)):
+                self.transport(port, timeout=0.25).exchange("status", body)
+            self.assertLess(monotonic() - started, 0.75)
+        # A client timeout does not authorize retry or imply remote rollback.
+        self.assertEqual(calls, [body])
+
+    def test_invalid_endpoint_control_characters_refused(self):
+        for host in ("127.0.0.1\n", "user@localhost", "localhost/path"):
+            with self.subTest(host=repr(host)):
+                with self.assertRaises(ValueError):
+                    self.transport(443, host=host)
 
     def test_slow_handshake_releases_listener(self):
         import socket

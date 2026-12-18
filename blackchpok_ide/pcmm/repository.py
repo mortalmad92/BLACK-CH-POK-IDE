@@ -1,3 +1,7 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-04/05 QA-01 serialized duplicate detection, revision history and content/vector edits.
+# Pass 111: atomic supersession and contradiction resolution; consolidated changes commit together.
+# Remaining: legacy graph repair, bounded large-store consolidation and full concurrency acceptance.
 """Сховище спогадів: запис, пошук, зв'язки, консолідація, відновлення.
 
 Рівень вище за :mod:`.store` (який відповідає лише за SQLite). Тут —
@@ -47,6 +51,9 @@ CONTRADICTION_THRESHOLD = 0.45
 #: Скільки підтверджень дає максимальну впевненість.
 MAX_CONFIRMATIONS = 5
 
+# Historical transcripts are evidence, not interchangeable factual claims.
+ARCHIVE_PREFIX = "Вивільнено з контексту"
+
 
 @dataclass
 class StoreOutcome:
@@ -80,8 +87,18 @@ class MemoryRepository:
     def save(self, memory: Memory, *, check_duplicates: bool = True,
              actor: str = "agent") -> StoreOutcome:
         """Зберегти спогад; повернути, чи це новий запис."""
+        # BEGIN IMMEDIATE fences the lookup and write across connections.
+        # Nested writes are savepoints, not independent commits.
+        with self.store.transaction():
+            return self._save(memory, check_duplicates=check_duplicates, actor=actor)
+
+    def _save(self, memory: Memory, *, check_duplicates: bool,
+              actor: str) -> StoreOutcome:
         if not memory.content.strip():
             raise StoreError("Порожній спогад зберігати немає сенсу.")
+        if (memory.source == "dream-web" or memory.task.startswith("dream-web:")
+                or memory.id.startswith("dream-web:")) and actor != "dream-web":
+            raise StoreError("Reserved Dream public metadata namespace")
         existing = None
         if check_duplicates:
             existing = self._find_duplicate(memory)
@@ -95,43 +112,51 @@ class MemoryRepository:
             "superseded_by, fingerprint, content_hash, embedding, embed_model, checksum"
         )
         placeholders = ",".join("?" * 22)
-        try:
-            with self.store.transaction() as conn:
-                conn.execute(
-                    f"INSERT INTO memories ({columns}) VALUES ({placeholders})",
-                    memory.to_row(),
-                )
-                conn.execute(
-                    "INSERT INTO memory_events (memory_id, action, detail, actor, at) "
-                    "VALUES (?,?,?,?,?)",
-                    (memory.id, "remember", memory.summary[:300], actor, time.time()),
-                )
-        except sqlite3.IntegrityError:
-            # Унікальність гарантує схема: навіть якщо перевірку дублікатів
-            # вимкнено явно, той самий зміст не ляже двома рядками.
-            found = self._find_duplicate(memory)
-            if found is None:
-                raise
-            LOG.debug("Дублікат перехоплено унікальним індексом: %s", found.id)
-            return self._confirm(found, memory, actor=actor)
+        with self.store.transaction() as conn:
+            conn.execute(
+                f"INSERT INTO memories ({columns}) VALUES ({placeholders})",
+                memory.to_row(),
+            )
+            conn.execute(
+                "INSERT INTO memory_events (memory_id, action, detail, actor, at) "
+                "VALUES (?,?,?,?,?)",
+                (memory.id, "remember", memory.summary[:300], actor, time.time()),
+            )
         for other in conflicts:
-            self.add_link(memory.id, other.id, "contradicts", 0.6, actor=actor,
-                          quiet=True)
+            if not self.add_link(memory.id, other.id, "contradicts", 0.6,
+                                 actor=actor, quiet=True):
+                raise StoreError("Failed to record memory contradiction link")
             self._record_contradiction(memory.id, other.id,
                                        "схожа тема, інший зміст")
         return StoreOutcome(memory=memory, created=True,
                             conflicts=[item.id for item in conflicts])
 
+    def find_exact_archive(self, memory: Memory) -> Memory | None:
+        """Idempotent archive replay is not independent factual confirmation."""
+        stamp = time.time()
+        row = self.store.one(
+            "SELECT * FROM memories WHERE content_hash = ? AND kind = 'task' "
+            "AND task = ? AND content = ? AND superseded_by = '' "
+            "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "ORDER BY created_at, id LIMIT 1",
+            (memory.content_hash, memory.task, memory.content, stamp, stamp))
+        return Memory.from_row(row) if row is not None else None
+
     def _find_duplicate(self, memory: Memory) -> Memory | None:
         """Знайти наявний спогад із тим самим змістом."""
         row = self.store.one(
-            "SELECT * FROM memories WHERE content_hash = ?", (memory.content_hash,))
+            "SELECT * FROM memories WHERE content_hash = ? AND kind = ? AND source != 'dream-web' "
+            "AND superseded_by = '' AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "ORDER BY created_at, id LIMIT 1",
+            (memory.content_hash, memory.kind, time.time(), time.time()))
         if row is not None:
             return Memory.from_row(row)
         # Лексемний відбиток ловить перефразування з тим самим набором слів.
         rows = self.store.query(
-            "SELECT * FROM memories WHERE fingerprint = ? AND kind = ? LIMIT 1",
-            (memory.fingerprint, memory.kind),
+            "SELECT * FROM memories WHERE fingerprint = ? AND kind = ? AND source != 'dream-web' "
+            "AND superseded_by = '' AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "ORDER BY created_at, id LIMIT 1",
+            (memory.fingerprint, memory.kind, time.time(), time.time()),
         )
         return Memory.from_row(rows[0]) if rows else None
 
@@ -225,7 +250,9 @@ class MemoryRepository:
             clauses.append("task = ?")
             params.append(task)
         if active_only:
-            clauses.append("superseded_by = ''")
+            stamp = time.time()
+            clauses.append("superseded_by = '' AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?)")
+            params.extend([stamp, stamp])
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.extend([max(1, min(limit, 500)), max(0, offset)])
         rows = self.store.query(
@@ -243,42 +270,45 @@ class MemoryRepository:
 
     def by_files(self, files: Iterable[str], *, limit: int = 30) -> list[Memory]:
         """Спогади, прив'язані до конкретних файлів (для префетчу)."""
-        wanted = [item for item in {str(path) for path in files} if item]
+        wanted = sorted({path for path in files if isinstance(path, str) and path})[:20]
         if not wanted:
             return []
-        found: list[Memory] = []
-        seen: set[str] = set()
-        # SQLite не вміє шукати в JSON-масиві без розширення, тому
-        # використовуємо LIKE по серіалізованому полю — воно коротке.
-        for path in wanted[:20]:
-            rows = self.store.query(
-                "SELECT * FROM memories WHERE files LIKE ? AND superseded_by = '' "
-                "ORDER BY updated_at DESC LIMIT ?",
-                (f'%"{path}"%', limit),
-            )
-            for row in rows:
-                memory = Memory.from_row(row)
-                if memory.id in seen:
-                    continue
-                seen.add(memory.id)
-                found.append(memory)
-        found.sort(key=lambda item: item.updated_at, reverse=True)
-        return found[:limit]
+        limit = max(1, min(500, int(limit)))
+        stamp = time.time()
+        marks = ",".join("?" for _ in wanted)
+        # Exact JSON string membership, not LIKE wildcard matching.
+        # CASE protects json_each from malformed legacy rows.
+        rows = self.store.query(
+            "SELECT * FROM memories AS m WHERE superseded_by = '' "
+            "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(m.files) "
+            "THEN CASE WHEN json_type(m.files) = 'array' THEN m.files ELSE '[]' END "
+            "ELSE '[]' END) AS f WHERE f.type = 'text' AND f.value IN (" + marks + ")) "
+            "ORDER BY updated_at DESC, id LIMIT ?",
+            [stamp, stamp, *wanted, limit])
+        return [Memory.from_row(row) for row in rows]
 
     # ── оновлення ─────────────────────────────────────────────────────────
     def update(self, memory_id: str, *, content: str = "", confidence: float | None = None,
                reason: str = "", actor: str = "agent") -> Memory | None:
         """Оновити зміст спогаду, зберігши попередню версію."""
-        memory = self.get(memory_id)
-        if memory is None:
-            return None
         with self.store.transaction() as conn:
+            memory = self.get(memory_id)
+            if memory is None:
+                return None
+            if memory.source == "dream-web" and actor != "dream-web":
+                return None
             conn.execute(
                 "INSERT INTO memory_versions (memory_id, content, confidence, at, reason) "
                 "VALUES (?,?,?,?,?)",
                 (memory.id, memory.content, memory.confidence, time.time(), reason),
             )
-            if content.strip():
+            if content.strip() and content != memory.content:
+                # Automatic associations describe the previous content only.
+                conn.execute("DELETE FROM memory_links WHERE relation = 'dream_related' "
+                             "AND (src = ? OR dst = ?)", (memory.id, memory.id))
+                memory.embedding = []
+                memory.embed_model = ""
                 memory.content = content
                 memory.summary = make_summary(content)
                 memory.content_hash = content_hash(content)
@@ -288,9 +318,12 @@ class MemoryRepository:
             memory.updated_at = time.time()
             conn.execute(
                 "UPDATE memories SET content = ?, summary = ?, content_hash = ?, "
-                "fingerprint = ?, confidence = ?, updated_at = ? WHERE id = ?",
+                "fingerprint = ?, confidence = ?, updated_at = ?, "
+                "embedding = CASE WHEN content = ? THEN embedding ELSE '' END, "
+                "embed_model = CASE WHEN content = ? THEN embed_model ELSE '' END WHERE id = ?",
                 (memory.content, memory.summary, memory.content_hash,
-                 memory.fingerprint, memory.confidence, memory.updated_at, memory.id),
+                 memory.fingerprint, memory.confidence, memory.updated_at,
+                 memory.content, memory.content, memory.id),
             )
             conn.execute(
                 "INSERT INTO memory_events (memory_id, action, detail, actor, at) "
@@ -301,22 +334,31 @@ class MemoryRepository:
 
     def supersede(self, old_id: str, new_id: str, *, reason: str = "",
                   actor: str = "agent") -> bool:
-        """Позначити старий спогад заміненим новим (без видалення)."""
+        """Replace an active record with another active record atomically."""
+        if not old_id or not new_id or old_id == new_id:
+            return False
         now = time.time()
         with self.store.transaction() as conn:
-            cursor = conn.execute(
+            old, new = self.get(old_id), self.get(new_id)
+            if old is None or new is None or not new.is_active:
+                return False
+            if old.source == "dream-web" or new.source == "dream-web":
+                return False
+            if old.superseded_by or not old.is_active:
+                return False
+            conn.execute(
                 "UPDATE memories SET superseded_by = ?, valid_to = ?, updated_at = ? "
                 "WHERE id = ?",
                 (new_id, now, now, old_id),
             )
-            if cursor.rowcount == 0:
-                return False
+            if not self.add_link(old_id, new_id, "supersedes", 0.9,
+                                 actor=actor, quiet=True):
+                raise StoreError("Failed to record supersession link")
             conn.execute(
                 "INSERT INTO memory_events (memory_id, action, detail, actor, at) "
                 "VALUES (?,?,?,?,?)",
                 (old_id, "supersede", f"{new_id}: {reason}"[:300], actor, now),
             )
-        self.add_link(old_id, new_id, "supersedes", 0.9, actor=actor, quiet=True)
         return True
 
     def forget(self, memory_id: str, *, confirm: bool = False,
@@ -325,10 +367,10 @@ class MemoryRepository:
         if not confirm:
             LOG.info("Видалення %s без підтвердження — скасовано", memory_id)
             return False
-        memory = self.get(memory_id)
-        if memory is None:
-            return False
         with self.store.transaction() as conn:
+            memory = self.get(memory_id)
+            if memory is None:
+                return False
             conn.execute(
                 "INSERT INTO memory_versions (memory_id, content, confidence, at, reason) "
                 "VALUES (?,?,?,?,?)",
@@ -343,6 +385,10 @@ class MemoryRepository:
                  weight: float = 0.5, *, actor: str = "agent",
                  quiet: bool = False) -> bool:
         if not src or not dst or src == dst:
+            return False
+        # Tentative Dream associations are produced only by the bounded
+        # internal maintenance pass, not an agent-supplied relation label.
+        if relation == "dream_related":
             return False
         relation = relation if relation in RELATIONS else "related"
         weight = max(0.0, min(1.0, float(weight)))
@@ -421,6 +467,7 @@ class MemoryRepository:
         """Кандидати на конфлікт: схожа тема, інший зміст."""
         rows = self.store.query(
             "SELECT * FROM memories WHERE kind = ? AND superseded_by = '' "
+            "AND source != 'dream-web' "
             "ORDER BY updated_at DESC LIMIT ?",
             (memory.kind, limit),
         )
@@ -458,26 +505,29 @@ class MemoryRepository:
 
     def resolve_contradiction(self, contradiction_id: int, *, keep: str,
                               resolution: str = "", actor: str = "user") -> bool:
-        """Вирішити конфлікт: ``keep`` — id спогаду, який лишається істинним."""
-        row = self.store.one("SELECT * FROM contradictions WHERE id = ?",
-                             (contradiction_id,))
-        if row is None:
-            return False
-        left, right = str(row["left_id"]), str(row["right_id"])
-        loser = right if keep == left else left
-        winner = keep if keep in (left, right) else left
+        """Resolve once, only for an explicitly selected active participant."""
         with self.store.transaction() as conn:
+            row = self.store.one("SELECT * FROM contradictions WHERE id = ?",
+                                 (contradiction_id,))
+            if row is None or row["resolved"]:
+                return False
+            left, right = str(row["left_id"]), str(row["right_id"])
+            if keep not in (left, right) or left == right:
+                return False
+            loser = right if keep == left else left
+            winner = self.get(keep)
+            if winner is None or not winner.is_active:
+                return False
+            if not self.supersede(loser, keep, reason=resolution or "вирішено конфлікт",
+                                  actor=actor):
+                return False
+            if self.update(keep, confidence=min(1.0, winner.confidence + 0.15),
+                           reason="вирішено на користь цього факту", actor=actor) is None:
+                raise StoreError("Contradiction winner disappeared")
             conn.execute(
                 "UPDATE contradictions SET resolved = 1, resolution = ? WHERE id = ?",
-                (resolution or f"лишено {winner}", contradiction_id),
+                (resolution or f"лишено {keep}", contradiction_id),
             )
-        self.supersede(loser, winner, reason=resolution or "вирішено конфлікт",
-                       actor=actor)
-        # Переможець стає впевненішим: конфлікт вирішено на його користь.
-        memory = self.get(winner)
-        if memory is not None:
-            self.update(winner, confidence=min(1.0, memory.confidence + 0.15),
-                        reason="вирішено на користь цього факту", actor=actor)
         return True
 
     def consolidate(self, *, dry_run: bool = False, actor: str = "system") -> dict[str, Any]:
@@ -486,11 +536,23 @@ class MemoryRepository:
         нічого не видаляється: дублікати зливаються у найстаріший запис
         (він стає «канонічним»), решта позначається заміненими.
         """
+        # Serialize the complete plan and publication, including nested writes.
+        # A dry run remains non-mutating.
+        with self.store.transaction():
+            return self._consolidate(dry_run=dry_run, actor=actor)
+
+    def _consolidate(self, *, dry_run: bool, actor: str) -> dict[str, Any]:
         report: dict[str, Any] = {
             "merged": [], "superseded": [], "contradictions": 0, "dry_run": dry_run,
         }
+        # Do not load or compare archived conversation fragments during
+        # factual consolidation. Their exact order and provenance must survive.
         rows = self.store.query(
-            "SELECT * FROM memories WHERE superseded_by = '' ORDER BY created_at ASC")
+            "SELECT * FROM memories WHERE superseded_by = '' "
+            "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "AND substr(content, 1, ?) != ? AND source != 'dream-web' "
+            "ORDER BY created_at ASC, id ASC",
+            (time.time(), time.time(), len(ARCHIVE_PREFIX), ARCHIVE_PREFIX))
         memories = [Memory.from_row(row) for row in rows]
         canonical: dict[str, Memory] = {}
         for memory in memories:
@@ -513,11 +575,19 @@ class MemoryRepository:
             if not dry_run:
                 merged = merge_contents([twin, memory])
                 if merged and merged != twin.content:
-                    self.update(twin.id, content=merged,
-                                confidence=min(1.0, max(twin.confidence,
-                                                        memory.confidence) + 0.05),
-                                reason="консолідація дублікатів", actor=actor)
-                self.supersede(memory.id, twin.id, reason="дублікат", actor=actor)
+                    updated = self.update(twin.id, content=merged,
+                                          confidence=min(1.0, max(twin.confidence,
+                                                                  memory.confidence) + 0.05),
+                                          reason="консолідація дублікатів", actor=actor)
+                    if updated is None:
+                        raise StoreError("Canonical memory disappeared")
+                    # Subsequent merges must use the updated canonical content.
+                    for canonical_key, candidate in canonical.items():
+                        if candidate.id == twin.id:
+                            canonical[canonical_key] = updated
+                    twin = updated
+                if not self.supersede(memory.id, twin.id, reason="дублікат", actor=actor):
+                    raise StoreError("Failed to supersede duplicate")
                 report["superseded"].append(memory.id)
 
         # Суперечності шукаємо лише серед активних і лише серед тих самих типів.
@@ -530,8 +600,9 @@ class MemoryRepository:
                     if contradiction_score(left.content, right.content) >= CONTRADICTION_THRESHOLD:
                         report["contradictions"] += 1
                         if not dry_run:
-                            self.add_link(left.id, right.id, "contradicts", 0.6,
-                                          actor=actor, quiet=True)
+                            if not self.add_link(left.id, right.id, "contradicts", 0.6,
+                                                 actor=actor, quiet=True):
+                                raise StoreError("Failed to record consolidation conflict")
                             self._record_contradiction(
                                 left.id, right.id, "схожа тема, інший зміст")
         return report
@@ -547,18 +618,19 @@ class MemoryRepository:
 
     def feedback(self, memory_id: str, *, useful: bool, note: str = "") -> bool:
         """Зворотний зв'язок: спогад був корисний чи ні."""
-        memory = self.get(memory_id)
-        if memory is None:
-            return False
         delta = 0.08 if useful else -0.12
         with self.store.transaction() as conn:
+            memory = self.get(memory_id)
+            if memory is None or memory.source == "dream-web":
+                return False
             conn.execute(
                 "INSERT INTO feedback (memory_id, useful, note, at) VALUES (?,?,?,?)",
                 (memory_id, 1 if useful else 0, note[:500], time.time()),
             )
-        self.update(memory_id, confidence=max(0.05, min(1.0,
-                                                        memory.confidence + delta)),
-                    reason="зворотний зв'язок", actor="user")
+            if self.update(memory_id, confidence=max(0.05, min(1.0,
+                                                             memory.confidence + delta)),
+                           reason="зворотний зв'язок", actor="user") is None:
+                raise StoreError("Memory disappeared during feedback")
         return True
 
     def versions(self, memory_id: str) -> list[dict[str, Any]]:

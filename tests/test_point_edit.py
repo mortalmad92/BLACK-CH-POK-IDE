@@ -1,0 +1,348 @@
+"""Offline byte-level regression fixtures."""
+import unittest
+from blackchpok_ide import point_edit as pe
+
+
+class PointEditTests(unittest.TestCase):
+    def test_preserves_1999_other_lines_and_bom(self):
+        base = pe.BOM + b"".join(
+            f"line {i}\r\n".encode() if i % 2 else f"line {i}\n".encode()
+            for i in range(1, 2001))
+        left, right, replacement = pe.line_change(base, 1000, 1000, "changed")
+        result = pe.apply_changes(base, [(left, right, replacement)])
+        self.assertEqual(result, base[:left] + b"changed\n" + base[right:])
+        self.assertEqual(result.count(b"\n"), 2000)
+
+    def test_preserves_last_line_without_terminator_and_mixed_outside(self):
+        base = b"a\r\nb\nc"
+        change = pe.line_change(base, 3, 3, "new\nsecond\n")
+        self.assertEqual(pe.apply_changes(base, [change]), b"a\r\nb\nnew\nsecond")
+        change = pe.line_change(base, 2, 2, "")
+        self.assertEqual(pe.apply_changes(base, [change]), b"a\r\nc")
+
+    def test_last_unterminated_line_uses_preceding_style(self):
+        for eol in (b"\r\n", b"\r", b"\n"):
+            with self.subTest(eol=eol):
+                base = b"first" + eol + b"last"
+                change = pe.line_change(base, 2, 2, "new\nsecond\n")
+                self.assertEqual(pe.apply_changes(base, [change]),
+                                 b"first" + eol + b"new" + eol + b"second")
+
+    def test_exact_multiline_replacement_uses_each_local_line_style(self):
+        base = b"x\r\nx\rx\nx"
+        changes = pe.exact_changes(base, "x", "a\nb", replace_all=True)
+        self.assertEqual(pe.apply_changes(base, changes),
+                         b"a\r\nb\r\na\rb\ra\nb\na\nb")
+
+    def test_exact_match_with_crlf_and_unicode(self):
+        base = "a\r\nстарий\r\nтекст\r\nz".encode()
+        changes = pe.exact_changes(base, "старий\nтекст", "новий\nкод")
+        self.assertEqual(pe.apply_changes(base, changes), "a\r\nновий\r\nкод\r\nz".encode())
+
+    def test_refuses_ambiguous_stale_binary_and_invalid_boundaries(self):
+        for fn in (
+                lambda: pe.exact_changes(b"x\nx", "x", "y"),
+                lambda: pe.exact_changes(b"x", "not present", "y"),
+                lambda: pe.line_change(b"x", 1, 2, "y"),
+                lambda: pe.line_change(b"x\0", 1, 1, "y"),
+                lambda: pe.apply_changes("ї".encode(), [(1, 2, b"x")]),
+                lambda: pe.apply_changes(pe.BOM + b"x", [(0, 3, b"")])):
+            with self.subTest(fn=fn), self.assertRaises(ValueError):
+                fn()
+
+    def test_multiple_exact_matches_require_explicit_permission(self):
+        base = b"x\r\nx\nz"
+        changes = pe.exact_changes(base, "x", "y", replace_all=True)
+        self.assertEqual(pe.apply_changes(base, changes), b"y\r\ny\nz")
+
+
+    def test_exact_match_cannot_split_one_crlf_into_two_lines(self):
+        with self.assertRaises(ValueError):
+            pe.exact_changes(b"a\r\nb", "\n\n", "x")
+        with self.assertRaises(ValueError):
+            pe.apply_changes(b"a\r\nb", [(2, 3, b"")])
+
+    def test_line_span_contract_exhaustive_mixed_newlines_and_unicode(self):
+        from itertools import product
+        for bom in (b"", pe.BOM):
+            for count in range(1, 5):
+                for ends in product((b"\n", b"\r\n", b"\r"), repeat=count):
+                    for unterminated in (False, True):
+                        # Nonempty bodies prevent adjacent CR and LF from
+                        # merging into a single terminator in this oracle.
+                        bodies = ["ї", "z", "🧩", "last"][:count]
+                        lines = [body.encode("utf-8") + end
+                                 for body, end in zip(bodies, ends)]
+                        if unterminated:
+                            lines[-1] = bodies[-1].encode("utf-8")
+                        base = bom + b"".join(lines)
+                        for start in range(1, count + 1):
+                            for end in range(start, count + 1):
+                                left, right = pe.line_span(base, start, end)
+                                self.assertEqual(left, len(bom) + sum(map(len, lines[:start - 1])))
+                                self.assertEqual(base[left:right], b"".join(lines[start - 1:end]))
+        for base, start, end in ((b"", 1, 1), (pe.BOM, 1, 1), (b"x\n", 2, 2),
+                                 (b"x", True, 1), (b"x", 1, False),
+                                 (b"x\0", 1, 1), (b"\xff", 1, 1),
+                                 (b"x", 0, 1), (b"x", 2, 1)):
+            with self.subTest(base=base, start=start, end=end), self.assertRaises(ValueError):
+                pe.line_span(base, start, end)
+
+    def test_normalized_replacement_must_fit_actual_patch_bound(self):
+        value = "x\n" * (pe.MAX_REPLACEMENT // 2)
+        with self.assertRaisesRegex(ValueError, "Invalid bounded text bytes"):
+            pe.line_change(b"old\r\n", 1, 1, value)
+        with self.assertRaisesRegex(ValueError, "Invalid bounded text bytes"):
+            pe.exact_changes(b"old\r\n", "old", value)
+        exact = "x" * (pe.MAX_REPLACEMENT - 2)
+        change = pe.line_change(b"old\r\n", 1, 1, exact)
+        self.assertEqual(len(change[2]), pe.MAX_REPLACEMENT)
+        self.assertEqual(pe.apply_changes(b"old\r\n", [change]), exact.encode() + b"\r\n")
+
+    def test_final_file_size_checked_before_publication(self):
+        base = b"x" * (pe.MAX_FILE - 2) + b"\ny"
+        self.assertEqual(len(base), pe.MAX_FILE)
+        with self.assertRaisesRegex(ValueError, "Edited file exceeds size limit"):
+            pe.line_change(base, 2, 2, "yy")
+        with self.assertRaisesRegex(ValueError, "Edited file exceeds size limit"):
+            pe.apply_changes(base, [(len(base) - 1, len(base), b"yy")])
+        # The final size, not a transient intermediate increase, is decisive.
+        self.assertEqual(pe.apply_changes(base, [(0, 1, b"xx"),
+                                               (len(base) - 1, len(base), b"")]),
+                         b"x" + base[:-1])
+
+    def test_append_keeps_original_bytes_and_uses_last_line_style(self):
+        base = pe.BOM + b"a\nb\r\nc"
+        self.assertEqual(pe.append_text(base, "d\ne"), base + b"\r\nd\r\ne\r\n")
+        self.assertEqual(pe.append_text(pe.BOM, "x"), pe.BOM + b"x\n")
+
+
+    def test_append_normalized_payload_bound(self):
+        base = b"old\r\n"
+        with self.assertRaisesRegex(ValueError, "Invalid bounded text bytes"):
+            pe.append_text(base, "x\n" * (pe.MAX_REPLACEMENT // 2))
+        exact = "x" * (pe.MAX_REPLACEMENT - 2) + "\n"
+        self.assertEqual(pe.append_text(base, exact),
+                         base + b"x" * (pe.MAX_REPLACEMENT - 2) + b"\r\n")
+        # Implicit final newline does not reduce the caller's payload limit.
+        self.assertEqual(pe.append_text(b"", "x" * pe.MAX_REPLACEMENT),
+                         b"x" * pe.MAX_REPLACEMENT + b"\n")
+
+    def test_append_last_terminator_matches_reference(self):
+        import re
+        from itertools import product
+
+        eol = re.compile(rb"\r\n|\r|\n")
+        for size in range(6):
+            for symbols in product((b"x", b"\r", b"\n", "ї".encode()), repeat=size):
+                for bom in (b"", pe.BOM):
+                    base = bom + b"".join(symbols)
+                    matches = eol.findall(base)
+                    style = matches[-1] if matches else b"\n"
+                    separator = (style if base not in (b"", pe.BOM)
+                                 and not base.endswith((b"\r", b"\n")) else b"")
+                    expected = base + separator + b"a" + style + b"b" + style
+                    self.assertEqual(pe.append_text(base, "a\nb"), expected)
+
+    def test_native_response_capacity_and_public_types(self):
+        # The native path is exercised by the adapter test runner. The same
+        # assertions also protect the Python oracle in ordinary CI.
+        base = pe.BOM + b"x\r\nx\n"
+        self.assertIs(type(pe.line_span(base, 1, 1)), tuple)
+        self.assertIs(type(pe.line_change(base, 1, 1, "x")), tuple)
+        changes = pe.exact_changes(base, "x", "", replace_all=True)
+        self.assertIs(type(changes), tuple)
+        self.assertEqual(pe.apply_changes(base, changes), pe.BOM + b"\r\n\n")
+        self.assertEqual(pe.apply_changes(b"x", [(0, 1, b"")]), b"")
+        self.assertEqual(pe.append_text(b"x", "y"), b"x\ny\n")
+        for fn in (
+            lambda: pe.line_span(b"x", 2**80, 2**80),
+            lambda: pe.line_span(b"x", True, 1),
+            lambda: pe.line_change(b"x", 1, 1, b"y"),
+            lambda: pe.exact_changes(b"x", "x", "y", replace_all=1),
+            lambda: pe.append_text(b"x", "\ud800"),
+            lambda: pe.apply_changes(b"x", [(False, 1, b"y")]),
+        ):
+            with self.subTest(fn=fn), self.assertRaises(ValueError):
+                fn()
+
+    def test_append_projected_file_bound(self):
+        base = b"x" * (pe.MAX_FILE - 3)
+        self.assertEqual(pe.append_text(base, "y"), base + b"\ny\n")
+        with self.assertRaisesRegex(ValueError, "Edited file exceeds size limit"):
+            pe.append_text(base, "yy")
+        full = b"x" * (pe.MAX_FILE - 2) + b"\r\n"
+        with self.assertRaisesRegex(ValueError, "Edited file exceeds size limit"):
+            pe.append_text(full, "y")
+
+def benchmark_point_edit():
+    """Reproducible public-API benchmark; deliberately outside unit test timing."""
+    import hashlib, json, math, platform, statistics, sys, time, tracemalloc
+    from blackchpok_ide import point_edit as pe
+
+    # Synthetic fixtures only; inputs and expected results are built outside timing.
+    row = b"const value = 1234567890; // x\r\n"
+    needle = b"needle\r\nfinish\r\n"
+    results = []
+    for count in (2000, 250000):
+        base = pe.BOM + row * count + needle
+        prefix = pe.BOM + row * count
+        patch = [(len(pe.BOM) + i * len(row), len(pe.BOM) + i * len(row) + 1, b"C")
+                 for i in range(256)]
+        cases = (
+            ("append", lambda: pe.append_text(base, "new\nlast"), base + b"new\r\nlast\r\n"),
+            ("line_edit_apply", lambda: pe.apply_changes(base, [pe.line_change(base, count + 1, count + 2, "new\nlast")]), prefix + b"new\r\nlast\r\n"),
+            ("exact_edit_apply", lambda: pe.apply_changes(base, pe.exact_changes(base, "needle\nfinish", "new\nlast")), prefix + b"new\r\nlast\r\n"),
+            ("apply_256", lambda: pe.apply_changes(base, patch), pe.BOM + (b"C" + row[1:]) * 256 + row * (count - 256) + needle),
+        )
+        for name, call, expected in cases:
+            expected_sha = hashlib.sha256(expected).hexdigest()
+            for _ in range(2):
+                if call() != expected:
+                    raise AssertionError(name + ": warmup mismatch")
+            wall, cpu = [], []
+            for _ in range(21):
+                start_cpu = time.process_time_ns()
+                start_wall = time.perf_counter_ns()
+                actual = call()
+                wall.append(time.perf_counter_ns() - start_wall)
+                cpu.append(time.process_time_ns() - start_cpu)
+                if actual != expected:
+                    raise AssertionError(name + ": timed output mismatch")
+                del actual
+            tracemalloc.start()
+            try:
+                actual = call()
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            if actual != expected:
+                raise AssertionError(name + ": allocation sample mismatch")
+            del actual
+            results.append({"case": name, "input_bytes": len(base), "input_sha256": hashlib.sha256(base).hexdigest(),
+                            "output_sha256": expected_sha, "samples": 21, "warmups": 2,
+                            "wall_ns": wall, "cpu_ns": cpu, "wall_p50_ns": statistics.median(wall),
+                            "wall_p95_ns": sorted(wall)[math.ceil(0.95 * len(wall)) - 1],
+                            "cpu_p50_ns": statistics.median(cpu), "python_traced_peak_bytes": peak})
+    print(json.dumps({"schema": 1, "platform": platform.platform(), "machine": platform.machine(),
+                      "python": sys.version, "note": "Python traced peak excludes native heap/RSS/VRAM; no timing pass threshold on shared CI.",
+                      "results": results}, sort_keys=True))
+
+
+def write_rust_oracle(path):
+    """Synthetic Python reference fixtures for the isolated Rust candidate."""
+    from itertools import product
+    from pathlib import Path
+
+    rows = []
+    def changes_text(changes):
+        return ",".join(f"{a}:{b}:{raw.hex()}" for a, b, raw in changes)
+
+    def emit(op, base, args, call, encode):
+        try:
+            expected = encode(call())
+        except (ValueError, UnicodeError):
+            expected = "!"
+        rows.append("\t".join([op, base.hex(), *args, expected]))
+
+    def span_text(pair):
+        return f"{pair[0]}:{pair[1]}"
+
+    def hex_text(value):
+        return value.encode("utf-8").hex()
+
+    for size in range(4):
+        for symbols in product((b"a", b"\r", b"\n", "ї".encode()), repeat=size):
+            for bom in (b"", pe.BOM):
+                base = bom + b"".join(symbols)
+                for start, end in ((0, 1), (1, 1), (1, 2), (2, 2), (3, 1)):
+                    emit("span", base, [str(start), str(end)],
+                         lambda: pe.line_span(base, start, end), span_text)
+                    for value in ("", "new\nlast\n", "ї\r"):
+                        emit("line", base, [str(start), str(end), hex_text(value)],
+                             lambda: pe.line_change(base, start, end, value),
+                             lambda change: changes_text([change]))
+                for value in ("", " \t", "x", "x\r\ny", "ї\n"):
+                    emit("append", base, [hex_text(value)],
+                         lambda: pe.append_text(base, value), bytes.hex)
+                for old in ("", "a", "aa", "\n", "\n\n", "a\n", "ї"):
+                    for all_matches in (False, True):
+                        value = "x\ny"
+                        emit("exact", base, [hex_text(old), hex_text(value), str(int(all_matches))],
+                             lambda: pe.exact_changes(base, old, value, replace_all=all_matches),
+                             changes_text)
+                for changes in ([], [(0, 1, b"x")], [(1, 2, b"")],
+                                [(0, len(base), b"y")], [(0, 1, b"x"), (0, 1, b"y")]):
+                    emit("apply", base, [changes_text(changes)],
+                         lambda: pe.apply_changes(base, changes), bytes.hex)
+
+    for base in (b"\xff", b"x\0", b"a\r\nb"):
+        emit("span", base, ["1", "1"], lambda: pe.line_span(base, 1, 1), span_text)
+        emit("append", base, ["78"], lambda: pe.append_text(base, "x"), bytes.hex)
+        emit("apply", base, ["2:3:"], lambda: pe.apply_changes(base, [(2, 3, b"")]), bytes.hex)
+    Path(path).write_text("\n".join(rows) + "\n", encoding="ascii")
+    print(f"Python oracle cases: {len(rows)}")
+
+
+def run_rust_adapter_checks(*, benchmark=False):
+    """Run the same public API tests through the explicitly selected native ABI."""
+    import contextlib
+    import hashlib
+    import io
+    import json
+    import platform
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    assert pe.runtime_backend() == "python", "fresh process required"
+    name = ("blackchpok_point_edit.dll" if sys.platform == "win32" else
+            "libblackchpok_point_edit.dylib" if sys.platform == "darwin" else
+            "libblackchpok_point_edit.so")
+    artifact = (Path(__file__).resolve().parents[1] / "target" / "release" / name).resolve(strict=True)
+    with artifact.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    print(f"Trusted local build candidate: {name}; SHA-256: {digest}")
+    with tempfile.TemporaryDirectory() as directory:
+        before, after = (Path(directory) / n for n in ("python.tsv", "rust.tsv"))
+        write_rust_oracle(before)
+        if benchmark:
+            python_output = io.StringIO()
+            with contextlib.redirect_stdout(python_output):
+                benchmark_point_edit()
+        # A bad digest must not change the active backend.
+        with unittest.TestCase().assertRaisesRegex(ValueError, "digest mismatch"):
+            pe.enable_rust_candidate(artifact, "!" * 64)
+        assert pe.runtime_backend() == "python"
+        pe.enable_rust_candidate(artifact, digest)
+        assert pe.runtime_backend() == "rust"
+        print("Point Edit public API backend: Rust (explicit test process)")
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(PointEditTests)
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        if not result.wasSuccessful() or result.skipped:
+            raise SystemExit(1)
+        write_rust_oracle(after)
+        if before.read_bytes() != after.read_bytes():
+            raise AssertionError("Native public API oracle differs")
+        print(f"Public API differential cases: {len(before.read_bytes().splitlines())}")
+        if benchmark:
+            rust_output = io.StringIO()
+            with contextlib.redirect_stdout(rust_output):
+                benchmark_point_edit()
+            old, new = json.loads(python_output.getvalue()), json.loads(rust_output.getvalue())
+            comparisons = []
+            for left, right in zip(old["results"], new["results"], strict=True):
+                for key in ("case", "input_bytes", "input_sha256", "output_sha256"):
+                    assert left[key] == right[key], key
+                comparisons.append({"case": left["case"], "input_bytes": left["input_bytes"],
+                                    "python_p50_ms": left["wall_p50_ns"] / 1e6,
+                                    "rust_p50_ms": right["wall_p50_ns"] / 1e6,
+                                    "speedup": left["wall_p50_ns"] / right["wall_p50_ns"],
+                                    "python_p95_ms": left["wall_p95_ns"] / 1e6,
+                                    "rust_p95_ms": right["wall_p95_ns"] / 1e6})
+            print(json.dumps({"platform": platform.platform(), "artifact_sha256": digest,
+                              "comparisons": comparisons, "python": old, "rust": new}, sort_keys=True))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-04 active memory validity interval, preserve zero confidence and malformed JSON containment.
+# Remaining: full persisted model validation and semantic duplicate policy.
 """Модель спогаду PCMM: типи, provenance, впевненість, зв'язки.
 
 Один спогад — це не «шматок тексту», а твердження з ІСТОРІЄЮ:
@@ -68,6 +71,7 @@ RELATIONS = (
     "contradicts", # A суперечить B
     "supersedes",  # A замінює B
     "related",     # просто пов'язано
+    "dream_related",  # tentative local association, not a verified fact
     "part_of",     # A — частина B
 )
 
@@ -181,7 +185,9 @@ class Memory:
     @property
     def is_active(self) -> bool:
         """Факт діє зараз (не застарілий і не замінений)."""
-        return not self.superseded_by and (not self.valid_to or self.valid_to > now())
+        stamp = now()
+        return (not self.superseded_by and self.valid_from <= stamp
+                and (not self.valid_to or self.valid_to > stamp))
 
     @property
     def age_days(self) -> float:
@@ -236,7 +242,7 @@ class Memory:
                 return []
             try:
                 parsed = json.loads(value)
-            except (json.JSONDecodeError, TypeError):
+            except (json.JSONDecodeError, TypeError, RecursionError):
                 return []
             return parsed if isinstance(parsed, list) else []
 
@@ -247,7 +253,7 @@ class Memory:
             summary=str(row["summary"] or ""),
             source=str(row["source"] or ""),
             provenance=str(row["provenance"] or ""),
-            confidence=float(row["confidence"] or 0.5),
+            confidence=float(row["confidence"] if row["confidence"] is not None else 0.5),
             created_at=float(row["created_at"] or 0),
             updated_at=float(row["updated_at"] or 0),
             accessed_at=float(row["accessed_at"] or 0),

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-07 ECON-02 skip unaffordable valid offers without aborting other candidate ranking.
 """Review-only compute marketplace quote and selection policy.
 
 No wallet access, reservations, dispatch, payments or network verification.
@@ -79,8 +81,12 @@ def rank_candidates(peers, *, input_tokens, max_output_tokens, budget_micro,
         for value in (peer.prefill_tps, peer.decode_tps):
             _integer(value, 1, 1_000_000)
         _integer(peer.reliability_bp, 0, 10000)
-        price = quote_micro(input_tokens, max_output_tokens,
-                            peer.input_rate_micro, peer.output_rate_micro)
+        _integer(peer.input_rate_micro, 0, CAP_MICRO)
+        _integer(peer.output_rate_micro, 0, CAP_MICRO)
+        # A valid rate can still imply an unaffordable total; exclude that
+        # candidate without rejecting unrelated affordable observations.
+        price = _ceildiv(input_tokens * peer.input_rate_micro
+                         + max_output_tokens * peer.output_rate_micro, 1000)
         if (not peer.model_compatible or not peer.free_slots
                 or peer.context_tokens < input_tokens + max_output_tokens
                 or peer.reliability_bp < min_reliability_bp or price > budget_micro):

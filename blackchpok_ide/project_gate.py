@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 revalidate last workspace at click and only expose usable callbacks.
 """Екран «Спершу вибери теку проєкту» замість порожнього чату.
 
 Логіка: агент працює з файлами, тож без робочої теки кожен його крок
@@ -12,6 +14,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from pathlib import Path
 from typing import Callable, Optional
 
 from . import theme, widgets
@@ -123,7 +126,11 @@ class ProjectGate(tk.Frame):
             self.on_create()
 
     def _use_current(self) -> None:
-        if self._on_use_current is not None:
+        if not self._available(self._current_path):
+            self.set_current("")
+            self.set_hint("Тека недоступна. Виберіть інший проєкт. / Folder unavailable.")
+            return
+        if callable(self._on_use_current):
             self._on_use_current()
 
     # ── стан ───────────────────────────────────────────────────────────────
@@ -133,6 +140,13 @@ class ProjectGate(tk.Frame):
             self.hint.configure(text=text)
         except tk.TclError:
             pass
+
+    @staticmethod
+    def _available(path):
+        try:
+            return bool(path) and Path(path).is_dir()
+        except (OSError,ValueError,RuntimeError,TypeError):
+            return False
 
     def set_current(self, path: str, *, on_use: Optional[Callable[[], None]] = None) -> None:
         """Показати поточну теку й дозволити продовжити з нею.
@@ -144,7 +158,7 @@ class ProjectGate(tk.Frame):
         self._current_path = clean
         self._on_use_current = on_use
         try:
-            if clean:
+            if self._available(clean) and callable(on_use):
                 self.current.configure(text=f"Минулого разу: {clean}")
                 self._repack_with_use()
             else:

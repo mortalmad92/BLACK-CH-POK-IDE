@@ -1,3 +1,7 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-04/05 QA-01 context count degradation, stale counts and final token budget.
+# Pass 115: honest default counter and exact-text context deduplication.
+# Remaining: model-specific estimates and critical constraint policy acceptance.
 """Бюджет контексту: реальні токени моделі, а не «символи на токен».
 
 Завдання модуля — зібрати з кандидатів (спогади, файли, результати
@@ -17,7 +21,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Sequence
 
 LOG = logging.getLogger("blackchpok.pcmm.budget")
@@ -110,7 +114,7 @@ class BudgetGovernor:
     def __init__(self, counter: Callable[[str], int] | None = None, *,
                  exact: bool = True) -> None:
         self._counter = counter
-        self.exact = exact
+        self.exact = bool(exact and counter is not None)
 
     @classmethod
     def for_tokenizer(cls, tokenizer: Any) -> "BudgetGovernor":
@@ -134,7 +138,15 @@ class BudgetGovernor:
             return 0
         if self._counter is None:
             return BudgetGovernor.heuristic().count(text)
-        return int(self._counter(text))
+        try:
+            value = self._counter(text)
+            if type(value) is not int or value < 0 or (text.strip() and value == 0):
+                raise ValueError("Invalid token count")
+            return value
+        except Exception:
+            self.exact = False
+            self._counter = BudgetGovernor.heuristic()._counter
+            return self.count(text)
 
     # ── основний відбір ───────────────────────────────────────────────────
     def fit(self, pieces: Sequence[ContextPiece], *, window: int,
@@ -144,9 +156,9 @@ class BudgetGovernor:
         Порядок: спершу критичні (обмеження, помилки), далі — за
         співвідношенням «цінність / токен». Дублі відкидаються.
         """
-        window = max(64, int(window))
+        window = max(0, int(window))
         reserve = max(MIN_RESPONSE_TOKENS, reserve_tokens)
-        budget = max(0, int(window * max_share) - reserve)
+        budget = max(0, int(window * max(0.0, min(1.0, max_share))) - reserve)
         report = BudgetReport(budget=budget, exact=self.exact)
         if budget <= 0:
             report.note = "Бюджету немає: вікно надто мале."
@@ -155,16 +167,19 @@ class BudgetGovernor:
 
         seen: set[str] = set()
         prepared: list[ContextPiece] = []
-        for piece in pieces:
+        for piece in sorted(pieces, key=lambda item: (not item.critical, -item.score)):
             text = (piece.text or "").strip()
             if not text:
                 continue
-            normalised = " ".join(text.split()).lower()
-            if normalised in seen:
+            # Case and whitespace may be meaningful in source code, file
+            # names, shell commands and project constraints.
+            if piece.text in seen:
                 continue
-            seen.add(normalised)
-            piece.tokens = piece.tokens or self.count(text)
-            prepared.append(piece)
+            seen.add(piece.text)
+            prepared.append(replace(piece, tokens=self.count(piece.text)))
+        if report.exact and not self.exact:
+            # Do not mix exact and heuristic counts within the same report.
+            return self.fit(pieces, window=window, reserve_tokens=reserve_tokens, max_share=max_share)
 
         prepared.sort(key=lambda item: (not item.critical, -item.score))
         critical_limit = int(budget * CRITICAL_SHARE)
@@ -182,17 +197,26 @@ class BudgetGovernor:
                 used += piece.tokens
             else:
                 report.dropped.append(piece)
-        report.used = used
-        if not report.pieces and prepared:
-            first = min(prepared, key=lambda item: item.tokens)
-            if first.tokens <= budget:
-                report.pieces.append(first)
-                report.used = first.tokens
+        # Include separators and tokenization at fragment boundaries.
+        while report.pieces:
+            actual = self.count(report.text)
+            if report.exact and not self.exact:
+                return self.fit(pieces, window=window, reserve_tokens=reserve_tokens, max_share=max_share)
+            if actual <= budget:
+                report.used = actual
+                break
+            index = next((i for i in range(len(report.pieces) - 1, -1, -1)
+                          if not report.pieces[i].critical), len(report.pieces) - 1)
+            report.dropped.append(report.pieces.pop(index))
+        report.exact = self.exact
+        if any(piece.critical for piece in report.dropped):
+            report.note = "Не всі критичні фрагменти вмістилися в бюджет."
         return report
 
     # ── готові блоки ──────────────────────────────────────────────────────
     @staticmethod
-    def memory_piece(memory: Any, *, score: float, reason: str) -> ContextPiece:
+    def memory_piece(memory: Any, *, score: float, reason: str,
+                     query: str = "", max_chars: int = 0) -> ContextPiece:
         """Фрагмент контексту зі спогаду PCMM."""
         from .models import Memory
 
@@ -200,11 +224,21 @@ class BudgetGovernor:
             label = f"{memory.kind}:{memory.id[-6:]}"
             source = f" ({memory.provenance or memory.source})" if (
                 memory.provenance or memory.source) else ""
-            text = f"[{memory.kind}]{source} {memory.content}"
+            if memory.source == "dream-web":
+                from datetime import datetime, timezone
+                checked = datetime.fromtimestamp(memory.updated_at, timezone.utc).isoformat()
+                source += f" (last checked {checked}; verify current facts)"
             critical = memory.kind in {"constraint", "preference"}
+            payload = memory.to_dict()
+            body = memory.content
+            if max_chars > 0 and not critical:
+                from ..memory_bridge import focused_text
+                body = focused_text(body, query, max_chars)
+                payload["excerpt"] = body
+            text = f"[{memory.kind}]{source} {body}"
             return ContextPiece(text=text, label=label, score=score,
                                 kind="memory", critical=critical, reason=reason,
-                                payload=memory.to_dict())
+                                payload=payload)
         raise TypeError("Очікується Memory")
 
     @staticmethod
@@ -239,8 +273,11 @@ def trim_to_tokens(text: str, governor: BudgetGovernor, limit: int) -> str:
     for separator in ("\n", " "):
         position = cut.rfind(separator)
         if position > len(cut) * 0.7:
-            return cut[:position] + "…"
-    return cut + "…"
+            cut = cut[:position]
+            break
+    while cut and governor.count(cut + "…") > limit:
+        cut = cut[:-1].rstrip()
+    return cut + "…" if cut else ""
 
 
 __all__ = [

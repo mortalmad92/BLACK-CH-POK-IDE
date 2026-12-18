@@ -80,6 +80,38 @@ class RuntimeLoggingTests(unittest.TestCase):
         constructor.assert_not_called()
         self.assertIn("Chain Height: #7", output.getvalue())
 
+    def test_startup_banner_reports_point_edit_selected_backend(self):
+        import contextlib
+        import io
+        from blackchpok_ide import point_edit, swarm_mesh
+
+        for backend, expected in (
+            ("python", "Point Edit: Python | Rust: inactive"),
+            ("rust", "Point Edit: Rust (active)"),
+            ("unknown", "Point Edit: unknown | Rust: unconfirmed"),
+        ):
+            with self.subTest(backend=backend):
+                output = io.StringIO()
+                with patch.object(point_edit, "runtime_backend", return_value=backend,
+                                  create=True) as report, \
+                     patch.object(swarm_mesh, "verify_swarm_eligibility"), \
+                     contextlib.redirect_stdout(output):
+                    cli_logger.print_startup_banner()
+                report.assert_called_once_with()
+                self.assertIn(expected, output.getvalue())
+                if backend != "rust":
+                    self.assertNotIn("Rust (active)", output.getvalue())
+
+    def test_point_edit_status_does_not_claim_rust_without_adapter(self):
+        from blackchpok_ide import point_edit
+        with patch.object(point_edit, "runtime_backend", None, create=True):
+            self.assertEqual(cli_logger._point_edit_runtime_status(),
+                             "Point Edit: Python | Rust: inactive")
+        with patch.object(point_edit, "runtime_backend", create=True,
+                          side_effect=RuntimeError("load failed")):
+            self.assertEqual(cli_logger._point_edit_runtime_status(),
+                             "Point Edit: unknown | Rust: unconfirmed")
+
     def test_console_and_file_have_redaction_filters(self):
         cli_logger.setup_clean_terminal_logging()
         config.setup_logging()

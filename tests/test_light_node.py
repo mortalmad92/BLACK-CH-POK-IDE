@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: LIGHT-01/03 add independent bounded file publication and refusal regression.
+# Remaining: review rest of Light Node tests and verify native Windows execution.
 """Independent light node prototype and proposed emission budget tests."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -58,6 +61,18 @@ class LightEconomicsTests(unittest.TestCase):
 
 
 class LightTransportTests(unittest.TestCase):
+    def test_local_file_publication_refuses_overwrite_and_oversize(self):
+        from light_node.blackchpok_light.file_io import publish_new,read_bytes
+        with TemporaryDirectory() as folder:
+            target=Path(folder)/"record.json"
+            publish_new(target,b"fixture")
+            self.assertEqual(read_bytes(target,limit=7,private=True),b"fixture")
+            with self.assertRaises(FileExistsError):
+                publish_new(target,b"replacement")
+            with self.assertRaises(ValueError):
+                read_bytes(target,limit=6)
+            self.assertEqual(read_bytes(target,limit=7),b"fixture")
+
     def test_identity_is_persistent_and_never_overwritten(self):
         with TemporaryDirectory() as folder:
             key_path = Path(folder) / "light.key"
@@ -139,6 +154,80 @@ class LightNodeExtendedTests(unittest.TestCase):
             for amount in (True, 0, -1, 1.5, wallet.CAP_MICRO+1):
                 with self.assertRaises(ValueError):
                     wallet.draft(key, "chpok1"+"e"*38, amount)
+
+    def test_cabinet_confirmation_pins_sender_recipient_and_integer_amount(self):
+        from light_node.blackchpok_light import cabinet,wallet
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"wallet.pem"
+            password="synthetic review wallet password"
+            sender=wallet.create(path,password)
+            recipient="chpok1"+"e"*38
+            seen=[]
+            result=cabinet.sign_reviewed_draft(path,
+                snapshot=lambda:(sender,recipient,"0,000123"),
+                confirm=lambda reviewed:seen.append(reviewed) or True,
+                prompt_password=lambda:password)
+            self.assertEqual(seen[0].amount_text,"0.000123")
+            self.assertEqual((seen[0].sender,seen[0].recipient,seen[0].units),
+                             (sender,recipient,123))
+            self.assertTrue(wallet.verify_draft(result))
+            self.assertEqual((result["sender"],result["recipient"],result["amount_micro_chpok"]),
+                             (sender,recipient,123))
+            self.assertFalse(result["broadcast_allowed"])
+
+    def test_cabinet_rejects_changes_during_modal_callbacks_before_unlock(self):
+        from light_node.blackchpok_light import cabinet
+        from unittest.mock import Mock
+        initial=("chpok1"+"a"*38,"chpok1"+"b"*38,"1")
+        for index,replacement in ((0,"chpok1"+"c"*38),(1,"chpok1"+"d"*38),(2,"2")):
+            for phase in ("confirmation","password"):
+                with self.subTest(index=index,phase=phase):
+                    fields=list(initial)
+                    def confirm(_):
+                        if phase=="confirmation":
+                            fields[index]=replacement
+                        return True
+                    def prompt():
+                        if phase=="password":
+                            fields[index]=replacement
+                        return "synthetic password"
+                    with patch("light_node.blackchpok_light.wallet.unlock") as unlock:
+                        with self.assertRaises(PermissionError):
+                            cabinet.sign_reviewed_draft(Path("fixture.pem"),
+                                snapshot=lambda:tuple(fields),confirm=confirm,prompt_password=prompt)
+                        unlock.assert_not_called()
+
+    def test_cabinet_cancel_or_invalid_recipient_never_unlocks(self):
+        from light_node.blackchpok_light import cabinet
+        from unittest.mock import Mock
+        sender="chpok1"+"a"*38
+        recipient="chpok1"+"b"*38
+        confirm=Mock(return_value=False)
+        prompt=Mock()
+        with patch("light_node.blackchpok_light.wallet.unlock") as unlock:
+            self.assertIsNone(cabinet.sign_reviewed_draft(Path("fixture.pem"),
+                snapshot=lambda:(sender,recipient,"1"),confirm=confirm,prompt_password=prompt))
+            prompt.assert_not_called()
+            confirm.reset_mock()
+            with self.assertRaises(ValueError):
+                cabinet.sign_reviewed_draft(Path("fixture.pem"),
+                    snapshot=lambda:(sender,sender,"1"),confirm=confirm,prompt_password=prompt)
+            confirm.assert_not_called()
+            unlock.assert_not_called()
+
+    def test_cabinet_rejects_different_wallet_at_signing_boundary(self):
+        from light_node.blackchpok_light import cabinet,wallet
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"different.pem"
+            password="synthetic review wallet password"
+            wallet.create(path,password)
+            expected=wallet.address(Ed25519PrivateKey.generate())
+            with patch("light_node.blackchpok_light.wallet.draft") as draft:
+                with self.assertRaises(PermissionError):
+                    cabinet.sign_reviewed_draft(path,
+                        snapshot=lambda:(expected,"chpok1"+"e"*38,"1"),
+                        confirm=lambda _:True,prompt_password=lambda:password)
+                draft.assert_not_called()
 
     def test_bounded_link_benchmark(self):
         key = Ed25519PrivateKey.generate()
@@ -401,6 +490,196 @@ class LightDhtTests(unittest.TestCase):
                     if publish:
                         self.assertEqual(messages[1][b"a"][b"token"], b"token")
                         self.assertEqual(messages[1][b"a"][b"port"], 39931)
+
+
+
+
+class TransportDeadlineTests(unittest.TestCase):
+    def test_final_read_after_deadline_is_not_accepted(self):
+        from unittest.mock import Mock
+        sock=Mock()
+        sock.recv.return_value=b"abc"
+        with patch.object(transport.time,"monotonic",side_effect=[1.0,3.1]):
+            with self.assertRaises(TimeoutError):
+                transport._read_exact(sock,3,deadline=3.0)
+
+    def test_expired_deadline_does_not_read_socket(self):
+        from unittest.mock import Mock
+        sock=Mock()
+        with patch.object(transport.time,"monotonic",return_value=3.0):
+            with self.assertRaises(TimeoutError):
+                transport._read_exact(sock,3,deadline=3.0)
+        sock.recv.assert_not_called()
+
+
+class DhtDatagramAdmissionTests(unittest.TestCase):
+    def test_public_decoders_refuse_oversized_and_nonbyte_input(self):
+        from blackchpok_ide import dht_discovery
+        from light_node.blackchpok_light import dht
+        for module in (dht, dht_discovery):
+            with self.subTest(module=module.__name__):
+                for raw in (b"4096:" + b"x" * 4096, bytearray(b"i1e"), "i1e"):
+                    with self.assertRaises(ValueError):
+                        module.bdecode(raw)
+
+    def test_compact_public_helpers_are_bounded(self):
+        from blackchpok_ide import dht_discovery
+        from light_node.blackchpok_light import dht
+        entry = socket.inet_aton("8.8.8.8") + struct.pack("!H", 6881)
+        for module in (dht, dht_discovery):
+            self.assertEqual(module.parse_compact_peers(None), [])
+            self.assertEqual(len(module.parse_compact_peers([entry] * 1000)), 128)
+        self.assertEqual(dht.parse_compact_nodes_v4(None), [])
+        self.assertEqual(dht.parse_compact_nodes_v6("invalid"), [])
+        self.assertEqual(dht_discovery.parse_compact_nodes(b"x" * 26 * 200), [])
+
+    def test_ide_failed_send_does_not_count_as_queried(self):
+        from blackchpok_ide import dht_discovery as dht
+        from unittest.mock import MagicMock
+        sock = MagicMock()
+        sock.__enter__.return_value = sock
+        sock.sendto.side_effect = OSError("fixture")
+        with patch.object(dht, "DHT_BOOTSTRAP_ROUTERS", (("fixture", 6881),)), \
+             patch.object(dht.socket, "gethostbyname", return_value="8.8.8.8"), \
+             patch.object(dht.socket, "socket", return_value=sock):
+            result = dht.MainlineDhtClient().discover_and_announce(max_hops=1)
+        self.assertEqual(result["nodes_attempted"], 1)
+        self.assertEqual(result["nodes_queried"], 0)
+        self.assertEqual(result["dht_nodes_responded"], 0)
+        sock.recvfrom.assert_not_called()
+
+    def test_light_rejects_oversized_datagram_before_decoding(self):
+        from light_node.blackchpok_light import dht
+        from unittest.mock import MagicMock
+        sock = MagicMock()
+        sock.recvfrom.side_effect = [(b"x" * (dht.MAX_DATAGRAM + 1), ("8.8.8.8", 6881)),
+                                     socket.timeout()]
+        with patch.object(dht, "_resolve_bootstrap", return_value=([("8.8.8.8", 6881)], "resolved")), \
+             patch.object(dht.socket, "socket", return_value=sock), \
+             patch.object(dht, "bdecode") as decode:
+            result = dht.MainlineDhtClient()._scan_family(socket.AF_INET, 0.1, 1, False)
+        decode.assert_not_called()
+        self.assertEqual(result["dht_nodes_responded"], 0)
+        sock.close.assert_called_once()
+
+
+class LightEndpointAdmissionTests(unittest.TestCase):
+    def test_invalid_hosts_are_rejected_without_connecting(self):
+        public = transport.public_hex(Ed25519PrivateKey.generate())
+        with patch.object(transport, "_connect_deadline") as connect:
+            for host in ("", "127.0.0.1\n", "http://localhost", "user@localhost", "[::1]"):
+                with self.subTest(host=repr(host)):
+                    with self.assertRaises(ValueError):
+                        transport.probe(host, 39931, public)
+                    with self.assertRaises(ValueError):
+                        transport.benchmark(host, 39931, public)
+            connect.assert_not_called()
+
+    def test_read_budget_rejects_invalid_sizes_before_socket_use(self):
+        from unittest.mock import Mock
+        sock = Mock()
+        for count in (-1, True, transport.BENCH_BYTES + 101):
+            with self.assertRaises(ValueError):
+                transport._read_exact(sock, count)
+        sock.recv.assert_not_called()
+
+    def test_ipv6_loopback_listener_uses_ipv6_family(self):
+        key = Ed25519PrivateKey.generate()
+        try:
+            server = transport.make_server("::1", 0, key)
+        except OSError as exc:
+            self.skipTest(f"IPv6 loopback unavailable: {exc}")
+        with server:
+            self.assertEqual(server.address_family, socket.AF_INET6)
+            thread = threading.Thread(target=server.serve_forever,
+                                      kwargs={"poll_interval": 0.05}, daemon=True)
+            thread.start()
+            try:
+                result = transport.probe("::1", server.server_address[1], transport.public_hex(key))
+                self.assertEqual(result["status"], "REACHABILITY_VERIFIED")
+                self.assertFalse(result["activation_authorized"])
+            finally:
+                server.shutdown()
+                thread.join(3)
+            self.assertFalse(thread.is_alive())
+
+    def test_bind_rejects_public_wildcard_and_multicast_before_socket_creation(self):
+        key = Ed25519PrivateKey.generate()
+        with patch.object(transport.socketserver.TCPServer, "__init__") as bind:
+            for host in ("0.0.0.0", "::", "203.0.113.1", "2001:db8::1",
+                         "224.0.0.1", "ff02::1"):
+                with self.subTest(host=host), self.assertRaises(ValueError):
+                    transport.make_server(host, 0, key)
+            bind.assert_not_called()
+
+    def test_expired_resolution_does_not_start_a_worker(self):
+        import time
+        with patch.object(transport.threading, "Thread") as worker:
+            with self.assertRaises(TimeoutError):
+                transport._resolve_candidates("fixture.invalid", 39931, time.monotonic() - 1)
+            worker.assert_not_called()
+
+    def test_stalled_resolver_is_bounded_and_cannot_spawn_replacements(self):
+        import time
+        entered = threading.Event()
+        release = threading.Event()
+        slot = threading.BoundedSemaphore(1)
+
+        def resolve(*args, **kwargs):
+            entered.set()
+            release.wait(3)
+            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP,
+                     "", ("127.0.0.1", 39931))]
+
+        with patch.object(transport, "_DNS_SLOT", slot), \
+             patch.object(transport.socket, "getaddrinfo", side_effect=resolve) as lookup:
+            try:
+                with self.assertRaises(TimeoutError):
+                    transport._resolve_candidates("fixture.invalid", 39931,
+                                                  time.monotonic() + 0.1)
+                self.assertTrue(entered.wait(1))
+                with self.assertRaises(TimeoutError):
+                    transport._resolve_candidates("fixture.invalid", 39931,
+                                                  time.monotonic() + 1)
+                lookup.assert_called_once()
+            finally:
+                release.set()
+                self.assertTrue(slot.acquire(timeout=2))
+                slot.release()
+
+    def test_numeric_loopback_needs_no_resolver_slot(self):
+        import time
+        slot = threading.BoundedSemaphore(1)
+        slot.acquire()
+        with patch.object(transport, "_DNS_SLOT", slot), \
+             patch.object(transport.socket, "getaddrinfo") as lookup:
+            self.assertEqual(transport._resolve_candidates("127.0.0.1", 39931,
+                             time.monotonic() + 1)[0][-1], ("127.0.0.1", 39931))
+            lookup.assert_not_called()
+        slot.release()
+
+    def test_failed_address_is_closed_before_next_attempt(self):
+        import time
+        from unittest.mock import Mock
+        first, second = Mock(), Mock()
+        first.connect.side_effect = OSError("fixture")
+        addresses = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ("127.0.0.1", 1)),
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ("127.0.0.1", 2)),
+        ]
+        with patch.object(transport, "_resolve_candidates", return_value=addresses), \
+             patch.object(transport.socket, "socket", side_effect=[first, second]):
+            self.assertIs(transport._connect_deadline("fixture.invalid", 39931,
+                                                     time.monotonic() + 1), second)
+        first.close.assert_called_once()
+        second.close.assert_not_called()
+
+    def test_bind_rejects_dns_name_and_invalid_port(self):
+        key = Ed25519PrivateKey.generate()
+        with self.assertRaises(ValueError):
+            transport.make_server("example.invalid", 0, key)
+        with self.assertRaises(ValueError):
+            transport.make_server("127.0.0.1", True, key)
 
 
 if __name__ == "__main__":

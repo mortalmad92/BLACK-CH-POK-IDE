@@ -75,52 +75,86 @@ _AGENT_FRAME_RE = re.compile(
 )
 
 
-def _balanced_json_spans(text: str) -> list[tuple[int, int]]:
-    """Межі збалансованих JSON-об'єктів у тексті (для вирізання викликів)."""
-    spans: list[tuple[int, int]] = []
-    index = text.find("{")
-    while index != -1:
-        depth = 0
-        in_string = False
-        escaped = False
-        end = -1
-        for position in range(index, len(text)):
-            char = text[position]
-            if escaped:
-                escaped = False
-                continue
-            if char == "\\":
-                escaped = True
-                continue
-            if char == '"':
-                in_string = not in_string
-                continue
-            if in_string:
-                continue
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-                if depth == 0:
-                    end = position
-                    break
-        if end == -1:
-            break
-        spans.append((index, end + 1))
-        index = text.find("{", end + 1)
-    return spans
+_CALL_SHAPE_KEYS = {"name", "tool", "tool_name"}
+_ARGUMENT_KEYS = {"arguments", "parameters", "args"}
+_INTERNAL_EVENTS = {"invalid_tool_call", "invalid_call_batch", "generation_limit",
+                    "workspace_validation", "empty_model_response"}
+
+
+def _is_protocol_value(value: Any) -> bool:
+    if isinstance(value, list):
+        return any(_is_protocol_value(item) for item in value)
+    if not isinstance(value, dict):
+        return False
+    if value.get("protocol") == "blackchpok.tool/v1":
+        return True
+    if isinstance(value.get("event"), str) and value["event"] in _INTERNAL_EVENTS:
+        return True
+    if any(key in value for key in ("tool_calls", "tool_call_id", "function_call")):
+        return True
+    if isinstance(value.get("function"), dict):
+        return _is_protocol_value(value["function"])
+    return bool(_CALL_SHAPE_KEYS.intersection(value) and _ARGUMENT_KEYS.intersection(value))
 
 
 def _looks_like_call_payload(chunk: str) -> bool:
-    """Чи це JSON-виклик інструмента (а не приклад даних у відповіді)."""
-    low = chunk.lower()
-    # ``tool_calls`` / ``tool_call_id`` — типова форма OpenAI-протоколу.
-    # Без них модель із «сирим» викликом показувала користувачу службовий
-    # JSON замість відповіді.
-    if any(marker in low for marker in _PROTOCOL_MARKERS):
-        return True
-    return ('"name"' in low or '"tool"' in low or '"arguments"' in low) and (
-        '"function"' in low or '"arguments"' in low or '"tool"' in low)
+    """Identify protocol objects, including malformed/truncated call frames."""
+    try:
+        return _is_protocol_value(json.loads(chunk))
+    except (ValueError, TypeError, RecursionError):
+        # Only use shape evidence when decoding fails. Ordinary complete JSON
+        # with a key named 'arguments' or text containing a marker is data.
+        return bool(re.search(r'"(?:tool_calls|tool_call_id|function_call)"\s*:', chunk)
+                    or re.search(r'"protocol"\s*:\s*"blackchpok\.tool/v1', chunk)
+                    or (re.search(r'"(?:name|tool|tool_name)"\s*:', chunk)
+                        and re.search(r'"(?:arguments|parameters|args)"\s*:', chunk)))
+
+
+def _strip_json_protocol(text: str) -> str:
+    """Remove whole protocol arrays/objects, not individual nested fields."""
+    out = []
+    position = 0
+    decoder = json.JSONDecoder()
+    while position < len(text):
+        match = re.search(r"[\{\[]", text[position:])
+        if not match:
+            out.append(text[position:])
+            break
+        start = position + match.start()
+        out.append(text[position:start])
+        try:
+            value, end = decoder.raw_decode(text, start)
+        except (ValueError, RecursionError):
+            # An incomplete call is never a human answer; remove its tail.
+            tail = text[start:]
+            if _looks_like_call_payload(tail):
+                break
+            out.append(text[start])
+            position = start + 1
+            continue
+        try:
+            internal = _is_protocol_value(value)
+        except RecursionError:
+            internal = True
+        if not internal:
+            out.append(text[start:end])
+        position = end
+    return "".join(out)
+
+
+def stream_preview(text: str) -> str:
+    """Conservatively hold structural text until the authoritative answer.
+
+    Stream chunks are not a trustworthy display boundary: unknown or
+    incomplete calls can be split at any character. Show prose before the
+    first potential protocol marker; render JSON/code only from the final
+    sanitized answer. No execution or history changes occur here.
+    """
+    body = text if isinstance(text, str) else ""
+    marker = re.search(r"[\{\[<\x60]", body)
+    if marker:
+        body = body[:marker.start()]
+    return strip_protocol(body)
 
 
 def strip_protocol(text: str) -> str:
@@ -140,8 +174,13 @@ def strip_protocol(text: str) -> str:
     if not body.strip():
         return ""
     # 1. Службові теги моделей.
-    body = re.sub(r"<tool_call>.*?</tool_call>", "", body, flags=re.DOTALL)
-    body = re.sub(r"<tools>.*?</tools>", "", body, flags=re.DOTALL)
+    body = tool_dialect.strip_native_calls(body)
+    # Incomplete XML frames (including provider-specific tool responses)
+    # must never survive as a visible assistant message.
+    body = re.sub(r"<tool_response>.*?</tool_response>", "", body,
+                  flags=re.DOTALL | re.IGNORECASE)
+    body = re.sub(r"<(?:tool_call|tools|tool_response|function=)[^>]*>.*$", "",
+                  body, flags=re.DOTALL | re.IGNORECASE)
     body = re.sub(r"<\|?im_(start|end)\|?>", "", body)
     # 1б. Службові маркери ВЛАСНОГО формату моделі (Mistral).
     # ``[TOOL_CALLS]write_file[ARGS]{…}`` і обірвані хвости на кшталт
@@ -170,10 +209,7 @@ def strip_protocol(text: str) -> str:
              if not _AGENT_FRAME_RE.match(line)]
     body = "\n".join(lines)
     # 3. JSON-об'єкти, схожі на виклик інструмента.
-    for start, end in reversed(_balanced_json_spans(body)):
-        chunk = body[start:end]
-        if _looks_like_call_payload(chunk):
-            body = body[:start] + body[end:]
+    body = _strip_json_protocol(body)
     # 4. Порожні блоки коду, що лишились від вирізаного виклику.
     body = re.sub(r"```[a-zA-Z]*\s*```", "", body)
     # 5. Обірвана «огорожа» коду: модель починає блок (```json) і
@@ -200,9 +236,6 @@ def looks_like_raw_protocol(text: str) -> bool:
     body = (text or "").strip()
     if not body:
         return False
-    lowered = body.lower()
-    if any(marker.lower() in lowered for marker in _PROTOCOL_MARKERS[:6]):
-        return True
     cleaned = strip_protocol(body)
     # Якщо після чистки лишилось менше третини — це був протокол.
     return bool(body) and len(cleaned) < len(body) * 0.34
@@ -333,6 +366,54 @@ def _clean_list_item(line: str) -> str:
     return clean
 
 
+def tool_display_preview(text: str, *, limit: int = 240) -> str:
+    """Summarize tool data for automatic display, not for model input.
+
+    Raw results remain in the explicit result inspector. User-requested JSON
+    in an assistant answer is handled separately by clean_for_chat.
+    """
+    body = str(text or "").strip()
+    if not body:
+        return ""
+    if body.startswith("```"):
+        body = re.sub(r"^```(?:json)?[ \t]*\n", "", body, count=1, flags=re.IGNORECASE)
+        body = re.sub(r"\n```\s*$", "", body, count=1).strip()
+    if body.startswith(("{", "[")):
+        try:
+            value = json.loads(body) if len(body) <= 65536 else None
+        except (ValueError, RecursionError):
+            value = None
+        try:
+            if value is not None and _is_protocol_value(value):
+                return "Службові дані інструмента — див. результати."
+        except RecursionError:
+            value = None
+        if isinstance(value, dict):
+            fields = []
+            for key, item in value.items():
+                if len(fields) >= 6:
+                    break
+                # Do not echo credentials or arbitrary nested data in the feed.
+                if not re.fullmatch(r"[A-Za-z0-9_. -]{1,48}", key):
+                    continue
+                if re.search(r"password|secret|token|key|credential|authorization|cookie|signature",
+                             key, re.IGNORECASE):
+                    continue
+                if not isinstance(item, (str, int, float, bool)) or len(str(item)) > 80:
+                    continue
+                if isinstance(item, str) and any(ch in item for ch in "{}[]<>\x60"):
+                    continue
+                fields.append(f"{key}: {'так' if item is True else 'ні' if item is False else item}")
+            summary = "; ".join(fields)
+            return clean_for_chat(summary, limit=limit) if summary else "Структурований результат — див. результати."
+        if isinstance(value, list):
+            return f"Структурований результат: {len(value)} записів — див. результати."
+        # A truncated JSON envelope must not leak its first fields as prose.
+        return "Структуровані або неповні дані — див. результати."
+    clean = clean_for_chat(body, limit=limit)
+    return " ".join(clean.split()) if clean else "Службові дані інструмента — див. результати."
+
+
 def _format_result(observation: Observation, *, limit: int = LIST_LIMIT) -> str:
     """Один результат → людський фрагмент markdown."""
     title = observation.name or "інструмент"
@@ -340,14 +421,14 @@ def _format_result(observation: Observation, *, limit: int = LIST_LIMIT) -> str:
         # Невдача — цитатою: причина мусить бути ВИДНО, але не як «стіна»
         # службового тексту. Цитата підказує, що це слова інструмента.
         reason = (observation.error or observation.output or "").strip()
-        first = next((line.strip() for line in reason.splitlines() if line.strip()), "")
-        if len(first) > 300:
-            first = first[:299] + "…"
+        first = tool_display_preview(_human_reason(reason), limit=300)
         return (f"**{title}** — не вдалось:\n\n> {first}" if first
                 else f"**{title}** — не вдалось.")
     body = (observation.output or "").strip()
     if not body:
         return f"**{title}** — готово."
+    if body.startswith(("{", "[", "```json")):
+        return f"**{title}** · {tool_display_preview(body)}"
     lines = body.splitlines()
     if looks_like_file_list(body):
         # Службові рядки (підсумок «. — 35 записів», «Підсумок за типами»)
@@ -401,7 +482,7 @@ def answer_from_observations(
             if first:
                 checks.append(clean_for_chat(first, limit=120))
         if not item.ok:
-            unresolved.append(f"{item.name}: {clean_for_chat(item.error or '', limit=200)}")
+            unresolved.append(f"{item.name}: {tool_display_preview(item.error or '', limit=200)}")
         fragment = _format_result(item)
         if fragment:
             parts.append(fragment)
@@ -611,7 +692,7 @@ def explain_failure(model_text: str, observations: Sequence[Observation]) -> str
             reason = next((line.strip() for line in
                            (item.error or "").splitlines() if line.strip()), "")
             reason = _human_reason(reason)
-            lines.append(f"- **{item.name}** — {clean_for_chat(reason, limit=200)}")
+            lines.append(f"- **{item.name}** — {tool_display_preview(reason, limit=200)}")
         lines.append("")
     if not rows:
         lines += ["Жоден інструмент не був викликаний, тому на диску нічого не "

@@ -449,3 +449,413 @@ def memories_for(consensus: Consensus) -> list[str]:
     if len(body) > 1200:
         body = body[:1199] + "…"
     return [f"Відповідь безкоштовного ШІ ({source}): {body}"]
+
+
+# Public API lessons: outbound payload is exclusively a built-in public
+# question, never an agent-generated query or any local/private context.
+DREAM_API_TOPICS = {
+    "python-defaults": (
+        "In Python, are default argument expressions evaluated once at function definition or at every call? Reply with exactly: once or every call.",
+        "once",
+        "Python evaluates default argument expressions when a function is defined. Use None and initialize a fresh mutable object inside the function."),
+    "sqlite-rollback": (
+        "Which SQLite SQL command undoes an uncommitted transaction? Reply with the command name only.",
+        "rollback",
+        "SQLite ROLLBACK undoes an uncommitted transaction."),
+}
+
+
+# The project's own reviewed data catalog may change without an IDE update.
+# Arbitrary search results are candidates, never authority to contact a host.
+DREAM_API_SEEDS = (
+    ("kilo", "ai-gateway.kilo.ai", "/api/v1", "suffix"),
+    ("blockrun", "blockrun.ai", "/api/v1", "billing"),
+)
+# Only these public, constant task descriptors leave the computer. The
+# model cannot encode source files, prompts, paths or secrets in free text.
+CONSULT_LANGUAGES = ("python", "javascript", "typescript", "rust", "go", "sql", "general")
+CONSULT_TASKS = {
+    "algorithm": "Suggest a small pure function for a typical search or sorting task.",
+    "architecture": "Outline a modular application architecture and its tradeoffs.",
+    "testing": "Suggest unit and regression test patterns with synthetic fixtures.",
+    "debugging": "Suggest systematic debugging strategies for common runtime errors.",
+    "performance": "Suggest safe profiling and performance optimization techniques.",
+    "ui": "Suggest responsive UI component patterns and accessibility checks.",
+    "database": "Suggest safe transactional data access and migration patterns.",
+    "parsing": "Suggest a robust parser and input validation with synthetic examples.",
+    "concurrency": "Suggest bounded concurrency and cancellation patterns.",
+    "security": "Suggest defensive input validation and least-privilege patterns.",
+}
+# Fixed public specifications: no project text or destination leaves the host.
+FREE_FILE_TASKS = {
+    "binary_search": "run(values, target): index in sorted values or -1",
+    "deduplicate": "run(values): distinct hashable values preserving order",
+    "frequency": "run(values): dictionary of hashable values and counts",
+    "merge_sorted": "run(left, right): merged sorted lists",
+    "paginate": "run(values, offset, size): slice with nonnegative offset and size",
+    "moving_average": "run(values, size): full-window averages; empty if invalid size",
+    "group_records": "run(records, key): group dictionaries by a required hashable field",
+    "validate_range": "run(value, minimum, maximum): inclusive range check",
+}
+FREE_FILE_SYSTEM = ("Return only complete Python source: one function named run. "
+                    "Pure data processing only; no imports, attributes, dynamic calls, "
+                    "file/network/OS access, secrets, hidden actions or tool calls. "
+                    "Use assignments, if, for, return, basic arithmetic, lists/dicts, indexing/slices, "
+                    "and only range, enumerate, zip, len, sum, sorted, min, max, all, any, abs, list, tuple, dict. "
+                    "No while, comprehensions, methods, augmented assignment or input mutation. "
+                    "Use list concatenation instead of append.")
+_DREAM_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,159}")
+_DREAM_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+_DREAM_CATALOG_PATH = "/mortalmad92/BLACK-CH-POK-IDE/STABLE/docs/free_ai_providers.json"
+
+
+class DreamApiError(ValueError):
+    def __init__(self, message, retry_after=0):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _dream_http(host, path, payload=None, *, should_stop=lambda: False):
+    """Public HTTPS only; resolve once, connect to the vetted address with SNI."""
+    import http.client
+    import ipaddress
+    import json
+    import socket
+    import ssl
+    from email.utils import parsedate_to_datetime
+
+    if should_stop() or not _DREAM_HOST.fullmatch(host) or not path.startswith("/"):
+        raise DreamApiError("Network request not admitted")
+    addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    def public(row):
+        ip = ipaddress.ip_address(row[4][0])
+        return ip.is_global and not ip.is_multicast and not ip.is_reserved
+    if not addresses or not all(public(row) for row in addresses):
+        raise DreamApiError("Non-public network target")
+    context = ssl.create_default_context()
+
+    class PublicConnection(http.client.HTTPSConnection):
+        def connect(self):
+            # No proxy, redirect, second DNS resolution or client credentials.
+            last = None
+            for family, kind, proto, _, address in addresses:
+                if should_stop():
+                    raise DreamApiError("Paused")
+                raw = socket.socket(family, kind, proto)
+                raw.settimeout(self.timeout)
+                try:
+                    raw.connect(address)
+                    self.sock = context.wrap_socket(raw, server_hostname=host)
+                    return
+                except OSError as exc:
+                    raw.close()
+                    last = exc
+            raise DreamApiError("Connection unavailable") from last
+
+    conn = PublicConnection(host, timeout=12, context=context)
+    try:
+        if should_stop():
+            raise DreamApiError("Paused")
+        conn.request("POST" if payload is not None else "GET", path,
+                     body=None if payload is None else json.dumps(payload).encode(),
+                     headers={"Accept": "application/json", "Content-Type": "application/json",
+                              "User-Agent": "BlackChpokIDE-Dream"})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                retry = 0
+                header = response.getheader("Retry-After", "")
+                try:
+                    retry = max(0, int(header)) if header.isdecimal() else max(
+                        0, parsedate_to_datetime(header).timestamp() - time.time())
+                except (ValueError, TypeError, OverflowError):
+                    pass
+                raise DreamApiError("HTTP " + str(response.status), retry)
+            body = response.read(512 * 1024 + 1)
+        if len(body) > 512 * 1024 or should_stop():
+            raise DreamApiError("Response unavailable")
+        return json.loads(body)
+    finally:
+        conn.close()
+
+
+class DreamApiPool:
+    """Data-driven, bounded provider pool; no arbitrary user/agent URLs or keys."""
+
+    def __init__(self, *, transport=None, clock=time.monotonic):
+        self.transport = transport or _dream_http
+        self.clock = clock
+        self.providers = {row[0]: row for row in DREAM_API_SEEDS}
+        self.health = {}
+        self.consult_metrics = {}
+        self.consult_cursor = 0
+        self.candidates = ()
+        self.next_discovery = 0
+        self.next_catalog = 0
+        self.next_probe = 0
+        self.probe_cursor = 0
+        self.cursor = 0
+
+    def _get(self, host, path, payload=None, *, should_stop):
+        if should_stop():
+            raise DreamApiError("Paused")
+        return self.transport(host, path, payload, should_stop=should_stop)
+
+    @staticmethod
+    def _manifest(data):
+        if not isinstance(data, dict) or data.get("version") != 1:
+            raise DreamApiError("Invalid catalog")
+        rows = data.get("providers")
+        if not isinstance(rows, list) or len(rows) > 32:
+            raise DreamApiError("Invalid catalog size")
+        result = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                raise DreamApiError("Invalid provider")
+            key, host, base, rule = (row.get(k) for k in ("key", "host", "base", "rule"))
+            if (not all(type(v) is str for v in (key, host, base, rule))
+                    or not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", key)
+                    or not _DREAM_HOST.fullmatch(host)
+                    or not re.fullmatch(r"(?:/[A-Za-z0-9_-]+){1,5}", base)
+                    or rule not in ("suffix", "billing") or key in result
+                    or any(old[1:3] == (host, base) for old in result.values())):
+                raise DreamApiError("Invalid provider declaration")
+            result[key] = (key, host, base, rule)
+        return result
+
+    def maintain(self, *, should_stop=lambda: False):
+        """Refresh reviewed registry and find public integration candidates.
+
+        Cadences apply to metadata discovery, not inference quotas.
+        """
+        now = self.clock()
+        if should_stop():
+            return
+        if now >= self.next_catalog:
+            self.next_catalog = now + 900
+            try:
+                data = self._get("raw.githubusercontent.com", _DREAM_CATALOG_PATH,
+                                 should_stop=should_stop)
+                current = self._manifest(data)
+                if not should_stop():
+                    self.health = {key: value for key, value in self.health.items()
+                                   if key in current and current[key] == self.providers.get(key)}
+                    self.consult_metrics = {key: value for key, value in self.consult_metrics.items()
+                                            if key in current and current[key] == self.providers.get(key)}
+                    self.providers = current
+            except Exception:
+                # Temporary catalog failure does not disable the last usable registry.
+                pass
+        if not should_stop() and now >= self.next_discovery:
+            self.next_discovery = now + 3600
+            try:
+                from urllib.parse import urlencode
+                query = urlencode({"q": "free llm api openai compatible in:name,description",
+                                   "sort": "updated", "per_page": 20})
+                data = self._get("api.github.com", "/search/repositories?" + query,
+                                 should_stop=should_stop)
+                names = {item.get("full_name") for item in data.get("items", [])
+                         if isinstance(item, dict) and isinstance(item.get("full_name"), str)
+                         and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}/[A-Za-z0-9_.-]{1,100}",
+                                          item["full_name"])}
+                if not should_stop():
+                    self.candidates = tuple(sorted(names)[:20])
+            except Exception:
+                pass
+
+    def _models(self, row, should_stop):
+        _, host, base, rule = row
+        data = self._get(host, base + "/models", should_stop=should_stop)
+        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+            raise DreamApiError("Invalid model catalog")
+        models = set()
+        for item in data["data"]:
+            if not isinstance(item, dict):
+                continue
+            model = item.get("id")
+            if type(model) is not str or not _DREAM_MODEL_ID.fullmatch(model):
+                continue
+            if rule == "suffix" and model.endswith(":free"):
+                models.add(model)
+            if (rule == "billing" and item.get("billing_mode") == "free"
+                    and item.get("available") is True and "chat" in (item.get("categories") or [])):
+                models.add(model)
+        return sorted(models)[:128]
+
+    def _failed(self, key, exc):
+        state = self.health.get(key, {})
+        failures = min(16, state.get("failures", 0) + 1)
+        retry = max(getattr(exc, "retry_after", 0), min(3600, 30 * 2 ** failures))
+        self.health[key] = {"failures": failures, "retry": self.clock() + retry,
+                            "last": "offline", "models": 0}
+
+    def probe(self, *, should_stop=lambda: False):
+        """One idle catalog probe, including recovery of previously offline routes."""
+        now = self.clock()
+        if should_stop() or now < self.next_probe:
+            return
+        rows = list(self.providers.values())
+        if not rows:
+            return
+        self.next_probe = now + 300
+        offset = self.probe_cursor % len(rows)
+        self.probe_cursor += 1
+        for row in rows[offset:] + rows[:offset]:
+            key = row[0]
+            if now < self.health.get(key, {}).get("retry", 0):
+                continue
+            try:
+                models = self._models(row, should_stop)
+                if not models:
+                    raise DreamApiError("No free text models")
+                if not should_stop():
+                    # Catalog reachability is weaker than a verified completion.
+                    self.health[key] = {"failures": 0, "retry": 0,
+                                        "last": "catalog_ready", "models": len(models)}
+            except Exception as exc:
+                if not should_stop():
+                    self._failed(key, exc)
+            break
+
+    def answer(self, topic, *, should_stop=lambda: False):
+        from .skill_security import external_reference_findings
+        if topic not in DREAM_API_TOPICS or should_stop():
+            raise DreamApiError("Topic not admitted")
+        self.maintain(should_stop=should_stop)
+        rows = list(self.providers.values())
+        if not rows:
+            raise DreamApiError("No admitted providers")
+        offset = self.cursor % len(rows)
+        self.cursor += 1
+        for row in rows[offset:] + rows[:offset]:
+            key, host, base, _ = row
+            if should_stop():
+                break
+            state = self.health.get(key, {})
+            if self.clock() < state.get("retry", 0):
+                continue
+            try:
+                models = self._models(row, should_stop)
+                if not models:
+                    raise DreamApiError("No free text models")
+                # Rotate within the current live catalog, not stored model names.
+                model = models[self.cursor % len(models)]
+                data = self._get(host, base + "/chat/completions", {
+                    "model": model, "messages": [
+                        {"role": "user", "content": DREAM_API_TOPICS[topic][0]}],
+                    "max_tokens": 32, "stream": False}, should_stop=should_stop)
+                actual = data.get("model", model)
+                message = data["choices"][0]["message"]
+                answer = message["content"]
+                if (should_stop() or actual not in models or message.get("tool_calls")
+                        or message.get("function_call") or type(answer) is not str
+                        or len(answer) > 512 or external_reference_findings(answer)
+                        or answer.strip().casefold().rstrip(".;") != DREAM_API_TOPICS[topic][1]):
+                    raise DreamApiError("Unverified answer")
+                self.health[key] = {"failures": 0, "retry": 0, "last": "online",
+                                    "models": len(models)}
+                return actual, DREAM_API_TOPICS[topic][2], "https://" + host + base
+            except Exception as exc:
+                if should_stop():
+                    break
+                self._failed(key, exc)
+        raise DreamApiError("No usable free API")
+
+    def consult(self, language, task, *, should_stop=lambda: False, progress=lambda state: None,
+                file_mode=False):
+        """Screen public advice or complete restricted source before admission."""
+        from .skill_security import external_reference_findings, external_file_findings
+        import math
+        if (type(language) is not str or language not in CONSULT_LANGUAGES
+                or type(task) is not str or should_stop()):
+            raise DreamApiError("Public consultation not admitted")
+        if file_mode:
+            if language != "python" or task not in FREE_FILE_TASKS:
+                raise DreamApiError("Public file task not admitted")
+            messages = [{"role": "system", "content": FREE_FILE_SYSTEM},
+                        {"role": "user", "content": FREE_FILE_TASKS[task]}]
+        else:
+            if task not in CONSULT_TASKS:
+                raise DreamApiError("Public consultation not admitted")
+            question = ("Language: " + language + ". " + CONSULT_TASKS[task] +
+                        " Give concise generic advice and optional small example. "
+                        "No external commands, credentials, network access or tool calls.")
+            messages = [{"role": "user", "content": question}]
+        rows = list(self.providers.values())
+        self.consult_cursor += 1
+        # Explore occasionally, otherwise prefer measured end-to-end speed.
+        if self.consult_cursor % 4 == 1 and rows:
+            offset = (self.consult_cursor // 4) % len(rows)
+            rows = rows[offset:] + rows[:offset]
+        else:
+            rows.sort(key=lambda row: self.consult_metrics.get(row[0], {}).get("mean_seconds", float("inf")))
+        for row in rows:
+            key, host, base, _ = row
+            if should_stop():
+                break
+            if self.clock() < self.health.get(key, {}).get("retry", 0):
+                continue
+            endpoint = "https://" + host + base
+            start = self.clock()
+            progress({"phase": "active", "endpoint": endpoint, "model": ""})
+            try:
+                models = self._models(row, should_stop)
+                if not models:
+                    raise DreamApiError("No free models")
+                model = models[self.consult_cursor % len(models)]
+                progress({"phase": "active", "endpoint": endpoint, "model": model})
+                sent = self.clock()
+                data = self._get(host, base + "/chat/completions", {
+                    "model": model, "messages": messages,
+                    "max_tokens": 1024, "stream": False}, should_stop=should_stop)
+                elapsed = max(0.0, self.clock() - sent)
+                message = data["choices"][0]["message"]
+                answer = message["content"]
+                actual = data.get("model", model)
+                if (should_stop() or actual not in models or message.get("tool_calls")
+                        or message.get("function_call") or type(answer) is not str
+                        or len(answer) > 12000 or external_reference_findings(answer)):
+                    raise DreamApiError("Guardian rejected consultation")
+                if file_mode and (data["choices"][0].get("finish_reason") in ("length", "content_filter")
+                                  or external_file_findings(answer)):
+                    raise DreamApiError("Guardian rejected generated source")
+                if file_mode:
+                    from .guardian_sandbox import verify_external_file
+                    verified, _ = verify_external_file(answer, task, stop=should_stop)
+                    if not verified:
+                        raise DreamApiError("Guardian functional fixtures rejected source")
+                total = max(0.0, self.clock() - start)
+                old = self.consult_metrics.get(key, {})
+                count = min(1000000, old.get("count", 0) + 1)
+                mean = total if not old else 0.75 * old["mean_seconds"] + 0.25 * total
+                usage = data.get("usage")
+                tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
+                rate = (tokens / elapsed if type(tokens) is int and 0 < tokens <= 100000
+                        and elapsed > 0 and math.isfinite(tokens / elapsed) else None)
+                self.consult_metrics[key] = {"count": count, "mean_seconds": mean,
+                                             "last_seconds": total, "tokens_per_second": rate}
+                self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": len(models)}
+                result = {"phase": "done", "endpoint": endpoint, "model": actual,
+                          "seconds": total, "tokens_per_second": rate}
+                progress(result)
+                return answer, result
+            except Exception as exc:
+                if should_stop():
+                    break
+                self._failed(key, exc)
+        progress({"phase": "cancelled" if should_stop() else "unavailable"})
+        raise DreamApiError("No usable free consultation")
+
+    def status(self):
+        providers = {key: dict(self.health.get(key, {"last": "unknown", "models": 0}))
+                     for key in tuple(self.providers)}
+        return {"providers": providers,
+                "available_providers": [key for key, state in providers.items()
+                                        if state["last"] in ("online", "catalog_ready")],
+                "discovery_candidates": list(self.candidates),
+                "consult_metrics": {key: dict(value) for key, value in self.consult_metrics.copy().items()}}
+
+
+def dream_api_answer(topic: str, *, should_stop=lambda: False) -> tuple[str, str]:
+    """Compatibility helper; long-lived services use their own shared pool."""
+    model, lesson, _ = DreamApiPool().answer(topic, should_stop=should_stop)
+    return model, lesson

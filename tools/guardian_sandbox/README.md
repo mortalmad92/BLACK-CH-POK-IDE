@@ -1,0 +1,42 @@
+# Guardian local container backend
+
+Custom Python tools are denied by default until a trusted local operator provisions the isolated backend. There is no automatic Docker installation, image pull, daemon startup, or host execution fallback.
+
+Use a reviewed, locally available Linux Python base identified by immutable digest and review the Dockerfile and harness before building. The image must include Python at /usr/local/bin/python3. Build from this directory using a trusted local Docker CLI and the reviewed base; record the resulting local image ID (sha256: followed by 64 lowercase hex digits). Configure the following environment variables **before launching IDE**, outside the project:
+
+- BLACKCHPOK_GUARDIAN_DOCKER: absolute path to the trusted Docker executable.
+- BLACKCHPOK_GUARDIAN_IMAGE: reviewed local image ID.
+- BLACKCHPOK_GUARDIAN_APPROVED: 1, only after operator isolation checks.
+
+The adapter uses the local Docker Desktop Linux engine pipe on Windows and /var/run/docker.sock on POSIX. The existing CodeMesh adapter enforces Linux resource controllers and seccomp preflight, no network, no host mounts, read-only root, unprivileged UID, dropped capabilities, limited scratch storage and bounded output/time. A failed cleanup blocks further runs in that IDE process. An operator must inspect and resolve the local daemon state before restarting.
+
+Custom tools receive reviewed JSON arguments, not the workspace or the host environment. Tools requiring host filesystem/network access cannot run via this backend; use separately designed permission-controlled host APIs instead. A Docker container is not a VM and does not protect against a compromised daemon or kernel. Physical isolation acceptance and host protection against an agent running arbitrary shell/project code remain separate open gates.
+
+Windows skill approval and custom tool code also use the system AMSI interface. A provider error or blocked/suspicious result denies these paths; a clean result is not proof of safety. The OS/provider may have its own cloud protection policy. No equivalent platform scanner is implemented here for Linux/macOS.
+
+References: https://learn.microsoft.com/en-us/windows/win32/amsi/antimalware-scan-interface-portal and https://learn.microsoft.com/en-us/windows/win32/api/amsi/nf-amsi-amsiscanstring .
+
+
+## Bounded project unittest snapshots (host API)
+
+The separate `BLACKCHPOK_GUARDIAN_TESTS=1` setting is an explicit operator
+opt-in, in addition to the existing container approval. Rebuild and review
+the image after the harness change; old images cannot execute the new protocol.
+The host API `guardian_sandbox.run_python_snapshot(root, files, test_file)`
+accepts an explicit list of at most 32 UTF-8 Python files, with a combined
+64 KiB limit. It sends only those bytes, rejects linked/sensitive files and
+invalid paths, and loads exactly one selected unittest module with a fixed runner in the disposable
+container. Empty and wholly skipped suites do not count as success. No host execution, dependency installation, network, mounts or
+automatic file discovery is allowed. Results carry hashes of the copied files,
+not a claim that the live workspace or full project was tested.
+
+The agent exposes the fixed `isolated_python_tests(files, test_file)` tool
+only when project test configuration is approved. Explicit no-test/no-command
+and read-only restrictions remain enforced. The tool does not accept a shell
+command or model-supplied cancellation callback. The host compares selected
+file hashes after the run and refuses stale evidence. A selected test snapshot
+does not satisfy a generic shell/build command requirement. The distinct
+`isolated_test_success` evidence contract requires fresh hashes for all
+changed files when combined with a file-change requirement. A successful
+child exit is not proof that untrusted test code is honest. Physical
+container isolation and end-to-end acceptance remain required.

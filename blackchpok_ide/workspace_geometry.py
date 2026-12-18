@@ -1,9 +1,18 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Handle corrupt persisted dimensions without crashing and reject ambiguous pane spans.
 """Pure workspace geometry, independent of Tk and agent execution."""
 from __future__ import annotations
 
 # Preferred minimums, not hard widget constraints. Scale them down together
 # when a narrow window cannot fit every explicitly visible pane.
 _MINIMUM = {"chat": 260, "editor": 420, "context": 170, "preview": 380, "studio": 320}
+
+
+def _width(value, default: int = 0) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def pane_widths(total: int, panes: list[str], preferred: dict[str, int]) -> list[int]:
@@ -13,7 +22,7 @@ def pane_widths(total: int, panes: list[str], preferred: dict[str, int]) -> list
     in chat-only mode the chat is elastic instead. On narrow screens all
     minimums shrink proportionally. No widget is destroyed or auto-hidden.
     """
-    total = max(0, int(total))
+    total = _width(total)
     if not panes:
         return []
     if len(panes) == 1:
@@ -37,7 +46,7 @@ def pane_widths(total: int, panes: list[str], preferred: dict[str, int]) -> list
     for i, name in enumerate(panes):
         if i == elastic:
             continue
-        target = int(preferred.get(name, minima[i]))
+        target = _width(preferred.get(name), minima[i])
         if name == "chat" and "editor" in panes:
             # Preserve the user's size whenever there is room, but avoid a
             # previously maximized chat swallowing the editor on resize.
@@ -71,7 +80,7 @@ def pane_widths(total: int, panes: list[str], preferred: dict[str, int]) -> list
 
 def pane_spans(total: int, panes: list[str], sashes: list[int]) -> dict[str, int]:
     """Convert sash coordinates into individual widths, not cumulative ones."""
-    if len(sashes) != max(0, len(panes) - 1):
+    if total < 0 or not panes or len(set(panes)) != len(panes) or len(sashes) != len(panes) - 1:
         return {}
     edges = [0, *sashes, total]
     if any(a > b for a, b in zip(edges, edges[1:])):
@@ -91,9 +100,10 @@ def migrate_shell_layout(saved) -> bool:
         ("context_width", 230, 280),
         ("bottom_height", 220, 280),
     ):
-        saved.set(key, min(saved.get(key, default) or default, maximum))
+        saved.set(key, min(_width(saved.get(key, default), default) or default, maximum))
     for key, maximum in (("chat_split", 480), ("composer_height", 240)):
-        if saved.get(key) > 0:
-            saved.set(key, min(saved.get(key), maximum))
+        value = _width(saved.get(key))
+        if value > 0:
+            saved.set(key, min(value, maximum))
     saved.set_visible("shell_v2_migrated", True)
     return True

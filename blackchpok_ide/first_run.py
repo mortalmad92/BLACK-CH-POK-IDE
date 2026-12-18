@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 UX-01 explicit memory fit status and launch refusal.
+# Remaining: wizard cancellation, installation lifecycle, full bilingual UI and physical acceptance.
 """Майстер першого запуску: залізо → бібліотеки → програми → модель.
 
 Сценарій для користувача:
@@ -20,20 +23,24 @@
 from __future__ import annotations
 
 import queue
+from copy import deepcopy
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk
+from tkinter import ttk, messagebox
 from typing import Any, Callable, Optional
 
 from . import env_setup as env
 from . import hardware as hw
 from . import model_hub as hub
 from . import runtime as rt
-from . import theme, widgets
+from . import theme, widgets, i18n, secrets
+from .config import (APP_VERSION, RESIDENCE_COUNTRIES, normalise_residence_country,
+                     REGIONAL_RESEARCH_DATE, regional_research_key, regional_privacy_research_key)
 
 #: Кроки майстра (ключ, підпис на смузі кроків).
 STEPS: tuple[tuple[str, str], ...] = (
+    ("region", "setup.region_step"),
     ("hardware", "Залізо"),
     ("libs", "Бібліотеки"),
     ("tools", "Програми"),
@@ -58,8 +65,12 @@ class FirstRunWizard(tk.Toplevel):
         self._poll_after: Optional[str] = None
         self._stage = "detect"     # detect | install | download | start | done | error
         self._cancelled = False
+        self._operation = False
+        self._hardware_ready = False
+        self._environment_ready = False
+        self._closed = False
         #: Який крок показуємо (ключ зі :data:`STEPS`).
-        self.step = "hardware"
+        self.step = "region"
         #: Стани пакетів і програм (заповнюються під час перевірки).
         self.lib_rows: list[env.ItemState] = []
         self.tool_rows: list[env.ItemState] = []
@@ -79,6 +90,7 @@ class FirstRunWizard(tk.Toplevel):
             pass
         self._build()
         self._center(master)
+        widgets.open_only_modal(self)
         threading.Thread(target=self._detect, daemon=True).start()
         threading.Thread(target=self._scan_environment, daemon=True).start()
         self._poll()
@@ -90,7 +102,7 @@ class FirstRunWizard(tk.Toplevel):
         top_wiz.pack(fill="x", padx=16, pady=(12, 4))
         tk.Label(
             top_wiz,
-            text="\u25c8 BLACKCHPOK IDE 3.1.0  \u00b7  CUDA + NEUROMESH \u221e  \u00b7  UNCENSORED DEBUG READY",
+            text=f"BLACK CH·POK IDE · {APP_VERSION}",
             bg=theme.BG_ELEVATED, fg=theme.ACCENT, font=theme.font(8, "bold"),
         ).pack(side="left", padx=10, pady=6)
 
@@ -113,8 +125,7 @@ class FirstRunWizard(tk.Toplevel):
         ttk.Label(body, text="Вітаємо в BlackChpok IDE", font=self.fonts.ui_title).grid(
             row=0, column=0, sticky="w")
         ttk.Label(body,
-                  text="Налаштую все саме: перевірю залізо, доставлю бібліотеки, "
-                       "встановлю потрібні програми й підключу локальну модель.",
+                  text=i18n.tr("setup.intro"),
                   wraplength=600, justify="left", foreground=theme.FG_DIM).grid(
             row=1, column=0, sticky="w", pady=(6, 10))
 
@@ -123,7 +134,7 @@ class FirstRunWizard(tk.Toplevel):
         self.step_bar.grid(row=2, column=0, sticky="ew", pady=(0, 12))
         self._step_labels: dict[str, tk.Label] = {}
         for index, (key, label) in enumerate(STEPS):
-            chip = tk.Label(self.step_bar, text=f"{index + 1}. {label}", bg=theme.BG_ALT,
+            chip = tk.Label(self.step_bar, text=f"{index + 1}. {i18n.tr(label)}", bg=theme.BG_ALT,
                             fg=theme.FG_FAINT, font=theme.font(8),
                             padx=10, pady=4, cursor="hand2")
             chip.pack(side="left", padx=(0, 4))
@@ -140,6 +151,7 @@ class FirstRunWizard(tk.Toplevel):
         body.rowconfigure(3, weight=1)
 
         self.pages: dict[str, ttk.Frame] = {}
+        self._build_region_page()
         self._build_hardware_page()
         self._build_libs_page()
         self._build_tools_page()
@@ -158,7 +170,7 @@ class FirstRunWizard(tk.Toplevel):
         # ── кнопки
         footer = ttk.Frame(body)
         footer.grid(row=5, column=0, sticky="ew", pady=(16, 0))
-        self.skip_btn = ttk.Button(footer, text="Пропустити", style="Icon.TButton",
+        self.skip_btn = ttk.Button(footer, text=i18n.tr("setup.continue_without"), style="Icon.TButton",
                                    command=self._skip)
         self.skip_btn.pack(side="left")
         self.cancel_btn = ttk.Button(footer, text="Скасувати", style="Icon.TButton",
@@ -170,7 +182,7 @@ class FirstRunWizard(tk.Toplevel):
         self.go_btn = ttk.Button(footer, text="Далі", style="Accent.TButton",
                                  command=self._next_step)
         self.go_btn.pack(side="right")
-        self.all_btn = ttk.Button(footer, text="Зробити все", style="Flat.TButton",
+        self.all_btn = ttk.Button(footer, text=i18n.tr("setup.recommended"), style="Flat.TButton",
                                   command=self._run_all)
         self.all_btn.pack(side="right", padx=(0, 6))
         # Підказки: у майстрі чотири кнопки з короткими підписами, і без
@@ -178,16 +190,15 @@ class FirstRunWizard(tk.Toplevel):
         for button, tip in (
             (self.skip_btn, "Пропустити майстер: IDE запуститься без "
                             "доставлення бібліотек і моделі"),
-            (self.cancel_btn, "Скасувати поточну дію (встановлення, "
-                              "завантаження) і лишити все як було"),
+            (self.cancel_btn, i18n.tr("setup.cancel_tip")),
             (self.back_btn, "Повернутися до попереднього кроку"),
             (self.go_btn, "Перейти до наступного кроку налаштування"),
-            (self.all_btn, "Пройти всі кроки одразу: залізо, бібліотеки, "
-                           "програми, рушій і модель"),
+            (self.all_btn, i18n.tr("setup.recommended_tip")),
         ):
             widgets.Tip(button, tip)
 
-        self.show_step("hardware")
+        self.show_step("region")
+        self._sync_controls()
 
     # ── сторінка: залізо ───────────────────────────────────────────────────
     def _build_hardware_page(self) -> None:
@@ -236,6 +247,40 @@ class FirstRunWizard(tk.Toplevel):
         # підписи (додає режим GPU/CPU).
         self._option_map = {}
         self.alternative.configure(values=self._catalog_labels())
+
+    def _build_region_page(self) -> None:
+        page = ttk.Frame(self.page_host)
+        page.columnconfigure(0, weight=1)
+        self.pages["region"] = page
+        region = ttk.LabelFrame(page, text=i18n.tr("settings.residence_country"), padding=12)
+        region.grid(row=0, column=0, sticky="ew", pady=(8, 0))
+        region.columnconfigure(1, weight=1)
+        self.residence_var = tk.StringVar(value=normalise_residence_country(
+            getattr(self.settings.ui, "residence_country", "")))
+        ttk.Combobox(region, textvariable=self.residence_var, state="readonly",
+                     values=("", *RESIDENCE_COUNTRIES), width=10).grid(
+            row=0, column=0, sticky="nw", padx=(0, 8))
+        note = i18n.tr("settings.residence_country_note")
+        if not secrets.available():
+            note += "\n" + i18n.tr("settings.residence_session_only")
+        ttk.Label(region, text=note, wraplength=430, justify="left").grid(
+            row=0, column=1, sticky="w")
+        self.mature_catalog_var = tk.BooleanVar(
+            value=getattr(self.settings.ui, "show_mature_catalog", False) is True)
+        ttk.Checkbutton(region, text=i18n.tr("settings.mature_catalog"),
+                        variable=self.mature_catalog_var).grid(
+            row=1, column=0, columnspan=2, sticky="w")
+        ttk.Label(region, text=i18n.tr("settings.mature_catalog_note"),
+                  wraplength=500, justify="left").grid(
+            row=2, column=0, columnspan=2, sticky="w")
+        notice = ttk.Label(region, wraplength=500, justify="left")
+        notice.grid(row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        def refresh_notice(*_args):
+            notice.configure(text=i18n.tr(regional_research_key(self.residence_var.get()))
+                             + "\n\n" + i18n.tr(regional_privacy_research_key(self.residence_var.get()))
+                             + "\n" + i18n.tr("settings.region_law_date", date=REGIONAL_RESEARCH_DATE))
+        self.residence_var.trace_add("write", refresh_notice)
+        refresh_notice()
 
     # ── сторінка: бібліотеки ───────────────────────────────────────────────
     def _build_libs_page(self) -> None:
@@ -330,7 +375,7 @@ class FirstRunWizard(tk.Toplevel):
     # ── навігація кроками ──────────────────────────────────────────────────
     def show_step(self, key: str) -> None:
         """Показати крок і підсвітити його на смузі кроків."""
-        if key not in self.pages:
+        if self._operation or self._stage == "done" or key not in self.pages:
             return
         self.step = key
         for name, page in self.pages.items():
@@ -381,8 +426,9 @@ class FirstRunWizard(tk.Toplevel):
     def _detect(self) -> None:
         try:
             profile = hw.detect()
-            choice = hw.recommend(profile)
-            fitted = hw.fit(profile, choice)
+            planning_profile = rt.managed_hardware_profile(profile)
+            choice = hw.recommend(planning_profile)
+            fitted = hw.fit(planning_profile, choice)
         except Exception as exc:  # noqa: BLE001 - показуємо проблему, не падаємо
             self._ui(self._fail, f"Не вдалось визначити залізо: {exc}")
             return
@@ -390,9 +436,10 @@ class FirstRunWizard(tk.Toplevel):
 
     def _apply_hardware(self, profile: hw.HardwareProfile, choice: hw.ModelChoice,
                         fitted: hw.ModelFit) -> None:
+        self._hardware_ready = True
         self.profile = profile
         self.choice = choice
-        ram = profile.ram_available_gb or profile.ram_total_gb
+        ram = profile.ram_observed_gb
         gpu = profile.best_gpu
         self.hw_rows["cpu"].configure(
             text=f"{profile.cpu_name or 'невідомо'} ({profile.cpu_threads} потоків)")
@@ -402,21 +449,23 @@ class FirstRunWizard(tk.Toplevel):
             text=f"{gpu.name} · {gpu.vram_gb:.0f} ГБ VRAM" if gpu and gpu.vram_gb
             else "інтегрована або відсутня (працюватиме CPU)")
         self.hw_rows["disk"].configure(text=f"{profile.disk_free_gb:.0f} ГБ")
+        planning_profile = rt.managed_hardware_profile(profile)
         self.hw_rows["budget"].configure(
-            text=f"{profile.usable_gb:.0f} ГБ (режим: {profile.backend.upper()})")
+            text=f"{planning_profile.usable_gb:.0f} ГБ (режим: {planning_profile.backend.upper()})")
 
         size_gb = choice.approx_gb
         speed = {"gpu": "повністю на GPU", "hybrid": "частково на GPU",
                  "cpu": "на CPU (повільно)"}[fitted.speed]
         self.model_label.configure(text=f"{choice.label} · {size_gb:.1f} ГБ")
         self.model_note.configure(
-            text=f"{choice.note}. Працюватиме {speed}, контекст "
-                 f"{fitted.plan.ctx_size // 1024}K токенів.")
+            text=(f"{choice.note}. Оцінка: {speed}, контекст "
+                  f"{fitted.plan.ctx_size} токенів." if fitted.fits_memory
+                  else "Недостатньо доступної пам'яті. Вибери меншу модель."))
 
         options = []
         self._option_map: dict[str, hw.ModelChoice] = {}
         for candidate in hw.MODEL_CATALOG:
-            fit = hw.fit(profile, candidate)
+            fit = hw.fit(planning_profile, candidate)
             label = f"{candidate.label} — {candidate.approx_gb:.1f} ГБ ({fit.speed})"
             options.append(label)
             self._option_map[label] = candidate
@@ -425,12 +474,14 @@ class FirstRunWizard(tk.Toplevel):
         if current in self._option_map:
             self.alternative.set(current)
 
+        self._sync_controls()
         if profile.disk_free_gb and profile.disk_free_gb < size_gb * 1.5:
             self._set_stage(f"Мало місця: потрібно ~{size_gb * 1.5:.0f} ГБ, вільно "
                             f"{profile.disk_free_gb:.0f} ГБ. Вибери меншу модель.",
                             error=True)
             return
-        self._set_stage("Залізо визначено. Далі — бібліотеки й програми.")
+        self._set_stage(i18n.tr("setup.hardware_ready"))
+        self._sync_controls()
         self._paint_model_page()
 
     def _catalog_labels(self) -> list[str]:
@@ -448,17 +499,19 @@ class FirstRunWizard(tk.Toplevel):
         return labels
 
     def _on_alt_selected(self, _event=None) -> None:
+        if self._operation or self._stage == "done":
+            return
         chosen = self._option_map.get(self.alternative.get())
         if chosen is None:
             return
         self.choice = chosen
-        fitted = hw.fit(self.profile, chosen)
+        fitted = hw.fit(rt.managed_hardware_profile(self.profile), chosen)
         speed = {"gpu": "повністю на GPU", "hybrid": "частково на GPU",
                  "cpu": "на CPU (повільно)"}[fitted.speed]
         self.model_label.configure(text=f"{chosen.label} · {chosen.approx_gb:.1f} ГБ")
         self.model_note.configure(
-            text=f"{chosen.note}. Працюватиме {speed}, "
-                 f"контекст {fitted.plan.ctx_size // 1024}K.")
+            text=(f"{chosen.note}. Оцінка: {speed}, контекст {fitted.plan.ctx_size}."
+                  if fitted.fits_memory else "Недостатньо доступної пам'яті."))
         self._paint_model_page()
 
     def _paint_model_page(self) -> None:
@@ -469,7 +522,9 @@ class FirstRunWizard(tk.Toplevel):
                      f"{self.choice.approx_gb:.1f} ГБ")
             engine = ("Рушій llama.cpp: встановлено"
                       if rt.engine_installed()
-                      else "Рушій llama.cpp: буде встановлено зараз")
+                      else ("Рушій llama.cpp: буде встановлено зараз"
+                            if rt.managed_engine_download_supported() else
+                            "Автовстановлення рушія недоступне; можна пропустити цей крок"))
             self.engine_label.configure(text=engine)
         except (tk.TclError, AttributeError):
             pass
@@ -491,6 +546,7 @@ class FirstRunWizard(tk.Toplevel):
 
     def _apply_environment(self, libs: list[env.ItemState],
                            tools: list[env.ItemState]) -> None:
+        self._environment_ready = bool(libs and tools)
         self.lib_rows = libs
         self.tool_rows = tools
         self._draw_rows(self.libs_host.inner, libs, self._libs_summary)
@@ -504,10 +560,10 @@ class FirstRunWizard(tk.Toplevel):
             self.tools_title.configure(
                 text=f"Програми — {tools_stats['ok']} з {tools_stats['total']}")
             note = env.describe_problems(tools)
-            if not env.winget_available():
-                note += ("  winget не знайдено: відсутні програми відкриються "
-                         "сторінкою завантаження у вбудованому браузері.")
+            if __import__("sys").platform == "win32" and not env.winget_available():
+                note += " " + i18n.tr("setup.winget_missing")
             self.tools_note.configure(text=note)
+            self._sync_controls()
         except tk.TclError:
             pass
 
@@ -556,63 +612,113 @@ class FirstRunWizard(tk.Toplevel):
                              font=theme.font(8)).grid(row=0, column=2, rowspan=2,
                                                         padx=(0, 6))
 
+    def _sync_controls(self) -> None:
+        """One operation at a time; no optimistic readiness before probes."""
+        busy = self._operation
+        if self._stage == "done":
+            for button in (self.all_btn, self.back_btn, self.cancel_btn, self.libs_btn,
+                           self.tools_btn, self.install_model_btn):
+                button.state(["disabled"])
+            self.alternative.configure(state="disabled")
+            for button in (self.go_btn, self.skip_btn):
+                button.state(["disabled"] if busy else ["!disabled"])
+            return
+        for button in (self.go_btn, self.skip_btn):
+            button.state(["disabled"] if busy else ["!disabled"])
+        self.back_btn.state(["disabled"] if busy or self._step_index() == 0 else ["!disabled"])
+        self.cancel_btn.state(["!disabled"] if busy and not self._cancelled else ["disabled"])
+        self.all_btn.state(["!disabled"] if not busy and self._hardware_ready
+                           and self._environment_ready else ["disabled"])
+        self.alternative.configure(state="disabled" if busy or not self._hardware_ready else "readonly")
+        for button, rows in ((self.libs_btn, self.lib_rows), (self.tools_btn, self.tool_rows)):
+            button.state(["!disabled"] if not busy and self._environment_ready
+                         and any(not item.ok and item.actionable for item in rows) else ["disabled"])
+        allowed = (not busy and not getattr(self, "model_setup_blocked", False)
+                   and self._hardware_ready and self._environment_ready and
+                   (rt.engine_installed() or rt.managed_engine_download_supported()))
+        self.install_model_btn.state(["!disabled"] if allowed else ["disabled"])
+
+    def _launch_operation(self, work) -> None:
+        if self._operation or self._closed:
+            return
+        self._operation = True
+        self._cancelled = False
+        self._sync_controls()
+
+        def run():
+            try:
+                work()
+            except Exception as exc:
+                self._ui(self._fail, f"{type(exc).__name__}: {exc}")
+            finally:
+                try:
+                    if self._cancelled and self.server is not None:
+                        self.server.stop()
+                        self.server = None
+                finally:
+                    self._ui(self._operation_finished)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _operation_finished(self) -> None:
+        self._operation = False
+        self.download = None
+        self.install_job = None
+        if self._cancelled:
+            if self.server is not None:
+                self.server.stop()
+                self.server = None
+            self._stage = "error"
+            self._set_stage(i18n.tr("setup.stopped"))
+        self._sync_controls()
+        if self._stage == "done":
+            self.install_model_btn.state(["disabled"])
+            self.all_btn.state(["disabled"])
+            self.back_btn.state(["disabled"])
+
     def _install_one(self, item: env.ItemState) -> None:
-        """Поставити один елемент (у фоні)."""
-        self._set_stage(f"Встановлюю {item.label}…")
-        self.cancel_btn.state(["!disabled"])
-
-        def work() -> None:
-            result = env.install_item(
-                item, on_status=lambda text: self._ui(self._set_stage, text))
-            self._ui(self._after_install, [result])
-
-        threading.Thread(target=work, daemon=True).start()
+        self._install_group([item], item.label)
 
     def _install_libs(self) -> None:
-        self._install_group(self.lib_rows, "бібліотеки")
+        self._install_group(self.lib_rows, "Python")
 
     def _install_tools(self) -> None:
-        self._install_group(self.tool_rows, "програми")
+        self._install_group(self.tool_rows, i18n.tr("setup.tools"))
 
     def _install_group(self, rows: list[env.ItemState], title: str) -> None:
-        """Поставити всі відсутні елементи групи (у фоні)."""
+        if self._operation or not self._environment_ready or self._stage == "done":
+            return
         pending = [item for item in rows if not item.ok and item.actionable]
         if not pending:
-            self._set_stage(f"Немає чого встановлювати: {title} на місці.")
+            self._set_stage(i18n.tr("setup.nothing_to_install"))
             return
-        self.cancel_btn.state(["!disabled"])
-        self._set_stage(f"Встановлюю {title}: {len(pending)}…")
+        # Each explicit repair action is separate from recommended model setup.
+        if not messagebox.askyesno(i18n.tr("setup.confirm_title"),
+                                   i18n.tr("setup.confirm_tools", items=", ".join(i.label for i in pending)),
+                                   parent=self, default=messagebox.NO):
+            return
 
-        def work() -> None:
-            results = env.install_missing(
-                rows,
-                on_status=lambda text: self._ui(self._set_stage, text),
-            )
+        def work():
+            results = []
+            for item in pending:
+                if self._cancelled:
+                    break
+                results.append(env.install_item(
+                    item, on_status=lambda text: self._ui(self._set_stage, text)))
+            # Re-observe actual installation state even after cancellation.
+            refreshed = env.refresh_states()
+            libs = [row for row in refreshed if row.key in {r.package for r in env.REQUIREMENTS}]
+            tools = [row for row in refreshed if row.key not in {r.package for r in env.REQUIREMENTS}]
+            self._ui(self._apply_environment, libs, tools)
             self._ui(self._after_install, results)
 
-        threading.Thread(target=work, daemon=True).start()
+        self._launch_operation(work)
 
     def _after_install(self, results: list[env.StepResult]) -> None:
-        """Оновити стани після установки й показати підсумок."""
-        if self._cancelled:
-            return
-        done = sum(1 for result in results if result.ok)
-        opened = sum(1 for result in results if result.opened_page)
         notes = [result.message for result in results if result.message]
         self._install_notes = notes
-        tail = f" Готово: {done} з {len(results)}." if results else ""
-        if opened:
-            tail += f" Відкрито сторінок завантаження: {opened} (у вбудованому браузері)."
-        self._set_stage("Перевіряю стан заново…" + tail)
-
-        def refresh() -> None:
-            rows = env.refresh_states()
-            libs = [row for row in rows if row.key in {r.package for r in env.REQUIREMENTS}]
-            tools = [row for row in rows if row.key not in {r.package for r in env.REQUIREMENTS}]
-            self._ui(self._apply_environment, libs, tools)
-            self._ui(self._set_stage, self._install_report(notes, tail))
-
-        threading.Thread(target=refresh, daemon=True).start()
+        if not self._cancelled:
+            self._set_stage(self._install_report(notes, " " + i18n.tr(
+                "setup.checked_results", done=sum(1 for r in results if r.ok), total=len(results))))
 
     @staticmethod
     def _install_report(notes: list[str], tail: str) -> str:
@@ -622,40 +728,67 @@ class FirstRunWizard(tk.Toplevel):
 
     # ── крок 4: модель ────────────────────────────────────────────────────
     def _start(self) -> None:
+        if self._operation or not self._hardware_ready or self._stage == "done":
+            return
+        if not self._environment_ready:
+            self._set_stage(i18n.tr("setup.checking_environment"))
+            return
+        if any(item.required and not item.ok for item in self.lib_rows):
+            self.show_step("libs")
+            self._set_stage(i18n.tr("setup.repair_first"), error=True)
+            return
+        if getattr(self, "model_setup_blocked", False):
+            self._set_stage(i18n.tr("setup.existing_runtime"), error=True)
+            return
+        if not (rt.engine_installed() or rt.managed_engine_download_supported()):
+            self._set_stage(i18n.tr("setup.runtime_unavailable"), error=True)
+            return
+        if not hw.fit(rt.managed_hardware_profile(self.profile), self.choice).fits_memory:
+            self._set_stage(i18n.tr("setup.memory_unavailable"), error=True)
+            return
         self.show_step("model")
-        self.install_model_btn.state(["disabled"])
-        self.go_btn.state(["disabled"])
-        self.skip_btn.state(["disabled"])
-        self.all_btn.state(["disabled"])
-        self.cancel_btn.state(["!disabled"])
+        if not messagebox.askyesno(
+                i18n.tr("setup.confirm_title"),
+                i18n.tr("setup.confirm_model", model=self.choice.label, size=f"{self.choice.approx_gb:.1f}"),
+                parent=self, default=messagebox.NO):
+            return
         self.progress.configure(value=0)
         self._stage = "install"
-        threading.Thread(target=self._work, daemon=True).start()
+        self._launch_operation(self._work)
 
     def _run_all(self) -> None:
-        """Пройти все: бібліотеки, програми, потім модель."""
-        self._set_stage("Ставлю бібліотеки й програми…")
-        self.all_btn.state(["disabled"])
-        self.cancel_btn.state(["!disabled"])
-
-        def work() -> None:
-            rows = env.check_all()
-            results = env.install_missing(
-                rows, on_status=lambda text: self._ui(self._set_stage, text))
-            self._ui(self._after_install, results)
-            if self._cancelled:
-                return
-            self._ui(self._start)
-
-        threading.Thread(target=work, daemon=True).start()
+        """Recommended path: do not install optional system programs automatically."""
+        if self._operation or not self._hardware_ready or not self._environment_ready:
+            return
+        if any(item.required and not item.ok for item in self.lib_rows):
+            self.show_step("libs")
+            self._set_stage(i18n.tr("setup.repair_first"), error=True)
+            return
+        self.show_step("model")
+        self._set_stage(i18n.tr("setup.review_model"))
 
     def _work(self) -> None:
         try:
+            if self._cancelled:
+                return
+            choice = self.choice
+            target = hub.models_dir() / hub.safe_filename(choice.filename)
+            fresh = hw.detect(path=target.parent, force=True)
+            if not hw.fit(rt.managed_hardware_profile(fresh), choice).fits_memory:
+                raise RuntimeError(i18n.tr("setup.memory_unavailable"))
+            if not target.exists() and fresh.disk_free_gb < choice.approx_gb * 1.5:
+                raise RuntimeError(i18n.tr("setup.disk_unavailable"))
             if not rt.engine_installed():
-                self._stage_text("Встановлюю рушій llama.cpp (один раз)…")
+                if not rt.managed_engine_download_supported():
+                    self._ui(self._fail, "Автовстановлення llama.cpp для цієї системи ще недоступне. "
+                             "Пропустіть крок та налаштуйте сумісний локальний сервер у Settings.")
+                    return
+                self._ui(self._stage_text, "Встановлюю рушій llama.cpp (один раз)…")
                 job = rt.EngineInstall(profile=self.profile,
                                        on_status=lambda text: self._ui(self._stage_text, text))
                 self.install_job = job
+                if self._cancelled:
+                    return
                 if not job.run_blocking():
                     self._ui(self._fail, job.error or "Не вдалось встановити рушій.")
                     return
@@ -663,14 +796,22 @@ class FirstRunWizard(tk.Toplevel):
             if self._cancelled:
                 return
 
+            # The selected release may have fallen back to CPU. Recheck before
+            # downloading a model sized for a GPU the installed build cannot use.
+            fresh = hw.detect(path=target.parent, force=True)
+            if not hw.fit(rt.managed_hardware_profile(fresh), choice).fits_memory:
+                raise RuntimeError(i18n.tr("setup.memory_unavailable"))
+            if not target.exists() and fresh.disk_free_gb < choice.approx_gb * 1.5:
+                raise RuntimeError(i18n.tr("setup.disk_unavailable"))
             self._stage = "download"
-            target = hub.models_dir() / hub.safe_filename(self.choice.filename)
             self._ui(self._stage_text,
                      f"Завантажую {self.choice.label} ({self.choice.approx_gb:.1f} ГБ)…")
             if not target.exists():
                 url = self.choice.url
                 task = hub.Download(url, target, expected_size=0)
                 self.download = task
+                if self._cancelled:
+                    return
                 task.run_blocking()
                 if self._cancelled:
                     return
@@ -683,17 +824,26 @@ class FirstRunWizard(tk.Toplevel):
                 return
             self._stage = "start"
             self._ui(self._stage_text, "Запускаю модель…")
-            plan = hw.fit(self.profile, self.choice).plan
+            fresh = hw.detect(path=target.parent, force=True)
+            fitted = hw.fit(rt.managed_hardware_profile(fresh), self.choice)
+            if not fitted.fits_memory:
+                raise RuntimeError("Недостатньо доступної пам'яті для запуску моделі.")
+            plan = fitted.plan
             port = rt.free_port(8080)
             config = rt.ServerConfig(
                 model_path=str(target), port=port, plan=plan,
                 alias=self.choice.short_name,
             )
             server = rt.LocalServer(config)
-            server.start()
             self.server = server
+            if self._cancelled:
+                return
+            server.start()
             ok, detail = server.wait_ready(
-                timeout=300, on_status=lambda text: self._ui(self._stage_text, text))
+                timeout=300, on_status=lambda text: self._ui(self._stage_text, text),
+                should_stop=lambda: self._cancelled)
+            if self._cancelled:
+                return
             if not ok:
                 self._ui(self._fail, f"Модель не запустилась: {detail[:300]}")
                 return
@@ -701,22 +851,38 @@ class FirstRunWizard(tk.Toplevel):
         except Exception as exc:  # noqa: BLE001 - показуємо користувачу
             self._ui(self._fail, f"{type(exc).__name__}: {exc}")
 
+    def _apply_region_preferences(self, draft) -> None:
+        if hasattr(self, "residence_var"):
+            draft.ui.residence_country = normalise_residence_country(self.residence_var.get())
+        if hasattr(self, "mature_catalog_var"):
+            draft.ui.show_mature_catalog = self.mature_catalog_var.get() is True
+
     def _finish(self, base_url: str, choice: hw.ModelChoice) -> None:
+        if self._cancelled or self._closed:
+            return
         # Model setup must not silently change the selected workspace.
+        draft = deepcopy(self.settings)
+        draft.llm.base_url = base_url
+        draft.llm.model = choice.short_name
+        draft.llm.api_key = rt.MANAGED_API_KEY
+        draft.llm.auto_detect = False
+        draft.first_run_done = True
+        self._apply_region_preferences(draft)
+        if hasattr(draft, "engine"):
+            draft.engine.managed = True
+            draft.engine.native = False
+            draft.engine.model_path = str(
+                hub.models_dir() / hub.safe_filename(choice.filename))
+            draft.engine.port = self.server.config.port if self.server else 0
+        try:
+            draft.save(raise_on_error=True)
+        except Exception as exc:
+            self._fail(i18n.tr("setup.save_failed", detail=type(exc).__name__))
+            return
+        self.settings.__dict__.update(draft.__dict__)
         self._stage = "done"
         self.progress.configure(value=100)
         self.cancel_btn.state(["disabled"])
-        self.settings.llm.base_url = base_url
-        self.settings.llm.model = choice.short_name
-        self.settings.llm.api_key = rt.MANAGED_API_KEY
-        self.settings.llm.auto_detect = False
-        self.settings.first_run_done = True
-        if hasattr(self.settings, "engine"):
-            self.settings.engine.managed = True
-            self.settings.engine.model_path = str(
-                hub.models_dir() / hub.safe_filename(choice.filename))
-            self.settings.engine.port = self.server.config.port if self.server else 0
-        self.settings.save()
         self._set_stage(f"✓ Готово! Модель {choice.label} працює. Можна закривати вікно.")
         self.go_btn.configure(text="Продовжити", command=self._close_ok)
         self.go_btn.state(["!disabled"])
@@ -726,38 +892,50 @@ class FirstRunWizard(tk.Toplevel):
         self._close(True)
 
     def _skip(self) -> None:
-        """Користувач відмовився: більше не показуємо майстер."""
-        self.settings.first_run_done = True
-        self.settings.save()
+        """Close only after workers stop; no model or provider changes on skip."""
+        if self._operation:
+            self._cancel()
+            return
+        if self._stage == "done":
+            self._close_ok()
+            return
+        draft = deepcopy(self.settings)
+        draft.first_run_done = True
+        self._apply_region_preferences(draft)
+        try:
+            draft.save(raise_on_error=True)
+        except Exception as exc:
+            self._set_stage(i18n.tr("setup.save_failed", detail=type(exc).__name__), error=True)
+            return
+        self.settings.__dict__.update(draft.__dict__)
         self._close(False)
 
     def _cancel(self) -> None:
+        if not self._operation or self._cancelled or self._stage == "done":
+            return
         self._cancelled = True
         if self.download is not None:
             self.download.cancel()
         if self.install_job is not None:
             self.install_job.cancel()
-        if self.server is not None:
-            self.server.stop()
-            self.server = None
-        self._set_stage("Скасовано.")
-        self.cancel_btn.state(["disabled"])
-        for button in (self.go_btn, self.all_btn, self.skip_btn):
-            try:
-                button.state(["!disabled"])
-            except tk.TclError:
-                pass
-        self.install_model_btn.state(["!disabled"])
+        self._set_stage(i18n.tr("setup.stopping"))
+        self._sync_controls()
 
     def _close(self, ok: bool) -> None:
+        if self._operation or self._closed:
+            return
+        self._closed = True
         if self._poll_after:
             try:
                 self.after_cancel(self._poll_after)
             except (tk.TclError, ValueError):
                 pass
-        if self.on_done:
-            self.on_done(ok)
-        self.destroy()
+        try:
+            if self.on_done:
+                self.on_done(ok)
+        finally:
+            widgets.release_modal(self)
+            self.destroy()
 
     # ── службове ───────────────────────────────────────────────────────────
     def _poll(self) -> None:
@@ -823,6 +1001,8 @@ class FirstRunWizard(tk.Toplevel):
             pass
 
     def _fail(self, message: str) -> None:
+        if self._cancelled:
+            return
         self._stage = "error"
         self._set_stage(f"✗ {message}", error=True)
         self.cancel_btn.state(["disabled"])
@@ -838,6 +1018,7 @@ class FirstRunWizard(tk.Toplevel):
         if self.server is not None:
             self.server.stop()
             self.server = None
+        self._sync_controls()
 
     def on_close_cleanup(self) -> None:
         """Зупинити сервер, якщо майстер закрили посеред роботи."""

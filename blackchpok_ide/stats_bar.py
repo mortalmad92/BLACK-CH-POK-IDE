@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-04/06 close scheduled popovers on reset/destruction and refresh actual context limit display.
 """Смуга статистики під полем введення: кроки, токени, кеш і заповнення.
 
 Виглядає як у сучасних агентних редакторах: тонкий рядок під композером із
@@ -24,7 +26,13 @@ class StatsBar(tk.Frame):
         self.stats = context_stats.ContextStats()
         self._limit = 0
         self._build()
+        self.bind("<Destroy>",self._destroyed,add="+")
         self.render()
+
+    def _destroyed(self,event):
+        if event.widget is self:
+            self._cancel_popover()
+            self.hide_popover()
 
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
@@ -95,12 +103,15 @@ class StatsBar(tk.Frame):
         self.show_popover()
 
     def set_limit(self, limit: int) -> None:
-        self._limit = max(0, int(limit))
+        self._limit=limit if type(limit) is int and limit>0 else 0
         self.stats.set_limit(self._limit)
         self.render()
+        self._refresh_popover()
 
     def reset(self) -> None:
-        limit = getattr(self, "_limit", 0) or self.stats.context_limit
+        self._cancel_popover()
+        self.hide_popover()
+        limit=getattr(self,"_limit",0) or self.stats.context_limit
         self.stats.reset()
         if limit:
             self.stats.set_limit(limit)
@@ -130,9 +141,12 @@ class StatsBar(tk.Frame):
         """Показати картку «використано контексту» зі складовими."""
         from . import context_popover
 
+        self._cancel_popover()
         self.hide_popover()
         try:
-            self._popover = context_popover.ContextPopover(
+            if not self.winfo_exists() or not self.winfo_viewable():
+                return
+            self._popover=context_popover.ContextPopover(
                 self, self.fonts, self.stats, limit=self._limit,
             )
             self._popover.show_at(self.gauge)
@@ -148,7 +162,8 @@ class StatsBar(tk.Frame):
             self._popover = None
 
     def toggle_popover(self) -> None:
-        if self._popover is not None:
+        self._cancel_popover()
+        if self._popover is not None and self._popover.winfo_exists():
             self.hide_popover()
         else:
             self.show_popover()

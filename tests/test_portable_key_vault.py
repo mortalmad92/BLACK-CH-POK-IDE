@@ -188,6 +188,44 @@ class PortableKeyVaultTests(unittest.TestCase):
                     self.assertIsNone(mesh.find_desktop_gdrive_vault())
 
 
+    def test_macos_encrypted_vault_discovery_refuses_ambiguous_accounts(self):
+        with TemporaryDirectory() as folder:
+            home = Path(folder)
+            provider = home / "Library" / "CloudStorage"
+            first = provider / "GoogleDrive-first" / "My Drive" / "BlackChpokIDE_Vault"
+            first.mkdir(parents=True)
+            (first / "encrypted_key_revisions").mkdir()
+            second = provider / "GoogleDrive-second" / "My Drive" / "BlackChpokIDE_Vault"
+            with patch.object(mesh.Path, "home", return_value=home), patch.object(
+                    mesh.platform, "system", return_value="Darwin"), patch.object(
+                    mesh, "default_chain_dir", return_value=self.local), patch.dict(
+                    mesh.os.environ, {"BLACKCHPOK_VAULT_DIR": ""}):
+                self.assertEqual(mesh.find_desktop_gdrive_vault(), first)
+                second.mkdir(parents=True)
+                self.assertIsNone(mesh.find_desktop_gdrive_vault())
+                with patch.dict(mesh.os.environ, {"BLACKCHPOK_VAULT_DIR": str(first)}):
+                    self.assertEqual(mesh.find_desktop_gdrive_vault(), first)
+
+    def test_desktop_wallet_creation_requires_connected_vault(self):
+        from types import SimpleNamespace
+        host = SimpleNamespace(wallet_path=self.local / "chpok_wallet.key",
+                               chain_path=self.local / "chpok_ledger.json",
+                               _uses_desktop_vault=True)
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=None), patch.object(
+                mesh.secrets, "token_hex") as generate:
+            with self.assertRaises(PermissionError):
+                mesh.BlackChpokChain._load_wallet(host)
+            generate.assert_not_called()
+        self.assertFalse(host.wallet_path.exists())
+
+    def test_configured_cloud_vault_cannot_overlap_local_chain(self):
+        nested = self.local / "cloud"
+        nested.mkdir()
+        with patch.object(mesh, "default_chain_dir", return_value=self.local):
+            for path in (nested, self.local.parent):
+                with patch.dict(mesh.os.environ, {"BLACKCHPOK_VAULT_DIR": str(path)}):
+                    self.assertIsNone(mesh.find_desktop_gdrive_vault())
+
     def test_confirmed_2fa_requires_fresh_code_before_staging(self):
         chain = self._live_fixture()
         with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):

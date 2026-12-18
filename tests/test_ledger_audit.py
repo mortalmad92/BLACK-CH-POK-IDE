@@ -42,6 +42,197 @@ class LedgerAuditTests(unittest.TestCase):
     def write(self, blocks):
         self.path.write_text(json.dumps([asdict(b) for b in blocks]), encoding="utf-8")
 
+    def test_ledger_durable_publication_and_uncertain_sync(self):
+        from blackchpok_ide import ledger_disk
+        self.write([self.genesis])
+        old=self.path.read_bytes()
+        raw=json.dumps([asdict(self.genesis),asdict(self.binding(2))]).encode("utf-8")
+        with patch.object(ledger_disk.durable_io,"sync_directory",side_effect=OSError("synthetic flush failure")):
+            with self.assertRaises(ledger_disk.PublicationUncertain):
+                ledger_disk.publish(self.path,raw,ledger_disk.digest(old))
+        self.assertEqual(self.path.read_bytes(),raw)
+        with self.assertRaises(PermissionError):
+            ledger_disk.publish(self.path,raw,ledger_disk.digest(old))
+
+    def test_ledger_failed_rename_retains_original_bytes(self):
+        from blackchpok_ide import ledger_disk
+        self.write([self.genesis])
+        old=self.path.read_bytes()
+        raw=json.dumps([asdict(self.genesis),asdict(self.binding(2))]).encode("utf-8")
+        with patch.object(ledger_disk.durable_io,"publish_staged",side_effect=OSError("synthetic rename failure")):
+            with self.assertRaises(OSError):
+                ledger_disk.publish(self.path,raw,ledger_disk.digest(old))
+        self.assertEqual(self.path.read_bytes(),old)
+        self.assertEqual(list(self.path.parent.iterdir()),[self.path])
+
+    def test_bound_member_transfer_signs_once_and_reconciles_after_restart(self):
+        from blackchpok_ide import ledger_disk
+        import hashlib
+        chain=self.verifier
+        chain._isolated=True
+        chain._lock=threading.Lock()
+        chain.chain_path=self.path
+        chain.address=self.address
+        chain.public_key_hex=self.public
+        chain.private_key_hex=self.private
+        chain._secret="fixture secret"
+        chain.totp_secret=mesh.generate_totp_secret()
+        chain._read_wallet_data=Mock(return_value=dict(address=self.address,
+            secret=chain._secret,totp_secret=chain.totp_secret))
+        chain._check_lockout=Mock()
+        chain._record_failed_attempt=Mock()
+        chain._reset_failed_attempts=Mock()
+        chain.is_2fa_confirmed=Mock(return_value=True)
+        chain.params={}
+        chain.replay_guard=Mock()
+        chain.fork_consensus=Mock()
+        chain.sync_params_from_chain=Mock()
+        recipient="chpok1"+"e"*38
+        msg=f"TX:1:{self.genesis.block_hash}:OWNER_MINT:{self.address}:2.0:0.0:0.0"
+        signature=f"owner_ed25519:{self.public}:{mesh.sign_ed25519_message(self.private,msg)}"
+        mint=self.block(1,self.genesis.block_hash,"OWNER_MINT",self.address,"fixture",signature,amount=2.0)
+        payload="2FA_COMMIT_V2:"+hashlib.sha256(f"CHPOK_2FA_COMMIT:{chain.totp_secret}".encode()).hexdigest()
+        msg=mesh._2fa_binding_signature_message(2,mint.block_hash,self.address,payload)
+        signature=f"ed25519:{self.public}:{mesh.sign_ed25519_message(self.private,msg)}"
+        binding=self.block(2,mint.block_hash,self.address,"CHPOK_2FA_BIND",payload,signature)
+        chain.blocks=[self.genesis,mint,binding]
+        self.write(chain.blocks)
+        chain._ledger_disk_digest=ledger_disk.digest(self.path.read_bytes())
+        request=dict(wallet=self.address,recipient=recipient,amount_micro=1000000,tip=binding.block_hash)
+        with patch.object(mesh,"OWNER_PUBLIC_KEY_HEX",self.public):
+            quote=chain.member_transfer_quote(request)
+            self.assertEqual(chain.member_transfer_receipt(quote)["status"],"NOT_RECORDED_AT_TIP")
+            before=self.path.read_bytes()
+            code=mesh.compute_totp_code(chain.totp_secret)
+            with self.assertRaises(PermissionError):
+                chain.execute_member_transfer_review(quote,totp_code=code)
+            chain._isolated=False
+            with self.assertRaises(PermissionError):
+                chain.execute_member_transfer_review(quote,totp_code=code,consent=True)
+            chain._isolated=True
+            with self.assertRaises(PermissionError):
+                chain.transfer(recipient=recipient,amount=0.5,totp_code=code,expected_quote=quote)
+            with self.assertRaises((PermissionError,ValueError)):
+                chain.execute_member_transfer_review(quote,totp_code="",consent=True)
+            self.assertEqual(self.path.read_bytes(),before)
+            from blackchpok_ide import chain_control as cc
+            from concurrent.futures import ThreadPoolExecutor
+            key=b"f"*32
+            from blackchpok_ide.operation_journal import OperationJournal
+            journal_path=self.path.with_name("fixture-operations.sqlite")
+            scope=cc.review_journal_scope(self.genesis.block_hash,self.address)
+            journal=OperationJournal(journal_path,scope,create=True)
+            operation=cc.review_operation_id(self.genesis.block_hash,quote)
+            self.assertEqual(cc.review_operation_state(chain,journal,quote)["journal_state"],"absent")
+            session=cc.ControlSession(key,isolated_review_chain=chain,review_journal=journal)
+            prepare=cc.make_review_prepare(key,quote)
+            challenge=cc.verify_response(key,prepare,session.respond(prepare,Mock()))["challenge"]
+            requests=[cc.make_review_confirmation(key,challenge,quote,totp_code=code,consent=True)
+                      for _ in range(2)]
+            def submit(request):
+                try:
+                    return cc.verify_response(key,request,session.respond(request,Mock()))["fixture_receipt"]
+                except PermissionError:
+                    return None
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                outcomes=list(pool.map(submit,requests))
+            accepted=[item for item in outcomes if item is not None]
+            self.assertEqual(len(accepted),1)
+            block=chain.blocks[-1]
+            self.assertEqual(accepted[0]["transaction_hash"],block.block_hash)
+            self.assertTrue(accepted[0]["fixture_only"])
+            self.assertEqual(chain.balance(self.address),0.9)
+            self.assertEqual(chain.balance(recipient),1.0)
+            committed=self.path.read_bytes()
+            with self.assertRaises(PermissionError):
+                chain.execute_member_transfer_review(quote,totp_code=code,consent=True)
+            self.assertEqual(self.path.read_bytes(),committed)
+            reopened=mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+            reopened._lock=threading.Lock()
+            reopened._isolated=True
+            reopened.chain_path=self.path
+            reopened.address=self.address
+            reopened.public_key_hex=self.public
+            reopened.blocks=reopened._load_or_init_chain()
+            receipt=reopened.member_transfer_receipt(quote)
+            self.assertEqual(receipt["status"],"MATCHING_LOCAL_TRANSFER")
+            self.assertEqual(receipt["transaction_hash"],block.block_hash)
+            self.assertFalse(receipt["finality_verified"])
+            reopened_journal=OperationJournal(journal_path,scope)
+            recovered=cc.review_operation_state(reopened,reopened_journal,quote)
+            self.assertEqual(recovered["operation_id"],operation)
+            self.assertEqual(recovered["journal_state"],"confirmed")
+            self.assertFalse(recovered["retry_authorized"])
+            self.assertEqual(reopened_journal.summary().confirmed,1)
+            other=dict(quote,recipient="chpok1"+"d"*38)
+            self.assertEqual(reopened.member_transfer_receipt(other)["status"],"TIP_CONSUMED_BY_OTHER_APPEND")
+            self.assertEqual(reopened.member_transfer_receipt(dict(quote,tip="0"*64))["status"],"PREDECESSOR_UNKNOWN")
+            self.path.write_bytes(committed+b" ")
+            with self.assertRaises(PermissionError):
+                reopened.member_transfer_receipt(quote)
+
+    def test_pending_transaction_corruption_and_capacity_refuse_overwrite(self):
+        chain=self.verifier
+        chain.chain_path=self.path
+        chain._lock=threading.Lock()
+        pending=chain._mempool_path()
+        pending.write_bytes(b'{"partial":')
+        with self.assertRaises(PermissionError):
+            chain.enqueue_mempool_tx(self.address,1.0)
+        self.assertEqual(pending.read_bytes(),b'{"partial":')
+        pending.write_text(json.dumps([{"tx_id":str(i)} for i in range(200)]),encoding="utf-8")
+        original=pending.read_bytes()
+        with self.assertRaises(PermissionError):
+            chain.enqueue_mempool_tx(self.address,1.0)
+        self.assertEqual(pending.read_bytes(),original)
+
+    def test_exact_ledger_signature_cache_never_reuses_mutated_input_or_failure(self):
+        mesh._valid_ledger_signature.cache_clear()
+        self.addCleanup(mesh._valid_ledger_signature.cache_clear)
+        message="TX:synthetic immutable public ledger commitment"
+        signature=mesh.sign_ed25519_message(self.private,message)
+        self.assertTrue(mesh._verify_ledger_signature(self.public,message,signature))
+        self.assertTrue(mesh._verify_ledger_signature(self.public,message,signature))
+        info=mesh._valid_ledger_signature.cache_info()
+        self.assertEqual(info.hits,1)
+        self.assertEqual(info.currsize,1)
+        self.assertEqual(info.maxsize,4096)
+        for public,msg,sig in ((self.public,message+"!",signature),
+                               (self.public,message,"0"*128),
+                               ("0"*64,message,signature)):
+            self.assertFalse(mesh._verify_ledger_signature(public,msg,sig))
+        self.assertEqual(mesh._valid_ledger_signature.cache_info().currsize,1)
+
+    def test_reward_window_matches_original_order_and_boundary(self):
+        import math
+        import random
+        rng=random.Random(194)
+        for times in (sorted(rng.uniform(0,1e6) for _ in range(500)),
+                      [rng.uniform(0,1e6) for _ in range(500)],
+                      [0.0,math.nextafter(86400.0,0.0),86400.0,
+                       math.nextafter(86400.0,math.inf),172800.0,10.0]):
+            rows=[]
+            window=mesh._RewardWindow()
+            for stamp in times:
+                amount=rng.random()
+                self.assertEqual(window.previous_sum(stamp),
+                    sum(v for t,v in rows if 0.0<=stamp-t<=86400.0))
+                rows.append((stamp,amount))
+                window.append(stamp,amount)
+
+    def test_reward_window_does_not_scan_unrelated_or_expired_history(self):
+        window=mesh._RewardWindow()
+        for i in range(20000):
+            window.append(float(i)*86401.0,1.0)
+        class Counted(list):
+            reads=0
+            def __getitem__(self,index):
+                self.reads+=1
+                return super().__getitem__(index)
+        window.rows=Counted(window.rows)
+        self.assertEqual(window.previous_sum(20000*86401.0),0)
+        self.assertLess(window.rows.reads,32)
+
     def test_valid_history_uses_no_wallet_constructor_or_native_store(self):
         self.write([self.genesis, self.binding(2)])
         raw = self.path.read_bytes()
@@ -1048,12 +1239,11 @@ class LedgerAuditTests(unittest.TestCase):
     def test_historical_review_http_exposes_only_redacted_audit(self):
         import urllib.request
         import urllib.error
-        from http.server import ThreadingHTTPServer
         from blackchpok_ide import chain_server as server
         self.write([self.genesis, self.block(1, self.genesis.block_hash, "OWNER_MINT",
                                           self.address, "fixture", "a"*64, amount=1.)])
         raw = self.path.read_bytes()
-        with ThreadingHTTPServer(("127.0.0.1", 0), server.review_handler(self.path.parent)) as http:
+        with server.ReviewHTTPServer(("127.0.0.1", 0), server.review_handler(self.path.parent)) as http:
             thread = threading.Thread(target=http.serve_forever, daemon=True)
             thread.start()
             try:
@@ -1284,6 +1474,20 @@ class LedgerAuditTests(unittest.TestCase):
                 self.assertFalse(health["wallet_operations_authorized"])
                 with patch.object(control, "load_session", return_value=b"x"*32):
                     self.assertEqual(control.secure_status(http_server.server_port)["status"], "UNAVAILABLE")
+                quote=dict(wallet="chpok1"+"a"*38,recipient="chpok1"+"b"*38,
+                    amount_micro=1000000,tip=self.genesis.block_hash,fee_micro=0,burn_micro=0,
+                    total_micro=1000000,local_balance_atomic=100000000,sufficient_local_balance=True,
+                    finality_verified=False,spend_authorized=False)
+                fixture_request=control.make_review_prepare(key,quote)
+                conn=http.client.HTTPConnection("127.0.0.1",http_server.server_port,timeout=5)
+                try:
+                    conn.request("POST",control.PATH,body=json.dumps(fixture_request),
+                                 headers={"Content-Type":"application/json"})
+                    response=conn.getresponse()
+                    self.assertEqual(response.status,403)
+                    response.read()
+                finally:
+                    conn.close()
                 request = control.make_request(key)
                 for expected in (200, 403):
                     conn = http.client.HTTPConnection("127.0.0.1", http_server.server_port, timeout=5)
@@ -1333,6 +1537,62 @@ class LedgerAuditTests(unittest.TestCase):
                 chain_http.control_response(handler, control, provider)
         control.respond.assert_not_called()
         provider.assert_not_called()
+
+    def test_refused_post_drains_only_bounded_unambiguous_body(self):
+        from email.message import Message
+        from io import BytesIO
+        from types import SimpleNamespace
+        from blackchpok_ide import chain_http
+        for fields, expected in (
+            ([("Content-Length", "2")], 2),
+            ([("Content-Length", "999999")], 0),
+            ([("Content-Length", "2"), ("Content-Length", "2")], 0),
+            ([("Content-Length", "2"), ("Transfer-Encoding", "chunked")], 0),
+        ):
+            headers = Message()
+            for key, value in fields:
+                headers[key] = value
+            stream = BytesIO(b"{}")
+            handler = SimpleNamespace(headers=headers, rfile=stream, server=None)
+            chain_http.discard_refused_body(handler)
+            self.assertTrue(handler.close_connection)
+            self.assertEqual(stream.tell(), expected)
+
+    def test_refused_post_incomplete_body_never_dispatches(self):
+        from email.message import Message
+        from io import BytesIO
+        from types import SimpleNamespace
+        from blackchpok_ide import chain_http
+        headers = Message()
+        headers["Content-Length"] = "3"
+        handler = SimpleNamespace(headers=headers, rfile=BytesIO(b"{}"), server=None)
+        with self.assertRaises(ValueError):
+            chain_http.discard_refused_body(handler)
+        self.assertTrue(handler.close_connection)
+
+    def test_read_only_refusal_waits_for_fragmented_body(self):
+        import socket
+        from http.client import HTTPResponse
+        from blackchpok_ide import chain_server as server
+        with server.ReviewHTTPServer(("127.0.0.1", 0), server.review_handler(self.path.parent)) as http:
+            thread = threading.Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with socket.create_connection(("127.0.0.1", http.server_port), timeout=5) as sock:
+                    sock.sendall(b"POST /swarm/tx HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n")
+                    sock.settimeout(0.15)
+                    with self.assertRaises(TimeoutError):
+                        sock.recv(1)
+                    sock.settimeout(5)
+                    sock.sendall(b"{}")
+                    response = HTTPResponse(sock)
+                    response.begin()
+                    self.assertEqual(response.status, 403)
+                    self.assertEqual(json.loads(response.read())["error"], "Historical review is read-only")
+                    response.close()
+            finally:
+                http.shutdown()
+                thread.join(5)
 
     def test_standalone_transport_rejects_non_loopback_binding(self):
         from blackchpok_ide import chain_http, chain_server

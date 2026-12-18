@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Validate workspace before attaching telemetry or importing GUI.
 """BlackChpok IDE — локальна IDE з агентом у стилі сучасної IDE.
 
 Публічний API пакета: налаштування, запуск вікна, версія.
@@ -37,10 +39,6 @@ def run(workspace: str = "") -> int:
     resources = ExitStack()
     try:
         setup_logging()
-        from .telemetry_store import telemetry_session
-        from .swarm_mesh import GLOBAL_TPS_TELEMETRY
-        resources.enter_context(telemetry_session(lock.profile_directory, GLOBAL_TPS_TELEMETRY))
-        from .main_window import launch
         from pathlib import Path
         from .chat_store import ChatStore
         from .workspace_binding import startup_workspace
@@ -63,6 +61,12 @@ def run(workspace: str = "") -> int:
             settings.project_chosen = False
         else:
             settings.remember_workspace(str(folder))
+        # Do not attach telemetry or import the GUI for an invalid workspace.
+        from .telemetry_store import telemetry_session
+        from .swarm_mesh import GLOBAL_TPS_TELEMETRY
+        resources.enter_context(telemetry_session(lock.profile_directory, GLOBAL_TPS_TELEMETRY))
+        from .main_window import launch
+
         # Importing the package or refusing a duplicate IDE must not run
         # startup diagnostics against a profile owned by another instance.
         if os.environ.get("BLACKCHPOK_NO_SAVE", "").strip().lower() not in {"1", "true", "yes"}:

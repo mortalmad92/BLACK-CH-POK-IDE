@@ -110,21 +110,36 @@ class WatchdogTests(unittest.TestCase):
                                  and thread.ident not in before for thread in threading.enumerate()))
 
     def test_watchdog_emits_real_stall_trace_without_changing_failure(self):
-        # Child uses only synthetic data; a wait is long enough for a dump.
+        # Wait for a real diagnostic write, not a guessed scheduler delay.
+        # A busy Windows runner must not turn a passing watchdog red.
         script = (
-            "import sys, time, threading\n"
+            "import os, sys, threading\n"
             "from tools import ci_test_watchdog as w\n"
             "class RawDiagnosticStream:\n"
             "    def fileno(self): return sys.__stderr__.fileno()\n"
             "    def write(self, text): raise AssertionError('No buffered diagnostic writes')\n"
             "    def flush(self): pass\n"
             "sys.stderr = RawDiagnosticStream()\n"
+            "observed = threading.Event()\n"
+            "original_write = os.write\n"
+            "tail = b''\n"
+            "def observe_write(fd, data):\n"
+            "    global tail\n"
+            "    written = original_write(fd, data)\n"
+            "    if fd == sys.__stderr__.fileno() and written > 0:\n"
+            "        sample = tail + bytes(data[:written])\n"
+            "        if b'synthetic_stall' in sample: observed.set()\n"
+            "        tail = sample[-32:]\n"
+            "    return written\n"
+            "os.write = observe_write\n"
             "def synthetic_stall(argv):\n"
             "    private_fixture_local = 'must-not-appear-in-diagnostics'\n"
-            "    time.sleep(0.6)\n"
-            "    return 1\n"
+            "    return 1 if observed.wait(8) else 3\n"
             "w.run_tests.main = synthetic_stall\n"
-            "code = w.main(['ui'], timeout=0.1)\n"
+            "try:\n"
+            "    code = w.main(['ui'], timeout=0.1)\n"
+            "finally:\n"
+            "    os.write = original_write\n"
             "assert not any(t.name == w.WATCHDOG_NAME for t in threading.enumerate())\n"
             "raise SystemExit(code)\n"
         )

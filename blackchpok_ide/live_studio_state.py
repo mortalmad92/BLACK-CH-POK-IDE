@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-08 GPU-04 validate unique local identities and reject inconsistent mixed completion evidence.
 """Small read-only UI projection. No prompts, hashes, paths, logs or network.
 
 Local queue reads are bounded and use the existing UI-owned task list.
@@ -90,17 +92,21 @@ def local_snapshot(queue, chat_id):
         return StudioSnapshot("local",None,0,0,0,(),"limit")
     mine=[t for t in tasks if t.chat_id==chat_id]
     numbers={t.id:i+1 for i,t in enumerate(mine)}
+    if len(numbers)!=len(mine):
+        return StudioSnapshot("local",None,0,0,0,(),"unavailable")
     rows=[]
     done=active=failed=0
     for i,t in enumerate(mine):
         state=("interrupted" if t.status==q.PAUSED and getattr(t,"recovery_required",False)
-               else LOCAL_STATES.get(t.status,"unknown"))
+               else LOCAL_STATES.get(t.status,"unknown") if isinstance(t.status,str) else "unknown")
         done+=state=="done"
         active+=state in ("running","analyzing","checking")
         failed+=state=="failed"
         if i<MAX_ROWS:
             # Do not display task text, IDs or private filenames.
-            deps=tuple(sorted({numbers[d] for d in t.depends_on[:32] if d in numbers}))
+            raw_deps=t.depends_on
+            deps=tuple(sorted({numbers[d] for d in raw_deps[:32]
+                               if isinstance(d,str) and d in numbers and d!=t.id})) if isinstance(raw_deps,(list,tuple)) else ()
             attempts=t.attempts if type(t.attempts) is int and 0<=t.attempts<=100000 else 0
             rows.append(StudioNode(i+1,"local_task",state,attempts,deps,
                 operation_snapshot(getattr(t,"operation_summary",{})),
@@ -175,9 +181,12 @@ def mixed_snapshot(report):
                 or kind not in KINDS or type(node_state) is not str
                 or node_state not in MIXED_STATES or type(attempts) is not int
                 or not 0<=attempts<=8 or type(deps) is not tuple or len(deps)>32
-                or any(type(d) is not int or not 1<=d<number for d in deps)):
+                or any(type(d) is not int or not 1<=d<number for d in deps)
+                or len(set(deps))!=len(deps)):
             raise ValueError("Invalid studio node scope")
         rows.append(StudioNode(number,kind,MIXED_STATES[node_state],attempts,deps))
+    if state=="mixed_claims_complete" and any(n.state!="verified" for n in rows):
+        raise ValueError("Inconsistent mixed completion evidence")
     def amount(key):
         v=report.get(key)
         return v if type(v) is int and 0<=v<=21_000_000_000_000 else None

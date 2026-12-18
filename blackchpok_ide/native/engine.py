@@ -1,3 +1,9 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02/05 SEC-01 native prompt admission and terminal tool dispatch.
+# Pass 62: model/context/projector lifetime ownership across generation and embeddings.
+# Pass 64: loaded GGUF revision and deterministic partial-constructor cleanup.
+# Pass 65: release unsuccessful load attempts before retry; publish only on success.
+# Remaining: bridge/API selection atomicity, read-only handle access, prefill cancellation and physical GPU acceptance.
 """Ядро власного рушія: завантаження моделі, генерація, streaming, скасування.
 
 Це серце BLACKCHPOK NATIVE INFERENCE ENGINE. Тут немає жодного зовнішнього
@@ -23,20 +29,23 @@
 from __future__ import annotations
 
 import ctypes
+import copy
 import gc
 import logging
+import math
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-from . import _abi
 from . import _abi, gguf, inspect as inspect_mod
 from .vision import MtmdVision
 from ._bindings import LlamaLibrary, NativeUnavailable, load_library
 from .kv import CacheManager
+from .embeddings import MAX_REQUEST_TEXTS, MAX_VECTOR_VALUES, model_revision, PRESERVE_GENERATION_KV
 from .sampling import (
     GrammarUnsupported,
     SamplerChain,
@@ -92,27 +101,15 @@ _CONTEXT_LADDER: tuple[int, ...] = (
 
 
 def _free_ram_bytes() -> int:
-    """Скільки вільної оперативної пам'яті (байти)."""
+    """Use the existing cross-platform available physical RAM probe."""
     try:
-        import ctypes
-
-        class Status(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong),
-                        ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong),
-                        ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong),
-                        ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong),
-                        ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-
-        status = Status()
-        status.dwLength = ctypes.sizeof(Status)
-        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
-        return int(status.ullAvailPhys)
-    except Exception:                                 # noqa: BLE001
-        return 0
+        from ..hardware import GB, _memory_gb
+        total, available = _memory_gb()
+        if math.isfinite(total) and math.isfinite(available) and total > 0:
+            return int(max(0.0, min(total, available)) * GB)
+    except Exception:
+        LOG.debug("Available RAM probe failed", exc_info=True)
+    return 0
 
 
 def _free_vram_bytes() -> int:
@@ -130,64 +127,63 @@ def _free_vram_bytes() -> int:
         return 0
 
 
-def _best_context(path: Path, *, gpu_layers: int = 0) -> int:
-    """Найбільший контекст, який справді вміщається в пам'ять.
+def _best_context(path: Path, *, gpu_layers: int = 0,
+                  cache_type_k: str = "q8_0", cache_type_v: str = "q8_0",
+                  offload_kqv: bool = False) -> int:
+    """Estimate automatic capacity for the selected placement and KV formats.
 
-    Навіщо. Типові 4096 токенів — це «щоб напевно влізло» для будь-якої
-    машини. На реальній (12 ГБ VRAM + 64 ГБ RAM) воно марнує ресурс:
-    заміряно, що 131 072 токени працюють, а вільної RAM лишається 33 ГБ.
-
-    ── ЧОМУ РАХУЄМО RAM, А НЕ ЛИШЕ VRAM (вимога 21.11.2026) ─────────────
-    Користувач обрав варіант «кеш у RAM»: «а з кешем у RAM — навіть 196 608,
-    цей варіант мені більше подобається».
-
-    Це справді краще:
-    * **відеокарта вільна** — 12 ГБ VRAM лишаються під саму модель та інші
-      програми, тож не буде «упритул» (заміряно: 11.9 із 12.3 ГБ — саме так
-      воно й падало з OOM);
-    * **контекст більший** — RAM дешева й велика (64 ГБ), тож 131 072–196 608
-      токенів цілком реальні (заміряно: 30.7 ГБ вільної RAM при 131 072);
-    * плата — трохи повільніше декодування (кеш у RAM, а не у VRAM), але для
-      агентської роботи це непомітно: завантаження 7.0 с проти 5.3 с.
-
-    Правило: беремо найбільший розмір із :data:`_CONTEXT_LADDER`, який
-    уміщається в RAM із запасом 25%. VRAM перевіряємо лише тоді, коли RAM
-    узагалі невідома.
+    This is advisory: model allocation is still the final authority.
+    Reserve memory for weights and runtime overhead before budgeting KV.
+    Never borrow VRAM for a CPU KV cache or assume GPU memory is additive.
     """
-    train = 0
+    from ..hardware import GB, RUNTIME_OVERHEAD_GB
+
     try:
         report = inspect_mod.inspect(Path(path))
-        train = int(getattr(report, "context_train", 0) or 0)
-    except Exception:                                 # noqa: BLE001
-        train = 0
-    # Більше за тренувальне вікно модель не вміє — це стеля.
-    ceiling = train if train > 0 else 32_768
-    ram = _free_ram_bytes()
-    vram = _free_vram_bytes()
-    if not ram and not vram:
-        return max(MIN_CTX, min(16_384, ceiling))
-    model_bytes = 0
+    except Exception:
+        report = inspect_mod.ModelReport()
+    ceiling = min(report.context_train or 32_768, _CONTEXT_LADDER[0])
+    ceiling = max(1, ceiling)
+    ram = _free_ram_bytes() / GB
+    vram = _free_vram_bytes() / GB if gpu_layers else 0.0
+    if not ram:
+        return min(4096, ceiling)
     try:
-        model_bytes = Path(path).stat().st_size
+        weights = Path(path).stat().st_size / GB
     except OSError:
-        model_bytes = 0
-    for candidate in _CONTEXT_LADDER:
+        weights = report.file_size_gb
+    # A positive offload request cannot imply more than all model layers.
+    # If GPU capacity or layer geometry is unknown, reserve full CPU weights.
+    share = (1.0 if gpu_layers == -1 else
+             min(1.0, gpu_layers / report.layer_count) if report.layer_count > 0 else 0.0)
+    if not vram:
+        share = 0.0
+    ram_budget = max(0.0, min(ram * 0.8, ram - 2.0))
+    gpu_budget = max(0.0, min(vram * 0.9, vram - 0.5))
+    cpu_weights = weights * (1.0 - share)
+    gpu_weights = weights * share
+    candidates = sorted({ceiling, *(_CONTEXT_LADDER), 2048, 1024, MIN_CTX},
+                        reverse=True)
+    for candidate in candidates:
         if candidate > ceiling:
             continue
-        # Кеш у RAM: q8_0 удвічі компактніший за f16 — саме його й ставимо.
-        need = candidate * KV_BYTES_Q8_PER_TOKEN
-        if ram and need * 1.25 <= ram:
+        kv = inspect_mod.kv_cache_gb(report, candidate, cache_type_k,
+                                     value_cache_type=cache_type_v)
+        gpu_kv = kv * share if offload_kqv else 0.0
+        ram_need = cpu_weights + kv - gpu_kv + RUNTIME_OVERHEAD_GB
+        gpu_need = gpu_weights + gpu_kv + (RUNTIME_OVERHEAD_GB if share else 0.0)
+        if ram_need <= ram_budget and gpu_need <= gpu_budget:
             return candidate
-        # Запасний шлях: кеш на відеокарті (f16) — коли RAM невідома.
-        if not ram and vram:
-            gpu_need = model_bytes + candidate * KV_BYTES_F16_PER_TOKEN
-            if gpu_need * 1.25 <= vram:
-                return candidate
-    return max(MIN_CTX, min(8_192, ceiling))
+    # A minimal native attempt is retained; failure must not be reported as fit.
+    return min(MIN_CTX, ceiling)
 
 
 class EngineError(RuntimeError):
     """Помилка рушія: модель не завантажена, декодування зірвалось тощо."""
+
+
+class NativeInputError(EngineError):
+    """Request is invalid for the selected native model; do not retry elsewhere."""
 
 
 class GenerationCancelled(EngineError):
@@ -234,6 +230,29 @@ class LoadOptions:
     #: MTP-шари (speculative) — вмикаємо лише якщо модель їх має.
     load_mtp: bool = True
 
+    def validated(self) -> "LoadOptions":
+        """Validate before C integer conversion or eviction of a working model."""
+        bounds = {"n_ctx": (0, 2_097_152), "n_gpu_layers": (-1, 65536),
+                  "n_batch": (1, 65536), "n_ubatch": (1, 65536),
+                  "n_threads": (0, 1024), "n_threads_batch": (0, 1024)}
+        for name, (low, high) in bounds.items():
+            value = getattr(self, name)
+            if type(value) is not int or not low <= value <= high:
+                raise NativeInputError(f"Invalid native load option: {name}")
+        if self.flash_attn not in _abi.FLASH_ATTN:
+            raise NativeInputError("Invalid native flash attention mode")
+        for name in ("cache_type_k", "cache_type_v"):
+            if getattr(self, name) not in _abi.GGML_TYPE:
+                raise NativeInputError(f"Invalid native KV cache type: {name}")
+        for name in ("offload_kqv", "embeddings", "use_mmap", "use_mlock",
+                     "verify_tensors", "load_mtp"):
+            if type(getattr(self, name)) is not bool:
+                raise NativeInputError(f"Invalid native boolean option: {name}")
+        if not isinstance(self.mmproj_path, str) or "\x00" in self.mmproj_path:
+            raise NativeInputError("Invalid native projector path")
+        batch = min(self.n_batch, self.n_ctx) if self.n_ctx else self.n_batch
+        return replace(self, n_batch=batch, n_ubatch=min(self.n_ubatch, batch))
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "n_ctx": self.n_ctx,
@@ -248,6 +267,10 @@ class LoadOptions:
             "offload_kqv": self.offload_kqv,
             "mmproj_path": self.mmproj_path,
             "embeddings": self.embeddings,
+            "use_mmap": self.use_mmap,
+            "use_mlock": self.use_mlock,
+            "verify_tensors": self.verify_tensors,
+            "load_mtp": self.load_mtp,
         }
 
 
@@ -334,14 +357,21 @@ class LoadedModel:
                  *, report: inspect_mod.ModelReport | None = None) -> None:
         self.lib = lib
         self.path = Path(path)
-        self.options = options
+        self.options = options.validated()
         self.report = report
         self.handle = 0
         self.vocab = 0
         self.tokenizer: Tokenizer | None = None
         self.load_ms = 0.0
         self.loaded_at = 0.0
-        self._load()
+        try:
+            self.revision = model_revision(self.path)
+            self._load()
+            if model_revision(self.path) != self.revision:
+                raise EngineError("GGUF changed during loading")
+        except BaseException:
+            self.free()
+            raise
 
     # ── завантаження ──────────────────────────────────────────────────────
     def _load(self) -> None:
@@ -422,6 +452,9 @@ class LoadedModel:
         return result
 
     def free(self) -> None:
+        tokenizer = getattr(self, "tokenizer", None)
+        if tokenizer is not None:
+            tokenizer.invalidate()
         if self.handle:
             self.lib.llama_model_free(self.handle)
             self.handle = 0
@@ -442,10 +475,10 @@ class LoadedModel:
 class EngineContext:
     """Контекст декодування: KV-кеш, потоки, скасування."""
 
-    def __init__(self, model: LoadedModel) -> None:
+    def __init__(self, model: LoadedModel, *, options: LoadOptions | None = None) -> None:
         self.model = model
         self.lib = model.lib
-        self.options = model.options
+        self.options = (options if options is not None else model.options).validated()
         self.handle = 0
         self.cache: CacheManager | None = None
         self._lock = threading.RLock()
@@ -454,15 +487,21 @@ class EngineContext:
         # Тримаємо посилання на C-колбек: інакше Python збере збирач сміття,
         # і рушій викличе звільнену пам'ять.
         self._abort_cb = _AbortCallback(self)
-        self._create()
+        try:
+            self._create()
+        except BaseException:
+            self.free()
+            raise
 
     def _create(self) -> None:
         lib = self.lib
         options = self.options
         ctx_params = lib.llama_context_default_params()
+        if options.n_ctx <= 0:
+            raise NativeInputError("Native context must have explicit positive capacity")
         ctx_params.n_ctx = int(options.n_ctx)
-        ctx_params.n_batch = int(options.n_batch)
-        ctx_params.n_ubatch = int(min(options.n_ubatch, options.n_batch))
+        ctx_params.n_batch = min(options.n_batch, options.n_ctx)
+        ctx_params.n_ubatch = min(options.n_ubatch, ctx_params.n_batch)
         ctx_params.n_seq_max = 1
         ctx_params.n_threads = int(options.n_threads or max(1, os.cpu_count() or 4))
         ctx_params.n_threads_batch = int(options.n_threads_batch or ctx_params.n_threads)
@@ -478,13 +517,16 @@ class EngineContext:
                 f"Не вдалось створити контекст на {options.n_ctx} токенів. "
                 "Спробуй менший контекст або менший offload на GPU.")
         self.handle = handle
-        self.cache = CacheManager(lib, handle, capacity=int(options.n_ctx))
+        self._actual_context = int(lib.llama_n_ctx(handle))
+        if self._actual_context <= 0:
+            raise EngineError("Native context reports invalid capacity")
+        self.cache = CacheManager(lib, handle, capacity=self._actual_context, lock=self._lock)
         lib.llama_set_abort_callback(handle, self._abort_cb.pointer, None)
 
     # ── властивості ───────────────────────────────────────────────────────
     @property
     def n_ctx(self) -> int:
-        return int(self.lib.llama_n_ctx(self.handle))
+        return self._actual_context if self.handle else 0
 
     @property
     def cancelled(self) -> bool:
@@ -502,16 +544,31 @@ class EngineContext:
     def decode(self, tokens: list[int], *, start_pos: int = 0,
                last_logits: bool = True) -> bool:
         """Декодувати пакет токенів; ``False`` — скасовано."""
+        with self._lock:
+            if not self.handle:
+                raise EngineError("Native context has been released")
+            if (type(start_pos) is not int or not isinstance(tokens, (list, tuple))
+                    or start_pos < 0 or start_pos + len(tokens) > self.n_ctx):
+                raise NativeInputError("Decode exceeds native context capacity")
+            vocab = self.model.tokenizer
+            if vocab is None or any(type(token) is not int or not 0 <= token < vocab.size
+                                    for token in tokens):
+                raise NativeInputError("Decode contains invalid token IDs")
+            return self._decode_locked(tokens, start_pos=start_pos, last_logits=last_logits)
+
+    def _decode_locked(self, tokens, *, start_pos, last_logits):
         if not tokens:
             return True
-        batch_capacity = int(self.lib.llama_n_batch(self.handle)) or len(tokens)
+        batch_capacity = int(self.lib.llama_n_batch(self.handle))
+        if not 0 < batch_capacity <= 65536:
+            raise EngineError("Native batch capacity is invalid")
         position = start_pos
         total = len(tokens)
         offset = 0
         while offset < total:
             chunk = tokens[offset:offset + batch_capacity]
             end = offset + len(chunk) >= total
-            if not self._decode_chunk(chunk, position, last_logits=last_logits and end):
+            if self.cancelled or not self._decode_chunk(chunk, position, last_logits=last_logits and end):
                 return False
             position += len(chunk)
             offset += len(chunk)
@@ -522,9 +579,8 @@ class EngineContext:
         lib = self.lib
         count = len(tokens)
         batch = lib.llama_batch_init(count, 0, 1)
-        if not batch.token:
-            raise EngineError("Не вдалось виділити пакет токенів.")
         try:
+            _validate_batch(batch, count)
             for index, token in enumerate(tokens):
                 batch.token[index] = token
                 batch.pos[index] = position + index
@@ -536,7 +592,7 @@ class EngineContext:
         finally:
             lib.llama_batch_free(batch)
         if code == 0:
-            return True
+            return not self.cancelled
         if code == _abi.DECODE_ABORTED:
             # ── Скасування: рушій лишив пораховані ubatch-і в пам'яті ─────
             # ``llama.h`` прямо каже: «aborted (processed ubatches will
@@ -553,19 +609,12 @@ class EngineContext:
                     LOG.debug("Синхронізація KV після скасування не вдалась",
                               exc_info=True)
             return False
-        # ── Решта кодів — ЦЕ ЗБІЙ, а не скасування ────────────────────────
-        # Раніше умова була ``code == DECODE_ABORTED or self.cancelled``:
-        # справжній збій під час скасування маскувався під «cancelled», і
-        # користувач не бачив справжньої причини. Тепер коди розрізняються.
-        if self.cancelled:
-            self._aborted = True
-            if self.cache is not None:
-                try:
-                    self.cache.resync()
-                except Exception:                    # noqa: BLE001
-                    LOG.debug("KV не синхронізовано після скасування",
-                              exc_info=True)
-            return False
+        # A real native error remains an error even if cancellation raced it.
+        if self.cache is not None:
+            try:
+                self.cache.clear()
+            except Exception:
+                LOG.warning("Native KV recovery failed after decode error", exc_info=True)
         detail = _abi.DECODE_ERROR_TEXT.get(code, "невідомий код")
         raise EngineError(
             f"Декодування не вдалось (код {code}: {detail}). "
@@ -576,10 +625,13 @@ class EngineContext:
             self.cache.clear()
 
     def free(self) -> None:
-        if self.handle:
-            self.lib.llama_free(self.handle)
-            self.handle = 0
-            self.cache = None
+        with self._lock:
+            if self.cache is not None:
+                self.cache.invalidate()
+                self.cache = None
+            if self.handle:
+                self.lib.llama_free(self.handle)
+                self.handle = 0
 
     def __del__(self) -> None:                       # pragma: no cover
         try:
@@ -628,7 +680,16 @@ class NativeEngine:
         self._lib: LlamaLibrary | None = None
         self.model: LoadedModel | None = None
         self.context: EngineContext | None = None
+        # Temporary second context borrows the same loaded model weights.
+        self._embedding_context: EngineContext | None = None
         self._lock = threading.RLock()
+        self._active_operation = ""
+        self._cancel_epoch = 0
+        self._cancel_lock = threading.Lock()
+        self._shutdown_requested = threading.Event()
+        self._shutdown_done = threading.Event()
+        self._shutdown_error = ""
+        self._description_snapshot: dict[str, Any] = {"loaded": False}
         self._formatter: Any = None
         #: Кеш діалекту інструментів: ``(id(моделі), Dialect)``. Рахуємо один
         #: раз на модель — шаблон у пам'яті не змінюється.
@@ -636,6 +697,8 @@ class NativeEngine:
         self._stats = {
             "loads": 0, "unloads": 0, "generations": 0,
             "tokens_generated": 0, "tokens_prompted": 0,
+            "embedding_isolated_batches": 0, "embedding_shared_batches": 0,
+            "embedding_deferred_batches": 0,
         }
         self.last_error = ""
 
@@ -666,6 +729,7 @@ class NativeEngine:
             "path": str(lib.path),
             "system": lib.system_info(),
             "supports_gpu_offload": lib.supports_gpu_offload,
+            "abi_verified": bool(getattr(lib, "abi_verified", False)),
             "devices": [device.to_dict() for device in lib.devices],
         }
 
@@ -676,21 +740,123 @@ class NativeEngine:
 
     @property
     def model_path(self) -> str:
-        return str(self.model.path) if self.model else ""
+        model = self.model
+        return str(model.path) if model else ""
+
+    def cancellation_ticket(self) -> int:
+        with self._cancel_lock:
+            return self._cancel_epoch
+
+    def request_cancel(self) -> bool:
+        """Cancel admitted work without waiting on the native lifetime lock."""
+        with self._cancel_lock:
+            self._cancel_epoch += 1
+            context = self._embedding_context or self.context
+            if context is not None:
+                context.cancel()
+            return context is not None
+
+    @property
+    def closing(self) -> bool:
+        return self._shutdown_requested.is_set()
+
+    def request_shutdown(self) -> None:
+        """Close admission and release resources once the last owner leaves."""
+        with self._cancel_lock:
+            if self.closing:
+                return
+            self._shutdown_requested.set()
+            self._cancel_epoch += 1
+            context = self._embedding_context or self.context
+            if context is not None:
+                context.cancel()
+        # A request may own an RLock even when the caller is a reentrant
+        # callback. A separate owner waits for the full lifetime lock.
+        try:
+            worker = threading.Thread(target=self._shutdown_worker,
+                                      name="native-engine-shutdown", daemon=True)
+            worker.start()
+        except Exception as exc:
+            self._shutdown_error = str(exc) or type(exc).__name__
+            self._shutdown_done.set()
+            LOG.exception("Unable to start native shutdown")
+
+    def _shutdown_worker(self) -> None:
+        try:
+            with self._lock:
+                self._unload_locked()
+        except Exception as exc:
+            self._shutdown_error = str(exc) or type(exc).__name__
+            LOG.exception("Native shutdown failed")
+        finally:
+            self._shutdown_done.set()
+
+    def wait_shutdown(self, timeout: float = 0.0) -> bool:
+        """Bounded wait for callers that do not hold the engine lock."""
+        return self._shutdown_done.wait(max(0.0, timeout)) and not self._shutdown_error
+
+    def shutdown_status(self) -> dict[str, Any]:
+        done = self._shutdown_done.is_set()
+        return {"requested": self.closing, "finished": done,
+                "released": done and not self._shutdown_error,
+                "error": self._shutdown_error}
+
+    def _request_stopped(self, ticket: int, should_stop=None) -> bool:
+        return (self.closing or self.cancellation_ticket() != ticket
+                or (should_stop is not None and bool(should_stop())))
+
+    @contextmanager
+    def _model_access(self, operation: str, *, wait: bool = True):
+        """Own the model/context/projector before dereferencing native handles."""
+        acquired=self._lock.acquire(blocking=wait)
+        if not acquired:
+            raise EngineError("Native engine is busy; cancel the active request first")
+        try:
+            if self.closing:
+                raise EngineError("Native engine is shutting down")
+            # RLock admits the same thread: callbacks must not reenter native
+            # generation or free the handles held by the outer request.
+            if getattr(self,"_active_operation",""):
+                raise EngineError("Native engine operation already active")
+            self._active_operation=operation
+            try:
+                yield
+            finally:
+                self._active_operation=""
+        finally:
+            self._lock.release()
 
     def load(self, path: str | Path, options: LoadOptions | None = None, *,
              on_progress: Callable[[str], None] | None = None) -> dict[str, Any]:
+        with self._model_access("load",wait=False):
+            return self._load_locked(path,options,on_progress=on_progress)
+
+    def _load_locked(self, path: str | Path, options: LoadOptions | None = None, *,
+                     on_progress: Callable[[str], None] | None = None) -> dict[str, Any]:
         """Завантажити модель; попередню вивантажити.
 
         Якщо рушій не зміг виділити пам'ять (OOM), контекст зменшується
         вдвічі й спроба повторюється — це краще, ніж показати користувачу
         помилку там, де вистачить меншого вікна.
         """
+        ticket = self.cancellation_ticket()
+        def check_cancelled():
+            if self._request_stopped(ticket):
+                raise GenerationCancelled("Model load cancelled")
+
         target = Path(path)
-        if not target.exists():
+        if not target.is_file():
             raise EngineError(f"Файл моделі не знайдено: {target}")
-        settings = options or LoadOptions()
-        lib = self.lib
+        if options is not None and not isinstance(options, LoadOptions):
+            raise NativeInputError("Invalid native load options")
+        settings = (options or LoadOptions()).validated()
+        revision = model_revision(target)
+        check = inspect_mod.verify_integrity(target)
+        if not check.get("ok"):
+            raise NativeInputError("GGUF preflight failed: " + "; ".join(check.get("problems", [])))
+        if model_revision(target) != revision:
+            raise NativeInputError("GGUF changed during preflight")
+        check_cancelled()
         # ── КОНТЕКСТ ЗА РЕАЛЬНОЮ ПАМ'ЯТТЮ, А НЕ ФІКСОВАНІ 4096 ───────────
         # Вимога користувача (21.11.2026): «а збільшити контекст за допомогою
         # великої кількості RAM, яка є в мене на комп'ютері, не варіант?».
@@ -708,14 +874,22 @@ class NativeEngine:
         # контекст, який справді вміщається, замість «4096 навмання».
         if settings.n_ctx <= 0:
             settings.n_ctx = _best_context(
-                target, gpu_layers=settings.n_gpu_layers)
+                target, gpu_layers=settings.n_gpu_layers,
+                cache_type_k=settings.cache_type_k, cache_type_v=settings.cache_type_v,
+                offload_kqv=settings.offload_kqv)
             LOG.info("Контекст підібрано за пам'яттю: %s токенів", settings.n_ctx)
         if not settings.n_threads:
-            settings.n_threads = max(2, min(os.cpu_count() or 4, 16))
+            settings.n_threads = max(1, min(os.cpu_count() or 4, 16))
+        if not settings.n_threads_batch:
             settings.n_threads_batch = settings.n_threads
+        settings = settings.validated()
 
         with self._lock:
-            self.unload()
+            check_cancelled()
+            lib = self.lib
+            if model_revision(target) != revision:
+                raise NativeInputError("GGUF changed during load preparation")
+            self._unload_locked()
             report = None
             try:
                 report = inspect_mod.inspect(target)
@@ -730,114 +904,129 @@ class NativeEngine:
             last_error: Exception | None = None
             attempt = settings.n_ctx
             for attempt_index in range(OOM_RETRIES):
+                model = context = vision = None
+                committed = False
                 try:
+                    check_cancelled()
                     if on_progress:
                         on_progress(
                             f"Завантажую модель у пам'ять "
                             f"({settings.n_gpu_layers} шарів на GPU, ctx {attempt})…")
+                    check_cancelled()
+                    if model_revision(target) != revision:
+                        raise NativeInputError("GGUF changed after preflight")
                     model = LoadedModel(lib, target, _replace_ctx(settings, attempt),
                                         report=report)
+                    if model_revision(target) != revision:
+                        raise NativeInputError("GGUF changed during native load")
+                    check_cancelled()
                     context = EngineContext(model)
-                    self.model, self.context = model, context
-                    old_v = getattr(self, "_vision", None)
-                    if old_v is not None:
-                        old_v.free()
+                    check_cancelled()
                     _mm = str(getattr(settings, "mmproj_path", "") or "").strip()
                     if not _mm:
                         _cands = sorted(Path(target).parent.glob(f"*{Path(target).stem.split('-Q')[0]}*mmproj*.gguf"))
                         if _cands:
                             _mm = str(_cands[0])
-                    self._vision = MtmdVision(
-                        Path(self.runtime_dir) if getattr(self, "runtime_dir", None) else Path("userdata/runtime"),
+                    if _mm:
+                        projector = inspect_mod.verify_integrity(Path(_mm))
+                        if not projector.get("ok"):
+                            LOG.warning("Vision projector failed structural preflight; vision disabled")
+                            _mm = ""
+                    vision = MtmdVision(
+                        lib.folder if isinstance(getattr(lib, "folder", None), Path)
+                        else Path(getattr(self, "runtime_dir", "userdata/runtime")),
                         _mm,
                         getattr(model, "handle", 0) or 0,
                     )
-                    self._stats["loads"] += 1
+                    check_cancelled()
+                    self.model, self.context, self._vision = model, context, vision
                     self._formatter = None
                     self._dialect_cache = None
                     info = self.describe()
                     LOG.info("Модель завантажена за %.1f с: %s",
                              model.load_ms / 1000.0, info["description"])
+                    check_cancelled()
+                    self._stats["loads"] += 1
+                    self.last_error = ""
+                    committed = True
                     return info
+                except (GenerationCancelled, NativeInputError):
+                    raise
                 except (EngineError, NativeUnavailable) as exc:
                     last_error = exc
-                    self.model = self.context = None
-                    gc.collect()
-                    if attempt_index + 1 >= OOM_RETRIES or attempt <= MIN_CTX:
-                        break
-                    shrunk = max(MIN_CTX, attempt // 2)
-                    LOG.warning("Не вдалось з ctx %d: %s — пробую %d",
-                                attempt, exc, shrunk)
-                    if on_progress:
-                        on_progress(f"Бракує пам'яті — пробую контекст {shrunk}.")
-                    attempt = shrunk
+                except BaseException as exc:
+                    self.last_error = str(exc)
+                    raise
+                finally:
+                    if not committed:
+                        self.model = self.context = self._vision = None
+                        self._formatter = self._dialect_cache = None
+                        self._description_snapshot = {"loaded": False}
+                        # Free dependent native handles before their owner.
+                        # Never retry allocation while a prior cleanup failed.
+                        if vision is not None:
+                            vision.free()
+                        if context is not None:
+                            context.free()
+                        if model is not None:
+                            model.free()
+                        gc.collect()
+                check_cancelled()
+                if attempt_index + 1 >= OOM_RETRIES or attempt <= MIN_CTX:
+                    break
+                shrunk = max(MIN_CTX, attempt // 2)
+                LOG.warning("Не вдалось з ctx %d: %s — пробую %d",
+                            attempt, last_error, shrunk)
+                if on_progress:
+                    on_progress(f"Бракує пам'яті — пробую контекст {shrunk}.")
+                attempt = shrunk
             self.last_error = str(last_error or "невідома помилка")
             raise EngineError(f"Модель не завантажилась: {last_error}")
 
     def unload(self) -> bool:
-        v = getattr(self, "_vision", None)
-        if v is not None:
-            v.free()
-            self._vision = None
-        """Вивантажити модель і звільнити пам'ять.
+        """Release native handles only when no request owns them."""
+        with self._model_access("unload",wait=False):
+            return self._unload_locked()
 
-        ── ЧОМУ НЕ ЛИШЕ ``self._lock`` ─────────────────────────────────────
-        Генерація виконується у ФОНОВОМУ потоці агента й тримає
-        ``context._lock`` (див. ``generate_stream`` і ``_decode_chunk``), а
-        не ``engine._lock``. Тому ``unload`` із головного потоку (закриття
-        вікна, простій, зміна моделі) звільняв контекст ПІД ЧАС декодування:
-
-            D:/a/llama.cpp/src/llama-kv-cache.cpp:735:
-            GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size())
-            failed
-
-        Це аварія ВСЬОГО процесу (0xC0000409), не виняток Python: вона
-        вбивала IDE під час автономного режиму. Перевірено faulthandler-ом:
-        потік ``Thread-13 (_run)`` у ``_decode_chunk`` і головний потік у
-        ``EngineContext.free`` одночасно.
-
-        Тепер порядок такий:
-
-        1. просимо генерацію зупинитись (``cancel``) — інакше чекали б
-           повний хід;
-        2. беремо ``context._lock`` — дочікуємось, поки поточний
-           ``llama_decode`` завершиться;
-        3. лише тоді звільняємо.
-
-        Порядок блокувань узгоджений зі всіма іншими місцями:
-        ``engine._lock`` → ``context._lock``.
-        """
-        with self._lock:
-            context = self.context
-            model = self.model
-            if context is not None:
-                # 1. Зупинити роботу, яка вже йде.
-                try:
-                    context.cancel()
-                except Exception:                  # noqa: BLE001
-                    LOG.debug("Скасування перед вивантаженням не вдалось",
-                              exc_info=True)
-                # 2. Дочекатись завершення поточного декодування.
-                lock = getattr(context, "_lock", None)
-                if lock is not None:
-                    with lock:
-                        context.free()
-                else:
-                    context.free()
-            if model is not None:
-                model.free()
-                self._stats["unloads"] += 1
-            had = model is not None
-            self.model = None
-            self.context = None
-            self._formatter = None
-            self._dialect_cache = None
-            if had:
-                gc.collect()
-            return had
+    def _unload_locked(self) -> bool:
+        context=self.context
+        model=self.model
+        vision=getattr(self,"_vision",None)
+        if context is not None:
+            context.cancel()
+            with context._lock:
+                if vision is not None:
+                    vision.free()
+                    self._vision=None
+                context.free()
+        elif vision is not None:
+            vision.free()
+            self._vision=None
+        if model is not None:
+            model.free()
+            self._stats["unloads"]+=1
+        had=model is not None
+        self.model=None
+        self.context=None
+        self._formatter=None
+        self._dialect_cache=None
+        self._description_snapshot = {"loaded": False}
+        if had:
+            gc.collect()
+        return had
 
     def describe(self) -> dict[str, Any]:
-        """Опис завантаженої моделі (фактичні числа з рушія)."""
+        """Read native metadata only while holding the model lifetime lock."""
+        if not self._lock.acquire(blocking=False):
+            return dict(copy.deepcopy(self._description_snapshot), busy=True, stale=True)
+        try:
+            result = self._describe_locked()
+            self._description_snapshot = copy.deepcopy(result)
+            return result
+        finally:
+            self._lock.release()
+
+    def _describe_locked(self) -> dict[str, Any]:
         model = self.model
         context = self.context
         if model is None or context is None:
@@ -869,11 +1058,12 @@ class NativeEngine:
     @property
     def formatter(self):
         """Форматер чату для завантаженої моделі (створюється один раз)."""
-        if self._formatter is None and self.model is not None:
-            from .chatfmt import ChatFormatter
+        with self._lock:
+            if self._formatter is None and self.model is not None:
+                from .chatfmt import ChatFormatter
 
-            self._formatter = ChatFormatter(self.lib, self.model.handle)
-        return self._formatter
+                self._formatter = ChatFormatter(self.lib, self.model.handle)
+            return self._formatter
 
     @property
     def dialect(self):
@@ -885,6 +1075,10 @@ class NativeEngine:
         модель, яка слухняно відповідала своїм форматом, виглядала як
         «порожня відповідь» (заміряно на Ministral-3-14B у GUI).
         """
+        with self._lock:
+            return self._dialect_locked()
+
+    def _dialect_locked(self):
         from .. import tool_dialect
 
         model = self.model
@@ -905,10 +1099,11 @@ class NativeEngine:
 
     def render_chat(self, messages: list[dict], *,
                     add_assistant: bool = True) -> str:
-        formatter = self.formatter
-        if formatter is None:
-            raise EngineError("Модель не завантажена.")
-        return formatter.render(messages, add_assistant=add_assistant)
+        with self._lock:
+            formatter = self.formatter
+            if formatter is None:
+                raise EngineError("Модель не завантажена.")
+            return formatter.render(messages, add_assistant=add_assistant)
 
     # ── генерація ─────────────────────────────────────────────────────────
     def generate(self, messages: list[dict] | str, *,
@@ -917,26 +1112,79 @@ class NativeEngine:
                  on_text: Callable[[str], None] | None = None,
                  on_reasoning: Callable[[str], None] | None = None,
                  should_stop: Callable[[], bool] | None = None,
-                 stop: tuple[str, ...] | None = None) -> GenerationResult:
+                 stop: tuple[str, ...] | None = None,
+                 known_tools: Iterable[str] | None = None) -> GenerationResult:
         """Згенерувати відповідь (блокуюче); токени йдуть у ``on_text``."""
-        result = GenerationResult(model=self.model_path)
-        for chunk in self.generate_stream(
-                messages, params=params, tools=tools, should_stop=should_stop,
-                stop=stop):
-            if chunk.text:
-                result.text += chunk.text
-                if on_text is not None:
-                    on_text(chunk.text)
-            if chunk.reasoning and on_reasoning is not None:
-                on_reasoning(chunk.reasoning)
-            if chunk.done:
-                result.stats = chunk.stats
-                result.finish_reason = chunk.finish_reason
-                result.tokens = chunk.tokens
-                result.tool_calls = chunk.tool_calls
-        return result
+        with self._lock:
+            result=GenerationResult(model=self.model_path,finish_reason="incomplete")
+            stream=self.generate_stream(messages,params=params,tools=tools,
+                                        should_stop=should_stop,stop=stop,
+                                        known_tools=known_tools)
+            try:
+                for chunk in stream:
+                    if chunk.text:
+                        result.text+=chunk.text
+                        if on_text is not None:
+                            on_text(chunk.text)
+                    if chunk.reasoning and on_reasoning is not None:
+                        on_reasoning(chunk.reasoning)
+                    if chunk.done:
+                        result.stats=chunk.stats
+                        result.finish_reason=chunk.finish_reason
+                        result.tokens=chunk.tokens
+                        result.tool_calls=chunk.tool_calls
+                        break
+            finally:
+                stream.close()
+            return result
 
     def generate_stream(self, messages: list[dict] | str, *,
+                        params: SamplingParams | None = None,
+                        tools: list[dict] | None = None,
+                        should_stop: Callable[[], bool] | None = None,
+                        stop: tuple[str, ...] | None = None,
+                        known_tools: Iterable[str] | None = None) -> Iterator["StreamChunk"]:
+        ticket = self.cancellation_ticket()
+        def stopped():
+            return self._request_stopped(ticket, should_stop)
+
+        terminal = None
+        with self._model_access("generate"):
+            stream = self._generate_stream_locked(messages, params=params, tools=tools,
+                should_stop=stopped, stop=stop, known_tools=known_tools)
+            try:
+                for chunk in stream:
+                    if chunk.done:
+                        terminal = chunk
+                        break
+                    yield chunk
+            finally:
+                stream.close()
+        # A consumer may stop iterating immediately upon the terminal chunk.
+        # Release the lifetime lock and native generator BEFORE yielding it.
+        if terminal is not None:
+            if stopped():
+                terminal.finish_reason = "cancelled"
+                terminal.tool_calls = []
+                terminal.stats.cancelled = True
+            yield terminal
+
+    @staticmethod
+    @contextmanager
+    def _vision_cache_scope(context,active,*,isolated=False):
+        # Scoped coding must not borrow the owner's cached prompt. This is
+        # logical KV cleanup, not physical VRAM zeroization or tenant isolation.
+        if isolated and context.cache is None:
+            raise NativeInputError("Scoped request cannot verify KV isolation")
+        try:
+            if isolated:
+                context.clear_cache()
+            yield
+        finally:
+            if active or isolated:
+                context.clear_cache()
+
+    def _generate_stream_locked(self, messages: list[dict] | str, *,
                         params: SamplingParams | None = None,
                         tools: list[dict] | None = None,
                         should_stop: Callable[[], bool] | None = None,
@@ -961,85 +1209,80 @@ class NativeEngine:
         settings = (params or SamplingParams()).normalised()
         if stop:
             settings.stop = tuple(stop) + tuple(settings.stop)
+            settings = settings.normalised()
 
         vision = getattr(self, "_vision", None)
         image_blobs: list[bytes] = []
-        if vision is not None and vision.ready and isinstance(messages, list):
-            messages, image_blobs = vision.extract_images(messages)
+        if isinstance(messages,list):
+            from .. import provider_adapters
+            try:
+                count,_=provider_adapters.validate_message_images(messages)
+                if count and (vision is None or not vision.ready):
+                    raise NativeInputError("Native vision projector unavailable")
+                if vision is not None and vision.ready:
+                    messages,image_blobs=vision.extract_images(messages)
+                if len(image_blobs)!=count:
+                    raise NativeInputError("Native image count mismatch")
+            except ValueError as exc:
+                raise NativeInputError("Invalid native image attachments") from exc
         prompt = self._prepare_prompt(messages, tools)
+        if image_blobs and (not vision.marker or prompt.count(vision.marker)!=len(image_blobs)):
+            raise NativeInputError("Native rendered prompt has incorrect image markers")
         prompt_tokens = tokenizer.encode(prompt, add_special=tokenizer.adds_bos)
         budget = context.n_ctx
-        truncated_from_head = 0
-        if len(prompt_tokens) >= budget:
-            # Лишаємо місце під відповідь: інакше рушій відмовить у декодуванні.
-            keep = max(1, budget - min(settings.max_tokens, max(64, budget // 4)))
-            # Голова промпту — це СИСТЕМНИЙ промпт (роль, правила, списки
-            # інструментів і обмежень). Відрізаючи її, ми мовчки позбавляли
-            # модель інструкцій і дозволяли їй «вигадувати» поведінку.
-            # Тому: (1) явно фіксуємо, СКІЛЬКИ відрізано; (2) зберігаємо
-            # початок у статистиці, щоб викликач міг попередити людину.
-            truncated_from_head = max(0, len(prompt_tokens) - keep)
-            LOG.warning(
-                "Промпт %d токенів не влазить у %d — відрізано %d токенів "
-                "З ГОЛОВИ (там системний промпт і правила). Модель може "
-                "втратити інструкції.",
-                len(prompt_tokens), budget, truncated_from_head)
-            prompt_tokens = prompt_tokens[-keep:]
-
+        if not prompt_tokens or len(prompt_tokens)>=budget:
+            # Never delete system instructions or user evidence to fit the
+            # physical context; the caller must rebuild a valid request.
+            raise NativeInputError(f"Native prompt does not fit context ({len(prompt_tokens)}/{budget})")
+        if settings.strict_output_reserve and len(prompt_tokens) + settings.max_tokens > budget:
+            raise NativeInputError("Native prompt plus reserved output exceeds physical context")
         stats = GenerationStats(prompt_tokens=len(prompt_tokens))
-        if truncated_from_head:
-            # Не нова метрика, а чесний слід наявної: скільки втрачено.
-            setattr(stats, "truncated_head_tokens", truncated_from_head)
         started = time.perf_counter()
-        with context._lock:                            # noqa: SLF001 - спільний м'ютекс
+        with context._lock, self._vision_cache_scope(
+                context,bool(image_blobs),isolated=settings.isolated_context):
             context.reset_cancel()
-            skip = context.cache.prepare(prompt_tokens) if context.cache else 0
-            # Випадок «промпт повністю в кеші»: декодувати нічого, але й
-            # логітів для семплінгу тоді немає. Тому відкочуємось на один
-            # токен назад і декодуємо його знову — це дешево й дає свіжі
-            # логіти саме після останнього токена промпту.
-            if skip >= len(prompt_tokens) and prompt_tokens:
-                if context.cache is not None:
-                    skip = context.cache.truncate(len(prompt_tokens) - 1)
-                else:
-                    skip = len(prompt_tokens) - 1
+            if should_stop is not None and should_stop():
+                stats.cancelled=True
+                yield StreamChunk(done=True,stats=stats,finish_reason="cancelled")
+                return
+            # Reserve the final token for fresh logits before accounting
+            # for reuse, avoiding a second native truncate on full hits.
+            skip = (context.cache.prepare(prompt_tokens, reserve_logits=True)
+                    if context.cache and not image_blobs else 0)
             stats.cached_tokens = skip
             fresh = prompt_tokens[skip:]
             prefill_started = time.perf_counter()
             vision_past = -1
             if image_blobs and vision is not None and vision.ready:
                 context.clear_cache()
-                _dialog_msgs = [
-                    {"role": str(_m.get("role") or "user"), "content": str(_m.get("content") or "")}
-                    for _m in messages
-                    if str(_m.get("role") or "") in ("user", "assistant") and str(_m.get("content") or "").strip()
-                ][-4:]
-                vision_prompt = self._prepare_prompt(_dialog_msgs or messages[-1:], None)
-                if vision.marker not in vision_prompt:
-                    if "[INST]" in vision_prompt:
-                        vision_prompt = vision_prompt.replace("[INST]", f"[INST]{vision.marker}\n", 1)
-                    else:
-                        vision_prompt = f"{vision.marker}\n{vision_prompt}"
-                vision_past = vision.eval_prompt_with_images(
-                    context_handle=context.handle,
-                    prompt=vision_prompt,
-                    image_blobs=image_blobs,
-                    n_batch=int(getattr(context.options, "n_batch", 512) or 512),
-                    add_bos=bool(tokenizer.adds_bos),
-                )
-                if vision_past > 0:
-                    _tail_tok = tokenizer.encode(" ", add_special=False) or [tokenizer.eos_token]
-                    ok = context.decode(_tail_tok[:1], start_pos=vision_past, last_logits=True)
-                    vision_past += 1
-                    stats.prompt_tokens = vision_past
-                    stats.cached_tokens = 0
-                else:
-                    LOG.warning("Vision eval returned %s; falling back to text decode", vision_past)
-                    ok = context.decode(fresh, start_pos=skip)
+                try:
+                    vision_past=vision.eval_prompt_with_images(
+                        context_handle=context.handle,prompt=prompt,image_blobs=image_blobs,
+                        n_batch=int(getattr(context.options,"n_batch",512) or 512),
+                        add_bos=bool(tokenizer.adds_bos),
+                        should_stop=lambda: bool(getattr(context, "cancelled", False))
+                        or (should_stop is not None and should_stop()))
+                    if getattr(context, "cancelled", False) or (should_stop is not None and should_stop()):
+                        raise GenerationCancelled("Native vision prefill cancelled")
+                    if not 0<vision_past<budget-1:
+                        raise NativeInputError("Native vision prefill failed or exhausted context")
+                    if settings.strict_output_reserve and vision_past + 1 + settings.max_tokens > budget:
+                        raise NativeInputError("Native vision context cannot reserve requested output")
+                    tail=tokenizer.encode(" ",add_special=False) or [tokenizer.eos]
+                    ok=context.decode(tail[:1],start_pos=vision_past,last_logits=True)
+                    vision_past+=1
+                    stats.prompt_tokens=vision_past
+                    stats.cached_tokens=0
+                    if not ok:
+                        context.clear_cache()
+                except BaseException:
+                    context.clear_cache()
+                    raise
             else:
                 ok = context.decode(fresh, start_pos=skip)
             stats.prefill_ms = (time.perf_counter() - prefill_started) * 1000.0
-            if not ok:
+            if not ok or context.cancelled or (should_stop is not None and should_stop()):
+                context.clear_cache()
                 stats.cancelled = True
                 stats.total_ms = (time.perf_counter() - started) * 1000.0
                 self._stats["generations"] += 1
@@ -1075,7 +1318,7 @@ class NativeEngine:
             } - {""}
             if known_tools:
                 schema_names |= {str(name) for name in known_tools if str(name).strip()}
-            tool_parser = ToolCallParser(known=schema_names or None,
+            tool_parser = ToolCallParser(known=schema_names,
                                          dialect=self.dialect)
             produced: list[int] = []
             text_parts: list[str] = []
@@ -1084,7 +1327,8 @@ class NativeEngine:
             decode_started = time.perf_counter()
             finish_reason = "length"
             try:
-                for _ in range(settings.max_tokens):
+                occupied=vision_past if vision_past>0 else len(prompt_tokens)
+                for _ in range(min(settings.max_tokens,max(0,budget-occupied))):
                     if should_stop is not None and should_stop():
                         context.cancel()
                     if context.cancelled:
@@ -1094,26 +1338,7 @@ class NativeEngine:
                     try:
                         token = chain.sample(context.handle, -1)
                     except GrammarUnsupported as exc:
-                        # Ця збірка рушія не обробила граматику. Краще
-                        # продовжити без обмеження й СКАЗАТИ про це, ніж
-                        # втратити весь процес IDE на C++-винятку.
-                        LOG.warning("%s", exc)
-                        grammar_fallback = str(exc)
-                        chain.free()
-                        settings.grammar = ""
-                        chain = SamplerChain(self.lib, settings,
-                                             n_vocab=tokenizer.size,
-                                             vocab=self.model.vocab if self.model else 0)
-                        try:
-                            token = chain.sample(context.handle, -1)
-                        except OSError as inner:
-                            # Навіть без граматики семплер не працює —
-                            # контекст уже зіпсовано винятком рушія.
-                            stats.cancelled = True
-                            finish_reason = "error"
-                            grammar_fallback = (
-                                f"Рушій зіпсував контекст після граматики: {inner}")
-                            break
+                        raise EngineError("Native grammar failed; constrained generation aborted") from exc
                     if tokenizer.is_eog(token):
                         finish_reason = "stop"
                         stats.stopped_by = tokenizer.token_text(token, skip_special=False)
@@ -1121,16 +1346,7 @@ class NativeEngine:
                     try:
                         chain.accept(token)
                     except GrammarUnsupported as exc:
-                        # ``accept`` падає на «літеральних» граматиках у цій
-                        # збірці. Токен уже вибрано — приймаємо його й
-                        # переходимо на ланцюжок без граматики.
-                        LOG.warning("%s", exc)
-                        grammar_fallback = str(exc)
-                        chain.free()
-                        settings.grammar = ""
-                        chain = SamplerChain(self.lib, settings,
-                                             n_vocab=tokenizer.size,
-                                             vocab=self.model.vocab if self.model else 0)
+                        raise EngineError("Native grammar failed; constrained generation aborted") from exc
                     produced.append(token)
                     piece = decoder.push(token)
                     if piece:
@@ -1145,6 +1361,10 @@ class NativeEngine:
                             if shown:
                                 text_parts.append(shown)
                                 yield StreamChunk(text=shown)
+                    if context.cancelled or (should_stop is not None and should_stop()):
+                        stats.cancelled = True
+                        finish_reason = "cancelled"
+                        break
                     if matcher.stopped:
                         finish_reason = "stop"
                         stats.stopped_by = matcher.matched
@@ -1204,21 +1424,28 @@ class NativeEngine:
         searchable = tool_parser.text or full_text
         # Спершу — ВЛАСНИЙ формат моделі: ``[TOOL_CALLS]`` у Mistral не є
         # JSON, тож загальний розбирач його не бачить і виклик губився.
-        tool_calls = tool_parser.native_calls()
-        if not tool_calls:
-            tool_calls = self._extract_calls(searchable, tools, matcher.stopped)
-        else:
-            # Розбирач уже віддав виклики; про всяк випадок додаємо те, що
-            # знайшов рушій у прихованому тексті.
-            seen = {(call["function"]["name"], call["function"]["arguments"])
-                    for call in tool_calls}
-            for call in self._extract_calls(searchable, tools, matcher.stopped):
-                key = (call["function"]["name"], call["function"]["arguments"])
-                if key not in seen:
-                    seen.add(key)
-                    tool_calls.append(call)
-        if tool_calls:
-            finish_reason = "tool_calls"
+        tool_calls=[]
+        # A parsed JSON object does not make interrupted generation complete.
+        if finish_reason=="stop" and schema_names:
+            tool_calls = tool_parser.native_calls()
+            if not tool_calls:
+                tool_calls = self._extract_calls(searchable, tools, matcher.stopped, known_names=schema_names)
+            else:
+                # Розбирач уже віддав виклики; про всяк випадок додаємо те, що
+                # знайшов рушій у прихованому тексті.
+                seen = {(call["function"]["name"], call["function"]["arguments"])
+                        for call in tool_calls}
+                for call in self._extract_calls(searchable, tools, matcher.stopped, known_names=schema_names):
+                    key = (call["function"]["name"], call["function"]["arguments"])
+                    if key not in seen:
+                        seen.add(key)
+                        tool_calls.append(call)
+            if tool_calls:
+                finish_reason = "tool_calls"
+            else:
+                from ..tool_dialect import has_explicit_tool_call
+                if has_explicit_tool_call(searchable):
+                    finish_reason = "invalid_tool_call"
         payload = StreamChunk(done=True, stats=stats, finish_reason=finish_reason,
                               tokens=produced, tool_calls=tool_calls,
                               text="", reasoning="".join(reasoning_parts))
@@ -1277,34 +1504,125 @@ class NativeEngine:
         return self.render_chat(payload, add_assistant=True)
 
     def _extract_calls(self, text: str, tools: list[dict] | None,
-                       stop_marker: str) -> list[dict[str, Any]]:
+                       stop_marker: str, *, known_names: set[str] | None = None) -> list[dict[str, Any]]:
         """Знайти виклики в тексті — спершу у ВЛАСНОМУ форматі моделі.
 
         Порядок важливий: ``[TOOL_CALLS]`` моделі не є JSON, тож загальний
         розбирач його не бачить. Раніше через це виклик Mistral вважався
         звичайним текстом, текст вирізався як службовий, і агент зупинявся.
         """
-        if not tools or not text:
-            if not stop_marker:
-                return []
+        if not text or (not tools and not known_names):
+            return []
         from .. import tool_dialect
         from .chatfmt import extract_tool_calls
 
-        known = set()
+        known = set(known_names or ())
         for tool in tools or ():
             function = tool.get("function") if isinstance(tool, dict) else None
             name = (function or tool or {}).get("name") if isinstance(tool, dict) else None
             if name:
                 known.add(str(name))
-        native = tool_dialect.extract_native_calls(text, known or None)
-        if native:
+        if not known:
+            return []
+        native = tool_dialect.extract_native_calls(text, known)
+        if native or tool_dialect.has_explicit_tool_call(text):
             return native
-        calls = extract_tool_calls(text, known=known or None)
+        calls = extract_tool_calls(text, known=known)
         return [call.to_openai() for call in calls]
 
     # ── embeddings ────────────────────────────────────────────────────────
     def embed(self, texts: list[str], *, normalize: bool = True,
               batch_size: int = 8) -> list[list[float]]:
+        ticket = self.cancellation_ticket()
+        with self._model_access("embed"):
+            return self._embed_locked(texts, normalize=normalize, batch_size=batch_size,
+                                      should_stop=lambda: self._request_stopped(ticket))
+
+    def _embedding_headroom(self, model: LoadedModel, context: EngineContext) -> bool:
+        """Conservative admission for an additional context, not another model."""
+        from ..hardware import detect, RUNTIME_OVERHEAD_GB
+
+        try:
+            report = model.report
+            options = context.options
+            if (report is None or not report.layer_count or not report.head_count
+                    or not report.embedding_length or report.error
+                    or any(name in (report.architecture or "").lower()
+                           for name in ("mamba", "rwkv", "qwen3next"))):
+                return False
+            profile = detect()
+            if profile.ram_available_known is not True:
+                return False
+            kv = inspect_mod.kv_cache_gb(report, context.n_ctx, options.cache_type_k,
+                                         value_cache_type=options.cache_type_v)
+            if not math.isfinite(kv) or kv <= 0:
+                return False
+            # Reserve twice the dense KV estimate for padding/architecture
+            # variation, plus scratch and compute buffers on each used device.
+            overhead = max(2.0, RUNTIME_OVERHEAD_GB)
+            layers = options.n_gpu_layers
+            share = 1.0 if layers == -1 else min(1.0, layers / report.layer_count)
+            gpu_kv = 2 * kv * share if options.offload_kqv else 0.0
+            ram_need = 2 * kv - gpu_kv + overhead
+            gpu_need = gpu_kv + (overhead if layers else 0.0)
+            if layers and (profile.best_gpu is None or not profile.vram_budget_gb):
+                return False
+            shared = profile.shared_memory_budget_gb
+            return (ram_need <= profile.ram_budget_gb and gpu_need <= profile.vram_budget_gb
+                    and (shared is None or ram_need + gpu_need <= shared))
+        except Exception:
+            LOG.debug("Cannot establish embedding context headroom", exc_info=True)
+            return False
+
+    @contextmanager
+    def _embedding_scope(self, model, context, pooling, should_stop):
+        """Use an isolated context only with verified budget and equal geometry.
+
+        Keep the existing embedding namespace: capacity, KV formats, offload,
+        batch geometry and pooling must match the primary context. Free the
+        extra allocation after every batch, including errors and cancellation.
+        """
+        isolated = None
+        if context.cache is not None and context.cache.length > 0:
+            if self._embedding_headroom(model, context):
+                try:
+                    options = replace(context.options, n_ctx=context.n_ctx,
+                                      embeddings=True).validated()
+                    isolated = EngineContext(model, options=options)
+                    if (isolated.n_ctx != context.n_ctx
+                            or self.lib.llama_pooling_type(isolated.handle) != pooling
+                            or self.lib.llama_n_batch(isolated.handle) !=
+                            self.lib.llama_n_batch(context.handle)):
+                        isolated.free()
+                        isolated = None
+                except (EngineError, NativeUnavailable, MemoryError, OSError):
+                    if isolated is not None:
+                        isolated.free()
+                        isolated = None
+                    LOG.debug("Isolated embedding allocation unavailable", exc_info=True)
+        if isolated is None:
+            if context.cache is not None and context.cache.length > 0:
+                if PRESERVE_GENERATION_KV.get():
+                    self._stats["embedding_deferred_batches"] += 1
+                    raise EngineError("Optional embeddings deferred to preserve generation KV")
+                LOG.info("Embeddings use shared KV: separate context budget unavailable")
+            self._stats["embedding_shared_batches"] += 1
+            yield context
+            return
+        try:
+            with self._cancel_lock:
+                self._embedding_context = isolated
+            if should_stop is not None and should_stop():
+                raise GenerationCancelled("Embeddings скасовано.")
+            self._stats["embedding_isolated_batches"] += 1
+            yield isolated
+        finally:
+            with self._cancel_lock:
+                self._embedding_context = None
+            isolated.free()
+
+    def _embed_locked(self, texts: list[str], *, normalize: bool = True,
+                      batch_size: int = 8, should_stop=None) -> list[list[float]]:
         """Локальні вектори тією самою моделлю (mean pooling).
 
         Чому mean pooling, а не «останній токен»: у генеративних моделях
@@ -1323,71 +1641,92 @@ class NativeEngine:
         tokenizer = model.tokenizer
         if model is None or context is None or tokenizer is None:
             raise EngineError("Модель не завантажена.")
+        if (not isinstance(texts, (list, tuple)) or len(texts) > MAX_REQUEST_TEXTS
+                or any(not isinstance(text, str) or len(text) > 65536 for text in texts)):
+            raise NativeInputError("Invalid native embedding inputs")
+        if not texts:
+            return []
         del batch_size
         vectors: list[list[float]] = []
         dim = int(self.lib.llama_model_n_embd(model.handle)) or 0
-        if dim <= 0:
-            raise EngineError("Модель не віддає розмірність прихованих станів.")
-        # Кеш префікса (KV) розмови знищується embeddings-роботою: кожен
-        # текст декодується з позиції 0, інакше приховані стани прийшли б із
-        # чужого контексту. Це НЕМОЖЛИВО обійти в межах одного контексту,
-        # тому чесно попереджаємо викликача: наступний хід агента
-        # пере-прокладе весь промпт (prefill), а не перевикористає кеш.
-        # Раніше це відбувалось мовчки, і «раптове» падіння швидкості після
-        # запису в пам'ять виглядало незрозуміло.
-        had_cache = bool(getattr(context, "cache", None)) and \
-            not getattr(context.cache, "empty", False)
-        if had_cache:
-            LOG.info("Embeddings скидають KV-кеш: наступний хід пере-прочитає "
-                     "промпт (це очікувано)")
-        with context._lock:                            # noqa: SLF001
-            self.lib.llama_set_embeddings(context.handle, True)
-            try:
-                for text in texts:
-                    context.reset_cancel()
-                    if context.cache:
-                        context.cache.clear()
-                    tokens = tokenizer.encode(text or "", add_special=True)
-                    if len(tokens) > context.n_ctx:
-                        tokens = tokens[: context.n_ctx]
-                    if not tokens:
-                        vectors.append([0.0] * dim)
-                        continue
-                    if not self._decode_all_outputs(context, tokens):
-                        raise GenerationCancelled("Embeddings скасовано.")
-                    summed = [0.0] * dim
-                    used = 0
-                    for index in range(len(tokens)):
-                        raw = self.lib.llama_get_embeddings_ith(context.handle, index)
-                        if not raw:
-                            continue
-                        for position in range(dim):
-                            summed[position] += float(raw[position])
-                        used += 1
-                    if not used:
-                        seq = self.lib.llama_get_embeddings_seq(context.handle, 0)
-                        if seq:
-                            summed = [float(seq[position]) for position in range(dim)]
-                            used = 1
-                    if not used:
-                        vectors.append([0.0] * dim)
-                        continue
-                    vector = [value / used for value in summed]
-                    vectors.append(_normalise(vector) if normalize else vector)
-            finally:
-                self.lib.llama_set_embeddings(context.handle, False)
-                if context.cache:
-                    context.cache.clear()
+        if not 0 < dim <= 65536 or dim * len(texts) > MAX_VECTOR_VALUES:
+            raise NativeInputError("Native embedding output exceeds dimension budget")
+        pooling = int(self.lib.llama_pooling_type(context.handle))
+        if pooling not in (_abi.POOLING["none"], _abi.POOLING["mean"],
+                           _abi.POOLING["cls"], _abi.POOLING["last"]):
+            raise NativeInputError("Unsupported native embedding pooling mode")
+        batch_capacity = int(self.lib.llama_n_batch(context.handle))
+        if not 0 < batch_capacity <= 65536:
+            raise NativeInputError("Invalid native embedding batch capacity")
+        # Validate every input before changing the shared generation cache.
+        # A rejected or already cancelled embedding request must not force
+        # the next chat turn to prefill its entire prompt again.
+        token_batches = []
+        total_tokens = 0
+        for text in texts:
+            if should_stop is not None and should_stop():
+                raise GenerationCancelled("Embeddings скасовано.")
+            tokens = tokenizer.encode(text, add_special=True)
+            if (not tokens or len(tokens) > min(context.n_ctx, batch_capacity)
+                    or any(type(token) is not int or not 0 <= token < tokenizer.size for token in tokens)):
+                raise NativeInputError("Embedding text does not fit one native batch")
+            total_tokens += len(tokens)
+            if total_tokens > MAX_VECTOR_VALUES:
+                raise NativeInputError("Embedding input exceeds token budget")
+            token_batches.append(tokens)
+        if should_stop is not None and should_stop():
+            raise GenerationCancelled("Embeddings скасовано.")
+        with self._embedding_scope(model, context, pooling, should_stop) as context:
+            with context._lock:                            # noqa: SLF001
+                context.reset_cancel()
+                self.lib.llama_set_embeddings(context.handle, True)
+                try:
+                    for tokens in token_batches:
+                        if context.cancelled or (should_stop is not None and should_stop()):
+                            raise GenerationCancelled("Embeddings скасовано.")
+                        if context.cache:
+                            context.cache.clear()
+                        if (not self._decode_all_outputs(context, tokens) or context.cancelled
+                                or (should_stop is not None and should_stop())):
+                            raise GenerationCancelled("Embeddings скасовано.")
+                        if pooling == _abi.POOLING["none"]:
+                            summed = [0.0] * dim
+                            for index in range(len(tokens)):
+                                if context.cancelled or (should_stop is not None and should_stop()):
+                                    raise GenerationCancelled("Embeddings скасовано.")
+                                raw = self.lib.llama_get_embeddings_ith(context.handle, index)
+                                if not raw:
+                                    raise EngineError("Native token embedding output missing")
+                                for position in range(dim):
+                                    summed[position] += float(raw[position])
+                            vector = [value / len(tokens) for value in summed]
+                        else:
+                            raw = self.lib.llama_get_embeddings_seq(context.handle, 0)
+                            if not raw:
+                                raise EngineError("Native pooled embedding output missing")
+                            vector = [float(raw[position]) for position in range(dim)]
+                        if not all(math.isfinite(value) for value in vector):
+                            raise EngineError("Native model returned non-finite embedding")
+                        vectors.append(_normalise(vector) if normalize else vector)
+                finally:
+                    try:
+                        self.lib.llama_set_embeddings(context.handle, bool(context.options.embeddings))
+                    finally:
+                        if context.cache:
+                            context.cache.clear()
         return vectors
 
     def _decode_all_outputs(self, context: "EngineContext", tokens: list[int]) -> bool:
         """Декодувати промпт так, щоб рушій віддав прихований стан КОЖНОГО токена."""
         lib = self.lib
         count = len(tokens)
+        if (not 0 < count <= min(65536, context.n_ctx)
+                or any(type(token) is not int or not 0 <= token < context.model.tokenizer.size
+                       for token in tokens)):
+            raise NativeInputError("Invalid embedding token batch")
         batch = lib.llama_batch_init(count, 0, 1)
-        if not batch.token:
-            raise EngineError("Не вдалось виділити пакет токенів.")
         try:
+            _validate_batch(batch, count)
             for index, token in enumerate(tokens):
                 batch.token[index] = token
                 batch.pos[index] = index
@@ -1400,7 +1739,7 @@ class NativeEngine:
             lib.llama_batch_free(batch)
         if code == 0:
             return True
-        if code == _abi.DECODE_ABORTED or context.cancelled:
+        if code == _abi.DECODE_ABORTED:
             # Той самий розсинхрон, що й у звичайному decode: після аборту
             # рушій лишає пораховані ubatch-і, і мітку треба відновити.
             if context.cache is not None:
@@ -1416,6 +1755,18 @@ class NativeEngine:
 
     # ── діагностика ───────────────────────────────────────────────────────
     def stats(self) -> dict[str, Any]:
+        if not self._lock.acquire(blocking=False):
+            snapshot = self._description_snapshot
+            return dict(self._stats, loaded=bool(snapshot.get("loaded")),
+                        model=snapshot.get("path", ""), context=snapshot.get("context_actual", 0),
+                        kv=copy.deepcopy(snapshot.get("kv", {})), last_error=self.last_error,
+                        busy=True, stale=True)
+        try:
+            return self._stats_locked()
+        finally:
+            self._lock.release()
+
+    def _stats_locked(self) -> dict[str, Any]:
         data = dict(self._stats)
         data.update(
             {
@@ -1429,18 +1780,41 @@ class NativeEngine:
         return data
 
     def benchmark(self, *, prompt: str = "Поясни, що таке рекурсія, у трьох реченнях.",
-                  max_tokens: int = 64, runs: int = 2) -> dict[str, Any]:
-        """Заміряти швидкість на реальній генерації (без вигадок)."""
+                  max_tokens: int = 64, runs: int = 2,
+                  should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+        """Keep one loaded model for all benchmark samples."""
+        if not self._lock.acquire(blocking=False):
+            raise EngineError("Native engine is busy")
+        try:
+            if self.closing:
+                raise EngineError("Native engine is shutting down")
+            if self._active_operation:
+                raise EngineError("Native engine operation already active")
+            return self._benchmark_locked(prompt=prompt, max_tokens=max_tokens,
+                                          runs=runs, should_stop=should_stop)
+        finally:
+            self._lock.release()
+
+    def _benchmark_locked(self, *, prompt, max_tokens, runs, should_stop):
+        if not 1 <= runs <= 20 or not 1 <= max_tokens <= 4096:
+            raise NativeInputError("Benchmark limits exceeded")
         if not self.loaded:
             raise EngineError("Спочатку завантаж модель.")
         params = SamplingParams(temperature=0.0, max_tokens=max_tokens,
                                 top_k=1, top_p=1.0, min_p=0.0,
                                 repeat_penalty=1.0).normalised()
         samples: list[dict[str, Any]] = []
-        for run in range(max(1, runs)):
+        ticket = self.cancellation_ticket()
+        def stopped():
+            return self._request_stopped(ticket, should_stop)
+        for run in range(runs):
+            if stopped():
+                raise GenerationCancelled("Benchmark cancelled")
             if self.context is not None and self.context.cache is not None:
                 self.context.cache.clear()
-            result = self.generate(prompt, params=params)
+            result = self.generate(prompt, params=params, should_stop=stopped)
+            if result.finish_reason not in ("stop", "length") or result.stats.cancelled:
+                raise GenerationCancelled("Benchmark sample incomplete")
             payload = result.stats.to_dict()
             payload["text"] = result.text[:200]
             payload["run"] = run + 1
@@ -1488,6 +1862,15 @@ class StreamChunk:
         return bool(self.tool_calls)
 
 
+def _validate_batch(batch, count: int) -> None:
+    """Do not dereference a partially allocated native token batch."""
+    if (not 0 < count <= 65536 or not batch.token or not batch.pos
+            or not batch.n_seq_id or not batch.seq_id or not batch.logits):
+        raise EngineError("Native token batch allocation incomplete")
+    if any(not batch.seq_id[index] for index in range(count)):
+        raise EngineError("Native token batch sequence allocation incomplete")
+
+
 def _replace_ctx(options: LoadOptions, n_ctx: int) -> LoadOptions:
     """Копія параметрів із новим контекстом (для повторної спроби)."""
     return LoadOptions(
@@ -1507,15 +1890,17 @@ def _replace_ctx(options: LoadOptions, n_ctx: int) -> LoadOptions:
         use_mlock=options.use_mlock,
         verify_tensors=options.verify_tensors,
         load_mtp=options.load_mtp,
-    )
+    ).validated()
 
 
 def _normalise(vector: list[float]) -> list[float]:
     """L2-нормалізація: косинус тоді дорівнює скалярному добутку."""
-    total = sum(value * value for value in vector) ** 0.5
-    if total <= 0:
+    scale = max(map(abs, vector), default=0.0)
+    if not scale:
         return vector
-    return [value / total for value in vector]
+    scaled = [value / scale for value in vector]
+    total = math.sqrt(math.fsum(value * value for value in scaled))
+    return [value / total for value in scaled]
 
 
 __all__ = [

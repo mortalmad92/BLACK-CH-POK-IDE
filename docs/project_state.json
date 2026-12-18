@@ -1,27 +1,19 @@
 {
   "schema_version": 1,
-  "scope_version": 1,
-  "updated_at": "2026-12-13T08:50:03+00:00",
-  "last_code_sha": "226ada6f64f3831fbc4b534426544f0ae3e9500e",
-  "source_code_sha": "5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0",
-  "integrated_code_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
-  "code_provenance": {
-    "source_sha": "5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0",
-    "integrated_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
-    "source_tree_sha": "3f70699125277c9f713571f178ec3989107d5420",
-    "integrated_tree_sha": "3f70699125277c9f713571f178ec3989107d5420",
-    "evidence_ids": [
-      "merge-pr30"
-    ]
-  },
-  "work_branch": "integration/long-chat-memory",
-  "canonical_branch": "integration/design-and-blockchain",
+  "scope_version": 11,
+  "updated_at": "2026-12-17T23:52:40Z",
+  "last_code_sha": "5a7dbbefb13eef0a225f7101b51a4608c0bd26a2",
+  "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
+  "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
+  "code_provenance": null,
+  "work_branch": "STABLE",
+  "canonical_branch": "STABLE",
   "pull_request": {
-    "number": 31,
-    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/31",
+    "number": 51,
+    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51",
     "state": "open",
-    "head": "integration/long-chat-memory",
-    "base": "integration/design-and-blockchain"
+    "head": "STABLE",
+    "base": "main"
   },
   "evidence": [
     {
@@ -1937,6 +1929,2725 @@
       "observed_at": "2026-12-13T08:50:03+00:00",
       "environment": "Python 3.12.14 isolated local relay fixtures",
       "summary": "PR #31 job 151000144432 failed starting first port=0 listener. Random selection could collide. OS-assigned ephemeral loopback port now recorded before native control. Five relay tests passed and exact bind conflict regression passed 25 consecutive runs. Recheck new full Windows CI."
+    },
+    {
+      "id": "merge-pr31",
+      "kind": "integration",
+      "outcome": "recorded",
+      "subject_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
+      "subject_tree_sha": "1b22c599dbdbf14e8bcfe588c71d6e3d5ecdbc66",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/31",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "git"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T09:41:24+00:00",
+      "environment": "GitHub PR #31 and matching source/merge trees",
+      "summary": "PR #31 merged into integration/design-and-blockchain; source and merge trees match. No main merge."
+    },
+    {
+      "id": "ci-pr31-merge",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
+      "subject_tree_sha": "1b22c599dbdbf14e8bcfe588c71d6e3d5ecdbc66",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/521a8067c88a212073ae8f8768983357e03fcd48",
+      "scope": [
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T09:41:24+00:00",
+      "environment": "GitHub Actions post-merge jobs",
+      "summary": "All 13 jobs in four workflows concluded success. Not full physical release acceptance."
+    },
+    {
+      "id": "workspace-pr45-implementation",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "07220982f009d24ccc75489bcb383d2950734096",
+      "subject_tree_sha": "fc57bd6ce1c3aa9d90326172dc74089cea75508e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T09:41:24+00:00",
+      "environment": "Reported physical Windows bug; GitHub source inspection",
+      "summary": "Nine host workspace references use settings.workspace; added live status/stale workspace regression and aligned existing host fixtures. New CI and physical GUI retest remain pending."
+    },
+    {
+      "id": "workspace-pr45-handoff-failed",
+      "kind": "ci",
+      "outcome": "failed",
+      "subject_sha": "55560a8331a8c6349dbcf376b955188a14566f56",
+      "subject_tree_sha": "d271231a5211095680b3714ee32c4f9c7ae0c2b3",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49093701670/job/151015744905",
+      "scope": [
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T09:38:02+00:00",
+      "environment": "GitHub Actions project handoff gate",
+      "summary": "Checkpoint gate rejected product changes without a matching durable state update. Validator tests passed; new checkpoint must be checked by fresh CI."
+    },
+    {
+      "id": "guardian-static-first-layer",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "a09eca678012170938f752fb62ab2948f9b65575",
+      "subject_tree_sha": "90bd6f406e8331bc5bc6ac1e14d08720177f96ed",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a09eca678012170938f752fb62ab2948f9b65575",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T09:50:17+00:00",
+      "environment": "GitHub source changes and synthetic regression fixtures; execution pending",
+      "summary": "Bounded skill reads, unsafe content exclusion, no system authority, refreshed selection, fail-closed queued skill dispatch, agent command and custom Python preflight. Static rules are not an antivirus or sandbox; indirect execution and OS containment remain open."
+    },
+    {
+      "id": "guardian-exact-human-review",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "2d74246004b4d977efbb62ba18d0c42e0de2d0bd",
+      "subject_tree_sha": "796a33bb97d191a5eceea5f6cd2aa11ac072bb0e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2d74246004b4d977efbb62ba18d0c42e0de2d0bd",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T09:55:39+00:00",
+      "environment": "GitHub implementation; synthetic regression execution and GUI acceptance pending",
+      "summary": "Session-only skill approvals bind the exact SHA-256 and path; changes, restart, disable or workspace switch revoke approval. Explicit host review binds custom tool code and arguments before process launch; no approval or rejection prevents spawning. Python isolated mode is not an OS sandbox. Attached files and arbitrary managed execution still require separate containment."
+    },
+    {
+      "id": "guardian-amsi-container",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "812525ef4b2801187a64282e0cfedf37884166b7",
+      "subject_tree_sha": "98e716d88460d4625544525d53ea7086eb4672a2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/812525ef4b2801187a64282e0cfedf37884166b7",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T10:02:25+00:00",
+      "environment": "GitHub implementation; mocked regressions and physical backend acceptance pending",
+      "summary": "Windows AMSI approval checks fail closed on errors and suspicious results. Custom Python tools require explicitly provisioned local Docker isolation; no host fallback. Reuse CodeMesh resource/network/container cleanup constraints and propagate cancellation. Physical endpoint provider and container tests, general shell isolation and attached-file scanning remain open."
+    },
+    {
+      "id": "guardian-bundle-integrity",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "7b057b4d2f63d815546dbda9202fb1fb1a610d43",
+      "subject_tree_sha": "5e95586b8a153797f671cfc8bbdfc6e627434825",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7b057b4d2f63d815546dbda9202fb1fb1a610d43",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T10:07:31+00:00",
+      "environment": "GitHub source implementation; synthetic regression execution pending",
+      "summary": "Bounded text-only skill bundle review binds all attached text and filenames to a canonical SHA-256. Executable, opaque, linked and oversized attachments block bundle use without deleting files. Skills panel reports blocked bundles. Direct IDE write/edit/append and self-repair protect live security modules; general shell/OS tamper resistance and file quarantine storage remain open."
+    },
+    {
+      "id": "guardian-managed-launch",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "f62e2dc768d024187fb6326046c648715f74cf16",
+      "subject_tree_sha": "614608c2967a72d2e6379c1a3d9ede93303e48df",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f62e2dc768d024187fb6326046c648715f74cf16",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T10:11:13+00:00",
+      "environment": "GitHub source implementation; synthetic regression execution pending",
+      "summary": "Preflight effective agent shell command and managed development server command before spawning. Scan root npm scripts including lifecycle hooks and selected entry source using bounded reads and Windows AMSI. Reject invalid manifests and unavailable required entry files. Not recursive dependency scanning, immutable project execution, or OS containment."
+    },
+    {
+      "id": "guardian-amsi-ci-failure",
+      "kind": "ci",
+      "outcome": "failed",
+      "subject_sha": "1a17bf81b50ca0bdcbbf2510ae04acecb330ac74",
+      "subject_tree_sha": "69f22a7df72b6f64249987a156f5c2840d20736c",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49096846159/job/151026082496",
+      "scope": [
+        "S0",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "skips": 1,
+      "observed_at": "2026-12-13T10:18:54+00:00",
+      "environment": "GitHub Actions Windows runtime suite",
+      "summary": "Six check failures on candidate; runtime fixture expected command success but AMSI was unavailable. Runtime sample: 341 tests, one failure and one skip. Fail-closed production policy retained."
+    },
+    {
+      "id": "guardian-amsi-fixture-audit",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "47c85c6f1aa3e681f8b6448fdbb14255de8827a4",
+      "subject_tree_sha": "29efd15c7f076f6762da1ad86219e293908e9860",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/47c85c6f1aa3e681f8b6448fdbb14255de8827a4",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T10:18:54+00:00",
+      "environment": "GitHub implementation; exact candidate CI pending",
+      "summary": "Separate authorization fixture from endpoint availability, verify endpoint denial despite human approval and no process launch, record managed and direct launch denial rule IDs without input, add sanitized AMSI HRESULT diagnostics. Physical AMSI availability remains unverified."
+    },
+    {
+      "id": "guardian-amsi-ci-recovery",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "825b6a8da7c2cf63950217fb65a60ddd6eaba8d3",
+      "subject_tree_sha": "ad889863ab2ede47d7e2744c7644c8f5c817905e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/825b6a8da7c2cf63950217fb65a60ddd6eaba8d3/checks",
+      "scope": [
+        "S0",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:17:50+00:00",
+      "environment": "GitHub exact-head checks API",
+      "summary": "All 40 reported checks completed successfully; previous Windows authorization fixture failure resolved. Actual Windows AMSI provider and Docker isolation remain unverified."
+    },
+    {
+      "id": "guardian-quarantine-relocation",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "097f2d50652fac6a93fb2d431de9d15140c90377",
+      "subject_tree_sha": "1dc6a12aae99e9bae6158c01eb7a54f4942427a4",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/097f2d50652fac6a93fb2d431de9d15140c90377",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:17:50+00:00",
+      "environment": "GitHub source implementation; four synthetic relocation regressions added, execution pending",
+      "summary": "Owner-confirmed move of freshly blocked skill bundle into a private profile holding directory outside the workspace, with recovery receipt and no copying/deleting payload or automatic restoration. Refuse workspace overlap, unrelated paths, clean bundles and failed atomic moves. Not OS-enforced quarantine."
+    },
+    {
+      "id": "guardian-quarantine-ci",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "45737b523f119192c6fffc32c946cce54cace2b3",
+      "subject_tree_sha": "f440383989581fe3be0cd6764a4d716e966ae5d9",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/45737b523f119192c6fffc32c946cce54cace2b3/checks",
+      "scope": [
+        "S0",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:29:44+00:00",
+      "environment": "GitHub exact-head checks API",
+      "summary": "All 40 reported checks completed successfully. Physical quarantine UI, AMSI and container isolation remain unverified."
+    },
+    {
+      "id": "guardian-wheel-staging",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "6afe12ec21290d62bd3f5171fe10a5faa49438da",
+      "subject_tree_sha": "78210b3e36fecd6096181cf6307ec0cbf71c5ffd",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/6afe12ec21290d62bd3f5171fe10a5faa49438da",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:29:44+00:00",
+      "environment": "GitHub implementation; five synthetic regression fixtures pending execution",
+      "summary": "IDE setup stages catalog Python wheel downloads, inspects bounded archive and member bytes, uses Windows AMSI buffer scans, rejects unsafe entries and executable pth, then requests hash-pinned offline pip install with no dependency resolution at install step. Removed automatic break-system-packages fallback. Download resolver itself is not sandboxed; publisher authentication, vulnerability audit, transitive source resolution hardening and other package manager paths remain open."
+    },
+    {
+      "id": "guardian-wheel-path-startup-policy",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "95d5f01e2fab49ab2e34c74f2fab824dd75f6bef",
+      "subject_tree_sha": "a72632a53f0727b68010376d04cbd1cdda1f4b41",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/95d5f01e2fab49ab2e34c74f2fab824dd75f6bef",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:33:46+00:00",
+      "environment": "GitHub source implementation; three new synthetic regression methods not yet executed",
+      "summary": "Reject normalized portable path collisions, file/directory conflicts, reserved Windows device names, Python startup hooks, active pth and direct dependency references in staged wheel metadata. Legitimate packages with these features may require a separately reviewed installation policy. Metadata check occurs after download, not before dependency resolution."
+    },
+    {
+      "id": "guardian-npm-lock-policy",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "c5ed698fd085cc2575904bd1a9d611f3f3472015",
+      "subject_tree_sha": "f81ba3d105a65c1228e9282f171a4cb9ae543997",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/c5ed698fd085cc2575904bd1a9d611f3f3472015",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:37:27+00:00",
+      "environment": "GitHub source implementation; four synthetic regression methods pending",
+      "summary": "Managed npm launches and recognized direct npm script commands check root lifecycle scripts and registry-only lockfile metadata with SHA-512 integrity fields. Recognized direct installation commands denied pending a reviewed installer. Lockfile is bounded and strict; private registries, workspaces and older lock formats are not supported by this policy. This does not verify installed dependency bytes, prevent arbitrary shell execution, or provide OS isolation."
+    },
+    {
+      "id": "guardian-npm-artifact-audit",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "543a714f97d2339e6f8ace703007a45fdb9005a5",
+      "subject_tree_sha": "42469ef42609273577aa2c9d661caf72ae215329",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/543a714f97d2339e6f8ace703007a45fdb9005a5",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:41:55+00:00",
+      "environment": "GitHub source implementation; five synthetic regression methods pending",
+      "summary": "Owner-confirmed asynchronous audit from Skills panel fetches locked public npm registry tarballs without redirects, verifies SHA-512 bytes, inspects bounded gzip/tar contents and package scripts without extraction or execution, scans binary members via Windows AMSI and rechecks manifest/lock snapshot. Audit sends package-name requests to the registry; it grants no installation permission. Strict size/count limits, installed byte verification, reviewed installer and physical acceptance remain separate gates."
+    },
+    {
+      "id": "guardian-npm-artifact-ci",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "e05cae366b57b8ac65a08e3cc6d8ea6f0144e85e",
+      "subject_tree_sha": "193b54d878f0881b4293db04dc1eca2e246dd0f1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e05cae366b57b8ac65a08e3cc6d8ea6f0144e85e/checks",
+      "scope": [
+        "S0",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:55:11+00:00",
+      "environment": "GitHub exact-head checks API",
+      "summary": "All 40 checks succeeded; physical registry, endpoint and UI acceptance remain open."
+    },
+    {
+      "id": "guardian-npm-installed-comparison",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "09f674aba1460dac4dfed22a930cd76ba5b72ec7",
+      "subject_tree_sha": "6a36d6761b99218aaa08f3b4eff26b4c484e95b6",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/09f674aba1460dac4dfed22a930cd76ba5b72ec7",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:55:11+00:00",
+      "environment": "GitHub source implementation; five synthetic regression methods pending",
+      "summary": "Owner-initiated comparison of locked installed package-owned files to SHA-256 inventories derived from reviewed registry tarballs. Reject mismatches, missing or extra files, links and exhausted budgets; nested locked packages checked separately. No installation, execution, persistent trust or automatic launch gate. Shims and unlocked packages are outside comparison; physical acceptance remains open."
+    },
+    {
+      "id": "guardian-npm-installed-ci",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "7b85626802db3e94bed847a8da050c79621133cd",
+      "subject_tree_sha": "46178d413845955e9c12abcdb6dfc2babbb4be4b",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7b85626802db3e94bed847a8da050c79621133cd/checks",
+      "scope": [
+        "S0",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T12:56:32+00:00",
+      "environment": "GitHub exact-head checks API",
+      "summary": "All 40 reported checks succeeded. Physical registry, endpoint and UI acceptance remain open."
+    },
+    {
+      "id": "guardian-npm-tree-inventory",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "8608f01364676cc9ef62ebd0e591c3579d0ae9af",
+      "subject_tree_sha": "ee9b40a898799da3e71a57be2bc1102a71916238",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/8608f01364676cc9ef62ebd0e591c3579d0ae9af",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T12:56:32+00:00",
+      "environment": "GitHub implementation; four synthetic regression methods pending",
+      "summary": "Bounded read-only traversal of top-level, scoped and nested node_modules rejects unlocked packages, unexpected entries and missing lock paths before and after archive comparison. Generated .bin contents and hidden lock metadata are excluded, not certified. Point-in-time audit only; no installer or automatic launch authorization."
+    },
+    {
+      "id": "nm180-policy-storage-review",
+      "kind": "implementation",
+      "subject_sha": "aee179489d2dd00917f239e9f7d65bc219d9dff0",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/aee179489d2dd00917f239e9f7d65bc219d9dff0",
+      "scope": [
+        "GPU-01",
+        "GPU-12",
+        "ECON-04",
+        "QA-01",
+        "NEURALMESH-RESOURCE-ENVELOPE"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source publication; no executed test or physical GPU evidence",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T21:48:14Z",
+      "summary": "Exclusive helper policy, exact range response checks, persistent aggregate reservation ledger with unique fencing IDs, dynamic disk-headroom offer; 7 new regression methods in existing suite; runtime integration and tests pending."
+    },
+    {
+      "id": "nm180-handoff-digest-ci",
+      "kind": "ci",
+      "subject_sha": "36ce001be4e50d3e3339fb47ac5b7abd497bd710",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49655160595",
+      "scope": [
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux CI"
+      ],
+      "environment": "Project handoff consistency workflow; not product tests",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-15T21:48:14Z",
+      "summary": "One handoff consistency workflow passed after refreshing roadmap scope digest; not evidence for later code."
+    },
+    {
+      "id": "nm181-cache-owner-fence",
+      "kind": "implementation",
+      "subject_sha": "68f9d9138295ff04d9b959dfc4f4f055e24dd0a7",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/68f9d9138295ff04d9b959dfc4f4f055e24dd0a7",
+      "scope": [
+        "GPU-01",
+        "GPU-05",
+        "GPU-12",
+        "QA-01",
+        "NEURALMESH-RESOURCE-ENVELOPE"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source publication; no executed product or physical GPU tests",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:01:55Z",
+      "summary": "Bounded header-first reader, local chunk cache with reservation-bound exclusive write/fsync/reread/recovery and orphan refusal; owner demand invalidates pre/during-task capacity, monitor checks all local tickets. Seven new regression methods. Runtime/transport and test acceptance pending."
+    },
+    {
+      "id": "nm181-readme-head-handoff",
+      "kind": "ci",
+      "subject_sha": "80c25c0ff4684a99486b4d9044dd87322b704c54",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49657103477",
+      "scope": [
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux CI"
+      ],
+      "environment": "Project handoff workflow on previous exact README head; not product tests",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-15T22:01:55Z",
+      "summary": "Two Project handoff consistency workflows passed on 80c25c0 (runs 49657103477 and 49657103077). No later code acceptance."
+    },
+    {
+      "id": "installer182-source",
+      "kind": "implementation",
+      "subject_sha": "0582d4fda89977f07e4e551118b983222d6da064",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/0582d4fda89977f07e4e551118b983222d6da064",
+      "scope": [
+        "IDE-07",
+        "IDE-05",
+        "QA-01",
+        "GPU-12",
+        "IDE-CROSS-PLATFORM-INSTALLER"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Source publication on PR #45; six new installer regression methods, cross-platform CI matrix pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:14:17Z",
+      "summary": "Common source installer, isolated venv/Tcl/Python/pip checks, launch guards, POSIX runtime auto-download blocked, truthful first-run/Model Hub, requirements alignment, clean-install matrix. SQLite release binding regression fixed from previous Windows CI."
+    },
+    {
+      "id": "installer182-local-offline",
+      "kind": "manual",
+      "subject_sha": "6a9b770c941b04d5b77ef9ada170e8ca22d6debd",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/6a9b770c941b04d5b77ef9ada170e8ca22d6debd",
+      "scope": [
+        "IDE-07",
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux x86_64"
+      ],
+      "environment": "Local Python 3.13.5, Tcl 8.6.16; manually materialized source and tests verified by exact Git blob SHA a1b492407bdb56f30e4840b003cab0546de150cf / 0934f27fc5151c518a7ab606fa505784fae1234c; subprocesses mocked in five unit methods; real temporary venv/Tcl/pip check on Unicode/space path separately",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-15T22:14:17Z",
+      "summary": "Five selected installer unit tests passed; sixth runtime test not executed, not counted as skip. Actual isolated venv creation and Tcl/pip check passed, shared system site-packages rejected. No dependency download, GUI or full checkout test."
+    },
+    {
+      "id": "installer182-prior-ci-failure",
+      "kind": "ci",
+      "subject_sha": "501731ed2188b050b13ba93e4bbdf9a64772a170",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49658501660",
+      "scope": [
+        "QA-01",
+        "GPU-12",
+        "IDE-07"
+      ],
+      "platforms": [
+        "Windows CI"
+      ],
+      "environment": "Agent runtime workflow, exact prior pass 181 checkpoint; job 152952043219 all, 152952042858 runtime",
+      "outcome": "failed",
+      "skips": 6,
+      "observed_at": "2026-12-15T22:14:17Z",
+      "summary": "All suite ran 1567 tests, 2 errors (SQLite release query missing reservation binding), 6 skipped; runtime ran 769, 2 errors, 3 skipped; separate WindowsDesktopSmoke failed Guardian AMSI unavailable HRESULT 0x80070015. UI, blockchain and CodeMesh jobs succeeded. SQL corrected in 0582d4f, fresh CI pending; no AMSI bypass."
+    },
+    {
+      "id": "setup183-wizard-settings-review",
+      "kind": "implementation",
+      "subject_sha": "4f611a17201b68d1a6a335fcb4d09610c00c5d13",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/4f611a17201b68d1a6a335fcb4d09610c00c5d13",
+      "scope": [
+        "IDE-01",
+        "IDE-05",
+        "IDE-07",
+        "QA-01",
+        "IDE-CROSS-PLATFORM-INSTALLER"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source publication; no actual GUI or product test execution in this pass; git ls-remote DNS failure exit 128",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:21:11Z",
+      "summary": "Four implementation commits: first-run recommended path, explicit install/model confirmation, serialized cancellable operations, fresh memory/disk checks, single wizard, project gate and server handoff; bilingual settings section search, deferred theme, validated draft/save/apply callback, preserved command policy and step limits. Seven new regression methods and extended displayed navigation test; CI pending. Network contribution controls not activated."
+    },
+    {
+      "id": "setup184-handoff-repair",
+      "kind": "ci",
+      "subject_sha": "182ce825da4924591bf1e2573e368cbf099311b3",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49664165364",
+      "scope": [
+        "PROJECT",
+        "QA-01"
+      ],
+      "platforms": [
+        "GitHub Actions"
+      ],
+      "environment": "Project handoff consistency exact repair revision",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-15T22:39:41Z",
+      "summary": "Invalid installer182-local-offline evidence kind test corrected to manual without changing acceptance; exact repair workflow passed."
+    },
+    {
+      "id": "setup184-prior-all-suite",
+      "kind": "ci",
+      "subject_sha": "656a95e95de317552d23e2c54c77b83a2c5c5e64",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49662232270/job/152963974624",
+      "scope": [
+        "QA-01",
+        "IDE-07",
+        "GPU-12"
+      ],
+      "platforms": [
+        "Windows CI"
+      ],
+      "environment": "Agent runtime verification exact pass 183 head, all job; separate runtime/desktop gate not included",
+      "outcome": "passed",
+      "skips": 6,
+      "observed_at": "2026-12-15T22:39:41Z",
+      "summary": "All suite ran 1580 tests in 179.751 s, OK with 6 skips; prior SQL binding regression no longer observed. UI, blockchain and CodeMesh jobs also succeeded. This is not complete workflow or physical acceptance."
+    },
+    {
+      "id": "setup184-prior-desktop-blocker",
+      "kind": "ci",
+      "subject_sha": "656a95e95de317552d23e2c54c77b83a2c5c5e64",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49662232270/job/152963974526",
+      "scope": [
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows CI"
+      ],
+      "environment": "Agent runtime verification runtime job followed by explicit WindowsDesktopSmoke",
+      "outcome": "failed",
+      "skips": 3,
+      "observed_at": "2026-12-15T22:39:41Z",
+      "summary": "Runtime suite ran 782 tests in 35.503 s, OK with 3 skips; separate WindowsDesktopSmoke ran and failed with Guardian AMSI HRESULT 0x80070015. Fail-closed policy retained. Physical Windows desktop gate remains open."
+    },
+    {
+      "id": "setup184-posix-archive-offline",
+      "kind": "manual",
+      "subject_sha": "028b10d97a9fdb8a31e0081c00bc084092cfd4e2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/028b10d97a9fdb8a31e0081c00bc084092cfd4e2",
+      "scope": [
+        "IDE-05",
+        "IDE-07",
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux x86_64"
+      ],
+      "environment": "Local isolated stdlib-only fixture execution, exact Git blobs b655bad64e2eb3b832e3cbe7bce2e6fc6ccc968f and b03394e97e30fb7a60de8d6d1b14b4c003693543",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-15T22:39:41Z",
+      "summary": "Five synthetic POSIX archive tests passed locally in 0.052 s: private staging, internal file aliases, malicious entries, expansion, cancellation, probe failure and existing/concurrent runtime preservation. Probe callback mocked; no official binary, model, GPU or full IDE execution."
+    },
+    {
+      "id": "setup184-runtime-install-implementation",
+      "kind": "implementation",
+      "subject_sha": "48d7cbf9359bc515da76b95ed593d835c2a612e5",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/48d7cbf9359bc515da76b95ed593d835c2a612e5",
+      "scope": [
+        "IDE-05",
+        "IDE-07",
+        "SEC-01",
+        "QA-01",
+        "IDE-CROSS-PLATFORM-INSTALLER"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "PR 45 source publication; full checkout unavailable due GitHub DNS; exact-head CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:39:41Z",
+      "summary": "Require official release URL, exact size and SHA-256; strict bounded transfer, ZIP preflight, staged POSIX TAR.GZ first install for Linux glibc CPU and macOS x64/arm64, loader version probe before fresh publication; no POSIX overwrite or recovered PID termination. Wizard/Model Hub CPU placement, progress and reinstall guards, new fixtures and source CI. Real binaries, GUI, native ABI and GPU unverified; Windows ZIP multi-file update remains non-atomic."
+    },
+    {
+      "id": "point185-offline-byte-regression",
+      "kind": "manual",
+      "subject_sha": "e4400a4577301f0ea7c241c5d63463bd44ed46a5",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e4400a4577301f0ea7c241c5d63463bd44ed46a5",
+      "scope": [
+        "IDE-02",
+        "IDE-06",
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux x86_64"
+      ],
+      "environment": "Local isolated Python unittest, exact Git blobs 42327a994237916d6944f52df1d366749a7f4c45 and 28191fd9d1fb786ae1459ba60595e6b4a953fc78",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-15T22:51:53Z",
+      "summary": "Seven byte-edit core tests passed in 0.004 s, including 1999 unchanged lines, mixed CRLF/LF, BOM, Unicode, exact match ambiguity, CRLF boundary and append preservation. No full IDE, worker, native GPU or network execution."
+    },
+    {
+      "id": "point185-shared-scoped-implementation",
+      "kind": "implementation",
+      "subject_sha": "82d1c402be5d2246960003a3fad4d44d11c44087",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/82d1c402be5d2246960003a3fad4d44d11c44087",
+      "scope": [
+        "GLOBAL-POINT-EDIT",
+        "S1",
+        "S2",
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "IDE-06",
+        "GPU-04",
+        "GPU-11",
+        "GPU-14",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "PR 45 source publication; local Git DNS unavailable; integrated CI and real models pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:51:53Z",
+      "summary": "Shared byte-preserving UTF-8 edit core, bounded read and revision-fenced local edit/append/rewrite opt-in, explicit compact fragment grant protocol, worker/coordinator validation, NativeScopedCoder and one-tool native output reserve/KV cleanup. 18 new test methods total, seven core methods executed locally. Strict CodeMesh policy requires explicit host configuration; real composer/NeuralMesh and production routes not activated; no new accepted gates."
+    },
+    {
+      "id": "security186-owner-member-implementation",
+      "kind": "implementation",
+      "subject_sha": "e46ac5c0e040e9dea9df23ca4bccb3991f4a2734",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e46ac5c0e040e9dea9df23ca4bccb3991f4a2734",
+      "scope": [
+        "OWNER-MEMBER-CABINETS",
+        "S0",
+        "S1",
+        "SEC-01",
+        "SEC-02",
+        "CHAIN-04",
+        "IDE-02",
+        "IDE-08",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "PR 45 source candidate; local checkout blocked by DNS; UI and integrated CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:59:58Z",
+      "summary": "Separate guarded owner window; member cabinet chat controls; routine initial and periodic vault sync moved off Tk, modeless normal entry, bound login cache, protected session revocation. New regression methods authored, not run. Physical QR/Drive/GUI and full backend/OS isolation remain open."
+    },
+    {
+      "id": "security186-pq-review-implementation",
+      "kind": "implementation",
+      "subject_sha": "e46ac5c0e040e9dea9df23ca4bccb3991f4a2734",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e46ac5c0e040e9dea9df23ca4bccb3991f4a2734",
+      "scope": [
+        "GLOBAL-PQ-MIGRATION",
+        "S0",
+        "S2",
+        "SEC-01",
+        "SEC-02",
+        "CHAIN-02",
+        "CHAIN-03",
+        "CHAIN-04",
+        "NET-01",
+        "NET-02",
+        "GPU-04",
+        "GPU-12",
+        "GPU-14",
+        "LIGHT-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "PR 45 review-only source; local cryptography 46.0.4 lacks ML-DSA API; real backend and CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:59:58Z",
+      "summary": "Inventory of 15 surfaces; optional ML-KEM-768 and dual Ed25519+ML-DSA-65 ephemeral probe and fail-closed review signatures; verified owner UI displays pending inventory. No actual PQ TLS, peer provisioning, chain migration or production activation. Four new PQ tests authored, not run."
+    },
+    {
+      "id": "security187-explicit-signing",
+      "kind": "implementation",
+      "subject_sha": "3cea3352b61715b81f1727f8676fb2a70747af0c",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3cea3352b61715b81f1727f8676fb2a70747af0c",
+      "scope": [
+        "OWNER-MEMBER-CABINETS",
+        "SEC-01",
+        "CHAIN-04",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "PR45 source candidate, integrated tests pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T23:08:38Z",
+      "summary": "Explicit treasury versus member signing, backend chat/transfer authenticator verification, QR quiet zone and full matrix, fixed chat broadcast and regression fixture corrections. No transaction executed on real ledger."
+    },
+    {
+      "id": "security187-pq-policy-local",
+      "kind": "manual",
+      "subject_sha": "a43a011535deb19a30eae82d99d139ebfb7ed0d6",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a43a011535deb19a30eae82d99d139ebfb7ed0d6",
+      "scope": [
+        "GLOBAL-PQ-MIGRATION",
+        "NET-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux x86_64"
+      ],
+      "environment": "Python 3.13.5, OpenSSL 3.5.5, cryptography 46.0.4; exact blobs e82176963db7c9688384e814587884829ce01b0f and 9dba710cfea8252796ab653aa14187f221fcb4db",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-15T23:08:38Z",
+      "summary": "Six offline PQ policy fixtures passed in 0.051 s. Probe returned UNAVAILABLE for ML-KEM and dual signatures; synthetic group tests are not real hybrid TLS evidence. Strict CodeMesh testnet transport guards published, loopback integration fixture pending."
+    },
+    {
+      "id": "installer187-windows-stage",
+      "kind": "implementation",
+      "subject_sha": "8b7a3845080a92bd44409a5f7005d685d32d742a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/8b7a3845080a92bd44409a5f7005d685d32d742a",
+      "scope": [
+        "IDE-CROSS-PLATFORM-INSTALLER",
+        "IDE-05",
+        "IDE-07",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "PR45 source candidate; no physical Windows loader/GUI execution",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T23:08:38Z",
+      "summary": "Fresh Windows install stages verified ZIP bundle and requires loader probe; populated target preserved, destructive flatten removed, automatic upgrade disabled pending recoverable transaction. Two new tests authored; integrated CI pending."
+    },
+    {
+      "id": "main-workspace-02f3b65",
+      "kind": "implementation",
+      "subject_sha": "02f3b65771822571e99e8c041333c700c3879331",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/46",
+      "scope": [
+        "S1-LIVE-WORKSPACE-BINDING",
+        "IDE-06",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source review",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T12:32:40Z",
+      "summary": "Isolated workspace backport in PR #46. Handoff CI failure addressed by c7182fc; fresh CI and physical retest pending. Not merged into main."
+    },
+    {
+      "id": "point-guardian-4a40482",
+      "kind": "implementation",
+      "subject_sha": "4a40482791ce5926d1cd250f9874e15dc0293a47",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/4a40482791ce5926d1cd250f9874e15dc0293a47",
+      "scope": [
+        "GLOBAL-POINT-EDIT",
+        "GUARDIAN-SKILL-EXECUTION",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and regression fixtures",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T12:32:40Z",
+      "summary": "Preserve local line-ending style and protect live workspace and point-edit trust boundary. Exact-head integrated CI pending; no new acceptance."
+    },
+    {
+      "id": "public-release-gate-ae5a552",
+      "kind": "implementation",
+      "subject_sha": "ae5a5529badbec3dfb487df73cc066bc82bd8166",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/ae5a5529badbec3dfb487df73cc066bc82bd8166",
+      "scope": [
+        "QA-01",
+        "IDE-07",
+        "S7",
+        "P4"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source review",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T12:38:47Z",
+      "summary": "Owner requires public Stable and main publication only at 100% verified full-project readiness. Added fail-closed validator, exact-tree release workflow preflight and three synthetic regression methods. PR #46 held in draft; main unchanged. Integrated CI pending."
+    },
+    {
+      "id": "incremental-main-d7d7196",
+      "kind": "implementation",
+      "subject_sha": "d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8",
+      "scope": [
+        "QA-01",
+        "IDE-07",
+        "S7",
+        "P4"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source review",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T12:41:55Z",
+      "summary": "Owner clarified verified incremental main merges are allowed. Removed ordinary pull_request trigger from full-release workflow; exact-main tag/manual release gate remains. No component merged or release published; new CI pending."
+    },
+    {
+      "id": "ui-modernization-3b8dc63",
+      "kind": "documentation",
+      "subject_sha": "3b8dc63589686631eefbbd4715b66c9baa478a6e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3b8dc63589686631eefbbd4715b66c9baa478a6e",
+      "scope": [
+        "IDE-01",
+        "IDE-03",
+        "IDE-04",
+        "IDE-05",
+        "IDE-06",
+        "IDE-07",
+        "IDE-08",
+        "QA-01",
+        "S1",
+        "S7"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Owner directive and review of 2026 official IDE release notes",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T12:45:29Z",
+      "summary": "Recorded continuing 2026-2027 UX modernization, accessibility, message-embedded Live Studio, incremental integration and measured performance targets. No UI implementation or acceptance credit."
+    },
+    {
+      "id": "post-stable-mobile-b360bfc",
+      "kind": "documentation",
+      "subject_sha": "b360bfcd5de91c8575e450e0a5514f44d284541a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b360bfcd5de91c8575e450e0a5514f44d284541a",
+      "scope": [
+        "IDE-07",
+        "LIGHT-01",
+        "NET-01",
+        "QA-01",
+        "S7"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Owner future-scope directive; no implementation",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T13:04:19Z",
+      "summary": "Deferred Android/iOS and other mobile clients, secure messenger/calls, social media, P2P file exchange, remote PC coding and token-paid mobile agents, optional low-resource DHT. Full desktop installers remain first-Stable requirements; no new first-release gate, code, runtime evidence or acceptance credit."
+    },
+    {
+      "id": "post-stable-decentralized-0e12e41",
+      "kind": "documentation",
+      "subject_sha": "0e12e41ef795935a884b77e6a97688f014e96463",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/0e12e41ef795935a884b77e6a97688f014e96463",
+      "scope": [
+        "NET-01",
+        "NET-02",
+        "NET-03",
+        "LIGHT-01",
+        "IDE-07",
+        "QA-01",
+        "S7"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Owner future-scope clarification; architecture requirements only",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T13:10:41Z",
+      "summary": "Post-Stable §10.7 defines independent bootstrap, relay, storage, compute and chain roles; direct-first encrypted P2P, signed off-chain social events, offline delivery, decentralized calls and scoped mobile AI coding. No mandatory central service, no private payload on ledger, measured mobile limits and failure/recovery acceptance. First Stable scope and acceptance unchanged; no implementation or production activation."
+    },
+    {
+      "id": "main-workspace-02f3b65-source",
+      "kind": "implementation",
+      "subject_sha": "02f3b65771822571e99e8c041333c700c3879331",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/02f3b65771822571e99e8c041333c700c3879331",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source review",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T12:32:40Z",
+      "summary": "Nine authoritative workspace references fixed with updated test fixtures; no product test pass claimed."
+    },
+    {
+      "id": "ci-handoff-pr46-failure",
+      "kind": "ci",
+      "subject_sha": "02f3b65771822571e99e8c041333c700c3879331",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49796495124",
+      "scope": [
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux"
+      ],
+      "environment": "GitHub Actions checkpoint job 153417217803",
+      "outcome": "failed",
+      "skips": null,
+      "observed_at": "2026-12-16T12:32:40Z",
+      "summary": "Roadmap check and 12 validator tests passed; implementation checkpoint presence check failed. This documentation update addresses that failure; fresh CI required."
+    },
+    {
+      "id": "s1-case-3dd1009",
+      "kind": "implementation",
+      "subject_sha": "3dd1009845ef7c12c9f49a95ad57f098159e2f42",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3dd1009845ef7c12c9f49a95ad57f098159e2f42",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows, Python unittest, Tk 8.6, synthetic AgentRunner events",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-16T18:27:39Z",
+      "summary": "191 tests passed across test_tk_case_workspace.py, test_agent_runtime.py, test_workspace*.py, test_project_results.py and test_chat*.py. Reproduced the Tk workspace error on main and delayed status on the previous backport. Both case and chat reject stale status. Tk ThemeChanged teardown warnings observed. No real inference or release acceptance."
+    },
+    {
+      "id": "pr46-manifest-da8d08e",
+      "kind": "ci",
+      "outcome": "failed",
+      "subject_sha": "da8d08e398471b7dd12ffe9f8b24bd1fc0c49f0b",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49872114679/job/153684827389",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Linux"
+      ],
+      "environment": "GitHub Actions full-regression",
+      "observed_at": "2026-12-16T18:30:25Z",
+      "skips": null,
+      "summary": "Manifest rejected unclassified test_tk_case_workspace.py before full discovery."
+    },
+    {
+      "id": "pr46-ui-2b93f9b",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "2b93f9b9fc2891557e00cd960819fa9cb8d11f34",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2b93f9b9fc2891557e00cd960819fa9cb8d11f34",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Local Python unittest",
+      "observed_at": "2026-12-16T18:30:25Z",
+      "skips": null,
+      "summary": "Registered the Tk regression module in ui. python run_tests.py --list passed and all seven test_suite_runner tests passed. Fresh CI required."
+    },
+    {
+      "id": "s1-restart-b44560e",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "b44560ebe78e8bda335f5e3d1b44f94a039f296f",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b44560ebe78e8bda335f5e3d1b44f94a039f296f",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python unittest, Tk 8.6, synthetic events",
+      "observed_at": "2026-12-16T18:33:13Z",
+      "skips": 1,
+      "summary": "Reproduced five stale callbacks after cancellation and simulated turn restart. Scoped queued text and errors to the originating turn. python run_tests.py --list passed, ui 230 passed, runtime 313 passed and 1 POSIX-only test skipped on Windows. Tk ThemeChanged teardown warnings. Live inference and full cross-platform acceptance still pending."
+    },
+    {
+      "id": "s1-followups-d3bcd6b",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "d3bcd6bc7107b653926e8e94d0017e1463ef20b4",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d3bcd6bc7107b653926e8e94d0017e1463ef20b4",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python unittest, Tk 8.6, synthetic agent and queue fixtures",
+      "observed_at": "2026-12-16T18:38:31Z",
+      "skips": 1,
+      "summary": "Reproduced cross-chat follow-ups, duplicate history and active request removal. Verified scoped FIFO, refusal retention, worker-exit retry and stream reset only on accepted restart. python run_tests.py --list passed, ui 236 passed, runtime 313 passed and one POSIX permissions skip. Tk teardown warnings. No live inference or full S1 acceptance."
+    },
+    {
+      "id": "s1-resume-08b83dc",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "08b83dc4dba257eeca646892fd3f5ca5d18c11ef",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/08b83dc4dba257eeca646892fd3f5ca5d18c11ef",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python unittest, Tk 8.6, temporary profiles, synthetic agent requests",
+      "observed_at": "2026-12-16T19:01:08Z",
+      "skips": 1,
+      "summary": "Verified draft preservation and refusal after a chat, workspace or turn change. Real Tk menu clicks in Ukrainian and English dispatched exactly once to a mock. UI 240 passed, runtime 313 passed with one POSIX skip, CodeMesh 143 passed. Full discovery restarted with missing argon2 installed in an isolated dependency directory, result pending. Previous PR revision had a CodeMesh timeout in job 153693200213. Unchanged CI rerun and four local repetitions passed, cause unknown. No real model acceptance."
+    },
+    {
+      "id": "s1-stop-2fd335b",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "2fd335bfd9d3880ec8dd57081a6c991c67703fb4",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2fd335bfd9d3880ec8dd57081a6c991c67703fb4",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python unittest, Tk 8.6, temporary profiles, synthetic agent requests",
+      "observed_at": "2026-12-16T19:12:03Z",
+      "skips": 1,
+      "summary": "Stop waits for the worker outcome. Cancelled follow-ups remain paused, manual dispatch runs one item, and a stale done cannot trigger another workspace. Tk click checks in Ukrainian and English with synthetic dispatch, real AgentRunner thread with synthetic worker. Windows full discovery ran 1027 tests, 1026 passed, one POSIX-only skip. Real model acceptance pending."
+    },
+    {
+      "id": "stable-consolidation-cf0c2a4",
+      "kind": "implementation",
+      "subject_sha": "cf0c2a4f17496977b196d847eff07825888cc668",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/cf0c2a4f17496977b196d847eff07825888cc668",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub exact-revision source integration",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:04:21Z",
+      "summary": "Preserved worker receipts and integrated scoped agent callbacks, cancellation, chat/workspace follow-ups, bilingual catalog and Tk regressions into STABLE. Retained desktop and image draft guards; additional synthetic regression authored. No full checkout or exact-head runtime tests executed."
+    },
+    {
+      "id": "stable-324b062-runtime-ci",
+      "kind": "ci",
+      "subject_sha": "324b0625deab804957c7dd14c6f3b1b21a8d6da3",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49892582809",
+      "scope": [
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "GitHub Actions runtime (runtime) job 153757222559",
+      "outcome": "failed",
+      "skips": 8,
+      "observed_at": "2026-12-16T20:07:55Z",
+      "summary": "Runtime suite 837 tests, OK with 8 skips; separate real WindowsDesktopSmoke failed because Guardian blocked input while AMSI unavailable (0x80070015). Other four runtime workflow jobs passed. Handoff passed. Do not count desktop acceptance as passed."
+    },
+    {
+      "id": "native-tool-recovery-4080538",
+      "kind": "implementation",
+      "subject_sha": "40805389a8f9b2245665efc87bc91b55ed328fcf",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/40805389a8f9b2245665efc87bc91b55ed328fcf",
+      "scope": [
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub exact-revision source review and synthetic regression authoring",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:15:36Z",
+      "summary": "Blocking client, bridge, API and engine now preserve the full known-tool registry without expanding schemas; two regression methods authored."
+    },
+    {
+      "id": "native-tool-recovery-5f40a13",
+      "kind": "implementation",
+      "subject_sha": "5f40a130613ffb60d6563f75af984e7d11bbe862",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/5f40a130613ffb60d6563f75af984e7d11bbe862",
+      "scope": [
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub exact-revision source review and synthetic regression authoring",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:15:36Z",
+      "summary": "Native Mistral/Qwen outer framing respects JSON string boundaries, whitespace and embedded markers; malformed text arguments are not coerced to empty objects; four regression methods authored."
+    },
+    {
+      "id": "native-tool-recovery-339122c",
+      "kind": "implementation",
+      "subject_sha": "339122c619e0a0b209393132d0df055da4de7ef9",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/339122c619e0a0b209393132d0df055da4de7ef9",
+      "scope": [
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub exact-revision source review and synthetic regression authoring",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:15:36Z",
+      "summary": "Explicit invalid native batches reject rather than partially dispatch; one bounded recovery with registered-schema feedback; one parser and two runner regression methods authored. No live model or new integrated tests executed locally."
+    },
+    {
+      "id": "regression-ci-01baa0a",
+      "kind": "ci",
+      "subject_sha": "01baa0ad1bf6ca2b3952c7abb185ff1ec59bd830",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49894837953",
+      "scope": [
+        "IDE-01",
+        "IDE-02",
+        "IDE-05",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Linux",
+        "Windows"
+      ],
+      "environment": "CodeMesh review baseline jobs full-regression and platform-runtime",
+      "outcome": "failed",
+      "skips": 1,
+      "observed_at": "2026-12-16T20:25:50Z",
+      "summary": "Linux full discovery 1733 tests, one error and one skip; Windows and Linux window smoke referenced retired live_studio pane; failing blocking-client fixture used Mock as model path. Corrections published in e447eda, rerun pending."
+    },
+    {
+      "id": "chat-regression-581dc04",
+      "kind": "implementation",
+      "subject_sha": "581dc042aba82fe01726a9030ab234fbef54a4a0",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/581dc042aba82fe01726a9030ab234fbef54a4a0",
+      "scope": [
+        "IDE-02",
+        "IDE-04",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published GitHub source changes and regression authoring; no physical acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:25:50Z",
+      "summary": "Stream and final display sanitization, reject raw fallback; three regression methods authored, actual local-model run pending."
+    },
+    {
+      "id": "account-route-b52f6a2",
+      "kind": "implementation",
+      "subject_sha": "b52f6a2eb05f5e4ff458b0e0c249c8bda15d8beb",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b52f6a2eb05f5e4ff458b0e0c249c8bda15d8beb",
+      "scope": [
+        "SEC-01",
+        "CHAIN-01",
+        "CHAIN-04",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published GitHub source changes and regression authoring; no physical acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:25:50Z",
+      "summary": "Authenticated window request to single chain owner; wallet and chat local read-only view only, no spend/owner management/global send enabled."
+    },
+    {
+      "id": "health-e447eda",
+      "kind": "implementation",
+      "subject_sha": "e447eda29ef497077702bf4d14d8e6b28a4cf656",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e447eda29ef497077702bf4d14d8e6b28a4cf656",
+      "scope": [
+        "CHAIN-01",
+        "IDE-01",
+        "IDE-08",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published GitHub source changes and regression authoring; no physical acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:25:50Z",
+      "summary": "Shared health projection, redacted startup codes; corrected model mock and embedded Studio smoke for actual inline layout. New tests not yet verified."
+    },
+    {
+      "id": "account-7a6bc3b",
+      "kind": "implementation",
+      "subject_sha": "7a6bc3b266b852d2557e8790a6261c05ed8b4508",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7a6bc3b266b852d2557e8790a6261c05ed8b4508",
+      "scope": [
+        "SEC-01",
+        "CHAIN-01",
+        "CHAIN-04",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published GitHub source changes and regression authoring; no physical acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:25:50Z",
+      "summary": "Additional read-only login/owner proof and dispatch regressions, optional window failure containment, startup diagnostics. Real Drive/TOTP/Windows acceptance not observed."
+    },
+    {
+      "id": "ci-amsi-c6e4c97",
+      "kind": "ci",
+      "subject_sha": "c6e4c971b530a9aa00bc1f69e72ac129475f0833",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50087121091",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Hosted Windows runner, disposable synthetic desktop, actual AMSI restored; not owner machine/GPU acceptance",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T15:27:04Z",
+      "summary": "Agent runtime verification all five matrix jobs passed. Runtime 965 tests (9 skipped); All 1883 (12 skipped); separate real AMSI text and buffer probe and UIA observe/type/click/scroll/capture passed 2/2. Other workflows not included.",
+      "checks": [
+        {
+          "name": "Runtime",
+          "platform": "Windows",
+          "tests": 965,
+          "skips": 9
+        },
+        {
+          "name": "All",
+          "platform": "Windows",
+          "tests": 1883,
+          "skips": 12
+        },
+        {
+          "name": "Actual WindowsDesktopSmoke",
+          "platform": "Windows",
+          "tests": 2,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "native-auto-context-6ffeee3",
+      "kind": "implementation",
+      "subject_sha": "6ffeee3ca9bf4b5c5b407d5160dab7051d36bbc3",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/6ffeee3ca9bf4b5c5b407d5160dab7051d36bbc3",
+      "scope": [
+        "S1",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and synthetic regression authoring; native allocation and hardware measurements not executed here",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T15:37:04Z",
+      "summary": "Automatic context now estimates available physical RAM across OSes, weight placement, model-specific K/V geometry and separate cache formats. Four new regressions; exact CI pending."
+    },
+    {
+      "id": "rag-workspace-e235826",
+      "kind": "implementation",
+      "subject_sha": "e235826f16700a461d255f9d6f03a568716155df",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e235826f16700a461d255f9d6f03a568716155df",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and synthetic regression authoring; no physical model acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T15:37:04Z",
+      "summary": "RAG workspace-bound search/context and archive admission; stale results rejected; removed broken implicit global memory concatenation, retained governed NEUROMESH path. Two new regressions; exact CI pending."
+    },
+    {
+      "id": "ci-runtime-e235826-pending",
+      "kind": "ci",
+      "subject_sha": "e235826f16700a461d255f9d6f03a568716155df",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50090395357",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Exact implementation head; workflow pending before matrix job enumeration",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T15:37:04Z",
+      "summary": "New native sizing and RAG workspace regressions await exact-head runtime verification. No acceptance claimed."
+    },
+    {
+      "id": "ci-runtime-16af776",
+      "kind": "ci",
+      "subject_sha": "16af776c5cc8e244c352cd41c76997639ecf764e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50093013003",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Hosted Windows runtime matrix and actual synthetic desktop; not owner hardware",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T15:56:18Z",
+      "summary": "Five runtime matrix jobs passed, including bounded cold history scans, RAG workspace checks, placement and embedding regressions. All 1893 tests (12 skipped), Runtime 974 (9 skipped), separate real AMSI and desktop smoke 2/2. Other workflows not included.",
+      "checks": [
+        {
+          "name": "All",
+          "platform": "Windows",
+          "tests": 1893,
+          "skips": 12
+        },
+        {
+          "name": "Runtime",
+          "platform": "Windows",
+          "tests": 974,
+          "skips": 9
+        },
+        {
+          "name": "Actual WindowsDesktopSmoke",
+          "platform": "Windows",
+          "tests": 2,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "archive-batch-ba552be",
+      "kind": "implementation",
+      "subject_sha": "ba552bec5203a793e1baf5f39b628f82ee48157c",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/ba552bec5203a793e1baf5f39b628f82ee48157c",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published code and authored synthetic regression; no hardware acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T16:26:11Z",
+      "summary": "NEUROMESH native archive embeddings grouped into bounded batches, model tag validated, text transaction retained if vectors fail."
+    },
+    {
+      "id": "idle-unload-b3a7dd9",
+      "kind": "implementation",
+      "subject_sha": "b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published code and authored synthetic regressions; actual GPU release not measured",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T16:26:11Z",
+      "summary": "Idle model release fenced by runtime admission, lifetime and keeper reload locks; stale touch and UI receipts checked, observed unload required."
+    },
+    {
+      "id": "ci-runtime-b3a7dd9-pending",
+      "kind": "ci",
+      "subject_sha": "b3a7dd978ff83cb0e2a2476b7ab24539fc9cd170",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50100806800",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Exact implementation head, pending workflow",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T16:26:11Z",
+      "summary": "New archive batching and idle release regressions await runtime matrix. No acceptance claimed."
+    },
+    {
+      "id": "ci-runtime-fdf4903",
+      "kind": "ci",
+      "subject_sha": "fdf490325ad9040c94c25ad34e646d9d5ff8876d",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50101124311",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Hosted Windows runtime matrix and actual synthetic desktop; not owner hardware",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T16:38:10Z",
+      "summary": "Five runtime matrix jobs passed, including native archive embedding batches and idle model unload fences. All 1896 tests (12 skipped), Runtime 977 (9 skipped), separate actual AMSI and desktop smoke 2/2. Other workflows not included.",
+      "checks": [
+        {
+          "name": "All",
+          "platform": "Windows",
+          "tests": 1896,
+          "skips": 12
+        },
+        {
+          "name": "Runtime",
+          "platform": "Windows",
+          "tests": 977,
+          "skips": 9
+        },
+        {
+          "name": "Actual WindowsDesktopSmoke",
+          "platform": "Windows",
+          "tests": 2,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "rag-local-atomic-facb5ff",
+      "kind": "implementation",
+      "subject_sha": "facb5ff4e7006b36baba4ef71cf4b81324fdd0bc",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/facb5ff4e7006b36baba4ef71cf4b81324fdd0bc",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published code and authored regression tests; CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T16:52:54Z",
+      "summary": "Automatic historical-chat RAG archive bypasses external HTTP embedding, batch writes atomic, duplicate keys validated and changed facts invalidate stale vectors."
+    },
+    {
+      "id": "kv-embedding-preflight-2f4796e",
+      "kind": "implementation",
+      "subject_sha": "2f4796edc29be430143479252c7078eadfda9c77",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2f4796edc29be430143479252c7078eadfda9c77",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published code and authored regression tests; physical acceleration unmeasured",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T16:52:54Z",
+      "summary": "Semantic retrieval prechecks compatible vectors and kinds; native embedding batches tokenize and validate before shared KV mutation; failed idle KV proof rejected."
+    },
+    {
+      "id": "ci-runtime-2f4796e-pending",
+      "kind": "ci",
+      "subject_sha": "2f4796edc29be430143479252c7078eadfda9c77",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50106528044",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Exact implementation head, pending workflow",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T16:52:54Z",
+      "summary": "RAG archive privacy and transaction regressions plus KV-preserving input admission and semantic retrieval regressions await matrix. No acceptance claimed."
+    },
+    {
+      "id": "ci-runtime-e7d059f",
+      "kind": "ci",
+      "subject_sha": "e7d059fea2291a9a3f1c078ab202aee2e4857e80",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50106942540",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Hosted Windows runtime matrix and actual synthetic desktop; not owner hardware",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T17:02:48Z",
+      "summary": "Five runtime matrix jobs passed, including atomic local RAG archive and KV-preserving embedding preflight. All 1900 tests (12 skipped), Runtime 981 (9 skipped), separate actual AMSI and desktop smoke 2/2. Other workflows not included.",
+      "checks": [
+        {
+          "name": "All",
+          "platform": "Windows",
+          "tests": 1900,
+          "skips": 12
+        },
+        {
+          "name": "Runtime",
+          "platform": "Windows",
+          "tests": 981,
+          "skips": 9
+        },
+        {
+          "name": "Actual WindowsDesktopSmoke",
+          "platform": "Windows",
+          "tests": 2,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "isolated-embedding-0602cf3",
+      "kind": "implementation",
+      "subject_sha": "0602cf3292ee51f137bdd774b824bd53bf6479da",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/0602cf3292ee51f137bdd774b824bd53bf6479da",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published code and authored synthetic regression; no physical allocation proof",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T17:07:15Z",
+      "summary": "Temporary equal-capacity native embedding context shares loaded weights when conservative memory headroom permits, preserves generation KV, routes cancellation and releases allocation; shared-context fallback retained."
+    },
+    {
+      "id": "chat-archive-scope-fd7182a",
+      "kind": "implementation",
+      "subject_sha": "fd7182a98dc9b2865f9526694ce6829d33ac9081",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/fd7182a98dc9b2865f9526694ce6829d33ac9081",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published code and authored synthetic regression; CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T17:07:15Z",
+      "summary": "Automatic local NEUROMESH archive recall uses exact chat and workspace owner before lexical ranking; budgeted untrusted episodes; unowned legacy archives excluded from automatic fallback. Generic explicit memory search and RAG recall remain unscoped."
+    },
+    {
+      "id": "ci-runtime-fd7182a-pending",
+      "kind": "ci",
+      "subject_sha": "fd7182a98dc9b2865f9526694ce6829d33ac9081",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50109599510",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Exact implementation head, pending workflow",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T17:07:15Z",
+      "summary": "New temporary embedding context and exact chat archive recall regressions await matrix. No acceptance claimed."
+    },
+    {
+      "id": "ci-runtime-ed184b3",
+      "kind": "ci",
+      "subject_sha": "ed184b3112e6eaa0f244fff83a512a7c8bd50740",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50109950028",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Hosted Windows runtime matrix and actual synthetic desktop; not owner hardware",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T17:15:25Z",
+      "summary": "Five runtime matrix jobs passed, including isolated embedding context and exact automatic chat archive recall. All 1904 tests (12 skipped), Runtime 985 (9 skipped), separate actual AMSI and desktop smoke 2/2.",
+      "checks": [
+        {
+          "name": "All",
+          "platform": "Windows",
+          "tests": 1904,
+          "skips": 12
+        },
+        {
+          "name": "Runtime",
+          "platform": "Windows",
+          "tests": 985,
+          "skips": 9
+        },
+        {
+          "name": "Actual WindowsDesktopSmoke",
+          "platform": "Windows",
+          "tests": 2,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "memory-tools-7635f9a",
+      "kind": "implementation",
+      "subject_sha": "7635f9ade008eb0748caaee5f937f6492548251b",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7635f9ade008eb0748caaee5f937f6492548251b",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and authored regression tests; exact CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T17:20:04Z",
+      "summary": "Host-bound scope for model-facing memory tools, archive mutation rejection and owner-only search."
+    },
+    {
+      "id": "rag-archive-filter-f2f3e06",
+      "kind": "implementation",
+      "subject_sha": "f2f3e06dfb0b6bcc478eb228b026983a28550085",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f2f3e06dfb0b6bcc478eb228b026983a28550085",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and authored regression tests; exact CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T17:20:04Z",
+      "summary": "Generic RAG excludes historical records before ranking and skips embeddings without eligible vectors."
+    },
+    {
+      "id": "knowledge-filter-64c19d3",
+      "kind": "implementation",
+      "subject_sha": "64c19d3f617e05adc2ef4c85b8b77ca66de7fc21",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/64c19d3f617e05adc2ef4c85b8b77ca66de7fc21",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and authored regression tests; exact CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T17:20:04Z",
+      "summary": "Knowledge lexical and semantic candidates exclude archives; ordinary task records retained."
+    },
+    {
+      "id": "bounded-lexical-c059754",
+      "kind": "implementation",
+      "subject_sha": "c059754e7ea542fe26b008d0a1d3e2d2c1534734",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/c059754e7ea542fe26b008d0a1d3e2d2c1534734",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and authored regression tests; exact CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T17:20:04Z",
+      "summary": "Lexical fallback scans projected columns in 32-row pages with bounded top-k and revision checks; prediction excludes archived history from knowledge."
+    },
+    {
+      "id": "ci-runtime-c059754-pending",
+      "kind": "ci",
+      "subject_sha": "c059754e7ea542fe26b008d0a1d3e2d2c1534734",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50112363779",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Exact implementation head, pending workflow",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T17:20:04Z",
+      "summary": "New memory tool ownership, generic RAG filtering, knowledge retrieval and fallback/prediction regressions await matrix. No acceptance claimed."
+    },
+    {
+      "id": "ci-runtime-bccc7e2",
+      "kind": "ci",
+      "subject_sha": "bccc7e2669e86bf11a76bd27af0fedfc90280ce1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50112674837",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Hosted Windows runtime matrix and actual synthetic desktop; not owner hardware",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T17:27:15Z",
+      "summary": "Five runtime matrix jobs passed, including scoped memory tools, RAG history exclusion, paged lexical fallback and prediction filtering. All 1909 tests (12 skipped), Runtime 990 (9 skipped), actual AMSI and desktop smoke 2/2.",
+      "checks": [
+        {
+          "name": "All",
+          "platform": "Windows",
+          "tests": 1909,
+          "skips": 12
+        },
+        {
+          "name": "Runtime",
+          "platform": "Windows",
+          "tests": 990,
+          "skips": 9
+        },
+        {
+          "name": "Actual WindowsDesktopSmoke",
+          "platform": "Windows",
+          "tests": 2,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "point-memory-187646e",
+      "kind": "implementation",
+      "subject_sha": "187646e6592eb465ae755ffac8c3d75ca4a1da92",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/187646e6592eb465ae755ffac8c3d75ca4a1da92",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and authored regression tests; exact CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T17:28:37Z",
+      "summary": "NEUROMESH query-centered contiguous excerpts before token budgeting, exact offset/length and SHA-256 point recall, no graph hydration for native point read, critical rules kept whole."
+    },
+    {
+      "id": "point-rag-a3163ee",
+      "kind": "implementation",
+      "subject_sha": "a3163eec5059b84a34bd959ee1958a9291652036",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a3163eec5059b84a34bd959ee1958a9291652036",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and authored regression tests; exact CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T17:28:37Z",
+      "summary": "Native rag_search and rag_read tools return bounded indexed passages with source coordinates and exact chunk revision, local lexical search without HTTP embedding, protected paths fenced."
+    },
+    {
+      "id": "ci-runtime-a3163ee-pending",
+      "kind": "ci",
+      "subject_sha": "a3163eec5059b84a34bd959ee1958a9291652036",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50114156316",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Exact implementation head, pending workflow",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T17:28:37Z",
+      "summary": "Query-focused memory excerpts, revision-bound recall and point RAG tools await matrix. No physical or release acceptance claimed."
+    },
+    {
+      "id": "context-native-4664087",
+      "kind": "implementation",
+      "subject_sha": "46640879fc184c62d5bc2670c6fd6793be762ad1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/compare/a3163eec5059b84a34bd959ee1958a9291652036...46640879fc184c62d5bc2670c6fd6793be762ad1",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source with authored regressions; newest exact-head CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T18:05:15Z",
+      "summary": "Point RAG live-source revision checks, exact read projection, active-turn archive guards, transcript recall correction, native KV preservation and batched vector maintenance; exact memory rule deduplication."
+    },
+    {
+      "id": "ci-regression-6cc59cd",
+      "kind": "ci",
+      "subject_sha": "6cc59cd52e8ba37d52648b430f5cd01ee60b50d5",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50119360911",
+      "scope": [
+        "S1",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux GitHub-hosted"
+      ],
+      "environment": "Full unittest discovery with Tk display",
+      "outcome": "failed",
+      "skips": 2,
+      "observed_at": "2026-12-17T17:57:44Z",
+      "summary": "1922 tests, four transcript recall failures and two skips. Root-cause correction published in e775f8d; passing replacement run not yet verified."
+    },
+    {
+      "id": "ci-runtime-4664087-pending",
+      "kind": "ci",
+      "subject_sha": "46640879fc184c62d5bc2670c6fd6793be762ad1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50121531330",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "GitHub-hosted"
+      ],
+      "environment": "Exact implementation head; Agent runtime verification workflow pending",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T18:05:15Z",
+      "summary": "No current full matrix result or physical acceptance claimed."
+    },
+    {
+      "id": "dream-compression-b491155",
+      "kind": "implementation",
+      "subject_sha": "b4911552954d29adf3ce2c5fa0faaad635e701b1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/compare/46640879fc184c62d5bc2670c6fd6793be762ad1...b4911552954d29adf3ce2c5fa0faaad635e701b1",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source; regressions authored, exact-head CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T18:34:21Z",
+      "summary": "Bounded CPU-only Dream graph, exact cross-source passage dictionary, context rollovers and opt-in public release metadata refresh with strict TLS, durable rate limits, expiry, revision retention and restore fencing."
+    },
+    {
+      "id": "ci-runtime-787ca68",
+      "kind": "ci",
+      "subject_sha": "787ca68e0070c8fadeda600c4b1d6334780211ab",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50122442571",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "GitHub-hosted Linux and Windows"
+      ],
+      "environment": "Agent runtime matrix",
+      "outcome": "passed",
+      "skips": 12,
+      "observed_at": "2026-12-17T18:17:59Z",
+      "summary": "All five suites passed; full discovery 1933 tests, 12 skipped. Subsequent changes require new verification."
+    },
+    {
+      "id": "ci-runtime-af96345",
+      "kind": "ci",
+      "subject_sha": "af96345236b3feef695a3f2ad9194ace529fbbca",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50126063256",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "GitHub-hosted Linux and Windows"
+      ],
+      "environment": "Agent runtime matrix",
+      "outcome": "failed",
+      "skips": 12,
+      "observed_at": "2026-12-17T18:31:55Z",
+      "summary": "Full Linux discovery 1941 tests, 12 skipped, no failures; four matrix jobs passed, Windows Runtime failed native desktop smoke with OS activation timeout. Dream archive regression corrected; Windows timeout remains unresolved."
+    },
+    {
+      "id": "ci-runtime-b491155-pending",
+      "kind": "ci",
+      "subject_sha": "b4911552954d29adf3ce2c5fa0faaad635e701b1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50127652985",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "GitHub-hosted"
+      ],
+      "environment": "Exact implementation head; runtime matrix queued",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T18:34:21Z",
+      "summary": "No exact-head passing CI or physical acceptance claimed."
+    },
+    {
+      "id": "ci-runtime-21c336c",
+      "kind": "ci",
+      "subject_sha": "21c336cb035f488a3658c2d104290040f597faf0",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50159904303",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows hosted runner"
+      ],
+      "environment": "Agent runtime matrix",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T21:23:51Z",
+      "summary": "All five runtime matrix jobs passed; real pinned wheel source and mocked sandbox selection verified. Physical managed sandbox execution and owner GPU/long-chat acceptance remain open."
+    },
+    {
+      "id": "ci-runtime-0acd9ef",
+      "kind": "ci",
+      "subject_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
+      "subject_tree_sha": "8f4967f872ffbf1487a11f0391f2f9e7c4313207",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50166517885",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows and Linux hosted CI"
+      ],
+      "environment": "Agent runtime matrix and actual Linux Guardian Docker fixture",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T21:57:48Z",
+      "summary": "Six jobs passed. Actual isolated Packaging 26.0 version smoke, offline reuse, tampered cache denial and container cleanup passed; checked merge tree matches STABLE source tree. Not full library activation or local-agent acceptance."
+    },
+    {
+      "id": "ci-point-baseline-8421e5b",
+      "kind": "ci",
+      "subject_sha": "8421e5bb8deb2d44ff264fa4c61e1d3dbcf7f28c",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50167429124/job/154706273262",
+      "scope": [
+        "IDE-02",
+        "IDE-06",
+        "S1",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows hosted CI"
+      ],
+      "environment": "Full IDE suite",
+      "outcome": "passed",
+      "skips": 14,
+      "observed_at": "2026-12-17T22:02:37Z",
+      "summary": "1972 tests, 14 skips; all nine Point Edit tests and eleven scoped/local registry Point Edit tests passed on previous revision. Current boundary fix and other platforms require fresh evidence."
+    },
+    {
+      "id": "ci-point-baseline-18aa7dc",
+      "kind": "ci",
+      "subject_sha": "18aa7dcb3e2cb684e91be16cd2b8845210262a1d",
+      "subject_tree_sha": "7b8a0752ded0f086b6753300fb6e107349fd465a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50173306704",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux hosted CI",
+        "Windows hosted CI"
+      ],
+      "environment": "PR merge candidate tree equals f62ff44; job logs record exact file hashes",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-17T22:33:59Z",
+      "summary": "Point Edit baseline: 12/12 tests on each of Linux and Windows, zero skips; matching source and test hashes. macOS queued, full runtime acceptance pending.",
+      "checks": [
+        {
+          "name": "Point Edit baseline",
+          "platform": "linux",
+          "tests": 12,
+          "skips": 0
+        },
+        {
+          "name": "Point Edit baseline",
+          "platform": "windows",
+          "tests": 12,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "point-append-55c4f1e",
+      "kind": "implementation",
+      "subject_sha": "55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b",
+      "subject_tree_sha": "77e15c088438585c4873d17599f60a93006a688c",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/55c4f1e9f9795f4a5ca6606c243a8f3661cf5e6b",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub connector publication; isolated local reconstruction of append function checked separately",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T22:33:59Z",
+      "summary": "Bound normalized append payload and check projected file length before final allocation; preserve original bytes and implicit newline semantics; add two regression methods. Three isolated reconstructed-function checks passed; exact repository CI and Rust not verified."
+    },
+    {
+      "id": "ci-point-full-18aa7dc",
+      "kind": "ci",
+      "subject_sha": "18aa7dcb3e2cb684e91be16cd2b8845210262a1d",
+      "subject_tree_sha": "7b8a0752ded0f086b6753300fb6e107349fd465a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50173306704/job/154727607516",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows hosted CI"
+      ],
+      "environment": "Exact equal-tree PR candidate; full isolated IDE suite",
+      "outcome": "passed",
+      "skips": 14,
+      "observed_at": "2026-12-17T22:44:49Z",
+      "summary": "1975 tests, 14 skips; all 12 Point Edit methods and 11 local/scoped cases passed. Other seven runtime jobs successful, macOS Point Edit queued; newer code is not covered.",
+      "checks": [
+        {
+          "name": "Full IDE",
+          "platform": "windows",
+          "tests": 1975,
+          "skips": 14
+        },
+        {
+          "name": "Point Edit",
+          "platform": "windows",
+          "tests": 12,
+          "skips": 0
+        },
+        {
+          "name": "Local/scoped edit",
+          "platform": "windows",
+          "tests": 11,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "point-append-fast-f4b477f",
+      "kind": "manual",
+      "subject_sha": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
+      "subject_tree_sha": "9ec82c8e66d2b4f5fdf0bd0fe90121ec4bc65b35",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Linux x86_64"
+      ],
+      "environment": "Isolated Python 3.13.5, exact Git blobs 7c731fdfeda755ad4c28a27c3b6a04a67b1aa720 and 014a79a29fd3b16b8b7653825ce02d65d46ed4d6; package core only, no real IDE or GPU",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-17T22:44:49Z",
+      "summary": "14/14 original and 15/15 optimized byte-level tests, 2730 deterministic append combinations. On 8388580 bytes of dense CRLF text, identical output; warmed seven-run median 426.319 ms before and 6.899 ms after (61.8x for this workload only). Exact local and published blobs match. Other OS and Rust not accepted.",
+      "checks": [
+        {
+          "name": "Optimized Point Edit",
+          "platform": "linux",
+          "tests": 15,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "point-performance-baseline-f4b477f",
+      "kind": "manual",
+      "subject_sha": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
+      "subject_tree_sha": "9ec82c8e66d2b4f5fdf0bd0fe90121ec4bc65b35",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Linux x86_64"
+      ],
+      "environment": "Linux 6.18.64 x86_64, Python 3.13.5, AMD EPYC 9V74 shared container; isolated exact core, synthetic data.",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-17T22:55:49Z",
+      "summary": "Eight synthetic public-API workloads, 21 timed repetitions plus two warmups each; exact byte output checked on every call. Recorded p50/p95, process CPU and Python allocation peak, not native RSS. Exact source Git blob matched; no Rust/whole-IDE gain measured.",
+      "checks": [
+        {
+          "name": "Benchmark workloads",
+          "platform": "linux",
+          "tests": 8,
+          "skips": 0
+        }
+      ],
+      "rust_puzzles": [
+        "point-edit"
+      ],
+      "benchmark": {
+        "schema": 1,
+        "source_blob": "7c731fdfeda755ad4c28a27c3b6a04a67b1aa720",
+        "source_sha256": "58280f9d802398faeb46e84e13ef586b2f84ced86fb1b2443726e27b080df8bb",
+        "script_sha256": "0a738d228366262b4cbed64b90f2e6d3449f0849771e244cac39acf19ad15b24",
+        "environment": "Linux 6.18.64 x86_64, Python 3.13.5, AMD EPYC 9V74 shared container; isolated exact core, synthetic data.",
+        "cases": [
+          {
+            "case": "append",
+            "input_bytes": 64019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 59698,
+            "wall_p95_ns": 122942,
+            "cpu_p50_ns": 60340,
+            "python_traced_peak_bytes": 256334,
+            "input_sha256": "da95398bb3e5543702c9f8ab488a24378dda0272fbb836971368b0997245f9f1",
+            "output_sha256": "bd95e05095e8f970d3c78c69340ff31179b00510150e766ce17d82ef25a96147"
+          },
+          {
+            "case": "line_edit_apply",
+            "input_bytes": 64019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 864117,
+            "wall_p95_ns": 1681846,
+            "cpu_p50_ns": 865677,
+            "python_traced_peak_bytes": 320507,
+            "input_sha256": "da95398bb3e5543702c9f8ab488a24378dda0272fbb836971368b0997245f9f1",
+            "output_sha256": "dced94b2fdce7c236c7ddfa44641cbb11ee0e9cb59ccd8bc2f7eaf684a1a25a2"
+          },
+          {
+            "case": "exact_edit_apply",
+            "input_bytes": 64019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 119636,
+            "wall_p95_ns": 151413,
+            "cpu_p50_ns": 120279,
+            "python_traced_peak_bytes": 320532,
+            "input_sha256": "da95398bb3e5543702c9f8ab488a24378dda0272fbb836971368b0997245f9f1",
+            "output_sha256": "dced94b2fdce7c236c7ddfa44641cbb11ee0e9cb59ccd8bc2f7eaf684a1a25a2"
+          },
+          {
+            "case": "apply_256",
+            "input_bytes": 64019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 301746,
+            "wall_p95_ns": 1450985,
+            "cpu_p50_ns": 302380,
+            "python_traced_peak_bytes": 335268,
+            "input_sha256": "da95398bb3e5543702c9f8ab488a24378dda0272fbb836971368b0997245f9f1",
+            "output_sha256": "96b0724c2e7f5c2cb7fc4e5e449a88d41e6614592249b4a0a09f193b00bad5ac"
+          },
+          {
+            "case": "append",
+            "input_bytes": 8000019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 19412857,
+            "wall_p95_ns": 22693021,
+            "cpu_p50_ns": 19426187,
+            "python_traced_peak_bytes": 32000334,
+            "input_sha256": "edc00c362474459e6c5390f7c11b36d3f970607119af5701b901ad3b4479e0c5",
+            "output_sha256": "163cd29a786446c2926b1ee838afc345f4200e99cd786c779409cfaf877c10dc"
+          },
+          {
+            "case": "line_edit_apply",
+            "input_bytes": 8000019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 98249919,
+            "wall_p95_ns": 112061385,
+            "cpu_p50_ns": 98258645,
+            "python_traced_peak_bytes": 40000507,
+            "input_sha256": "edc00c362474459e6c5390f7c11b36d3f970607119af5701b901ad3b4479e0c5",
+            "output_sha256": "9d7a769a50a829b6af79783e64a9b47712fed7fe1c6f6ab03b5dc0be746ce2c4"
+          },
+          {
+            "case": "exact_edit_apply",
+            "input_bytes": 8000019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 24991824,
+            "wall_p95_ns": 30784947,
+            "cpu_p50_ns": 25002567,
+            "python_traced_peak_bytes": 40000532,
+            "input_sha256": "edc00c362474459e6c5390f7c11b36d3f970607119af5701b901ad3b4479e0c5",
+            "output_sha256": "9d7a769a50a829b6af79783e64a9b47712fed7fe1c6f6ab03b5dc0be746ce2c4"
+          },
+          {
+            "case": "apply_256",
+            "input_bytes": 8000019,
+            "samples": 21,
+            "warmups": 2,
+            "wall_p50_ns": 17181859,
+            "wall_p95_ns": 22477277,
+            "cpu_p50_ns": 17192026,
+            "python_traced_peak_bytes": 40015268,
+            "input_sha256": "edc00c362474459e6c5390f7c11b36d3f970607119af5701b901ad3b4479e0c5",
+            "output_sha256": "b2500951f990efdd0c53fdee682e6553a5dfa9d45e7870695cf0443baa5a1f4a"
+          }
+        ]
+      }
+    },
+    {
+      "id": "point-rust-candidate-f203efd",
+      "kind": "implementation",
+      "subject_sha": "f203efdfd4f9a6ed6f429caf784900a0ace3a65c",
+      "subject_tree_sha": "92ffaf07127081fb99868737a97a2056ba5fa040",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f203efdfd4f9a6ed6f429caf784900a0ace3a65c",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Source-only isolated Rust candidate, no active adapter or native artifact",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T23:18:17Z",
+      "summary": "Added dependency-free Rust byte-edit core, Cargo workspace, synthetic Python oracle and Windows/Linux/macOS differential workflow 50181701837. No local rustc/Cargo; compilation, parity, performance, adapter integration and main publication unverified.",
+      "checks": []
+    },
+    {
+      "id": "point-rust-physical-windows-f0c265c",
+      "kind": "manual",
+      "subject_sha": "f0c265cfd6cb623f0b3b0a7780d73fb8b915a52f",
+      "subject_tree_sha": "a2ffd8c0b5da9c1968a03e4022131b3c57d6a11f",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f0c265cfd6cb623f0b3b0a7780d73fb8b915a52f",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows x86_64 (owner PC)"
+      ],
+      "environment": "Owner-provided PowerShell transcript; Python 3.12.10 and rustc 1.85.1 MSVC; isolated test profile. HEAD reported f0c265c; local blob hashes not independently recorded.",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-17T23:34:00Z",
+      "summary": "Owner reports 15 Python tests (0.200s), release compilation 0.80s, 4 Rust tests (0.01s), including 7489 matching differential cases, zero failures/ignored. Not an adapter benchmark or full IDE acceptance.",
+      "checks": [
+        {
+          "name": "Python Point Edit",
+          "platform": "windows",
+          "tests": 15,
+          "skips": 0
+        },
+        {
+          "name": "Rust core",
+          "platform": "windows",
+          "tests": 4,
+          "skips": 0
+        }
+      ],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-rust-ci-3af6032",
+      "kind": "ci",
+      "subject_sha": "3af60324a4c2767c1ed213c991a9bb55f4dd6847",
+      "subject_tree_sha": "92ffaf07127081fb99868737a97a2056ba5fa040",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50181701837",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows hosted CI",
+        "Linux hosted CI"
+      ],
+      "environment": "PR merge tree identical to f203efd; exact Rust, Python and test Git blob hashes checked in both job logs.",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-17T23:34:00Z",
+      "summary": "Jobs 154755996828 and 154755997231 each passed 15 Python tests and 4 Rust tests including 7489 differential cases. macOS queued, not covered. No adapter, benchmark or main acceptance.",
+      "checks": [
+        {
+          "name": "Python Point Edit",
+          "platform": "windows",
+          "tests": 15,
+          "skips": 0
+        },
+        {
+          "name": "Rust core",
+          "platform": "windows",
+          "tests": 4,
+          "skips": 0
+        },
+        {
+          "name": "Python Point Edit",
+          "platform": "linux",
+          "tests": 15,
+          "skips": 0
+        },
+        {
+          "name": "Rust core",
+          "platform": "linux",
+          "tests": 4,
+          "skips": 0
+        }
+      ],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-runtime-banner-5a7dbbe",
+      "kind": "implementation",
+      "subject_sha": "5a7dbbefb13eef0a225f7101b51a4608c0bd26a2",
+      "subject_tree_sha": "2c29f31c22b6db0fd2b15dcd8d7c8532b729e450",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/5a7dbbefb13eef0a225f7101b51a4608c0bd26a2",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Source-only CLI diagnostic change; no active Rust adapter.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T23:52:40Z",
+      "summary": "Startup banner reports Point Edit Python or validated adapter-selected Rust, with unknown on reporting failure. Added two regression methods for active, inactive and unknown states; CI not verified. No Rust activation or main publication.",
+      "checks": []
     }
   ],
   "requirements": [
@@ -1974,7 +4685,14 @@
         "review-restore-7c50",
         "merge-pr29",
         "ci-source-f436",
-        "ci-snapshot-a3a9"
+        "ci-snapshot-a3a9",
+        "ci-runtime-16af776",
+        "idle-unload-b3a7dd9",
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "ci-runtime-e7d059f",
+        "ci-runtime-ed184b3",
+        "ci-runtime-bccc7e2"
       ]
     },
     {
@@ -1987,11 +4705,36 @@
     },
     {
       "id": "IDE-04",
-      "implementation": "legacy_unrevalidated",
-      "verification": "legacy_unrevalidated",
-      "integration": "legacy_unrevalidated",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "published",
       "acceptance": "open",
-      "evidence_ids": []
+      "evidence_ids": [
+        "ci-amsi-c6e4c97",
+        "rag-workspace-e235826",
+        "ci-runtime-e235826-pending",
+        "ci-runtime-16af776",
+        "archive-batch-ba552be",
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "kv-embedding-preflight-2f4796e",
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "chat-archive-scope-fd7182a",
+        "isolated-embedding-0602cf3",
+        "ci-runtime-fd7182a-pending",
+        "ci-runtime-ed184b3",
+        "memory-tools-7635f9a",
+        "rag-archive-filter-f2f3e06",
+        "knowledge-filter-64c19d3",
+        "bounded-lexical-c059754",
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2",
+        "point-memory-187646e",
+        "point-rag-a3163ee",
+        "ci-runtime-a3163ee-pending"
+      ]
     },
     {
       "id": "IDE-05",
@@ -2005,7 +4748,33 @@
         "ci-codemesh-f898",
         "ci-windows-f898",
         "ci-security-f898",
-        "ci-i18n-f898"
+        "ci-i18n-f898",
+        "ci-amsi-c6e4c97",
+        "native-auto-context-6ffeee3",
+        "rag-workspace-e235826",
+        "ci-runtime-e235826-pending",
+        "ci-runtime-16af776",
+        "archive-batch-ba552be",
+        "idle-unload-b3a7dd9",
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "kv-embedding-preflight-2f4796e",
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "chat-archive-scope-fd7182a",
+        "isolated-embedding-0602cf3",
+        "ci-runtime-fd7182a-pending",
+        "ci-runtime-ed184b3",
+        "memory-tools-7635f9a",
+        "rag-archive-filter-f2f3e06",
+        "knowledge-filter-64c19d3",
+        "bounded-lexical-c059754",
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2",
+        "point-memory-187646e",
+        "point-rag-a3163ee",
+        "ci-runtime-a3163ee-pending"
       ]
     },
     {
@@ -2068,11 +4837,27 @@
     },
     {
       "id": "SEC-01",
-      "implementation": "legacy_unrevalidated",
-      "verification": "legacy_unrevalidated",
-      "integration": "legacy_unrevalidated",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "published",
       "acceptance": "open",
-      "evidence_ids": []
+      "evidence_ids": [
+        "ci-amsi-c6e4c97",
+        "ci-runtime-16af776",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "chat-archive-scope-fd7182a",
+        "ci-runtime-fd7182a-pending",
+        "ci-runtime-ed184b3",
+        "memory-tools-7635f9a",
+        "rag-archive-filter-f2f3e06",
+        "knowledge-filter-64c19d3",
+        "bounded-lexical-c059754",
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2"
+      ]
     },
     {
       "id": "SEC-02",
@@ -2429,7 +5214,33 @@
         "merge-pr29",
         "ci-source-f436",
         "ci-snapshot-a3a9",
-        "local-http-static-f436"
+        "local-http-static-f436",
+        "ci-amsi-c6e4c97",
+        "native-auto-context-6ffeee3",
+        "rag-workspace-e235826",
+        "ci-runtime-e235826-pending",
+        "ci-runtime-16af776",
+        "archive-batch-ba552be",
+        "idle-unload-b3a7dd9",
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "kv-embedding-preflight-2f4796e",
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "chat-archive-scope-fd7182a",
+        "isolated-embedding-0602cf3",
+        "ci-runtime-fd7182a-pending",
+        "ci-runtime-ed184b3",
+        "memory-tools-7635f9a",
+        "rag-archive-filter-f2f3e06",
+        "knowledge-filter-64c19d3",
+        "bounded-lexical-c059754",
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2",
+        "point-memory-187646e",
+        "point-rag-a3163ee",
+        "ci-runtime-a3163ee-pending"
       ]
     }
   ],
@@ -2465,7 +5276,33 @@
         "merge-pr27",
         "ci-windows-be5",
         "ci-linux-be5",
-        "ci-snapshot-2689"
+        "ci-snapshot-2689",
+        "ci-amsi-c6e4c97",
+        "native-auto-context-6ffeee3",
+        "rag-workspace-e235826",
+        "ci-runtime-e235826-pending",
+        "ci-runtime-16af776",
+        "archive-batch-ba552be",
+        "idle-unload-b3a7dd9",
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "kv-embedding-preflight-2f4796e",
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "isolated-embedding-0602cf3",
+        "chat-archive-scope-fd7182a",
+        "ci-runtime-fd7182a-pending",
+        "ci-runtime-ed184b3",
+        "memory-tools-7635f9a",
+        "rag-archive-filter-f2f3e06",
+        "knowledge-filter-64c19d3",
+        "bounded-lexical-c059754",
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2",
+        "point-memory-187646e",
+        "point-rag-a3163ee",
+        "ci-runtime-a3163ee-pending"
       ]
     },
     {
@@ -3043,21 +5880,85 @@
     },
     {
       "id": "NEXT-MODEL-CONTEXT-EVIDENCE",
-      "title": "BlackChpok — контекст моделі",
+      "title": "Phase 1 continuation — NEUROMESH long-chat and cache lifecycle",
       "status": "review",
       "scope": [
         "S1",
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify long-chat PR CI, then measure paraphrase retrieval, conflicting decisions, large transcripts and sustained 16k/32k usage on target systems.",
-      "blocker": "",
+      "next_action": "Verify exact-head Dream online, dictionary compression and archive regressions; measure real token/KV savings, 8k–64k rollovers, restart and physical RAM/VRAM; expand trusted public metadata sources only with opt-in and bounded evidence.",
+      "blocker": "Exact-head CI pending. Prior full Linux discovery passed 1941 tests (12 skipped); Windows native desktop smoke activation timed out. Physical GPU, owner Windows/Xlite and long-chat acceptance open.",
       "evidence_ids": [
-        "local-transcript-c2b0d70"
+        "local-transcript-c2b0d70",
+        "ci-amsi-c6e4c97",
+        "native-auto-context-6ffeee3",
+        "rag-workspace-e235826",
+        "ci-runtime-e235826-pending",
+        "ci-runtime-16af776",
+        "archive-batch-ba552be",
+        "idle-unload-b3a7dd9",
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "kv-embedding-preflight-2f4796e",
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "isolated-embedding-0602cf3",
+        "chat-archive-scope-fd7182a",
+        "ci-runtime-fd7182a-pending",
+        "ci-runtime-ed184b3",
+        "memory-tools-7635f9a",
+        "rag-archive-filter-f2f3e06",
+        "knowledge-filter-64c19d3",
+        "bounded-lexical-c059754",
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2",
+        "point-memory-187646e",
+        "point-rag-a3163ee",
+        "ci-runtime-a3163ee-pending",
+        "context-native-4664087",
+        "ci-regression-6cc59cd",
+        "ci-runtime-4664087-pending",
+        "dream-compression-b491155",
+        "ci-runtime-787ca68",
+        "ci-runtime-af96345",
+        "ci-runtime-b491155-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/model_verify.py",
-        "tests/test_model_readiness.py"
+        "tests/test_model_readiness.py",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/inspect.py",
+        "blackchpok_ide/rag.py",
+        "rag_engine.py",
+        "blackchpok_ide/main_window.py",
+        "tests/test_native_memory_prediction.py",
+        "tests/test_context_policy.py",
+        "blackchpok_ide/native/embeddings.py",
+        "blackchpok_ide/pcmm/service.py",
+        "tests/test_pcmm_durability.py",
+        "blackchpok_ide/native/api.py",
+        "blackchpok_ide/power.py",
+        "blackchpok_ide/pcmm/retrieval.py",
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/pcmm/tools.py",
+        "blackchpok_ide/pcmm/budget.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/native/kv.py",
+        "blackchpok_ide/tool_orchestrator.py",
+        "docs/PROJECT_STATUS.md",
+        "docs/project_state.json",
+        "tests/test_transcript_recall.py",
+        "blackchpok_ide/config.py",
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/internet.py",
+        "blackchpok_ide/pcmm/models.py",
+        "blackchpok_ide/pcmm/repository.py",
+        "blackchpok_ide/pcmm/store.py",
+        "blackchpok_ide/settings_dialog.py",
+        "blackchpok_ide/tool_protocol.py"
       ]
     },
     {
@@ -3077,9 +5978,654 @@
         "blackchpok_ide/codemesh_media_artifacts.py",
         "tests/test_codemesh_media.py"
       ]
+    },
+    {
+      "id": "S1-LIVE-WORKSPACE-BINDING",
+      "title": "Live agent workspace binding regression",
+      "status": "review",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01"
+      ],
+      "next_action": "PR #46 isolates the workspace patch for main; verify its new checkpoint and exact-head CI, then physical Windows event flow. Preserve subsequent PR #45 changes.",
+      "blocker": "Previous PR #46 checkpoint-presence check failed; correction published. Fresh CI and physical GUI retest pending.",
+      "evidence_ids": [
+        "workspace-pr45-implementation",
+        "workspace-pr45-handoff-failed",
+        "main-workspace-02f3b65"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/main_window.py",
+        "tests/test_workspace_binding.py",
+        "tests/test_project_results.py",
+        "tests/test_workspace_dock.py"
+      ]
+    },
+    {
+      "id": "GUARDIAN-SKILL-EXECUTION",
+      "title": "Guardian untrusted skill and execution preflight",
+      "status": "review",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "next_action": "Complete dependency-closed Guardian backport, including import, permission, endpoint and managed-launch wiring; verify exact CI before main publication. Preserve AMSI denial.",
+      "blocker": "Guardian is absent from the integration baseline. Direct copying of individual modules is not a functional release; integrated tests and physical acceptance pending.",
+      "evidence_ids": [
+        "guardian-static-first-layer",
+        "guardian-exact-human-review",
+        "guardian-amsi-container",
+        "guardian-bundle-integrity",
+        "guardian-managed-launch",
+        "guardian-amsi-ci-failure",
+        "guardian-amsi-fixture-audit",
+        "guardian-amsi-ci-recovery",
+        "guardian-quarantine-relocation",
+        "guardian-quarantine-ci",
+        "guardian-wheel-staging",
+        "guardian-wheel-path-startup-policy",
+        "guardian-npm-lock-policy",
+        "guardian-npm-artifact-audit",
+        "guardian-npm-artifact-ci",
+        "guardian-npm-installed-comparison",
+        "guardian-npm-installed-ci",
+        "guardian-npm-tree-inventory",
+        "point-guardian-4a40482"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/skill_security.py",
+        "blackchpok_ide/skills.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/permissions.py",
+        "blackchpok_ide/extensions.py",
+        "blackchpok_ide/main_window.py",
+        "tests/test_skill_guardian.py",
+        "run_tests.py",
+        "blackchpok_ide/skills_panel.py",
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/endpoint_security.py",
+        "blackchpok_ide/guardian_sandbox.py",
+        "tools/guardian_sandbox/Dockerfile",
+        "tools/guardian_sandbox/guardian_harness.py",
+        "tools/guardian_sandbox/README.md",
+        "blackchpok_ide/guardian_integrity.py",
+        "blackchpok_ide/selfrepair.py",
+        "blackchpok_ide/guardian_launch.py",
+        "blackchpok_ide/web_server.py",
+        "tests/test_operation_dispatch.py",
+        "blackchpok_ide/guardian_quarantine.py",
+        "blackchpok_ide/guardian_dependencies.py",
+        "blackchpok_ide/env_setup.py",
+        "blackchpok_ide/guardian_npm.py",
+        "blackchpok_ide/guardian_npm_artifacts.py",
+        "blackchpok_ide/guardian_npm_installed.py"
+      ]
+    },
+    {
+      "id": "NEURALMESH-RESOURCE-ENVELOPE",
+      "title": "NeuralMesh dynamic contribution and owner-first integration",
+      "status": "review",
+      "scope": [
+        "GPU-01",
+        "GPU-12",
+        "ECON-04",
+        "QA-01"
+      ],
+      "next_action": "Reconcile exact-head CI and real regressions; bind trusted consent/cache root and bounded transport to chunk cache, recover or quarantine orphan files offline, integrate host-wide owner tickets with actual chat/native backend and GPU measurement; then live composer/settings and durable useful-service receipts. Preserve Guardian and Windows gate.",
+      "blocker": "Source-only review; local Git DNS unresolved; actual HTTPS/P2P transfer, hardware VRAM release, process-wide runtime wiring, physical Windows/AMSI and paid settlement unverified. Trusted private cache root required.",
+      "evidence_ids": [
+        "nm180-policy-storage-review",
+        "nm180-handoff-digest-ci",
+        "nm181-cache-owner-fence",
+        "nm181-readme-head-handoff"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/hybrid_assistance.py",
+        "blackchpok_ide/gpu_weight_artifact.py",
+        "blackchpok_ide/gpu_storage_ledger.py",
+        "tests/test_gpu_fabric.py",
+        "blackchpok_ide/gpu_chunk_cache.py",
+        "blackchpok_ide/provider_admission.py",
+        "blackchpok_ide/codemesh_capacity.py",
+        "tests/test_provider_admission.py"
+      ]
+    },
+    {
+      "id": "IDE-CROSS-PLATFORM-INSTALLER",
+      "title": "Cross-platform source installation and native runtime compatibility",
+      "status": "review",
+      "scope": [
+        "S0",
+        "IDE-05",
+        "IDE-07",
+        "QA-01"
+      ],
+      "next_action": "Verify exact-head installer/runtime CI, official Windows ZIP and Linux/macOS TAR layout, real first-run/ABI/model GPU probe. Implement recoverable versioned upgrade and ownership fences before re-enabling updates; preserve existing runtime and Guardian fail closed. Future hybrid packages must ship verified platform-specific native binaries with ABI and rollback checks, no end-user compiler; old-hardware Light Node builds remain a separate later gate.",
+      "blocker": "Five prior isolated POSIX archive fixtures passed; Windows fresh-install staging and loader probe published, automatic upgrades disabled on all OS until safe recovery exists. Official archives and physical GUI/model/GPU/AMSI not accepted. Full checkout DNS unresolved.",
+      "evidence_ids": [
+        "installer182-source",
+        "installer182-local-offline",
+        "installer182-prior-ci-failure",
+        "setup183-wizard-settings-review",
+        "setup184-handoff-repair",
+        "setup184-prior-all-suite",
+        "setup184-prior-desktop-blocker",
+        "setup184-posix-archive-offline",
+        "setup184-runtime-install-implementation",
+        "installer187-windows-stage"
+      ],
+      "affected_paths": [
+        "tools/install_ide.py",
+        "install.bat",
+        "install.sh",
+        "run_ide.sh",
+        "run_ide.bat",
+        "run_ide.ps1",
+        "blackchpok_ide/runtime.py",
+        "blackchpok_ide/first_run.py",
+        "blackchpok_ide/model_hub_panel.py",
+        "main.py",
+        "pyproject.toml",
+        "tests/test_install_ide.py",
+        "run_tests.py",
+        ".github/workflows/source-installer.yml",
+        "blackchpok_ide/gpu_storage_ledger.py",
+        "README.md",
+        "README_UA.md",
+        "blackchpok_ide/settings_dialog.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/i18n.py",
+        "tests/test_config_admission.py",
+        "tests/test_workspace_dock.py",
+        "blackchpok_ide/model_hub.py",
+        "blackchpok_ide/runtime_posix_install.py",
+        "tests/test_runtime_posix_install.py"
+      ]
+    },
+    {
+      "id": "GLOBAL-POINT-EDIT",
+      "title": "Global point editing and compact native/subagent code context",
+      "status": "review",
+      "scope": [
+        "S1",
+        "S2",
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "IDE-06",
+        "GPU-04",
+        "GPU-11",
+        "GPU-14",
+        "QA-01"
+      ],
+      "next_action": "Complete dependency-closed point-edit backport and verify local registry, revision writes, CodeMesh scope and delivery before main publication. Test actual agent and token use.",
+      "blocker": "Line-ending and trust-boundary fixes published; exact-head CI, real model and remote delivery acceptance pending.",
+      "evidence_ids": [
+        "point185-offline-byte-regression",
+        "point185-shared-scoped-implementation",
+        "point-guardian-4a40482"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/point_edit.py",
+        "blackchpok_ide/workspace.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/scoped_code_edit.py",
+        "blackchpok_ide/codemesh_worker.py",
+        "blackchpok_ide/codemesh_coordinator.py",
+        "blackchpok_ide/native/sampling.py",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/api.py",
+        "tests/test_point_edit.py",
+        "tests/test_scoped_code_edit.py",
+        "run_tests.py"
+      ]
+    },
+    {
+      "id": "OWNER-MEMBER-CABINETS",
+      "title": "Separate OWNER/MEMBER and nonblocking authenticated chat",
+      "status": "review",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "SEC-02",
+        "CHAIN-04",
+        "IDE-02",
+        "IDE-08",
+        "QA-01"
+      ],
+      "next_action": "DEFERRED until Phase 1 local agent and NEUROMESH acceptance. Verify exact-head authenticated read-only account windows, full MEMBER/OWNER login and status, Drive/QR/TOTP, then finish permitted cabinet operations and global chat without second writer or weakened authorization.",
+      "blocker": "Read-only account route and shared diagnostics published; full cabinet, send and owner controls unfinished. Actual Drive/TOTP, existing ledger and Windows acceptance pending; no live activation.",
+      "evidence_ids": [
+        "security186-owner-member-implementation",
+        "security187-explicit-signing",
+        "account-route-b52f6a2",
+        "health-e447eda",
+        "account-7a6bc3b"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/wallet_dialog.py",
+        "blackchpok_ide/main_window.py",
+        "tests/test_owner_authorization.py",
+        "tests/test_crypto_ui.py",
+        "blackchpok_ide/swarm_mesh.py",
+        "tests/test_2fa_binding_protocol.py",
+        "blackchpok_ide/chain_control.py",
+        "blackchpok_ide/chain_server.py",
+        "blackchpok_ide/chain_supervisor.py",
+        "blackchpok_ide/swarm_p2p.py",
+        "blackchpok_ide/header_bar.py",
+        "tests/test_chain_supervisor.py"
+      ]
+    },
+    {
+      "id": "GLOBAL-PQ-MIGRATION",
+      "title": "Global hybrid post-quantum network migration",
+      "status": "review",
+      "scope": [
+        "S0",
+        "S2",
+        "SEC-01",
+        "SEC-02",
+        "CHAIN-02",
+        "CHAIN-03",
+        "CHAIN-04",
+        "NET-01",
+        "NET-02",
+        "GPU-04",
+        "GPU-12",
+        "GPU-14",
+        "LIGHT-01",
+        "QA-01"
+      ],
+      "next_action": "Validate actual supported cryptography and Python TLS group observer in isolated CI; run positive/negative real hybrid handshakes on target platforms, stage versioned independently pinned hybrid peer signatures and downgrade-resistant enrollment. No live network activation.",
+      "blocker": "Six exact-blob offline policy tests passed. Python 3.13.5/OpenSSL 3.5.5/cryptography 46.0.4 local probe reports UNAVAILABLE for both PQ primitives and no TLS group observer. Actual hybrid key exchange/identity, real CodeMesh testnet, consensus migration and production remain unverified.",
+      "evidence_ids": [
+        "security186-pq-review-implementation",
+        "security187-pq-policy-local"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/pq_migration.py",
+        "blackchpok_ide/wallet_dialog.py",
+        "tests/test_pq_migration.py",
+        "run_tests.py",
+        "blackchpok_ide/codemesh_transport.py",
+        "tests/test_codemesh_network.py"
+      ]
+    },
+    {
+      "id": "LIGHT-NODE-GLOBAL",
+      "title": "Global private Light Node, wallet and reward admission",
+      "status": "review",
+      "scope": [
+        "LIGHT-01",
+        "LIGHT-02",
+        "LIGHT-03",
+        "LIGHT-04",
+        "LIGHT-05",
+        "LIGHT-06",
+        "NET-01",
+        "NET-02",
+        "NET-03",
+        "CHAIN-01",
+        "CHAIN-02",
+        "CHAIN-03",
+        "CHAIN-04",
+        "ECON-01",
+        "ECON-02",
+        "ECON-03",
+        "ECON-04",
+        "SEC-01",
+        "SEC-02",
+        "S4",
+        "S6",
+        "QA-01"
+      ],
+      "next_action": "ST-00: verify exact-head CI and exhaustive caller/import audit; then ST-01 authenticated canonical wallet RPC on independent Chain, ST-02 state/finality, ST-03 local agent, ST-04 Light recovery, ST-05–09 remaining integrated acceptance. Follow §8.3; extend existing modules/tests, zero new code files by default. When the existing phase permits, evaluate one Rust headless core with optional Python dashboard, Ultra Light/Standard/Advanced budgets, maintained old-CPU/OS builds and physical 24h+ resource/recovery tests; no early migration or live rewards.",
+      "blocker": "Full Git-tree inventory and selected core review complete; exhaustive line-level audit and runtime tests blocked/pending (local clone DNS, CI queued/cancelled). Fixed unclassified Chain supervisor test (67/67 modules now registered). Wallet RPC still status-only, canonical finality, WAN repair, durable all-subagent integration and physical acceptance open. release.yml lacks macOS build. AMSI gate remains.",
+      "evidence_ids": [],
+      "affected_paths": [
+        "light_node/blackchpok_light/service.py",
+        "light_node/blackchpok_light/recovery.py",
+        "light_node/blackchpok_light/cabinet.py",
+        "light_node/blackchpok_light/dashboard.py",
+        "light_node/blackchpok_light/__main__.py",
+        "light_node/blackchpok_light/mesh_directory.py",
+        "light_node/launch_light_node.py",
+        "light_node/tests/test_recovery.py",
+        "light_node/blackchpok_light/device_review.py",
+        "chain_node/light_settlement_review.py",
+        "chain_node/tests/test_settlement_review.py",
+        "light_node/blackchpok_light/relay_policy.py",
+        "light_node/tests/test_relay_policy.py",
+        "chain_node/package_standalone.py",
+        "light_node/package_standalone.py",
+        "light_node/blackchpok_light/transfer_review.py",
+        "chain_node/transfer_ledger_review.py",
+        "chain_node/tests/test_transfer_review.py",
+        "light_node/blackchpok_light/relay_envelope.py",
+        "light_node/tests/test_relay_envelope.py",
+        "chain_node/reward_registry.py",
+        "tools/install_ide.py",
+        "tests/test_install_ide.py",
+        "light_node/README.md",
+        "chain_node/README.md",
+        "light_node/blackchpok_light/hybrid_session.py",
+        "light_node/tests/test_hybrid_session.py",
+        "light_node/blackchpok_light/rendezvous_review.py",
+        "light_node/tests/test_rendezvous_review.py",
+        "light_node/blackchpok_light/review_wire.py",
+        "light_node/tests/test_review_wire.py",
+        "light_node/tests/test_standalone.py",
+        "chain_node/launch_chain.py",
+        "chain_node/device_admission_review.py",
+        "chain_node/tests/test_device_admission_review.py",
+        "chain_node/tpm_quote_review.py",
+        "chain_node/tests/test_tpm_quote_review.py",
+        "light_node/blackchpok_light/review_channel.py",
+        "light_node/blackchpok_light/relay_bridge_review.py",
+        "light_node/tests/test_review_channel.py",
+        "blackchpok_ide/durable_io.py",
+        "blackchpok_ide/ledger_disk.py",
+        "blackchpok_ide/swarm_mesh.py",
+        "blackchpok_ide/chat_store.py",
+        "blackchpok_ide/config.py",
+        "tests/test_ledger_audit.py",
+        "tests/test_config_admission.py",
+        "light_node/blackchpok_light/public_cache.py",
+        "light_node/tests/test_public_cache.py",
+        "chain_node/funded_service.py",
+        "chain_node/tests/test_funded_service.py",
+        "blackchpok_ide/queue_engine.py",
+        "tests/test_workspace_binding.py",
+        "tools/benchmark_chain_hotpath.py",
+        "blackchpok_ide/chain_supervisor.py",
+        "blackchpok_ide/chain_server.py",
+        "main.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/header_bar.py",
+        "tests/test_chain_supervisor.py",
+        "light_node/blackchpok_light/transport.py",
+        "light_node/blackchpok_light/recovery_capsule.py",
+        "light_node/blackchpok_light/recovery_link.py",
+        "light_node/tests/test_recovery_capsule.py",
+        "tests/test_project_results.py",
+        "run_tests.py",
+        "AGENTS.md",
+        "docs/MASTER_ROADMAP.md",
+        "docs/TEST_SUITES.md"
+      ]
+    },
+    {
+      "id": "PUBLIC-STABLE-PUBLICATION",
+      "title": "Public Stable release only at 100% verified readiness",
+      "status": "review",
+      "scope": [
+        "QA-01",
+        "IDE-07",
+        "S7",
+        "P4"
+      ],
+      "next_action": "Verify PR #46 as an independent workspace-binding package against current main; merge only after all applicable CI and relevant physical acceptance. Continue dependency-closed Stable-ready batches. Full public Stable release requires 47/47 requirements, S0-S7, P0-P4, exact integrated candidate CI, physical acceptance, signed artifacts and explicit production authorization. After first public Stable and proven stable network operation, seek owner go-ahead for deferred mobile ecosystem in MASTER_ROADMAP §10; do not add it to first-release unfinished work.",
+      "blocker": "PR #46 handoff CI passed; remaining applicable CI and physical acceptance pending. Full-project acceptance remains open. Release workflow and repository tag protection need verification.",
+      "evidence_ids": [
+        "public-release-gate-ae5a552",
+        "incremental-main-d7d7196",
+        "post-stable-mobile-b360bfc"
+      ],
+      "affected_paths": [
+        "docs/MASTER_ROADMAP.md",
+        "AGENTS.md",
+        "tools/project_state.py",
+        "tools/test_project_state.py",
+        ".github/workflows/release.yml"
+      ]
+    },
+    {
+      "id": "CONTINUOUS-UI-UX-PERFORMANCE",
+      "title": "Continuous UI/UX modernization and measured performance 2026-2027",
+      "status": "todo",
+      "scope": [
+        "IDE-01",
+        "IDE-03",
+        "IDE-04",
+        "IDE-05",
+        "IDE-06",
+        "IDE-07",
+        "IDE-08",
+        "QA-01",
+        "S1",
+        "S7"
+      ],
+      "next_action": "Apply the new §3.1 acceptance criteria in each affected component. Start with existing theme/icons/layout/chat and UI diagnostics; capture baseline, implement one coherent improvement, test real interactions and compare p95 latency/resources. Review current official IDE releases before significant UX packages; merge verified packages into main incrementally.",
+      "blocker": "No UI implementation, screenshots, physical benchmark or acceptance claimed for this policy update; verify target platforms and exact-head CI.",
+      "evidence_ids": [
+        "ui-modernization-3b8dc63"
+      ],
+      "affected_paths": [
+        "AGENTS.md",
+        "docs/MASTER_ROADMAP.md",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/chat_panel.py",
+        "blackchpok_ide/ui_diagnostics.py",
+        "tests/test_workspace_dock.py",
+        "tests/test_workspace_binding.py",
+        "tools/ide_startup_smoke.py",
+        "bench.py"
+      ]
+    },
+    {
+      "id": "MAIN-WORKSPACE-BACKPORT",
+      "title": "Isolated workspace binding release",
+      "status": "review",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "next_action": "Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree.",
+      "blocker": "Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified.",
+      "evidence_ids": [
+        "main-workspace-02f3b65",
+        "ci-handoff-pr46-failure",
+        "s1-case-3dd1009",
+        "pr46-manifest-da8d08e",
+        "pr46-ui-2b93f9b",
+        "s1-restart-b44560e",
+        "s1-followups-d3bcd6b",
+        "s1-resume-08b83dc",
+        "s1-stop-2fd335b",
+        "main-workspace-02f3b65-source",
+        "stable-consolidation-cf0c2a4"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/main_window.py",
+        "tests/test_workspace_binding.py",
+        "tests/test_project_results.py",
+        "tests/test_workspace_dock.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/chat_panel.py",
+        "tests/test_tk_case_workspace.py",
+        "run_tests.py",
+        "blackchpok_ide/i18n.py"
+      ]
+    },
+    {
+      "id": "STABLE-CONSOLIDATION",
+      "title": "Single STABLE development branch",
+      "status": "review",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01"
+      ],
+      "next_action": "Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline.",
+      "blocker": "Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action.",
+      "evidence_ids": [
+        "stable-consolidation-cf0c2a4",
+        "stable-324b062-runtime-ci"
+      ],
+      "affected_paths": [
+        "AGENTS.md",
+        "README.md",
+        "README_UA.md",
+        "docs/project_state.json",
+        "docs/PROJECT_STATUS.md",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/chat_panel.py",
+        "blackchpok_ide/i18n.py",
+        "run_tests.py",
+        "tests/test_tk_case_workspace.py"
+      ]
+    },
+    {
+      "id": "LOCAL-TOOL-RELIABILITY",
+      "title": "Phase 1 — Local Only agent, chat and tools",
+      "status": "review",
+      "scope": [
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "QA-01",
+        "S1"
+      ],
+      "next_action": "Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules.",
+      "blocker": "Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open.",
+      "evidence_ids": [
+        "native-tool-recovery-4080538",
+        "native-tool-recovery-5f40a13",
+        "native-tool-recovery-339122c",
+        "regression-ci-01baa0a",
+        "chat-regression-581dc04",
+        "health-e447eda",
+        "ci-amsi-c6e4c97",
+        "ci-runtime-e235826-pending",
+        "ci-runtime-16af776",
+        "idle-unload-b3a7dd9",
+        "ci-runtime-b3a7dd9-pending",
+        "ci-runtime-fdf4903",
+        "rag-local-atomic-facb5ff",
+        "kv-embedding-preflight-2f4796e",
+        "ci-runtime-2f4796e-pending",
+        "ci-runtime-e7d059f",
+        "chat-archive-scope-fd7182a",
+        "ci-runtime-fd7182a-pending",
+        "ci-runtime-ed184b3",
+        "memory-tools-7635f9a",
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2",
+        "point-rag-a3163ee",
+        "ci-runtime-a3163ee-pending",
+        "context-native-4664087",
+        "ci-regression-6cc59cd",
+        "ci-runtime-4664087-pending",
+        "dream-compression-b491155",
+        "ci-runtime-787ca68",
+        "ci-runtime-af96345",
+        "ci-runtime-b491155-pending",
+        "ci-runtime-21c336c",
+        "ci-runtime-0acd9ef"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/llm_client.py",
+        "blackchpok_ide/native/bridge.py",
+        "blackchpok_ide/native/api.py",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/chatfmt.py",
+        "blackchpok_ide/tool_dialect.py",
+        "blackchpok_ide/agent_runtime.py",
+        "blackchpok_ide/agent.py",
+        "tests/test_model_readiness.py",
+        "tests/test_tool_protocol.py",
+        "tests/test_runner_loop.py",
+        "blackchpok_ide/response_engine.py",
+        "blackchpok_ide/chat_panel.py",
+        "tests/test_chat_activity_view.py",
+        "tools/ide_startup_smoke.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/native/embeddings.py",
+        "blackchpok_ide/native/kv.py",
+        "blackchpok_ide/pcmm/retrieval.py",
+        "blackchpok_ide/pcmm/service.py",
+        "blackchpok_ide/tool_orchestrator.py",
+        "docs/PROJECT_STATUS.md",
+        "docs/project_state.json",
+        "rag_engine.py",
+        "tests/test_context_policy.py",
+        "tests/test_transcript_recall.py",
+        "blackchpok_ide/config.py",
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/internet.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/pcmm/models.py",
+        "blackchpok_ide/pcmm/repository.py",
+        "blackchpok_ide/pcmm/store.py",
+        "blackchpok_ide/power.py",
+        "blackchpok_ide/settings_dialog.py",
+        "blackchpok_ide/tool_protocol.py",
+        "tests/test_pcmm_durability.py"
+      ]
+    },
+    {
+      "id": "RUST-RUNTIME-MIGRATION",
+      "title": "Phase 1 — staged cross-platform Rust model and agent runtime",
+      "status": "todo",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-03",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "next_action": "Point Edit only: finish macOS exact-core CI; reuse owner Windows and hosted Windows/Linux evidence. Select one reviewed PyO3/Maturin or bounded IPC adapter, expose actual runtime_backend status, verify parity, same-machine performance, callers, packaging and rollback. Build isolated dependency-closed candidate against live main after safe handoff of existing rolling recipe; automatically publish immediately after exact acceptance, verify ref and credit, without another owner reminder. Do not begin the next puzzle first.",
+      "blocker": "Physical Windows and hosted Windows/Linux differential tests passed (7489 cases per run). macOS queued; adapter, benchmark, packaging and isolated main acceptance open. Main 12f4659 lacks Rust and Python Point Edit paths; existing workspace rolling recipe pending. Startup banner added, its regression CI unverified. No migration credit.",
+      "evidence_ids": [
+        "ci-point-baseline-8421e5b",
+        "ci-point-baseline-18aa7dc",
+        "point-append-55c4f1e",
+        "ci-point-full-18aa7dc",
+        "point-append-fast-f4b477f",
+        "point-performance-baseline-f4b477f",
+        "point-rust-candidate-f203efd",
+        "point-rust-physical-windows-f0c265c",
+        "point-rust-ci-3af6032",
+        "point-runtime-banner-5a7dbbe"
+      ],
+      "affected_paths": [
+        "docs/MASTER_ROADMAP.md",
+        "AGENTS.md",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/bridge.py",
+        "blackchpok_ide/runtime.py",
+        "blackchpok_ide/agent_runtime.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/tool_orchestrator.py",
+        "blackchpok_ide/pcmm/service.py",
+        "rag_engine.py",
+        "blackchpok_ide/point_edit.py",
+        "tests/test_point_edit.py",
+        ".github/workflows/agent-runtime-verification.yml",
+        "rust/point_edit.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".github/workflows/rust-point-edit.yml",
+        "blackchpok_ide/cli_logger.py",
+        "tests/test_runtime_logging.py"
+      ]
     }
   ],
-  "active_work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+  "active_work_item": "LOCAL-TOOL-RELIABILITY",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -3089,19 +6635,351 @@
         "docs/S1_RUNTIME_AND_RESULTS.md"
       ],
       "note": "Prepared full-document changes remain only in the local checkpoint/patch; they are not part of this public commit and may be unavailable to a remote-only successor. The public MASTER_ROADMAP remains its prior unchanged version. Ask for the specifically required publication approval; do not reconstruct a claim that the updates were published."
+    },
+    {
+      "work_item": "NEURALMESH-RESOURCE-ENVELOPE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/hybrid_assistance.py",
+        "blackchpok_ide/gpu_weight_artifact.py",
+        "blackchpok_ide/gpu_storage_ledger.py",
+        "tests/test_gpu_fabric.py",
+        "blackchpok_ide/gpu_chunk_cache.py",
+        "blackchpok_ide/provider_admission.py",
+        "blackchpok_ide/codemesh_capacity.py",
+        "tests/test_provider_admission.py"
+      ],
+      "note": "Local review cache stages bounded verified chunks, rechecks contents and fences recovery; owner-ticket epoch prevents stale admission. No actual network downloader or GPU integration, no general filesystem sandbox or power-loss certification. Product tests pending."
+    },
+    {
+      "work_item": "IDE-CROSS-PLATFORM-INSTALLER",
+      "state": "published_partial",
+      "paths": [
+        "tools/install_ide.py",
+        "install.bat",
+        "install.sh",
+        "run_ide.sh",
+        "run_ide.bat",
+        "run_ide.ps1",
+        "blackchpok_ide/runtime.py",
+        "blackchpok_ide/first_run.py",
+        "blackchpok_ide/model_hub_panel.py",
+        "main.py",
+        "pyproject.toml",
+        "tests/test_install_ide.py",
+        "run_tests.py",
+        ".github/workflows/source-installer.yml",
+        "blackchpok_ide/gpu_storage_ledger.py",
+        "README.md",
+        "README_UA.md",
+        "blackchpok_ide/settings_dialog.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/i18n.py",
+        "tests/test_config_admission.py",
+        "tests/test_workspace_dock.py",
+        "blackchpok_ide/model_hub.py",
+        "blackchpok_ide/runtime_posix_install.py",
+        "tests/test_runtime_posix_install.py"
+      ],
+      "note": "Common source bootstrap, wizard and settings, official release digest/size admission and staged POSIX first-install candidate published. Five exact-blob offline POSIX fixtures passed; prior 1580-test Windows suite passed with six skips; WindowsDesktopSmoke still failed AMSI. Full source installer, real binary/model, GUI, embedded ABI, GPU and Windows transactional update remain partial; network settings not activated. Pass 187: entire Windows verified ZIP bundle staged before publication, compatibility probe and empty-target guard, no destructive flatten/overwrite; automatic upgrades temporarily unavailable for populated runtimes. Two new integration fixtures authored, not executed."
+    },
+    {
+      "work_item": "GLOBAL-POINT-EDIT",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/point_edit.py",
+        "blackchpok_ide/workspace.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/scoped_code_edit.py",
+        "blackchpok_ide/codemesh_worker.py",
+        "blackchpok_ide/codemesh_coordinator.py",
+        "blackchpok_ide/native/sampling.py",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/api.py",
+        "tests/test_point_edit.py",
+        "tests/test_scoped_code_edit.py",
+        "run_tests.py"
+      ],
+      "note": "Point edit and scoped coding core published with strict optional CodeMesh host policy, local tool fence, native single-schema request and logical cache cleanup. Seven exact-blob core tests passed; 11 integrated fixture methods pending. No live distributed coding, physical GPU, end-to-end user consent/dirty-buffer integration, real token savings measurement or acceptance claimed."
+    },
+    {
+      "work_item": "OWNER-MEMBER-CABINETS",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/wallet_dialog.py",
+        "blackchpok_ide/main_window.py",
+        "tests/test_owner_authorization.py",
+        "tests/test_crypto_ui.py",
+        "blackchpok_ide/swarm_mesh.py",
+        "tests/test_2fa_binding_protocol.py"
+      ],
+      "note": "Separate modeless owner window, fail-closed UI grant, member and chain-chat access, async routine Drive I/O and bound login cache published. Full GUI, QR/PIN/phrase paths, concurrency, session and OS-level key access verification pending. Pass 187: member transfer/chat no longer auto-select treasury; separate explicit OWNER transfer, backend chat authenticator check, unclipped QR with four-module quiet zone, fixed chat broadcast reference. No physical acceptance; legacy treasury-only member route intentionally denied."
+    },
+    {
+      "work_item": "GLOBAL-PQ-MIGRATION",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/pq_migration.py",
+        "blackchpok_ide/wallet_dialog.py",
+        "tests/test_pq_migration.py",
+        "run_tests.py",
+        "blackchpok_ide/codemesh_transport.py",
+        "tests/test_codemesh_network.py"
+      ],
+      "note": "Review-only PQ inventory, dual-signature validation/probe and owner UI published; no live protocol changed. Actual primitive and negotiated TLS, versioned hybrid testnet, keys and historical ledger migration remain open. Pass 187: strict optional CodeMesh testnet client/server guard requires observed fresh TLS 1.3 X25519MLKEM768 handshake before application data. Six local exact-blob policy tests passed; actual PQ primitives unavailable locally. No live PQ authentication or network migration."
+    },
+    {
+      "work_item": "LIGHT-NODE-GLOBAL",
+      "state": "published_partial",
+      "paths": [
+        "light_node/blackchpok_light/service.py",
+        "light_node/blackchpok_light/recovery.py",
+        "light_node/blackchpok_light/cabinet.py",
+        "light_node/blackchpok_light/dashboard.py",
+        "light_node/blackchpok_light/__main__.py",
+        "light_node/blackchpok_light/mesh_directory.py",
+        "light_node/launch_light_node.py",
+        "light_node/tests/test_recovery.py",
+        "light_node/blackchpok_light/device_review.py",
+        "chain_node/light_settlement_review.py",
+        "chain_node/tests/test_settlement_review.py",
+        "light_node/blackchpok_light/relay_policy.py",
+        "light_node/tests/test_relay_policy.py",
+        "chain_node/package_standalone.py",
+        "light_node/package_standalone.py",
+        "light_node/blackchpok_light/transfer_review.py",
+        "chain_node/transfer_ledger_review.py",
+        "chain_node/tests/test_transfer_review.py",
+        "light_node/blackchpok_light/relay_envelope.py",
+        "light_node/tests/test_relay_envelope.py",
+        "chain_node/reward_registry.py",
+        "tools/install_ide.py",
+        "tests/test_install_ide.py",
+        "light_node/README.md",
+        "chain_node/README.md",
+        "light_node/blackchpok_light/hybrid_session.py",
+        "light_node/tests/test_hybrid_session.py",
+        "light_node/blackchpok_light/rendezvous_review.py",
+        "light_node/tests/test_rendezvous_review.py",
+        "light_node/blackchpok_light/review_wire.py",
+        "light_node/tests/test_review_wire.py",
+        "light_node/tests/test_standalone.py",
+        "chain_node/launch_chain.py",
+        "chain_node/device_admission_review.py",
+        "chain_node/tests/test_device_admission_review.py",
+        "chain_node/tpm_quote_review.py",
+        "chain_node/tests/test_tpm_quote_review.py",
+        "light_node/blackchpok_light/review_channel.py",
+        "light_node/blackchpok_light/relay_bridge_review.py",
+        "light_node/tests/test_review_channel.py",
+        "blackchpok_ide/durable_io.py",
+        "blackchpok_ide/ledger_disk.py",
+        "blackchpok_ide/swarm_mesh.py",
+        "blackchpok_ide/chat_store.py",
+        "blackchpok_ide/config.py",
+        "tests/test_ledger_audit.py",
+        "tests/test_config_admission.py",
+        "light_node/blackchpok_light/public_cache.py",
+        "light_node/tests/test_public_cache.py",
+        "chain_node/funded_service.py",
+        "chain_node/tests/test_funded_service.py",
+        "blackchpok_ide/queue_engine.py",
+        "tests/test_workspace_binding.py",
+        "tools/benchmark_chain_hotpath.py",
+        "blackchpok_ide/chain_supervisor.py",
+        "blackchpok_ide/chain_server.py",
+        "main.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/header_bar.py",
+        "tests/test_chain_supervisor.py",
+        "light_node/blackchpok_light/transport.py",
+        "light_node/blackchpok_light/recovery_capsule.py",
+        "light_node/blackchpok_light/recovery_link.py",
+        "light_node/tests/test_recovery_capsule.py",
+        "tests/test_project_results.py",
+        "run_tests.py",
+        "AGENTS.md",
+        "docs/MASTER_ROADMAP.md",
+        "docs/TEST_SUITES.md"
+      ],
+      "note": "Pass 188 portable build and process-kill gate; pass 189 retires persistent peer endpoints, redacts discovery CLI, and offers password-confirmed first wallet setup. Latest integrated tests pending, no physical or live monetary/network acceptance. Pass 190 adds pinned synthetic device lease validation, independently verified public delivery and capped atomic minute rehearsal, plus volatile scoped relay tickets; fixes prior point-edit/TLS test fixtures and installer selftest platform. Latest tests not yet accepted; local Git DNS unavailable. Pass 191 fixes isolated Chain imports, SQLite sidecars and Windows pip UTF-8, adds signed scoped synthetic debit/credit ledger and endpoint-only ChaCha20-Poly1305 frames with direction keys and replay limits. Previous checkpoint 7/10 CI successful; 804 runtime tests OK with 8 skipped, native Windows desktop smoke blocked by unavailable AMSI. Separate Chain fix push 49735227941 successful; latest tests pending. No live activation. Pass 192: checkpoint 191 CI 9/10, runtime 805 tests passed with 8 skips, only actual Windows desktop AMSI gate failed. Hybrid handshake commit 1a3dcdd standalone run 49737136280 succeeded in seven jobs; 39 tests per OS/Python combination, actual ML-KEM/ML-DSA roundtrip and negative tests passed without skips in all six combinations. Added rotating opaque rendezvous, explicit interactive synthetic transfer CLI on both launchers, and bounded wire/socketpair integration. Latest revisions not yet confirmed. No activation. Pass 193: challenge-bound durable device leases required before simulated allocation; overlapping device/service leases rejected, consumed challenge signature rechecked and local revocation lock held across settlement. Relay quotas serialized. Actual hybrid connected-stream adapter and dedicated two-relay socketpair test authored; restricted pinned TPM RSASSA/SHA-256 quote candidate binds fresh challenge and exact approved PCR values, synthetic RSA fixtures only. Initial Chain push run 49738110028 passed all three OS jobs with 21 tests each, all four admission tests passed. Later changes pending CI, no hardware or WAN acceptance. Local git DNS failure reconfirmed. Pass 194: owner explicitly directs real Stable IDE/Chain/Light release, not synthetic wallets as product. Existing ledger durability and uncertain-write fence, actual chat/task/settings publication and corruption preservation, pending transaction no-drop guard, RAM-only user transit and opt-in two encrypted public slots at 60 seconds. New code CI pending; power-cut, canonical network and unified subagent recovery still open. See roadmap §5.2. Pass 195: indexed reward audit, bounded exact signature reuse and benchmark, concurrent Light Node requests, durable queue flush fixes and TPM-independent existing-funds claim contract (no live escrow). At 2c4f3e6 standalone Chain PR/push and CodeMesh passed; Agent runtime had two chat publication fixture failures and native AMSI blocker. Pass 196: independent Chain child, parent pipe, bounded restart, authenticated status badge, owner-encrypted two-path RAM fragments with idle expiry and opt-in pinned private TCP adapter, up to four alternate public checkpoint peers. Chat publication tests updated to actual durable primitive; new tests authored, exact-head CI not confirmed. Local git DNS unavailable. See §5.3; no production activation or claim of all-subagent recovery. Pass 197: owner mandates existing-module completion, no new source/test file except documented necessity. Reviewed full tree 519 blobs/444 source-test files and selected major entry points, not exhaustive line-by-line; fixed existing test manifest at 8217818 (67/67 exact paths). Ordered ST-00–09 integration and provisional measurable budgets in §8.3; no new files, no measured performance or readiness increase. Latest full CI not confirmed; DNS prevents local full checkout. Keep existing security gates."
+    },
+    {
+      "work_item": "LOCAL-TOOL-RELIABILITY",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/response_engine.py",
+        "blackchpok_ide/chat_panel.py",
+        "tests/test_chat_activity_view.py",
+        "tests/test_model_readiness.py",
+        "tools/ide_startup_smoke.py"
+      ],
+      "note": "Chat protocol display fixes and CI fixture corrections published in 581dc04/e447eda. Real streaming, valid user-requested JSON preservation and full tool lifecycle must be verified; then local NEUROMESH and cache lifecycle."
+    },
+    {
+      "work_item": "OWNER-MEMBER-CABINETS",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/chain_control.py",
+        "blackchpok_ide/chain_server.py",
+        "blackchpok_ide/swarm_p2p.py",
+        "blackchpok_ide/chain_supervisor.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/header_bar.py",
+        "blackchpok_ide/wallet_dialog.py",
+        "tests/test_chain_supervisor.py"
+      ],
+      "note": "b52f6a2/e447eda/7a6bc3b: read-only account window route and shared health diagnostics, no owner management/send or production authorization. Deferred by owner until local agent phase accepted."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/inspect.py",
+        "blackchpok_ide/rag.py",
+        "rag_engine.py",
+        "blackchpok_ide/main_window.py",
+        "tests/test_native_memory_prediction.py",
+        "tests/test_context_policy.py"
+      ],
+      "note": "6ffeee3 and e235826: resource estimation and RAG workspace boundaries published; new tests await exact CI. Real GPU/long-chat and full chat/project isolation not accepted."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/native/embeddings.py",
+        "blackchpok_ide/pcmm/service.py",
+        "tests/test_pcmm_durability.py",
+        "blackchpok_ide/native/api.py",
+        "blackchpok_ide/power.py",
+        "blackchpok_ide/main_window.py",
+        "tests/test_model_readiness.py"
+      ],
+      "note": "ba552be and b3a7dd9: bounded archive embedding batches and idle native model release fencing published; regression CI pending. Physical resource release/reload and long-chat acceptance remain open."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "rag_engine.py",
+        "tests/test_context_policy.py",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/api.py",
+        "blackchpok_ide/pcmm/retrieval.py",
+        "tests/test_model_readiness.py",
+        "tests/test_pcmm_durability.py"
+      ],
+      "note": "facb5ff and 2f4796e: atomic local RAG archive and KV-preserving embedding preflight published; CI pending. Successful embeddings still share native generation context. Physical resource and long-chat acceptance remain open."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/native/engine.py",
+        "tests/test_model_readiness.py",
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/pcmm/retrieval.py",
+        "blackchpok_ide/pcmm/service.py",
+        "tests/test_context_policy.py",
+        "tests/test_pcmm_durability.py"
+      ],
+      "note": "0602cf3 and fd7182a: budget-gated isolated embedding context and exact local automatic chat recall published; CI pending. Shared fallback, generic explicit archive search and physical acceptance remain open."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/pcmm/tools.py",
+        "blackchpok_ide/pcmm/service.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/pcmm/retrieval.py",
+        "blackchpok_ide/memory_bridge.py",
+        "rag_engine.py",
+        "tests/test_context_policy.py",
+        "tests/test_pcmm_durability.py"
+      ],
+      "note": "7635f9a, f2f3e06, 64c19d3 and c059754: model-facing archive scope, generic RAG/knowledge filters and paged lexical fallback published; CI pending. Physical acceptance and remaining graph/file/history access paths remain open."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/pcmm/budget.py",
+        "blackchpok_ide/pcmm/service.py",
+        "blackchpok_ide/pcmm/tools.py",
+        "tests/test_context_policy.py",
+        "tests/test_pcmm_durability.py",
+        "rag_engine.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/rag.py"
+      ],
+      "note": "187646e and a3163ee: query-centered NEUROMESH excerpts and native point RAG with revision-bound reads published; CI pending. Actual token savings, physical acceptance, complete access-path review and long-chat recovery remain open."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/native/embeddings.py",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/kv.py",
+        "blackchpok_ide/pcmm/retrieval.py",
+        "blackchpok_ide/pcmm/service.py",
+        "blackchpok_ide/tool_orchestrator.py",
+        "docs/PROJECT_STATUS.md",
+        "docs/project_state.json",
+        "rag_engine.py",
+        "tests/test_context_policy.py",
+        "tests/test_model_readiness.py",
+        "tests/test_transcript_recall.py"
+      ],
+      "note": "Published context and native-memory improvements through 4664087; previous recall regression correction e775f8d awaits passing CI. No hardware or release acceptance."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/config.py",
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/internet.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/pcmm/models.py",
+        "blackchpok_ide/pcmm/repository.py",
+        "blackchpok_ide/pcmm/retrieval.py",
+        "blackchpok_ide/pcmm/service.py",
+        "blackchpok_ide/pcmm/store.py",
+        "blackchpok_ide/power.py",
+        "blackchpok_ide/settings_dialog.py",
+        "blackchpok_ide/tool_protocol.py",
+        "docs/PROJECT_STATUS.md",
+        "docs/project_state.json",
+        "tests/test_context_policy.py",
+        "tests/test_pcmm_durability.py"
+      ],
+      "note": "Dream local/online and dictionary compression through b491155; fixed archive-prefix regression; exact-head CI and physical acceptance pending. Online mode defaults off; only allowlisted public release metadata, no model retraining."
     }
   ],
   "coordination": {
-    "expected_ref": "226ada6f64f3831fbc4b534426544f0ae3e9500e",
+    "expected_ref": "5a7dbbefb13eef0a225f7101b51a4608c0bd26a2",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
       "schema_version": 2,
       "team_id": "blackchpok-maxdev-v1",
-      "state": "enabled",
+      "state": "disabled",
       "owner_request_date": "2026-12-12",
       "verified_active_task_limit": 10,
-      "configured_active_tasks": 10,
+      "configured_active_tasks": 0,
       "coordinator": {
         "owner": "blackchpok-maxdev-v1/coordinator",
         "schedule_title": "BlackChpok — інтеграція",
@@ -3109,7 +6987,7 @@
         "branch": "automation/agent-runtime",
         "target_branch": "integration/design-and-blockchain"
       },
-      "cadence": "hourly; scheduling does not establish execution or prevent overlap",
+      "cadence": "Historical team registry retained; parallel scheduled branch work disabled by owner direction. Scheduler state not verified by this record.",
       "timezone": "Europe/Kiev",
       "requested_implementation_model": "gpt-6.3-astra preferred; available scheduled model may implement directly",
       "model_binding": "Scheduler does not expose a confirmed model pin. Prefer confirmed GPT-6.3 Astra when model selection/delegation exists; otherwise perform the authorized implementation directly using the available background model. Missing selector/delegation or an unreported model name alone must not pause development. Report actual or unconfirmed identity honestly.",
@@ -3512,18 +7390,46 @@
   },
   "production_authorization": {
     "status": "not_granted",
-    "note": "No production activation, migration, live rewards/transfers or main merge is granted by this progress record."
+    "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
-    "observed_at": "2026-12-13T08:43:49+00:00",
-    "successful_jobs": 13,
+    "subject_sha": "18aa7dcb3e2cb684e91be16cd2b8845210262a1d",
+    "observed_at": "2026-12-17T22:44:49Z",
+    "successful_jobs": 8,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
-    "pending_jobs": 0,
+    "pending_jobs": 1,
     "evidence_ids": [
-      "ci-pr30-merge"
+      "ci-point-baseline-18aa7dc",
+      "ci-point-full-18aa7dc"
     ],
-    "note": "This records PR #30 integration. Check new long-chat candidate CI separately."
-  }
+    "note": "Agent runtime run 50173306704: eight successful, macOS Point Edit queued. New optimized code f4b477f run 50176029656 pending; local exact core tests passed separately."
+  },
+  "rolling_component": {
+    "id": "workspace-authoritative-settings",
+    "base": "12f465952ab479c1a34549c0348a0bd17bf8b953",
+    "source": "21c336cb035f488a3658c2d104290040f597faf0",
+    "commits": [
+      "02f3b65771822571e99e8c041333c700c3879331"
+    ],
+    "candidate": "2b5f243169ad5fe86fb5e941bce64a957f2ef5bb",
+    "tree": "08744a08e3cb9feb33aa03d757b534ebec939d29",
+    "paths": [
+      "blackchpok_ide/main_window.py",
+      "tests/test_project_results.py",
+      "tests/test_workspace_binding.py",
+      "tests/test_workspace_dock.py"
+    ],
+    "scope": "Authoritative settings workspace in IDE event and preview handlers; independent of later chat and Chain features. Acceptance pending."
+  },
+  "rust_puzzles": [
+    {
+      "id": "point-edit",
+      "source_path": "blackchpok_ide/point_edit.py",
+      "source_sha": "f4b477f4619433736c92ddfb7a78d7e84e7ef3e3",
+      "source_blob": "7c731fdfeda755ad4c28a27c3b6a04a67b1aa720",
+      "status": "candidate",
+      "baseline_benchmark_id": "point-performance-baseline-f4b477f"
+    }
+  ]
 }

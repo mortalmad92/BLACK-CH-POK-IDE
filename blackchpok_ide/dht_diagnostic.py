@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: NET-01 support headless scheduling hosts while fencing destroyed real Tk widgets.
 """Read-only Mainline DHT diagnostics shared by the IDE's Tk controls."""
 from __future__ import annotations
 
@@ -36,11 +38,19 @@ def check_dht(host: tk.Misc, status: tk.Label) -> None:
             return
 
     def poll() -> None:
-        if status._dht_worker is not worker:
-            return
-        if not status.winfo_exists():
+        try:
+            exists=getattr(host,"winfo_exists",None)
+            if (callable(exists) and not exists()) or not status.winfo_exists():
+                stopped.set()
+                return
+            if getattr(status, "_dht_worker", None) is not worker:
+                stopped.set()
+                return
+            update_status()
+        except tk.TclError:
             stopped.set()
-            return
+
+    def update_status() -> None:
         if cancelled():
             stopped.set()
             status.configure(text=i18n.tr("dht.timeout"), fg=theme.WARN)
@@ -61,6 +71,11 @@ def check_dht(host: tk.Misc, status: tk.Label) -> None:
     try:
         worker.start()
     except RuntimeError:
+        _worker = None
+        stopped.set()
         status.configure(text=i18n.tr("dht.error"), fg=theme.ERROR)
         return
-    host.after(75, poll)
+    try:
+        host.after(75, poll)
+    except tk.TclError:
+        stopped.set()

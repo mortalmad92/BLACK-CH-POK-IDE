@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: CHAIN-01 NET-02 bounded HTTP input and safe refusal of read-only POST bodies.
 """Bounded local HTTP transport shared by standalone chain server modes."""
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ class _RequestInput(io.RawIOBase):
         super().__init__()
         self.server = server
         self.request = request
+        self.received = 0
 
     def readable(self):
         return True
@@ -30,7 +33,12 @@ class _RequestInput(io.RawIOBase):
                 remaining = self.server.remaining(self.request)
                 self.request.settimeout(min(0.15, remaining))
                 try:
-                    return self.request.recv_into(buffer)
+                    count = self.request.recv_into(buffer)
+                    self.received += count
+                    # Bound aggregate input, not only individual HTTP lines.
+                    if self.received > 65536 + chain_control.MAX_BODY:
+                        raise OSError("Local request size exceeded")
+                    return count
                 except TimeoutError:
                     continue
         finally:
@@ -114,7 +122,29 @@ class LocalChainHTTPServer(ThreadingHTTPServer):
             self._slots.release()
 
 
-def control_response(handler, control, provider):
+def discard_refused_body(handler):
+    """Consume only an unambiguous bounded body, never decode or dispatch it.
+
+    Closing a socket with unread input may reset the peer before it receives
+    the refusal (observed on Windows). Invalid framing remains untrusted; do
+    not drain arbitrary streams. The server's existing input deadline applies.
+    """
+    handler.close_connection = True
+    lengths = handler.headers.get_all("Content-Length", [])
+    if (handler.headers.get_all("Transfer-Encoding", []) or len(lengths) != 1
+            or not lengths[0].isascii() or not lengths[0].isdigit()
+            or len(lengths[0]) > 6):
+        return
+    length = int(lengths[0])
+    if length > chain_control.MAX_BODY:
+        return
+    if len(handler.rfile.read(length)) != length:
+        raise ValueError("Incomplete refused body")
+    if isinstance(handler.server, LocalChainHTTPServer) and not handler.server.admit(handler.request):
+        raise TimeoutError("Refused request input expired")
+
+
+def control_response(handler, control, provider, *, transfer_provider=None, receipt_provider=None):
     """Accept a single length-delimited JSON control request, no chunking."""
     if control is None:
         raise PermissionError("Authenticated control unavailable.")
@@ -133,4 +163,7 @@ def control_response(handler, control, provider):
         raise ValueError("Incomplete control request.")
     if isinstance(handler.server, LocalChainHTTPServer) and not handler.server.admit(handler.request):
         raise TimeoutError("Control input expired.")
-    return control.respond(chain_control.decode(raw), provider)
+    request=chain_control.decode(raw)
+    if transfer_provider is None and receipt_provider is None:
+        return control.respond(request, provider)
+    return control.respond(request, provider, transfer_provider=transfer_provider, receipt_provider=receipt_provider)

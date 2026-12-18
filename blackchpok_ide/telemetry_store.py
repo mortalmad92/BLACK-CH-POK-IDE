@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 IDE-05 use verified bounded telemetry key read; retain DPAPI and no regeneration over history.
 """Independent local TPS integrity-key lifecycle, not a wallet credential.
 
 Never use chain paths, cloud vaults, native wallet enrollment or real rewards.
@@ -14,6 +16,7 @@ import os
 from pathlib import Path
 import secrets
 import stat
+import tempfile
 
 from .wallet_process_lock import WalletProcessLockError, wallet_process_lock
 
@@ -25,7 +28,8 @@ _KEY = "integrity.key"
 
 def _private(info, *, directory=False):
     expected = stat.S_ISDIR if directory else stat.S_ISREG
-    if not expected(info.st_mode) or (not directory and info.st_nlink != 1):
+    if (not expected(info.st_mode) or (not directory and info.st_nlink != 1)
+            or getattr(info, "st_file_attributes", 0) & 0x400):
         raise OSError("Invalid telemetry storage type")
     if os.name == "posix":
         if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
@@ -62,28 +66,39 @@ def _decode(raw):
 
 def _load_or_create(directory: Path) -> bytes:
     path = directory / _KEY
-    flags = (getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-             | getattr(os, "O_NOINHERIT", 0))
     if os.path.lexists(path):
-        _private(path.lstat())
-        fd = os.open(path, os.O_RDONLY | flags)
-        with os.fdopen(fd, "rb") as stream:
-            _private(os.fstat(stream.fileno()))
-            raw = stream.read(8193)
-        if len(raw) > 8192:
-            raise ValueError("Telemetry key too large")
+        from .skill_security import read_bounded_bytes
+        before=path.lstat()
+        _private(before)
+        raw=read_bounded_bytes(path,directory,limit=8192)
+        after=path.lstat()
+        _private(after)
+        if (before.st_dev,before.st_ino,before.st_mtime_ns,before.st_size)!=(after.st_dev,after.st_ino,after.st_mtime_ns,after.st_size):
+            raise PermissionError("Telemetry key changed")
         return _decode(raw)
     # Never generate a replacement key if authenticated history exists.
     if os.path.lexists(directory / _RECORD):
         raise ValueError("Existing telemetry has no integrity key")
     key = secrets.token_bytes(32)
     raw = _encode(key)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | flags, 0o600)
-    with os.fdopen(fd, "wb") as stream:
-        _private(os.fstat(stream.fileno()))
-        stream.write(raw)
-        stream.flush()
-        os.fsync(stream.fileno())
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".integrity-",
+                                         delete=False) as stream:
+            temporary = Path(stream.name)
+            _private(os.fstat(stream.fileno()))
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        # A crash before publication cannot leave a partial canonical key.
+        # Never overwrite another key, including on unsupported filesystems.
+        os.link(temporary, path)
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                LOG.warning("Local TPS temporary key cleanup unavailable")
     return key
 
 

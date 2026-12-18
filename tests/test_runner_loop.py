@@ -51,7 +51,7 @@ class RunnerLoopTests(unittest.TestCase):
         runner._syntax_repairs = 0
         runner._evidence_retry_used = False
         runner._schemas_dirty = False
-        names = {"write_file", "read_file", "list_dir"}
+        names = {"write_file", "edit_file", "read_file", "list_dir"}
         schemas = [item for item in TOOL_SCHEMAS if item["function"]["name"] in names]
         runner._specs = tool_specs.specs_for_schemas(schemas)
         runner.tool_schemas = Mock(return_value=schemas)
@@ -116,7 +116,7 @@ class RunnerLoopTests(unittest.TestCase):
         self.run_script(
             ChatResult("", [call("bad", "write_file", path="main.py", content="def bad(\n")],
                        finish_reason="tool_calls"),
-            ChatResult("", [call("fix", "write_file", path="main.py", content="def good():\n    pass\n")],
+            ChatResult("", [call("fix", "edit_file", path="main.py", old_string="def bad(", new_string="def good():\n    pass")],
                        finish_reason="tool_calls"),
             ChatResult("Repaired the file.", [], finish_reason="stop"))
         self.assertEqual(self.runner._error, "")
@@ -145,8 +145,9 @@ class RunnerLoopTests(unittest.TestCase):
                                 content="function calculate() { } catch(e) {}\n")],
                        finish_reason="tool_calls"),
             ChatResult("Done.", [], finish_reason="stop"),
-            ChatResult("", [call("fix", "write_file", path="main.js",
-                                content="function calculate() { return 1; }\n")],
+            ChatResult("", [call("fix", "edit_file", path="main.js",
+                                old_string="function calculate() { } catch(e) {}",
+                                new_string="function calculate() { return 1; }")],
                        finish_reason="tool_calls"),
             ChatResult("Repaired.", [], finish_reason="stop"))
         self.assertEqual(self.runner._error, "")
@@ -209,7 +210,7 @@ class RunnerLoopTests(unittest.TestCase):
             ChatResult("", [call("read", "read_file", path="main.py")],
                        finish_reason="tool_calls"),
             ChatResult("2", [], finish_reason="stop"),
-            ChatResult("", [call("fix", "write_file", path="main.py", content="value = 2\n")],
+            ChatResult("", [call("fix", "edit_file", path="main.py", old_string="value = 1", new_string="value = 2")],
                        finish_reason="tool_calls"),
             ChatResult("Fixed.", [], finish_reason="stop"))
         self.assertTrue(self.runner._evidence_retry_used)
@@ -317,6 +318,29 @@ class RunnerLoopTests(unittest.TestCase):
         self.assertEqual(len(self.runner._observations), 1)
         self.assertEqual([m["tool_call_id"] for m in self.runner.session.messages
                           if m["role"] == "tool"], ["good"])
+
+    def test_invalid_native_call_recovers_once_and_does_not_dispatch_bad_batch(self):
+        self.require_file()
+        self.run_script(
+            ChatResult("", [call("invalid", "write_file", path="bad.py", content="pass")],
+                       finish_reason="invalid_tool_call"),
+            ChatResult("", [call("good", "write_file", path="main.py", content="pass\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("Created main.py.", [], finish_reason="stop"))
+        self.assertFalse((self.runner.workspace / "bad.py").exists())
+        self.assertEqual((self.runner.workspace / "main.py").read_text().strip(), "pass")
+        self.assertEqual(self.runner.lifecycle.model_steps, 3)
+        self.assertEqual(len(self.runner._observations), 1)
+        self.assertEqual(self.runner._error, "")
+
+    def test_invalid_native_call_recovery_is_bounded(self):
+        result = ChatResult("", [call("bad", "write_file", path="main.py", content="pass")],
+                            finish_reason="invalid_tool_call")
+        self.run_script(result, result)
+        self.assertEqual(self.runner._ask.call_count, 2)
+        self.assertFalse((self.runner.workspace / "main.py").exists())
+        self.assertTrue(self.runner._error)
+        self.assertEqual(self.runner._observations, [])
 
     def test_safety_stop_never_retries(self):
         self.run_script(ChatResult("", [

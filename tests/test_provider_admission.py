@@ -52,6 +52,8 @@ class ProviderAdmissionTests(unittest.TestCase):
         self.assertTrue(self.gate.finish_local(ticket))
         self.assertIsNone(self.gate.try_remote(64))
         self.now += 2.0
+        self.assertIsNone(self.gate.try_remote(64))
+        self.gate.set_spare_capacity(True)
         self.assertIsNotNone(self.gate.try_remote(64))
 
     def test_multiple_local_tickets_and_stale_completion(self):
@@ -65,6 +67,7 @@ class ProviderAdmissionTests(unittest.TestCase):
         self.assertIsNone(self.gate.try_remote(64))
         self.assertTrue(self.gate.finish_local(second))
         self.now += 2
+        self.gate.set_spare_capacity(True)
         old = self.gate.try_remote(64)
         self.assertTrue(self.gate.finish_remote(old))
         new = self.gate.try_remote(64)
@@ -131,6 +134,59 @@ class ProviderAdmissionTests(unittest.TestCase):
         self.assertFalse(self.gate.local_ready(ticket))
         self.assertFalse(self.gate.complete_remote(new))
         self.assertTrue(self.gate.local_ready(ticket))
+
+    def test_reenable_requires_fresh_observation_without_releasing_backend(self):
+        self.enable()
+        lease = self.gate.try_remote(64)
+        self.gate.configure(enabled=False, cancellation_verified=True)
+        self.assertTrue(lease.stop_requested)
+        self.gate.configure(enabled=True, cancellation_verified=True)
+        self.assertFalse(self.gate.capacity_current())
+        self.assertTrue(self.gate.finish_remote(lease))
+        self.assertIsNone(self.gate.try_remote(64))
+        self.gate.set_spare_capacity(True)
+        self.assertIsNotNone(self.gate.try_remote(64))
+
+    def test_observation_during_disabled_policy_cannot_enable_sharing(self):
+        self.enable()
+        self.gate.configure(enabled=False,cancellation_verified=True)
+        self.gate.set_spare_capacity(True)
+        self.gate.configure(enabled=True,cancellation_verified=True)
+        self.assertIsNone(self.gate.try_remote(64))
+        self.gate.set_spare_capacity(True)
+        self.assertIsNotNone(self.gate.try_remote(64))
+
+    def test_stale_epoch_does_not_revive_capacity(self):
+        self.enable()
+        epoch=self.gate.observation_epoch()
+        self.gate.configure(enabled=False,cancellation_verified=True)
+        self.gate.configure(enabled=True,cancellation_verified=True)
+        self.assertFalse(self.gate.set_spare_capacity(True,observation_epoch=epoch))
+        self.assertIsNone(self.gate.try_remote(64))
+        self.assertTrue(self.gate.set_spare_capacity(
+            True,observation_epoch=self.gate.observation_epoch()))
+        self.assertIsNotNone(self.gate.try_remote(64))
+
+    def test_owner_activity_invalidates_pre_and_inflight_observation(self):
+        self.enable()
+        before=self.gate.observation_epoch()
+        first=self.gate.request_local()
+        second=self.gate.request_local()
+        during=self.gate.observation_epoch()
+        self.assertTrue(self.gate.owner_active())
+        self.assertFalse(self.gate.set_spare_capacity(True,observation_epoch=before))
+        self.assertFalse(self.gate.set_spare_capacity(True,observation_epoch=during))
+        self.assertFalse(self.gate.capacity_current())
+        self.gate.finish_local(first)
+        self.assertTrue(self.gate.owner_active())
+        self.gate.finish_local(second)
+        self.assertFalse(self.gate.owner_active())
+        self.now+=2
+        self.assertFalse(self.gate.set_spare_capacity(True,observation_epoch=during))
+        self.assertIsNone(self.gate.try_remote(64))
+        self.assertTrue(self.gate.set_spare_capacity(
+            True,observation_epoch=self.gate.observation_epoch()))
+        self.assertIsNotNone(self.gate.try_remote(64))
 
     def test_invalid_config_rejected(self):
         for kwargs in ({"token_cap": True}, {"token_cap": 1025},
@@ -208,6 +264,20 @@ class CandidateCompletionTests(unittest.TestCase):
         self.assertTrue(self.executor._stopping.is_set())
         self.assertEqual((outcome.status, outcome.output), ("canceled", b""))
         self.assertIsNotNone(self.gate.try_remote(64))
+
+    def test_final_policy_can_read_state_without_deadlock(self):
+        observed = []
+        def read_state():
+            observed.append(self.executor.state(self.request.digest))
+        # A daemon thread prevents a regressed lock from hanging the suite.
+        outcomes = []
+        thread = threading.Thread(target=lambda: outcomes.append(
+            self.run_candidate(read_state)), daemon=True)
+        thread.start()
+        thread.join(2)
+        self.assertFalse(thread.is_alive(), "Final policy callback deadlocked")
+        self.assertEqual(observed, ["running"])
+        self.assertEqual(outcomes[0].status, "completed")
 
     def test_backend_exception_requires_confirmed_release(self):
         def execute(request, should_stop):
@@ -325,6 +395,83 @@ class CapacityMonitorTests(unittest.TestCase):
         self.assertEqual(self.observe()["reason"], "idle_grace")
         self.now += 1
         self.assertTrue(self.observe()["available"])
+
+    def test_backwards_sample_clock_does_not_publish_capacity(self):
+        self.idle()
+        lease = self.gate.try_remote(64)
+        def rollback():
+            self.now -= 1
+            return self.reading
+        self.monitor.sample = rollback
+        self.assertEqual(self.observe(),
+                         {"available":False,"reason":"observation_unavailable"})
+        self.assertTrue(lease.stop_requested)
+
+    def test_overlapping_samples_do_not_count_as_idle_streak(self):
+        self.monitor._observe_lock.acquire()
+        try:
+            self.monitor._observe()
+            self.assertEqual(self.monitor.snapshot()["reason"],"not_started")
+        finally:
+            self.monitor._observe_lock.release()
+        self.assertEqual(self.observe()["reason"],"idle_grace")
+
+    def test_clock_exception_during_snapshot_revokes_capacity(self):
+        self.idle()
+        lease = self.gate.try_remote(64)
+        with patch("blackchpok_ide.codemesh_capacity.monotonic",side_effect=RuntimeError("clock")):
+            self.assertEqual(self.monitor.snapshot(),
+                {"available":False,"reason":"observation_unavailable"})
+        self.assertTrue(lease.stop_requested)
+
+    def test_clock_exception_during_observation_denies_capacity(self):
+        self.idle()
+        lease = self.gate.try_remote(64)
+        with patch("blackchpok_ide.codemesh_capacity.monotonic",side_effect=RuntimeError("clock")):
+            self.monitor._observe()
+            self.assertEqual(self.monitor.snapshot(),
+                {"available":False,"reason":"observation_unavailable"})
+        self.assertTrue(lease.stop_requested)
+
+    def test_cpu_sampler_measures_real_interval_without_constructor_prime(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.codemesh_capacity import CpuSampler
+        fake=Mock()
+        fake.cpu_percent.return_value=12.5
+        fake.virtual_memory.return_value=SimpleNamespace(available=1024**3)
+        with patch.dict("sys.modules",{"psutil":fake}):
+            sampler=CpuSampler()
+            fake.cpu_percent.assert_not_called()
+            self.assertEqual(sampler(),(12.5,1024))
+            fake.cpu_percent.assert_called_once_with(interval=0.1)
+
+    def test_sample_crossing_policy_transition_is_not_reused(self):
+        self.idle()
+        def changed_policy():
+            self.gate.configure(enabled=False,cancellation_verified=True)
+            self.gate.configure(enabled=True,cancellation_verified=True)
+            return self.reading
+        self.monitor.sample=changed_policy
+        self.assertEqual(self.observe(),
+                         {"available":False,"reason":"observation_unavailable"})
+        self.assertIsNone(self.gate.try_remote(64))
+        self.monitor.sample=lambda:self.reading
+        self.now+=1
+        self.assertEqual(self.observe()["reason"],"idle_grace")
+        self.now+=1
+        self.assertTrue(self.observe()["available"])
+
+    def test_gate_owner_tickets_override_idle_sampler_and_reset_streak(self):
+        self.idle()
+        ticket=self.gate.request_local()
+        self.assertEqual(self.observe()["reason"],"owner_busy")
+        self.assertIsNone(self.gate.try_remote(64))
+        self.gate.finish_local(ticket)
+        self.assertEqual(self.observe()["reason"],"idle_grace")
+        self.now+=1
+        self.assertTrue(self.observe()["available"])
+        self.assertIsNotNone(self.gate.try_remote(64))
 
     def test_owner_busy_invalid_observation_and_stop_fail_closed(self):
         self.idle()

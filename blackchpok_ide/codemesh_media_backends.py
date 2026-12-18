@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-19 validate native vision replies and close temporary converted images.
 """Provider-side model adapters for typed multimodal jobs.
 
 No model downloads, cloud fallback, arbitrary workflows or tool execution.
@@ -59,7 +61,7 @@ def validate_inputs(request,prompt,images):
 
 def validate_output(request,output):
     """Structural checks only; visual rubric and final PoQ remain separate."""
-    if type(output) is not MediaOutput or output.request!=request.digest:
+    if type(request) is not MediaRequest or type(output) is not MediaOutput or output.request!=request.digest:
         raise ValueError("Result request mismatch")
     task=request.task
     if task.modality in IMAGE_OUTPUT:
@@ -94,7 +96,7 @@ class VisionAdapter:
         self.max_tokens=integer(max_tokens,1,128)
 
     def run(self,request,prompt,images,stop):
-        if request.capability!=self.capability or stop():
+        if type(request) is not MediaRequest or request.capability!=self.capability or stop():
             raise MediaCanceled("Vision request not available")
         text=validate_inputs(request,prompt,images)
         content=[{"type":"text","text":text}]
@@ -107,13 +109,25 @@ class VisionAdapter:
         reply=self.generate(messages,self.max_tokens,stop)
         if stop():
             raise MediaCanceled("Vision canceled")
+        if type(reply) is not dict or type(reply.get("usage",{})) is not dict:
+            raise ValueError("Invalid vision response")
         if reply.get("usage",{}).get("timed_out"):
             raise ValueError("Vision inference timed out")
-        choice=reply["choices"][0]
-        message=choice["message"]
+        choices=reply.get("choices")
+        if type(choices) is not list or len(choices)!=1 or type(choices[0]) is not dict:
+            raise ValueError("Expected one vision response")
+        choice=choices[0]
+        message=choice.get("message")
+        if type(message) is not dict:
+            raise ValueError("Invalid vision message")
         if choice.get("finish_reason")!="stop" or message.get("tool_calls") or type(message.get("content")) is not str:
             raise ValueError("Incomplete or unsupported vision response")
-        return validate_output(request,MediaOutput(request.digest,text=message["content"].encode("utf-8")))
+        if len(message["content"])>request.task.max_output_bytes:
+            raise ValueError("Vision output exceeds byte budget")
+        output=validate_output(request,MediaOutput(request.digest,text=message["content"].encode("utf-8")))
+        if stop():
+            raise MediaCanceled("Vision canceled during validation")
+        return output
 
 
 class PipelineAdapter:
@@ -132,7 +146,7 @@ class PipelineAdapter:
         self.capability,self.pipeline,self.synchronize=capability,pipeline,synchronize
 
     def run(self,request,prompt,images,stop):
-        if request.capability!=self.capability or stop():
+        if type(request) is not MediaRequest or request.capability!=self.capability or stop():
             raise MediaCanceled("Image request not available")
         text=validate_inputs(request,prompt,images)
         task=request.task
@@ -171,7 +185,8 @@ class PipelineAdapter:
                 from PIL import Image
                 # Rebuild from pixel data to avoid propagating metadata.
                 mode="RGBA" if image.mode=="RGBA" else "RGB"
-                clean=Image.frombytes(mode,image.size,image.convert(mode).tobytes())
+                with image.convert(mode) as converted:
+                    clean=Image.frombytes(mode,image.size,converted.tobytes())
                 try:
                     with BytesIO() as buffer:
                         clean.save(buffer,format="PNG")
@@ -206,3 +221,112 @@ def native_vision_adapter(capability,model,*,max_tokens=128,timeout=30):
         return bridge.chat(messages,model=model,tools=None,max_tokens=tokens,
                            should_stop=stop,timeout=timeout,require_loaded=True)
     return VisionAdapter(capability,generate,max_tokens=max_tokens)
+
+@dataclass(frozen=True)
+class VideoCandidate:
+    """Bounded ordered PNG frames, not an encoded movie or an accepted result."""
+    task: str
+    fps: int
+    frames: tuple[bytes, ...]
+
+    def __post_init__(self):
+        from .codemesh_media_protocol import MAX_VIDEO_FRAMES, MAX_VIDEO_BYTES
+        digest_value(self.task)
+        integer(self.fps, 1, 60)
+        if (type(self.frames) is not tuple or not 2 <= len(self.frames) <= MAX_VIDEO_FRAMES
+                or any(type(frame) is not bytes or not frame for frame in self.frames)
+                or sum(map(len, self.frames)) > MAX_VIDEO_BYTES):
+            raise ValueError("Invalid bounded video candidate")
+
+    @property
+    def digest(self):
+        return commitment("local-video-candidate-v1", [self.task, self.fps,
+            [sha256(frame).hexdigest() for frame in self.frames]])
+
+
+class VideoPipelineAdapter:
+    """Explicitly enrolled local PIL-frame pipeline; never downloads or dispatches.
+
+    The host must already own a measured runtime/resource reservation.
+    A pipeline wrapper must return one clip of PIL images in result.frames.
+    This intentionally does not claim support for arbitrary model APIs, codecs,
+    remote service admission, or cancellation of a hung native call.
+    """
+    def __init__(self, model, adapter, pipeline, synchronize):
+        digest_value(model)
+        digest_value(adapter)
+        if not callable(pipeline) or not callable(synchronize):
+            raise ValueError("Explicit preloaded video backend required")
+        self.model, self.adapter = model, adapter
+        self.pipeline, self.synchronize = pipeline, synchronize
+
+    def run(self, task, prompt, reference, stop):
+        from .codemesh_media_protocol import VideoTask
+        from PIL import Image
+        if (type(task) is not VideoTask or task.model != self.model
+                or task.adapter != self.adapter or not callable(stop)):
+            raise ValueError("Video backend/task mismatch")
+        if stop():
+            raise MediaCanceled("Video canceled")
+        if (type(prompt) is not bytes or not 1 <= len(prompt) <= 65536
+                or sha256(prompt).hexdigest() != task.prompt_digest):
+            raise ValueError("Video prompt differs from frozen contract")
+        text = prompt.decode("utf-8", errors="strict")
+        if task.reference is None:
+            if reference is not None:
+                raise ValueError("Unexpected reference image")
+        else:
+            if type(reference) is not bytes or len(reference) != task.reference.size:
+                raise ValueError("Reference differs from contract")
+            decode_png_worker(reference, task.reference)
+
+        def on_step(_pipeline, _step, _timestep, kwargs):
+            if stop():
+                raise MediaCanceled("Video generation canceled")
+            return kwargs
+
+        source = None
+        try:
+            params = dict(prompt=text, width=task.width, height=task.height,
+                          num_frames=task.frames, num_inference_steps=task.steps,
+                          output_type="pil", callback_on_step_end=on_step)
+            if reference is not None:
+                with Image.open(BytesIO(reference), formats=("PNG",)) as image:
+                    source = image.convert("RGB")
+                params["image"] = source
+            if stop():
+                raise MediaCanceled("Video canceled")
+            result = self.pipeline(**params)
+            self.synchronize()
+            if stop():
+                raise MediaCanceled("Video canceled")
+            clips = getattr(result, "frames", None)
+            if (type(clips) not in (tuple, list) or len(clips) != 1
+                    or type(clips[0]) not in (tuple, list) or len(clips[0]) != task.frames):
+                raise ValueError("Unexpected video frame count")
+            outputs, total = [], 0
+            for frame in clips[0]:
+                if stop():
+                    raise MediaCanceled("Video encoding canceled")
+                if not isinstance(frame, Image.Image) or frame.size != (task.width, task.height):
+                    raise ValueError("Unexpected video frame geometry")
+                with frame.convert("RGB") as converted:
+                    with Image.frombytes("RGB", converted.size, converted.tobytes()) as clean:
+                        with BytesIO() as buffer:
+                            clean.save(buffer, format="PNG")
+                            body = buffer.getvalue()
+                total += len(body)
+                if total > task.max_output_bytes:
+                    raise ValueError("Video output byte budget exceeded")
+                ref = inspect_png(body)
+                if (ref.width, ref.height) != (task.width, task.height):
+                    raise ValueError("Invalid encoded video frame")
+                outputs.append(body)
+            if stop():
+                raise MediaCanceled("Video canceled")
+            return VideoCandidate(task.digest, task.fps, tuple(outputs))
+        finally:
+            if source is not None:
+                source.close()
+            self.synchronize()
+

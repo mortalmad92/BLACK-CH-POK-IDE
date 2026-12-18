@@ -105,6 +105,7 @@ class StageStrip(tk.Frame):
         self._studio_button=ttk.Button(flow,textvariable=self._studio_caption(),command=self._open_studio)
         self._studio_button.grid(row=0,column=1,padx=(8,0))
         self._studio_button.configure(state="disabled")
+        self._studio_button.grid_remove()
         self.list_host = tk.Frame(self, bg=theme.BG_CARD)
         self.list_host.grid(row=3, column=0, sticky="ew", padx=12, pady=(2, 8))
         self._show_details(self._expanded)
@@ -125,6 +126,8 @@ class StageStrip(tk.Frame):
     def set_studio_command(self,command):
         self.on_studio=command
         self._studio_button.configure(state="normal" if callable(command) else "disabled")
+        # Legacy callers cannot reintroduce a separate Studio control.
+        self._studio_button.grid_remove()
 
     def _open_studio(self):
         if self.on_studio is not None:

@@ -1,3 +1,7 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02 completion identity and durable acceptance, preserve uncertainty on failed persistence.
+# Pass 42: report actual stop/resume persistence and fence automatic retry chat scope.
+# Remaining: full asynchronous lifecycle and runner retry integration, real local model acceptance.
 """Виконавець плану: веде чергу крок за кроком реальними діями агента.
 
 Це «диригент» між трьома речами, які вже є в проєкті:
@@ -92,7 +96,7 @@ class TaskValidator:
             problem = str(self.goal_checker(task) or "").strip()
         except Exception:                            # noqa: BLE001
             LOG.debug("Перевірка мети кроку впала", exc_info=True)
-            return result
+            return ValidationResult(False,"Перевірка мети недоступна")
         if problem:
             return ValidationResult(False, "мету кроку не досягнуто: " + problem)
         return result
@@ -250,20 +254,21 @@ class TaskValidator:
         """Які з переданих шляхів справді існують у проєкті."""
         if root is None:
             return []
-        base = Path(root)
-        result: list[str] = []
+        try:
+            base=Path(root).resolve(strict=True)
+        except (OSError,ValueError,RuntimeError):
+            return []
+        result:list[str]=[]
         for raw in paths:
             clean = str(raw or "").strip().strip("\"'")
             if not clean:
                 continue
-            candidates = [base / clean, base / Path(clean).name]
-            for candidate in candidates:
-                try:
-                    if candidate.exists() and candidate.is_file():
-                        result.append(str(candidate))
-                        break
-                except OSError:
-                    continue
+            try:
+                candidate=(base/clean).resolve(strict=True)
+                if candidate.is_relative_to(base) and candidate.is_file():
+                    result.append(str(candidate))
+            except (OSError,ValueError,RuntimeError):
+                continue
         return result
 
     @staticmethod
@@ -376,7 +381,10 @@ class QueueExecutor:
             return None
         if self.busy:
             return None
-        return self.queue.next_pending(chat_id=self.chat_id())
+        chat=self.chat_id()
+        if self.chat_id_provider is not None and not chat:
+            return None
+        return self.queue.next_pending(chat_id=chat)
 
     def start_next(self) -> Optional[queue_engine.QueueTask]:
         """Узяти наступний крок і попросити агента його виконати."""
@@ -387,7 +395,11 @@ class QueueExecutor:
 
     def start(self, task: queue_engine.QueueTask) -> Optional[queue_engine.QueueTask]:
         """Почати конкретний крок (він уже обраний викликом)."""
-        if task.recovery_required and task.status != queue_engine.PENDING:
+        if self.queue.get(task.id) is not task or task.status!=queue_engine.PENDING:
+            return None
+        if self.chat_id_provider is not None and (not self.chat_id() or task.chat_id!=self.chat_id()):
+            return None
+        if self.queue.paused or self.queue.running_id or self.queue.storage_fault:
             return None
         if self.busy:
             self._notify("Агент зайнятий — дочекаюсь завершення поточного кроку.")
@@ -406,13 +418,19 @@ class QueueExecutor:
             names = ", ".join(f"{b.number:02d}" for b in blockers if b.number) or "інші"
             self._notify(f"Крок чекає на завершення: {names}.")
             return None
-        self.queue.mark_running(task.id)
-        self.queue.set_stage(task.id, queue_engine.ANALYZING,
-                             step="аналізую завдання кроку")
+        if self.queue.mark_running(task.id) is not task:
+            return None
+        if self.queue.paused:
+            task.recovery_required=True
+            self.queue.mark_paused(task.id,"Queue persistence unavailable")
+            return None
+        if not self.queue.set_stage(task.id,queue_engine.ANALYZING,step="аналізую завдання кроку") or self.queue.paused:
+            self.queue.mark_paused(task.id,"Queue dispatch not confirmed")
+            return None
         self.current_id = task.id
         self.stopped = False
         self._changed()
-        total = len([t for t in self.queue.tasks if t.number])
+        total = len([t for t in self.queue.tasks if t.number and t.chat_id==task.chat_id])
         prompt = task_planner.step_prompt(task, total=total)
         if self.on_run_step is None:
             self._release_unstarted(task)
@@ -501,7 +519,7 @@ class QueueExecutor:
         self._changed()
 
     def finish(self, ok: bool, answer: str = "", *, changed: Iterable[str] = (),
-               error: str = "") -> None:
+               error: str = "", operation_context=None) -> None:
         """Агент завершив крок: перевіряємо результат і закриваємо статус.
 
         «Готово» ставимо лише тоді, коли перевірка підтвердила результат.
@@ -514,10 +532,12 @@ class QueueExecutor:
         залежні. Тепер даємо ОДНУ повторну спробу з коригувальною
         підказкою — але лише якщо ліміт спроб не вичерпано.
         """
-        task = self.current
-        self.current_id = ""
-        if task is None:
+        task=self.current
+        if task is None or not task.active or self.queue.running_id!=task.id:
             return
+        if task.operation_scope and (operation_context is None or self.queue.operation_task(operation_context) is not task):
+            return
+        self.current_id=""
         if task.operation_scope or task.result_files:
             # Keep actual partial effects even when the turn fails. Historical
             # text and a caller's guessed filenames cannot enter this ledger.
@@ -540,15 +560,34 @@ class QueueExecutor:
         if not ok:
             self._fail(task, error or answer or "крок завершився з помилкою")
             return
-        self.queue.set_stage(task.id, queue_engine.VERIFYING,
-                             step="перевіряю результат кроку")
-        verdict = self.validator.validate(task, answer, changed=files)
+        if not self.queue.set_stage(task.id,queue_engine.VERIFYING,step="перевіряю результат кроку") or self.queue.storage_fault:
+            self.queue.mark_paused(task.id,"Verification state unavailable")
+            self._changed()
+            return
+        if task.operation_scope:
+            summary=queue_engine.sanitize_operation_summary(task.operation_summary)
+            if summary["status"]!="available" or summary["pending"] or summary["uncertain"]:
+                task.recovery_required=True
+                self.queue.mark_paused(task.id,"Operation receipts require reconciliation")
+                self._changed()
+                return
+        try:
+            verdict=self.validator.validate(task,answer,changed=files)
+        except Exception:
+            task.recovery_required=True
+            self.queue.mark_paused(task.id,"Task validation unavailable")
+            self._changed()
+            return
         task.add_history("verify", verdict.summary)
         if verdict.ok:
             if verdict.files and not task.files_changed:
                 task.files_changed = list(verdict.files)
-            self.queue.mark_done(task.id, answer)
-            self._notify(f"Крок {self._label(task)} завершено.")
+            if self.queue.mark_done(task.id,answer):
+                self._notify(f"Крок {self._label(task)} завершено.")
+            else:
+                task.recovery_required=True
+                self.queue.mark_paused(task.id,"Queue completion not confirmed")
+                self._notify("Результат потребує відновлення / Completion requires recovery")
         else:
             # Не підтверджений результат. Спершу пробуємо ОДИН раз
             # повторити з прямою підказкою — локальні моделі часто
@@ -570,13 +609,17 @@ class QueueExecutor:
         """
         if int(task.attempts or 0) >= self.max_attempts:
             return False
-        if self.on_run_step is None:
+        if self.on_run_step is None or self.queue.storage_fault or self.queue.paused or self.queue.running_id!=task.id or not task.active:
+            return False
+        if self.chat_id_provider is not None and (not self.chat_id() or task.chat_id!=self.chat_id()):
             return False
         task.attempts = int(task.attempts or 0) + 1
         task.add_history("retry", f"повтор {task.attempts} із підказкою: {reason[:120]}")
         self.current_id = task.id
-        self.queue.set_stage(task.id, queue_engine.RUNNING, step="повторюю з підказкою")
-        total = len([t for t in self.queue.tasks if t.number])
+        if not self.queue.set_stage(task.id,queue_engine.RUNNING,step="повторюю з підказкою") or self.queue.paused:
+            self._pause_uncertain_dispatch(task)
+            return True
+        total = len([t for t in self.queue.tasks if t.number and t.chat_id==task.chat_id])
         prompt = task_planner.step_prompt(task, total=total)
         prompt += (
             "\n\nThe previous attempt did not establish the required result"
@@ -586,6 +629,11 @@ class QueueExecutor:
             "read-only tools. Report the actual outcome."
         )
         self._notify(f"Крок {self._label(task)}: повторюю з підказкою.")
+        if (self.queue.storage_fault or self.queue.paused or self.queue.running_id!=task.id
+                or not task.active or self.queue.get(task.id) is not task
+                or (self.chat_id_provider is not None and task.chat_id!=self.chat_id())):
+            self._pause_uncertain_dispatch(task)
+            return True
         try:
             started = self.on_run_step(task, prompt)
         except Exception as exc:  # noqa: BLE001
@@ -608,7 +656,11 @@ class QueueExecutor:
     def _fail(self, task: queue_engine.QueueTask, message: str, *,
               prefix: str = "") -> None:
         """Єдиний шлях невдачі кроку: статус, каскад залежних, повідомлення."""
-        self.queue.mark_failed(task.id, message)
+        if not self.queue.mark_failed(task.id, message):
+            task.recovery_required = True
+            self._notify("Queue failure persistence unconfirmed / Збереження помилки не підтверджено")
+            self._changed()
+            return
         # An inconclusive recovery leaves prior effects unknown. A later
         # explicit retry can still verify them and release these dependents.
         killed = [] if task.recovery_required else self.queue.cascade_failure(task.id)
@@ -633,22 +685,31 @@ class QueueExecutor:
         self.stopped = True
         self.current_id = ""
         if task is not None:
-            self.queue.mark_paused(task.id, reason)
+            saved=self.queue.mark_paused(task.id, reason)
             self._changed()
-            return True
+            if not saved:
+                self._notify("Queue stop persistence unconfirmed / Збереження зупинки не підтверджено")
+            return saved
         if not self.queue.paused:
-            self.queue.set_paused(True)
-            self._notify("Чергу поставлено на паузу.")
+            saved=self.queue.set_paused(True)
+            self._notify("Чергу поставлено на паузу." if saved else
+                         "Queue pause persistence unconfirmed / Збереження паузи не підтверджено")
             self._changed()
-            return True
+            return saved
         return False
 
     def resume(self) -> bool:
         """Продовжити виконання після зупинки або паузи."""
+        if self.queue.storage_fault:
+            self._notify("Queue storage requires reconciliation / Потрібне відновлення черги")
+            return False
         changed = False
         self.stopped = False
         if self.queue.paused:
-            self.queue.set_paused(False)
+            if not self.queue.set_paused(False):
+                self.stopped=True
+                self._notify("Queue resume persistence unconfirmed / Збереження продовження не підтверджено")
+                return False
             changed = True
         # Призупинені кроки повертаємо в чергу: користувач натиснув
         # «Продовжити» — це і є згода виконувати їх далі.
@@ -656,9 +717,12 @@ class QueueExecutor:
         for task in self.queue.tasks:
             if self.chat_id_provider is not None and (not chat or task.chat_id != chat):
                 continue
-            if task.status == queue_engine.PAUSED:
-                self.queue.retry(task.id)
-                changed = True
+            if task.status==queue_engine.PAUSED and self.queue.retry(task.id):
+                changed=True
+        if self.queue.storage_fault:
+            self.stopped=True
+            self._notify("Queue resume persistence unconfirmed / Збереження продовження не підтверджено")
+            return False
         if changed:
             self._notify("Виконання продовжено.")
             self._changed()
@@ -668,6 +732,8 @@ class QueueExecutor:
         """Повторити конкретний невдалий крок (ліміт спроб ураховується)."""
         task = self.queue.get(task_id)
         if task is None or task.active:
+            return False
+        if self.chat_id_provider is not None and (not self.chat_id() or task.chat_id!=self.chat_id()):
             return False
         if task.attempts >= self.max_attempts:
             self._notify(
@@ -680,7 +746,10 @@ class QueueExecutor:
         return done
 
     def clear_finished(self) -> int:
-        removed = self.queue.clear_finished(self.chat_id())
+        chat=self.chat_id()
+        if self.chat_id_provider is not None and not chat:
+            return 0
+        removed=self.queue.clear_finished(chat)
         if removed:
             self.queue.renumber(chat_id=self.chat_id())
             self._changed()
@@ -689,8 +758,11 @@ class QueueExecutor:
     # ── підсумок ───────────────────────────────────────────────────────────
     def report(self, *, chat_id: str = "") -> str:
         """Підсумковий звіт по плану (Markdown для чату)."""
-        tasks = [t for t in self.queue.tasks
-                 if not chat_id or str(getattr(t, "chat_id", "") or "") == chat_id]
+        if not chat_id and self.chat_id_provider is not None:
+            chat_id=self.chat_id()
+            if not chat_id:
+                return "Чат недоступний."
+        tasks=[t for t in self.queue.tasks if not chat_id or t.chat_id==chat_id]
         if not tasks:
             return "Черга порожня — звітувати нема про що."
         progress = self.queue.progress(chat_id=chat_id)

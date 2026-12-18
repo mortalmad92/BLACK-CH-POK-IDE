@@ -1,22 +1,18 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02 SEC-01 require explicit command prefix, stop importing unused optional executable router.
 """Офлайн-роутер: виконує типові команди без моделі.
 
-Використовує ``vibe_router`` з репозиторію, якщо він поруч (той самий набір
-українських фраз, що й MCP-сервер), інакше — власні правила. Потрібен, коли
-LM Studio або Ollama не запущені.
+Використовує вбудовані правила без імпорту виконуваного коду з робочого
+проєкту. Потрібен, коли LM Studio або Ollama не запущені.
 """
 
 from __future__ import annotations
 
-import json
-import logging
 import re
 from pathlib import Path
 from typing import Any
 
 from .agent_tools import ToolRegistry
-
-LOG = logging.getLogger("blackchpok.offline")
-
 
 class OfflinePlanner:
     """Перетворює фразу українською на послідовність викликів інструментів."""
@@ -24,10 +20,12 @@ class OfflinePlanner:
     def __init__(self, workspace: Path, registry: ToolRegistry) -> None:
         self.workspace = workspace
         self.registry = registry
-        self._external = _load_external_rules()
+        self._external = None  # Compatibility: no executable external router is loaded.
 
     def plan(self, text: str) -> list[tuple[str, dict[str, Any]]]:
-        phrase = (text or "").strip()
+        if not isinstance(text,str) or len(text)>65536:
+            return []
+        phrase = text.strip()
         if not phrase:
             return []
         low = phrase.lower()
@@ -65,7 +63,8 @@ class OfflinePlanner:
 
 
 def _has(low: str, *needles: str) -> bool:
-    return any(needle in low for needle in needles)
+    return any(re.search(r"(?<!\w)" + re.escape(needle.strip()) + r"(?!\w)", low)
+               for needle in needles)
 
 
 _PATH = re.compile(
@@ -88,7 +87,7 @@ _COMMAND = re.compile(
 
 
 def _extract_command(text: str) -> str:
-    match = _COMMAND.search(text.strip())
+    match = _COMMAND.fullmatch(text.strip())
     if not match:
         return ""
     command = match.group(1).strip(" `\"'")
@@ -113,22 +112,6 @@ def _extract_needle(text: str) -> str:
     if len(needle) < 2:
         return ""
     return needle
-
-
-def _load_external_rules():
-    """Спробувати підключити vibe_router з репозиторію (необов'язково)."""
-    try:
-        import sys
-
-        repo_root = Path(__file__).resolve().parent.parent
-        if str(repo_root) not in sys.path:
-            sys.path.insert(0, str(repo_root))
-        import vibe_router  # type: ignore
-
-        return vibe_router
-    except Exception as exc:  # noqa: BLE001 - модуль необов'язковий
-        LOG.debug("vibe_router недоступний: %s", exc)
-        return None
 
 
 def describe(text: str) -> dict[str, Any]:

@@ -179,6 +179,41 @@ _STRINGS.update({
     "chat.flow.more_open": {"uk": "Ще етапів: {count} · відкрити план", "en": "More stages: {count} · open plan"},
     "chat.flow.window": {"uk": "Етапи {first}–{last} з {total}", "en": "Stages {first}–{last} of {total}"},
     "chat.flow.failed": {"uk": "Помилок: {count}", "en": "Failed: {count}"},
+    "model.catalog.alignment": {"uk": "Без цензури / змінене вирівнювання (заявлено в каталозі)", "en": "Uncensored / modified alignment (catalog claim)"},
+    "model.catalog.mature": {"uk": "18+ (позначка каталогу)", "en": "18+ (catalog label)"},
+    "editor.delta_applied": {"uk": "Зміну на диску підтверджено", "en": "Disk change observed"},
+    "setup.region_step": {"uk": "Регіон", "en": "Region"},
+    "privacy.region.eu": {"uk": "Дані: GDPR — правова підстава, мінімізація, права суб’єктів, захист і міжнародні передачі. Національні правила також застосовуються.", "en": "Data: GDPR covers lawful basis, minimization, data subject rights, security and international transfers. National rules also apply."},
+    "privacy.region.ua": {"uk": "Дані: Закон №2297-VI — мета обробки, права суб’єктів, захист та передача персональних даних.", "en": "Data: Law 2297-VI addresses processing purposes, data subject rights, safeguards and transfers."},
+    "privacy.region.gb": {"uk": "Дані: UK GDPR, Data Protection Act 2018 та зміни DUAA 2025; перевіряйте умови міжнародної передачі.", "en": "Data: UK GDPR, Data Protection Act 2018 and DUAA 2025 amendments; check international transfer conditions."},
+    "privacy.region.us": {"uk": "Дані: федеральні галузеві закони й закони штатів; зокрема CCPA/CPRA у Каліфорнії для охоплених організацій. Потрібна перевірка штату і сфери діяльності.", "en": "Data: federal sectoral and state laws, including California CCPA/CPRA for covered entities. State and activity-specific review required."},
+    "privacy.region.ca": {"uk": "Дані: PIPEDA — відповідальність, мета, згода, обмеження зберігання, захист та доступ; також провінційні правила.", "en": "Data: PIPEDA covers accountability, purpose, consent, retention limits, safeguards and access; provincial rules also matter."},
+    "privacy.region.au": {"uk": "Дані: Privacy Act та APP, зокрема APP 8 (закордонне розкриття) і APP 11 (захист). Перевіряйте сферу застосування.", "en": "Data: Privacy Act and APPs, including APP 8 (overseas disclosure) and APP 11 (security). Check applicability."},
+    "privacy.region.br": {"uk": "Дані: LGPD та Resolução ANPD 19/2024 — права суб’єктів і механізми міжнародної передачі.", "en": "Data: LGPD and ANPD Resolution 19/2024 cover data subject rights and international transfer mechanisms."},
+    "privacy.region.jp": {"uk": "Дані: APPI та правила PPC — перевіряйте мету, права суб’єктів і передачу третім особам, включно з іноземними отримувачами.", "en": "Data: APPI and PPC rules; review purpose, data subject rights and third-party disclosure including foreign recipients."},
+    "privacy.region.nz": {"uk": "Дані: Privacy Act 2020 — збір, зберігання, доступ, виправлення та закордонне розкриття (принцип 12).", "en": "Data: Privacy Act 2020 covers collection, storage, access, correction and overseas disclosure (principle 12)."},
+    "privacy.region.unknown": {"uk": "Законодавство щодо даних цього регіону ще не перевірено. Відсутність довідки не є дозволом передавати дані.", "en": "Data laws for this region have not been reviewed. Missing research does not authorize disclosure."},
+    "privacy.history.legacy": {"uk": "Історія: старий незашифрований формат. Міграція до гаманця ще не активована.", "en": "History: legacy unencrypted format. Wallet migration not activated."},
+    "privacy.history.encrypted": {"uk": "Історія: зашифровано ключем профілю гаманця.", "en": "History: encrypted with the wallet profile key."},
+    "privacy.history.pending": {"uk": "Історія: захищене збереження ще не підтверджено.", "en": "History: protected save not yet confirmed."},
+    "privacy.history.read_fault": {"uk": "Історія: потрібне відновлення або вихідний гаманець. Запис заблоковано.", "en": "History: recovery or original wallet required. Writes blocked."},
+    "privacy.history.write_blocked": {"uk": "Історія: запис не підтверджено. Перевірте доступ до гаманця та сховища.", "en": "History: save not confirmed. Check wallet and storage access."},
+    "privacy.history.unknown": {"uk": "Історія: стан захисту невідомий.", "en": "History: protection status unknown."},
+    "privacy.audit_status": {"uk": "Аудит конфіденційності не завершено. Історія чатів наразі може зберігатися незашифрованою; локальне видалення не гарантує видалення резервних чи зовнішніх копій.", "en": "Privacy audit incomplete. Chat history may currently be stored unencrypted; local deletion does not guarantee removal of backups or external copies."},
+    "privacy.export_title": {"uk": "Експорт приватних даних", "en": "Export private data"},
+    "privacy.export_warning": {"uk": "Markdown зберігається відкритим текстом і може містити приватний код або персональні дані. Переконайтеся, що місце збереження безпечне. Продовжити?", "en": "Markdown is saved as plaintext and may contain private code or personal data. Ensure the destination is safe. Continue?"},
+    "settings.residence_country": {"uk": "Країна проживання (код ISO)", "en": "Country of residence (ISO code)"},
+    "settings.residence_country_note": {"uk": "Необов’язково. Вибір країни не є юридичним дозволом.", "en": "Optional. Country selection is not legal authorization."},
+    "settings.region_law_date": {"uk": "Довідка станом на {date}. Не юридичний дозвіл; потрібна професійна перевірка.", "en": "Research snapshot as of {date}. Not legal authorization; professional review required."},
+    "settings.region_law_ua": {"uk": "Україна: КК, ст. 301 — обмеження збуту, поширення та виготовлення/зберігання з такою метою; ЦК, ст. 308 — права зображеної особи. Законопроєкт 15294 ще очікує другого читання.", "en": "Ukraine: Criminal Code art. 301 restricts distribution and production/storage for that purpose; Civil Code art. 308 protects depicted persons. Bill 15294 awaits second reading."},
+    "settings.region_law_eu": {"uk": "ЄС: AI Act, ст. 5 і 50 — обмеження інтимних матеріалів без згоди та вимоги прозорості. Директива 2024/1385; національні закони потребують окремої перевірки.", "en": "EU: AI Act arts. 5 and 50 address nonconsensual intimate material and transparency. Directive 2024/1385; national laws require separate review."},
+    "settings.region_law_gb": {"uk": "Велика Британія: в Англії та Уельсі діють ст. 66B, 66E–66F Sexual Offences Act 2003; Шотландію та Північну Ірландію потрібно перевірити окремо.", "en": "UK: Sexual Offences Act 2003 ss. 66B, 66E–66F apply in England and Wales; Scotland and Northern Ireland require separate review."},
+    "settings.region_law_us": {"uk": "США: TAKE IT DOWN Act — обмеження публікації інтимних матеріалів без згоди та вимоги видалення для охоплених платформ. Закони штатів потребують окремої перевірки.", "en": "US: TAKE IT DOWN Act addresses nonconsensual publication and removal duties for covered platforms. State laws require separate review."},
+    "settings.region_law_unknown": {"uk": "Для обраного регіону правова довідка ще не підготовлена. Це не дозвіл на генерацію або поширення.", "en": "No legal research notice for this region yet. This does not authorize generation or distribution."},
+    "settings.residence_session_only": {"uk": "Захищене сховище недоступне: країна зберігається лише до закриття IDE.", "en": "Protected storage unavailable: country is kept only until the IDE closes."},
+    "settings.residence_unset": {"uk": "Не вибрано", "en": "Not selected"},
+    "settings.mature_catalog": {"uk": "Мені є 18 років — показувати моделі з позначкою 18+", "en": "I am 18 or older — show models labeled 18+"},
+    "settings.mature_catalog_note": {"uk": "Лише показ метаданих. Не змінює дозволи агента, Guardian або політику передачі даних.", "en": "Metadata visibility only. Does not change agent permissions, Guardian or data transfer policy."},
     "chat.flow.open_studio": {"uk": "Live Studio ▸", "en": "Live Studio ▸"},
     "studio.close": {"uk": "Згорнути", "en": "Collapse"},
     "activity.outputs": {"uk": "Результати інструментів", "en": "Tool outcomes"},
@@ -197,6 +232,15 @@ _STRINGS.update({
     "activity.no.results": {"uk": "Ще немає результатів інструментів.", "en": "No tool results yet."},
     "activity.open_result": {"uk": "Переглянути результат у чаті", "en": "View result in chat"},
     "activity.result_detail": {"uk": "Результат інструмента", "en": "Tool result"},
+    "followup.stopping": {"uk": "Зупиняю агента…", "en": "Stopping the agent…"},
+    "followup.paused": {"uk": "Чергу призупинено. Щоб продовжити, вибери «Черга» → «Запустити наступний запит».", "en": "Follow-ups paused. Choose Queue → Run next follow-up to continue."},
+    "followup.enqueued": {"uk": "Запит додано в чергу. У черзі {count}.", "en": "Follow-up added. Queued requests: {count}."},
+    "followup.badge": {"uk": "Черга: {count}", "en": "Queue: {count}"},
+    "followup.title": {"uk": "Запити в черзі ({count})", "en": "Queued follow-ups ({count})"},
+    "followup.run_next": {"uk": "Запустити наступний запит", "en": "Run next follow-up"},
+    "followup.clear": {"uk": "Очистити чергу запитів", "en": "Clear queued follow-ups"},
+    "followup.empty": {"uk": "Черга запитів порожня", "en": "No queued follow-ups"},
+    "followup.tasks": {"uk": "Відкрити панель завдань →", "en": "Open task panel →"},
     "activity.back": {"uk": "До журналу", "en": "Back to log"},
     "activity.copy_result": {"uk": "Копіювати результат", "en": "Copy result"},
     "activity.result_truncated": {"uk": "Показано перші {count} символів. Кнопка копіювання містить весь отриманий результат.", "en": "Showing the first {count} characters. Copy includes the entire received result."},
@@ -264,6 +308,27 @@ _STRINGS.update({
     "studio.code_verified": {"uk": "Фрагменти перевірено. Приймання проєкту ще не підтверджено.", "en": "Pieces verified. Project acceptance remains unconfirmed."},
     "studio.code_aggregate": {"uk": "Сесія публікує лише загальні лічильники. Граф фрагментів недоступний.", "en": "This session reports totals only. The piece graph is unavailable."},
     "settings.memory_participation": {"uk": "Пам’ять: факти NEUROMESH і пошук у збереженому чаті", "en": "Memory: NEUROMESH facts and saved chat search"},
+    "settings.memory_dream": {"uk": "NEUROMESH Dream: навчання під час простою (вільний GPU, резерв CPU)", "en": "NEUROMESH Dream: idle learning (free GPU, CPU fallback)"},
+    "settings.allow_managed_libraries": {"uk": "Дозволити агенту автономно встановлювати допущені бібліотеки", "en": "Allow agent to autonomously install admitted libraries"},
+    "settings.auto_stage_analyzers": {"uk": "Автоматично завантажувати перевірені кандидати аналізаторів", "en": "Automatically download reviewed analyzer candidates"},
+    "settings.memory_dream_web": {"uk": "Dream Online: автоматично оновлювати публічні знання з інтернету", "en": "Dream Online: automatically refresh public knowledge from the internet"},
+    "chat.quick_memory": {"uk": "Пам'ять", "en": "Memory"},
+    "chat.quick_dream": {"uk": "Dream", "en": "Dream"},
+    "chat.quick_online": {"uk": "Online", "en": "Online"},
+    "chat.free_ai_idle": {"uk": "Free AI: очікує запиту локального агента", "en": "Free AI: waiting for local agent"},
+    "chat.free_ai_off": {"uk": "Free AI: вимкнено (Online)", "en": "Free AI: disabled (Online)"},
+    "chat.free_ai_rate": {"uk": "{rate} ток/с (API)", "en": "{rate} tok/s (API)"},
+    "chat.free_ai_active": {"uk": "Використовую субагента: {endpoint}", "en": "Using subagent: {endpoint}"},
+    "chat.free_ai_done": {"uk": "Субагент: {endpoint} · {seconds} с · Guardian ✓", "en": "Subagent: {endpoint} · {seconds} s · Guardian ✓"},
+    "chat.free_ai_local": {"uk": "Free AI недоступний · продовжую локально", "en": "Free AI unavailable · continuing locally"},
+    "chat.quick_learning": {"uk": "Навчання", "en": "Learning"},
+    "chat.quick_history": {"uk": "Довгий чат", "en": "Long chat"},
+    "chat.quick_on": {"uk": "ВКЛ", "en": "ON"},
+    "chat.quick_off": {"uk": "ВИКЛ", "en": "OFF"},
+    "chat.quick_paused": {"uk": "ПАУЗА", "en": "PAUSED"},
+    "chat.quick_learning_tip": {"uk": "Зберігати уроки з роботи агента в NEUROMESH", "en": "Keep lessons from agent work in NEUROMESH"},
+    "chat.quick_saved": {"uk": "Параметр агента збережено", "en": "Agent preference saved"},
+    "chat.quick_save_failed": {"uk": "Не вдалося зберегти параметр агента", "en": "Could not save agent preference"},
     "settings.long_chat": {"uk": "Нескінченний чат: хроніка й пошук давніх реплік для локальної моделі", "en": "Long chat: rolling summary and past message search for local models"},
     "studio.summary": {"uk": "{label}: {done} / {total} · Активні: {active} · Помилки: {failed}", "en": "{label}: {done} / {total} · Active: {active} · Failed: {failed}"},
     "studio.unknown_total": {"uk": "Кількість завдань недоступна", "en": "Task count unavailable"},
@@ -639,3 +704,211 @@ ttk.Notebook.add = _notebook_add
 ttk.Notebook.tab = _notebook_tab
 ttk.Treeview.heading = _tree_heading
 tk.Toplevel.__init__ = _toplevel_init
+
+
+_STRINGS.update({
+    "guardian.review_title": {"uk": "Guardian — перевірка скіла", "en": "Guardian — skill review"},
+    "guardian.review_notice": {"uk": "Перегляньте повний вміст. Статична перевірка не гарантує безпечність. Дозвіл діє лише для цього файлу та поточного сеансу IDE.", "en": "Review the complete content. Static checks do not guarantee safety. Approval is limited to this file and IDE session."},
+    "guardian.approve_session": {"uk": "Довіряти в цьому сеансі", "en": "Approve for this session"},
+    "guardian.reject": {"uk": "Відхилити", "en": "Reject"},
+    "guardian.skill_changed": {"uk": "Guardian: скіл змінено або заблоковано. Оновіть список.", "en": "Guardian: skill changed or blocked. Reload the list."},
+    "guardian.skill_not_approved": {"uk": "Guardian: скіл не дозволено. Перевірте його в панелі скілів.", "en": "Guardian: skill not approved. Review it in the Skills panel."},
+})
+
+_STRINGS.update({
+    "guardian.tool_review_title": {"uk": "Guardian — запуск власного інструмента", "en": "Guardian — custom tool execution"},
+    "guardian.tool_review_notice": {"uk": "Код та аргументи нижче буде передано ізольованому контейнеру. За відсутності налаштованого Sandbox виконання блокується.", "en": "The code and arguments below will be passed to an isolated container. Execution is blocked if the sandbox is not configured."},
+    "guardian.approve_once": {"uk": "Дозволити один запуск", "en": "Approve one execution"},
+})
+
+_STRINGS.update({
+    "guardian.blocked_bundles": {"uk": "Guardian: заблоковані пакети (до 256): {count}. Файли залишено на диску; виконання через Skills заборонено.", "en": "Guardian: blocked bundles (up to 256): {count}. Files remain on disk; use through Skills is denied."},
+})
+
+_STRINGS.update({
+    "guardian.quarantine_title": {"uk": "Guardian — переміщення заблокованого пакета", "en": "Guardian — relocate blocked bundle"},
+    "guardian.quarantine_action": {"uk": "Перемістити в карантин", "en": "Move to quarantine"},
+    "guardian.quarantine_confirm": {"uk": "Перемістити весь пакет з {path} у локальне сховище поза проєктом? Файли не видаляються. Це не системний антивірусний карантин.", "en": "Move the entire bundle from {path} into local storage outside the project? Files are not deleted. This is not OS antivirus quarantine."},
+    "guardian.quarantine_failed": {"uk": "Guardian: переміщення не підтверджено. Перевірте стан файлів; автоматичного копіювання або видалення немає.", "en": "Guardian: relocation not confirmed. Inspect file state; no automatic copying or deletion is performed."},
+    "guardian.quarantine_saved": {"uk": "Guardian: пакет переміщено до {path}. Збережено запис походження.", "en": "Guardian: bundle relocated to {path}. Origin receipt retained."},
+})
+
+_STRINGS.update({
+    "guardian.import_zip": {"uk": "Імпорт Skill ZIP", "en": "Import Skill ZIP"},
+    "guardian.import_confirm": {"uk": "Перевірити завантажений ZIP без виконання? Приймаються лише текстові Skills. Після імпорту потрібен окремий дозвіл користувача.", "en": "Inspect the downloaded ZIP without executing it? Only text-only Skills are accepted. Separate human approval is required after import."},
+    "guardian.import_blocked": {"uk": "Guardian заблокував імпорт. Архів не активовано; оригінал залишено без змін.", "en": "Guardian blocked the import. The archive was not activated; the original is unchanged."},
+    "guardian.import_done": {"uk": "Skill перевірено та імпортовано. Для використання потрібен окремий дозвіл.", "en": "Skill inspected and imported. Separate approval is required before use."},
+    "guardian.center": {"uk": "Центр безпеки Guardian", "en": "Guardian Security Center"},
+    "guardian.center_notice": {"uk": "Блокування операцій за поточний сеанс IDE (до 200 подій). Це не загальносистемний моніторинг.", "en": "Operation blocks in this IDE session (up to 200 events). This is not system-wide monitoring."},
+    "guardian.center_empty": {"uk": "Немає зареєстрованих блокувань запуску.", "en": "No recorded launch blocks."},
+    "guardian.center_refresh": {"uk": "Оновити журнал", "en": "Refresh history"},
+    "guardian.npm_install": {"uk": "Встановити перевірені npm-пакети", "en": "Install reviewed npm packages"},
+    "guardian.npm_install_confirm": {"uk": "Встановити нове дерево node_modules із зафіксованих архівів registry.npmjs.org без запуску скриптів? Закрий інші процеси, які змінюють проєкт. Наявні залежності не призначені для заміни.", "en": "Install a fresh node_modules tree from locked registry.npmjs.org archives without running scripts? Close other processes that modify the workspace. Existing dependencies are not intended to be replaced."},
+    "guardian.npm_install_running": {"uk": "Guardian: підготовка перевірених npm-пакетів.", "en": "Guardian: staging reviewed npm packages."},
+    "guardian.npm_install_done": {"uk": "Guardian: встановлено {checked}/{total} перевірених пакетів без запуску скриптів. Це не гарантія безпеки виконання.", "en": "Guardian: installed {checked}/{total} reviewed packages without running scripts. This is not a guarantee of execution safety."},
+    "guardian.npm_audit": {"uk": "Перевірити npm-архіви", "en": "Audit npm archives"},
+    "guardian.npm_audit_confirm": {"uk": "Завантажити архіви з registry.npmjs.org відповідно до lock-файлу для перевірки? Реєстр отримає запити з назвами пакетів. Встановлення та виконання не відбуватимуться.", "en": "Download locked archives from registry.npmjs.org for inspection? The registry receives package-name requests. Nothing will be installed or executed."},
+    "guardian.npm_audit_running": {"uk": "Guardian: перевірка npm-архівів виконується.", "en": "Guardian: npm archive audit running."},
+    "guardian.npm_audit_done": {"uk": "Guardian: перевірено {checked}/{total} архівів. Це не перевірка встановлених файлів і не дозвіл на встановлення.", "en": "Guardian: reviewed {checked}/{total} archives. Installed files are not verified; installation is not authorized."},
+    "guardian.npm_audit_blocked": {"uk": "Guardian: аудит не пройдено ({checked}/{total}): {reason}.", "en": "Guardian: audit not passed ({checked}/{total}): {reason}."},
+    "guardian.npm_audit_stale": {"uk": "Guardian: робочий проєкт змінився; результат попереднього аудиту не застосовано.", "en": "Guardian: workspace changed; previous audit result not applied."},
+})
+
+_STRINGS.update({
+    "guardian.npm_installed_audit": {"uk": "Звірити встановлені npm-файли", "en": "Compare installed npm files"},
+    "guardian.npm_installed_confirm": {"uk": "Завантажити зафіксовані архіви з registry.npmjs.org та порівняти їх із файлами встановлених пакетів? Реєстр отримає запити з назвами пакетів. Файли не будуть змінені, встановлені або виконані.", "en": "Fetch locked archives from registry.npmjs.org and compare them with installed package files? The registry receives package-name requests. Nothing is modified, installed or executed."},
+    "guardian.npm_installed_done": {"uk": "Guardian: звірено файли пакетів із {checked}/{total} архівів. Це разова перевірка; сторонні пакети відхиляються. Командні обгортки та запуск не сертифіковано.", "en": "Guardian: compared package files against {checked}/{total} archives. Point-in-time check; unlocked packages are rejected. Generated shims and execution are not certified."},
+})
+
+
+_STRINGS.update({
+    "computer.title": {"uk": "Керування комп’ютером", "en": "Computer Control"},
+    "computer.windows_only": {"uk": "Керування комп’ютером доступне лише у Windows.", "en": "Computer Control is available only on Windows."},
+    "computer.review": {"uk": "Guardian — підтвердити одну дію", "en": "Guardian — approve one action"},
+    "computer.intro": {"uk": "Виберіть одне вікно (у браузері — поточну активну вкладку). Лише локальна Native-модель, повний режим, окремий інтерактивний хід. Не вибирайте вікна з секретами.", "en": "Select one window (in a browser, the active tab). Native local model, full mode and a separate interactive turn only. Never select a window containing secrets."},
+    "computer.refresh": {"uk": "Оновити вікна", "en": "Refresh windows"},
+    "computer.grant": {"uk": "Дозволити вибрану ціль", "en": "Grant selected target"},
+    "computer.stop": {"uk": "Зупинити / передати керування", "en": "Stop / return control"},
+    "computer.select": {"uk": "Виберіть вікно зі списку.", "en": "Select a window from the list."},
+    "computer.grant_prompt": {"uk": "Дозволити агенту вибрану ціль на один хід (до 15 хв)? Кожне читання й дія потребують окремого підтвердження. Вміст може потрапити в локальний контекст моделі; не дозволяйте доступ до секретів.", "en": "Grant this target for one turn (up to 15 min)? Each read and action requires separate approval. Content may enter local model context; do not allow access to secrets."},
+    "computer.unavailable": {"uk": "Ціль або дозволи недоступні. Перевірте локальну Native-модель, активний чат, повний режим і доступність UI Automation.", "en": "Target or permission unavailable. Check native local model, active chat, full mode, and UI Automation availability."},
+    "computer.active": {"uk": "АКТИВНО — введіть завдання нижче", "en": "ACTIVE — enter the task below"},
+    "computer.selecting": {"uk": "Перевірка вибраної цілі…", "en": "Verifying selected target…"},
+    "computer.stopped": {"uk": "ЗУПИНЕНО — керує користувач", "en": "STOPPED — user control"},
+    "computer.revoked": {"uk": "ДОЗВІЛ ВІДКЛИКАНО — зупиніть сеанс перед новим завданням.", "en": "GRANT REVOKED — stop the session before a new task."},
+    "computer.finishing": {"uk": "Завершується вже допущена операція; нові заблоковані.", "en": "Previously admitted operation finishing; new actions blocked."},
+    "computer.journal": {"uk": "Журнал сеансу (без вмісту)", "en": "Session journal (no content)"},
+    "computer.turn_active": {"uk": "Локальне керування: лише вибрана ціль.", "en": "Local desktop control: selected target only."},
+    "computer.tool_ok": {"uk": "Керування: {tool} — отримано стан.", "en": "Desktop: {tool} — state obtained."},
+    "computer.tool_failed": {"uk": "Керування: {tool} — не підтверджено.", "en": "Desktop: {tool} — not confirmed."},
+    "computer.unconfirmed": {"uk": "Керування припинено: виконання або потрібний результат не підтверджено. Перевірте ціль вручну.", "en": "Desktop control stopped: execution or intended result not confirmed. Inspect the target manually."},
+    "computer.busy": {"uk": "Спочатку зупиніть поточний хід агента.", "en": "Stop the current agent turn first."},
+})
+
+_STRINGS.update({
+    "computer.image_notice": {"uk": "Перевірте точний знімок. Він буде переданий лише локальній Native-моделі. Якщо видно приватні дані або секрети, відхиліть.", "en": "Review this exact image before sending it to the local Native model. Reject if private data or secrets are visible."},
+})
+
+_STRINGS.update({
+    "computer.task": {"uk": "Завдання для локального агента (без історії чату)", "en": "Local agent task (not in chat history)"},
+    "computer.run": {"uk": "Виконати в дозволеній цілі", "en": "Run on approved target"},
+    "computer.use_panel": {"uk": "Активне керування ПК. Введіть завдання у панелі Computer Control або зупиніть сеанс.", "en": "Desktop control reserved. Enter the task in Computer Control or stop the session."},
+})
+
+_STRINGS.update({
+    "setup.intro": {
+        "uk": "Перевіримо комп’ютер, виберемо модель або продовжимо без неї. Додаткові програми встановлюються лише за вашим рішенням.",
+        "en": "Check your computer, select a model or continue without one. Optional software is installed only with your approval."
+    },
+    "setup.continue_without": {
+        "uk": "До IDE без моделі",
+        "en": "Continue to IDE"
+    },
+    "setup.recommended": {
+        "uk": "Рекомендований шлях",
+        "en": "Recommended setup"
+    },
+    "setup.cancel_tip": {
+        "uk": "Зупинити наступні кроки. Поточне встановлення пакета може завершитися; встановлені файли не відкочуються.",
+        "en": "Stop further steps. A package installation already running may finish; installed files are not rolled back."
+    },
+    "setup.recommended_tip": {
+        "uk": "Перевірити обов’язкові бібліотеки й перейти до вибору моделі. Без автоматичного встановлення сторонніх програм.",
+        "en": "Review required libraries and proceed to model selection. No automatic optional system software installation."
+    },
+    "setup.hardware_ready": {
+        "uk": "Обладнання перевірено. Оберіть модель або продовжте без неї.",
+        "en": "Hardware checked. Select a model or continue without one."
+    },
+    "setup.winget_missing": {
+        "uk": "winget недоступний; доступні ручні способи встановлення.",
+        "en": "winget unavailable; manual installation options remain."
+    },
+    "setup.tools": {
+        "uk": "Додаткові програми",
+        "en": "Optional programs"
+    },
+    "setup.nothing_to_install": {
+        "uk": "Немає доступних відсутніх компонентів для встановлення.",
+        "en": "No missing installable components."
+    },
+    "setup.confirm_title": {
+        "uk": "Підтвердження налаштування",
+        "en": "Confirm setup"
+    },
+    "setup.confirm_tools": {
+        "uk": "Встановити або відкрити сторінки цих компонентів: {items}? Це може потребувати мережі та системних дозволів.",
+        "en": "Install or open download pages for: {items}? This may require network access and system permissions."
+    },
+    "setup.checked_results": {
+        "uk": "Успішні операції: {done} з {total}. Стан перевірено повторно.",
+        "en": "Successful operations: {done} of {total}. Status rechecked."
+    },
+    "setup.runtime_unavailable": {
+        "uk": "Автовстановлення рушія недоступне. Продовжте до IDE та налаштуйте сумісний локальний сервер.",
+        "en": "Automatic runtime installation unavailable. Continue to the IDE and configure a compatible local server."
+    },
+    "setup.memory_unavailable": {
+        "uk": "Недостатньо доступної пам’яті для моделі. Виберіть меншу або пропустіть крок.",
+        "en": "Not enough available memory for the model. Choose a smaller one or skip."
+    },
+    "setup.disk_unavailable": {
+        "uk": "Недостатньо підтвердженого вільного місця для завантаження моделі та запасу.",
+        "en": "Not enough confirmed free disk space for the model and headroom."
+    },
+    "setup.confirm_model": {
+        "uk": "Налаштувати {model} (приблизно {size} ГБ ваг плюс рушій за потреби)? Потрібен інтернет; мережеву роздачу та платежі не вмикаємо.",
+        "en": "Set up {model} (about {size} GB of weights plus runtime if needed)? Internet required; resource sharing and payments stay off."
+    },
+    "setup.repair_first": {
+        "uk": "Спочатку перевірте відсутні обов’язкові бібліотеки. Інші програми необов’язкові.",
+        "en": "Review missing required libraries first. Other programs are optional."
+    },
+    "setup.review_model": {
+        "uk": "Перевірте модель та підтвердьте завантаження або продовжте до IDE.",
+        "en": "Review the model and approve the download, or continue to the IDE."
+    },
+    "setup.stopped": {
+        "uk": "Зупинено. Завершені встановлення збережено. Можна повторити або продовжити.",
+        "en": "Stopped. Completed installations retained. Retry or continue."
+    },
+    "setup.stopping": {
+        "uk": "Зупиняю наступні кроки; очікую завершення поточної операції.",
+        "en": "Stopping further steps; waiting for the current operation to finish."
+    },
+    "setup.save_failed": {
+        "uk": "Не вдалося зберегти налаштування: {detail}",
+        "en": "Could not save settings: {detail}"
+    },
+    "setup.owner_busy": {
+        "uk": "Спочатку завершіть або зупиніть активний запит.",
+        "en": "Finish or stop the active request first."
+    }
+})
+
+_STRINGS.update({
+    "settings.search_sections": {
+        "uk": "Пошук розділів",
+        "en": "Find a section"
+    },
+    "settings.no_sections": {
+        "uk": "Нічого не знайдено",
+        "en": "No matching sections"
+    },
+    "settings.save_failed": {
+        "uk": "Не вдалося зберегти зміни. Попередні налаштування залишено.",
+        "en": "Could not save changes. Previous settings retained."
+    },
+    "settings.setup_wizard": {
+        "uk": "Майстер першого запуску",
+        "en": "First-run setup"
+    },
+    "settings.network_not_ready": {
+        "uk": "CodeMesh і NeuralMesh: публічна роздача ресурсів та оплата CHPOK ще недоступні. Налаштування участі з’являться після перевірки реального диспетчера.",
+        "en": "CodeMesh and NeuralMesh: public sharing and CHPOK payments are not available yet. Participation controls require verified runtime admission."
+    }
+})
+
+_STRINGS.update({"setup.existing_runtime": {"uk": "Модель уже підключено. Для зміни використовуйте Хаб моделей; майстер не запускатиме другий рушій.", "en": "A model is already connected. Use Models Hub to change it; setup will not start a second engine."}})
+
+_STRINGS.update({"setup.checking_environment": {"uk": "Ще перевіряю бібліотеки та програми. Можна продовжити до IDE без моделі.", "en": "Still checking libraries and programs. You can continue to the IDE without a model."}})

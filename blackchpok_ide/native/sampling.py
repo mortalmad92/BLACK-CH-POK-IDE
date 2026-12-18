@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 QA-01 sampler ownership, request parameter isolation and stop boundaries.
+# Remaining: exact native ABI, grammar backend compatibility and GPU acceptance.
 """Параметри семплінгу й побудова ланцюжка семплерів llama.cpp.
 
 Чому окремий модуль: параметри генерації — це те, що користувач міняє
@@ -16,8 +19,10 @@
 from __future__ import annotations
 
 import logging
+import math
+import threading
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ._abi import FLASH_ATTN
@@ -41,6 +46,18 @@ LIMITS = {
 DEFAULT_STOP = ("<|im_end|>", "<|endoftext|>", "<|eot_id|>", "</s>")
 
 
+def _validated_stops(stops) -> tuple[str, ...]:
+    if stops is None:
+        return ()
+    if isinstance(stops, str):
+        stops = (stops,)
+    if not isinstance(stops, (list, tuple)) or len(stops) > 64:
+        raise ValueError("Invalid stop sequence list")
+    if any(not isinstance(item, str) or len(item) > 1024 for item in stops):
+        raise ValueError("Invalid stop sequence")
+    return tuple(dict.fromkeys(item for item in stops if item))
+
+
 @dataclass
 class SamplingParams:
     """Параметри генерації одного запиту."""
@@ -57,26 +74,42 @@ class SamplingParams:
     seed: int = -1
     stop: tuple[str, ...] = field(default_factory=tuple)
     grammar: str = ""
+    strict_output_reserve: bool = False
+    isolated_context: bool = False
 
     def normalised(self) -> "SamplingParams":
-        """Привести значення до допустимих меж (не кидаючи винятку)."""
+        """Return request-local normalized settings; reject invalid grammar/stops."""
+        result = replace(self)
+        defaults = SamplingParams()
         def clamp(value: float, key: str) -> float:
             low, high = LIMITS[key]
-            return max(low, min(high, float(value)))
+            try:
+                number = float(value)
+            except (ValueError, TypeError, OverflowError):
+                number = float(getattr(defaults, key))
+            if not math.isfinite(number):
+                number = float(getattr(defaults, key))
+            return max(low, min(high, number))
 
-        self.temperature = clamp(self.temperature, "temperature")
-        self.top_p = clamp(self.top_p, "top_p")
-        self.min_p = clamp(self.min_p, "min_p")
-        self.top_k = int(clamp(self.top_k, "top_k"))
-        self.repeat_penalty = clamp(self.repeat_penalty, "repeat_penalty")
-        self.repeat_last_n = int(clamp(self.repeat_last_n, "repeat_last_n"))
-        self.presence_penalty = clamp(self.presence_penalty, "presence_penalty")
-        self.frequency_penalty = clamp(self.frequency_penalty, "frequency_penalty")
-        self.max_tokens = int(clamp(self.max_tokens, "max_tokens"))
-        if self.seed < 0:
-            self.seed = random.randint(0, 2 ** 31 - 1)
-        self.stop = tuple(str(item) for item in self.stop if str(item))
-        return self
+        for key in LIMITS:
+            value = clamp(getattr(result, key), key)
+            if key in ("top_k", "repeat_last_n", "max_tokens"):
+                value = int(value)
+            setattr(result, key, value)
+        if result.repeat_penalty <= 0:
+            result.repeat_penalty = 1.0
+        try:
+            seed = int(result.seed)
+        except (ValueError, TypeError, OverflowError):
+            seed = -1
+        result.seed = seed if 0 <= seed < 0xffffffff else random.randint(0, 2**31 - 1)
+        result.stop = _validated_stops(result.stop)
+        if type(result.strict_output_reserve) is not bool or type(result.isolated_context) is not bool:
+            raise ValueError("Expected explicit output reserve and context isolation policy")
+        if (not isinstance(result.grammar, str) or "\x00" in result.grammar
+                or len(result.grammar.encode("utf-8")) > 65536):
+            raise ValueError("Invalid or oversized native grammar")
+        return result
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SamplingParams":
@@ -101,6 +134,8 @@ class SamplingParams:
             "seed": self.seed,
             "stop": list(self.stop),
             "grammar": self.grammar,
+            "strict_output_reserve": self.strict_output_reserve,
+            "isolated_context": self.isolated_context,
         }
 
     def describe(self) -> str:
@@ -133,9 +168,27 @@ class SamplerChain:
         # граматика отримувала 0 і не працювала зовсім.
         self._vocab = int(vocab)
         self._n_vocab = int(n_vocab)
-        self._grammar = bool((params.grammar or "").strip())
+        self._grammar = bool(self.params.grammar.strip())
         self._chain = 0
-        self._build()
+        self._lock = threading.RLock()
+        try:
+            self._build()
+        except BaseException:
+            self.free()
+            raise
+
+    def _add(self, handle) -> None:
+        if not handle:
+            raise RuntimeError("Native sampler initialization returned no handle")
+        try:
+            self._lib.llama_sampler_chain_add(self._chain, handle)
+        except BaseException:
+            self._lib.llama_sampler_free(handle)
+            raise
+
+    def _require_live(self) -> None:
+        if not self._chain:
+            raise RuntimeError("Native sampler chain has been released")
 
     def _build(self) -> None:
         lib = self._lib
@@ -150,64 +203,37 @@ class SamplerChain:
         # зокрема при температурі 0. Раніше тут був ранній ``return`` для
         # greedy, і граматика просто не додавалась: модель відповідала
         # вільним текстом попри обмеження.
-        grammar_sampler = self._grammar_sampler()
-        if params.temperature <= 0.0:
-            # Температура 0 = детермінований вибір найімовірнішого токена.
-            if grammar_sampler:
-                lib.llama_sampler_chain_add(chain, grammar_sampler)
-            lib.llama_sampler_chain_add(chain, lib.llama_sampler_init_greedy())
-            return
-
+        if self._grammar:
+            self._add(self._grammar_sampler())
         if params.repeat_penalty != 1.0 or params.presence_penalty or params.frequency_penalty:
-            # Сигнатура llama_sampler_init_penalties у цій версії рушія
-            # починається з n_vocab. Без нього перший аргумент з'їдався як
-            # розмір словника, і 64 перетворювалось на «штрафувати 64 останні
-            # токени зі словником 64» — вихід ставав безглуздим.
-            lib.llama_sampler_chain_add(
-                chain,
-                lib.llama_sampler_init_penalties(
-                    self._n_vocab,
-                    params.repeat_last_n,
-                    params.repeat_penalty,
-                    params.frequency_penalty,
-                    params.presence_penalty,
-                ),
-            )
+            if self._n_vocab <= 0:
+                raise RuntimeError("Native penalties require a valid vocabulary size")
+            self._add(lib.llama_sampler_init_penalties(
+                self._n_vocab, params.repeat_last_n, params.repeat_penalty,
+                params.frequency_penalty, params.presence_penalty))
+        if params.temperature <= 0.0:
+            self._add(lib.llama_sampler_init_greedy())
+            return
         if params.top_k > 0:
-            lib.llama_sampler_chain_add(chain, lib.llama_sampler_init_top_k(params.top_k))
+            self._add(lib.llama_sampler_init_top_k(params.top_k))
         if params.top_p < 1.0:
-            lib.llama_sampler_chain_add(
-                chain, lib.llama_sampler_init_top_p(params.top_p, 1))
+            self._add(lib.llama_sampler_init_top_p(params.top_p, 1))
         if params.min_p > 0.0:
-            lib.llama_sampler_chain_add(
-                chain, lib.llama_sampler_init_min_p(params.min_p, 1))
-        if grammar_sampler:
-            lib.llama_sampler_chain_add(chain, grammar_sampler)
-        lib.llama_sampler_chain_add(chain, lib.llama_sampler_init_temp(params.temperature))
-        lib.llama_sampler_chain_add(chain, lib.llama_sampler_init_dist(params.seed))
+            self._add(lib.llama_sampler_init_min_p(params.min_p, 1))
+        self._add(lib.llama_sampler_init_temp(params.temperature))
+        self._add(lib.llama_sampler_init_dist(params.seed))
 
     def _grammar_sampler(self) -> int:
-        """Створити семплер граматики, якщо її задано і є словник.
-
-        ``llama_sampler_init_grammar`` першим аргументом бере ``llama_vocab``.
-        Нуль (немає словника) або побита граматика дають ``None`` — тоді
-        ланцюжок будується без обмеження, але й не видає себе за робочий.
-        """
-        grammar = (self.params.grammar or "").strip()
-        if not grammar or not self._vocab:
-            if grammar and not self._vocab:
-                LOG.warning("Граматику задано, але словник не передано — "
-                            "обмеження НЕ діятиме")
-            return 0
+        if not self._vocab:
+            raise GrammarUnsupported("Native grammar requires a valid vocabulary")
         try:
             handle = self._lib.llama_sampler_init_grammar(
-                self._vocab, grammar.encode("utf-8"), b"root")
-        except Exception:                            # noqa: BLE001
-            LOG.warning("Граматику не створено", exc_info=True)
-            return 0
+                self._vocab, self.params.grammar.strip().encode("utf-8"), b"root")
+        except Exception as exc:
+            raise GrammarUnsupported("Native grammar initialization failed") from exc
         if not handle:
-            LOG.warning("Граматика синтаксично некоректна — ігнорую")
-        return int(handle or 0)
+            raise GrammarUnsupported("Native grammar rejected by backend")
+        return int(handle)
 
     def attach_vocab(self, vocab: int, *, n_vocab: int = 0) -> None:
         """Запам'ятати словник (для діагностики й повторного використання)."""
@@ -221,50 +247,46 @@ class SamplerChain:
 
     @property
     def size(self) -> int:
-        return int(self._lib.llama_sampler_chain_n(self._chain)) if self._chain else 0
+        with self._lock:
+            return int(self._lib.llama_sampler_chain_n(self._chain)) if self._chain else 0
 
     def sample(self, ctx: int, index: int = -1) -> int:
-        """Обрати наступний токен із логітів контексту.
-
-        Якщо в ланцюжку є граматика й ця збірка рушія на ній падає
-        (C++-виняток усередині ``llama_sampler_sample``), кидаємо
-        :class:`GrammarUnsupported` — виклик має зняти семплер граматики й
-        продовжити без обмеження, а не втратити весь процес.
-        """
-        if self._grammar:
+        with self._lock:
+            self._require_live()
+            if not ctx:
+                raise RuntimeError("Native sampling requires a live context")
             try:
-                return int(self._lib.llama_sampler_sample(self._chain, ctx, index))
+                token = int(self._lib.llama_sampler_sample(self._chain, ctx, index))
             except OSError as exc:
-                raise GrammarUnsupported(
-                    "Ця збірка llama.cpp не обробляє таку граматику "
-                    f"(виняток рушія: {exc}). Спробуй простішу форму, "
-                    "наприклад класи символів [A-Z ].") from exc
-        return int(self._lib.llama_sampler_sample(self._chain, ctx, index))
+                if self._grammar:
+                    raise GrammarUnsupported("Native grammar sampling failed") from exc
+                raise
+            if token < 0 or (self._n_vocab > 0 and token >= self._n_vocab):
+                raise RuntimeError("Native sampler returned an invalid token ID")
+            return token
 
     def accept(self, token: int) -> None:
-        """Повідомити семплери, що токен справді пішов у контекст.
-
-        Той самий захист, що й у :meth:`sample`: на «літеральних» граматиках
-        ця збірка llama.cpp кидає C++-виняток саме тут.
-        """
-        if self._grammar:
+        with self._lock:
+            self._require_live()
+            if token < 0 or (self._n_vocab > 0 and token >= self._n_vocab):
+                raise RuntimeError("Invalid token for native sampler")
             try:
                 self._lib.llama_sampler_accept(self._chain, token)
-                return
             except OSError as exc:
-                raise GrammarUnsupported(
-                    "Ця збірка llama.cpp не обробляє таку граматику "
-                    f"(виняток рушія: {exc}). Спробуй класи символів [A-Z ]."
-                ) from exc
-        self._lib.llama_sampler_accept(self._chain, token)
+                if self._grammar:
+                    raise GrammarUnsupported("Native grammar acceptance failed") from exc
+                raise
 
     def reset(self) -> None:
-        self._lib.llama_sampler_reset(self._chain)
+        with self._lock:
+            self._require_live()
+            self._lib.llama_sampler_reset(self._chain)
 
     def free(self) -> None:
-        if self._chain:
-            self._lib.llama_sampler_free(self._chain)
-            self._chain = 0
+        with self._lock:
+            if self._chain:
+                handle, self._chain = self._chain, 0
+                self._lib.llama_sampler_free(handle)
 
     def __enter__(self) -> "SamplerChain":
         return self
@@ -293,23 +315,25 @@ class StopMatcher:
     """
 
     def __init__(self, stops: tuple[str, ...] | list[str] | None = None) -> None:
-        self.stops = tuple(item for item in (stops or ()) if item)
+        self.stops = _validated_stops(stops)
         self._buffer = ""
         self._max = max((len(item) for item in self.stops), default=0)
         self.matched = ""
 
     def feed(self, text: str) -> str:
         """Додати текст; повернути безпечну частину (без хвоста-кандидата)."""
+        if self.matched:
+            return ""
         if not self.stops:
             return text
         self._buffer += text
-        for stop in self.stops:
-            position = self._buffer.find(stop)
-            if position >= 0:
-                safe = self._buffer[:position]
-                self.matched = stop
-                self._buffer = ""
-                return safe
+        matches = [(pos, -len(stop), stop) for stop in self.stops
+                   if (pos := self._buffer.find(stop)) >= 0]
+        if matches:
+            position, _, self.matched = min(matches)
+            safe = self._buffer[:position]
+            self._buffer = ""
+            return safe
         if self._max <= 1:
             safe, self._buffer = self._buffer, ""
             return safe

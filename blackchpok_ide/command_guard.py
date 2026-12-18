@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02 SEC-01 correctly recognize numeric output descriptors and distinguish piped interpreter input.
 """Запобіжники для команд агента: «чекає на ввід» і «пише гігабайти на диск».
 
 Навіщо цей модуль. Живий випадок, через який він з'явився. Модель виконала
@@ -74,7 +76,7 @@ _STDIN_PATTERN = re.compile(
 #: Перенаправлення виводу у файл: ``> name``, ``>> name``, ``2> name``,
 #: ``&> name``. Сюди НЕ входять ``2>&1`` і ``&1`` — це не файли.
 _REDIRECT_PATTERN = re.compile(
-    r"(?<![0-9&])>>?\s*(?P<target>\"[^\"]+\"|'[^']+'|[^\s|&;<>()]+)",
+    r"(?<!>)(?:[0-9]+|&)?(?P<operator>>>?)\s*(?P<target>\"[^\"]+\"|'[^']+'|[^\s|&;<>()]+)",
 )
 
 #: Службові «файли», які не є справжніми: ``nul``, ``/dev/null``.
@@ -126,10 +128,13 @@ def input_trap(command: str) -> bool:
     text = _command_head(command)
     if not text:
         return False
-    if _STDIN_PATTERN.search(text):
+    for match in _STDIN_PATTERN.finditer(text):
         # ``python -`` із переданим ввідом через ``echo … |`` — це вже
         # легітимно: дані прийдуть у stdin.
-        if "|" not in text.split("-", 1)[0]:
+        prefix=text[:match.start()].rstrip()
+        if match.group(0).lstrip().startswith("|"):
+            continue
+        if not prefix.endswith("|"):
             return True
     low = text.lower()
     for marker in _INTERACTIVE_COMMANDS:
@@ -166,7 +171,9 @@ def input_hint(command: str) -> str:
 def redirect_targets(command: str) -> list[tuple[str, bool]]:
     """Файли, у які команда перенаправляє вивід. [(ціль, чи_дописування)]."""
     found: list[tuple[str, bool]] = []
-    for match in _REDIRECT_PATTERN.finditer(command or ""):
+    if not isinstance(command,str):
+        return found
+    for match in _REDIRECT_PATTERN.finditer(command):
         target = match.group("target").strip()
         if len(target) >= 2 and target[0] == target[-1] and target[0] in "\"'":
             target = target[1:-1]
@@ -175,7 +182,7 @@ def redirect_targets(command: str) -> list[tuple[str, bool]]:
         # ``2>&1`` уже відсіяно в регулярці, але ``>&2`` теж не файл.
         if target.startswith("&") or re.fullmatch(r"\d", target):
             continue
-        append = match.group(0).lstrip().startswith(">>")
+        append=match.group("operator")==">>"
         found.append((target, append))
     return found
 
@@ -244,7 +251,7 @@ def _command_head(command: str) -> str:
     Модель часто пише ``python - > out.txt \\n import sys …``. Для аналізу
     важливий саме ПЕРШИЙ рядок: решта — це код, а не команда оболонки.
     """
-    clean = (command or "").strip()
+    clean=command.strip() if isinstance(command,str) else ""
     if not clean:
         return ""
     return clean.splitlines()[0].strip()

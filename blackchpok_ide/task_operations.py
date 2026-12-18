@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02 SEC-01 use verified native reader for Windows operation records without changing canonical receipt checks.
 """Private local operation receipts for one queued task.
 
 The caller establishes permissions before begin(), executes only owned permits,
@@ -65,13 +67,15 @@ class OperationContext:
     create: bool = False
     recovering: bool = False
     profile: Path | None = None
+    unattended: bool = False
 
     def __post_init__(self):
         _opaque(self.scope)
         _opaque(self.dispatch_id)
         if (type(self.task_id) is not str or not 1 <= len(self.task_id) <= 256
                 or type(self.chat_id) is not str or len(self.chat_id) > 256
-                or type(self.create) is not bool or type(self.recovering) is not bool):
+                or type(self.create) is not bool or type(self.recovering) is not bool
+                or type(self.unattended) is not bool):
             raise OperationBlocked("scope_mismatch")
 
 
@@ -132,16 +136,30 @@ def _write_new(path: Path, value) -> None:
 
 
 def _read_record(path: Path):
-    identity = _private(path)
-    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-             | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0))
+    identity=_private(path)
+    if os.name=="nt":
+        from .skill_security import read_bounded_bytes
+        raw=read_bounded_bytes(path,path.parent,limit=4096)
+        if not raw or _private(path)!=identity:
+            raise OSError("Operation record unavailable")
+        data=json.loads(raw)
+        if _json(data)!=raw:
+            raise ValueError("Noncanonical operation record")
+        return data
+    flags= (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+             | getattr(os,"O_NONBLOCK",0))
     fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
-        if (info.st_dev, info.st_ino) != identity:
+        def revision(value):
+            return (value.st_dev,value.st_ino,value.st_size,value.st_mtime_ns,value.st_ctime_ns)
+        if (info.st_dev,info.st_ino)!=identity or not stat.S_ISREG(info.st_mode) or not 0<info.st_size<=4096:
             raise OSError("Operation record replaced")
-        raw = stream.read(4097)
-    if len(raw) > 4096 or _private(path) != identity:
+        raw=stream.read(4097)
+        after=os.fstat(stream.fileno())
+    if (len(raw)!=after.st_size or revision(info)!=revision(after)
+            or _private(path)!=identity or revision(path.lstat())!=revision(after)):
         raise OSError("Operation record unavailable")
     data = json.loads(raw)
     if _json(data) != raw:
@@ -171,6 +189,8 @@ class TaskOperationSession:
             self.workspace = Path(context.workspace).resolve(strict=True)
             if not self.workspace.is_dir():
                 raise OperationBlocked("scope_mismatch")
+            info=self.workspace.stat()
+            self._workspace_identity=(info.st_dev,info.st_ino)
             if context.profile is None:
                 from .config import app_data_dir
                 profile = app_data_dir()
@@ -244,7 +264,10 @@ class TaskOperationSession:
                 raise OperationBlocked("storage_unavailable")
         if _read_record(self._metadata_path) != self._metadata:
             raise OperationBlocked("storage_unavailable")
-        if Path(self.context.workspace).resolve(strict=True) != self.workspace:
+        if Path(self.context.workspace).resolve(strict=True)!=self.workspace:
+            raise OperationBlocked("scope_mismatch")
+        info=self.workspace.stat()
+        if not stat.S_ISDIR(info.st_mode) or (info.st_dev,info.st_ino)!=self._workspace_identity:
             raise OperationBlocked("scope_mismatch")
 
     @contextmanager
@@ -342,6 +365,20 @@ class TaskOperationSession:
                     if before.state == "present":
                         details.update(after_sha256=before.digest, after_size=before.size)
                     return OperationPermit(True, details)
+                if name == "git_create_commit" and evidence["kind"] == "git_candidate" and evidence["ok"]:
+                    from . import git_repo
+                    try:
+                        record = evidence["postcondition"]
+                        verified = git_repo.verify_selected_commit(self.workspace, **normalized,
+                                                                   commit=record["git_commit"])
+                        if verified != record:
+                            raise ValueError("candidate receipt mismatch")
+                    except Exception:
+                        raise OperationBlocked("stale_evidence") from None
+                    return OperationPermit(True, dict(verified, operation_replayed=True,
+                        operation_postcondition_verified=True, operation_recorded_ok=True,
+                        operation_recorded_code=evidence["code"],
+                        operation_evidence_id=receipt.evidence_id))
                 # A historical command receipt has no generic current
                 # postcondition. Only a subsequent actual file change in this
                 # uninterrupted session can establish a new command attempt.
@@ -389,6 +426,7 @@ class TaskOperationSession:
                 code = Code.OK.value if ok is True else Code.EXECUTION_FAILED.value
             after = None
             changed = False
+            candidate = None
             known = type(ok) is bool and details.get("operation_exception") is not True
             exit_code = details.get("exit_code")
             exit_code = exit_code if type(exit_code) is int and 0 <= exit_code <= 2**32 - 1 else None
@@ -397,6 +435,38 @@ class TaskOperationSession:
                 known = known and after.state in {"present", "missing"} and after.path == permit._before.path
                 changed = after != permit._before
                 known = known and (ok is True or not changed)
+            elif permit._name == "github_publish_candidate":
+                if ok is True:
+                    keys = {"git_remote_commit", "git_tree", "git_parent",
+                            "git_plan_sha256", "git_publication_verified"}
+                    candidate = {key: details.get(key) for key in keys}
+                    known = (known and all(type(candidate[key]) is str
+                                and re.fullmatch(r"[0-9a-f]{40}", candidate[key])
+                                for key in ("git_remote_commit", "git_tree", "git_parent"))
+                             and type(candidate["git_plan_sha256"]) is str
+                             and _DIGEST.fullmatch(candidate["git_plan_sha256"]) is not None
+                             and candidate["git_publication_verified"] is True)
+                else:
+                    known = (known and details.get("not_executed") is True
+                             and code in {Code.INVALID_ARGUMENTS.value, Code.PERMISSION_DENIED.value})
+            elif permit._name == "git_create_commit":
+                if ok is True:
+                    keys = {"git_commit", "git_tree", "git_parent", "git_plan_sha256",
+                            "git_object_verified", "git_ref_updated"}
+                    candidate = {key: details.get(key) for key in keys}
+                    oid = candidate["git_commit"]
+                    known = (known and type(oid) is str
+                             and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid) is not None
+                             and all(type(candidate[key]) is str and len(candidate[key]) == len(oid)
+                                     and re.fullmatch(r"[0-9a-f]+", candidate[key])
+                                     for key in ("git_tree", "git_parent"))
+                             and type(candidate["git_plan_sha256"]) is str
+                             and _DIGEST.fullmatch(candidate["git_plan_sha256"]) is not None
+                             and candidate["git_object_verified"] is True
+                             and candidate["git_ref_updated"] is False)
+                else:
+                    known = (known and details.get("not_executed") is True
+                             and code in {Code.INVALID_ARGUMENTS.value, Code.PERMISSION_DENIED.value})
             elif ok is not True:
                 # An observed, completed failing validation command is a
                 # definite failed outcome, allowing repair in this session.
@@ -415,10 +485,12 @@ class TaskOperationSession:
                 raise OperationBlocked("unresolved_operation")
             evidence = {
                 "version": 1, "operation": permit._operation, "binding": permit._binding,
-                "kind": "file" if after is not None else "generic", "ok": ok, "code": code,
+                "kind": ("file" if after is not None else "git_candidate"
+                         if candidate is not None and permit._name == "git_create_commit"
+                         else "git_publication" if candidate is not None else "generic"), "ok": ok, "code": code,
                 "source_check": self._source_check(details), "changed": changed,
                 "before_state": permit._before.state if permit._before is not None else None,
-                "postcondition": self._postcondition(after) if after is not None else None,
+                "postcondition": self._postcondition(after) if after is not None else candidate,
                 "exit_code": exit_code if permit._name in COMMAND_TOOLS else None,
             }
             try:

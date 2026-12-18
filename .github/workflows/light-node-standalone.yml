@@ -1,0 +1,102 @@
+name: Standalone Light Node
+on:
+  push:
+    paths:
+      - 'light_node/**'
+      - '.github/workflows/light-node-standalone.yml'
+  pull_request:
+    paths:
+      - 'light_node/**'
+      - '.github/workflows/light-node-standalone.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  standalone:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        python: ['3.10', '3.12']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Copy only standalone folder outside repository
+        shell: python
+        run: |
+          import os, subprocess, sys, zipfile
+          from pathlib import Path
+          base=Path(os.environ["RUNNER_TEMP"])/"Standalone Light Node"
+          base.mkdir()
+          archive=base/"BlackChpok-LightNode.zip"
+          subprocess.run([sys.executable,"light_node/package_standalone.py","--output",str(archive)],check=True)
+          with zipfile.ZipFile(archive) as z:
+              z.extractall(base)
+          target=base/"light_node"
+          with open(os.environ["GITHUB_ENV"],"a",encoding="utf-8") as f:
+              f.write(f"LIGHT_STANDALONE={target}\n")
+      - name: Windows batch first setup and offline check
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          cd /d "%LIGHT_STANDALONE%"
+          call install_light_node.bat || exit /b 1
+          call start_light_node.bat --check || exit /b 1
+          call start_light_node.bat --status || exit /b 1
+          .venv\Scripts\python.exe -I -m pip --isolated install --no-deps . || exit /b 1
+          .venv\Scripts\python.exe -I -m unittest discover -s tests -v
+      - name: Linux and macOS independent package smoke
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cd "$LIGHT_STANDALONE"
+          sh install_light_node.sh
+          sh start_light_node.sh --check
+          sh start_light_node.sh --status
+          .venv/bin/python -I -m pip --isolated install --no-deps .
+          .venv/bin/python -I -m unittest discover -s tests -v
+      - name: Upload tested standalone source distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlackChpok-LightNode-${{ matrix.os }}-py${{ matrix.python }}
+          path: ${{ runner.temp }}/Standalone Light Node/BlackChpok-LightNode.zip
+          if-no-files-found: error
+
+  portable-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+      - name: Install build dependencies
+        run: |
+          python -I -m pip --isolated --disable-pip-version-check install --only-binary=:all: --index-url https://pypi.org/simple -r light_node/requirements.txt "PyInstaller>=6.12,<7"
+      - name: Build and test offline Windows distribution
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'BlackChpok-LightNode-Windows-x64.zip'
+          python -I light_node/build_windows_portable.py --output "$zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          "$hash  BlackChpok-LightNode-Windows-x64.zip" | Set-Content -Encoding ascii "$zip.sha256"
+      - name: Upload tested offline Windows archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlackChpok-LightNode-Windows-x64-offline
+          path: |
+            ${{ runner.temp }}/BlackChpok-LightNode-Windows-x64.zip
+            ${{ runner.temp }}/BlackChpok-LightNode-Windows-x64.zip.sha256
+          if-no-files-found: error

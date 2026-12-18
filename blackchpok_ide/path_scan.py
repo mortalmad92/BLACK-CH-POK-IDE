@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02/06 consume slash-heavy tokens linearly without ambiguous backtracking.
 """Лінійний пошук згадок файлів у тексті користувача.
 
 Навіщо окремий модуль. Раніше і ``task_plan``, і ``tool_router`` шукали
@@ -85,90 +87,46 @@ def _is_file_token(token: str) -> bool:
     return bool(stem) and token[dot:].lower() in _SUFFIXES
 
 
-def _with_leading_segments(text: str, start: int, end: int) -> str:
-    """Побудувати повний шлях: сегменти ``src/`` + сам токен.
+# Consume an entire unquoted path in one pass. A file-looking directory
+# must not be emitted as a separate file, nor an absolute path as relative.
+_PATH_RE = re.compile(r"(?:[A-Za-z]:)?[.\w\\/-]+", re.UNICODE)
+MAX_MENTION_LENGTH = 4096
 
-    Йдемо назад від початку токена: якщо безпосередньо перед ним стоїть
-    ``/`` або ``\\``, а перед ним — ще один сегмент, це частина шляху.
-    Повторюємо, доки ланцюжок тримається. Усе інше (пробіл, кома, дужка,
-    лапка) обриває шлях — саме тому «calc.py додай» дає ``calc.py``,
-    а не «calc.py додай».
 
-    Сегмент може бути й «порожнім» з погляду розширення — ``.`` або ``..``
-    у ``./main.py`` та ``../lib/x.py``. Без цього провідна крапка зникала,
-    і шлях ставав абсолютним (``/main.py``) замість відносного.
-
-    ``end`` — кінець САМОГО токена, а не рядка: раніше функція повертала
-    ``text[head:]`` і захоплювала весь текст після шляху.
-    """
-    head = start
-    while head > 0 and text[head - 1] in "\\/":
-        previous = head - 1
-        # Сегмент — суцільний шматок «шляхових» символів, включно з «.» і «..».
-        while previous > 0 and text[previous - 1] in _SEGMENT_CHARS:
-            previous -= 1
-        if previous == head - 1:
-            break                               # роздільник без сегмента
-        head = previous
-    return text[head:end]
+def _iter_matches(text):
+    if not isinstance(text,str):
+        return
+    seen=set()
+    for match in _PATH_RE.finditer(text):
+        raw=match.group(0)
+        if len(raw)>MAX_MENTION_LENGTH:
+            continue
+        # URI paths are not local workspace suggestions.
+        if match.start() and text[match.start()-1]==":" and raw.startswith("//"):
+            continue
+        if raw.endswith(("\\","/")):
+            continue
+        clean=raw.rstrip(_TAIL)
+        if not clean or not _is_file_token(re.split(r"[\\/]",clean)[-1]):
+            continue
+        path=clean.replace("\\","/")
+        if path in seen:
+            continue
+        seen.add(path)
+        yield match.start(),match.start()+len(clean),path
 
 
 def find_paths(text: str) -> list[str]:
-    """Усі згадані файли в порядку появи (шляхи з прямою скісною рискою)."""
-    body = text or ""
-    if not body:
-        return []
-    found: list[str] = []
-    for match in _TOKEN_RE.finditer(body):
-        token = match.group(0)
-        if not token or not _is_file_token(token):
-            continue
-        clean = _with_leading_segments(body, match.start(), match.end())
-        # Обгортки знімаємо ОКРЕМО з кожного боку. ``strip(_LEAD + _TAIL)``
-        # з'їдав провідну крапку відносного шляху (``./main.py`` → ``/main.py``),
-        # бо крапка є в ``_TAIL``: ``strip`` не знає, з якого боку вона стоїть.
-        clean = clean.lstrip(_LEAD).rstrip(_TAIL)
-        if not clean or not _is_file_token(clean.rstrip(_TAIL)):
-            continue
-        clean = clean.replace("\\", "/")
-        if clean and clean not in found:
-            found.append(clean)
-    return found
+    """File mentions in appearance order; never an access authorization."""
+    return [path for _,_,path in _iter_matches(text)]
 
 
 def first_path(text: str) -> str:
-    """Перший згаданий файл або порожній рядок."""
-    paths = find_paths(text)
-    return paths[0] if paths else ""
+    return next((path for _,_,path in _iter_matches(text)), "")
 
 
-def find_path_matches(text: str) -> list[tuple[int, int, str]]:
-    """Усі згадки як ``(початок, кінець, шлях)`` у координатах TEXT.
-
-    Потрібно тим, хто ріже фразу на шматки за файлами
-    (``task_plan._split_by_files``): їм важливі позиції, а не лише назви.
-    """
-    body = text or ""
-    if not body:
-        return []
-    rows: list[tuple[int, int, str]] = []
-    seen: set[str] = set()
-    for match in _TOKEN_RE.finditer(body):
-        token = match.group(0)
-        if not token or not _is_file_token(token):
-            continue
-        raw = _with_leading_segments(body, match.start(), match.end())
-        clean = raw.lstrip(_LEAD).rstrip(_TAIL)
-        if not clean or not _is_file_token(clean.rstrip(_TAIL)):
-            continue
-        clean = clean.replace("\\", "/")
-        if clean in seen:
-            continue
-        seen.add(clean)
-        offset = body.find(raw, max(0, match.start() - len(raw)))
-        start = offset if offset != -1 else match.start()
-        rows.append((start, start + len(raw), clean))
-    return rows
+def find_path_matches(text: str) -> list[tuple[int,int,str]]:
+    return list(_iter_matches(text))
 
 
 __all__ = ["EXTENSIONS", "find_paths", "find_path_matches", "first_path"]

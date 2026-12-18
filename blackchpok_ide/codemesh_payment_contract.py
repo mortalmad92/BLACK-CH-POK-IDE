@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: ECON-04 GPU-13 validate contributor shape before set/sort and reject malformed roles.
 """Synthetic-only success-payment contract and signed claims (review v1).
 
 Not a chain transaction format. No real wallet, token issuance, or consensus.
@@ -38,7 +40,7 @@ class Share:
 
     def __post_init__(self):
         digest_value(self.key)
-        if self.role not in PAYABLE_ROLES:
+        if type(self.role) is not str or self.role not in PAYABLE_ROLES:
             raise ValueError("Unsupported payable role")
         integer(self.micro,1,CAP_MICRO)
 
@@ -108,7 +110,9 @@ class GroupBinding:
             digest_value(v)
         integer(self.expires_at,1,2**63-1)
         if (type(self.contributors) is not tuple or not 1<=len(self.contributors)<=MAX_PAYEES
-                or any(type(p) is not tuple or len(p)!=2 for p in self.contributors)
+                or any(type(p) is not tuple or len(p)!=2
+                       or type(p[0]) is not str or type(p[1]) is not str
+                       for p in self.contributors)
                 or tuple(sorted(set(self.contributors)))!=self.contributors):
             raise ValueError("Invalid contributor binding")
         for role,key in self.contributors:

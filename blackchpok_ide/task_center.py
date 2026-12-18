@@ -1,3 +1,7 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-06/08 scoped queue actions, recovery details and redraw signatures.
+# Pass 43: scope idle selection, cancel pending callbacks on destruction, preserve scroll position and report durable pause results.
+# Remaining: physical Tk acceptance and large-list performance.
 """Центр завдань: нижня панель керування чергою локального агента.
 
 Це не «список задач», а робочий інструмент керування роботою:
@@ -103,6 +107,8 @@ class TaskCenter(tk.Frame):
         self._signature: tuple = ()
         self._last_selected: str = ""
         self._detail_signature: tuple = ()
+        self._selection_job = None
+        self._scroll_job = None
         self._build()
         self._language_root = self.winfo_toplevel()
         self._language_binding = self._language_root.bind(
@@ -116,7 +122,17 @@ class TaskCenter(tk.Frame):
         self.refresh()
 
     def _destroyed(self, event) -> None:
-        if event.widget is self and self._language_binding:
+        if event.widget is not self:
+            return
+        for field in ("_selection_job","_scroll_job"):
+            job=getattr(self,field,None)
+            if job is not None:
+                try:
+                    self.after_cancel(job)
+                except tk.TclError:
+                    pass
+                setattr(self,field,None)
+        if self._language_binding:
             try:
                 self._language_root.unbind(i18n.LANGUAGE_CHANGED, self._language_binding)
             except tk.TclError:
@@ -312,25 +328,30 @@ class TaskCenter(tk.Frame):
         if self.on_pause is not None:
             self.on_pause()
             return
-        self.queue.set_paused(True)
-        self._notify("Чергу поставлено на паузу.")
+        saved=self.queue.set_paused(True)
+        self._notify("Чергу поставлено на паузу." if saved else
+                     "Queue pause persistence unconfirmed / Збереження паузи не підтверджено")
 
     def _resume(self) -> None:
+        if self.queue.storage_fault:
+            self._notify("Потрібне відновлення черги / Queue recovery required")
+            return
         if self.on_resume is not None:
             self.on_resume()
             return
-        self.queue.set_paused(False)
-        self._notify("Чергу продовжено.")
+        saved=self.queue.set_paused(False)
+        self._notify("Чергу продовжено." if saved else
+                     "Queue resume persistence unconfirmed / Збереження продовження не підтверджено")
 
     def _stop(self) -> None:
         if self.on_stop is not None:
             self.on_stop()
             return
-        active = next((task for task in self.queue.tasks if task.active), None)
-        if active is not None:
-            self.queue.mark_paused(active.id, "зупинено користувачем")
-        self.queue.set_paused(True)
-        self._notify("Виконання зупинено.")
+        active = next((task for task in self._visible_tasks() if task.active), None)
+        saved=active is None or self.queue.mark_paused(active.id, "зупинено користувачем")
+        paused=self.queue.set_paused(True)
+        self._notify("Чергу поставлено на паузу." if saved and paused else
+                     "Queue stop persistence unconfirmed / Збереження зупинки не підтверджено")
 
     def _retry_selected(self) -> None:
         task = self._selected()
@@ -347,7 +368,10 @@ class TaskCenter(tk.Frame):
         if self.on_clear is not None:
             self.on_clear()
             return
-        removed = self.queue.clear_finished()
+        chat=self._chat_id()
+        if self.chat_id_provider is not None and not chat:
+            return
+        removed=self.queue.clear_finished(chat)
         self._notify(f"Прибрано завершених кроків: {removed}")
         self.refresh()
 
@@ -380,7 +404,11 @@ class TaskCenter(tk.Frame):
         entry.grid(row=1, column=0, sticky="ew", padx=theme.SPACE_MD, ipady=5)
         entry.focus_set()
 
+        dialog_chat=self._chat_id()
         def submit(_event=None) -> None:
+            if self.queue.storage_fault or self._chat_id()!=dialog_chat or (self.chat_id_provider is not None and not dialog_chat):
+                self._notify("Черга або чат недоступні / Queue or chat unavailable")
+                return
             text = entry.get().strip()
             if not text:
                 return
@@ -459,7 +487,9 @@ class TaskCenter(tk.Frame):
     def _paint_stage(self, progress: dict[str, int]) -> None:
         """Короткий підпис того, що зараз відбувається."""
         active = next((t for t in self._visible_tasks() if t.active), None)
-        if active is not None:
+        if self.queue.storage_fault:
+            head,colour="Потрібне відновлення черги / Queue recovery required",theme.WARN
+        elif active is not None:
             text = task_executor.describe_status(active)
             head = f"{self._number(active)} · {text}"
             colour = theme.ACCENT
@@ -507,7 +537,7 @@ class TaskCenter(tk.Frame):
             return
 
     def _paint_buttons(self, progress: dict[str, int]) -> None:
-        active = any(t.active for t in self.queue.tasks)
+        active=any(t.active for t in self._visible_tasks())
         try:
             resumable = self.queue.paused or progress["paused"] > 0
             self.pause_btn.configure(text="▶ Продовжити" if resumable else "⏸ Пауза",
@@ -520,7 +550,9 @@ class TaskCenter(tk.Frame):
         except tk.TclError:
             return
         hint = ""
-        if self.executor is not None and self.executor.stopped:
+        if self.queue.storage_fault:
+            hint="Файл черги збережено. Відновіть його та перезапустіть IDE / Repair queue file and restart IDE."
+        elif self.executor is not None and self.executor.stopped:
             hint = "виконання зупинено"
         elif self.queue.paused:
             hint = "черга на паузі"
@@ -536,15 +568,20 @@ class TaskCenter(tk.Frame):
         tasks = self._visible_tasks()
         signature = (self._chat_id(), i18n.get_lang(), tuple(
             (task.id, task.status, task.number, task.current_step,
-             task.title, len(task.history), task.recovery_required is True)
+             task.title, task.attempts, task.error, tuple(task.depends_on),
+             len(task.history), task.recovery_required is True)
             for task in tasks
         ))
         selected = self.selected_id
         if signature == self._signature and selected == self._last_selected:
             return
-        self._signature = signature
-        self._last_selected = selected
-
+        if self._scroll_job is not None:
+            self.after_cancel(self._scroll_job)
+            self._scroll_job=None
+        try:
+            previous_view=self.list_view.canvas.yview()[0] if self._signature and self._signature[0]==signature[0] else 0.0
+        except (tk.TclError,IndexError):
+            previous_view=0.0
         for row in self._rows.values():
             try:
                 row.destroy()
@@ -564,7 +601,20 @@ class TaskCenter(tk.Frame):
             pass
 
         for task in tasks:
-            self._rows[task.id] = self._row(task)
+            self._rows[task.id]=self._row(task)
+        self._signature=signature
+        self._last_selected=selected
+        def restore_scroll():
+            self._scroll_job=None
+            if self._signature!=signature or self._chat_id()!=signature[0]:
+                return
+            try:
+                self.list_view.sync_scrollregion()
+                if self._signature==signature and self._chat_id()==signature[0]:
+                    self.list_view.canvas.yview_moveto(previous_view)
+            except tk.TclError:
+                pass
+        self._scroll_job=self.after_idle(restore_scroll)
 
     def _row(self, task: queue_engine.QueueTask) -> tk.Frame:
         status = task.status
@@ -637,7 +687,14 @@ class TaskCenter(tk.Frame):
             spacer.grid(row=1, column=2, sticky="ew")
 
         def select_row(_event=None):
-            self.after_idle(self.select, task.id)
+            scope=self._chat_id()
+            if self._selection_job is not None:
+                self.after_cancel(self._selection_job)
+            def apply_selection():
+                self._selection_job=None
+                if self._chat_id()==scope and any(item is task for item in self._visible_tasks()):
+                    self.select(task.id)
+            self._selection_job=self.after_idle(apply_selection)
             return "break"
         for widget in (row, *row.winfo_children()):
             widget.bind("<ButtonRelease-1>", select_row)
@@ -657,22 +714,29 @@ class TaskCenter(tk.Frame):
         return row
 
     def _task_menu(self, task: queue_engine.QueueTask, event) -> None:
-        items: list[tuple[str, Optional[Callable[[], None]]]] = []
-        items.append(("Повторити крок", lambda: self._retry_id(task.id)))
+        if not any(t is task for t in self._visible_tasks()):
+            return
+        def guarded(action):
+            def invoke():
+                if self.queue.storage_fault or not any(t is task for t in self._visible_tasks()):
+                    self._notify(i18n.tr("result.scope_changed"))
+                    return
+                action()
+            return invoke
+        items: list[tuple[str,Optional[Callable[[],None]]]]=[]
+        items.append(("Повторити крок",guarded(lambda:self._retry_id(task.id))))
         if task.status == queue_engine.PENDING:
-            items.append(("Скасувати", lambda: (self.queue.cancel(task.id), self.refresh())))
-            items.append(("Вище", lambda: (self.queue.move(task.id, -1),
-                                           self.queue.renumber(chat_id=self._chat_id()),
-                                           self.refresh())))
-            items.append(("Нижче", lambda: (self.queue.move(task.id, 1),
-                                            self.queue.renumber(chat_id=self._chat_id()),
-                                            self.refresh())))
+            items.append(("Скасувати",guarded(lambda:(self.queue.cancel(task.id),self.refresh()))))
+            items.append(("Вище",guarded(lambda:(self.queue.move(task.id,-1),self.queue.renumber(chat_id=self._chat_id()),self.refresh()))))
+            items.append(("Нижче",guarded(lambda:(self.queue.move(task.id,1),self.queue.renumber(chat_id=self._chat_id()),self.refresh()))))
         items.append(("", None))
         items.append(("Показати змінені файли", lambda: self._open_files(task)))
-        items.append(("Прибрати крок", lambda: (self.queue.remove(task.id), self.refresh())))
+        items.append(("Прибрати крок",guarded(lambda:(self.queue.remove(task.id),self.refresh()))))
         widgets.context_menu(self, items, event)
 
     def _retry_id(self, task_id: str) -> None:
+        if not any(task.id==task_id for task in self._visible_tasks()):
+            return
         if self.on_retry is not None:
             self.on_retry(task_id)
             return
@@ -681,6 +745,9 @@ class TaskCenter(tk.Frame):
 
     def _open_files(self, task: queue_engine.QueueTask) -> None:
         """Відкрити файл, який змінив крок (перший зі списку)."""
+        if not any(item is task for item in self._visible_tasks()):
+            self._notify(i18n.tr("result.scope_changed"))
+            return
         if self.on_show_results is not None:
             if any(item is task for item in self._visible_tasks()):
                 self.on_show_results(task, "")
@@ -711,7 +778,9 @@ class TaskCenter(tk.Frame):
         signature = (
             task.id if task is not None else "",
             task.status if task is not None else "",
-            len(task.history) if task is not None else 0,
+            tuple((task.number,task.title,task.detail,task.goal,task.current_step,
+                   task.attempts,task.error,task.result,tuple(task.files_changed),
+                   len(task.history))) if task is not None else (),
             operations, recovery_required, result_files, results_invalid,
             results_truncated, i18n.get_lang(),
         )
@@ -790,7 +859,8 @@ class TaskCenter(tk.Frame):
             names = []
             for dep in task.depends_on:
                 other = self.queue.get(dep)
-                if other is None:
+                if other is None or other.chat_id!=task.chat_id or other.id==task.id:
+                    names.append("Недоступна залежність / Unavailable prerequisite")
                     continue
                 label = f"{self._number(other)} {other.title[:40]}"
                 if other in blockers:
@@ -871,6 +941,10 @@ class TaskCenter(tk.Frame):
             paragraph(" ".join(task.result.split())[:800])
 
     def _open_named(self, name: str, task: Optional[queue_engine.QueueTask] = None) -> None:
+        task=task if task is not None else self._selected()
+        if task is None or not any(item is task for item in self._visible_tasks()):
+            self._notify(i18n.tr("result.scope_changed"))
+            return
         if self.on_show_results is not None:
             task = task if task is not None else self._selected()
             if task is not None and any(item is task for item in self._visible_tasks()):
@@ -890,7 +964,7 @@ def _clock(stamp) -> str:
         import time as _time
 
         return _time.strftime("%H:%M", _time.localtime(float(stamp)))
-    except (TypeError, ValueError, OSError):
+    except (TypeError,ValueError,OSError,OverflowError):
         return "--:--"
 
 

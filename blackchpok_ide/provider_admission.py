@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-05 epoch-fenced capacity observations and owner-first admission.
+# Remaining: physical CPU/GPU cancellation and resource accounting acceptance.
 """Owner-first admission gate for the future shared execution scheduler.
 
 Review-only: no runtime hooks, threads, model loading, wallet or network access.
@@ -8,6 +11,7 @@ Only trusted runtime adapters may configure measured cancellation/capacity.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from threading import Event, Lock
 from time import monotonic
 from typing import Callable
@@ -49,10 +53,38 @@ class OwnerFirstAdmission:
         self._enabled = False
         self._cancellation_verified = False
         self._spare = False
+        self._observation_epoch = 0
         self._capacity_until: float | None = None
         self._local = set()
         self._remote: RemoteLease | None = None
-        self._not_before = clock()
+        if not callable(clock):
+            raise ValueError("Expected monotonic clock")
+        self._clock_fault = False
+        self._last_now = self._read_clock()
+        self._not_before = self._last_now
+
+    def _read_clock(self) -> float:
+        value = self._clock()
+        if type(value) not in (float,int) or not math.isfinite(value) or value<0:
+            raise ValueError("Invalid monotonic clock")
+        return float(value)
+
+    def _now_locked(self) -> float | None:
+        # A broken clock cannot safely establish observation expiry or grace.
+        # Local demand/release still works. Recreate the gate after repair.
+        if self._clock_fault:
+            return None
+        try:
+            value = self._read_clock()
+            if value < self._last_now:
+                raise ValueError("Monotonic clock rollback")
+        except Exception:
+            self._clock_fault = True
+            self._spare = False
+            self._cancel_locked()
+            return None
+        self._last_now = value
+        return value
 
     def _cancel_locked(self) -> None:
         if self._remote is not None:
@@ -62,28 +94,51 @@ class OwnerFirstAdmission:
         if type(enabled) is not bool or type(cancellation_verified) is not bool:
             raise ValueError("Expected explicit boolean runtime policy")
         with self._lock:
+            was_authorized = self._enabled and self._cancellation_verified
             self._enabled = enabled
             self._cancellation_verified = cancellation_verified
-            if not enabled or not cancellation_verified:
+            if not enabled or not cancellation_verified or not was_authorized:
+                self._observation_epoch += 1
+                # Policy changes invalidate observations, including samples
+                # collected while disabled. Never free a live backend here.
+                self._spare = False
+                self._capacity_until = None
                 self._cancel_locked()
 
-    def set_spare_capacity(self, available: bool, *, valid_for_s: float | None = None) -> None:
+    def observation_epoch(self) -> int:
+        """Capture before starting a resource measurement."""
+        with self._lock:
+            return self._observation_epoch
+
+    def set_spare_capacity(self, available: bool, *, valid_for_s: float | None = None,
+                           observation_epoch: int | None = None) -> bool:
         if type(available) is not bool:
             raise ValueError("Expected explicit capacity observation")
         if valid_for_s is not None and (type(valid_for_s) not in (int,float)
                 or not 0 < valid_for_s <= 60):
             raise ValueError("Invalid observation lifetime")
+        if observation_epoch is not None and (type(observation_epoch) is not int or observation_epoch < 0):
+            raise ValueError("Invalid observation epoch")
         with self._lock:
+            if observation_epoch is not None and observation_epoch != self._observation_epoch:
+                return False
             # A new observation must not revive a running lease that
             # crossed the previous observation's deadline without polling.
-            self._capacity_current_locked()
-            self._spare = available
-            self._capacity_until = self._clock()+valid_for_s if available and valid_for_s is not None else None
-            if not available:
+            now=self._now_locked()
+            self._expire_capacity_locked(now)
+            if available and self._local:
+                return False
+            self._spare = available and now is not None
+            self._capacity_until = now+valid_for_s if self._spare and valid_for_s is not None else None
+            if not self._spare:
                 self._cancel_locked()
+            return True
 
     def _capacity_current_locked(self) -> bool:
-        if self._capacity_until is not None and self._clock() >= self._capacity_until:
+        return self._expire_capacity_locked(self._now_locked())
+
+    def _expire_capacity_locked(self,now):
+        if now is None or (self._capacity_until is not None and now>=self._capacity_until):
             self._spare = False
             self._cancel_locked()
         return self._spare
@@ -103,12 +158,23 @@ class OwnerFirstAdmission:
             return (lease is not self._remote or not self._capacity_current_locked()
                     or lease.stop_requested)
 
+    def owner_active(self) -> bool:
+        """Any registered owner task, including tool and remote-result waits."""
+        with self._lock:
+            return bool(self._local)
+
+    def _invalidate_observation_locked(self):
+        self._observation_epoch += 1
+        self._spare = False
+        self._capacity_until = None
+        self._cancel_locked()
+
     def request_local(self) -> object:
         """Register owner demand without waiting for backend cancellation."""
         with self._lock:
             ticket = object()
             self._local.add(ticket)
-            self._cancel_locked()
+            self._invalidate_observation_locked()
             return ticket
 
     def local_ready(self, ticket: object) -> bool:
@@ -121,7 +187,10 @@ class OwnerFirstAdmission:
                 return False
             self._local.remove(ticket)
             if not self._local:
-                self._not_before = self._clock() + self._grace
+                # No pre-request or during-request sample may enable sharing.
+                self._invalidate_observation_locked()
+                now = self._now_locked()
+                self._not_before = now + self._grace if now is not None else float("inf")
             return True
 
     def try_remote(self, max_tokens: int) -> RemoteLease | None:
@@ -130,7 +199,7 @@ class OwnerFirstAdmission:
         with self._lock:
             if (not self._enabled or not self._cancellation_verified
                     or not self._capacity_current_locked() or self._local or self._remote is not None
-                    or self._clock() < self._not_before):
+                    or self._last_now < self._not_before):
                 return None
             self._remote = RemoteLease(max_tokens)
             return self._remote

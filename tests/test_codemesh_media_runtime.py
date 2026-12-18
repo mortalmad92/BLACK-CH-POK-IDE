@@ -40,6 +40,80 @@ class LoopbackFixture(TestnetClient):
         return self.service.dispatch(header,body)
 
 
+class LocalVideoPipelineTests(unittest.TestCase):
+    def task(self, **overrides):
+        from blackchpok_ide.codemesh_media_protocol import VideoTask
+        params = dict(modality="text_to_video", model=D, adapter=D,
+                      prompt_digest=sha256(PROMPT).hexdigest(), width=8,
+                      height=8, frames=3, fps=8, steps=4, max_output_bytes=4096)
+        params.update(overrides)
+        return VideoTask(**params)
+
+    def test_local_video_frames_are_ordered_and_bound(self):
+        from PIL import Image
+        from types import SimpleNamespace
+        from blackchpok_ide.codemesh_media_backends import VideoPipelineAdapter
+        frames = [Image.new("RGB", (8, 8), color) for color in ("red", "green", "blue")]
+        self.addCleanup(lambda: [frame.close() for frame in frames])
+        def pipeline(**kwargs):
+            self.assertEqual(kwargs["num_frames"], 3)
+            kwargs["callback_on_step_end"](None, 0, 0, {})
+            return SimpleNamespace(frames=[frames])
+        task = self.task()
+        backend = VideoPipelineAdapter(D, D, pipeline, lambda: None)
+        candidate = backend.run(task, PROMPT, None, lambda: False)
+        self.assertEqual((candidate.task, candidate.fps, len(candidate.frames)),
+                         (task.digest, 8, 3))
+        self.assertEqual(len({inspect_png(frame).digest for frame in candidate.frames}), 3)
+        self.assertNotEqual(candidate.digest, type(candidate)(
+            candidate.task, candidate.fps, tuple(reversed(candidate.frames))).digest)
+
+    def test_video_refuses_wrong_shape_budget_and_identity(self):
+        from PIL import Image
+        from types import SimpleNamespace
+        from blackchpok_ide.codemesh_media_backends import VideoPipelineAdapter
+        with self.assertRaises(ValueError):
+            self.task(frames=33)
+        with self.assertRaises(ValueError):
+            self.task(modality="image_to_video")
+        with Image.new("RGB", (9, 8)) as frame:
+            backend = VideoPipelineAdapter(D, D,
+                lambda **kw: SimpleNamespace(frames=[[frame]*3]), lambda: None)
+            with self.assertRaises(ValueError):
+                backend.run(self.task(), PROMPT, None, lambda: False)
+            with self.assertRaises(ValueError):
+                backend.run(self.task(model="b"*64), PROMPT, None, lambda: False)
+
+    def test_video_cancellation_and_output_budget(self):
+        from PIL import Image
+        from types import SimpleNamespace
+        from blackchpok_ide.codemesh_media_backends import VideoPipelineAdapter, MediaCanceled
+        with Image.new("RGB", (8, 8)) as frame:
+            backend = VideoPipelineAdapter(D, D,
+                lambda **kw: SimpleNamespace(frames=[[frame]*3]), lambda: None)
+            with self.assertRaises(MediaCanceled):
+                backend.run(self.task(), PROMPT, None, lambda: True)
+            with self.assertRaises(ValueError):
+                backend.run(self.task(max_output_bytes=1), PROMPT, None, lambda: False)
+
+    def test_image_to_video_checks_exact_reference(self):
+        from PIL import Image
+        from types import SimpleNamespace
+        from blackchpok_ide.codemesh_media_backends import VideoPipelineAdapter
+        with Image.new("RGB", (8, 8), "red") as frame:
+            buffer = io.BytesIO()
+            frame.save(buffer, format="PNG")
+            body = buffer.getvalue()
+            task = self.task(modality="image_to_video", reference=inspect_png(body))
+            def pipeline(**kwargs):
+                self.assertEqual(kwargs["image"].size, (8, 8))
+                return SimpleNamespace(frames=[[frame]*3])
+            backend = VideoPipelineAdapter(D, D, pipeline, lambda: None)
+            self.assertEqual(len(backend.run(task, PROMPT, body, lambda: False).frames), 3)
+            with self.assertRaises(ValueError):
+                backend.run(task, PROMPT, body[:-1], lambda: False)
+
+
 class MediaRuntimeTests(unittest.TestCase):
     def setUp(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey

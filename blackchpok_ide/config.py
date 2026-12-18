@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-03/05 SEC-01 QA-01 managed endpoint identity, numeric parsing and MCP settings admission.
+# Remaining: legacy migrations, profile storage, atomic settings and runtime acceptance.
 """Конфігурація BlackChpok IDE: шляхи, налаштування, журналювання.
 
 Модуль не залежить від tkinter, тому його можна використовувати у тестах
@@ -8,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sys
 import threading
@@ -16,8 +20,9 @@ from dataclasses import dataclass, field, fields, asdict
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
-from . import secrets
+from . import secrets, durable_io
 
 APP_NAME = "BlackChpok IDE"
 APP_SLUG = "BlackChpokIDE"
@@ -154,19 +159,22 @@ def _points_at_managed_server(url: str, engine: "EngineSettings") -> bool:
     Без цього розрізнення міграція нищила б робочу конфігурацію з чужим
     сервером — саме це зламало ``test_ide_core.TestSettings.test_roundtrip``.
     """
-    text = (url or "").strip().lower()
-    if not text or text.startswith(("native://", "inproc://", "blackchpok://")):
+    if not isinstance(url, str):
         return False
-    if not any(host in text for host in ("127.0.0.1", "localhost", "0.0.0.0")):
+    try:
+        parsed = urlsplit(url.strip())
+        if (parsed.scheme not in ("http", "https")
+                or parsed.hostname not in ("127.0.0.1", "localhost", "0.0.0.0", "::1")
+                or parsed.username is not None or parsed.password is not None):
+            return False
+        port = parsed.port
+    except ValueError:
         return False
     ports = set(MANAGED_PORTS)
-    configured = int(getattr(engine, "port", 0) or 0)
-    if configured:
+    configured = _as_int(getattr(engine, "port", 0), 0)
+    if 1 <= configured <= 65535:
         ports.add(configured)
-    for port in ports:
-        if f":{port}/" in text or text.endswith(f":{port}"):
-            return True
-    return False
+    return port in ports
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -210,10 +218,15 @@ def _as_int(value: Any, default: int) -> int:
     if value is None or (isinstance(value, str) and not value.strip()):
         return default
     try:
-        return int(float(str(value).strip()))
-    except (TypeError, ValueError):
-        LOG.warning("Очікувалось ціле число, отримано %r — використано %s",
-                    value, default)
+        if isinstance(value, bool):
+            raise ValueError("boolean is not an integer setting")
+        text = str(value).strip()
+        try:
+            return int(text)
+        except ValueError:
+            return int(float(text))
+    except (TypeError, ValueError, OverflowError):
+        LOG.warning("Очікувалось ціле число — використано %s", default)
         return default
 
 
@@ -222,10 +235,12 @@ def _as_float(value: Any, default: float) -> float:
     if value is None or (isinstance(value, str) and not value.strip()):
         return default
     try:
-        return float(str(value).strip())
-    except (TypeError, ValueError):
-        LOG.warning("Очікувалось число, отримано %r — використано %s",
-                    value, default)
+        number = float(str(value).strip())
+        if not math.isfinite(number):
+            raise ValueError("non-finite setting")
+        return number
+    except (TypeError, ValueError, OverflowError):
+        LOG.warning("Очікувалось скінченне число — використано %s", default)
         return default
 
 
@@ -234,7 +249,9 @@ def _as_bool(value: Any, default: bool) -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):
-        return bool(value)
+        if value in (0, 1):
+            return bool(value)
+        return default
     if isinstance(value, str):
         clean = value.strip().lower()
         if clean in ("1", "true", "yes", "так", "on"):
@@ -444,8 +461,85 @@ class LLMSettings:
         return self
 
 
+# ISO 3166-1 alpha-2 identifiers; this is NOT a legal allowlist.
+RESIDENCE_COUNTRIES = tuple("""
+AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM
+BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX
+CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG
+GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR
+IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV
+LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE
+NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO
+RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF
+TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF
+WS YE YT ZA ZM ZW
+""".split())
+
+
+def normalise_residence_country(value: Any) -> str:
+    if type(value) is not str or not value.isascii() or len(value) > 16:
+        return ""
+    code = value.strip().upper()
+    return code if code in RESIDENCE_COUNTRIES else ""
+
+
+# Informational legal research snapshot, not an admission or permission policy.
+# EU-level research does not establish the national rules of every member state.
+REGIONAL_RESEARCH_DATE = "2026-12-16"
+_EU_RESEARCH_COUNTRIES = frozenset("""
+AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE
+""".split())
+
+
+def regional_research_key(country: Any) -> str:
+    """Select a localized legal notice without network or location disclosure.
+
+    No return value authorizes content generation, sharing, or a model.
+    """
+    code = normalise_residence_country(country)
+    if code in _EU_RESEARCH_COUNTRIES:
+        return "settings.region_law_eu"
+    return {"UA": "settings.region_law_ua",
+            "GB": "settings.region_law_gb",
+            "US": "settings.region_law_us"}.get(code, "settings.region_law_unknown")
+
+
+def regional_privacy_research_key(country: Any) -> str:
+    """Informational reference only; unknown jurisdictions are not approvals."""
+    code = normalise_residence_country(country)
+    if code in _EU_RESEARCH_COUNTRIES:
+        return "privacy.region.eu"
+    return {"UA": "privacy.region.ua", "GB": "privacy.region.gb",
+            "US": "privacy.region.us", "CA": "privacy.region.ca",
+            "AU": "privacy.region.au", "BR": "privacy.region.br",
+            "JP": "privacy.region.jp", "NZ": "privacy.region.nz"}.get(code, "privacy.region.unknown")
+
+
+_RESIDENCE_SECRET_CONTEXT = "residence-country-v1:"
+
+
+def _read_residence_country(value: Any) -> str:
+    # Unlike legacy API keys, plaintext is never accepted for this field.
+    if type(value) is not str or not value.startswith(secrets.PREFIX):
+        return ""
+    restored = secrets.decrypt(value)
+    if not restored.startswith(_RESIDENCE_SECRET_CONTEXT):
+        return ""
+    return normalise_residence_country(restored[len(_RESIDENCE_SECRET_CONTEXT):])
+
+
+def _write_residence_country(value: Any) -> str:
+    country = normalise_residence_country(value)
+    if not country:
+        return ""
+    encrypted = secrets.encrypt(_RESIDENCE_SECRET_CONTEXT + country)
+    return encrypted if encrypted.startswith(secrets.PREFIX) else ""
+
+
 @dataclass
 class UISettings:
+    show_mature_catalog: bool = False
+    residence_country: str = field(default="", repr=False)  # self-declared; not authorization
     font_family: str = ""
     font_size: int = 13
     #: Окремий масштаб ІНТЕРФЕЙСУ (панелі, підписи, чат), не коду.
@@ -497,6 +591,8 @@ class UISettings:
 
     def normalise(self) -> "UISettings":
         """Привести значення до відомих і сумісних із поточною версією."""
+        self.show_mature_catalog = self.show_mature_catalog is True
+        self.residence_country = normalise_residence_country(self.residence_country)
         clean = str(self.theme or "").strip().lower()
         self.theme = clean if clean in ("light", "dark") else "dark"
         # Масштаб інтерфейсу: чуже або безглузде значення не має ламати
@@ -578,6 +674,17 @@ class AgentSettings:
     #: запам'ятовуються). Вимкнений — поведінка як раніше: модель сама
     #: викликає ``memory_search``, якщо здогадається.
     memory_participates: bool = True
+    # Local CPU-only associations during quiet idle periods; explicitly disable
+    # independently of the normal memory retrieval and write path.
+    memory_dream: bool = True
+    # Enabled by default; user may disable all background public web refresh.
+    memory_dream_web: bool = True
+    # Download only reviewed inert analyzer candidates, never execute a new version automatically.
+    auto_stage_analyzers: bool = True
+    allow_managed_libraries: bool = True
+    managed_packaging: bool = True
+    managed_ruff: bool = True
+    managed_biome: bool = True
     #: Будувати план кроків із розуміння наміру (без запиту до моделі).
     #:
     #: Вимкнений для тих, кому заважає смуга етапів над полем вводу.
@@ -876,42 +983,30 @@ def write_json_atomic(target: Path, data: Any, *, indent: int = 2) -> Path:
     ``WinError 32``. Запис серіалізується замком — так простіше й
     надійніше, ніж ловити гонки на самій файловій системі.
     """
-    path = Path(target)
-    with _STATE_WRITE_LOCK:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(data, ensure_ascii=False, indent=indent, default=str)
-        suffix = f".{os.getpid()}.{threading.get_ident()}.tmp"
-        temporary = path.with_name(path.name + suffix)
-        try:
-            temporary.write_text(payload, encoding="utf-8")
-            os.replace(temporary, path)
-        except OSError:
-            # Не лишаємо сміття: якщо підміна не вдалась, тимчасовий файл
-            # більше не потрібен.
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
-            raise
-    return path
+    return write_text_atomic(target,json.dumps(data,ensure_ascii=False,indent=indent,default=str))
 
 
 def write_text_atomic(target: Path, text: str) -> Path:
-    """Те саме для довільного тексту (журнали, списки рядків)."""
-    path = Path(target)
+    """Flush a private same-directory staging file before durable publication."""
+    path=Path(target)
+    temporary=None
     with _STATE_WRITE_LOCK:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        suffix = f".{os.getpid()}.{threading.get_ident()}.tmp"
-        temporary = path.with_name(path.name + suffix)
+        path.parent.mkdir(parents=True,exist_ok=True)
         try:
-            temporary.write_text(text, encoding="utf-8")
-            os.replace(temporary, path)
-        except OSError:
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
-            raise
+            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",
+                    dir=path.parent,prefix=".chpok-state-",delete=False) as stream:
+                temporary=Path(stream.name)
+                stream.write(text)
+                stream.flush()
+                os.fsync(stream.fileno())
+            durable_io.publish_staged(temporary,path,replace=True)
+            durable_io.sync_directory(path.parent)
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
     return path
 
 
@@ -1016,8 +1111,10 @@ class Settings:
                 # Нічого не прочитали — лишаємо порожнім, щоб агент чесно
                 # сказав «ключ не заданий», а не стукав із сміттям.
                 llm.api_key = ""
-        ui = UISettings(**cls._only_known(
-            UISettings, data.get("ui") if isinstance(data.get("ui"), dict) else {})).normalise()
+        ui_data = data.get("ui") if isinstance(data.get("ui"), dict) else {}
+        ui_fields = cls._only_known(UISettings, ui_data)
+        ui_fields["residence_country"] = _read_residence_country(ui_data.get("residence_country_enc"))
+        ui = UISettings(**ui_fields).normalise()
         agent = AgentSettings(**cls._only_known(
             AgentSettings, data.get("agent") if isinstance(data.get("agent"), dict) else {}))
         # ── МІГРАЦІЯ ДО ПОВНОЇ АВТОНОМІЇ (21.11.2026) ─────────────────────
@@ -1040,6 +1137,9 @@ class Settings:
         # «Ніяких режимів лінивий, тільки повний режим з повною автономією»
         # (21.11.2026). Старі значення у файлі інакше жили б далі, і правка в
         # коді не діяла б — та сама пастка, що вже траплялась з промптом.
+        # Full access means all admitted tools stay in the host registry.
+        # AgentRunner now loads schemas economically regardless of this
+        # legacy preference; no intent-based loss of capabilities.
         agent.full_tools = True
         # Рівень свободи: заводське «balanced» (і «cautious») замінюємо на
         # «explorer» — максимум кроків без перепитувань. Якщо людина свідомо
@@ -1104,12 +1204,19 @@ class Settings:
                     engine.auto_start = True
                     LOG.info("Автозапуск моделі повернено: увімкнено вбудований рушій")
         mcp_data = data.get("mcp") if isinstance(data.get("mcp"), dict) else {}
+        raw_servers = mcp_data.get("servers")
+        valid_servers = (raw_servers is None or
+                         (isinstance(raw_servers, list)
+                          and all(isinstance(name, str) and name.strip()
+                                  for name in raw_servers)))
         mcp = McpSettings(
-            enabled=bool(mcp_data.get("enabled", True)),
-            auto_load_workspace=bool(mcp_data.get("auto_load_workspace", True)),
-            servers=[str(name) for name in (mcp_data.get("servers") or []) if name],
-            allow_external_page_inspection=bool(
-                mcp_data.get("allow_external_page_inspection", False)),
+            enabled=valid_servers and _as_bool(mcp_data.get("enabled", True), False),
+            auto_load_workspace=valid_servers and _as_bool(
+                mcp_data.get("auto_load_workspace", True), False),
+            servers=list(raw_servers) if valid_servers and isinstance(raw_servers, list) else [],
+            # A privacy permission must not be granted by a truthy string/list.
+            allow_external_page_inspection=(
+                mcp_data.get("allow_external_page_inspection") is True),
         )
         cloud_data = data.get("cloud") if isinstance(data.get("cloud"), dict) else {}
         cloud_key = ""
@@ -1161,7 +1268,9 @@ class Settings:
             for key, entry in accounts.items():
                 if isinstance(entry, dict):
                     social.set_values(str(key), entry)
-        recent = [str(item) for item in (data.get("recent") or []) if item]
+        raw_recent = data.get("recent")
+        recent = [item for item in raw_recent if isinstance(item, str) and item] \
+            if isinstance(raw_recent, list) else []
         preferences: list[dict[str, Any]] = []
         raw_prefs = data.get("preferences")
         if isinstance(raw_prefs, list):
@@ -1228,10 +1337,12 @@ class Settings:
         git = asdict(self.git)
         git_token = str(git.pop("token", "") or "")
         git["token_enc"] = secrets.encrypt(git_token)
+        ui = asdict(self.ui)
+        ui["residence_country_enc"] = _write_residence_country(ui.pop("residence_country", ""))
         return {
             "workspace": self.workspace,
             "llm": llm,
-            "ui": asdict(self.ui),
+            "ui": ui,
             "agent": asdict(self.agent),
             "engine": asdict(self.engine),
             "mcp": asdict(self.mcp),
@@ -1248,7 +1359,7 @@ class Settings:
         }
 
 
-    def save(self, path: Path | None = None) -> Path:
+    def save(self, path: Path | None = None, *, raise_on_error: bool = False) -> Path:
         """Записати налаштування на диск.
 
         Захист від тестів: якщо виставлено ``BLACKCHPOK_NO_SAVE=1``, запис
@@ -1269,9 +1380,15 @@ class Settings:
         try:
             # Атомарний запис: збій живлення посеред запису не має
             # знищити налаштування користувача (див. write_json_atomic).
-            write_json_atomic(target, self.to_dict())
+            payload = self.to_dict()
+            if (normalise_residence_country(self.ui.residence_country)
+                    and secrets.available() and not payload["ui"]["residence_country_enc"]):
+                raise OSError("Residence metadata encryption failed")
+            write_json_atomic(target, payload)
         except OSError as exc:
             LOG.warning("Не вдалось зберегти налаштування: %s", exc)
+            if raise_on_error:
+                raise
         return target
 
     # ── зручності ──────────────────────────────────────────────────────────

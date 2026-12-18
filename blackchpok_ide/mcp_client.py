@@ -1,3 +1,16 @@
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-03 SEC-01 QA-01 exact advertised MCP tool routing and collision rejection.
+# Pass 122: bounded stdio frames, strict response parsing and process identity fencing.
+# Pass 123: authoritative manager restart/removal fencing and retained failed-stop handles.
+# Pass 124: validate negotiated handshake and fence complete paginated catalog publication.
+# Pass 133: bounded stdin admission and communication; stalled writer quarantines child.
+# Pass 134: bind dispatch admission to exact child and catalog revision; latch alias reuse.
+# Pass 135: strict workspace config reader and revocable exact launch admission.
+# Pass 136: atomic grant epoch, final process admission check and stale health fencing.
+# Pass 139: exact model-turn route snapshot with manager/child/catalog admission fences.
+# Pass 140: retain transport ownership until all old readers and writers retire.
+# Pass 147: preserve exact workspace parser source evidence through review and grant.
+# Remaining: OS-level descendant process containment, executable/dependency integrity and physical MCP acceptance.
 """Клієнт MCP (Model Context Protocol) для BlackChpok IDE — лише stdlib.
 
 Транспорт — stdio: кожен рядок stdin/stdout є одним JSON-RPC 2.0 об'єктом.
@@ -26,8 +39,11 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -36,15 +52,24 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 LOG = logging.getLogger("blackchpok.mcp")
 
 PROTOCOL_VERSION = "2025-06-18"
+SUPPORTED_PROTOCOL_VERSIONS = frozenset(("2024-11-05", "2025-03-26", PROTOCOL_VERSION))
 CLIENT_INFO: dict[str, str] = {"name": "BlackChpokIDE", "version": "1.0"}
 
 STDERR_TAIL_LINES = 60
+MAX_STDOUT_CHARS = 2 * 1024 * 1024
+MAX_STDERR_CHARS = 4096
+MAX_PENDING = 64
 MAX_PAGES = 5
+MAX_TOOLS = 1024
+MAX_ALIAS_HISTORY = 4096
+MAX_WORKSPACE_CONFIG_BYTES = 128 * 1024
+MAX_WORKSPACE_SERVERS = 16
+MAX_CURSOR_CHARS = 4096
 NAME_LIMIT = 64
 NAMESPACE_PREFIX = "mcp__"
 
@@ -222,6 +247,8 @@ class McpServerConfig:
     env: dict[str, str] = field(default_factory=dict)
     enabled: bool = True
     source: str = ""
+    # Host parser evidence, intentionally excluded from persisted settings.
+    source_sha256: str = field(default="", repr=False)
 
     @classmethod
     def from_dict(cls, data: Any, name: str = "") -> "McpServerConfig":
@@ -283,8 +310,6 @@ def _message_id(value: Any) -> int | None:
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.isdigit():
-        return int(value)
     return None
 
 
@@ -306,8 +331,11 @@ class McpClient:
         else:
             self.config = McpServerConfig.from_dict(config)
         try:
-            self.timeout = max(0.1, float(timeout))
-        except (TypeError, ValueError):
+            duration = float(timeout)
+            if not math.isfinite(duration):
+                raise ValueError("non-finite timeout")
+            self.timeout = min(threading.TIMEOUT_MAX, max(0.1, duration))
+        except (TypeError, ValueError, OverflowError):
             self.timeout = 30.0
 
         self.server_info: dict[str, Any] = {}
@@ -317,6 +345,9 @@ class McpClient:
         self._threads: list[threading.Thread] = []
         self._lock = threading.RLock()
         self._write_lock = threading.Lock()
+        self._lifecycle_lock = threading.RLock()
+        self._initialize_lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
         self._stderr_lock = threading.Lock()
         self._pending: dict[int, _Pending] = {}
         self._next_id = 0
@@ -326,6 +357,11 @@ class McpClient:
         self._stderr: deque[str] = deque(maxlen=STDERR_TAIL_LINES)
         self._tools: list[dict[str, Any]] = []
         self._tool_names: dict[str, str] = {}
+        self._catalog_revision = 0
+        self._alias_history: dict[str, str | None] = {}
+        self._alias_history_exhausted = False
+        self._launch_guard: Callable[[], bool] | None = None
+        self._reviewed_executable = None
 
     # ── властивості ──────────────────────────────────────────────────────────
 
@@ -347,6 +383,16 @@ class McpClient:
         return process is not None and process.poll() is None
 
     @property
+    def transport_retired(self) -> bool:
+        """True only after stop has released the entire owned transport.
+
+        A dead direct child does not prove its descendants closed inherited
+        pipes. Do not replace a quarantined generation while its I/O lives.
+        """
+        with self._lock:
+            return self._process is None and not self._threads and not self._write_lock.locked()
+
+    @property
     def stderr_tail(self) -> list[str]:
         """Останні рядки stderr сервера (до 60)."""
         with self._stderr_lock:
@@ -356,7 +402,7 @@ class McpClient:
     def tools(self) -> list[dict[str, Any]]:
         """Кеш інструментів; порожній до ``initialize``."""
         with self._lock:
-            return list(self._tools)
+            return copy.deepcopy(self._tools)
 
     @property
     def namespace_prefix(self) -> str:
@@ -374,16 +420,25 @@ class McpClient:
 
         Багаторазовий виклик нічого не робить, якщо процес уже живий.
         """
+        with self._lifecycle_lock:
+            self._start()
+
+    def _start(self) -> None:
         with self._lock:
             process = self._process
-            if process is not None and process.poll() is None:
+            if process is not None and process.poll() is None and not self._dead:
                 return
-        command = (self.config.command or "").strip()
+        if process is not None:
+            self.stop()
+            if not self.transport_retired:
+                raise McpError("Previous MCP transport has not retired")
+        config = copy.deepcopy(self.config)
+        command = (config.command or "").strip()
         if not command:
             raise McpError(f"MCP-сервер «{self.config.display}»: не вказано команду запуску")
 
         env = os.environ.copy()
-        env.update({str(key): str(value) for key, value in (self.config.env or {}).items()})
+        env.update({str(key): str(value) for key, value in (config.env or {}).items()})
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
 
@@ -395,13 +450,29 @@ class McpClient:
             "encoding": "utf-8",
             "errors": "replace",
             "bufsize": 1,
-            "cwd": self.config.cwd or None,
+            "cwd": str(self._reviewed_executable.cwd) if self._reviewed_executable is not None
+                   else config.cwd or None,
             "env": env,
         }
         if os.name == "nt":  # Windows: без вікна консолі
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
-        argv = [command, *[str(item) for item in self.config.args]]
+        argv = [str(self._reviewed_executable.path) if self._reviewed_executable is not None else command,
+                *[str(item) for item in config.args]]
+        # Recheck immediately before the OS admission point. A Popen already
+        # admitted cannot be forcibly recalled; manager retires that child.
+        if self._launch_guard is not None and not self._launch_guard():
+            raise McpError("MCP workspace launch authorization revoked")
+        if self._reviewed_executable is not None:
+            from .guardian_launch import mcp_executable_current, mcp_review_matches
+            reviewed = self._reviewed_executable
+            if (not mcp_review_matches(reviewed, reviewed.root, config.command,
+                                       tuple(config.args), config.env, config.cwd, config.source,
+                                       source_sha256=config.source_sha256)
+                    or not mcp_executable_current(reviewed, scan=True)):
+                raise McpError("MCP executable changed or Guardian refused binary")
+            if self._launch_guard is not None and not self._launch_guard():
+                raise McpError("MCP workspace launch authorization revoked")
         try:
             process = subprocess.Popen(argv, shell=False, **popen_kwargs)
         except (OSError, ValueError) as exc:
@@ -418,19 +489,20 @@ class McpClient:
             self.protocol_version = ""
             self._tools = []
             self._tool_names = {}
+            self._catalog_revision += 1
             self._pending.clear()
             with self._stderr_lock:
                 self._stderr.clear()
 
         reader = threading.Thread(
             target=self._reader_loop,
-            args=(process.stdout,),
+            args=(process.stdout, process),
             name=f"mcp-stdout-{self.config.name or 'server'}",
             daemon=True,
         )
         drainer = threading.Thread(
             target=self._stderr_loop,
-            args=(process.stderr,),
+            args=(process.stderr, process),
             name=f"mcp-stderr-{self.config.name or 'server'}",
             daemon=True,
         )
@@ -443,14 +515,20 @@ class McpClient:
 
         Ідемпотентний і ніколи не кидає винятків.
         """
+        with self._lifecycle_lock:
+            self._stop(grace)
+
+    def _stop(self, grace: float) -> None:
         try:
-            grace_seconds = max(0.05, float(grace))
-        except (TypeError, ValueError):
+            duration = float(grace)
+            if not math.isfinite(duration):
+                raise ValueError("non-finite grace")
+            grace_seconds = min(10.0, max(0.05, duration))
+        except (TypeError, ValueError, OverflowError):
             grace_seconds = 3.0
         label = self.config.name or "mcp"
         with self._lock:
             process = self._process
-            self._process = None
             self._initialized = False
             if not self._dead:
                 self._dead = True
@@ -484,12 +562,10 @@ class McpClient:
                                 self.config.name or "mcp")
             except OSError as exc:
                 LOG.debug("MCP: завершення процесу: %s", exc)
-            for stream in (process.stdin, process.stdout, process.stderr):
-                try:
-                    if stream is not None:
-                        stream.close()
-                except (OSError, ValueError) as exc:
-                    LOG.debug("MCP: потік не закрито: %s", exc)
+            if process.poll() is None:
+                # Keep ownership of an unconfirmed live child. Never launch
+                # a replacement while this handle still represents it.
+                return
 
         deadline = time.monotonic() + 1.5
         for thread in list(self._threads):
@@ -500,74 +576,136 @@ class McpClient:
                 thread.join(remaining)
             except RuntimeError:
                 pass
+        # A descendant can retain a pipe after the direct child exits.
+        # Keep the entire ownership record until all readers and the writer
+        # finish. A later explicit stop can retry cleanup without spawning.
+        if any(thread.is_alive() for thread in self._threads):
+            return
+        if not self._write_lock.acquire(blocking=False):
+            return
+        try:
+            if process is not None:
+                for stream in (process.stdout, process.stderr, process.stdin):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except (OSError, ValueError):
+                            pass
+        finally:
+            self._write_lock.release()
         self._threads = []
         with self._lock:
+            self._process = None
             self._tools = []
             self._tool_names = {}
+            self._catalog_revision += 1
 
     # ── рукостискання і протокол ─────────────────────────────────────────────
 
     def initialize(self) -> dict[str, Any]:
-        """MCP-handshake: ``initialize`` + нотифікація ``initialized``.
-
-        Повертає ``serverInfo`` сервера. Повторний виклик нічого не робить.
-        """
-        if self._initialized:
-            return dict(self.server_info)
-        self._ensure_alive()
-        params = {
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": dict(CLIENT_INFO),
-        }
-        result = self._request("initialize", params)
-        if isinstance(result, dict):
+        """Negotiate a supported protocol for exactly one child generation."""
+        with self._initialize_lock:
+            with self._lock:
+                self._ensure_alive()
+                process = self._process
+                if self._initialized:
+                    return copy.deepcopy(self.server_info)
+            result = self._request(
+                "initialize",
+                {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                 "clientInfo": dict(CLIENT_INFO)},
+                expected_process=process,
+            )
+            if not isinstance(result, dict):
+                raise McpError("Invalid MCP initialize result")
             info = result.get("serverInfo")
-            self.server_info = info if isinstance(info, dict) else {}
             version = result.get("protocolVersion")
-            self.protocol_version = str(version) if version else PROTOCOL_VERSION
-        else:
-            self.server_info = {}
-            self.protocol_version = PROTOCOL_VERSION
-        # Нотифікація — JSON-RPC повідомлення БЕЗ "id", відповіді не чекаємо.
-        self._notify("notifications/initialized")
-        self._initialized = True
-        try:
-            self.refresh_tools()
-        except McpError as exc:
-            LOG.warning("MCP «%s»: tools/list не вдався: %s", self.config.name, exc)
-        except Exception:  # noqa: BLE001 - дивна відповідь сервера не має валити initialize
-            LOG.warning("MCP «%s»: tools/list не вдався", self.config.name, exc_info=True)
-        return dict(self.server_info)
+            if (not isinstance(version, str) or version not in SUPPORTED_PROTOCOL_VERSIONS
+                    or not isinstance(result.get("capabilities"), dict)
+                    or not isinstance(info, dict)
+                    or not isinstance(info.get("name"), str) or not info["name"].strip()
+                    or not isinstance(info.get("version"), str) or not info["version"].strip()):
+                raise McpError("Unsupported or malformed MCP handshake")
+            self._notify("notifications/initialized", expected_process=process)
+            with self._lock:
+                if process is not self._process or self._dead:
+                    raise McpError("MCP process changed during initialization")
+                self.server_info = copy.deepcopy(info)
+                self.protocol_version = version
+                self._initialized = True
+            try:
+                self.refresh_tools(expected_process=process)
+            except McpError as exc:
+                LOG.warning("MCP «%s»: tools/list не вдався: %s", self.config.name, exc)
+            with self._lock:
+                if process is not self._process or self._dead:
+                    raise McpError("MCP process changed during initialization")
+                return copy.deepcopy(self.server_info)
 
-    def refresh_tools(self) -> list[dict[str, Any]]:
-        """Оновити кеш інструментів через ``tools/list``."""
-        tools = self.list_tools()
+    def refresh_tools(self, *, expected_process: Any = None) -> list[dict[str, Any]]:
+        """Publish only a complete catalog from the still-current child."""
+        with self._refresh_lock:
+            with self._lock:
+                process = self._process
+                if expected_process is not None and process is not expected_process:
+                    raise McpError("MCP process changed before catalog refresh")
+            try:
+                tools = self.list_tools(expected_process=process)
+                from .mcp_supervisor import schema_is_usable
+                if (not isinstance(tools, list)
+                        or any(not schema_is_usable(item) or "inputSchema" not in item for item in tools)
+                        or len({item["name"] for item in tools}) != len(tools)):
+                    raise McpError("Malformed or duplicate MCP tool schema")
+            except Exception:
+                with self._lock:
+                    if process is self._process:
+                        self._tools = []
+                        self._tool_names = {}
+                        self._catalog_revision += 1
+                raise
+            with self._lock:
+                if process is not self._process or self._dead:
+                    raise McpError("MCP process changed during catalog refresh")
+                # An unchanged health refresh does not invalidate admitted calls.
+                if self._tools != tools:
+                    self._tools = copy.deepcopy(tools)
+                    self._refresh_tool_names()
+                return copy.deepcopy(tools)
+
+    def list_tools(self, *, expected_process: Any = None) -> list[dict[str, Any]]:
+        """Reject incomplete or cyclic tool lists rather than expose partial routes."""
         with self._lock:
-            self._tools = tools
-        self._refresh_tool_names()
-        return list(tools)
-
-    def list_tools(self) -> list[dict[str, Any]]:
-        """Отримати інструменти, достроково зупинившись після 5 сторінок."""
+            process = self._process
+            if expected_process is not None and process is not expected_process:
+                raise McpError("MCP process changed before listing tools")
         collected: list[dict[str, Any]] = []
+        seen: set[str] = set()
         cursor: str | None = None
         for _page in range(MAX_PAGES):
             params: dict[str, Any] = {"cursor": cursor} if cursor else {}
-            result = self._request("tools/list", params)
-            if not isinstance(result, dict):
-                break
-            page_tools = result.get("tools")
-            if isinstance(page_tools, list):
-                collected.extend(item for item in page_tools if isinstance(item, dict))
+            result = self._request("tools/list", params, expected_process=process)
+            if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
+                raise McpError("Invalid MCP tool list")
+            page_tools = result["tools"]
+            if len(collected) + len(page_tools) > MAX_TOOLS:
+                raise McpError("MCP tool count exceeds limit")
+            if any(not isinstance(item, dict) for item in page_tools):
+                raise McpError("Invalid MCP tool descriptor")
+            collected.extend(page_tools)
             next_cursor = result.get("nextCursor")
-            cursor = next_cursor if isinstance(next_cursor, str) and next_cursor else None
-            if not cursor:
-                break
-        return collected
+            if next_cursor is None or next_cursor == "":
+                return collected
+            if (not isinstance(next_cursor, str) or len(next_cursor) > MAX_CURSOR_CHARS
+                    or next_cursor in seen):
+                raise McpError("Invalid or repeated MCP pagination cursor")
+            seen.add(next_cursor)
+            cursor = next_cursor
+        raise McpError("MCP tool list exceeds page limit")
 
     def call_tool(
-        self, name: str, arguments: dict[str, Any] | None = None
+        self, name: str, arguments: dict[str, Any] | None = None, *,
+        expected_process: Any = None, expected_catalog: int | None = None,
+        admission: Callable[[], bool] | None = None
     ) -> tuple[bool, str]:
         """Викликати інструмент сервера.
 
@@ -580,7 +718,9 @@ class McpClient:
         if arguments is not None and not isinstance(arguments, dict):
             return False, "Аргументи MCP-інструмента мають бути об'єктом JSON."
         args = arguments or {}
-        result = self._request("tools/call", {"name": tool_name, "arguments": args})
+        result = self._request("tools/call", {"name": tool_name, "arguments": args},
+                               expected_process=expected_process,
+                               expected_catalog=expected_catalog, admission=admission)
         if not isinstance(result, dict):
             return False, str(result)
         text = content_to_text(result.get("content"))
@@ -591,7 +731,10 @@ class McpClient:
                     text = json.dumps(structured, ensure_ascii=False, indent=2)
                 except (TypeError, ValueError):
                     text = str(structured)
-        is_error = bool(result.get("isError"))
+        error_flag = result.get("isError", False)
+        if not isinstance(error_flag, bool):
+            return False, "Invalid MCP tool result error flag"
+        is_error = error_flag
         if not text:
             text = "Інструмент не повернув тексту." if not is_error else "Інструмент повернув помилку без опису."
         return (not is_error, text)
@@ -599,11 +742,16 @@ class McpClient:
     def tool_schemas(self) -> list[dict[str, Any]]:
         """OpenAI-схеми функцій для всіх інструментів сервера."""
         schemas: list[dict[str, Any]] = []
-        for tool in self.tools:
-            tool_name = str(tool.get("name") or "")
-            if not tool_name:
+        with self._lock:
+            tools = copy.deepcopy(self._tools)
+            names = dict(self._tool_names)
+        for tool in tools:
+            tool_name = tool.get("name")
+            if not isinstance(tool_name, str) or not tool_name:
                 continue
             full_name = self.full_tool_name(tool_name)
+            if names.get(full_name) != tool_name:
+                continue
             parameters = tool.get("inputSchema")
             if not isinstance(parameters, dict):
                 parameters = {"type": "object", "properties": {}}
@@ -627,27 +775,49 @@ class McpClient:
         """Викликати інструмент за повним ім'ям ``mcp__сервер__інструмент``."""
         if not isinstance(name, str) or not name:
             raise McpError("Порожня назва MCP-інструмента.")
-        prefix = self.namespace_prefix
-        if not name.startswith(prefix):
-            raise McpError(
-                f"Інструмент «{name}» не належить MCP-серверу «{self.config.name or 'mcp'}»"
-            )
-        remainder = name[len(prefix):]
         with self._lock:
-            tool_name = self._tool_names.get(name) or remainder
-        if not tool_name:
-            raise McpError(f"Не вдалося визначити інструмент за назвою «{name}»")
-        return self.call_tool(tool_name, arguments)
+            tool_name = self._tool_names.get(name)
+            if tool_name is None:
+                raise McpError(f"Невідомий або неоднозначний MCP-інструмент «{name}»")
+            process = self._process
+            revision = self._catalog_revision
+        return self.call_tool(tool_name, arguments, expected_process=process,
+                              expected_catalog=revision)
+
+    def resolve_tool_name(self, name: str) -> str | None:
+        """Resolve only an exact, unique name in the last advertised tool list."""
+        if not isinstance(name, str):
+            return None
+        with self._lock:
+            return self._tool_names.get(name)
 
     # ── внутрішнє: запити ────────────────────────────────────────────────────
 
     def _request(
-        self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None
+        self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None,
+        *, expected_process: Any = None, expected_catalog: int | None = None,
+        admission: Callable[[], bool] | None = None
     ) -> Any:
         """Надіслати запит і дочекатися відповіді з id (або впасти швидко)."""
-        self._ensure_alive()
-        limit = self.timeout if timeout is None else max(0.1, float(timeout))
+        try:
+            limit = self.timeout if timeout is None else float(timeout)
+            if not math.isfinite(limit):
+                raise ValueError("non-finite timeout")
+            limit = min(threading.TIMEOUT_MAX, max(0.1, limit))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise McpError("Invalid MCP request timeout") from exc
+        deadline = time.monotonic() + limit
+        if admission is not None and not admission():
+            raise McpError("MCP turn route revoked before request")
         with self._lock:
+            self._ensure_alive()
+            process = self._process
+            if expected_process is not None and process is not expected_process:
+                raise McpError("MCP process changed before request")
+            if expected_catalog is not None and expected_catalog != self._catalog_revision:
+                raise McpError("MCP catalog changed before request")
+            if len(self._pending) >= MAX_PENDING:
+                raise McpError("Too many pending MCP requests")
             self._next_id += 1
             request_id = self._next_id
             slot = _Pending()
@@ -657,14 +827,16 @@ class McpClient:
         if params is not None:
             payload["params"] = params
         try:
-            self._write(payload)
-        except McpError:
+            self._write(payload, expected_process=process, deadline=deadline,
+                        expected_catalog=expected_catalog, admission=admission)
+        except (McpError, TypeError, ValueError, RecursionError):
             with self._lock:
                 self._pending.pop(request_id, None)
             raise
 
-        deadline = time.monotonic() + limit
         try:
+            if time.monotonic() >= deadline:
+                raise McpError(self._timeout_text(method, limit))
             while not slot.event.is_set():
                 if self._dead:
                     if slot.error is None:
@@ -679,31 +851,101 @@ class McpClient:
                 self._pending.pop(request_id, None)
         if slot.error is not None:
             raise slot.error
+        if not slot.event.is_set() or time.monotonic() >= deadline:
+            raise McpError(self._timeout_text(method, limit))
+        if admission is not None and not admission():
+            raise McpError("MCP turn route revoked; outcome unconfirmed")
+        with self._lock:
+            if process is not self._process or self._dead:
+                raise McpError("MCP process retired; outcome unconfirmed")
+            if expected_catalog is not None and expected_catalog != self._catalog_revision:
+                raise McpError("MCP catalog changed; outcome unconfirmed")
         return slot.result
 
-    def _notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+    def _notify(self, method: str, params: dict[str, Any] | None = None,
+                *, expected_process: Any = None) -> None:
         """JSON-RPC нотифікація (без ``id``) — відповіді не буде."""
         payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
         if params:
             payload["params"] = params
-        self._write(payload)
+        self._write(payload, expected_process=expected_process)
 
-    def _write(self, payload: dict[str, Any]) -> None:
-        """Записати один JSON-об'єкт одним рядком у stdin сервера."""
-        data = json.dumps(payload, ensure_ascii=False)
-        with self._write_lock:
+    def _write(self, payload: dict[str, Any], *, expected_process: Any = None,
+               deadline: float | None = None, expected_catalog: int | None = None,
+               admission: Callable[[], bool] | None = None) -> None:
+        """Bound caller wait even if the child stops reading stdin.
+
+        One writer owns the channel lock until the actual OS call returns.
+        A timed-out write may have reached the server; never retry it here.
+        Quarantine that generation so further writes cannot be admitted.
+        """
+        if deadline is None:
+            deadline = time.monotonic() + self.timeout
+        try:
+            data = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+            if len(data) > MAX_STDOUT_CHARS:
+                raise ValueError("MCP request exceeds frame limit")
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise McpError("Invalid MCP request payload") from exc
+        with self._lock:
             process = self._process
-            if process is None or process.stdin is None:
-                raise McpError(f"MCP-сервер «{self.config.name or 'mcp'}» вже зупинено.")
+            if (process is None or process.stdin is None or self._dead
+                    or (expected_process is not None and process is not expected_process)):
+                raise McpError("MCP process unavailable")
+            if expected_catalog is not None and expected_catalog != self._catalog_revision:
+                raise McpError("MCP catalog changed before write")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not self._write_lock.acquire(timeout=remaining):
+            # No write by this caller occurred. The existing owner may still
+            # be blocked, so do not leave this process eligible for dispatch.
+            self._set_dead("MCP stdin admission timed out", expected_process=process)
+            raise McpError("MCP stdin admission timed out")
+        done = threading.Event()
+        failed = threading.Event()
+        rejected = threading.Event()
+
+        def write_one() -> None:
             try:
+                # Never acquire the manager lock while holding a client lock.
+                if admission is not None and not admission():
+                    rejected.set()
+                    return
+                with self._lock:
+                    if (process is not self._process or self._dead
+                            or time.monotonic() >= deadline):
+                        rejected.set()
+                        return
+                    if expected_catalog is not None and expected_catalog != self._catalog_revision:
+                        rejected.set()
+                        return
                 process.stdin.write(data + "\n")
                 process.stdin.flush()
-            except (OSError, ValueError) as exc:
-                raise McpError(
-                    f"Не вдалося надіслати запит MCP-серверу «{self.config.name or 'mcp'}»: {exc}"
-                ) from exc
+            except Exception:
+                failed.set()
+            finally:
+                self._write_lock.release()
+                done.set()
 
-    def _safe_write(self, payload: dict[str, Any]) -> None:
+        try:
+            worker = threading.Thread(target=write_one, name="mcp-stdin", daemon=True)
+            worker.start()
+        except Exception as exc:
+            self._write_lock.release()
+            raise McpError("MCP writer could not start") from exc
+        remaining = max(0.0, deadline - time.monotonic())
+        if not done.wait(remaining):
+            self._set_dead("MCP stdin write timed out", expected_process=process)
+            raise McpError("MCP stdin write timed out; delivery unconfirmed")
+        if rejected.is_set():
+            raise McpError("MCP process or catalog changed before write admission")
+        if failed.is_set():
+            self._set_dead("MCP stdin write failed", expected_process=process)
+            raise McpError("MCP stdin write failed; delivery unconfirmed")
+        with self._lock:
+            if process is not self._process or self._dead:
+                raise McpError("MCP process changed during write")
+
+    def _safe_write(self, payload: dict[str, Any], *, expected_process: Any = None) -> None:
         """Відповісти серверу, ігноруючи будь-які помилки каналу.
 
         Це відповідь на вхідний запит сервера (не наш виклик інструмента):
@@ -712,83 +954,113 @@ class McpClient:
         відповідь, яку ми не надіслали.
         """
         try:
-            self._write(payload)
+            self._write(payload, expected_process=expected_process)
         except McpError as exc:
             LOG.debug("MCP: відповідь серверу не надіслано: %s", exc)
 
     # ── внутрішнє: читання потоків ───────────────────────────────────────────
 
-    def _reader_loop(self, stream: Any) -> None:
-        """Читати stdout: відповіді за id, шум і нотифікації — пропускати."""
+    def _reader_loop(self, stream: Any, process: Any) -> None:
+        """Read bounded frames; old readers cannot poison a replacement."""
+        reason = "server closed response stream"
         try:
             if stream is not None:
-                for raw in stream:
-                    try:
-                        self._handle_line(raw)
-                    except Exception:  # noqa: BLE001 - фоновий потік не має падати
-                        LOG.debug("MCP: помилка обробки рядка", exc_info=True)
+                while True:
+                    raw = stream.readline(MAX_STDOUT_CHARS + 1)
+                    if not raw:
+                        break
+                    if len(raw) > MAX_STDOUT_CHARS:
+                        reason = "MCP response exceeds frame limit"
+                        break
+                    if not raw.endswith("\n"):
+                        reason = "MCP response has no newline"
+                        break
+                    self._handle_line(raw, process=process)
         except (OSError, ValueError) as exc:
-            # Потік закрився. Це нормальне завершення роботи сервера, але
-            # саме воно пояснює, чому інструменти раптом стали недоступні:
-            # без цього рядка в журналі була лише «тиша».
-            if not self._dead:
-                LOG.info("MCP: канал читання закрито (%s)", exc)
+            LOG.debug("MCP: response stream closed: %s", exc)
         finally:
-            self._set_dead(self._exit_reason())
+            self._set_dead(reason, expected_process=process)
 
-    def _handle_line(self, raw: Any) -> None:
-        text = raw.strip() if isinstance(raw, str) else str(raw).strip()
-        if not text:
+    @staticmethod
+    def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON field")
+            result[key] = value
+        return result
+
+    @staticmethod
+    def _reject_constant(value: str) -> Any:
+        raise ValueError("non-finite JSON constant")
+
+    @staticmethod
+    def _finite_float(value: str) -> float:
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("JSON number exceeds finite float range")
+        return number
+
+    def _handle_line(self, raw: Any, *, process: Any = None) -> None:
+        if not isinstance(raw, str) or len(raw) > MAX_STDOUT_CHARS:
             return
         try:
-            message = json.loads(text)
-        except ValueError:
-            return  # сервер пише логи в stdout — це нормально
-        if not isinstance(message, dict):
+            message = json.loads(raw, object_pairs_hook=self._unique_fields,
+                                 parse_constant=self._reject_constant,
+                                 parse_float=self._finite_float)
+        except (ValueError, RecursionError):
+            return
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             return
         message_id = message.get("id")
-        if message_id is not None and ("result" in message or "error" in message):
+        has_result = "result" in message
+        has_error = "error" in message
+        if message_id is not None and (has_result or has_error):
             key = _message_id(message_id)
-            if key is None:
+            if key is None or has_result == has_error or "method" in message:
+                return
+            if has_error and not isinstance(message["error"], dict):
                 return
             with self._lock:
+                if self._dead or (process is not None and process is not self._process):
+                    return
                 slot = self._pending.pop(key, None)
-            if slot is None:
-                return
-            if message.get("error") is not None:
-                slot.error = McpError(self._server_error_text(message.get("error")))
-            else:
-                slot.result = message.get("result")
-            slot.event.set()
+                if slot is None:
+                    return
+                if has_error:
+                    slot.error = McpError(self._server_error_text(message["error"]))
+                else:
+                    slot.result = message["result"]
+                slot.event.set()
             return
-        if "method" in message and message_id is not None:
-            # Запит від сервера до клієнта — ми таких не підтримуємо.
+        if isinstance(message.get("method"), str) and message_id is not None:
+            if isinstance(message_id, bool) or not isinstance(message_id, (int, str)):
+                return
             self._safe_write(
-                {
-                    "jsonrpc": "2.0",
-                    "id": message_id,
-                    "error": {
-                        "code": -32601,
-                        "message": "Клієнт BlackChpok IDE не підтримує цей метод",
-                    },
-                }
+                {"jsonrpc": "2.0", "id": message_id,
+                 "error": {"code": -32601, "message": "Unsupported client method"}},
+                expected_process=process,
             )
 
-    def _stderr_loop(self, stream: Any) -> None:
-        """Збирати stderr у кільцевий буфер (останні 60 рядків)."""
+    def _stderr_loop(self, stream: Any, process: Any) -> None:
+        """Bound retained diagnostic text even if a line has no newline."""
         try:
             if stream is None:
                 return
-            for raw in stream:
-                line = str(raw).rstrip("\r\n")
+            while True:
+                raw = stream.readline(MAX_STDERR_CHARS)
+                if not raw:
+                    break
+                line = raw.rstrip("\r\n")
                 if not line.strip():
                     continue
-                with self._stderr_lock:
-                    self._stderr.append(line)
+                with self._lock:
+                    if process is not self._process:
+                        return
+                    with self._stderr_lock:
+                        self._stderr.append(line)
         except (OSError, ValueError) as exc:
-            # stderr — це діагностика самої серверної частини; коли він
-            # закривається, причину збою вже не побачити ніде.
-            LOG.debug("MCP: потік stderr закрито: %s", exc)
+            LOG.debug("MCP: stderr stream closed: %s", exc)
 
     def _exit_reason(self) -> str:
         process = self._process
@@ -828,9 +1100,9 @@ class McpClient:
                 continue
             return
 
-    def _set_dead(self, reason: str) -> None:
+    def _set_dead(self, reason: str, *, expected_process: Any = None) -> None:
         with self._lock:
-            if self._dead:
+            if self._dead or (expected_process is not None and expected_process is not self._process):
                 return
             self._dead = True
             self._dead_reason = str(reason)
@@ -884,14 +1156,36 @@ class McpClient:
 
     def _refresh_tool_names(self) -> None:
         with self._lock:
-            tools = list(self._tools)
-        mapping: dict[str, str] = {}
-        for tool in tools:
-            tool_name = str(tool.get("name") or "")
-            if tool_name:
-                mapping[self.full_tool_name(tool_name)] = tool_name
-        with self._lock:
-            self._tool_names = mapping
+            mapping: dict[str, str] = {}
+            ambiguous: set[str] = set()
+            for tool in self._tools:
+                tool_name = tool.get("name")
+                if not isinstance(tool_name, str) or not tool_name.strip():
+                    continue
+                full_name = self.full_tool_name(tool_name)
+                if full_name in mapping:
+                    ambiguous.add(full_name)
+                mapping[full_name] = tool_name
+            self._catalog_revision += 1
+            # Never let a previously observed alias acquire a different raw
+            # name in this client, including across child restarts. Once an
+            # alias is ambiguous or rebound, it remains unavailable.
+            if (self._alias_history_exhausted or
+                    len(self._alias_history.keys() | mapping.keys()) > MAX_ALIAS_HISTORY):
+                self._alias_history_exhausted = True
+                self._tool_names = {}
+                return
+            for alias, raw in mapping.items():
+                if alias in ambiguous:
+                    self._alias_history[alias] = None
+                elif alias not in self._alias_history:
+                    self._alias_history[alias] = raw
+                elif self._alias_history[alias] != raw:
+                    self._alias_history[alias] = None
+            self._tool_names = {
+                alias: raw for alias, raw in mapping.items()
+                if self._alias_history.get(alias) == raw
+            }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -914,7 +1208,10 @@ def _stop_client_with_timeout(client: Any, timeout: float) -> bool:
     def _run() -> None:
         try:
             client.stop()
-            box["ok"] = True
+            if isinstance(client, McpClient):
+                box["ok"] = client.transport_retired
+            else:
+                box["ok"] = not bool(getattr(client, "started", False))
         except Exception as exc:  # noqa: BLE001 - причина йде в результат
             box["error"] = exc
             LOG.debug("зупинка MCP-клієнта впала", exc_info=True)
@@ -927,16 +1224,195 @@ def _stop_client_with_timeout(client: Any, timeout: float) -> bool:
     return bool(done.is_set() and box.get("ok"))
 
 
+@dataclass(frozen=True)
+class McpTurnRoute:
+    """Host-only route evidence; never reconstructed from model arguments."""
+    manager: Any
+    client: McpClient
+    process: Any
+    revision: int
+    epoch: int
+    server: str
+    alias: str
+    raw_name: str
+    schema: dict[str, Any] = field(compare=False, repr=False)
+
+
 class McpManager:
     """Набір запущених MCP-серверів із наскрізним маршрутизацією викликів."""
-    def __init__(self) -> None:
+    def __init__(self, *, require_workspace_grant: bool = False) -> None:
         self.servers: dict[str, McpClient] = {}
         self._status: dict[str, str] = {}
         self._lock = threading.RLock()
+        self._mutation_lock = threading.RLock()
+        self._blocked: set[str] = set()
         #: Конфіги запущених серверів — потрібні watchdog'у для перезапуску.
         self._configs: dict[str, McpServerConfig] = {}
         #: Активний супервізор (якщо стеження ввімкнено).
         self._watching = None
+        self._require_workspace_grant = require_workspace_grant
+        self._workspace_epoch = 0
+        self._workspace_root: Path | None = None
+        self._workspace_configs: dict[str, tuple[dict[str, Any], str]] = {}
+        self._workspace_executables: dict[str, Any] = {}
+
+    def _invalidate_workspace_locked(self) -> list[McpClient]:
+        self._workspace_epoch += 1
+        self._workspace_root = None
+        self._workspace_configs.clear()
+        self._workspace_executables.clear()
+        self._configs.clear()
+        clients = list(self.servers.items())
+        self._blocked.update(self.servers)
+        for name, _client in clients:
+            self._status[name] = "дозвіл відкликано"
+        return [client for _name, client in clients]
+
+    def revoke_workspace(self) -> None:
+        """Revoke routing and future launch/restart before asynchronous cleanup."""
+        with self._lock:
+            clients = self._invalidate_workspace_locked()
+        for client in clients:
+            client._set_dead("MCP workspace permission revoked")
+
+    def workspace_review_epoch(self) -> int:
+        with self._lock:
+            return self._workspace_epoch
+
+    @staticmethod
+    def review_workspace_executables(root: Path, configs: list[McpServerConfig]) -> dict:
+        from .guardian_launch import review_mcp_executable
+        try:
+            reviewed = {}
+            for config in configs:
+                if not config.enabled:
+                    continue
+                if not config.source or not config.source_sha256:
+                    raise ValueError("MCP workspace parse evidence required")
+                reviewed[config.name] = review_mcp_executable(
+                    config.command, root, config.env, args=tuple(config.args),
+                    cwd=config.cwd, source=config.source, source_sha256=config.source_sha256)
+            return reviewed
+        except (OSError, ValueError, RuntimeError, UnicodeError) as exc:
+            raise McpError("MCP executable review unavailable or denied") from exc
+
+    def approve_workspace(self, root: Path, configs: list[McpServerConfig], *,
+                          expected_epoch: int | None = None, executables=None) -> int:
+        """Host-only session grant for the exact reviewed configuration values."""
+        root = Path(root).resolve(strict=True)
+        if not root.is_dir():
+            raise McpError("MCP workspace unavailable")
+        configs = copy.deepcopy(configs)
+        snapshots = {}
+        for config in configs:
+            if config.name in snapshots or not config.name:
+                raise McpError("Ambiguous MCP configuration")
+            snapshots[config.name] = (copy.deepcopy(config.to_dict()), config.source_sha256)
+        from .guardian_launch import McpExecutable, mcp_review_matches
+        reviewed = (self.review_workspace_executables(root, configs)
+                    if executables is None else dict(executables))
+        if (set(reviewed) != {config.name for config in configs if config.enabled}
+                or not all(isinstance(value, McpExecutable) for value in reviewed.values())):
+            raise McpError("Incomplete MCP executable review")
+        if any(not mcp_review_matches(reviewed[config.name], root, config.command,
+                                      tuple(config.args), config.env, config.cwd, config.source,
+                                      source_sha256=config.source_sha256)
+               or not config.source or not config.source_sha256
+               for config in configs if config.enabled):
+            raise McpError("MCP executable review does not match launch configuration")
+        with self._lock:
+            if expected_epoch is not None and self._workspace_epoch != expected_epoch:
+                raise McpError("MCP workspace review is stale")
+            clients = self._invalidate_workspace_locked()
+            self._workspace_root = root
+            self._workspace_configs = snapshots
+            self._workspace_executables = reviewed
+            grant = self._workspace_epoch
+        for client in clients:
+            client._set_dead("MCP workspace permission revoked")
+        return grant
+
+    def workspace_grant_current(self, grant: int) -> bool:
+        with self._lock:
+            return self._workspace_root is not None and self._workspace_epoch == grant
+
+    def _launch_allowed(self, config: McpServerConfig, grant: int | None) -> bool:
+        # Called under the registry lock. A grant cannot be reconstructed
+        # from model tool arguments or a configuration file.
+        return (not self._require_workspace_grant or
+                (self._workspace_root is not None and grant == self._workspace_epoch
+                 and self._workspace_configs.get(config.name) == (config.to_dict(), config.source_sha256)))
+
+    def stop_revoked(self) -> dict[str, bool]:
+        """Retire only blocked handles; never stop a newer admitted server."""
+        with self._mutation_lock:
+            with self._lock:
+                names = [name for name in self.servers if name in self._blocked]
+            return {name: self.remove(name) for name in names}
+
+    @staticmethod
+    def load_workspace_configs(root: Path, paths: Iterable[Path]) -> list[McpServerConfig]:
+        """Read bounded, non-linked project files with strict launch types.
+
+        The old permissive loader remains for explicit legacy callers only.
+        Any malformed or ambiguous project file blocks the complete plan.
+        """
+        from .skill_security import checked_skill_path, read_bounded_bytes
+        try:
+            root = Path(root).resolve(strict=True)
+            if not root.is_dir():
+                raise ValueError("missing workspace")
+            found = {}
+            for index, path in enumerate(paths):
+                if index >= 4:
+                    raise ValueError("too many configuration files")
+                path = Path(path)
+                raw = read_bounded_bytes(path, root, limit=MAX_WORKSPACE_CONFIG_BYTES)
+                source_sha256 = hashlib.sha256(raw).hexdigest()
+                data = json.loads(raw.decode("utf-8-sig"),
+                                  object_pairs_hook=McpClient._unique_fields,
+                                  parse_constant=McpClient._reject_constant,
+                                  parse_float=McpClient._finite_float)
+                if not isinstance(data, dict):
+                    raise ValueError("invalid config object")
+                entries = data.get("mcpServers", data)
+                if not isinstance(entries, dict):
+                    raise ValueError("invalid server mapping")
+                for name, entry in entries.items():
+                    if (not isinstance(name, str) or not name or name != name.strip()
+                            or len(name) > 128 or name in found
+                            or len(found) >= MAX_WORKSPACE_SERVERS
+                            or not isinstance(entry, dict)):
+                        raise ValueError("invalid or duplicate server")
+                    enabled = entry.get("enabled", True)
+                    command = entry.get("command", "")
+                    args = entry.get("args", [])
+                    env = entry.get("env", {})
+                    cwd = entry.get("cwd", "")
+                    if (type(enabled) is not bool or not isinstance(command, str)
+                            or (enabled and (not command or command != command.strip()))
+                            or not isinstance(cwd, str)
+                            or not isinstance(args, list) or len(args) > 128
+                            or not all(isinstance(a, str) for a in args)
+                            or not isinstance(env, dict) or len(env) > 128
+                            or not all(isinstance(k, str) and k and "=" not in k
+                                       and isinstance(v, str) for k, v in env.items())):
+                        raise ValueError("invalid launch field")
+                    if len({key.upper() for key in env}) != len(env):
+                        raise ValueError("ambiguous environment key")
+                    values = [name, command, cwd, *args, *env.keys(), *env.values()]
+                    if any("\x00" in value or len(value) > 4096 for value in values):
+                        raise ValueError("invalid launch text")
+                    directory = checked_skill_path(root / cwd if cwd else root, root)
+                    if not directory.is_dir():
+                        raise ValueError("invalid launch directory")
+                    found[name] = McpServerConfig(
+                        name=name, command=command, args=list(args), env=dict(env),
+                        cwd=str(directory), enabled=enabled, source=str(path),
+                        source_sha256=source_sha256)
+            return list(found.values())
+        except (OSError, ValueError, TypeError, RuntimeError, UnicodeError) as exc:
+            raise McpError("Invalid, oversized, linked or ambiguous workspace MCP configuration") from exc
 
     # ── конфігурація з файлів ────────────────────────────────────────────────
 
@@ -975,70 +1451,52 @@ class McpManager:
 
     # ── запуск/зупинка ───────────────────────────────────────────────────────
 
-    def start_all(self, configs: list[McpServerConfig]) -> dict[str, str]:
+    def start_all(self, configs: list[McpServerConfig], *,
+                  grant: int | None = None) -> dict[str, str]:
         """Запустити й ініціалізувати всі увімкнені сервери.
 
         Помилки окремих серверів не переривають решту; повертає статуси
         (``працює`` / ``не запустився: ...`` / ``вимкнено``).
         """
         statuses: dict[str, str] = {}
-        for config in configs or []:
-            if not isinstance(config, McpServerConfig):
-                continue
-            name = config.name.strip() or "mcp-server"
-            if name in statuses:
-                name = f"{name}-{len(statuses) + 1}"
-            if not config.enabled:
-                statuses[name] = "вимкнено"
-                with self._lock:
-                    self._status[name] = "вимкнено"
-                continue
-            client = McpClient(config)
-            with self._lock:
-                previous = self.servers.get(name)
-                self.servers[name] = client
-                # Конфіг запам'ятовуємо: без нього watchdog не зможе
-                # перезапустити сервер, що помер.
-                if not hasattr(self, "_configs"):
-                    self._configs = {}
-                self._configs[name] = config
-            if previous is not None:
-                previous.stop()
-            try:
-                client.start()
-                client.initialize()
-                text = "працює"
-            except Exception as exc:  # noqa: BLE001 - один сервер не має ламати решту
-                client.stop()
-                text = f"не запустився: {self._short_error(exc)}"
-                LOG.warning("MCP «%s»: %s", name, text)
-            statuses[name] = text
-            with self._lock:
-                self._status[name] = text
+        with self._mutation_lock:
+            for config in configs or []:
+                if not isinstance(config, McpServerConfig):
+                    continue
+                name = config.name.strip() or "mcp-server"
+                if name in statuses:
+                    LOG.warning("Duplicate MCP server configuration: %s", name)
+                    continue
+                try:
+                    self.add(config, start=True, grant=grant)
+                except McpError:
+                    statuses[name] = "запуск заблоковано"
+                    with self._lock:
+                        if self._launch_allowed(config, grant):
+                            self._status[name] = statuses[name]
+                else:
+                    statuses[name] = self.status.get(name, "не запущено")
         return statuses
 
     def stop_all(self, timeout: float = 5.0) -> dict[str, bool]:
-        """Зупинити всі сервери й **дочекатися** цього.
-
-        ``docs/MCP_SUPERVISOR.md`` §5: раніше «graceful shutdown із
-        очікуванням — частково: ``stop_all`` у потоці без очікування».
-        Тепер кожен сервер зупиняється з обмеженням часу, і результат
-        видно: ``{ім'я: чи справді зупинився}``. Сервер, що завис, чесно
-        позначений ``False``, а не виданий за зупинений.
-        """
+        """Revoke routing/restart admission before stopping owned children."""
         self.stop_watchdog()
-        with self._lock:
-            clients = list(self.servers.values())
-            names = list(self.servers)
-            self.servers.clear()
-            self._status.clear()
-            self._configs.clear()
-        results: dict[str, bool] = {}
-        for name, client in zip(names, clients):
-            results[name] = _stop_client_with_timeout(client, timeout)
-            if not results[name]:
-                LOG.warning("MCP «%s» не зупинився за %.0f с", name, timeout)
-        return results
+        with self._mutation_lock:
+            with self._lock:
+                clients = dict(self.servers)
+                self._blocked.update(clients)
+                self._configs.clear()
+                self._status.clear()
+            results: dict[str, bool] = {}
+            for name, client in clients.items():
+                results[name] = _stop_client_with_timeout(client, timeout)
+                with self._lock:
+                    if results[name]:
+                        self.servers.pop(name, None)
+                        self._blocked.discard(name)
+                    else:
+                        self._status[name] = "не підтверджено зупинку"
+            return results
 
     # ── супервізор ───────────────────────────────────────────────────────────
     # ``docs/MCP_SUPERVISOR.md`` §5: health-check, ретрай із бекофом і
@@ -1062,7 +1520,11 @@ class McpManager:
 
         with self._lock:
             client = self.servers.get(name)
+            blocked = name in self._blocked
         report = HealthReport(name=name)
+        if blocked:
+            report.reason = "дозвіл відкликано"
+            return report
         if client is None:
             report.reason = "сервер не запущено"
             return report
@@ -1070,22 +1532,27 @@ class McpManager:
             report.reason = "процес не працює"
             return report
         try:
-            schemas = client.list_tools() or []
-        except Exception as exc:  # noqa: BLE001 - причина йде у звіт
-            report.reason = f"tools/list не відповів: {exc}"
+            schemas = client.list_tools()
+            if not isinstance(schemas, list):
+                raise ValueError("invalid catalog")
+        except Exception:
+            report.reason = "tools/list не відповів або каталог некоректний"
             return report
+        with self._lock:
+            if self.servers.get(name) is not client or name in self._blocked:
+                report.reason = "перевірка застаріла"
+                return report
         usable = [s for s in schemas if schema_is_usable(s)]
         report.tools = len(schemas)
         report.valid_schemas = len(usable)
         if not schemas:
             report.reason = "сервер не віддав жодного інструмента"
-        elif not usable:
-            report.reason = (f"{len(schemas)} схем, жодна не придатна")
+        elif len(usable) != len(schemas):
+            report.reason = "каталог містить непридатні схеми"
+        elif len({item["name"] for item in usable}) != len(usable):
+            report.reason = "каталог містить дубльовані імена"
         else:
             report.ok = True
-            if len(usable) < len(schemas):
-                report.reason = (f"придатних {len(usable)} з {len(schemas)} — "
-                                 f"решту відкинуто")
         return report
 
     def health_check_all(self) -> dict:
@@ -1094,62 +1561,144 @@ class McpManager:
         return {name: self.health_check(name) for name in names}
 
     def start_watchdog(self, interval: float = 5.0) -> None:
-        """Підняти стеження за процесами (перезапуск мертвих із бекофом)."""
-        supervisor = self._supervisor()
+        """Watch the authoritative manager registry, not a detached copy."""
+        from .mcp_watch import Watcher
         with self._lock:
-            self._watching = supervisor
-            configs = dict(getattr(self, "_configs", {}))
-        for name, client in list(self.servers.items()):
-            config = configs.get(name)
-            if config is not None:
-                supervisor._configs[name] = config
-            supervisor._clients[name] = client
-        supervisor.start_watchdog(interval=interval)
+            watcher = self._watching
+            if watcher is None:
+                watcher = Watcher(self, interval=interval)
+                self._watching = watcher
+            watcher.start()
 
     def stop_watchdog(self) -> None:
-        supervisor = getattr(self, "_watching", None)
-        if supervisor is not None:
-            supervisor.stop_watchdog()
-            self._watching = None
+        with self._lock:
+            watcher = self._watching
+        if watcher is not None:
+            watcher.stop()
 
-    def add(self, config: McpServerConfig, start: bool = True) -> McpClient:
-        """Приєднати сервер під час роботи IDE (за потреби — одразу запустити)."""
+    def add(self, config: McpServerConfig, start: bool = True, *,
+            grant: int | None = None) -> McpClient:
+        """Serialize replacement and never abandon an unconfirmed child."""
+        config = copy.deepcopy(config)
         name = config.name.strip() or "mcp-server"
-        client = McpClient(config)
-        with self._lock:
-            previous = self.servers.get(name)
-            self.servers[name] = client
-        if previous is not None:
-            previous.stop()
-        if not config.enabled:
+        with self._mutation_lock:
             with self._lock:
-                self._status[name] = "вимкнено"
-            return client
-        if not start:
+                if not self._launch_allowed(config, grant):
+                    raise McpError("Workspace MCP launch requires a current host grant")
+                previous = self.servers.get(name)
+                self._blocked.add(name)
+                self._configs.pop(name, None)
+            if previous is not None:
+                if not _stop_client_with_timeout(previous, 5.0):
+                    with self._lock:
+                        self._status[name] = "не підтверджено зупинку"
+                    return previous
+                with self._lock:
+                    if self.servers.get(name) is previous:
+                        self.servers.pop(name, None)
+            if self._require_workspace_grant and config.enabled and start:
+                from . import guardian_launch
+                from .skill_security import checked_skill_path
+                with self._lock:
+                    root = self._workspace_root
+                    executable = self._workspace_executables.get(config.name)
+                try:
+                    if (root is None or not checked_skill_path(Path(config.cwd), root).is_dir()
+                            or not checked_skill_path(Path(config.source), root).is_file()):
+                        raise ValueError("scope unavailable")
+                    launch = "\n".join([config.command, " ".join([config.command, *config.args]),
+                                         config.cwd, *config.env.keys(), *config.env.values()])
+                    findings = guardian_launch.text_findings(launch)
+                    if not findings and (executable is None or
+                            not guardian_launch.mcp_executable_current(executable)):
+                        findings = ("mcp-executable-changed",)
+                except Exception:
+                    findings = ("mcp-launch-inspection-unavailable",)
+                if findings:
+                    guardian_launch.record_block("mcp-workspace", ("mcp-launch-blocked",))
+                    raise McpError("Guardian denied workspace MCP launch")
+            client = McpClient(config)
             with self._lock:
-                self._status[name] = "не запущено"
+                if not self._launch_allowed(config, grant):
+                    raise McpError("Workspace MCP grant changed before launch")
+                self.servers[name] = client
+                if self._require_workspace_grant:
+                    client._reviewed_executable = self._workspace_executables.get(config.name)
+            if self._require_workspace_grant:
+                def guard() -> bool:
+                    with self._lock:
+                        return (self.servers.get(name) is client
+                                and self._launch_allowed(config, grant))
+                client._launch_guard = guard
+            if not config.enabled:
+                text = "вимкнено"
+            elif not start:
+                text = "не запущено"
+            else:
+                try:
+                    client.start()
+                    if client._launch_guard is not None and not client._launch_guard():
+                        raise McpError("Workspace MCP grant revoked during startup")
+                    client.initialize()
+                    text = "працює" if client.running else "не запустився"
+                except Exception as exc:  # noqa: BLE001
+                    stopped = _stop_client_with_timeout(client, 5.0)
+                    text = ("не запустився" if self._require_workspace_grant else
+                            f"не запустився: {self._short_error(exc)}")
+                    if not stopped:
+                        with self._lock:
+                            self._status[name] = "не підтверджено зупинку"
+                        return client
+                with self._lock:
+                    allowed = self._launch_allowed(config, grant)
+                    if allowed:
+                        self._configs[name] = config
+                        self._blocked.discard(name)
+                if not allowed:
+                    self.remove(name)
+                    raise McpError("Workspace MCP grant revoked during launch")
+            with self._lock:
+                if self._launch_allowed(config, grant):
+                    self._status[name] = text
+                else:
+                    self._blocked.add(name)
             return client
-        try:
-            client.start()
-            client.initialize()
-            text = "працює"
-        except Exception as exc:  # noqa: BLE001
-            client.stop()
-            text = f"не запустився: {self._short_error(exc)}"
-            LOG.warning("MCP «%s»: %s", name, text)
+
+    def restart_if_current(self, name: str, expected: McpClient,
+                           cancel: threading.Event) -> McpClient | None:
+        """Restart only the still-authorized instance observed by the watcher."""
+        with self._mutation_lock:
+            with self._lock:
+                config = self._configs.get(name)
+                if (cancel.is_set() or name in self._blocked or config is None
+                        or not config.enabled or self.servers.get(name) is not expected):
+                    return None
+                grant = self._workspace_epoch if self._require_workspace_grant else None
+            return self.add(config, start=True, grant=grant)
+
+    def watch_snapshot(self) -> dict[str, McpClient]:
         with self._lock:
-            self._status[name] = text
-        return client
+            return {name: client for name, client in self.servers.items()
+                    if name in self._configs and name not in self._blocked}
 
     def remove(self, name: str) -> bool:
-        """Від'єднати й зупинити сервер. ``True`` — якщо він існував."""
-        with self._lock:
-            client = self.servers.pop(name, None)
-            self._status.pop(name, None)
-        if client is None:
-            return False
-        client.stop()
-        return True
+        """Revoke a server even if its process refuses to stop."""
+        with self._mutation_lock:
+            with self._lock:
+                client = self.servers.get(name)
+                self._configs.pop(name, None)
+                self._blocked.add(name)
+            if client is None:
+                return False
+            stopped = _stop_client_with_timeout(client, 5.0)
+            with self._lock:
+                if stopped:
+                    self.servers.pop(name, None)
+                    self._status.pop(name, None)
+                    self._blocked.discard(name)
+                else:
+                    self._status[name] = "не підтверджено зупинку"
+            return stopped
 
     # ── інформація для UI ────────────────────────────────────────────────────
 
@@ -1165,15 +1714,20 @@ class McpManager:
 
     def running_servers(self) -> list[McpClient]:
         with self._lock:
-            clients = list(self.servers.values())
+            clients = [client for name, client in self.servers.items()
+                       if name not in self._blocked]
         return [client for client in clients if client.running]
 
     def tool_schemas(self) -> list[dict[str, Any]]:
         """Усі OpenAI-схеми всіх працюючих серверів."""
         schemas: list[dict[str, Any]] = []
-        for client in self.running_servers():
+        clients = self.running_servers()
+        for client in clients:
             try:
-                schemas.extend(client.tool_schemas())
+                for schema in client.tool_schemas():
+                    name = schema["function"]["name"]
+                    if self._match(name, clients=clients) is client:
+                        schemas.append(schema)
             except Exception:  # noqa: BLE001 - кеш уже перевірений
                 LOG.debug("MCP: не вдалося побудувати схеми", exc_info=True)
         return schemas
@@ -1181,11 +1735,16 @@ class McpManager:
     def tool_catalog(self) -> list[dict[str, Any]]:
         """Плоский список інструментів для вікна налаштувань."""
         catalog: list[dict[str, Any]] = []
-        for client in self.running_servers():
+        clients = self.running_servers()
+        for client in clients:
             server_label = client.config.name or "mcp"
             for tool in client.tools:
-                tool_name = str(tool.get("name") or "")
-                if not tool_name:
+                tool_name = tool.get("name")
+                if not isinstance(tool_name, str) or not tool_name:
+                    continue
+                full_name = client.full_tool_name(tool_name)
+                if (client.resolve_tool_name(full_name) != tool_name
+                        or self._match(full_name, clients=clients) is not client):
                     continue
                 description = tool.get("description")
                 catalog.append(
@@ -1204,6 +1763,59 @@ class McpManager:
         """Чи відповідає назва ``mcp__сервер__...`` живому серверу."""
         return self._match(name) is not None
 
+    def capture_turn_routes(self) -> dict[str, McpTurnRoute]:
+        """Snapshot unique advertised routes, with the exact schema and child."""
+        routes = {}
+        ambiguous = set()
+        with self._lock:
+            epoch = self._workspace_epoch
+            for server, client in self.servers.items():
+                if server in self._blocked:
+                    continue
+                with client._lock:
+                    if not client.running:
+                        continue
+                    for schema in client.tool_schemas():
+                        alias = schema["function"]["name"]
+                        raw = client._tool_names.get(alias)
+                        if raw is None:
+                            continue
+                        if alias in routes:
+                            ambiguous.add(alias)
+                        routes[alias] = McpTurnRoute(
+                            self, client, client._process, client._catalog_revision,
+                            epoch, server, alias, raw, copy.deepcopy(schema))
+            return {alias: route for alias, route in routes.items() if alias not in ambiguous}
+
+    def _turn_route_current(self, route: McpTurnRoute) -> bool:
+        with self._lock:
+            if (route.manager is not self or route.epoch != self._workspace_epoch
+                    or self.servers.get(route.server) is not route.client
+                    or route.server in self._blocked):
+                return False
+            client = route.client
+            with client._lock:
+                if (not client.running or client._process is not route.process
+                        or client._catalog_revision != route.revision
+                        or client._tool_names.get(route.alias) != route.raw_name):
+                    return False
+            # A new cross-server alias collision must not change dispatch.
+            return self._match(route.alias) is client
+
+    def call_bound(self, route: McpTurnRoute, arguments: dict[str, Any]) -> tuple[bool, str]:
+        if not isinstance(route, McpTurnRoute) or not isinstance(arguments, dict):
+            return False, "Invalid MCP turn route"
+        def admission():
+            return self._turn_route_current(route)
+        try:
+            if not admission():
+                return False, "MCP route changed; start a new turn to review the current catalog"
+            return route.client.call_tool(
+                route.raw_name, arguments, expected_process=route.process,
+                expected_catalog=route.revision, admission=admission)
+        except McpError as exc:
+            return False, str(exc)
+
     def call(self, name: str, arguments: dict[str, Any] | None = None) -> tuple[bool, str]:
         """Викликати ``mcp__сервер__інструмент``; невідомі назви — ``(False, текст)``."""
         if not isinstance(name, str) or not name.strip():
@@ -1221,17 +1833,14 @@ class McpManager:
         except McpError as exc:
             return False, str(exc)
 
-    def _match(self, name: str) -> McpClient | None:
+    def _match(self, name: str, *, clients: list[McpClient] | None = None) -> McpClient | None:
         if not isinstance(name, str) or not name.startswith(NAMESPACE_PREFIX):
             return None
-        best: McpClient | None = None
-        best_length = -1
-        for client in self.running_servers():
-            prefix = client.namespace_prefix
-            if name.startswith(prefix) and len(prefix) > best_length:
-                best = client
-                best_length = len(prefix)
-        return best
+        matches = [
+            client for client in (self.running_servers() if clients is None else clients)
+            if client.resolve_tool_name(name) is not None
+        ]
+        return matches[0] if len(matches) == 1 else None
 
     @staticmethod
     def _short_error(exc: BaseException) -> str:

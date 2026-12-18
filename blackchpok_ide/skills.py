@@ -8,11 +8,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
+
+from . import skill_security
 
 LOG = logging.getLogger("blackchpok.skills")
 
@@ -39,6 +42,9 @@ class Skill:
     path: Optional[Path] = None
     enabled: bool = False
     source: str = ""
+    digest: str = ""
+    review_text: str = field(default="", repr=False)
+    protection: str = "unchecked"
 
     @property
     def folder(self) -> str:
@@ -93,19 +99,31 @@ def parse_skill(text: str, *, fallback_name: str = "") -> tuple[str, str, str]:
     return name or fallback_name, description, body
 
 
-def load_skill(path: Path) -> Optional[Skill]:
+def load_skill(path: Path, *, root: Optional[Path] = None,
+               blocked: Optional[list[Path]] = None) -> Optional[Skill]:
     # Шлях приходить рядком від панелі скілів і з налаштувань; без
     # приведення ``path.read_text()`` падав ``AttributeError``.
     path = Path(path)
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        text, review, identity = skill_security.read_skill_bundle(path, root if root is not None else path.parent)
+        protection, findings = skill_security.skill_bundle_protection(review)
+        if findings:
+            from .guardian_launch import record_block
+            record_block("skill-discovery", findings)
+            raise PermissionError("bundle-security-blocked")
+    except (OSError, ValueError, UnicodeError, RuntimeError):
+        if blocked is not None and len(blocked) < 256:
+            blocked.append(path)
+        from .guardian_launch import record_block
+        record_block("skill-discovery", ("skill-bundle-blocked",))
+        LOG.warning("Guardian blocked an unreadable or unsafe skill bundle.")
         return None
     name, description, body = parse_skill(text, fallback_name=path.parent.name)
     if not name:
         return None
     return Skill(name=name, description=description, body=body, path=path,
-                 source=str(path))
+                 source=str(path), digest=hashlib.sha256(identity.encode("utf-8")).hexdigest(),
+                 review_text=review, protection=protection)
 
 
 #: Скільки символів інструкції вважаємо «змістовним скілом».
@@ -123,7 +141,7 @@ def is_meaningful(skill: Skill) -> bool:
     return len(body) >= MIN_SKILL_BODY
 
 
-def discover_skills(root: Path) -> list[Skill]:
+def discover_skills(root: Path, *, blocked: Optional[list[Path]] = None) -> list[Skill]:
     """Scan workspace skill folders for SKILL.md files."""
     base = Path(root)
     found: list[Skill] = []
@@ -133,11 +151,27 @@ def discover_skills(root: Path) -> list[Skill]:
         if not sdir.is_dir():
             continue
         for md in sorted(sdir.glob(f"*/{SKILL_FILE}")):
-            sk = load_skill(md)
+            sk = load_skill(md, root=base, blocked=blocked)
             if sk and sk.name not in seen and is_meaningful(sk):
                 seen.add(sk.name)
                 found.append(sk)
     return found
+
+
+def is_skill_path(root: Path, path: Path) -> bool:
+    """Recognize discovered skill trees, including lexical and resolved paths."""
+    try:
+        import os
+        base = Path(root).resolve()
+        candidate = Path(os.path.abspath(path))
+        resolved = candidate.resolve()
+        for directory in SEARCH_DIRS:
+            folder = base / directory
+            if candidate.is_relative_to(folder) or resolved.is_relative_to(folder.resolve()):
+                return True
+        return False
+    except (OSError, ValueError, RuntimeError):
+        return True
 
 
 SKILL_TEMPLATE = "---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"
@@ -161,17 +195,21 @@ def skill_path(root: Path, name: str) -> Path:
                   flags=re.UNICODE).strip("-")
     if not slug:
         slug = "новий-скіл"
+    if slug in {".", ".."}:
+        raise PermissionError("Invalid skill name")
     return Path(root) / SEARCH_DIRS[0] / slug / SKILL_FILE
 
 
 def create_skill(root: Path, name: str, description: str = "", body: str = "") -> Path:
     """Створити теку скіла й файл SKILL.md. Повертає шлях до файлу."""
-    path = skill_path(root, name)
+    path = skill_security.checked_skill_path(skill_path(root, name), root)
+    text = make_skill_text(name or path.parent.name, description, body)
+    if skill_security.skill_findings(text):
+        raise PermissionError("Guardian blocked unsafe skill content")
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        path.write_text(
-            make_skill_text(name or path.parent.name, description, body),
-            encoding="utf-8")
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(text)
     return path
 
 
@@ -227,6 +265,9 @@ class SkillBook:
         #: (див. :meth:`auto_enable`). Окремий набір, щоб автовибір не
         #: переписував ручний вибір людини.
         self.auto: set[str] = set()
+        # Session-local human approvals; workspace preferences never grant trust.
+        self._approved: set[tuple[str, str, str]] = set()
+        self.blocked: list[Path] = []
         self.reload()
         self._load_state()
 
@@ -239,8 +280,8 @@ class SkillBook:
         import json
 
         try:
-            raw = self._state_path().read_text(encoding="utf-8")
-        except OSError:
+            raw = skill_security.read_bounded_text(self._state_path(), self.root)
+        except (OSError, ValueError, UnicodeError, RuntimeError):
             return
         try:
             data = json.loads(raw)
@@ -262,38 +303,111 @@ class SkillBook:
 
         path = self._state_path()
         try:
+            import tempfile
+            path = skill_security.checked_skill_path(path, self.root)
             path.parent.mkdir(parents=True, exist_ok=True)
-            # Атомарний запис: обірваний файл означав би втрату вибору.
-            temp = path.with_suffix(".json.tmp")
-            temp.write_text(json.dumps({"enabled": sorted(self.enabled)},
-                                       ensure_ascii=False, indent=1),
-                            encoding="utf-8")
-            temp.replace(path)
-        except OSError:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                             dir=path.parent, delete=False) as stream:
+                temp = Path(stream.name)
+                try:
+                    stream.write(json.dumps({"enabled": sorted(self.enabled)},
+                                            ensure_ascii=False, indent=1))
+                except Exception:
+                    stream.close()
+                    temp.unlink(missing_ok=True)
+                    raise
+            try:
+                skill_security.checked_skill_path(path, self.root)
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+        except (OSError, ValueError, RuntimeError):
             LOG.debug("Вибір скілів не збережено", exc_info=True)
+
+    @staticmethod
+    def _identity(skill: Skill) -> tuple[str, str, str]:
+        # A changed scanner capability requires a new human decision.
+        return str(skill.path), skill.digest, skill.protection
+
+    def is_approved(self, skill: Skill) -> bool:
+        return bool(skill.protection in {"endpoint-checked", "native-static", "native-inspection-only"}
+                    and skill.digest and self._identity(skill) in self._approved)
 
     def _apply_enabled(self) -> None:
         for skill in self.skills:
-            skill.enabled = (skill.name in self.enabled
+            skill.enabled = self.is_approved(skill) and (skill.name in self.enabled
                              or skill.name in self.auto)
 
     def reload(self) -> list[Skill]:
-        self.skills = discover_skills(self.root)
+        blocked: list[Path] = []
+        self.skills = discover_skills(self.root, blocked=blocked)
+        self.blocked = blocked
+        self._approved.intersection_update(self._identity(skill) for skill in self.skills
+                                           if skill.protection in {"endpoint-checked", "native-static", "native-inspection-only"})
         self._apply_enabled()
         return self.skills
 
     def set_root(self, root: Path) -> None:
         self.root = Path(root)
+        self.enabled.clear()
         self.auto.clear()
+        self._approved.clear()
         self.reload()
         self._load_state()
 
     def get(self, name: str) -> Optional[Skill]:
+        self.reload()  # Re-scan disk; a cached skill is not a trust decision.
         key = (name or "").strip().lower()
         for skill in self.skills:
             if skill.name.lower() == key or skill.folder.lower() == key:
                 return skill
         return None
+
+    def get_approved(self, name: str) -> Optional[Skill]:
+        skill = self.get(name)
+        if skill is None or not self.is_approved(skill):
+            return None
+        protection, findings = skill_security.skill_bundle_protection(skill.review_text)
+        if findings or protection != skill.protection:
+            self._approved.discard(self._identity(skill))
+            self._apply_enabled()
+            return None
+        return skill
+
+    def approve_reviewed(self, reviewed: Skill | None) -> bool:
+        """Called only by the human review UI after showing the complete text."""
+        if reviewed is None:
+            return False
+        fresh = self.get(reviewed.name)
+        if (fresh is None or not fresh.digest or self._identity(fresh) != self._identity(reviewed)
+                or fresh.review_text != reviewed.review_text):
+            return False
+        protection, findings = skill_security.skill_bundle_protection(fresh.review_text)
+        if (findings or protection != fresh.protection or protection != reviewed.protection
+                or protection not in {"endpoint-checked", "native-static"}):
+            return False
+        self._approved.add(self._identity(fresh))
+        self.enabled.add(fresh.name)
+        self._apply_enabled()
+        return True
+
+    def approve_native_reference(self, reviewed: Skill | None) -> bool:
+        """Separate human opt-in to local text only, never executable authority."""
+        if reviewed is None or reviewed.protection != "native-inspection-only":
+            return False
+        fresh = self.get(reviewed.name)
+        if (fresh is None or not fresh.digest or self._identity(fresh) != self._identity(reviewed)
+                or fresh.review_text != reviewed.review_text):
+            return False
+        protection, findings = skill_security.skill_bundle_protection(fresh.review_text)
+        if findings or protection != "native-inspection-only":
+            return False
+        if any(marker in fresh.review_text for marker in ("```", "~~~", "<!--")):
+            return False
+        self._approved.add(self._identity(fresh))
+        self.enabled.add(fresh.name)
+        self._apply_enabled()
+        return True
 
     def toggle(self, name: str, enabled: Optional[bool] = None) -> bool:
         """Увімкнути/вимкнути скіл ВРУЧНУ й зберегти вибір."""
@@ -302,9 +416,13 @@ class SkillBook:
             return False
         skill.enabled = (not skill.enabled) if enabled is None else bool(enabled)
         if skill.enabled:
+            if not self.is_approved(skill):
+                skill.enabled = False
+                return False
             self.enabled.add(skill.name)
             self.auto.discard(skill.name)
         else:
+            self._approved.discard(self._identity(skill))
             self.enabled.discard(skill.name)
             self.auto.discard(skill.name)
             skill.enabled = False
@@ -312,6 +430,7 @@ class SkillBook:
         return skill.enabled
 
     def active(self) -> list[Skill]:
+        self.reload()
         return [skill for skill in self.skills if skill.enabled]
 
     # ── автовибір під запит ────────────────────────────────────────────────
@@ -332,6 +451,7 @@ class SkillBook:
 
         Повертає список увімкнених автоматично (для журналу).
         """
+        self.reload()
         body = " ".join(str(text or "").lower().split())
         if not body:
             return []
@@ -343,7 +463,7 @@ class SkillBook:
         for skill in self.skills:
             # Заглушки не підбираємо: вони збігаються з будь-яким запитом і
             # витісняють справжній скіл за лімітом місця в промпті.
-            if not is_meaningful(skill):
+            if not self.is_approved(skill) or not is_meaningful(skill):
                 continue
             haystack = f"{skill.name} {skill.description}".lower()
             hits = 0
@@ -381,37 +501,27 @@ class SkillBook:
         return chosen
 
     def prompt(self) -> str:
-        """Блок інструкцій для системного промпта.
-
-        Окремо позначаємо скіл, який користувач увімкнув САМ: його інструкція
-        важливіша за автоматично підібрану, і тест-охоронець
-        (``test_features``) перевіряє саме такий блок.
-        """
-        block = skills_prompt(self.skills)
-        manual = [skill for skill in self.skills
-                  if skill.enabled and skill.name in self.enabled]
-        auto = [skill for skill in self.skills
-                if skill.enabled and skill.name not in self.enabled]
-        parts: list[str] = []
-        if manual:
-            parts.append(skills_prompt(manual))
-        if auto:
-            # Автоматично підібрані — окремим блоком: модель має знати, що це
-            # доречно ЗАРАЗ, а не постійне правило проєкту.
-            parts.append("Скіли, доречні для поточного запиту:\n\n"
-                         + "\n\n".join(skill.prompt for skill in auto))
-        return "\n\n".join(part for part in parts if part).strip() or block
+        """Workspace skill text never receives system-prompt authority."""
+        return ""
 
     def describe(self) -> str:
         """Текстовий перелік — його бачить агент через інструмент list_skills."""
-        if not self.skills:
-            return "Скілів не знайдено. Додай теку .agents/skills/<назва>/SKILL.md."
-        lines = []
-        for skill in self.skills:
+        self.reload()
+        approved = [skill for skill in self.skills if self.is_approved(skill)]
+        inspection = sum(skill.protection == "native-inspection-only" and not self.is_approved(skill)
+                         for skill in self.skills)
+        lines = [f"Guardian: {len(self.skills) - len(approved) - inspection} skills await human review; "
+                 f"{inspection} inspection-only (native scan unavailable); "
+                 f"{len(self.blocked)} bundles blocked (display limit 256)."]
+        if not approved:
+            return lines[0] + " No approved skills are available."
+        for skill in approved:
             mark = "[x]" if skill.enabled else "[ ]"
             source = ""
             if skill.enabled:
                 source = " (авто)" if skill.name in self.auto else ""
+            if skill.protection == "native-inspection-only":
+                source += " (local text reference only)"
             lines.append(
                 f"{mark} {skill.name}{source} — "
                 f"{skill.description or 'без опису'}")

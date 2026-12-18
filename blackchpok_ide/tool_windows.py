@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Discard destroyed window handles and avoid crashing on early maximize shortcuts.
 """Independent, non-modal tool windows sharing the IDE's existing panel state."""
 from __future__ import annotations
 
@@ -27,8 +29,16 @@ class ToolWindows:
         self.last = "tasks"
 
     def create(self, key):
-        if key in self.windows:
-            return self.windows[key]
+        existing = self.windows.get(key)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    return existing
+            except tk.TclError:
+                pass
+            self.windows.pop(key, None)
+            self.panels.pop(key, None)
+            self.initialized.discard(key)
         title, _, _, min_w, min_h = SPECS[key]
         win = tk.Toplevel(self.owner)
         win.withdraw()
@@ -80,8 +90,11 @@ class ToolWindows:
 
     def visible(self, key):
         win = self.windows.get(key)
-        return bool(win is not None and win.winfo_exists()
-                    and win.state() != "withdrawn")
+        try:
+            return bool(win is not None and win.winfo_exists()
+                        and win.state() != "withdrawn")
+        except tk.TclError:
+            return False
 
     def visible_keys(self):
         return [key for key in self.windows if self.visible(key)]
@@ -105,7 +118,17 @@ class ToolWindows:
             self.hide(key)
 
     def toggle_maximized(self):
-        win = self.show(self.last)
+        # A shortcut can arrive before any tool panel has been constructed.
+        key = self.last if self.last in self.windows else next(iter(self.windows), None)
+        if key is None:
+            return
+        win = self.windows[key]
+        try:
+            if not win.winfo_exists():
+                return
+            win = self.show(key)
+        except tk.TclError:
+            return
         try:
             win.state("normal" if win.state() == "zoomed" else "zoomed")
         except tk.TclError:

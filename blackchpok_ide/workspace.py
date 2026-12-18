@@ -1,14 +1,19 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 SEC-01 native prefix inspection on Windows and pre-read search exclusion.
 """Робота з файлами робочої теки: безпечні шляхи, читання, запис, пошук."""
 
 from __future__ import annotations
 
 import fnmatch
+from hashlib import sha256
 import logging
 import os
 import re
+import stat
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Callable
 
 LOG = logging.getLogger("blackchpok.workspace")
 
@@ -64,7 +69,20 @@ def is_text_file(path: Path | str) -> bool:
         return True
     if not path.suffix:
         try:
-            chunk = path.read_bytes()[:2048]
+            if os.name=="nt":
+                from .skill_security import verified_windows_reader
+                with verified_windows_reader(path,path.parent) as (stream,_size):
+                    chunk=stream.read(2048)
+                return b"\x00" not in chunk or any(chunk.startswith(bom) for bom,_ in _BOMS)
+            info=path.lstat()
+            if not _regular(info):
+                return False
+            flags=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NONBLOCK",0)|getattr(os,"O_NOFOLLOW",0)
+            with os.fdopen(os.open(path,flags),"rb") as stream:
+                opened=os.fstat(stream.fileno())
+                if not _regular(opened) or _revision(info)!=_revision(opened):
+                    return False
+                chunk=stream.read(2048)
         except OSError:
             return False
         return b"\x00" not in chunk
@@ -87,7 +105,63 @@ def decode_bytes(raw: bytes) -> tuple[str, str]:
     return raw.decode("utf-8", errors="replace"), "utf-8/replace"
 
 
-def read_text_file(path: Path | str) -> tuple[str, str]:
+def _regular(info):
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink==1
+            and not getattr(info,"st_file_attributes",0)&0x400)
+
+
+def _revision(info):
+    return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+
+
+def _read_file(path):
+    from .skill_security import read_bounded_bytes
+    # Explicit editor paths may be outside a workspace; this helper does
+    # not grant workspace access. It refuses linked or oversized files.
+    path=Path(path).absolute()
+    return read_bounded_bytes(path,path.parent,limit=MAX_READ_BYTES)
+
+
+def _atomic_bytes(path,data,*,expected):
+    """Stage on the same filesystem; check original revision before replace."""
+    temporary=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent,prefix=".chpok-edit-",delete=False) as stream:
+            temporary=Path(stream.name)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            current=path.lstat()
+        except FileNotFoundError:
+            current=None
+        if current is None:
+            if expected is not None:
+                raise WorkspaceError("Файл зник під час запису.")
+            os.link(temporary,path)
+        else:
+            if expected is None or not _regular(current) or _revision(current)!=_revision(expected):
+                raise WorkspaceError("Файл змінився під час запису.")
+            if os.name=="posix":
+                os.chmod(temporary,stat.S_IMODE(expected.st_mode))
+            os.replace(temporary,path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _existing(path):
+    try:
+        info=path.lstat()
+    except FileNotFoundError:
+        return None
+    if not _regular(info):
+        raise WorkspaceError("Неприпустимий тип файла або посилання.")
+    return info
+
+
+def read_text_revision(path: Path | str) -> tuple[str, str, str]:
+    """Return display text and the digest of the exact same raw read."""
     path = Path(path)
     if not path.exists():
         raise WorkspaceError(f"Файл не знайдено: {path}")
@@ -96,11 +170,21 @@ def read_text_file(path: Path | str) -> tuple[str, str]:
     size = path.stat().st_size
     if size > MAX_READ_BYTES:
         raise WorkspaceError(f"Файл завеликий ({size / 1024 / 1024:.1f} МБ), редактор його не відкриє.")
-    raw = path.read_bytes()
-    if b"\x00" in raw[:4096]:
+    try:
+        raw=_read_file(path)
+    except (OSError,ValueError) as exc:
+        raise WorkspaceError("Не вдалося прочитати стабільну ревізію файла.") from exc
+    if b"\x00" in raw[:4096] and not any(raw.startswith(bom) for bom,_ in _BOMS):
         raise WorkspaceError("Це бінарний файл — редактор показує лише текст.")
     content, encoding = decode_bytes(raw)
-    return content.replace("\r\n", "\n").replace("\r", "\n"), encoding
+    if "\x00" in content:
+        raise WorkspaceError("Це бінарний файл.")
+    return content.replace("\r\n", "\n").replace("\r", "\n"), encoding, sha256(raw).hexdigest()
+
+
+def read_text_file(path: Path | str) -> tuple[str, str]:
+    content, encoding, _ = read_text_revision(path)
+    return content, encoding
 
 
 def safe_join(root: Path | str, relative: str) -> Path:
@@ -129,20 +213,63 @@ def write_text_file(path: Path | str, content: str) -> None:
     path = Path(path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
-            backup = path.with_suffix(path.suffix + ".bak")
-            try:
-                backup.write_bytes(path.read_bytes())
-            except OSError as exc:
-                # Бекап не вдався — запис усе одно робимо (краще новий вміст,
-                # ніж нічого), але користувач має знати, що відкотити зміну
-                # не вийде. Раніше тут стояло `pass`: панель «Зміни»
-                # показувала різницю зі старою копією, якої насправді немає.
-                LOG.warning("Резервну копію %s не створено: %s",
-                            backup.name, exc)
-        path.write_text(content, encoding="utf-8", newline="\n")
+        raw=content.encode("utf-8")
+        if len(raw)>MAX_READ_BYTES:
+            raise WorkspaceError("Файл перевищує ліміт редактора.")
+        original=_existing(path)
+        if original is not None:
+            old=_read_file(path)
+            if _revision(path.lstat())!=_revision(original):
+                raise WorkspaceError("Файл змінився перед резервуванням.")
+            backup=backup_path(path)
+            _atomic_bytes(backup,old,expected=_existing(backup))
+        _atomic_bytes(path,raw,expected=original)
     except OSError as exc:
         raise WorkspaceError(f"Не вдалось записати {path.name}: {exc}") from exc
+
+
+def write_new_bytes(path: Path | str, raw: bytes) -> None:
+    """Create only: a concurrent creator must never be overwritten."""
+    path = Path(path)
+    if type(raw) is not bytes or len(raw) > MAX_READ_BYTES:
+        raise WorkspaceError("Invalid bounded new file")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _atomic_bytes(path, raw, expected=None)
+    except OSError as exc:
+        raise WorkspaceError(f"New file creation failed: {path.name}") from exc
+
+
+def write_bytes_revision(path: Path | str, raw: bytes, *, expected_sha256: str) -> str:
+    """Preserve exact bytes and reject a stale preimage before the atomic write.
+
+    This is a cooperative revision fence, not a filesystem sandbox or an
+    atomic compare-and-swap against hostile external writers.
+    """
+    path = Path(path)
+    if (type(raw) is not bytes or len(raw) > MAX_READ_BYTES
+            or type(expected_sha256) is not str
+            or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256)):
+        raise WorkspaceError("Invalid bounded revision write")
+    try:
+        original = _existing(path)
+        if original is None:
+            raise WorkspaceError("File no longer exists")
+        old = _read_file(path)
+        if (sha256(old).hexdigest() != expected_sha256
+                or _revision(path.lstat()) != _revision(original)):
+            raise WorkspaceError("File revision changed; read the fragment again")
+        if raw == old:
+            return expected_sha256
+        backup = backup_path(path)
+        _atomic_bytes(backup, old, expected=_existing(backup))
+        _atomic_bytes(path, raw, expected=original)
+        observed = _read_file(path)
+        if observed != raw:
+            raise WorkspaceError("Edited file changed during readback; inspect current revision")
+        return sha256(observed).hexdigest()
+    except OSError as exc:
+        raise WorkspaceError(f"Revision write failed: {path.name}") from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -168,8 +295,8 @@ def backup_path(path: Path | str) -> Path:
 def has_backup(path: Path | str) -> bool:
     """Чи є для файла резервна копія попереднього вмісту."""
     try:
-        return backup_path(path).is_file()
-    except OSError:
+        return _existing(backup_path(path)) is not None
+    except (OSError,WorkspaceError):
         return False
 
 
@@ -183,13 +310,13 @@ def restore_from_backup(path: Path | str) -> bool:
     path = Path(path)
     backup = backup_path(path)
     try:
-        if not backup.is_file():
+        if _existing(backup) is None:
             return False
-        data = backup.read_bytes()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        data=_read_file(backup)
+        path.parent.mkdir(parents=True,exist_ok=True)
+        _atomic_bytes(path,data,expected=_existing(path))
         return True
-    except OSError as exc:
+    except (OSError,ValueError,WorkspaceError) as exc:
         LOG.warning("Відкат %s не вдався: %s", path.name, exc)
         return False
 
@@ -202,23 +329,36 @@ def accept_backup(path: Path | str) -> bool:
     """
     backup = backup_path(path)
     try:
-        if not backup.is_file():
+        if _existing(backup) is None:
             return False
         backup.unlink()
         return True
-    except OSError as exc:
+    except (OSError,WorkspaceError) as exc:
         LOG.warning("Копію %s не прибрано: %s", backup.name, exc)
         return False
 
 
 def walk_text_files(root: Path, *, limit: int = 20_000) -> Iterable[Path]:
-    count = 0
-    for current, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
-        base = Path(current)
+    if type(limit) is not int or limit<=0:
+        return
+    count=0
+    def directory_ok(path):
+        try:
+            info=path.lstat()
+            return stat.S_ISDIR(info.st_mode) and not getattr(info,"st_file_attributes",0)&0x400
+        except OSError:
+            return False
+    for current, dirs, files in os.walk(root,followlinks=False):
+        base=Path(current)
+        dirs[:]=[d for d in sorted(dirs) if d not in SKIP_DIRS and not d.startswith(".") and directory_ok(base/d)]
         for name in files:
             path = base / name
             if path.suffix.lower() in {".pyc", ".pyo"} or name.endswith(".bak"):
+                continue
+            try:
+                if not _regular(path.lstat()):
+                    continue
+            except OSError:
                 continue
             yield path
             count += 1
@@ -234,10 +374,14 @@ def search_text(
     regex: bool = False,
     case: bool = False,
     limit: int = MAX_SEARCH_RESULTS,
+    exclude: Callable[[Path],bool] | None = None,
 ) -> list[FileHit]:
     """Пошук рядків у текстових файлах робочої теки."""
-    if not needle:
+    if not isinstance(needle,str) or not needle or type(limit) is not int or limit<=0:
         return []
+    limit=min(limit,MAX_SEARCH_RESULTS)
+    if len(needle)>4096:
+        raise WorkspaceError("Пошуковий запит завеликий.")
     pattern: re.Pattern[str] | None = None
     if regex:
         try:
@@ -247,15 +391,17 @@ def search_text(
     lowered = needle if case else needle.lower()
     hits: list[FileHit] = []
     for path in walk_text_files(root):
+        if exclude is not None and exclude(path):
+            continue
         if glob and not fnmatch.fnmatch(path.name, glob) and not fnmatch.fnmatch(str(path), glob):
             continue
         if not is_text_file(path):
             continue
         try:
-            raw = path.read_bytes()
-        except OSError:
+            raw=_read_file(path)
+        except (OSError,ValueError):
             continue
-        if b"\x00" in raw[:2048]:
+        if b"\x00" in raw[:2048] and not any(raw.startswith(bom) for bom,_ in _BOMS):
             continue
         content, _encoding = decode_bytes(raw)
         for number, line in enumerate(content.splitlines(), start=1):

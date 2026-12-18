@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-05 bounded CPU sample window, clock containment and epoch-fenced observation publication.
+# Remaining: physical resource sampling and native GPU cancellation.
 """Conservative owner-first resource observations for CPU testnet providers.
 
 Host sampling runs in a small background thread. Never use an observation
@@ -7,6 +10,7 @@ backend capability; this module does not authorize GPU sharing.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from threading import Event, Lock, Thread
 from time import monotonic
 
@@ -33,10 +37,12 @@ class CpuSampler:
     def __init__(self):
         import psutil
         self._psutil=psutil
-        psutil.cpu_percent(interval=None)  # Prime the first nonblocking sample.
 
     def __call__(self):
-        return (self._psutil.cpu_percent(interval=None),
+        # Nonblocking psutil readings use a per-thread baseline. The first
+        # reading in the monitor thread may be meaningless even if the UI
+        # thread primed it. Measure a real short interval on this worker.
+        return (self._psutil.cpu_percent(interval=0.1),
                 self._psutil.virtual_memory().available//(1024*1024))
 
 
@@ -54,16 +60,38 @@ class CapacityMonitor:
             raise ValueError("Explicit local resource adapters required")
         self.gate,self.sample,self.owner_busy,self.policy=gate,sample,owner_busy,policy
         self._lock=Lock()
+        self._observe_lock=Lock()
         self._stop=Event()
         self._thread=None
         self._good=0
         self._observed_at=None
+        self._observation_epoch=None
         self._valid_for_s=3*self.policy.interval_ms/1000
         self._snapshot={"available":False,"reason":"not_started"}
 
+    @staticmethod
+    def _valid_clock(now):
+        return type(now) in (int,float) and 0 <= now < 2**63-1 and math.isfinite(now)
+
+    def _read_time(self):
+        try:
+            now=monotonic()
+        except Exception:
+            return None
+        return now if self._valid_clock(now) else None
+
     def _expire_locked(self, now):
+        if self._stop.is_set():
+            return
+        if not self._valid_clock(now):
+            self._good=0
+            self._observed_at=None
+            self.gate.set_spare_capacity(False)
+            self._snapshot={"available":False,"reason":"observation_unavailable"}
+            return
         if self._observed_at is not None and (
-                now-self._observed_at>=self._valid_for_s
+                not self._valid_clock(now) or now < self._observed_at
+                or now-self._observed_at>=self._valid_for_s
                 or (self._snapshot["available"] and not self.gate.capacity_current())):
             self._good=0
             self._observed_at=None
@@ -73,7 +101,7 @@ class CapacityMonitor:
 
     def snapshot(self):
         with self._lock:
-            self._expire_locked(monotonic())
+            self._expire_locked(self._read_time())
             return dict(self._snapshot)
 
     def start(self):
@@ -82,7 +110,12 @@ class CapacityMonitor:
                 raise RuntimeError("Create a new monitor after stop")
             self.gate.set_spare_capacity(False)
             self._thread=Thread(target=self._loop,name="BlackChpokCapacity",daemon=True)
-            self._thread.start()
+            try:
+                self._thread.start()
+            except BaseException:
+                self._thread = None
+                self._snapshot = {"available": False, "reason": "observation_unavailable"}
+                raise
 
     def stop(self):
         # Immediately deny new remote work and request cooperative cancel.
@@ -94,16 +127,29 @@ class CapacityMonitor:
             self._snapshot={"available":False,"reason":"stopped"}
 
     def _observe(self):
+        if not self._observe_lock.acquire(blocking=False):
+            return
         try:
-            started=monotonic()
+            self._observe_once()
+        finally:
+            self._observe_lock.release()
+
+    def _observe_once(self):
+        epoch=self.gate.observation_epoch()
+        try:
+            started=self._read_time()
+            if not self._valid_clock(started):
+                raise ValueError("Invalid observation clock")
             cpu,free=self.sample()
             busy=self.owner_busy()
             if (type(cpu) not in (float,int) or not 0<=cpu<=100
                     or type(free) is not int or free<0 or type(busy) is not bool):
                 raise ValueError("Invalid capacity observation")
-            if monotonic()-started>self.policy.interval_ms/1000:
+            finished=self._read_time()
+            if (not self._valid_clock(finished) or finished < started
+                    or finished-started>self.policy.interval_ms/1000):
                 raise ValueError("Stale capacity observation")
-            reason=("owner_busy" if busy else "cpu_pressure"
+            reason=("owner_busy" if busy or self.gate.owner_active() else "cpu_pressure"
                     if cpu>self.policy.max_cpu_percent else "memory_pressure"
                     if free<self.policy.min_free_mib else "idle")
         except Exception:
@@ -111,22 +157,34 @@ class CapacityMonitor:
         with self._lock:
             if self._stop.is_set():
                 return
-            now=monotonic()
+            now=self._read_time()
             self._expire_locked(now)
             # Include time waiting for the monitor lock in the sample age.
-            if reason!="observation_unavailable" and now-started>self.policy.interval_ms/1000:
+            if reason!="observation_unavailable" and (
+                    not self._valid_clock(now) or now < started
+                    or now-started>self.policy.interval_ms/1000):
                 reason="observation_unavailable"
+            if self._observation_epoch!=epoch:
+                self._good=0
+                self._observation_epoch=epoch
             self._good=min(self._good+1,self.policy.idle_samples) if reason=="idle" else 0
             available=self._good>=self.policy.idle_samples
             if reason=="observation_unavailable":
                 self._observed_at=None
                 report={"available":False,"reason":reason}
             else:
-                self._observed_at=now
+                self._observed_at=started
                 report={"available":available,
                         "reason":"idle_grace" if reason=="idle" and not available else reason,
                         "cpu_percent":cpu,"free_mib":free}
-            self.gate.set_spare_capacity(available,valid_for_s=self._valid_for_s)
+            lifetime = (self._valid_for_s - (now - started)
+                        if reason != "observation_unavailable" else self._valid_for_s)
+            published=self.gate.set_spare_capacity(available,valid_for_s=lifetime,
+                                                   observation_epoch=epoch)
+            if not published or (available and not self.gate.capacity_current()):
+                self._good=0
+                self._observed_at=None
+                report={"available":False,"reason":"observation_unavailable"}
             self._snapshot=report
 
     def _loop(self):

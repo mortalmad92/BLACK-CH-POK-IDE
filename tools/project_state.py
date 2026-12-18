@@ -1,8 +1,8 @@
 """Local, standard-library project handoff and evidence consistency checks.
 
-MASTER_ROADMAP remains the requirements authority. This tool never contacts
-GitHub, runs product tests, grants permissions, or claims evidence is authentic.
---check/--resume are read-only; --render writes only PROJECT_STATUS.md.
+MASTER_ROADMAP remains the requirements authority. Ordinary checks are offline.
+Only explicit --check-component-ci reads GitHub via gh; no action publishes refs,
+runs product tests or grants permissions. --render writes only PROJECT_STATUS.md.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import subprocess
 from urllib.parse import urlsplit
 
 
@@ -160,6 +161,135 @@ def load_state(path):
                           parse_constant=lambda value: (_ for _ in ()).throw(StateError(f"JSON: invalid {value}")))
     except (UnicodeError, json.JSONDecodeError) as exc:
         raise StateError(f"Invalid state JSON: {exc}") from exc
+
+
+def validate_rust_baseline(row, evidence, label):
+    reference = row.get("baseline_benchmark_id")
+    if reference is None:
+        return
+    require(isinstance(reference, str) and reference in evidence,
+            f"{label}: unknown baseline benchmark evidence")
+    proof = evidence[reference]
+    require(proof["kind"] in {"manual", "ci"} and proof["outcome"] == "passed"
+            and proof["skips"] == 0 and proof["subject_sha"] == row["source_sha"]
+            and "RUST-RUNTIME-MIGRATION" in proof["scope"]
+            and row["id"] in proof.get("rust_puzzles", []),
+            f"{label}: benchmark must bind exact source and puzzle")
+    record = proof.get("benchmark")
+    require(isinstance(record, dict) and record.get("schema") == 1
+            and record.get("source_blob") == row["source_blob"]
+            and nonempty(record.get("environment")),
+            f"{label}: invalid benchmark identity")
+    for field in ("script_sha256", "source_sha256"):
+        require(isinstance(record.get(field), str)
+                and re.fullmatch(r"[0-9a-f]{64}", record[field]),
+                f"{label}: invalid benchmark hash")
+    cases = record.get("cases")
+    require(isinstance(cases, list) and 0 < len(cases) <= 100,
+            f"{label}: invalid benchmark cases")
+    seen = set()
+    for case in cases:
+        require(isinstance(case, dict) and nonempty(case.get("case")),
+                f"{label}: invalid benchmark case")
+        for field in ("input_bytes", "samples", "warmups", "wall_p50_ns",
+                      "wall_p95_ns", "cpu_p50_ns", "python_traced_peak_bytes"):
+            require(type(case.get(field)) is int and case[field] > 0,
+                    f"{label}: invalid benchmark {field}")
+        require(case["samples"] >= 21 and case["warmups"] >= 2
+                and case["wall_p95_ns"] >= case["wall_p50_ns"],
+                f"{label}: insufficient samples or invalid percentile")
+        for field in ("input_sha256", "output_sha256"):
+            require(isinstance(case.get(field), str)
+                    and re.fullmatch(r"[0-9a-f]{64}", case[field]),
+                    f"{label}: invalid workload hash")
+        key = (case["case"], case["input_bytes"])
+        require(key not in seen, f"{label}: duplicate benchmark workload")
+        seen.add(key)
+
+
+def rust_baseline_progress(state):
+    evidence = {item["id"]: item for item in state["evidence"]}
+    baselines = []
+    for row in state.get("rust_puzzles", []):
+        reference = row.get("baseline_benchmark_id")
+        if reference is not None:
+            proof = evidence[reference]
+            baselines.append({"puzzle": row["id"], "evidence_id": reference,
+                              "source_sha": proof["subject_sha"], **proof["benchmark"]})
+    return baselines
+
+
+def validate_rust_puzzles(rows, evidence):
+    """Validate recorded per-source-file migration credit, not live GitHub state."""
+    puzzles = index_rows(rows, "rust_puzzles")
+    seen = set()
+    for identifier, row in puzzles.items():
+        label = f"rust_puzzles.{identifier}"
+        path = row.get("source_path")
+        repo_path(path, label)
+        require(path.endswith(".py"), f"{label}: expected original Python source file")
+        require(path not in seen, f"{label}: duplicate source file")
+        seen.add(path)
+        sha(row.get("source_sha"), label + ".source_sha")
+        sha(row.get("source_blob"), label + ".source_blob")
+        status = row.get("status")
+        require(status in {"candidate", "accepted", "published", "revoked"},
+                f"{label}: invalid status")
+        validate_rust_baseline(row, evidence, label)
+        if status in {"candidate", "revoked"}:
+            continue
+        paths = row.get("replacement_paths")
+        require(isinstance(paths, list) and paths and all(isinstance(p, str) for p in paths),
+                f"{label}: replacement paths required")
+        for replacement in paths:
+            repo_path(replacement, label)
+        require(len(paths) == len(set(paths)) and any(p.endswith(".rs") for p in paths),
+                f"{label}: unique Rust replacement required")
+        for field in ("candidate_sha", "candidate_tree"):
+            sha(row.get(field), label + "." + field)
+        require(nonempty(row.get("reviewed_by")), f"{label}: reviewer required")
+        timestamp(row.get("reviewed_at"), label + ".reviewed_at")
+        ids = row.get("evidence_ids")
+        require(isinstance(ids, list) and all(isinstance(i, str) and i in evidence for i in ids),
+                f"{label}: unknown evidence")
+        require(len(ids) == len(set(ids)), f"{label}: duplicate evidence")
+        proofs = [evidence[i] for i in ids]
+        def bound(proof, kind, subject):
+            return (proof["kind"] == kind and proof["subject_sha"] == subject
+                    and identifier in proof.get("rust_puzzles", [])
+                    and "RUST-RUNTIME-MIGRATION" in proof["scope"])
+        def passed(proof, kind, subject):
+            return bound(proof, kind, subject) and proof["outcome"] == "passed" and proof["skips"] == 0
+        require(any(passed(p, "acceptance", row["source_sha"])
+                    and p.get("full_scope") is True for p in proofs),
+                f"{label}: exact Python baseline acceptance required")
+        def candidate_proof(proof, kind):
+            return (passed(proof, kind, row["candidate_sha"])
+                    and proof.get("subject_tree_sha") == row["candidate_tree"])
+        require(any(candidate_proof(p, "ci") for p in proofs),
+                f"{label}: exact candidate CI required")
+        require(any(candidate_proof(p, "acceptance") and p.get("full_scope") is True
+                    for p in proofs), f"{label}: full differential/integration/benchmark acceptance required")
+        if status == "published":
+            require(row.get("main_sha") == row["candidate_sha"],
+                    f"{label}: exact main candidate required")
+            require(any(bound(p, "integration", row["main_sha"])
+                        and p["outcome"] in {"passed", "recorded"}
+                        and p.get("subject_tree_sha") == row["candidate_tree"]
+                        and p.get("branch") == "main" for p in proofs),
+                    f"{label}: verified main publication evidence required")
+    return puzzles
+
+
+def rust_puzzle_progress(state):
+    rows = state.get("rust_puzzles", [])
+    published = sum(row["status"] == "published" for row in rows)
+    accepted = sum(row["status"] in {"accepted", "published"} for row in rows)
+    return {"candidates": sum(row["status"] == "candidate" for row in rows),
+            "accepted": accepted, "published": published,
+            "revoked": sum(row["status"] == "revoked" for row in rows),
+            "index_target": 100, "migration_index_percent": min(published, 100),
+            "program_modernization_index_percent": min(published, 100)}
 
 
 def validate(state, roadmap):
@@ -363,11 +493,331 @@ def validate(state, roadmap):
     if release["status"] == "accepted":
         require(not any(catalog[key] for key in ("failed_jobs", "cancelled_jobs", "pending_jobs")),
                 "release_acceptance: CI catalog still has failed/cancelled/pending jobs")
+    if state.get("rolling_component") is not None:
+        validate_component(state["rolling_component"])
+    validate_rust_puzzles(state.get("rust_puzzles", []), evidence)
     return state
+
+
+def validate_component(plan):
+    """One immutable candidate recipe, never an acceptance or deployment grant."""
+    require(type(plan) is dict and set(plan) == {
+        "id", "base", "source", "commits", "candidate", "tree", "paths", "scope"
+    }, "component: invalid recipe")
+    require(isinstance(plan["id"], str) and IDENTIFIER.fullmatch(plan["id"]),
+            "component: invalid ID")
+    for key in ("base", "source", "candidate", "tree"):
+        sha(plan[key], "component." + key)
+    require(nonempty(plan["scope"]), "component: scope required")
+    require(type(plan["commits"]) is list and 1 <= len(plan["commits"]) <= 64,
+            "component: bounded commit list required")
+    for commit in plan["commits"]:
+        sha(commit, "component.commit")
+    require(len(set(plan["commits"])) == len(plan["commits"]),
+            "component: duplicate commit")
+    require(type(plan["paths"]) is list and 1 <= len(plan["paths"]) <= 256,
+            "component: bounded file list required")
+    for path in plan["paths"]:
+        repo_path(path, "component.path")
+        require(re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", path)
+                and all(part.casefold() != ".git" for part in path.split("/")),
+                "component: unsupported path")
+    require(len({path.casefold() for path in plan["paths"]}) == len(plan["paths"]),
+            "component: duplicate/case-colliding path")
+    return plan
+
+
+def check_component(root, plan, *, base, head):
+    """Read Git objects only. Verify an exact single-parent candidate.
+
+    No cherry-pick heuristics, checkout, index changes, ref writes or network.
+    Every selected commit must be reachable in the source history, and every
+    touched file must have exactly the expected preimage (mode AND object ID).
+    CI and separate functional acceptance remain mandatory.
+    """
+    plan = validate_component(plan)
+    sha(base, "component.live_base")
+    sha(head, "component.live_head")
+    require(plan["base"] == base, "component: main moved; rebuild candidate")
+    root = Path(root)
+
+    def git(*args):
+        result = subprocess.run(["git", "-C", str(root), "--literal-pathspecs", *args],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                check=False, timeout=30)
+        require(result.returncode == 0, "component: git object or ancestry check failed")
+        return result.stdout
+
+    def ancestors(commit, descendant):
+        git("merge-base", "--is-ancestor", commit, descendant)
+
+    def parent(commit):
+        row = git("rev-list", "--parents", "-n", "1", commit).decode("ascii").split()
+        require(len(row) == 2 and row[0] == commit,
+                "component: only exact single-parent commits supported")
+        return row[1]
+
+    def changed(before, after):
+        raw = git("diff", "--no-renames", "--name-only", "-z", before, after, "--")
+        return set(raw.decode("utf-8").rstrip("\0").split("\0")) if raw else set()
+
+    def blob(commit, path):
+        raw = git("ls-tree", "-z", commit, "--", path)
+        if not raw:
+            return None
+        require(raw.count(b"\0") == 1, "component: ambiguous tree entry")
+        metadata, name = raw.rstrip(b"\0").split(b"\t", 1)
+        mode, kind, digest = metadata.decode("ascii").split()
+        require(name.decode("utf-8") == path and kind == "blob"
+                and mode in {"100644", "100755"}, "component: non-regular file")
+        sha(digest, "component.blob")
+        return mode, digest
+
+    ancestors(plan["source"], head)
+    ancestors(plan["candidate"], head)
+    require(parent(plan["candidate"]) == base, "component: candidate parent differs from main")
+    tree = git("rev-parse", plan["candidate"] + "^{tree}").decode("ascii").strip()
+    require(tree == plan["tree"], "component: candidate tree mismatch")
+    declared = set(plan["paths"])
+    selected = {}
+    for commit in plan["commits"]:
+        ancestors(commit, plan["source"])
+        before = parent(commit)
+        affected = changed(before, commit)
+        require(affected and affected <= declared, "component: undeclared commit changes")
+        for path in affected:
+            previous = selected[path] if path in selected else blob(base, path)
+            require(previous == blob(before, path),
+                    "component: preimage differs; dependencies or main conflict: " + path)
+            selected[path] = blob(commit, path)
+    require(set(selected) == declared, "component: declared paths differ from selected commits")
+    require(changed(base, plan["candidate"]) == declared,
+            "component: candidate has missing or unrelated changes")
+    for path, expected in selected.items():
+        require(blob(plan["candidate"], path) == expected,
+                "component: candidate content differs: " + path)
+    return {"id": plan["id"], "base": base, "candidate": plan["candidate"],
+            "tree": tree, "source": plan["source"], "paths": sorted(declared)}
+
+
+# This is a CI evidence gate, NOT a release/merge authorization. Keep the
+# expected workflow contract explicit so a skipped or renamed required step
+# cannot turn an incomplete run into a successful candidate.
+_COMPONENT_REPO = "mortalmad92/BLACK-CH-POK-IDE"
+_COMPONENT_WORKFLOW = ".github/workflows/project-state.yml"
+_COMPONENT_COMMON = ("Bind exact candidate SHA, tree and disposable profile",
+                     "Install candidate dependencies", "Compile candidate",
+                     "Record evidence boundary")
+_COMPONENT_JOBS = {
+    "checkpoint": ("Check roadmap coverage and generated handoff",
+                   "Verify checkpoint validator contracts",
+                   "Require a checkpoint update with implementation changes"),
+    "component-plan": ("Verify exact selected commits, preimages and candidate tree",),
+    "Component candidate (ubuntu-latest)": _COMPONENT_COMMON + (
+        "Install Linux display fixture", "Full candidate regression with Linux display",
+        "Actual candidate window smoke (Linux)"),
+    "Component candidate (windows-latest)": _COMPONENT_COMMON + (
+        "Full candidate regression on Windows and macOS",
+        "Actual candidate workspace smoke (Windows)"),
+    "Component candidate (macos-latest)": _COMPONENT_COMMON + (
+        "Full candidate regression on Windows and macOS",),
+}
+
+
+def validate_component_ci(plan, run, jobs, *, run_id, head):
+    """Check metadata from the authenticated GitHub API, never local assertions.
+
+    Caller additionally verifies the historical recipe, workflow and live refs.
+    A successful result is only CI evidence; scope-specific real acceptance,
+    review of test skips, and a non-forced expected-main update are separate.
+    """
+    validate_component(plan)
+    sha(head, "component.ci_head")
+    require(type(run_id) is int and run_id > 0, "component: invalid run ID")
+    require(type(run) is dict and run.get("id") == run_id
+            and run.get("head_sha") == head
+            and run.get("head_branch") == "STABLE"
+            and run.get("path") == _COMPONENT_WORKFLOW
+            and run.get("event") == "pull_request"
+            and run.get("repository", {}).get("full_name") == _COMPONENT_REPO
+            and run.get("head_repository", {}).get("full_name") == _COMPONENT_REPO,
+            "component: CI run identity mismatch")
+    require(run.get("status") == "completed" and run.get("conclusion") == "success",
+            "component: CI run is not successful")
+    prs = run.get("pull_requests")
+    require(type(prs) is list and len(prs) == 1
+            and prs[0].get("number") == 51
+            and prs[0].get("head", {}).get("ref") == "STABLE"
+            and prs[0]["head"].get("sha") == head
+            and prs[0].get("base", {}).get("ref") == "main"
+            and prs[0]["base"].get("sha") == plan["base"],
+            "component: CI pull request/base mismatch")
+    attempt = run.get("run_attempt")
+    require(type(attempt) is int and attempt > 0, "component: invalid run attempt")
+    require(type(jobs) is dict and jobs.get("total_count") == len(_COMPONENT_JOBS)
+            and type(jobs.get("jobs")) is list
+            and len(jobs["jobs"]) == len(_COMPONENT_JOBS),
+            "component: missing or unexpected CI jobs")
+    observed = {}
+    ids = set()
+    for job in jobs["jobs"]:
+        name = job.get("name")
+        identifier = job.get("id")
+        require(name in _COMPONENT_JOBS and name not in observed
+                and type(identifier) is int and identifier > 0 and identifier not in ids,
+                "component: duplicate or unexpected CI job")
+        require(job.get("head_sha") == head and job.get("run_attempt") == attempt
+                and job.get("run_id") == run_id
+                and job.get("status") == "completed" and job.get("conclusion") == "success",
+                "component: required job failed, pending or stale: " + name)
+        steps = job.get("steps")
+        require(type(steps) is list, "component: missing CI steps: " + name)
+        for required_step in _COMPONENT_JOBS[name]:
+            matches = [step for step in steps if step.get("name") == required_step]
+            require(len(matches) == 1 and matches[0].get("status") == "completed"
+                    and matches[0].get("conclusion") == "success",
+                    "component: required CI step not successful: " + required_step)
+        ids.add(identifier)
+        observed[name] = identifier
+    return {"candidate": plan["candidate"], "tree": plan["tree"], "base": plan["base"],
+            "ci_head": head, "run_id": run_id, "attempt": attempt, "jobs": observed,
+            "ci_passed": True, "publication_authorized": False}
+
+
+def check_live_component_ci(root, plan, run_id, *, api=None):
+    """Explicit opt-in, read-only GitHub verification via authenticated gh CLI.
+
+    No writes, pushes, token output, or automatic publication. The current
+    checkout must contain the relevant Git objects, and the live refs must
+    remain identical across the check. A newer STABLE checkpoint may retain
+    older evidence only when the exact recipe and workflow are unchanged.
+    """
+    validate_component(plan)
+    require(type(run_id) is int and run_id > 0, "component: invalid run ID")
+    root = Path(root)
+    if api is None:
+        def api(path):
+            result = subprocess.run(
+                ["gh", "api", "--hostname", "github.com",
+                 "repos/" + _COMPONENT_REPO + "/" + path],
+                cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                check=False, timeout=30)
+            require(result.returncode == 0 and len(result.stdout) <= 4 * 1024 * 1024,
+                    "component: GitHub API unavailable")
+            return json.loads(result.stdout)
+
+    def git(*args):
+        result = subprocess.run(["git", "-C", str(root), *args],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                check=False, timeout=30)
+        require(result.returncode == 0, "component: local Git objects unavailable or stale")
+        return result.stdout
+
+    def refs():
+        base = api("branches/main")["commit"]["sha"]
+        head = api("branches/STABLE")["commit"]["sha"]
+        pr = api("pulls/51")
+        require(pr.get("state") == "open" and pr["head"]["ref"] == "STABLE"
+                and pr["head"]["sha"] == head and pr["base"]["ref"] == "main"
+                and pr["base"]["sha"] == base
+                and pr["head"]["repo"]["full_name"] == _COMPONENT_REPO
+                and pr["base"]["repo"]["full_name"] == _COMPONENT_REPO,
+                "component: live PR/ref mismatch")
+        return base, head
+
+    base, live_head = refs()
+    check_component(root, plan, base=base, head=live_head)
+    historical = json.loads(git("show", live_head + ":" + STATE_PATH.as_posix()))
+    require(historical.get("rolling_component") == plan, "component: live recipe changed")
+    run = api("actions/runs/" + str(run_id))
+    run_head = run.get("head_sha")
+    sha(run_head, "component.ci_head")
+    git("merge-base", "--is-ancestor", run_head, live_head)
+    historical = json.loads(git("show", run_head + ":" + STATE_PATH.as_posix()))
+    require(historical.get("rolling_component") == plan, "component: CI recipe differs")
+    require(git("show", run_head + ":" + _COMPONENT_WORKFLOW)
+            == git("show", live_head + ":" + _COMPONENT_WORKFLOW),
+            "component: CI workflow changed; fresh evidence required")
+    attempt = run.get("run_attempt")
+    require(type(attempt) is int and attempt > 0, "component: invalid run attempt")
+    jobs = api("actions/runs/" + str(run_id) + "/attempts/" + str(attempt)
+               + "/jobs?per_page=100")
+    receipt = validate_component_ci(plan, run, jobs, run_id=run_id, head=run_head)
+    latest = api("actions/runs/" + str(run_id))
+    require(latest.get("run_attempt") == attempt and latest.get("status") == "completed"
+            and latest.get("conclusion") == "success" and latest.get("head_sha") == run_head,
+            "component: CI attempt changed; recheck")
+    require(refs() == (base, live_head), "component: live refs changed; recheck")
+    return receipt
+
+
+def require_public_release(state, roadmap):
+    """Fail closed for full public Stable publication, not component merges or internal testing.
+
+    Records are validated offline; the caller must still verify live GitHub
+    checks, the actual candidate tree, signed artifacts and owner approval.
+    """
+    validate(state, roadmap)
+    require(state["release_acceptance"]["status"] == "accepted",
+            "public release: 100% full-project acceptance required")
+    require(state["production_authorization"]["status"] == "granted",
+            "public release: explicit owner production authorization required")
+    require(state["active_work_item"] is None
+            and all(row["status"] == "done" for row in state["work_items"])
+            and all(row["state"] == "included_in_checkpoint" for row in state["partial_work"]),
+            "public release: unfinished work or partial changes remain")
+    catalog = state["ci_snapshot"]
+    candidate = state["last_code_sha"]
+    require(catalog["subject_sha"] == candidate and catalog["successful_jobs"] > 0
+            and not any(catalog[key] for key in
+                        ("failed_jobs", "cancelled_jobs", "pending_jobs")),
+            "public release: successful CI for the exact integrated candidate required")
+    evidence = {row["id"]: row for row in state["evidence"]}
+    require(any(evidence[key]["kind"] == "ci" and evidence[key]["outcome"] == "passed"
+                and evidence[key]["subject_sha"] == candidate
+                and "QA-01" in evidence[key]["scope"]
+                for key in catalog["evidence_ids"]),
+            "public release: current successful CI evidence required")
+    return candidate
 
 
 def cell(value):
     return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def release_progress(state):
+    """Count recorded milestones; never average legacy estimates or infer an ETA."""
+    def metric(rows, field, value):
+        total = len(rows)
+        done = sum(row[field] == value for row in rows)
+        return {"done": done, "total": total,
+                "remaining": total - done,
+                "percent": round(100 * done / total, 2) if total else None}
+
+    requirements = state["requirements"]
+    work = state["work_items"]
+    return {
+        "as_of": state["updated_at"],
+        "source_code_sha": state["source_code_sha"],
+        "last_code_sha": state["last_code_sha"],
+        "requirements": metric(requirements, "acceptance", "accepted"),
+        "implementation_complete": metric(requirements, "implementation", "complete"),
+        "verification_passed": metric(requirements, "verification", "passed"),
+        "integration_merged_recorded": metric(requirements, "integration", "merged"),
+        "legacy_unrevalidated": sum(row["implementation"] == "legacy_unrevalidated"
+                                    for row in requirements),
+        "work_items": metric(work, "status", "done"),
+        "work_status": {status: sum(row["status"] == status for row in work)
+                        for status in sorted(WORK_STATES)},
+        "stages": metric(state["stages"], "status", "accepted"),
+        "release_gates": metric(state["gates"], "status", "accepted"),
+        "release_acceptance": state["release_acceptance"]["status"],
+        "production_authorization": state["production_authorization"]["status"],
+        "rust_puzzles": rust_puzzle_progress(state),
+        "rust_performance_baselines": rust_baseline_progress(state),
+        "rolling_candidate": state.get("rolling_component"),
+        "eta": None,
+    }
 
 
 def render(state, roadmap):
@@ -391,6 +841,49 @@ def render(state, roadmap):
              f"- Перевірений вихідний кандидат: `{state['source_code_sha']}`.",
              f"- Digest критеріїв §1–8.1: `{roadmap.scope_digest}`.",
              f"- [PR #{state['pull_request']['number']}]({state['pull_request']['url']}): `{state['pull_request']['state']}`.", ""]
+    progress = release_progress(state)
+    def fraction(key):
+        value = progress[key]
+        return f"{value['done']}/{value['total']} ({value['percent']:.1f}%)" if value["total"] else "—"
+    lines += ["## Прогрес Stable — облік, не прогноз", "",
+              "| Показник | Виконано |", "|---|---:|",
+              f"| Формальне приймання вимог | {fraction('requirements')} |",
+              f"| Завершена реалізація (запис) | {fraction('implementation_complete')} |",
+              f"| Підтверджена перевірка (запис) | {fraction('verification_passed')} |",
+              f"| Інтегровані вимоги (історичний запис, не доказ main) | {fraction('integration_merged_recorded')} |",
+              f"| Закриті обліковані робочі завдання | {fraction('work_items')} |",
+              f"| Прийняті інженерні етапи | {fraction('stages')} |",
+              f"| Прийняті релізні ворота | {fraction('release_gates')} |", "",
+              f"Історичних непереоцінених вимог: {progress['legacy_unrevalidated']}. "
+              f"Робочі завдання: review={progress['work_status']['review']}, "
+              f"blocked={progress['work_status']['blocked']}, todo={progress['work_status']['todo']}, "
+              f"in_progress={progress['work_status']['in_progress']}.",
+              "Завдання мають різний обсяг; їх частка не є часткою готовності продукту. "
+              "Загальний відсоток приймання — лише частка прийнятих вимог; "
+              "дату релізу не оцінено без актуальної декомпозиції та виміряної швидкості.", ""]
+    rust = progress["rust_puzzles"]
+    lines += ["## Rust Puzzle Migration — 1 файл = 1%", "",
+              f"- Кандидати: {rust['candidates']}; прийняті: {rust['accepted']}; у main: {rust['published']}; відкликані: {rust['revoked']}.",
+              f"- Індекс перенесення: **{rust['migration_index_percent']}%**; індекс модернізації програми: **{rust['program_modernization_index_percent']}%**.",
+              "Один унікальний вихідний файл, прийнятий на Rust і підтверджено опублікований у main, дає 1 пункт. "
+              "Індекси обмежені 100%; фактичний лічильник файлів не обмежений. Це не формальна готовність релізу.", "",
+              "| Puzzle | Source file | Status |", "|---|---|---|"]
+    for row in state.get("rust_puzzles", []):
+        lines.append(f"| {cell(row['id'])} | `{cell(row['source_path'])}` | {row['status']} |")
+    lines += [""]
+    lines += ["## Rust performance — вимірювання, не оцінка", "",
+              "Python baseline; приріст Rust і загальний приріст IDE не виміряні цими записами. "
+              "Python traced peak не включає native heap, RSS або VRAM.", ""]
+    for baseline in progress["rust_performance_baselines"]:
+        lines += [f"### {cell(baseline['puzzle'])} — `{baseline['source_sha'][:12]}`", "",
+                  cell(baseline["environment"]), "",
+                  "| Workload | Input B | p50 ms | p95 ms | CPU p50 ms | Python peak B |",
+                  "|---|---:|---:|---:|---:|---:|"]
+        for case in baseline["cases"]:
+            lines.append(f"| {cell(case['case'])} | {case['input_bytes']} | "
+                         f"{case['wall_p50_ns']/1e6:.3f} | {case['wall_p95_ns']/1e6:.3f} | "
+                         f"{case['cpu_p50_ns']/1e6:.3f} | {case['python_traced_peak_bytes']} |")
+        lines += [""]
     catalog = state["ci_snapshot"]
     lines += [f"CI snapshot `{catalog['subject_sha'][:12]}`: {catalog['successful_jobs']} successful, "
               f"{catalog['failed_jobs']} failed, {catalog['cancelled_jobs']} cancelled, {catalog['pending_jobs']} pending. "
@@ -400,6 +893,13 @@ def render(state, roadmap):
     for row in state["work_items"]:
         marker = " **active**" if row["id"] == state["active_work_item"] else ""
         lines.append(f"| {cell(row['id'])}{marker} | {row['status']} | {cell(', '.join(row['scope']))} | {cell(row['next_action'])} | {cell(row['blocker'] or '—')} |")
+    component = state.get("rolling_component")
+    if component is not None:
+        lines += ["", "### Rolling main candidate (not accepted)", "",
+                  f"- ID: `{component['id']}`; main base: `{component['base']}`.",
+                  f"- Candidate: `{component['candidate']}`; tree: `{component['tree']}`.",
+                  f"- Scope: {component['scope']}",
+                  "- Candidate verification and independent functional acceptance required before any main update."]
     lines += ["", "### Часткова / ще не опублікована робота", ""]
     for row in state["partial_work"]:
         lines.append(f"- `{row['work_item']}` — `{row['state']}`: {', '.join('`'+p+'`' for p in row['paths'])}. {row['note']}")
@@ -492,9 +992,34 @@ def main(argv=None):
     actions.add_argument("--check", action="store_true")
     actions.add_argument("--render", action="store_true")
     actions.add_argument("--resume", action="store_true")
+    actions.add_argument("--check-public-release", action="store_true")
+    actions.add_argument("--check-component", action="store_true")
+    actions.add_argument("--check-component-ci", action="store_true")
+    actions.add_argument("--progress", action="store_true")
+    parser.add_argument("--component-run", type=int)
+    parser.add_argument("--component-base")
+    parser.add_argument("--component-head")
     args = parser.parse_args(argv)
     try:
-        if args.check or args.resume:
+        if args.progress:
+            state, _roadmap = check()
+            print(json.dumps(release_progress(state), ensure_ascii=True, sort_keys=True))
+        elif args.check_component_ci:
+            state, _roadmap = check()
+            print(json.dumps(check_live_component_ci(ROOT, state.get("rolling_component"),
+                                                     args.component_run),
+                             ensure_ascii=True, sort_keys=True))
+        elif args.check_component:
+            state, _roadmap = check()
+            plan = state.get("rolling_component")
+            result = (check_component(ROOT, plan, base=args.component_base,
+                                      head=args.component_head)
+                      if plan is not None else {"candidate": None})
+            print(json.dumps(result, ensure_ascii=True, sort_keys=True))
+        elif args.check_public_release:
+            state, roadmap = check()
+            print(require_public_release(state, roadmap))
+        elif args.check or args.resume:
             state, _roadmap = check()
             if args.resume and hasattr(sys.stdout, "reconfigure"):
                 sys.stdout.reconfigure(encoding="utf-8")
@@ -505,7 +1030,7 @@ def main(argv=None):
             (ROOT / STATUS_PATH).write_text(render(state, roadmap), encoding="utf-8")
             print(f"Rendered {STATUS_PATH.as_posix()}")
         return 0
-    except (StateError, OSError, TypeError, KeyError, AttributeError) as exc:
+    except (StateError, OSError, TypeError, KeyError, AttributeError, subprocess.SubprocessError, UnicodeError) as exc:
         print(f"Project state ERROR: {exc}", file=sys.stderr)
         return 1
 

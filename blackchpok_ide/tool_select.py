@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02/04 prioritize explicitly loaded tools within schema budget and map recognized semantic intents.
 """Автоматичний роутер інструментів: моделі дають ЛИШЕ потрібні.
 
 Навіщо окремий модуль. Донедавну модель отримувала майже весь набір схем:
@@ -151,7 +153,10 @@ def _intent_of(text: str, intent_type: str = "") -> str:
     known = str(intent_type or "").strip().lower()
     if known in PROFILES:
         return known
-    low = (text or "").lower()
+    mapped={"explain":"converse","clarify":"converse","test":"run","revise":"edit","continue":"unknown"}
+    if known in mapped:
+        return mapped[known]
+    low=text.lower() if isinstance(text,str) else ""
     # Правка наявного — найконкретніше, тому перевіряємо першою.
     if re.search(r"\b(виправ|полагодь|лагодь|fix|debug|не працює|падає)", low):
         return "debug"
@@ -170,7 +175,7 @@ def _intent_of(text: str, intent_type: str = "") -> str:
 
 def _mentions(text: str) -> tuple[str, ...]:
     """Інструменти, які згадує САМ текст запиту (найсильніший сигнал)."""
-    low = (text or "").lower()
+    low=text.lower() if isinstance(text,str) else ""
     found: list[str] = []
     for words, tools in _EXTRA_BY_WORD:
         if any(word in low for word in words):
@@ -215,20 +220,24 @@ def select_names(*, available: Iterable[str], text: str = "",
     перемикання набору на кожному кроці змушувало б модель заново
     «відкривати» те саме.
     """
-    known = {str(name) for name in available if str(name)}
+    known={name for name in available if isinstance(name,str) and name}
+    if type(limit) is not int or limit<0:
+        raise ValueError("Invalid tool schema limit")
     profile = profile_for(text=text, intent_type=intent_type, hints=hints)
-    chosen: list[str] = []
+    chosen:list[str]=[]
+    seen=set()
 
     def add(names: Iterable[str]) -> None:
         for name in names:
-            if name in known and name not in chosen:
+            if isinstance(name,str) and name in known and name not in seen:
                 chosen.append(name)
+                seen.add(name)
 
+    add(loaded)
     add(profile.tools)
     if profile.widen:
         add(_mentions(text))
         add(_hinted(hints))
-    add(loaded)
     add(previous)
     # Ядро й контроль — завжди, після профільного набору (він важливіший
     # для вигляду списку, але не для доступності).
@@ -239,6 +248,10 @@ def select_names(*, available: Iterable[str], text: str = "",
         # працює, без ``run_tool`` — ні.
         keep = [name for name in chosen if name in CONTROL or name in CORE_SAFETY]
         rest = [name for name in chosen if name not in keep]
-        chosen = rest[: max(0, limit - len(keep))] + keep
+        # Controls must remain reachable even with a small schema budget.
+        controls=[name for name in keep if name in CONTROL]
+        core=[name for name in keep if name not in CONTROL]
+        keep=(controls+core)[:limit]
+        chosen=rest[:max(0,limit-len(keep))]+keep
     reason = f"профіль «{profile.label}»: {len(chosen)} інструментів"
     return Selection(names=chosen, profile=profile.key, reason=reason)

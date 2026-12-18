@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: CHAIN-02/03 SEC-02 enforce independent treasury and member attribution identities and exact historical row parsing.
 """Versioned offline transition certificate for the pre-launch single-owner chain.
 
 Not accepted by the live network. Legacy account attribution is an explicit
@@ -38,13 +40,16 @@ def prepare_transition(raw: bytes, receipt: dict, *, member_public: str,
     Historical governance is NOT imported; fresh governance must be authorized
     separately. Existing commitments are retained, never silently replaced.
     """
-    if not migration.verify_review_receipt(raw, receipt):
+    from .ledger_disk import decode_rows
+    rows=decode_rows(raw)
+    if not migration.verify_review_receipt(raw,receipt):
         raise PermissionError("Verified historical review required.")
     if (not isinstance(member_public, str) or not HEX64.fullmatch(member_public)
             or not isinstance(legacy_address, str) or not ADDRESS.fullmatch(legacy_address)):
         raise ValueError("Invalid member identity.")
     canonical = mesh.address_from_pubkey(member_public)
-    if (not canonical or legacy_address == canonical
+    if (not canonical or legacy_address==canonical
+            or mesh.OWNER_TREASURY_ADDRESS in (legacy_address,canonical)
             or canonical in mesh.TEST_SIMULATION_ADDRESSES
             or legacy_address in mesh.TEST_SIMULATION_ADDRESSES):
         raise ValueError("Unsupported member identity.")
@@ -54,7 +59,7 @@ def prepare_transition(raw: bytes, receipt: dict, *, member_public: str,
     if set(accounts) - allowed:
         raise PermissionError("Unattributed funded addresses.")
     bindings = {}
-    for row in json.loads(raw):
+    for row in rows:
         if mesh.is_simulation_client_block(mesh.ChpokBlock(**row)):
             raise PermissionError("Reserved simulation identity in historical ledger.")
         if row["recipient"] != "CHPOK_2FA_BIND":
@@ -124,8 +129,10 @@ def verify_transition_certificate(raw: bytes, receipt: dict, certificate: dict) 
         if (type(certificate) is not dict
                 or set(certificate) != {"plan", "member_signature", "owner_signature"}):
             return False
-        plan = certificate["plan"]
-        expected = prepare_transition(raw, receipt, member_public=plan["member_public"],
+        plan=certificate["plan"]
+        if type(plan) is not dict or len(plan)>32:
+            return False
+        expected= prepare_transition(raw, receipt, member_public=plan["member_public"],
                                       legacy_address=plan["legacy_address"])
         if _canonical(plan) != _canonical(expected):
             return False

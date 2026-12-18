@@ -511,6 +511,25 @@ class HeaderBar(tk.Frame):
                 if not win.winfo_exists():
                     return
                 try:
+                    supervisor = getattr(top, "_chain_supervisor", None)
+                    if supervisor is not None:
+                        from .chain_supervisor import status_presentation
+                        report = supervisor.snapshot()
+                        state, title = status_presentation(report)
+                        live_status.configure(text=title, fg=theme.SUCCESS if state == "connected" else theme.FG_DIM)
+                        audit = report.get("audit", {})
+                        cards["net"].configure(text=title + "\nPeers / Вузли: —\n"
+                            "Global connectivity not verified / Глобальну мережу не підтверджено")
+                        cards["chain"].configure(text=f"Mode: {report.get('mode', '—')}\n"
+                            f"Audit: {audit.get('status', '—')} ({audit.get('code', '—')})\n"
+                            f"Blocks: {audit.get('block_count', '—')}\n"
+                            f"Startup: {report.get('startup_code', report.get('code', '—'))}")
+                        cards["econ"].configure(text="Wallet balance: authenticated cabinet / Баланс: у кабінеті")
+                        cards["gpu"].configure(text="GPU worker not verified / GPU-воркер не підтверджено")
+                        for item in peers_tree.get_children():
+                            peers_tree.delete(item)
+                        win.after(1000, _tick_mon)
+                        return
                     import hashlib as _hl
                     p2p = getattr(top, "swarm_p2p", None)
                     node = getattr(top, "swarm_node", None)
@@ -615,21 +634,23 @@ class HeaderBar(tk.Frame):
             try:
                 if not self.winfo_exists():
                     return
-                from . import swarm_mesh
                 top = self.winfo_toplevel()
-                p2p = getattr(top, "swarm_p2p", None)
-                node = getattr(top, "swarm_node", None)
-                h_num = len(node.chain.blocks) - 1 if (node is not None and getattr(node, "chain", None)) else 0
-                v_gb = float(getattr(getattr(node, "verification", None), "vram_gb", 12.0) or 12.0)
-                med_tps = swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(v_gb)
-                tps_seg = f" · {med_tps:.1f} tok/s" if med_tps is not None else ""
-                if p2p is not None and getattr(p2p, "_running", False):
-                    cnt = len(getattr(p2p, "peers", {}))
-                    self._chain_badge_state = "connected" if cnt else "listening"
-                    text = f"· {cnt} peers · #{h_num}{tps_seg}"
+                supervisor = getattr(top, "_chain_supervisor", None)
+                if supervisor is not None:
+                    from .chain_supervisor import status_presentation
+                    self._chain_badge_state, title = status_presentation(supervisor.snapshot())
+                    text = "· " + title
                 else:
-                    self._chain_badge_state = "offline"
-                    text = f"· Offline · #{h_num}"
+                    p2p = getattr(top, "swarm_p2p", None)
+                    node = getattr(top, "swarm_node", None)
+                    h_num = len(node.chain.blocks) - 1 if node is not None and getattr(node, "chain", None) else 0
+                    if p2p is not None and getattr(p2p, "_running", False):
+                        cnt = len(getattr(p2p, "peers", {}))
+                        self._chain_badge_state = "connected" if cnt else "listening"
+                        text = f"· {cnt} peers · #{h_num}"
+                    else:
+                        self._chain_badge_state = "offline"
+                        text = f"· Offline · #{h_num}"
                 self.swarm_status_lbl.configure(text=text)
                 self._paint_chain_badge()
             except Exception:
@@ -643,6 +664,9 @@ class HeaderBar(tk.Frame):
             from tkinter import messagebox
             from . import wallet_dialog, swarm_mesh
             top = self.winfo_toplevel()
+            if getattr(top, "_chain_supervisor", None) is not None:
+                top._open_chain_account("chat")
+                return
             node = getattr(top, "swarm_node", None)
             ch = getattr(node, "chain", None)
             gdrive_ok = False

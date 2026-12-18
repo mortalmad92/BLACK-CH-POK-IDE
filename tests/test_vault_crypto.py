@@ -1,5 +1,6 @@
 """Test only disposable encrypted payloads; never access a live wallet."""
 import base64
+from contextlib import closing
 import hashlib
 import hmac
 import json
@@ -17,6 +18,745 @@ class VaultCryptoTests(unittest.TestCase):
     def setUp(self):
         self.payload = {"fixture": "synthetic", "value": 42}
         self.password = "test-only high entropy fixture password"
+
+    def _profile_session(self, secret, root):
+        from blackchpok_ide.encrypted_wallet_storage import EncryptedWalletStorage
+        from blackchpok_ide import device_key_store as device
+        address = mesh.address_from_pubkey(mesh.generate_ed25519_keypair(secret)[1])
+        wallet = {"address": address, "secret": secret}
+        with patch.object(device, "load_checkpoint", return_value=("revision", "checkpoint")), \
+                patch.object(device, "open_pinned_wallet_data", return_value=wallet):
+            store = EncryptedWalletStorage(address, root, root, consent=True)
+        # Fixture replaces only the wallet reader. Encryption stays real.
+        store.read = Mock(side_effect=lambda: (store._require_open(), wallet)[1])
+        return store
+
+    def test_desktop_history_uses_native_wallet_and_explicit_legacy_migration(self):
+        from blackchpok_ide import chat_store as chats, device_key_store as device
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            secret = "a" * 64
+            address = mesh.address_from_pubkey(mesh.generate_ed25519_keypair(secret)[1])
+            wallet = {"address": address, "secret": secret}
+            legacy = chats.ChatStore(path)
+            legacy.create("legacy fixture")
+            legacy.append("user", "private fixture")
+            self.assertTrue(legacy.flush())
+            before = path.read_bytes()
+            with patch.object(mesh, "default_chain_dir", return_value=root), \
+                    patch.object(mesh, "find_desktop_gdrive_vault", return_value=root), \
+                    patch.object(device, "load_startup_policy", return_value=(address, None)), \
+                    patch.object(device, "load_checkpoint", return_value=("revision", "checkpoint")), \
+                    patch.object(device, "open_pinned_wallet_data", return_value=wallet):
+                declined = chats.ChatStore.open_desktop_history(path, confirm_legacy=lambda _: False)
+                self.assertEqual(declined.protection_status, "legacy")
+                self.assertEqual(path.read_bytes(), before)
+                confirm = Mock(return_value=True)
+                store = chats.ChatStore.open_desktop_history(path, confirm_legacy=confirm)
+                confirm.assert_called_once_with(address)
+                self.assertEqual(store.protection_status, "encrypted")
+                self.assertTrue(path.read_bytes().startswith(chats._INCREMENTAL_MAGIC))
+                self.assertNotIn(b"private fixture", path.read_bytes())
+                self.assertTrue(store._active_cold_history)
+                store.append("assistant", "new reply")
+                self.assertTrue(store.flush())
+                protected = path.read_bytes()
+                self.assertFalse(legacy._save_sync())
+                self.assertEqual(path.read_bytes(), protected)
+                confirm.reset_mock()
+                reopened = chats.ChatStore.open_desktop_history(path, confirm_legacy=confirm)
+                confirm.assert_not_called()
+                self.assertEqual(reopened.active().messages[-1].text, "new reply")
+                reopened.close_wallet_session()
+                with self.assertRaises(PermissionError):
+                    reopened.read_committed_page(reopened.active_id, 0)
+                with patch.object(mesh, "find_desktop_gdrive_vault", return_value=None):
+                    unavailable = chats.ChatStore.open_desktop_history(path)
+                    self.assertTrue(unavailable.storage_fault)
+                    self.assertFalse(unavailable.flush())
+                    self.assertEqual(path.read_bytes(), protected)
+
+    def test_desktop_history_reopens_same_wallet_after_checkpoint_change(self):
+        from blackchpok_ide import chat_store as chats, device_key_store as device
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            secret = "a" * 64
+            address = mesh.address_from_pubkey(mesh.generate_ed25519_keypair(secret)[1])
+            wallet = {"address": address, "secret": secret}
+            checkpoint = [("revision1", "checkpoint1")]
+            selected = [(address, None)]
+
+            def open_wallet(*args, expected_checkpoint, **kwargs):
+                if expected_checkpoint != checkpoint[0]:
+                    raise PermissionError("stale checkpoint")
+                return wallet
+
+            with (patch.object(mesh, "default_chain_dir", return_value=root),
+                  patch.object(mesh, "find_desktop_gdrive_vault", return_value=root),
+                  patch.object(device, "load_startup_policy", side_effect=lambda _: selected[0]),
+                  patch.object(device, "load_checkpoint", side_effect=lambda _: checkpoint[0]),
+                  patch.object(device, "open_pinned_wallet_data", side_effect=open_wallet)):
+                store = chats.ChatStore.open_desktop_history(path)
+                owner = store.create("fixture")
+                store.append("user", "original")
+                self.assertTrue(store.flush())
+                old = store._wallet_storage
+                checkpoint[0] = ("revision2", "checkpoint2")
+                store.append("assistant", "after rotation")
+                self.assertTrue(store.flush())
+                self.assertTrue(old.closed)
+                self.assertIsNot(store._wallet_storage, old)
+                self.assertEqual(store.read_committed_page(owner.id, 0)[-1].text, "after rotation")
+                before = path.read_bytes()
+                selected[0] = ("different wallet", None)
+                store.append("user", "pending")
+                self.assertFalse(store.flush())
+                self.assertTrue(store.wallet_access_fault)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(owner.messages[-1].text, "pending")
+                selected[0] = (address, None)
+                self.assertTrue(store.retry_wallet_history())
+                self.assertTrue(store.flush())
+                self.assertFalse(store.wallet_access_fault)
+                self.assertEqual(chats.ChatStore.open_desktop_history(path).active().messages[-1].text,
+                                 "pending")
+                store.close_wallet_session()
+                self.assertFalse(store.retry_wallet_history())
+                self.assertFalse(store.flush())
+
+    def test_history_process_lock_fences_migration_and_reserved_export(self):
+        from blackchpok_ide import chat_store as chats
+        from blackchpok_ide.wallet_process_lock import wallet_process_lock
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "chats.json"
+            wallet = self._profile_session("a" * 64, Path(folder))
+            store = chats.ChatStore(path, wallet_storage=wallet)
+            owner = store.create("fixture")
+            self.assertTrue(store.flush())
+            original = path.read_bytes()
+            pending = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True)
+            lock = store._history_lock_path(path)
+            with wallet_process_lock(lock):
+                self.assertFalse(pending._save_sync())
+                self.assertEqual(path.read_bytes(), original)
+            self.assertTrue(pending._save_sync())
+            for target in (lock, path.with_name(path.name + "-journal"),
+                           path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
+                with self.assertRaises(OSError):
+                    pending.write_markdown(owner.id, target)
+            self.assertTrue(path.read_bytes().startswith(chats._INCREMENTAL_MAGIC))
+
+    def test_incremental_history_recovers_interrupted_sqlite_writer(self):
+        import subprocess
+        import sys
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "chats.json"
+            wallet = self._profile_session("a" * 64, Path(folder))
+            store = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True)
+            owner = store.create("fixture")
+            body = "synthetic " * 4000
+            store.append("user", body)
+            self.assertTrue(store.flush())
+            # Simulate a terminated process with an uncommitted transaction.
+            # The process writes only disposable ciphertext rows; no live data.
+            code = ("import sqlite3,sys,os\n"
+                    "db=sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+                    "db.execute('PRAGMA journal_mode=DELETE')\n"
+                    "db.execute('PRAGMA synchronous=FULL')\n"
+                    "db.execute('PRAGMA cache_size=1')\n"
+                    "db.execute('BEGIN IMMEDIATE')\n"
+                    "db.execute('UPDATE records SET blob=zeroblob(length(blob))')\n"
+                    "os._exit(0)\n")
+            subprocess.run([sys.executable, "-c", code, str(path)], check=True, timeout=20)
+            self.assertTrue(path.with_name(path.name + "-journal").exists())
+            denied = chats.ChatStore(path)
+            self.assertTrue(denied.storage_fault)
+            restored = chats.ChatStore(path, wallet_storage=wallet)
+            self.assertFalse(restored.storage_fault)
+            self.assertEqual(restored.get(owner.id).messages[0].text, body)
+            restored.append("assistant", "recovered")
+            self.assertTrue(restored.flush())
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text,
+                             "recovered")
+
+    def test_desktop_history_unverified_policy_does_not_open_legacy(self):
+        from blackchpok_ide import chat_store as chats, device_key_store as device
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "chats.json"
+            legacy = chats.ChatStore(path)
+            legacy.create("legacy fixture")
+            self.assertTrue(legacy.flush())
+            before = path.read_bytes()
+            with patch.object(device, "load_startup_policy", side_effect=PermissionError("fixture")):
+                blocked = chats.ChatStore.open_desktop_history(path)
+                self.assertTrue(blocked.storage_fault)
+                self.assertEqual(blocked.chats, [])
+                self.assertFalse(blocked.flush())
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_profile_data_one_wallet_recovery_and_domain_separation(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            first = self._profile_session("a" * 64, root)
+            recovered = self._profile_session("a" * 64, root)
+            other = self._profile_session("b" * 64, root)
+            data = b"private synthetic fixture"
+            blob = first.seal_profile_data("chat-history", "profile-history", data)
+            self.assertNotEqual(blob, first.seal_profile_data("chat-history", "profile-history", data))
+            self.assertEqual(recovered.open_profile_data("chat-history", "profile-history", blob), data)
+            for session, domain, record in ((other, "chat-history", "profile-history"),
+                    (first, "memory", "profile-history"), (first, "chat-history", "other")):
+                with self.assertRaises(ValueError):
+                    session.open_profile_data(domain, record, blob)
+            with self.assertRaises(ValueError):
+                first.open_profile_data("chat-history", "profile-history",
+                                        blob[:-1] + bytes([blob[-1] ^ 1]))
+            first.close()
+            with self.assertRaises(PermissionError):
+                first.seal_profile_data("chat-history", "profile-history", data)
+
+    def test_profile_data_refuses_legacy_identity_and_unapproved_domain(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = self._profile_session("a" * 64, root)
+            with self.assertRaises(ValueError):
+                store.seal_profile_data("transaction-signing", "fixture", b"x")
+            store.read.return_value = {}
+            store.read.side_effect = None
+            with self.assertRaises(ValueError):
+                store.seal_profile_data("chat-history", "fixture", b"x")
+
+    def test_wallet_protected_chat_roundtrip_and_no_downgrade(self):
+        from blackchpok_ide.chat_store import ChatStore
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            store = ChatStore(path, wallet_storage=wallet)
+            store.create("private fixture title")
+            store.append("user", "private fixture prompt")
+            self.assertTrue(store.flush())
+            self.assertEqual(store.protection_status, "encrypted")
+            original = path.read_bytes()
+            self.assertNotIn(b"private fixture", original)
+            restored = ChatStore(path, wallet_storage=self._profile_session("a" * 64, root))
+            self.assertEqual(restored.active().messages[0].text, "private fixture prompt")
+            for denied in (ChatStore(path),
+                           ChatStore(path, wallet_storage=self._profile_session("b" * 64, root))):
+                self.assertTrue(denied.storage_fault)
+                self.assertFalse(denied._save_sync())
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_wallet_history_migration_requires_explicit_approval(self):
+        from blackchpok_ide.chat_store import ChatStore
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            legacy = ChatStore(path)
+            legacy.create("legacy fixture")
+            self.assertTrue(legacy.flush())
+            original = path.read_bytes()
+            wallet = self._profile_session("a" * 64, root)
+            unapproved = ChatStore(path, wallet_storage=wallet)
+            self.assertFalse(unapproved._save_sync())
+            self.assertEqual(path.read_bytes(), original)
+            approved = ChatStore(path, wallet_storage=wallet, allow_legacy_migration=True)
+            self.assertTrue(approved._save_sync())
+            self.assertNotIn(b"legacy fixture", path.read_bytes())
+            self.assertEqual(ChatStore(path, wallet_storage=wallet).active().title, "legacy fixture")
+
+    def test_incremental_wallet_history_reuses_unchanged_pages_and_reopens(self):
+        import sqlite3
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            store = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True)
+            with patch.object(chats, "_INCREMENTAL_ROWS", 4):
+                first = store.create("private fixture")
+                store.append_many(first.id, [("user", f"private fixture {i}") for i in range(10)])
+                self.assertTrue(store.flush())
+                previous = dict(store._incremental_slots)
+                store.append("assistant", "new message")
+                self.assertTrue(store.flush())
+                self.assertEqual(store._incremental_slots[first.id + ":0"], previous[first.id + ":0"])
+                self.assertEqual(store._incremental_slots[first.id + ":1"], previous[first.id + ":1"])
+                self.assertNotEqual(store._incremental_slots[first.id + ":2"], previous[first.id + ":2"])
+                original = path.read_bytes()
+                self.assertNotIn(b"private fixture", original)
+                restored = chats.ChatStore(path, wallet_storage=wallet)
+                self.assertEqual(restored.active().messages[-1].text, "new message")
+                self.assertEqual(len(restored.active().messages), 11)
+                self.assertEqual([m.text for m in restored.read_committed_page(first.id, 1)],
+                                 [f"private fixture {i}" for i in range(4, 8)])
+                self.assertEqual(restored.read_committed_page(first.id, 3), [])
+                self.assertTrue(chats.ChatStore(path).storage_fault)
+                self.assertTrue(chats.ChatStore(path, wallet_storage=self._profile_session("b" * 64, root)).storage_fault)
+                self.assertTrue(restored.clear_messages(first.id))
+                self.assertTrue(restored.flush())
+                self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages, [])
+                with closing(sqlite3.connect(path)) as db, db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM records").fetchone()[0], 2)
+
+    def test_incremental_migration_and_transaction_rollback(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            old = chats.ChatStore(path, wallet_storage=wallet)
+            old.create("fixture")
+            old.append("user", "old message")
+            self.assertTrue(old.flush())
+            original = path.read_bytes()
+            migrated = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True)
+            with patch.object(chats.durable_io, "publish_staged", side_effect=OSError("fixture")):
+                self.assertFalse(migrated._save_sync())
+            self.assertEqual(path.read_bytes(), original)
+            self.assertTrue(migrated._save_sync())
+            self.assertTrue(path.read_bytes().startswith(chats._INCREMENTAL_MAGIC))
+            committed = path.read_bytes()
+            self.assertFalse(old._save_sync())
+            self.assertEqual(path.read_bytes(), committed)
+            restored = chats.ChatStore(path, wallet_storage=wallet)
+            restored.append("assistant", "new message")
+            restored._save_timer.cancel()
+            seal = wallet.seal_profile_data
+
+            def fail_manifest(domain, record, raw):
+                if record == chats._INCREMENTAL_MANIFEST:
+                    raise OSError("fixture")
+                return seal(domain, record, raw)
+
+            with patch.object(wallet, "seal_profile_data", side_effect=fail_manifest):
+                self.assertFalse(restored.flush())
+            self.assertEqual([m.text for m in chats.ChatStore(path, wallet_storage=wallet).active().messages],
+                             ["old message"])
+            self.assertTrue(restored.flush())
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text,
+                             "new message")
+
+    def test_incremental_history_rejects_tampering_and_stale_writers(self):
+        import sqlite3
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            first = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True)
+            first.create("fixture")
+            first.append("user", "original")
+            self.assertTrue(first.flush())
+            stale = chats.ChatStore(path, wallet_storage=wallet)
+            first.append("assistant", "latest")
+            self.assertTrue(first.flush())
+            stale.append("assistant", "stale")
+            self.assertFalse(stale.flush())
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text,
+                             "latest")
+            record = next(iter(first._incremental_slots.values()))[0]
+            with closing(sqlite3.connect(path)) as db, db:
+                blob = db.execute("SELECT blob FROM records WHERE id=?", (record,)).fetchone()[0]
+                db.execute("UPDATE records SET blob=? WHERE id=?", (blob[:-1] + bytes([blob[-1] ^ 1]), record))
+            damaged = path.read_bytes()
+            # Even if the damaged record would be replaced or removed, do
+            # not silently discard evidence of corruption.
+            first.clear_messages(first.active_id)
+            first._save_timer.cancel()
+            self.assertFalse(first.flush())
+            self.assertEqual(path.read_bytes(), damaged)
+            denied = chats.ChatStore(path, wallet_storage=wallet)
+            self.assertTrue(denied.storage_fault)
+            self.assertFalse(denied._save_sync())
+            self.assertEqual(path.read_bytes(), damaged)
+
+    def test_cold_inactive_history_releases_ram_and_reuses_pages(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_INCREMENTAL_ROWS", 4):
+                store = chats.ChatStore(path, wallet_storage=wallet,
+                                        incremental_history=True, cold_history=True)
+                old = store.create("old")
+                store.append_many(old.id, [("user", f"old {i}") for i in range(10)])
+                active = store.create("active")
+                store.append("user", "active")
+                self.assertTrue(store.flush())
+                original = dict(store._incremental_slots)
+                self.assertEqual(store.release_inactive_messages(), 10)
+                self.assertIsInstance(old.messages, chats._ColdTranscript)
+                self.assertIsNone(store._cold_page_cache)
+                self.assertEqual(old.message_count, 10)
+                self.assertEqual([m.text for m in store.history_page(old.id, limit=3)[0]],
+                                 ["old 7", "old 8", "old 9"])
+                self.assertEqual(len(store._cold_page_cache[1]), 2)
+                self.assertIn("old 0", store.export_markdown(old.id))
+                self.assertIn(old, store.search("old 5"))
+                with patch.object(store, "read_committed_page", side_effect=AssertionError("cold hydration during save")):
+                    store.append("assistant", "next")
+                    self.assertTrue(store.flush())
+                self.assertEqual(store._incremental_slots[old.id + ":0"], original[old.id + ":0"])
+                restored = chats.ChatStore(path, wallet_storage=wallet, cold_history=True)
+                self.assertIsInstance(restored.get(old.id).messages, chats._ColdTranscript)
+                self.assertIsInstance(restored.active().messages, list)
+                self.assertTrue(restored.set_active(old.id))
+                self.assertIsInstance(restored.active().messages, list)
+                self.assertEqual(restored.active().messages[0].text, "old 0")
+                self.assertEqual(restored.release_inactive_messages(), 2)
+                self.assertTrue(restored.flush())
+                self.assertTrue(restored.clear_messages(active.id))
+                self.assertTrue(restored.flush())
+                self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).get(active.id).messages, [])
+
+    def test_cold_contiguous_slice_authenticates_one_snapshot_per_batch(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_INCREMENTAL_ROWS", 4):
+                store = chats.ChatStore(root / "chats.json", wallet_storage=wallet,
+                                        incremental_history=True, cold_history=True,
+                                        active_cold_history=True)
+                chat = store.create("fixture")
+                store.append_many(chat.id, [("user", str(i)) for i in range(43)])
+                self.assertTrue(store.flush())
+                store.create("other")
+                self.assertTrue(store.flush())
+                self.assertEqual(store.release_inactive_messages(), 43)
+                with patch.object(store, "_incremental_connection",
+                                  wraps=store._incremental_connection) as connect:
+                    rows, cursor = store.history_page(chat.id, before=19, limit=14)
+                    self.assertEqual([m.text for m in rows], [str(i) for i in range(5, 19)])
+                    self.assertEqual(cursor, 5)
+                    self.assertEqual(connect.call_count, 1)
+                    connect.reset_mock()
+                    self.assertEqual([m.text for m in chat.messages[:]],
+                                     [str(i) for i in range(43)])
+                    self.assertEqual(connect.call_count, 2)
+                rows[-1].text = "modified"
+                self.assertEqual(chat.messages[18].text, "18")
+                self.assertEqual([m.text for m in chat.messages[7:1:-2]], ["7", "5", "3"])
+                self.assertTrue(store.set_active(chat.id))
+                self.assertEqual([m.text for m in chat.messages[35:]], [str(i) for i in range(35, 43)])
+                self.assertTrue(store.flush())
+
+    def test_cold_scan_batches_and_stops_after_wallet_close(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_INCREMENTAL_ROWS", 4):
+                store = chats.ChatStore(root / "chats.json", wallet_storage=wallet,
+                                        incremental_history=True, cold_history=True,
+                                        active_cold_history=True)
+                chat = store.create("fixture")
+                store.append_many(chat.id, [("user", f"record {i}") for i in range(43)])
+                self.assertTrue(store.flush())
+                store.create("other")
+                self.assertTrue(store.flush())
+                self.assertEqual(store.release_inactive_messages(), 43)
+                with patch.object(store, "_incremental_connection",
+                                  wraps=store._incremental_connection) as connect:
+                    self.assertEqual([m.text for _, m in chats.iter_transcript_rows(chat.messages, 1, 19)],
+                                     [f"record {i}" for i in range(1, 19)])
+                    self.assertEqual(connect.call_count, 3)
+                    connect.reset_mock()
+                    self.assertEqual([m.id for m in store.search("record 42")], [chat.id])
+                    self.assertEqual(connect.call_count, 6)
+                stream = chats.iter_transcript_rows(chat.messages)
+                self.assertEqual(next(stream)[1].text, "record 0")
+                store.close_wallet_session()
+                with self.assertRaises(OSError):
+                    next(stream)
+
+    def test_cold_cache_is_global_and_read_only(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            wallet = self._profile_session("a" * 64, root)
+            store = chats.ChatStore(root / "chats.json", wallet_storage=wallet,
+                                    incremental_history=True, cold_history=True)
+            first = store.create("first")
+            store.append("user", "first text")
+            second = store.create("second")
+            store.append("user", "second text")
+            store.create("active")
+            self.assertTrue(store.flush())
+            self.assertEqual(store.release_inactive_messages(), 2)
+            message = first.messages[0]
+            message.text = "modified returned copy"
+            self.assertEqual(first.messages[0].text, "first text")
+            self.assertEqual(store._cold_page_cache[0][0], first.id + ":0")
+            self.assertEqual(second.messages[0].text, "second text")
+            self.assertEqual(store._cold_page_cache[0][0], second.id + ":0")
+            self.assertFalse(hasattr(first.messages, "_cache"))
+            self.assertTrue(store.set_active(second.id))
+            self.assertIsNone(store._cold_page_cache)
+            self.assertEqual(store.active().messages[0].text, "second text")
+            self.assertTrue(store.flush())
+
+    def test_cold_release_refuses_uncommitted_transcript(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            store = chats.ChatStore(path, wallet_storage=wallet,
+                                    incremental_history=True, cold_history=True)
+            old = store.create("old")
+            store.append("user", "original")
+            store.create("active")
+            self.assertTrue(store.flush())
+            old.add("assistant", "not committed")
+            self.assertEqual(store.release_inactive_messages(), 0)
+            self.assertIsInstance(old.messages, list)
+            self.assertEqual(old.messages[-1].text, "not committed")
+            store.save()
+            self.assertTrue(store.flush())
+            self.assertEqual(store.release_inactive_messages(), 2)
+
+    def test_active_history_compacts_committed_prefix_and_appends_without_hydration(self):
+        from blackchpok_ide import chat_store as chats
+        from blackchpok_ide.transcript_recall import TranscriptRecall
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_INCREMENTAL_ROWS", 4):
+                store = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True,
+                                        cold_history=True, active_cold_history=True)
+                owner = store.create("fixture", workspace=str(root))
+                store.append_many(owner.id, [("user", f"historical item {i}") for i in range(16)])
+                self.assertTrue(store.flush())
+                store.append("user", "uncommitted tail")
+                self.assertEqual(store.release_active_messages(keep=4), 12)
+                self.assertEqual(owner.messages.prefix_count, 12)
+                self.assertEqual(len(owner.messages.tail), 5)
+                self.assertEqual(owner.messages[0].text, "historical item 0")
+                identity = chats.transcript_identity(owner.messages, 0)
+                owner.messages.discard_cache()
+                self.assertEqual(chats.transcript_identity(owner.messages, 0), identity)
+                refs = dict(store._incremental_slots)
+                with patch.object(store, "read_committed_page", side_effect=AssertionError("hydrated cold prefix")):
+                    store.append("assistant", "new reply")
+                    self.assertTrue(store.flush())
+                self.assertEqual(store._incremental_slots[owner.id + ":0"], refs[owner.id + ":0"])
+                restored = chats.ChatStore(path, wallet_storage=wallet, cold_history=True, active_cold_history=True)
+                self.assertIsInstance(restored.active().messages, chats._PagedTranscript)
+                self.assertEqual(len(restored.active().messages), 18)
+                self.assertEqual(restored.active().messages[-1].text, "new reply")
+                self.assertEqual(restored.active().messages[0].text, "historical item 0")
+                recall = TranscriptRecall(restored)
+                recalled = recall.find(owner.id, str(root), "first message", budget=1000,
+                                       count=lambda text: len(text) // 3)
+                self.assertIn("historical item 0", recalled)
+                self.assertIn("historical item 0", restored.export_markdown(owner.id))
+                self.assertTrue(restored.clear_messages(owner.id))
+                self.assertTrue(restored.flush())
+                self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages, [])
+
+    def test_paged_chat_releases_inactive_tail_after_commit_without_hydration(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_INCREMENTAL_ROWS", 4):
+                store = chats.ChatStore(root / "chats.json", wallet_storage=wallet,
+                                        incremental_history=True, cold_history=True,
+                                        active_cold_history=True)
+                old = store.create("old")
+                store.append_many(old.id, [("user", f"old {i}") for i in range(20)])
+                self.assertTrue(store.flush())
+                self.assertEqual(store.release_active_messages(keep=4, max_pages=2), 8)
+                self.assertEqual(store.release_active_messages(keep=4, max_pages=2), 8)
+                self.assertEqual(len(old.messages.tail), 4)
+                store.append("assistant", "uncommitted")
+                store.create("active")
+                with store._save_lock:
+                    self.assertEqual(store.release_inactive_messages(), 0)
+                    self.assertEqual(store.release_active_messages(), 0)
+                self.assertEqual(store.release_inactive_messages(), 0)
+                self.assertIsInstance(old.messages, chats._PagedTranscript)
+                self.assertTrue(store.flush())
+                with patch.object(store, "read_committed_page",
+                                  side_effect=AssertionError("hydrated cold prefix")):
+                    self.assertEqual(store.release_inactive_messages(), 5)
+                    self.assertTrue(store._save_sync())
+                self.assertNotIsInstance(old.messages, chats._PagedTranscript)
+                self.assertIsInstance(old.messages, chats._ColdTranscript)
+                self.assertEqual(len(old.messages), 21)
+                self.assertTrue(store.set_active(old.id))
+                self.assertIsInstance(old.messages, chats._PagedTranscript)
+                self.assertEqual(old.messages[-1].text, "uncommitted")
+                self.assertEqual(old.messages[0].text, "old 0")
+                self.assertTrue(store.flush())
+
+    def test_snapshot_revision_uses_content_not_path_stat_identity(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            store = chats.ChatStore(path, wallet_storage=wallet)
+            store.create("fixture")
+            store.append("user", "first")
+            self.assertTrue(store.flush())
+            self.assertEqual(store._snapshot_revision, hashlib.sha256(path.read_bytes()).hexdigest())
+            for i in range(3):
+                store.append("assistant", str(i))
+                self.assertTrue(store.flush())
+                self.assertEqual(store._snapshot_revision, hashlib.sha256(path.read_bytes()).hexdigest())
+            restored = chats.ChatStore(path, wallet_storage=wallet)
+            self.assertEqual(restored._snapshot_revision, store._snapshot_revision)
+            restored.append("assistant", "latest")
+            self.assertTrue(restored.flush())
+            self.assertFalse(store._save_sync())
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text, "latest")
+
+    def test_snapshot_writer_detects_newer_generation_before_migration(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            first = chats.ChatStore(path, wallet_storage=wallet)
+            first.create("fixture")
+            first.append("user", "original")
+            self.assertTrue(first.flush())
+            stale = chats.ChatStore(path, wallet_storage=wallet, incremental_history=True)
+            first.append("assistant", "latest")
+            self.assertTrue(first.flush())
+            original = path.read_bytes()
+            self.assertFalse(stale._save_sync())
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text,
+                             "latest")
+
+    def test_segmented_chat_exceeds_previous_aggregate_budget(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_MAX_HISTORY_BYTES", 1024), \
+                    patch.object(chats, "_SEGMENT_TARGET_BYTES", 512):
+                store = chats.ChatStore(path, wallet_storage=wallet)
+                first = store.create("first chat")
+                rows = [("user", f"unique-message-{i} " + "я" * 100) for i in range(30)]
+                store.append_many(first.id, rows)
+                second = store.create("second chat")
+                store.append("assistant", "other history")
+                self.assertTrue(store.flush())
+                original = path.read_bytes()
+                self.assertTrue(original.startswith(chats._SEGMENT_MAGIC))
+                self.assertGreater(len(original), 1024)
+                self.assertNotIn(b"unique-message", original)
+                restored = chats.ChatStore(path, wallet_storage=wallet)
+                self.assertFalse(restored.storage_fault)
+                self.assertEqual(restored.active_id, second.id)
+                self.assertEqual([m.text for m in restored.get(first.id).messages],
+                                 [text for _, text in rows])
+                self.assertEqual(restored.get(second.id).messages[0].text, "other history")
+                self.assertTrue(restored.clear_messages(first.id))
+                self.assertTrue(restored.flush())
+                self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).get(first.id).messages, [])
+
+    def test_segmented_history_detects_truncation_tampering_and_trailing_data(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            store = chats.ChatStore(path, wallet_storage=wallet)
+            store.create("fixture")
+            store.append("user", "original message")
+            self.assertTrue(store.flush())
+            original = path.read_bytes()
+            offset = len(chats._SEGMENT_MAGIC) + 16 + 4 + 20
+            altered = original[:offset] + bytes([original[offset] ^ 1]) + original[offset+1:]
+            for damaged in (original[:-1], altered, original + b"x"):
+                path.write_bytes(damaged)
+                restored = chats.ChatStore(path, wallet_storage=wallet)
+                self.assertTrue(restored.storage_fault)
+                self.assertEqual(restored.chats, [])
+                self.assertFalse(restored._save_sync())
+                self.assertEqual(path.read_bytes(), damaged)
+
+    def test_segmented_history_rejects_swapped_or_replayed_frames(self):
+        import struct
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            with patch.object(chats, "_SEGMENT_TARGET_BYTES", 128):
+                store = chats.ChatStore(path, wallet_storage=wallet)
+                store.create("fixture")
+                store.append("user", "original")
+                store.append("assistant", "reply")
+                self.assertTrue(store.flush())
+            original = path.read_bytes()
+            pos = len(chats._SEGMENT_MAGIC) + 16
+            header = original[:pos]
+            frames = []
+            while pos < len(original):
+                size = struct.unpack(">I", original[pos:pos + 4])[0]
+                frames.append(original[pos:pos + 4 + size])
+                pos += 4 + size
+            self.assertGreaterEqual(len(frames), 3)
+            for invalid in ([frames[1], frames[0], *frames[2:]],
+                            [frames[0], *frames],
+                            frames[:-2] + frames[-1:]):
+                damaged = header + b"".join(invalid)
+                path.write_bytes(damaged)
+                restored = chats.ChatStore(path, wallet_storage=wallet)
+                self.assertTrue(restored.storage_fault)
+                self.assertFalse(restored.flush())
+                self.assertEqual(path.read_bytes(), damaged)
+
+    def test_segmented_history_atomic_failure_keeps_previous_snapshot(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            store = chats.ChatStore(path, wallet_storage=wallet)
+            store.create("fixture")
+            store.append("user", "original")
+            self.assertTrue(store.flush())
+            original = path.read_bytes()
+            store.append("assistant", "uncommitted")
+            with patch.object(chats.durable_io, "publish_staged", side_effect=OSError("fixture")):
+                self.assertFalse(store.flush())
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(list(root.glob(".chpok-chat-*")), [])
+            self.assertTrue(store.flush())
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().messages[-1].text,
+                             "uncommitted")
+
+    def test_existing_wallet_v1_history_migrates_to_segmented_format(self):
+        from blackchpok_ide import chat_store as chats
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            chat = chats.Chat(title="existing encrypted history")
+            chat.add("user", "previous message")
+            raw = json.dumps({"version": 1, "active": chat.id, "chats": [chat.to_dict()]}).encode()
+            cipher = wallet.seal_profile_data("chat-history", chats._HISTORY_RECORD, raw)
+            path.write_text(json.dumps({"protection": chats._HISTORY_PROTECTION,
+                                        "ciphertext": base64.b64encode(cipher).decode("ascii")}))
+            restored = chats.ChatStore(path, wallet_storage=wallet)
+            self.assertEqual(restored.active().messages[0].text, "previous message")
+            self.assertTrue(restored._save_sync())
+            self.assertTrue(path.read_bytes().startswith(chats._SEGMENT_MAGIC))
+            self.assertEqual(chats.ChatStore(path, wallet_storage=wallet).active().id, chat.id)
 
     def test_v2_round_trip_and_randomized_ciphertext(self):
         a = mesh.encrypt_cloud_vault(self.payload, self.password)

@@ -1,3 +1,7 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02 strict structured plan parser, dependency identity, bounded prompt and complete line-list admission.
+# Pass 43: validate original dependency graph before deduplication and preserve distinct prerequisites and path spellings.
+# Remaining: caller integration and long local model plan acceptance; further semantic normalization audit.
 """Планування роботи локальною моделлю: запит → нумерована черга кроків.
 
 Головна ідея: користувач пише ОДНЕ велике завдання, а зміст кроків визначає
@@ -35,6 +39,7 @@ LOG = logging.getLogger("blackchpok.task_planner")
 #: Скільки кроків просимо максимум. Більше — модель дробить роботу на
 #: мікроскопічні кроки, і черга перетворюється на шум.
 MAX_STEPS = 40
+MAX_PLAN_CHARS = 256 * 1024
 #: Скільки кроків достатньо для «звичайної» великої задачі.
 DEFAULT_STEPS = 10
 #: Межі довжини назви кроку в СЛОВАХ (вимога: 4–12 слів).
@@ -129,13 +134,14 @@ def build_plan_messages(goal: str, *, context: str = "",
     """
     system = REPLAN_SYSTEM_PROMPT if replan else PLAN_SYSTEM_PROMPT
     parts: list[str] = []
-    names = [str(name) for name in tool_names if str(name).strip()]
+    from itertools import islice
+    names=sorted({name for name in islice(tool_names,1024) if isinstance(name,str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",name)})
     if names:
         parts.append("Доступні інструменти: " + ", ".join(sorted(names)))
-    if context.strip():
-        parts.append("Контекст проєкту:\n" + context.strip())
-    if existing.strip():
-        parts.append("Поточний план і його стан:\n" + existing.strip())
+    if isinstance(context,str) and context.strip():
+        parts.append("Контекст проєкту:\n"+context.strip()[:65536])
+    if isinstance(existing,str) and existing.strip():
+        parts.append("Поточний план і його стан:\n"+existing.strip()[:65536])
     parts.append("Запит користувача:\n" + (goal or "").strip())
     parts.append(
         f"Дай від {max(3, min(6, DEFAULT_STEPS))} до {DEFAULT_STEPS} кроків. "
@@ -157,7 +163,11 @@ def plan_with_model(goal: str, llm_settings: Any, *, context: str = "",
     з'являється швидко й не змішується з виконанням. Помилку повертаємо
     текстом, а не винятком — вікно має показати причину й працювати далі.
     """
-    clean = (goal or "").strip()
+    clean=goal.strip() if isinstance(goal,str) else ""
+    if len(clean)>MAX_PLAN_CHARS:
+        return PlanResult(error="Запит перевищує ліміт планувальника")
+    if type(max_steps) is not int or not 1<=max_steps<=256:
+        return PlanResult(error="Некоректний ліміт кроків")
     if not clean:
         return PlanResult(error="порожнє завдання")
     try:
@@ -182,6 +192,9 @@ def plan_with_model(goal: str, llm_settings: Any, *, context: str = "",
         )
         result = client.chat(messages)
         raw = result.content or ""
+        from .agent_runtime import incomplete_reason
+        if getattr(result,"tool_calls",None) or incomplete_reason(getattr(result,"finish_reason","")):
+            return PlanResult(error="Модель не завершила план; повторіть планування.",raw=raw)
     except LLMError as exc:
         LOG.info("План не склався: %s", exc)
         return PlanResult(error=str(exc))
@@ -206,27 +219,45 @@ def parse_plan(raw: str, *, limit: int = MAX_STEPS) -> list[PlanStep]:
     із ключем ``steps``/``plan``/``tasks``, нумерований список і список із
     маркерами. Усе інше — нічого не повертаємо, і виклик вирішує сам.
     """
-    text = (raw or "").strip()
+    if type(limit) is not int or not 1<=limit<=256:
+        raise ValueError("Invalid plan step limit")
+    if type(raw) is not str or len(raw)>MAX_PLAN_CHARS:
+        return []
+    text=raw.strip()
     if not text:
         return []
 
     for data in _json_candidates(text):
-        steps = _steps_from_json(data, limit=limit)
-        if steps:
-            return steps
+        if isinstance(data,(list,dict)):
+            # A structured plan is an indivisible graph. Never salvage an
+            # unrelated inner fragment after rejecting its original graph.
+            return _steps_from_json(data,limit=limit)
 
+    if _strip_fences(text).startswith(("[","{")):
+        return []
     steps = _steps_from_lines(text, limit=limit)
     return steps
 
 
 def _json_candidates(text: str) -> Iterable[Any]:
     """Усі JSON-фрагменти в тексті, які вдалось розібрати."""
+    def unique(pairs):
+        result={}
+        for key,value in pairs:
+            if key in result:
+                raise ValueError("Duplicate plan field")
+            result[key]=value
+        return result
+    def reject(value):
+        raise ValueError("Invalid plan constant")
+    def decode(value):
+        return json.loads(value,object_pairs_hook=unique,parse_constant=reject)
     # 1. Цілий текст як JSON.
     for candidate in (text, _strip_fences(text)):
         try:
-            yield json.loads(candidate)
+            yield decode(candidate)
             return
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
     # 2. Масив або об'єкт усередині тексту (модель додала пояснення).
     #
@@ -236,8 +267,8 @@ def _json_candidates(text: str) -> Iterable[Any]:
     # Тому шукаємо збалансовані дужки вручну.
     for chunk in _balanced_chunks(_strip_fences(text)):
         try:
-            yield json.loads(chunk)
-        except json.JSONDecodeError:
+            yield decode(chunk)
+        except (ValueError,RecursionError):
             continue
 
 
@@ -248,8 +279,7 @@ def _balanced_chunks(text: str) -> list[str]:
     підрахунок. Повертає фрагменти в порядку появи.
     """
     chunks: list[str] = []
-    opened = ""
-    depth = 0
+    stack=[]
     in_string = False
     escaped = False
     start = -1
@@ -262,26 +292,24 @@ def _balanced_chunks(text: str) -> list[str]:
             elif char == '"':
                 in_string = False
             continue
-        if char == '"':
+        if char == '"' and stack:
             in_string = True
             continue
         if char in "[{":
-            if depth == 0:
-                start = index
-                opened = char
-            depth += 1
-            continue
-        if char in "]}":
-            if depth == 0:
-                continue
-            depth -= 1
-            if depth == 0 and start >= 0:
-                closing_ok = (opened == "[" and char == "]") or \
-                             (opened == "{" and char == "}")
-                if closing_ok:
-                    chunks.append(text[start:index + 1])
-                start = -1
-    return chunks
+            if not stack:
+                start=index
+            stack.append(char)
+            if len(stack)>64:
+                return []
+        elif char in "]}" and stack:
+            if stack.pop()!=("[" if char=="]" else "{"):
+                return []
+            if not stack:
+                chunks.append(text[start:index+1])
+                if len(chunks)>64:
+                    return []
+                start=-1
+    return chunks if not stack else []
 
 
 def _strip_fences(text: str) -> str:
@@ -304,26 +332,30 @@ def _steps_from_json(data: Any, *, limit: int) -> list[PlanStep]:
             # Один крок, поданий як об'єкт.
             if data.get("title") or data.get("text"):
                 items = [data]
-    if not items:
+    if not items or len(items)>limit:
         return []
     steps: list[PlanStep] = []
     for item in items:
         if isinstance(item, str):
             step = _step_from_title(item)
-            if step is not None:
-                steps.append(step)
+            if step is None:
+                return []
+            steps.append(step)
             continue
         if not isinstance(item, dict):
-            continue
+            return []
         title = item.get("title") or item.get("text") or item.get("step") or item.get("name")
         detail = item.get("detail") or item.get("description") or item.get("what") or ""
-        step = _step_from_title(str(title or ""), detail=str(detail or ""),
-                                tools=item.get("tools"),
-                                depends=item.get("depends_on", item.get("deps")))
-        if step is not None:
-            steps.append(step)
-        if len(steps) >= limit:
-            break
+        if not isinstance(title,str) or not isinstance(detail,str):
+            return []
+        try:
+            step=_step_from_title(title,detail=detail,tools=item.get("tools"),
+                                  depends=item.get("depends_on",item.get("deps")))
+        except ValueError:
+            return []
+        if step is None:
+            return []
+        steps.append(step)
     return _finalise(steps)
 
 
@@ -340,10 +372,11 @@ def _steps_from_lines(text: str, *, limit: int) -> list[PlanStep]:
         # «1. Назва — опис» розділяємо на назву й опис.
         body = match.group(1).strip()
         step = _step_from_title(body)
-        if step is not None:
-            steps.append(step)
-        if len(steps) >= limit:
-            break
+        if step is None:
+            return []
+        steps.append(step)
+        if len(steps)>limit:
+            return []
     return _finalise(steps)
 
 
@@ -407,34 +440,47 @@ def _clean_depends(value: Any) -> list[int]:
     """Номери залежностей: приймаємо 1, "1", [1,2], "1,2"."""
     if value is None:
         return []
-    if isinstance(value, (int, float)):
-        items: list[Any] = [value]
-    elif isinstance(value, str):
-        items = re.findall(r"\d+", value)
-    elif isinstance(value, (list, tuple)):
-        items = list(value)
+    if type(value) is int:
+        items=[value]
+    elif isinstance(value,str) and re.fullmatch(r"\s*\d{1,3}(?:\s*,\s*\d{1,3})*\s*",value):
+        items=value.split(",")
+    elif isinstance(value,(list,tuple)) and len(value)<=256:
+        items=value
     else:
-        return []
-    numbers: list[int] = []
+        raise ValueError("Invalid dependency field")
+    numbers=[]
     for item in items:
-        try:
-            number = int(str(item).strip())
-        except (TypeError, ValueError):
-            continue
-        if number > 0 and number not in numbers:
+        if type(item) is int:
+            number=item
+        elif type(item) is str and re.fullmatch(r"\d{1,3}",item.strip()):
+            number=int(item)
+        else:
+            raise ValueError("Invalid dependency number")
+        if not 1<=number<=256:
+            raise ValueError("Dependency number outside plan")
+        if number not in numbers:
             numbers.append(number)
     return numbers
 
 
 def _finalise(steps: list[PlanStep]) -> list[PlanStep]:
     """Прибрати дублікати й самопосилання, відновити порядок за залежностями."""
+    try:
+        order_by_dependencies(steps,strict=True)
+    except (ValueError,TypeError):
+        return []
     unique: list[PlanStep] = []
-    seen: set[str] = set()
-    seen_meaning: dict[tuple[str, tuple[str, ...]], int] = {}
-    for step in steps:
+    seen: dict[tuple,int] = {}
+    seen_meaning: dict[tuple,int] = {}
+    remap: dict[int,int] = {}
+    original_dependencies: list[list[int]] = []
+    for number,step in enumerate(steps,1):
         key = _norm_key(step.title)
-        if not key or key in seen:
-            continue
+        if not key:
+            return []
+        if any(type(dep) is not int or not 1<=dep<=len(steps) or dep==number
+               for dep in step.depends_on):
+            return []
         # ── Смисловий дубль ────────────────────────────────────────────────
         # Модель часто повторює ту саму роботу іншими словами:
         # «Створити файл greeting.py» і «Створити файл greeting.py» (різні
@@ -443,23 +489,43 @@ def _finalise(steps: list[PlanStep]) -> list[PlanStep]:
         # Порівнюємо ЗМІСТ: дієслово + згадані файли. Якщо збігається —
         # лишаємо перший крок, а докладніший опис переносимо в нього.
         meaning = _meaning_key(step.title)
-        if meaning in seen_meaning:
-            first = unique[seen_meaning[meaning]]
-            if len(step.detail) > len(first.detail):
-                first.detail = step.detail
-            LOG.info("Смисловий дубль кроку: %r ≈ %r", step.title, first.title)
+        # Punctuation/case in paths and explicit execution prerequisites are
+        # meaningful, even if the normalized title is identical.
+        paths=tuple(re.findall(r"[\w./\\-]+\.\w{1,8}",step.title))
+        prerequisites=tuple(sorted(set(step.depends_on)))
+        identity=(key,step.detail,paths,prerequisites)
+        semantic_identity=(meaning,paths,prerequisites)
+        duplicate=seen.get(identity)
+        # Same file and verb alone do not prove duplicate work: auth and
+        # billing may both be edits of app.py. Merge semantic variants only
+        # when the actual normalized detail also matches.
+        if duplicate is None and step.detail:
+            candidate=seen_meaning.get(semantic_identity)
+            if candidate is not None and unique[candidate].detail==step.detail:
+                duplicate=candidate
+        if duplicate is not None:
+            first=unique[duplicate]
+            if len(step.detail)>len(first.detail):
+                first.detail=step.detail
+            first.tools=list(dict.fromkeys(first.tools+step.tools))[:6]
+            original_dependencies[duplicate].extend(step.depends_on)
+            remap[number]=duplicate+1
+            seen[identity]=duplicate
             continue
-        seen_meaning[meaning] = len(unique)
-        seen.add(key)
-        unique.append(step)
+        seen_meaning[semantic_identity]=len(unique)
+        seen[identity]=len(unique)
+        remap[number]=len(unique)+1
+        unique.append(PlanStep(step.title,step.detail,list(step.tools),[]))
+        original_dependencies.append(list(step.depends_on))
     if not unique:
         return []
-    total = len(unique)
-    for position, step in enumerate(unique, start=1):
-        # Самопосилання й номери поза межами — прибираємо: інакше задача
-        # чекала б сама на себе й ніколи не запускалась.
-        step.depends_on = [n for n in step.depends_on if 1 <= n <= total and n != position]
-    return order_by_dependencies(unique)
+    for position,step in enumerate(unique,1):
+        step.depends_on=sorted({remap[n] for n in original_dependencies[position-1]
+                                if remap[n]!=position})
+    try:
+        return order_by_dependencies(unique,strict=True)
+    except ValueError:
+        return []
 
 
 #: Дієслова, за якими визначаємо «що саме робить крок».
@@ -506,7 +572,7 @@ def _norm_key(title: str) -> str:
     return re.sub(r"[^\wа-яїієґ ]+", "", (title or "").lower()).strip()
 
 
-def order_by_dependencies(steps: list[PlanStep]) -> list[PlanStep]:
+def order_by_dependencies(steps: list[PlanStep], *, strict: bool = False) -> list[PlanStep]:
     """Стабільне топологічне сортування кроків за їхніми залежностями.
 
     Після сортування номери в ``depends_on`` ПЕРЕРАХОВУЮТЬСЯ під новий
@@ -514,6 +580,11 @@ def order_by_dependencies(steps: list[PlanStep]) -> list[PlanStep]:
     переставили.
     """
     total = len(steps)
+    if strict:
+        for position,step in enumerate(steps,1):
+            if any(type(dep) is not int or not 1<=dep<=total or dep==position
+                   for dep in step.depends_on):
+                raise ValueError("Invalid plan dependency")
     if total <= 1:
         return list(steps)
     original = list(steps)
@@ -548,6 +619,8 @@ def order_by_dependencies(steps: list[PlanStep]) -> list[PlanStep]:
     # (від уже впорядкованих вони залишаться, на себе — зникнуть).
     leftover = [index for index in range(total) if index not in ordered]
     if leftover:
+        if strict:
+            raise ValueError("Cyclic plan dependencies")
         LOG.info("Цикл у залежностях плану (%d кроків) — розриваю", len(leftover))
         ordered.extend(leftover)
 
@@ -584,13 +657,15 @@ def plan_as_text(tasks: Iterable[Any], *, limit: int = 40) -> str:
 
     Модель має бачити, що вже зроблено, щоб не пропонувати це знову.
     """
-    rows: list[str] = []
+    if type(limit) is not int or limit<=0:
+        return ""
+    rows:list[str]=[]
     for task in tasks:
         number = getattr(task, "number", 0) or 0
         label = f"{number:02d}" if number else "--"
         title = str(getattr(task, "title", "") or getattr(task, "text", "") or "")
         status = str(getattr(task, "status", "") or "")
-        rows.append(f"{label}. {title} [{status}]")
+        rows.append(f"{label}. {title[:500]} [{status[:80]}]")
         if len(rows) >= limit:
             break
     return "\n".join(rows)
@@ -603,7 +678,7 @@ def plan_markdown(goal: str, steps: list[PlanStep]) -> str:
         lines.append(f"{index:02d}. {step.title}")
         if step.detail:
             lines.append(f"    _{step.detail}_")
-    if goal.strip():
+    if isinstance(goal,str) and goal.strip():
         lines.append("")
         lines.append(f"Мета: {goal.strip()[:400]}")
     return "\n".join(lines)

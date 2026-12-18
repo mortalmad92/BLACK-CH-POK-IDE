@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-04/06 display actual context limit consistently and distinguish unknown utilization.
 """Спливне вікно використання контексту.
 
 Числа беруться з відповіді локальної моделі (``prompt_tokens``) і з
@@ -32,12 +34,14 @@ class ContextPopover(tk.Toplevel):
         super().__init__(master)
         self.fonts = fonts
         self.stats = stats
-        self.limit = int(limit or stats.context_limit or 0)
+        selected=limit or stats.context_limit or 0
+        self.limit=selected if type(selected) is int and selected>0 else 0
         self.withdraw()
         self.overrideredirect(True)
         widgets.register_popover(self)
         self.configure(bg=theme.BORDER_SOFT)
         self._build()
+        self.bind("<Escape>",lambda _event:self.close())
         self.transient(master.winfo_toplevel())
 
     # ── побудова ───────────────────────────────────────────────────────────
@@ -49,7 +53,7 @@ class ContextPopover(tk.Toplevel):
         stats = self.stats
         used = int(stats.last_prompt_tokens or 0)
         real = used > 0
-        fill = stats.fill_percent if (self.limit and real) else 0.0
+        fill=100*used/self.limit if self.limit and real else None
         breakdown = stats.breakdown if real else context_stats.ContextBreakdown()
 
         tk.Label(body, text="ВИКОРИСТАННЯ КОНТЕКСТУ", bg=theme.BG_CARD,
@@ -62,7 +66,8 @@ class ContextPopover(tk.Toplevel):
         head.columnconfigure(1, weight=1)
 
         self.percent_label = tk.Label(
-            head, text=(f"{fill:.0f}% заповнено" if real else "немає даних"),
+            head, text=(f"{fill:.0f}% заповнено" if fill is not None else
+                        ("Ліміт невідомий" if real else "немає даних")),
             bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
             font=theme.font(16, "bold"),
         )

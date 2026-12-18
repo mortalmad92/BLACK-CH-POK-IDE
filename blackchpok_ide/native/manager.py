@@ -1,3 +1,8 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 SEC-01 model lookup, mutation name/path admission and no-overwrite download publication.
+# Pass 70: strong HTTP resume validator and exclusive copy publication.
+# Pass 83: recover complete staged downloads, preserve rejected artifacts and no-overwrite rename.
+# Remaining: cross-process concurrent filesystem mutation, trusted full-content digests, runtime acceptance.
 """Менеджер моделей BLACKCHPOK: список, інспекція, завантаження, видалення.
 
 Відмінності від наявного ``model_hub`` (він лишається для пошуку в HF):
@@ -14,8 +19,12 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import tempfile
 import logging
 import os
+import re
+import stat
 import shutil
 import threading
 import time
@@ -27,6 +36,7 @@ from typing import Any, Callable, Iterable
 
 from ..hardware import GB, HardwareProfile
 from . import gguf, inspect as inspect_mod
+from .embeddings import model_revision
 
 LOG = logging.getLogger("blackchpok.native.manager")
 
@@ -40,6 +50,89 @@ CHUNK = 1 << 20
 
 class ModelManagerError(RuntimeError):
     """Операція з моделлю неможлива."""
+
+
+def _model_filename(name: str) -> str:
+    """A portable single filename, never an absolute or relative path."""
+    if (not isinstance(name, str) or not name or name != name.strip()
+            or name.endswith((".", " ")) or any(ord(c) < 32 or c in '/\\:<>|?*"' for c in name)
+            or name in (".", "..")):
+        raise ModelManagerError("Invalid model filename")
+    if name.split(".", 1)[0].upper() in (
+            {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+            | {f"{prefix}{i}" for prefix in ("COM", "LPT") for i in range(1, 10)}
+            | {f"{prefix}{i}" for prefix in ("COM", "LPT") for i in "¹²³"}):
+        raise ModelManagerError("Reserved model filename")
+    filename = name if name.lower().endswith(".gguf") else name + ".gguf"
+    try:
+        if len(filename.encode("utf-8")) > 230:
+            raise ModelManagerError("Model filename exceeds portable length limit")
+    except UnicodeError as exc:
+        raise ModelManagerError("Invalid model filename encoding") from exc
+    return filename
+
+
+def _linked(path: Path) -> bool:
+    return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)())
+
+
+def _regular_unlinked(path: Path) -> None:
+    if _linked(path):
+        raise ModelManagerError("Linked model files are not mutable")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ModelManagerError("Model file is not an unshared regular file")
+
+
+def _strong_etag(value: str) -> str:
+    return value if isinstance(value, str) and re.fullmatch(r'"[\x21\x23-\x7e]{1,512}"', value) else ""
+
+
+def _url_identity(url: str, *, redirected: bool = False) -> str:
+    parsed = urllib.request.urlparse(url)
+    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+        raise ModelManagerError("Invalid HTTP model URL")
+    if redirected:
+        # Signed CDN query strings can rotate; bind the final origin/path.
+        url = parsed._replace(query="", fragment="").geturl()
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+def _resume_record(path: Path) -> dict:
+    _regular_unlinked(path)
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(8193)
+        if len(raw) > 8192:
+            raise ValueError("oversized resume record")
+        record = json.loads(raw)
+        if not isinstance(record, dict):
+            raise ValueError("invalid resume record")
+        return record
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ModelManagerError("Cannot authenticate partial download; retain or move the partial file") from exc
+
+
+def _write_resume_record(path: Path, record: dict) -> None:
+    _regular_unlinked(path)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     prefix=".resume-", delete=False) as handle:
+        stage = Path(handle.name)
+        try:
+            json.dump(record, handle, allow_nan=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        except BaseException:
+            handle.close()
+            stage.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(stage, path)
+    finally:
+        stage.unlink(missing_ok=True)
 
 
 @dataclass
@@ -194,6 +287,7 @@ class ModelManager:
         self._cache: dict[str, ModelEntry] = {}
         self._cache_time = 0.0
         self._lock = threading.RLock()
+        self._download_lock = threading.Lock()
 
     # ── читання ───────────────────────────────────────────────────────────
     def refresh(self, *, profile: HardwareProfile | None = None,
@@ -257,20 +351,56 @@ class ModelManager:
 
     def get(self, key_or_path: str) -> ModelEntry | None:
         """Знайти модель за шляхом, іменем файлу або ключем (без розширення)."""
-        candidate = Path(key_or_path)
-        if candidate.exists():
-            return self._describe(candidate, None)
         target = (key_or_path or "").strip()
         if not target:
             return None
-        with self._lock:
-            for entry in self._cache.values():
-                if entry.key == target or Path(entry.path).name == target:
-                    return entry
-        for item in self.folder.glob("*.gguf"):
-            if item.stem == target or item.name == target:
-                return self._describe(item, None)
-        return None
+        candidate = Path(target)
+        if candidate.is_absolute() or "/" in target or "\\" in target:
+            matches = [candidate]
+        else:
+            matches = [candidate]
+            with self._lock:
+                matches.extend(Path(entry.path) for entry in self._cache.values())
+            if self.folder.is_dir():
+                matches.extend(self.folder.iterdir())
+            target_key = os.path.normcase(target)
+            matches = [path for path in matches if target_key in
+                       (os.path.normcase(path.name), os.path.normcase(path.stem))]
+        valid = {}
+        for path in matches:
+            if path.suffix.lower() not in MODEL_SUFFIXES or not path.is_file():
+                continue
+            canonical = path.resolve()
+            valid.setdefault(os.path.normcase(str(canonical)), path)
+        if len(valid) > 1:
+            raise ModelManagerError("Ambiguous model alias; specify the full GGUF path")
+        if not valid:
+            return None
+        path = next(iter(valid.values()))
+        entry = self._describe(path, None)
+        entry.projector = _match_projector(path, _projectors_in(path.parent))
+        return entry
+
+    def mutable_path(self, path: str | Path) -> Path:
+        """Validate a model mutation without following linked descendants."""
+        source = Path(path).absolute()
+        root = self.folder.absolute()
+        try:
+            relative = source.relative_to(root)
+            source.resolve().relative_to(root.resolve())
+        except ValueError as exc:
+            raise ModelManagerError("Model is outside the model folder") from exc
+        current = root
+        if not relative.parts or ".." in relative.parts:
+            raise ModelManagerError("Invalid model mutation path")
+        for part in relative.parts:
+            current = current / part
+            if _linked(current):
+                raise ModelManagerError("Linked model path is not mutable")
+        if source.suffix.lower() not in MODEL_SUFFIXES:
+            raise ModelManagerError("Not a GGUF model")
+        _regular_unlinked(source)
+        return source
 
     def local_models(self) -> list[ModelEntry]:
         return self.refresh()
@@ -289,11 +419,12 @@ class ModelManager:
             raise ModelManagerError(f"Файл не знайдено: {target}")
         if target.suffix.lower() not in MODEL_SUFFIXES:
             raise ModelManagerError("Підтримуються лише файли .gguf.")
-        if not gguf.looks_like_gguf(target):
-            raise ModelManagerError(
-                f"{target.name} не є GGUF-файлом (немає магії GGUF).")
+        original = model_revision(target)
+        check = inspect_mod.verify_integrity(target)
+        if not check.get("ok") or model_revision(target) != original:
+            raise ModelManagerError("Local model failed structural preflight")
         self.folder.mkdir(parents=True, exist_ok=True)
-        destination = self.folder / target.name
+        destination = self.folder / _model_filename(target.name)
         if copy:
             if destination.exists() and destination.resolve() != target.resolve():
                 raise ModelManagerError(f"У теці моделей уже є {destination.name}.")
@@ -304,7 +435,28 @@ class ModelManager:
                         f"Недостатньо місця: потрібно {needed:.1f} ГБ + запас.")
                 if on_progress:
                     on_progress(f"Копіюю {target.name}…")
-                shutil.copy2(target, destination)
+                _regular_unlinked(destination)
+                if model_revision(target) != original:
+                    raise ModelManagerError("Source model changed before copy")
+                expected = target.stat().st_size
+                stage = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=self.folder, prefix=".model-copy-",
+                                                     suffix=".part", delete=False) as handle:
+                        stage = Path(handle.name)
+                        with target.open("rb") as source_handle:
+                            shutil.copyfileobj(source_handle, handle, length=CHUNK)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    if model_revision(target) != original or stage.stat().st_size != expected:
+                        raise ModelManagerError("Source model changed during copy")
+                    check = inspect_mod.verify_integrity(stage, expected_size=expected)
+                    if not check["ok"]:
+                        raise ModelManagerError("Copied GGUF did not pass structural validation")
+                    os.link(stage, destination)
+                finally:
+                    if stage is not None:
+                        stage.unlink(missing_ok=True)
             target = destination
         if on_progress:
             on_progress(f"Модель доступна: {target.name}")
@@ -322,13 +474,7 @@ class ModelManager:
         entry = self.get(key_or_path)
         if entry is None:
             raise ModelManagerError(f"Модель не знайдено: {key_or_path}")
-        path = Path(entry.path)
-        # Захист від видалення чогось поза текою моделей.
-        try:
-            path.resolve().relative_to(self.folder.resolve())
-        except ValueError as exc:
-            raise ModelManagerError(
-                f"Файл поза текою моделей ({self.folder}) — не видаляю.") from exc
+        path = self.mutable_path(entry.path)
         try:
             path.unlink()
         except OSError as exc:
@@ -350,49 +496,80 @@ class ModelManager:
         entry = self.get(key_or_path)
         if entry is None:
             raise ModelManagerError(f"Модель не знайдено: {key_or_path}")
-        clean = new_name.strip()
-        if not clean:
-            raise ModelManagerError("Порожня назва.")
-        if not clean.lower().endswith(".gguf"):
-            clean += ".gguf"
-        source = Path(entry.path)
+        clean = _model_filename(new_name)
+        source = self.mutable_path(entry.path)
         destination = self.folder / clean
+        _regular_unlinked(destination)
         if destination.exists():
             raise ModelManagerError(f"Файл {clean} уже існує.")
         try:
-            source.rename(destination)
+            # os.rename replaces existing files on POSIX. Publish a new
+            # hardlink exclusively, then remove the old name.
+            os.link(source, destination)
+            source.unlink()
         except OSError as exc:
-            raise ModelManagerError(f"Не вдалось перейменувати: {exc}") from exc
+            raise ModelManagerError(f"Не вдалось перейменувати без перезапису: {exc}") from exc
+        with self._lock:
+            self._cache.clear()
         return self._describe(destination, None)
 
     # ── завантаження ──────────────────────────────────────────────────────
     def download(self, url: str, *, filename: str = "", on_progress=None,
                  on_status: Callable[[str], None] | None = None,
                  cancel: Callable[[], bool] | None = None) -> dict[str, Any]:
+        if not self._download_lock.acquire(blocking=False):
+            raise ModelManagerError("A model download is already active")
+        try:
+            return self._download_locked(url, filename=filename, on_progress=on_progress,
+                                         on_status=on_status, cancel=cancel)
+        finally:
+            self._download_lock.release()
+
+    def _download_locked(self, url: str, *, filename: str, on_progress,
+                         on_status, cancel) -> dict[str, Any]:
         """Завантажити модель із докачкою, перевіркою місця й цілісності.
 
         Файл пишеться в ``<name>.part`` і перейменовується лише після
         успішної перевірки — обірване завантаження ніколи не виглядає як
         готова модель.
         """
+        name = _model_filename(filename or Path(urllib.request.urlparse(url).path).name or "model.gguf")
         self.folder.mkdir(parents=True, exist_ok=True)
-        name = filename or Path(urllib.request.urlparse(url).path).name or "model.gguf"
-        if not name.endswith(".gguf"):
-            name += ".gguf"
         destination = self.folder / name
         part = destination.with_suffix(destination.suffix + ".part")
+        sidecar = part.with_suffix(part.suffix + ".meta")
+        identity = _url_identity(url)
+        _regular_unlinked(destination)
+        _regular_unlinked(part)
+        _regular_unlinked(sidecar)
+        if destination.exists():
+            raise ModelManagerError("Model already exists; choose a new filename")
 
+        already = part.stat().st_size if part.exists() else 0
+        previous = _resume_record(sidecar) if already else {}
+        if already and (previous.get("source") != identity
+                        or not _strong_etag(previous.get("etag", ""))
+                        or type(previous.get("total")) is not int
+                        or not 0 < already <= previous["total"]):
+            raise ModelManagerError("Partial download has no matching strong validator; file retained")
+        if already and already == previous["total"]:
+            # Recovery after a verified transfer could not be published.
+            # This does not assert cryptographic artifact authenticity.
+            return self._publish_download(part, destination, sidecar, already, on_status)
         total = 0
         try:
             request = urllib.request.Request(url, method="HEAD")
             request.add_header("User-Agent", "BlackChpokIDE/2.0")
             with urllib.request.urlopen(request, timeout=30) as response:
                 total = int(response.headers.get("Content-Length") or 0)
-        except (urllib.error.URLError, OSError):
+        except (urllib.error.URLError, OSError, ValueError):
             total = 0
+        if already:
+            if total and total != previous["total"]:
+                raise ModelManagerError("Remote model size changed; partial retained")
+            total = previous["total"]
 
         # 1. Місце на диску: рахуємо те, чого ще немає в .part.
-        already = part.stat().st_size if part.exists() else 0
         needed_gb = max(0, total - already) / GB
         if needed_gb and _free_gb(self.folder) < needed_gb + DISK_MARGIN_GB:
             raise ModelManagerError(
@@ -404,32 +581,73 @@ class ModelManager:
                       f"{f' ({total / GB:.1f} ГБ)' if total else ''}…")
         request = urllib.request.Request(url, method="GET")
         request.add_header("User-Agent", "BlackChpokIDE/2.0")
+        request.add_header("Accept-Encoding", "identity")
         if already:
             request.add_header("Range", f"bytes={already}-")
+            request.add_header("If-Range", previous["etag"])
         mode = "ab" if already else "wb"
         written = already
         condition = {"reason": ""}      # чому саме прибираємо .part
 
         try:
-            with urllib.request.urlopen(request, timeout=60) as response, \
-                    open(part, mode) as handle:
-                while True:
-                    if cancel is not None and cancel():
-                        condition["reason"] = "скасовано"
-                        raise ModelManagerError("Завантаження скасовано.")
-                    block = response.read(CHUNK)
-                    if not block:
-                        break
-                    handle.write(block)
-                    written += len(block)
-                    if on_progress is not None:
-                        on_progress(written, total or written)
+            with urllib.request.urlopen(request, timeout=60) as response:
+                etag = _strong_etag(response.headers.get("ETag", ""))
+                final_identity = _url_identity(response.geturl(), redirected=True)
+                if urllib.request.urlparse(url).scheme == "https" and urllib.request.urlparse(response.geturl()).scheme != "https":
+                    raise OSError("HTTPS model download redirected to an insecure transport")
+                if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                    raise OSError("Encoded model response cannot be resumed safely")
+                if already:
+                    if etag != previous["etag"] or final_identity != previous.get("final"):
+                        raise OSError("Remote model revision changed; partial retained")
+                    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",
+                                         response.headers.get("Content-Range", ""))
+                    if (response.getcode() != 206 or match is None
+                            or int(match[1]) != already
+                            or int(match[2]) != int(match[3]) - 1
+                            or (total and int(match[3]) != total)):
+                        raise OSError("Server did not honor the exact resume range")
+                    total = int(match[3])
+                elif response.getcode() != 200:
+                    raise OSError("Unexpected model download response")
+                else:
+                    try:
+                        total = int(response.headers.get("Content-Length", ""))
+                    except (TypeError, ValueError):
+                        raise OSError("Model response has no declared size")
+                    if total <= 0:
+                        raise OSError("Invalid model response size")
+                    if _free_gb(self.folder) < total / GB + DISK_MARGIN_GB:
+                        raise OSError("Insufficient disk space for model response")
+                    _write_resume_record(sidecar, {"source": identity, "final": final_identity,
+                                                   "etag": etag, "total": total})
+                _regular_unlinked(part)
+                if (part.stat().st_size if part.exists() else 0) != already:
+                    raise OSError("Partial download changed before writing")
+                with open(part, mode) as handle:
+                    while True:
+                        if cancel is not None and cancel():
+                            condition["reason"] = "скасовано"
+                            raise ModelManagerError("Завантаження скасовано.")
+                        block = response.read(CHUNK)
+                        if not block:
+                            break
+                        if total and written + len(block) > total:
+                            raise OSError("Model response exceeds declared size")
+                        handle.write(block)
+                        written += len(block)
+                        if on_progress is not None:
+                            on_progress(written, total or written)
+                    handle.flush()
+                    os.fsync(handle.fileno())
         except (urllib.error.URLError, OSError) as exc:
             # Мережа впала — .part ЛИШАЄМО: його можна докачати (Range).
             raise ModelManagerError(f"Завантаження перервано: {exc}") from exc
         except ModelManagerError:
             # Скасування користувачем — недокачаний шматок йому не потрібен.
-            _drop_part(part, reason=condition["reason"] or "скасовано")
+            if condition["reason"]:
+                _drop_part(part, reason=condition["reason"])
+                sidecar.unlink(missing_ok=True)
             raise
 
         if total and written < total:
@@ -438,16 +656,29 @@ class ModelManager:
                 f"Файл обірвано: {written} з {total} байт. "
                 "Завантаження можна продовжити — .part збережено.")
 
-        # 2. Цілісність: магія GGUF + читабельні метадані.
-        check = inspect_mod.verify_integrity(part, expected_size=total)
+        return self._publish_download(part, destination, sidecar, written, on_status)
+
+    def _publish_download(self, part: Path, destination: Path, sidecar: Path,
+                          written: int, on_status=None) -> dict[str, Any]:
+        _regular_unlinked(part)
+        _regular_unlinked(destination)
+        revision = model_revision(part)
+        check = inspect_mod.verify_integrity(part, expected_size=written)
         if not check["ok"]:
-            # Пошкоджений файл НЕ можна докачати: він займає місце (на цій
-            # машині так лежало 945 МБ), а ``_scan`` його не бачить, бо
-            # фільтрує за ``.gguf``. Тому прибираємо одразу.
-            _drop_part(part, reason="пошкоджений файл")
-            raise ModelManagerError(
-                "Файл пошкоджено: " + "; ".join(check["problems"]))
-        os.replace(part, destination)
+            # A conservative parser may reject a new format. Preserve the
+            # received artifact for explicit user review instead of deleting it.
+            raise ModelManagerError("GGUF failed structural validation; partial retained: "
+                                    + "; ".join(check["problems"]))
+        if model_revision(part) != revision:
+            raise ModelManagerError("Partial changed during validation; file retained")
+        try:
+            os.link(part, destination)
+        except OSError as exc:
+            raise ModelManagerError(f"Cannot publish model without replacing a file: {exc}") from exc
+        part.unlink()
+        sidecar.unlink(missing_ok=True)
+        with self._lock:
+            self._cache.clear()
         if on_status:
             on_status(f"Готово: {destination.name}")
         return {

@@ -434,6 +434,47 @@ class EditorTabs(tk.Frame):
             self.on_status(f"Відкрито {path.name} · {len(content.splitlines())} рядків · {encoding}")
         return True
 
+    def _restore_agent_tab_caption(self, frame_id: str) -> None:
+        editor, tab = self.editors.get(frame_id), self._tabs.get(frame_id)
+        if editor is None or tab is None:
+            return
+        name = editor.path.name if editor.path else editor.filename
+        summary = getattr(editor, "_agent_delta_summary", None)
+        if summary is not None and not editor.modified:
+            name += f"  +{summary[0]} −{summary[1]}"
+        tab.set_title(name, bool(editor.modified))
+
+    def clear_agent_draft_badge(self) -> None:
+        frame_id = getattr(self, "_draft_frame_id", None)
+        self._draft_frame_id = None
+        if frame_id is not None:
+            self._restore_agent_tab_caption(frame_id)
+
+    def present_agent_draft_badge(self, root: Path, relative: str) -> None:
+        """Display receiving state on an existing tab, without resolving IO."""
+        import os
+        key = os.path.normcase(os.path.abspath(root / relative))
+        frame_id = next((fid for fid, path in self.paths.items()
+                         if os.path.normcase(os.path.abspath(path)) == key), None)
+        if frame_id == getattr(self, "_draft_frame_id", None):
+            return
+        self.clear_agent_draft_badge()
+        editor, tab = self.editors.get(frame_id), self._tabs.get(frame_id)
+        if editor is not None and tab is not None and editor.path is not None:
+            self._draft_frame_id = frame_id
+            tab.set_title(f"{editor.path.name}  …", bool(editor.modified))
+
+    def present_verified_delta(self, path: Path, delta) -> bool:
+        """Update an already open clean editor, without selecting it."""
+        editor = self.by_path(path)
+        if editor is None or not editor.apply_agent_delta(delta):
+            return False
+        tab = self._tabs.get(str(editor.master))
+        if tab is not None:
+            tab.set_title(f"{path.name}  +{delta.added} −{delta.removed}", False)
+        self._notify_changed()
+        return True
+
     def show_model_text(self, path: Path, content: str, *, typewrite: bool = False) -> bool:
         """Відкрити файл і показати текст моделі у вкладці.
 
@@ -918,6 +959,9 @@ class EditorTabs(tk.Frame):
                 continue
             editor.set_text(content)
             editor.encoding = encoding  # type: ignore[attr-defined]
+            tab = self._tabs.get(frame_id)
+            if tab is not None:
+                tab.set_title(path.name, bool(editor.modified))
             self._notify_changed()
             updated += 1
         return updated

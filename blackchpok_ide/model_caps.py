@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-05 robust capability presentation, bounded metadata and consistent provider locality.
 """Можливості моделей: інструменти, міркування, зображення, голос.
 
 Моделі в хабі показуються з позначками, щоб користувач одразу бачив, що
@@ -28,12 +30,15 @@ REASONING = "reasoning"
 VISION = "vision"
 AUDIO = "audio"
 UNCENSORED = "uncensored"
+MATURE_CATALOG = "mature_catalog"
 
 ICONS: dict[str, str] = {
     TOOLS: "\U0001f6e0",
     REASONING: "\U0001f9e0",
     VISION: "\U0001f441",
     AUDIO: "🎙",
+    UNCENSORED: "⚑",
+    MATURE_CATALOG: "18+",
 }
 
 LABELS: dict[str, str] = {
@@ -41,10 +46,12 @@ LABELS: dict[str, str] = {
     REASONING: "\U0001f9e0",
     VISION: "\U0001f441",
     AUDIO: "Працює з голосом",
+    UNCENSORED: "Modified alignment (catalog)",
+    MATURE_CATALOG: "18+ (catalog)",
 }
 
 #: Порядок показу позначок.
-ORDER: tuple[str, ...] = (TOOLS, REASONING, VISION, AUDIO, UNCENSORED)
+ORDER: tuple[str, ...] = (TOOLS, REASONING, VISION, AUDIO, UNCENSORED, MATURE_CATALOG)
 
 
 # ── Ознаки в назві ──────────────────────────────────────────────────────────
@@ -74,10 +81,11 @@ VISION_MARKERS: tuple[str, ...] = (
 
 #: Ознаки голосових моделей.
 
+# Explicit catalog terms only; a family name is not evidence of alignment.
 UNCENSORED_MARKERS: tuple[str, ...] = (
-    "abliterated", "uncensored", "lorablated", "heretic", "dolphin-",
-    "lexi-", "wizardlm-uncensored", "nous-hermes", "mythomax",
+    "abliterated", "uncensored", "lorablated",
 )
+MATURE_TAGS = frozenset(("nsfw", "18+", "adult", "mature-content"))
 
 AUDIO_MARKERS: tuple[str, ...] = (
     "whisper", "audio", "speech", "voice", "bark", "tortoise", "coqui",
@@ -108,14 +116,17 @@ class Capabilities:
 
     def icons(self) -> list[str]:
         """Позначки в сталому порядку."""
-        return [ICONS[key] for key in ORDER if self.flags.get(key)]
+        return [ICONS[key] for key in ORDER if key in ICONS and self.flags.get(key)]
 
     def icon_text(self) -> str:
         """Рядок позначок для списку (через пробіл)."""
         return " ".join(self.icons())
 
     def labels(self) -> list[str]:
-        return [LABELS[key] for key in ORDER if self.flags.get(key)]
+        from . import i18n
+        translated = {UNCENSORED: "model.catalog.alignment", MATURE_CATALOG: "model.catalog.mature"}
+        return [i18n.tr(translated[key]) if key in translated else LABELS[key]
+                for key in ORDER if key in LABELS and self.flags.get(key)]
 
     def tooltip(self) -> str:
         found = self.labels()
@@ -161,7 +172,9 @@ def detect(
     сумісний візуальний проєктор. Без нього зір не працює, хоч би що
     було в назві.
     """
-    blob = _text_blob(name, model_id, filename, list(tags), description)
+    from itertools import islice
+    tags=tuple(islice((tags,) if isinstance(tags,str) else (tags or ()),256))
+    blob=_text_blob(name,model_id,filename,tags,description)[:131072]
     caps = Capabilities()
 
     # ── інструменти
@@ -199,6 +212,15 @@ def detect(
     if marker:
         caps.set(AUDIO, True, f"ознака «{marker}»")
 
+    # Catalog descriptors, not an inference test or authority to run a model.
+    catalog_name = _text_blob(name, model_id, filename)[:8192]
+    tag_set = {tag.strip().casefold() for tag in tags if isinstance(tag, str)}
+    for marker in UNCENSORED_MARKERS:
+        if marker in tag_set or re.search(r"(?<![a-z0-9])" + re.escape(marker) + r"(?![a-z0-9])", catalog_name):
+            caps.set(UNCENSORED, True, "catalog metadata")
+            break
+    if tag_set & MATURE_TAGS:
+        caps.set(MATURE_CATALOG, True, "catalog metadata")
     return caps
 
 
@@ -250,13 +272,17 @@ def from_hit(hit: Any) -> Capabilities:
         description=_get("description"),
         local_path=_get("path", None),
     )
+    if _get("mature_catalog", False) is True:
+        caps.set(MATURE_CATALOG, True, "catalog metadata")
     # Уже збережене ручне виправлення користувача має вищий пріоритет за
     # автоматичне вгадування: людина могла перевірити модель на практиці.
     stored = _get("capabilities", None)
     if isinstance(stored, dict) and stored:
         for key in ORDER:
-            if key in stored:
-                caps.flags[key] = bool(stored[key])
+            if key not in (UNCENSORED, MATURE_CATALOG) and type(stored.get(key)) is bool:
+                caps.flags[key]=stored[key]
+        if caps.has(VISION) and _get("path",None) is not None:
+            _verify_vision(caps,_get("path"))
     return caps
 
 
@@ -278,7 +304,7 @@ def speech_models() -> list[tuple[str, str]]:
 
 def is_speech_model(name: str) -> bool:
     """Чи це модель для мовлення (а не для чату)."""
-    return bool(_find_marker((name or "").lower(), AUDIO_MARKERS))
+    return isinstance(name,str) and bool(_find_marker(name.lower(), AUDIO_MARKERS))
 
 
 def split_icons(flags: Capabilities) -> str:
@@ -291,6 +317,8 @@ __all__ = [
     "AUDIO_MARKERS",
     "Capabilities",
     "ICONS",
+    "UNCENSORED",
+    "MATURE_CATALOG",
     "LABELS",
     "ORDER",
     "REASONING",
@@ -318,8 +346,8 @@ def resolve_tool_protocol(model_name: str, base_url: str = "") -> str:
     """
     m = str(model_name or "").strip().lower()
     u = str(base_url or "").strip().lower()
-    is_local = (not u) or ("127.0.0.1" in u) or ("localhost" in u) or ("0.0.0.0" in u)
-    if not is_local or any(k in u for k in ("googleapis.com", "openai.com", "anthropic.com", "openrouter.ai", "groq.com")):
+    from .provider_adapters import is_local_url
+    if u and not is_local_url(u):
         return "native_cloud"
     if any(fam in m for fam in TOOL_FAMILIES):
         return "local_jinja"

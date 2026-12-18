@@ -61,6 +61,46 @@ class ToolRegistryBudgetTests(unittest.TestCase):
         self.assertTrue(router.knows(large))
         self.assertTrue(router.knows(small))
 
+    def test_economical_registry_keeps_every_tool_but_not_every_schema(self):
+        router = LazyToolRouter()
+        schemas = [schema("read_file")] + [schema(f"mcp__demo__tool_{i}") for i in range(100)]
+        self.assertTrue(router.update(schemas, budget_tokens=100000,
+                                      token_counter=lambda _: 10, economical=True))
+        self.assertEqual(names(router.all_schemas()), names(schemas))
+        self.assertEqual(names(router.eager_schemas()), set(CONTROL_TOOLS) | {"read_file"})
+        for item in schemas:
+            name = item["function"]["name"]
+            self.assertTrue(router.knows(name))
+            self.assertEqual(router.schema_for(name), item)
+        hidden = "mcp__demo__tool_99"
+        self.assertEqual(router.find(hidden)[0].name, hidden)
+        router.activate([hidden])
+        self.assertIn(hidden, names(router.eager_schemas()))
+        router.activate([f"mcp__demo__tool_{i}" for i in range(100)])
+        self.assertLessEqual(len(router.eager_schemas()), 12 + len(CONTROL_TOOLS))
+        self.assertEqual(len(router.all_schemas()), 101)
+        self.assertLessEqual(len(router.compact_text(max_chars=800)), 800)
+
+    def test_economical_active_schemas_rotate_without_losing_discovery(self):
+        router = LazyToolRouter()
+        schemas = [schema("read_file")] + [schema(f"mcp__demo__lookup_{i}") for i in range(30)]
+        router.update(schemas, budget_tokens=100000,
+                      token_counter=lambda _: 10, economical=True)
+        for item in schemas[1:]:
+            router.activate([item["function"]["name"]])
+        self.assertEqual(router.loaded_count, 12)
+        self.assertIn("mcp__demo__lookup_29", names(router.eager_schemas()))
+        self.assertNotIn("mcp__demo__lookup_0", names(router.eager_schemas()))
+        self.assertEqual(router.find("mcp__demo__lookup_0", limit=10000)[0].name,
+                         "mcp__demo__lookup_0")
+        self.assertLessEqual(len(router.find("", limit=10000)), 24)
+        router.activate(["mcp__demo__lookup_0"])
+        self.assertIn("mcp__demo__lookup_0", names(router.eager_schemas()))
+        router.reset_active()
+        self.assertEqual(router.loaded_count, 0)
+        self.assertEqual(names(router.all_schemas()), names(schemas))
+        self.assertTrue(router.knows("mcp__demo__lookup_29"))
+
     def test_removed_tool_is_not_retained(self):
         router = LazyToolRouter()
         router.update([schema("read_file"), schema("special_tool")],
@@ -102,6 +142,50 @@ class AgentContextNegotiationTests(unittest.TestCase):
             window=65536, working=18432, answer=4608, safety=1843,
             system=731, tools=589, history=9637)
         return runner
+
+    def test_unattended_catalog_does_not_enumerate_external_capabilities(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from blackchpok_ide import permissions
+        runner = self.runner()
+        runner._operation_context = SimpleNamespace(unattended=True)
+        runner.registry_memory_schemas = Mock(side_effect=AssertionError("memory catalog"))
+        runner.mcp_manager = Mock()
+        with patch("blackchpok_ide.agent.extensions_module.custom_tool_schemas",
+                   side_effect=AssertionError("custom catalog")), \
+             patch("blackchpok_ide.agent.skills_module.tool_schemas",
+                   side_effect=AssertionError("skill catalog")):
+            available = names(runner._available_schemas())
+        self.assertTrue({"read_file", "edit_file", "python_check"} <= available)
+        self.assertLessEqual(available, permissions.UNATTENDED_TOOLS)
+        runner.registry_memory_schemas.assert_not_called()
+        runner.mcp_manager.capture_turn_routes.assert_not_called()
+
+    def test_unattended_test_schema_requires_configured_sandbox(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        runner = self.runner()
+        runner._operation_context = SimpleNamespace(unattended=True)
+        with patch("blackchpok_ide.guardian_sandbox.project_tests_available", return_value=False):
+            self.assertNotIn("isolated_python_tests", names(runner._available_schemas()))
+        with patch("blackchpok_ide.guardian_sandbox.project_tests_available", return_value=True):
+            self.assertIn("isolated_python_tests", names(runner._available_schemas()))
+
+    def test_runner_preserves_catalog_even_with_legacy_narrowing_preference(self):
+        from unittest.mock import Mock
+        runner = self.runner()
+        runner.tools_enabled = True
+        runner.agent_settings.full_tools = False
+        runner._specs = {}
+        runner._emit = Mock()
+        schemas = [schema("read_file")] + [schema(f"special_{i}") for i in range(50)]
+        runner._available_schemas = Mock(return_value=schemas)
+        runner._select_schemas = Mock(side_effect=AssertionError("catalog narrowed"))
+        runner._fit_schemas = lambda rows, **kwargs: rows
+        visible = runner.tool_schemas(probe_window=False)
+        self.assertTrue(set(CONTROL_TOOLS) <= names(visible))
+        self.assertEqual(names(runner.lazy_router().all_schemas()), names(schemas))
+        runner._select_schemas.assert_not_called()
 
     def test_history_reserve_uses_working_not_requested_window(self):
         runner = self.runner()
@@ -212,25 +296,28 @@ class ToolSearchRankingTests(unittest.TestCase):
         router.update(registry, budget_tokens=100,
                       token_counter=lambda _: 100)
 
-        def reference(query, limit):
-            words = [part for part in re.split(r"[^\w\u0400-\u04FF]+",
-                                               str(query or "").lower()) if part]
+        def reference(query, limit, offset=0):
+            phrase = str(query or "")[:512].strip().lower()
+            words = list(dict.fromkeys(part for part in re.split(
+                r"[^\w\u0400-\u04FF]+", phrase) if part))[:32]
             scored = []
             for card in router._cards:
                 haystack = card.searchable()
                 if not words:
-                    scored.append((card.tier, 0, card.name, card))
+                    scored.append((1, card.tier, 0, card.name, card))
                     continue
                 low_name = card.name.lower()
                 hits = sum(1 for word in words if word in haystack)
                 if not hits:
                     continue
                 bonus = 2 if any(word in low_name for word in words) else 0
-                if str(query or "").strip().lower() in low_name:
+                if phrase in low_name:
                     bonus = 4
-                scored.append((card.tier - bonus, -hits, card.name, card))
+                scored.append((0 if low_name == phrase else 1,
+                               card.tier - bonus, -hits, card.name, card))
             scored.sort()
-            return [item[3] for item in scored[:max(1, int(limit or 8))]]
+            count = max(1, min(24, int(limit or 8)))
+            return [item[4] for item in scored[offset:offset + count]]
 
         for query in ("", "  ", "!!!", "LOOKUP", "read lookup", "пошук",
                       "mcp__demo", "  read  ", "missing", "lookup lookup",
@@ -239,7 +326,24 @@ class ToolSearchRankingTests(unittest.TestCase):
                 with self.subTest(query=query, limit=limit):
                     self.assertEqual(router.find(query, limit=limit),
                                      reference(query, limit))
+                    self.assertEqual(router.find(query, limit=limit, offset=24),
+                                     reference(query, limit, offset=24))
         self.assertEqual(names(router.all_schemas()), names(registry))
+
+    def test_catalog_paging_reaches_every_tool_without_expanding_page(self):
+        router = LazyToolRouter()
+        registry = [schema(f"mcp__demo__lookup_{i:03d}") for i in range(100)]
+        router.update(registry, economical=True)
+        result = []
+        for offset in range(0, 120, 24):
+            page = router.find("lookup", limit=1000, offset=offset)
+            self.assertLessEqual(len(page), 24)
+            result.extend(card.name for card in page)
+        self.assertEqual(len(result), 100)
+        self.assertEqual(set(result), names(registry))
+        self.assertEqual(router.find("mcp__demo__lookup_099", limit=1)[0].name,
+                         "mcp__demo__lookup_099")
+        self.assertEqual(router.find("lookup", offset=100), [])
 
     def test_empty_search_does_not_build_search_text(self):
         from unittest.mock import patch

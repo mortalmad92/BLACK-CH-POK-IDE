@@ -1,3 +1,7 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 hardware memory observations, selected device identity and snapshot isolation.
+# Pass 85: independent RAM/VRAM placement budgets, explicit no-fit and target context ceiling.
+# Remaining: model-specific layout/overhead estimates, AMD/Intel backend capability and physical acceptance.
 """Визначення «заліза» і підбір моделі під нього.
 
 Модуль не залежить від tkinter і не потребує сторонніх бібліотек: усе
@@ -12,6 +16,9 @@
 from __future__ import annotations
 
 import ctypes
+import math
+import re
+import threading
 import logging
 import os
 import platform
@@ -65,6 +72,9 @@ class GpuInfo:
     vendor: str = ""          # nvidia | amd | intel | ""
     backend: str = ""         # cuda | rocm | vulkan | ""
     driver: str = ""
+    vram_available_gb: float | None = None
+    device_id: str = ""
+    shared_system_memory: bool = False
 
 
 @dataclass
@@ -81,13 +91,26 @@ class HardwareProfile:
     gpus: list[GpuInfo] = field(default_factory=list)
     disk_free_gb: float = 0.0
     disk_total_gb: float = 0.0
+    ram_available_known: bool | None = None
+
+    @property
+    def ram_observed_gb(self) -> float:
+        if self.ram_available_known is True or self.ram_available_gb > 0:
+            return _finite_gb(self.ram_available_gb)
+        if self.ram_available_known is False:
+            return 0.0
+        # Backward compatibility for manually constructed capacity profiles.
+        return _finite_gb(self.ram_total_gb)
 
     # ── похідні величини ───────────────────────────────────────────────────
     @property
     def best_gpu(self) -> GpuInfo | None:
         if not self.gpus:
             return None
-        return max(self.gpus, key=lambda gpu: gpu.vram_gb)
+        usable = [gpu for gpu in self.gpus if gpu.backend in ("cuda", "rocm", "vulkan")]
+        if not usable:
+            return None
+        return max(usable, key=lambda gpu: (_gpu_available(gpu), _finite_gb(gpu.vram_gb)))
 
     @property
     def vram_gb(self) -> float:
@@ -109,26 +132,37 @@ class HardwareProfile:
     @property
     def backend(self) -> str:
         """Найшвидший доступний бекенд для llama.cpp."""
-        if self.has_cuda:
-            return "cuda"
-        if self.has_rocm:
-            return "rocm"
-        if self.has_vulkan:
-            return "vulkan"
-        return "cpu"
+        gpu = self.best_gpu
+        return gpu.backend if gpu else "cpu"
 
     @property
     def ram_budget_gb(self) -> float:
         """Скільки RAM можна віддати моделі, не загнавши систему у swap."""
-        ram = self.ram_available_gb or self.ram_total_gb
-        return round(max(0.0, min(ram - RAM_RESERVE_GB, ram * RAM_SHARE)), 1)
+        ram = self.ram_observed_gb
+        return math.floor(max(0.0, min(ram - RAM_RESERVE_GB, ram * RAM_SHARE)) * 10) / 10
 
     @property
     def vram_budget_gb(self) -> float:
         """Скільки VRAM можна віддати моделі після резерву на робочий стіл."""
-        if self.vram_gb <= 0:
+        gpu = self.best_gpu
+        if gpu is None:
             return 0.0
-        return round(max(0.0, self.vram_gb - VRAM_RESERVE_GB), 1)
+        observed = _gpu_available(gpu)
+        if gpu.shared_system_memory:
+            if self.ram_available_known is not True:
+                return 0.0
+            observed = min(observed, self.ram_budget_gb)
+        return math.floor(max(0.0, observed - VRAM_RESERVE_GB) * 10) / 10
+
+    @property
+    def shared_memory_budget_gb(self) -> float | None:
+        """One physical memory pool; never add its CPU and GPU views."""
+        gpu = self.best_gpu
+        if gpu is None or not gpu.shared_system_memory:
+            return None
+        if self.ram_available_known is not True:
+            return 0.0
+        return self.ram_budget_gb
 
     @property
     def usable_gb(self) -> float:
@@ -137,6 +171,9 @@ class HardwareProfile:
         Гібридний режим (частина шарів у VRAM, решта в RAM) дає суму обох
         бюджетів — але повільніше, ніж повністю у VRAM.
         """
+        shared = self.shared_memory_budget_gb
+        if shared is not None:
+            return shared
         if self.vram_gb > 0:
             return round(self.vram_budget_gb + self.ram_budget_gb * 0.6, 1)
         return self.ram_budget_gb
@@ -150,7 +187,9 @@ class HardwareProfile:
         """Один рядок для панелі стану."""
         gpu = self.best_gpu
         gpu_text = f"{gpu.name} {gpu.vram_gb:.0f} ГБ" if gpu and gpu.vram_gb else "без GPU"
-        ram = self.ram_available_gb or self.ram_total_gb
+        if gpu and gpu.shared_system_memory:
+            gpu_text += " UMA (RAM/GPU shared)"
+        ram = self.ram_observed_gb
         return (
             f"{self.cpu_name or 'CPU'} · {ram:.0f} ГБ RAM · {gpu_text} · "
             f"до {self.usable_gb:.0f} ГБ під модель ({self.backend})"
@@ -174,6 +213,21 @@ class HardwareProfile:
 # ─────────────────────────────────────────────────────────────────────────────
 # Визначення заліза
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _finite_gb(value) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return number if math.isfinite(number) and 0 <= number <= 1_048_576 else 0.0
+
+
+def _gpu_available(gpu: GpuInfo) -> float:
+    total = _finite_gb(gpu.vram_gb)
+    if gpu.vram_available_gb is None:
+        return total  # capacity estimate, not a free-memory observation
+    return min(total, _finite_gb(gpu.vram_available_gb))
+
 
 def _run(cmd: list[str], timeout: int = 8) -> str:
     """Запустити утиліту і повернути stdout (порожній рядок при помилці)."""
@@ -242,7 +296,16 @@ def _memory_gb() -> tuple[float, float]:
     elif sys.platform == "darwin":
         total = _run(["sysctl", "-n", "hw.memsize"]).strip()
         try:
-            return int(total) / GB, int(total) / GB * 0.75
+            total_gb = int(total) / GB
+            stats = _run(["vm_stat"])
+            page_size = re.search(r"page size of (\d+) bytes", stats)
+            free = re.search(r"Pages free:\s*(\d+)", stats)
+            speculative = re.search(r"Pages speculative:\s*(\d+)", stats)
+            available = 0.0
+            if page_size and free:
+                available = (int(page_size[1]) * (int(free[1])
+                             + (int(speculative[1]) if speculative else 0))) / GB
+            return total_gb, min(total_gb, available)
         except ValueError:
             pass
     else:
@@ -262,7 +325,7 @@ def _memory_gb() -> tuple[float, float]:
 
 def _nvidia_gpus() -> list[GpuInfo]:
     """Відеокарти NVIDIA через nvidia-smi (найточніші дані)."""
-    output = _run(["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"])
+    output = _run(["nvidia-smi", "--query-gpu=name,memory.total,driver_version,memory.free,uuid", "--format=csv,noheader,nounits"])
     gpus: list[GpuInfo] = []
     for line in output.splitlines():
         parts = [part.strip() for part in line.split(",")]
@@ -275,10 +338,17 @@ def _nvidia_gpus() -> list[GpuInfo]:
         gpus.append(
             GpuInfo(
                 name=parts[0],
-                vram_gb=round(vram, 1),
+                vram_gb=_finite_gb(vram),
                 vendor="nvidia",
                 backend="cuda",
                 driver=parts[2] if len(parts) > 2 else "",
+                vram_available_gb=(
+                    None if len(parts) > 3 and re.search(r"\bGB10\b", parts[0], re.I)
+                    and sys.platform.startswith("linux") and platform.machine().lower() in ("aarch64", "arm64")
+                    and not re.fullmatch(r"\d+(?:\.\d+)?", parts[3])
+                    else _finite_gb(parts[3]) / 1024 if len(parts) > 3 else None
+                ),
+                device_id=parts[4] if len(parts) > 4 else "",
             )
         )
     return gpus
@@ -350,18 +420,26 @@ def _windows_registry_gpus() -> list[GpuInfo]:
 
 def _merge_gpus(primary: Iterable[GpuInfo], secondary: Iterable[GpuInfo]) -> list[GpuInfo]:
     """Об'єднати списки GPU, віддаючи перевагу записам із відомим обсягом VRAM."""
-    merged: dict[str, GpuInfo] = {}
-    for gpu in [*secondary, *primary]:
-        key = gpu.name.lower()
-        previous = merged.get(key)
-        if previous is None or gpu.vram_gb > previous.vram_gb:
-            merged[key] = gpu
-        elif previous and not previous.driver and gpu.driver:
-            previous.driver = gpu.driver
-    return list(merged.values())
+    # Keep distinct measured devices even when their marketing names match.
+    measured = list(primary)
+    names = {gpu.name.casefold() for gpu in measured}
+    ids = set()
+    result = []
+    for gpu in measured:
+        if gpu.device_id and gpu.device_id in ids:
+            continue
+        if gpu.device_id:
+            ids.add(gpu.device_id)
+        result.append(gpu)
+    for gpu in secondary:
+        if gpu.name.casefold() not in names:
+            result.append(gpu)
+            names.add(gpu.name.casefold())
+    return result
 
 
 _CACHED_STATIC_HW: dict[str, Any] | None = None
+_HW_LOCK = threading.RLock()
 
 
 def detect(path: Path | str | None = None, *, force: bool = False) -> HardwareProfile:
@@ -371,31 +449,46 @@ def detect(path: Path | str | None = None, *, force: bool = False) -> HardwarePr
     ``force``  ......... ............? GPU/CPU ......? ............ ...?.
     """
     global _CACHED_STATIC_HW
-    first_run = _CACHED_STATIC_HW is None or force
-
-    if first_run:
-        registry_gpus = _windows_registry_gpus() if sys.platform == "win32" else []
-        gpus = _merge_gpus(_nvidia_gpus(), registry_gpus)
-        threads = os.cpu_count() or 0
-        _CACHED_STATIC_HW = {
-            "os_name": f"{platform.system()} {platform.release()}",
-            "arch": platform.machine(),
-            "cpu_name": _cpu_name(),
-            "cpu_cores": max(1, threads // 2) if threads else 0,
-            "cpu_threads": threads,
-            "gpus": gpus,
-        }
-
+    with _HW_LOCK:
+        first_run = _CACHED_STATIC_HW is None or force
+        if first_run:
+            registry_gpus = _windows_registry_gpus() if sys.platform == "win32" else []
+            threads = os.cpu_count() or 0
+            _CACHED_STATIC_HW = {
+                "os_name": f"{platform.system()} {platform.release()}",
+                "arch": platform.machine(),
+                "cpu_name": _cpu_name(),
+                "cpu_cores": 0,  # physical cores not measured by this probe
+                "cpu_threads": threads,
+                "gpus": registry_gpus,
+            }
+        snapshot = dict(_CACHED_STATIC_HW)
+    # Free VRAM is dynamic; never share mutable GPU objects with old snapshots.
+    gpus = _merge_gpus(_nvidia_gpus(), snapshot["gpus"])
     total_ram, available_ram = _memory_gb()
+    total_ram = _finite_gb(total_ram)
+    available_ram = min(total_ram, _finite_gb(available_ram))
+    # GB10 systems (DGX Spark and compatible OEM systems) expose coherent
+    # unified memory. nvidia-smi may not report dedicated VRAM on this SoC.
+    # This observation is a local estimate, not proof of accelerator admission.
+    if sys.platform.startswith("linux") and snapshot["arch"].lower() in ("aarch64", "arm64"):
+        for gpu in gpus:
+            if gpu.vendor == "nvidia" and gpu.backend == "cuda" and re.search(r"\bGB10\b", gpu.name, re.I):
+                gpu.shared_system_memory = True
+                if not gpu.vram_gb:
+                    gpu.vram_gb = total_ram
+                if not gpu.vram_available_gb:
+                    # Zero is not proof of usable capacity; use only the
+                    # observed system headroom as an estimate when VRAM is N/A.
+                    if gpu.vram_available_gb is None:
+                        gpu.vram_available_gb = available_ram
     profile = HardwareProfile(
-        os_name=_CACHED_STATIC_HW["os_name"],
-        arch=_CACHED_STATIC_HW["arch"],
-        cpu_name=_CACHED_STATIC_HW["cpu_name"],
-        cpu_cores=_CACHED_STATIC_HW["cpu_cores"],
-        cpu_threads=_CACHED_STATIC_HW["cpu_threads"],
-        ram_total_gb=round(total_ram, 1),
-        ram_available_gb=round(available_ram, 1),
-        gpus=_CACHED_STATIC_HW["gpus"],
+        os_name=snapshot["os_name"], arch=snapshot["arch"],
+        cpu_name=snapshot["cpu_name"], cpu_cores=snapshot["cpu_cores"],
+        cpu_threads=snapshot["cpu_threads"],
+        ram_total_gb=total_ram, ram_available_gb=available_ram,
+        ram_available_known=bool(total_ram),
+        gpus=[GpuInfo(**asdict(gpu)) for gpu in gpus],
     )
 
     target = Path(path) if path else Path.home()
@@ -517,130 +610,105 @@ class ModelFit:
     fits_vram: bool
     speed: str            # gpu | hybrid | cpu
     vram_needed_gb: float
+    fits_memory: bool = True
+    ram_needed_gb: float = 0.0
 
     @property
     def is_speed_ok(self) -> bool:
         """Швидкість, з якою приємно працювати (не «кілька токенів за секунду»)."""
-        return self.speed in {"gpu", "hybrid"}
+        return self.fits_memory and self.speed in {"gpu", "hybrid"}
 
     def describe(self) -> str:
+        if not self.fits_memory:
+            return f"{self.choice.label} · недостатньо доступної пам'яті (оцінка)"
         mode = {"gpu": "повністю на GPU", "hybrid": "частково на GPU", "cpu": "на CPU"}[self.speed]
         return f"{self.choice.label} · {mode} · {self.plan.ctx_size // 1024}K контекст"
 
 
+def _context_candidates(target_ctx: int = 0) -> list[int]:
+    if type(target_ctx) is not int or not 0 <= target_ctx <= 2_097_152:
+        raise ValueError("Invalid target context")
+    ceiling = target_ctx or max(CTX_LADDER)
+    steps = set(CTX_LADDER) | set(CTX_LADDER_RAM) | {512, 1024, ceiling}
+    return sorted((ctx for ctx in steps if 0 < ctx <= ceiling), reverse=True)
+
+
 def fit(profile: HardwareProfile, choice: ModelChoice, *,
         target_ctx: int = 0) -> ModelFit:
-    """Приміряти модель: чи влізе, як швидко, з якими параметрами.
+    """Conservative placement estimate; actual allocation remains a native test."""
+    contexts = _context_candidates(target_ctx)
+    if (not math.isfinite(choice.approx_gb) or choice.approx_gb <= 0
+            or type(choice.layers) is not int or not 1 <= choice.layers <= 65536
+            or not math.isfinite(choice.params_b) or choice.params_b <= 0):
+        raise ValueError("Invalid model geometry")
+    threads = max(1, min(profile.cpu_threads or 4, 16))
+    ram, vram = profile.ram_budget_gb, profile.vram_budget_gb
+    overhead = RUNTIME_OVERHEAD_GB
 
-    ``target_ctx`` — скільки контексту просить користувач (0 = авто).
-    Коли ваги не влазять разом із точним KV-кешем, план сам переходить на
-    стиснутий кеш (``q8_0``), а далі — на кеш у RAM. Це дає більший
-    контекст без переїзду всієї моделі в системну пам'ять.
-    """
-    threads = max(2, min(profile.cpu_threads or 4, 16))
-    gpu = profile.best_gpu
-    vram_budget = profile.vram_budget_gb
-    ram_budget = profile.ram_budget_gb
+    def estimate(ctx, layers, cache, kv_in_ram):
+        share = 1.0 if layers == FULL_OFFLOAD else layers / choice.layers
+        # q8_0: 32 values + fp16 scale, rather than an exact half of f16.
+        kv = kv_cache_gb(choice, ctx) * (34 / 64 if cache == "q8_0" else 1)
+        gpu_kv = 0.0 if kv_in_ram else kv * share
+        gpu_need = choice.approx_gb * share + gpu_kv + (overhead if share else 0.0)
+        ram_need = choice.approx_gb * (1 - share) + kv - gpu_kv + overhead
+        return gpu_need, ram_need
 
-    if not gpu or vram_budget <= 0:
-        # Лише CPU: контекст тримаємо скромним, інакше генерація «повзе».
-        ctx = _pick_ctx(choice, ram_budget, vram_budget=0.0)
-        plan = LaunchPlan(gpu_layers=0, ctx_size=ctx, threads=threads,
-                          flash_attn="off", batch=256, cache_type="q8_0")
-        return ModelFit(choice, plan, False, "cpu", 0.0)
-    # 1. Чи влізе повністю у VRAM? Спершу точний KV, далі стиснутий.
-    #
-    # Коли користувач просить БІЛЬШИЙ контекст, «перший, що влізе» — не
-    # відповідь: 8192 влізе завжди, і саме він повертався б на запит 16384.
-    # Тому беремо найбільший контекст, що задовольняє ціль.
-    def _ladder() -> list[int]:
-        """Контексти від більшого до меншого (стеля — те, що просить користувач)."""
-        steps = [ctx for ctx in CTX_LADDER if ctx >= MIN_CTX]
-        if target_ctx:
-            steps = [ctx for ctx in steps if ctx <= target_ctx]
-        return sorted(steps, reverse=True)
+    def candidate(ctx, layers, cache, kv_in_ram):
+        gpu_need, ram_need = estimate(ctx, layers, cache, kv_in_ram)
+        if gpu_need > vram or ram_need > ram:
+            return None
+        shared = profile.shared_memory_budget_gb
+        if shared is not None and gpu_need + ram_need > shared:
+            return None
+        speed = "gpu" if layers == FULL_OFFLOAD else "hybrid" if layers else "cpu"
+        plan = LaunchPlan(gpu_layers=layers, ctx_size=ctx, threads=threads,
+                          flash_attn="auto" if layers else "off",
+                          batch=min(ctx, 512 if layers and vram >= 8 and not kv_in_ram else 256),
+                          cache_type=cache, kv_in_ram=kv_in_ram)
+        return ModelFit(choice, plan, layers == FULL_OFFLOAD, speed,
+                        round(gpu_need, 3), True, round(ram_need, 3))
 
-    # 1. Один прохід драбиною. На кожному кроці пробуємо розміщення кешу в
-    #    порядку переваги: стиснутий KV у VRAM → точний KV у VRAM → KV у RAM.
-    #
-    # ЧОМУ q8_0 ПЕРШИЙ, а не f16: заміряно на справжньому сервері
-    # (Qwen2.5-Coder-14B, RTX 3060 12 ГБ). При ОДНАКОВОМУ контексті 8K:
-    #   f16  → 32.2 ток/с;  q8_0 → 31.6 ток/с  (різниця 2%, у межах шуму).
-    # При 16K: f16 у 12 ГБ VRAM не влазить зовсім, і рушій тихо деградує до
-    # 14 ток/с, тоді як q8_0 дає 31.7 ток/с. Тобто стиснутий кеш дає вдвічі
-    # більший контекст за ту саму швидкість — це очевидно кращий вибір.
-    extended = sorted(set(CTX_LADDER) | set(CTX_LADDER_RAM), reverse=True)
-    for ctx in extended:
-        if ctx < MIN_CTX:
-            continue
-        if target_ctx and ctx > target_ctx:
-            continue
-        # а) стиснутий KV (q8_0) у VRAM — той самий контекст, удвічі менше VRAM
-        need_q8 = (choice.approx_gb + kv_cache_gb(choice, ctx) / 2
-                   + RUNTIME_OVERHEAD_GB)
-        if need_q8 <= vram_budget:
-            plan = LaunchPlan(gpu_layers=FULL_OFFLOAD, ctx_size=ctx, threads=threads,
-                              flash_attn="auto",
-                              batch=512 if vram_budget >= 8 else 256,
-                              cache_type="q8_0")
-            return ModelFit(choice, plan, True, "gpu", round(need_q8, 2))
-        # б) точний KV у VRAM — коли q8_0 чомусь не підходить, але влазить
-        if est_vram_gb(choice, ctx, FULL_OFFLOAD) <= vram_budget:
-            plan = LaunchPlan(gpu_layers=FULL_OFFLOAD, ctx_size=ctx, threads=threads,
-                              flash_attn="auto",
-                              batch=512 if vram_budget >= 8 else 256)
-            return ModelFit(choice, plan, True, "gpu",
-                            round(est_vram_gb(choice, ctx, FULL_OFFLOAD), 2))
-        # в) ваги на GPU, KV-кеш у RAM — контекст, який у VRAM не влазить
-        #
-        # Це ДОРОГО: заміряно 20.7 ток/с проти 31.7 для кешу у VRAM (−35%).
-        # Тому в режимі «авто» (target_ctx = 0) сюди не йдемо: краще віддати
-        # 16K на повній швидкості, ніж 32K на третину повільніше. У RAM
-        # переходимо лише коли користувач ЯВНО попросив більший контекст.
-        if (target_ctx or ram_budget >= 24.0) and choice.approx_gb + RUNTIME_OVERHEAD_GB <= vram_budget:
-            need_ram = kv_cache_gb(choice, ctx) / 2 + RUNTIME_OVERHEAD_GB
-            if need_ram <= ram_budget:
-                plan = LaunchPlan(gpu_layers=FULL_OFFLOAD, ctx_size=ctx, threads=threads,
-                                  flash_attn="auto", batch=256,
-                                  cache_type="q8_0", kv_in_ram=True)
-                return ModelFit(choice, plan, True, "gpu",
-                                round(choice.approx_gb + RUNTIME_OVERHEAD_GB, 2))
+    if vram > 0:
+        for ctx in contexts:
+            for cache, in_ram in (("q8_0", False), ("f16", False), ("q8_0", True)):
+                if in_ram and not (target_ctx or ram >= 24):
+                    continue
+                result = candidate(ctx, FULL_OFFLOAD, cache, in_ram)
+                if result is not None:
+                    return result
+        # Hybrid weights and KV each need independent capacity. Compute the
+        # maximum permitted share, then check both budgets before returning.
+        for ctx in contexts:
+            kv = kv_cache_gb(choice, ctx) * (34 / 64)
+            for in_ram in (False, True):
+                gpu_cost = choice.approx_gb + (0.0 if in_ram else kv)
+                share = max(0.0, (vram - overhead) / gpu_cost)
+                layers = min(choice.layers - 1, int(choice.layers * share))
+                if layers < 1:
+                    continue
+                result = candidate(ctx, layers, "q8_0", in_ram)
+                if result is not None:
+                    return result
 
-    # 2. Часткове вивантаження: ваги в RAM, скільки шарів — на GPU.
-    if choice.approx_gb + RUNTIME_OVERHEAD_GB <= ram_budget:
-        ctx = _pick_ctx(choice, ram_budget, vram_budget)
-        kv = kv_cache_gb(choice, ctx)
-        vram_for_weights = max(0.0, vram_budget - RUNTIME_OVERHEAD_GB - kv * 0.5)
-        share = vram_for_weights / max(choice.approx_gb, 0.01)
-        layers = int(choice.layers * min(1.0, share))
-        # Хоча б половина шарів на GPU — інакше сенсу в гібриді немає.
-        if layers >= max(4, choice.layers // 3):
-            plan = LaunchPlan(gpu_layers=layers, ctx_size=ctx, threads=threads,
-                              flash_attn="auto", batch=256, cache_type="q8_0")
-            needed = est_vram_gb(choice, ctx, layers)
-            return ModelFit(choice, plan, False, "hybrid", round(needed, 2))
-
-    # 3. Не влізає з прийнятним контекстом.
-    ctx = MIN_CTX
+    for ctx in contexts:
+        result = candidate(ctx, 0, "q8_0", False)
+        if result is not None:
+            return result
+    ctx = contexts[-1]
+    _, ram_need = estimate(ctx, 0, "q8_0", False)
     plan = LaunchPlan(gpu_layers=0, ctx_size=ctx, threads=threads,
-                      flash_attn="off", batch=256, cache_type="q8_0")
-    return ModelFit(choice, plan, False, "cpu", 0.0)
+                      flash_attn="off", batch=min(ctx, 256), cache_type="q8_0",
+                      estimated_fit=False)
+    return ModelFit(choice, plan, False, "cpu", 0.0, False, round(ram_need, 3))
 
 
 def _pick_ctx(choice: ModelChoice, ram_budget: float, vram_budget: float) -> int:
-    """Найбільший контекст із драбини, який ще вміщається у бюджети."""
-    for ctx in CTX_LADDER:
-        if ctx < MIN_CTX:
-            break
-        kv = kv_cache_gb(choice, ctx)
-        if vram_budget > 0:
-            need_vram = RUNTIME_OVERHEAD_GB + kv + min(choice.approx_gb, vram_budget)
-            if need_vram <= vram_budget:
-                return ctx
-        else:
-            if choice.approx_gb + kv + RUNTIME_OVERHEAD_GB <= ram_budget:
-                return ctx
-    return MIN_CTX
+    """Legacy context hint, not a fit assertion."""
+    for ctx in _context_candidates():
+        if choice.approx_gb + kv_cache_gb(choice, ctx) + RUNTIME_OVERHEAD_GB <= ram_budget + vram_budget:
+            return ctx
+    return 512
 
 
 def recommend(profile: HardwareProfile) -> ModelChoice:
@@ -653,14 +721,15 @@ def recommend(profile: HardwareProfile) -> ModelChoice:
     fitted = [(fit(profile, choice), choice) for choice in MODEL_CATALOG]
 
     for speed in ("gpu", "hybrid"):
-        candidates = [choice for result, choice in fitted if result.speed == speed]
+        candidates = [choice for result, choice in fitted if result.fits_memory and result.speed == speed]
         if candidates:
             return candidates[-1]
 
     # Лише CPU: дуже велика модель на процесорі дає 1–2 токени за секунду,
     # тому обмежуємо розмір залежно від обсягу пам'яті.
     cap = 8.0 if profile.ram_budget_gb >= 24 else 4.0
-    cpu_ok = [choice for result, choice in fitted if result.speed == "cpu" and choice.params_b <= cap]
+    cpu_ok = [choice for result, choice in fitted if result.fits_memory
+              and result.speed == "cpu" and choice.params_b <= cap]
     return cpu_ok[-1] if cpu_ok else MODEL_CATALOG[0]
 
 
@@ -697,8 +766,11 @@ class LaunchPlan:
     #: (64 ГБ замість 12). Плата — трохи повільніше читання довгого
     #: промпту, зате контекст можна підняти утричі.
     kv_in_ram: bool = False
+    estimated_fit: bool = True
 
     def args(self) -> list[str]:
+        if not self.estimated_fit:
+            raise ValueError("Estimated model placement exceeds available memory")
         args = [
             "--n-gpu-layers", str(self.gpu_layers),
             "--ctx-size", str(self.ctx_size),
@@ -718,6 +790,8 @@ class LaunchPlan:
 
     def summary(self) -> str:
         """Людський підпис плану (для панелі хабу)."""
+        if not self.estimated_fit:
+            return "Недостатньо доступної пам'яті (оцінка)"
         mode = "GPU" if self.gpu_layers < 0 or self.gpu_layers >= 999 else (
             f"гібрид {self.gpu_layers} шарів" if self.gpu_layers else "CPU")
         cache = "KV у RAM" if self.kv_in_ram else f"KV {self.cache_type}"
@@ -758,37 +832,8 @@ def fit_ctx_for_ram(profile: HardwareProfile, choice: ModelChoice,
 
     ``target_ctx`` — що хоче користувач (0 = якомога більше).
     """
-    vram = profile.vram_budget_gb
-    ram = profile.ram_budget_gb
-    want = int(target_ctx or 0)
-    ladder = [want] if want else list(CTX_LADDER_RAM)
-    ladder = [ctx for ctx in ladder if ctx >= MIN_CTX] or [MIN_CTX]
-
-    if vram <= 0:
-        # Без GPU контекст у RAM — єдиний варіант; обмежуємо бюджетом RAM.
-        for ctx in ladder:
-            need = choice.approx_gb + kv_cache_gb(choice, ctx) + RUNTIME_OVERHEAD_GB
-            if need <= ram:
-                return ctx, "q8_0", False
-        return MIN_CTX, "q8_0", False
-
-    # 1. Точний KV повністю у VRAM.
-    for ctx in ladder:
-        need = choice.approx_gb + kv_cache_gb(choice, ctx) + RUNTIME_OVERHEAD_GB
-        if need <= vram:
-            return ctx, "f16", False
-    # 2. Стиснутий KV (q8_0) у VRAM.
-    for ctx in ladder:
-        need = (choice.approx_gb + kv_cache_gb(choice, ctx) / 2
-                + RUNTIME_OVERHEAD_GB)
-        if need <= vram:
-            return ctx, "q8_0", False
-    # 3. KV у RAM: ваги (8.4 ГБ для 14B) лишаються на GPU, кеш — у системній.
-    for ctx in ladder:
-        need_ram = kv_cache_gb(choice, ctx) / 2 + RUNTIME_OVERHEAD_GB
-        if need_ram <= ram:
-            return ctx, "q8_0", True
-    return MIN_CTX, "q8_0", True
+    result = fit(profile, choice, target_ctx=target_ctx)
+    return result.plan.ctx_size, result.plan.cache_type, result.plan.kv_in_ram
 
 
 def plan_for(profile: HardwareProfile, choice: ModelChoice) -> LaunchPlan:

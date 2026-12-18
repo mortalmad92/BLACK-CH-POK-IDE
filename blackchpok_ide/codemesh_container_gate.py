@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-14/18 reject malformed verifier context before hashing or allocating its encoded envelope.
 """Trusted verifier harness adapter for the opt-in container testnet runner.
 
 A pinned image must implement an independently protected test oracle. A
@@ -30,17 +32,21 @@ class ContainerGate:
                            self.harness_digest,self.sandbox.profile.digest])
 
     def __call__(self,subject,context,stop):
-        if type(subject) is not GateInput or not 1<=len(context)<=256:
+        from collections.abc import Mapping
+        if (type(subject) is not GateInput or type(subject.body) is not bytes
+                or not isinstance(context, Mapping) or not 1<=len(context)<=256):
             return "UNKNOWN"
         if stop() or sha256(subject.body).hexdigest()!=subject.artifact_digest:
             return "UNKNOWN"
         # The approved context is already bounded by WorkerRoleAdapter.
         # Bound the encoded envelope separately to avoid base64 amplification.
-        if len(subject.body)+sum(len(b) for b in context.values())>MAX_INPUT*2//3:
+        items = tuple(context.items())
+        if (any(type(digest) is not str or type(body) is not bytes for digest,body in items)
+                or len(subject.body)+sum(len(body) for _,body in items)>MAX_INPUT*2//3):
             return "UNKNOWN"
         entries=[]
-        for digest,body in sorted(context.items()):
-            if type(body) is not bytes or sha256(body).hexdigest()!=digest:
+        for digest,body in sorted(items):
+            if sha256(body).hexdigest()!=digest:
                 return "UNKNOWN"
             entries.append([digest,base64.b64encode(body).decode("ascii")])
         envelope={"manifest":subject.manifest_digest,"piece":subject.subject,

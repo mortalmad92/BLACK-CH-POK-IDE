@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-18 SEC-01 screen credential backup paths and normalized text without rewriting exports.
 """Bounded local secret screening for explicitly selected CodeMesh artifacts.
 
 Defense in depth only: regex screening cannot prove absence of secrets or
@@ -7,6 +9,7 @@ automatically. No file reads, telemetry, or secret values in diagnostics.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from .codemesh_assembly import safe_relative_path
@@ -38,10 +41,13 @@ def path_allowed(path):
     except (ValueError,TypeError):
         return False
     components = path.casefold().split("/")
-    name = components[-1]
-    return not (any(part in _BLOCKED_COMPONENTS for part in components)
-        or name in _BLOCKED_NAMES or name.startswith(".env")
-        or name.endswith(_BLOCKED_SUFFIXES))
+    def sensitive(part):
+        # Also protect credential backups and nested environment directories.
+        while part.endswith((".bak", ".backup", ".old", ".orig", "~")):
+            part = part[:part.rfind(".")] if not part.endswith("~") else part[:-1]
+        return (part in _BLOCKED_COMPONENTS or part in _BLOCKED_NAMES
+                or part.startswith(".env") or part.endswith(_BLOCKED_SUFFIXES))
+    return not any(sensitive(part) for part in components)
 
 
 def screen_text(body):
@@ -51,10 +57,15 @@ def screen_text(body):
     if b"\0" in body:
         return ("unsupported_binary",)
     try:
-        body.decode("utf-8",errors="strict")
+        text = body.decode("utf-8",errors="strict")
     except UnicodeError:
         return ("unsupported_encoding",)
-    return tuple(code for code,pattern in _PATTERNS if pattern.search(body))
+    normalized = unicodedata.normalize("NFKC", text)
+    normalized = "".join(c for c in normalized if unicodedata.category(c) != "Cf")
+    # Normalization is only for screening, not rewriting the approved bytes.
+    normalized_bytes = normalized.encode("utf-8")
+    return tuple(code for code,pattern in _PATTERNS
+                 if pattern.search(body) or pattern.search(normalized_bytes))
 
 
 def approved_text_disclosure(body, *, classification, path=None, parent_classes=None):

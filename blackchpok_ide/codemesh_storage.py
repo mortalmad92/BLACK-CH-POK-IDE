@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-18 SEC-01 reject ambiguous or duplicated storage protection markers.
 """Application-level authenticated encryption of CodeMesh stored payloads.
 
 Keys are supplied by a trusted local key provider, never saved in SQLite.
@@ -85,10 +87,14 @@ class StorageCodec:
             db.execute("INSERT INTO payload_protection VALUES (1,?,?,?)",
                        ("aes256gcm-v1" if self.encrypted else "fixture-plaintext",
                         self.manifest+":"+self.kind,check))
-        row = db.execute("SELECT mode,scope,check_value FROM payload_protection WHERE id=1").fetchone()
-        if (row is None or row[0]!=("aes256gcm-v1" if self.encrypted else "fixture-plaintext")
-                or row[1]!=self.manifest+":"+self.kind
-                or self.decode("key-check","1",row[2])!=b"blackchpok-storage-v1"):
+        rows = db.execute(
+            "SELECT id,mode,scope,check_value FROM payload_protection LIMIT 2").fetchall()
+        if len(rows) != 1:
+            raise ValueError("Invalid storage protection marker")
+        row = rows[0]
+        if (row[0] != 1 or row[1]!=("aes256gcm-v1" if self.encrypted else "fixture-plaintext")
+                or row[2]!=self.manifest+":"+self.kind
+                or self.decode("key-check","1",row[3])!=b"blackchpok-storage-v1"):
             raise ValueError("Storage protection or key mismatch")
 
     def encode(self, label, row, body):

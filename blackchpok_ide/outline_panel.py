@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 clear obsolete outline and navigation state when switching editor, handle destroyed editor.
 """Панель «Структура файлу»: живе дерево AST із пошуком і помилками.
 
 Показує все, що знайшов AST-аналіз: класи, методи, функції (разом з
@@ -101,7 +103,8 @@ class OutlinePanel(tk.Frame):
     # ── наповнення ─────────────────────────────────────────────────────────
     def update_for(self, editor: Optional[CodeEditor]) -> None:
         """Перебудувати панель за редактором."""
-        if editor is None or not editor.filename.endswith(".py"):
+        self._editor=None
+        if editor is None or not str(editor.filename or "").lower().endswith((".py",".pyi",".pyw")):
             self._clear()
             self._hint("Структура доступна для Python-файлів.")
             self.count_label.configure(text="")
@@ -117,7 +120,9 @@ class OutlinePanel(tk.Frame):
 
     def refresh(self) -> None:
         """Перемалювати поточний результат (пошук, фільтри)."""
-        editor = getattr(self, "_editor", None)
+        editor=getattr(self,"_editor",None)
+        if editor is not None and not editor.winfo_exists():
+            self._editor=editor=None
         result = getattr(editor, "analysis", None) if editor is not None else None
         if result is None:
             self._clear()
@@ -163,7 +168,7 @@ class OutlinePanel(tk.Frame):
                        else "У файлі немає функцій чи класів.")
             return
 
-        symbols.sort(key=lambda sym: (sym.line, sym.depth))
+        symbols.sort(key=lambda sym:(sym.line,sym.depth))
         for symbol in symbols[:MAX_ROWS]:
             self._row(symbol)
         if len(symbols) > MAX_ROWS:
@@ -190,6 +195,9 @@ class OutlinePanel(tk.Frame):
             child.destroy()
         self._rows.clear()
         self._lines.clear()
+        self._result=None
+        self.problem_bar.grid_remove()
+        self.count_label.configure(text="")
 
     def _hint(self, text: str) -> None:
         import tkinter as tk_local
@@ -231,7 +239,7 @@ class OutlinePanel(tk.Frame):
                 widget.configure(bg=theme.BG_ACTIVE)
 
         def open_symbol(_e=None):
-            if self.on_goto:
+            if self.on_goto and row in self._rows:
                 self.on_goto(symbol.line)
 
         for widget in (row, label, line_label):

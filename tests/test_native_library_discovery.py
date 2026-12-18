@@ -11,8 +11,11 @@ class NativeLibraryDiscoveryTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.profile = Path(tmp.name) / "profile"
-        self.portable = Path(tmp.name) / "portable"
+        # Discovery deliberately returns canonical paths. Windows TEMP may
+        # use the 8.3 spelling RUNNER~1 while resolve() returns runneradmin.
+        root = Path(tmp.name).resolve(strict=True)
+        self.profile = root / "profile"
+        self.portable = root / "portable"
         self.selected = self.profile / "runtime"
         self.selected.mkdir(parents=True)
         self.other = self.portable / "runtime"

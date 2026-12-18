@@ -46,6 +46,47 @@ class WorkspaceDockTests(unittest.TestCase):
             self.root.tk.call("after", "cancel", job)
         self.root.destroy()
 
+    def test_verified_delta_updates_only_clean_editor_and_marks_counts(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.editor import CodeEditor
+        from blackchpok_ide.file_evidence import editor_delta
+        editor = CodeEditor(self.root, theme.Theme(self.root), "fixture.txt")
+        before = "old\nkeep\nremove\nlast\n"
+        after = "new\nkeep\nlast\nadded\n"
+        editor.set_text(before)
+        editor.text.mark_set("insert", "2.1")
+        delta = editor_delta(before, after)
+        self.assertTrue(editor.apply_agent_delta(delta))
+        self.assertEqual(editor.get_text(), after)
+        self.assertFalse(editor.modified)
+        self.assertFalse(editor.text.edit_modified())
+        self.assertEqual(editor.text.index("insert"), "2.1")
+        self.assertEqual(editor._agent_delta_summary, (2, 2))
+        self.assertTrue(editor.text.tag_ranges("agent_patch_hl"))
+        self.assertIn("±1", editor.gutter.get("1.0", "end"))
+        self.assertIn("−3", editor.gutter.get("1.0", "end"))
+        editor.text.insert("end-1c", "local edit")
+        dirty = editor.get_text()
+        self.assertFalse(editor.apply_agent_delta(editor_delta(after, "other\n")))
+        self.assertEqual(editor.get_text(), dirty)
+
+    def test_verified_editor_callback_rejects_replaced_tab(self):
+        from pathlib import Path
+        from blackchpok_ide.file_evidence import editor_delta
+        ticket, old_editor, new_editor = object(), object(), object()
+        key = ("workspace", "fixture.py")
+        tabs = SimpleNamespace(by_path=Mock(return_value=new_editor),
+                               present_verified_delta=Mock())
+        host = SimpleNamespace(_editor_delta_latest={key: ticket},
+                               _editor_delta_running=1, tabs=tabs,
+                               _project_result_scope_current=Mock(return_value=True),
+                               _drain_editor_delta_pending=Mock())
+        BlackChpokIDE._present_verified_editor_delta(
+            host, {}, key, ticket, Path("fixture.py"), old_editor, editor_delta("a", "b"))
+        tabs.present_verified_delta.assert_not_called()
+        self.assertEqual(host._editor_delta_running, 0)
+        host._drain_editor_delta_pending.assert_called_once()
+
     def test_slow_chat_events_yield_to_tk_and_preserve_fifo(self):
         import queue
         from unittest.mock import patch
@@ -93,9 +134,7 @@ class WorkspaceDockTests(unittest.TestCase):
         BlackChpokIDE._reorder_panes(ui, with_centre=True)
         self.assertEqual(ui.h_split.panes()[0], str(ui.conversation_host))
 
-    def test_live_studio_remains_embedded_and_restores_context(self):
-        from blackchpok_ide import theme
-        theme.Theme(self.root)
+    def test_live_studio_route_preserves_chat_and_context_without_new_pane(self):
         ui = self.ui
         for name in ("conversation_host", "centre", "preview_host", "context_host"):
             setattr(ui, name, tk.Frame(ui.h_split))
@@ -103,28 +142,15 @@ class WorkspaceDockTests(unittest.TestCase):
         ui._chat_shown = ui._context_shown = True
         ui._preview_shown = False
         ui._view = "workspace"
-        ui.task_queue = SimpleNamespace(tasks=[], paused=False)
-        ui._active_chat_id = lambda: "fixture-chat"
+        ui.chat = Mock()
         ui._reorder_panes = lambda **kw: BlackChpokIDE._reorder_panes(ui, **kw)
-        ui.close_live_studio = lambda: BlackChpokIDE.close_live_studio(ui)
-        self.root.deiconify()
-        self.root.update()
         ui._reorder_panes(with_centre=True)
         original = ui.h_split.panes()
         BlackChpokIDE.open_live_studio(ui)
-        self.root.update()
-        studio = ui.live_studio
-        self.assertIs(studio.master, ui.h_split)
-        self.assertIs(studio.winfo_toplevel(), self.root)
-        self.assertEqual(ui.h_split.panes(),
-                         (str(ui.conversation_host), str(ui.centre), str(studio)))
-        ui.close_live_studio()
-        self.root.update()
         self.assertEqual(ui.h_split.panes(), original)
-        self.assertIsNone(studio._timer)
-        BlackChpokIDE.open_live_studio(ui)
-        self.root.update()
-        self.assertIs(ui.live_studio, studio)
+        self.assertFalse(ui._studio_shown)
+        self.assertFalse(hasattr(ui, "live_studio"))
+        ui.chat._scroll_to_end.assert_called_once_with()
 
     def test_code_studio_is_read_only_and_chat_scoped(self):
         from blackchpok_ide import theme, i18n
@@ -451,6 +477,17 @@ class WorkspaceDockTests(unittest.TestCase):
         McpPanel.restart(ui)
         ui._notify.assert_called_once()
 
+    def test_workspace_mcp_panel_delegates_to_review_controller(self):
+        from blackchpok_ide.mcp_panel import McpPanel
+        ui = SimpleNamespace(on_restart=Mock(), _notify=Mock(), _loading=False,
+                             manager=Mock())
+        McpPanel.load_from_workspace(ui)
+        ui.on_restart.assert_called_once_with()
+        ui.manager.start_all.assert_not_called()
+        ui.on_restart = None
+        McpPanel.load_from_workspace(ui)
+        ui._notify.assert_called_once()
+
     def test_mcp_catalog_expands_all_tools_and_survives_refresh(self):
         from blackchpok_ide import theme
         from blackchpok_ide.mcp_panel import McpPanel
@@ -506,7 +543,7 @@ class WorkspaceDockTests(unittest.TestCase):
         panel.maintenance_btn.invoke()
         self.root.update()
         self.assertTrue(panel.maintenance_host.winfo_ismapped())
-        self.assertEqual(len(panel.maintenance_buttons), 6)
+        self.assertEqual(len(panel.maintenance_buttons), 7)
         panel.maintenance_btn.invoke()
         self.root.update()
         self.assertFalse(panel.maintenance_host.winfo_ismapped())
@@ -525,6 +562,52 @@ class WorkspaceDockTests(unittest.TestCase):
         panel.recent_btn.invoke()
         self.assertFalse(panel._results_mode)
         self.assertEqual(panel.results_title.cget("text"), "Останні спогади")
+
+    def test_neuromesh_restore_requires_local_confirmation_and_same_service(self):
+        from queue import Queue
+        from unittest.mock import patch
+        from blackchpok_ide.neuromesh_panel import NeuromeshPanel
+        service = Mock()
+        service.restore.return_value = True
+        host = SimpleNamespace(service=service, _maintenance_busy=False,
+                               _message=Mock(), _queue=Queue(),
+                               _launch_maintenance=Mock(side_effect=lambda work, name: work()))
+        with patch("blackchpok_ide.neuromesh_panel.filedialog.askopenfilename",
+                   return_value="fixture.db"), \
+             patch("blackchpok_ide.neuromesh_panel.messagebox.askyesno",
+                   return_value=False) as confirm:
+            NeuromeshPanel.run_restore(host)
+            service.restore.assert_not_called()
+            self.assertEqual(confirm.call_args.kwargs["default"], "no")
+            confirm.return_value = True
+            NeuromeshPanel.run_restore(host)
+            service.restore.assert_called_once_with("fixture.db")
+        service.restore.reset_mock()
+        def change_service(*args, **kwargs):
+            host.service = Mock()
+            return True
+        with patch("blackchpok_ide.neuromesh_panel.filedialog.askopenfilename",
+                   return_value="fixture.db"), \
+             patch("blackchpok_ide.neuromesh_panel.messagebox.askyesno",
+                   side_effect=change_service):
+            NeuromeshPanel.run_restore(host)
+        service.restore.assert_not_called()
+
+    def test_neuromesh_maintenance_admission_and_completion(self):
+        from queue import Queue
+        from unittest.mock import patch
+        from blackchpok_ide.neuromesh_panel import NeuromeshPanel
+        host = SimpleNamespace(_maintenance_busy=False, _message=Mock(),
+                               _queue=Queue(), _schedule_pump=Mock())
+        task = Mock()
+        with patch("blackchpok_ide.neuromesh_panel.threading.Thread") as thread:
+            self.assertTrue(NeuromeshPanel._launch_maintenance(host, task, "fixture"))
+            self.assertFalse(NeuromeshPanel._launch_maintenance(host, task, "fixture"))
+            thread.assert_called_once()
+            thread.call_args.kwargs["target"]()
+            task.assert_called_once_with()
+            self.assertEqual(host._queue.get_nowait(), ("maintenance_done", None))
+        self.assertTrue(host._maintenance_busy)
 
     def test_memory_project_never_falls_back_to_process_directory(self):
         from blackchpok_ide.neuromesh_panel import NeuromeshPanel
@@ -664,6 +747,27 @@ class WorkspaceDockTests(unittest.TestCase):
         self.root.update()
         self.assertTrue(any(not ok and "non-overlap" in detail
                             for ok, detail in ui_diagnostics.audit_header_geometry(host)))
+
+    def test_inline_activity_is_owned_by_message_and_reuses_one_widget(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide.chat_activity_view import project_activity
+
+        theme.Theme(self.root)
+        content = tk.Frame(self.root)
+        content.pack(fill="x")
+        card = SimpleNamespace(content=content)
+        first = project_activity([{"name": "read_file", "ok": None}])
+        second = project_activity([{"name": "read_file", "ok": True}])
+        ChatPanel._show_inline_activity(None, card, first)
+        ribbon = card._inline_activity_ribbon
+        self.assertIs(ribbon.master.master, content)
+        ChatPanel._show_inline_activity(None, card, second)
+        self.assertIs(card._inline_activity_ribbon, ribbon)
+        self.assertEqual(len(content.winfo_children()), 1)
+        self.assertEqual(ribbon._view, second)
+        content.destroy()
+        self.assertTrue(ribbon._closed)
 
     def test_activity_ribbon_preserves_tk_root_lookup_and_language_events(self):
         from unittest.mock import patch
@@ -844,7 +948,7 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertEqual(ui.layout.get_text("bottom_tab"), "terminal")
         self.assertEqual(ui.layout.get_text("active_side"), "mcp")
         self.assertTrue(ui.layout.is_visible("preview"))
-        self.assertTrue(ui.layout.is_visible("studio"))
+        self.assertFalse(ui.layout.is_visible("studio"))
         save.assert_called_once_with(ui.layout)
 
     def test_rounded_card_keeps_native_controls_above_surface(self):
@@ -1356,10 +1460,22 @@ class WorkspaceDockTests(unittest.TestCase):
         ui.show_side.assert_any_call("runtime")
 
     def test_composer_reflow_keeps_every_action_available(self):
-        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide.chat_panel import ChatPanel, QUICK_AGENT_FLAGS, _QuickToggle
+        from blackchpok_ide import theme
         host = tk.Frame(self.root)
         host.pack()
-        ui = SimpleNamespace(_composer_tools=host, _paint_model_button=Mock())
+        flags_host = tk.Frame(self.root)
+        flags_host.pack()
+        ui = SimpleNamespace(_composer_tools=host, _paint_model_button=Mock(),
+                             _quick_flags={})
+        ui._layout_quick_flags = lambda width: ChatPanel._layout_quick_flags(ui, width)
+        flag_callbacks = {}
+        for key, label, tip in QUICK_AGENT_FLAGS:
+            flag_callbacks[key] = Mock()
+            control = _QuickToggle(flags_host, label, tip, flag_callbacks[key])
+            control.paint(True)
+            ui._quick_flags[key] = control
+        self.root.update_idletasks()
         names = ("attach_btn", "commands_btn", "queue_btn", "stop_btn",
                  "voice_btn", "image_btn", "send_btn", "model_button", "mode_label")
         callbacks = {}
@@ -1374,8 +1490,22 @@ class WorkspaceDockTests(unittest.TestCase):
                 self.assertEqual(widget.winfo_manager(), "grid")
                 widget.invoke()
             self.assertEqual(int(ui.send_btn.grid_info()["row"]), int(width < 640))
-        for callback in callbacks.values():
+            positions = set()
+            for control in ui._quick_flags.values():
+                self.assertEqual(control.winfo_manager(), "grid")
+                info = control.grid_info()
+                positions.add((int(info["row"]), int(info["column"])))
+                self.assertEqual(control._invoke(), "break")
+            self.assertEqual(len(positions), len(QUICK_AGENT_FLAGS))
+            self.assertEqual(ui._quick_flag_rows, 1 + max(row for row, _ in positions))
+        for callback in (*callbacks.values(), *flag_callbacks.values()):
             self.assertEqual(callback.call_count, 3)
+        # Force a narrow layout independently of platform/font metrics.
+        ui._layout_quick_flags(1 + 2 * theme.SPACE_SM)
+        self.assertEqual(ui._quick_flag_rows, len(QUICK_AGENT_FLAGS))
+        wide = sum(control.winfo_reqwidth() + 6 for control in ui._quick_flags.values()) + 100
+        ui._layout_quick_flags(wide)
+        self.assertEqual(ui._quick_flag_rows, 1)
 
     def test_activity_tabs_use_verified_tool_events_and_reset(self):
         from blackchpok_ide.agent import AgentEvent, AgentRunner
@@ -1603,6 +1733,16 @@ class WorkspaceDockTests(unittest.TestCase):
         self.root.update()
         self.assertEqual(entries["model"].get(), "draft value")
         self.assertTrue(ui._section_buttons[ui.notebook.select()]._active)
+        ui._section_search.set("GPU")
+        self.root.update()
+        self.assertEqual(ui.notebook.select(), str(ui._section_pages["AI Runtime"]))
+        ui._section_search.set("шрифт")
+        self.root.update()
+        self.assertEqual(ui.notebook.select(), str(ui._section_pages["Редактор"]))
+        ui._section_search.set("")
+        self.root.update()
+        ui.notebook.select(0)
+        self.assertEqual(entries["model"].get(), "draft value")
 
     def test_settings_page_keeps_overflow_reachable(self):
         from blackchpok_ide.settings_dialog import _SettingsPage
@@ -1998,6 +2138,32 @@ class WorkspaceDockTests(unittest.TestCase):
         ui._refresh_queue_badge.assert_called_once_with()
         ui.after.assert_called_once_with(600, ui._tick_queue_badge)
         self.assertEqual(ui._queue_badge_job, "job")
+
+    def test_free_ai_composer_status_is_chat_scoped_and_measured(self):
+        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide import i18n
+        label = tk.Label(self.root)
+        runner = SimpleNamespace(_project_turn_id="turn", _project_chat_id="chat-a")
+        active = ["chat-a"]
+        state = {"owner": (id(runner), "turn", "chat-a"), "phase": "active",
+                 "endpoint": "https://api.example.com/v1"}
+        ui = SimpleNamespace(free_ai_label=label, runner=runner,
+                             registry=SimpleNamespace(free_ai_status=state),
+                             settings=SimpleNamespace(agent=SimpleNamespace(memory_dream_web=True)),
+                             chat_id_provider=lambda: active[0])
+        ChatPanel._refresh_free_ai_status(ui)
+        self.assertIn(state["endpoint"], label.cget("text"))
+        state.update(phase="done", seconds=2.5, tokens_per_second=10.0)
+        ChatPanel._refresh_free_ai_status(ui)
+        self.assertIn("2.5", label.cget("text"))
+        self.assertIn("10.0", label.cget("text"))
+        active[0] = "chat-b"
+        ChatPanel._refresh_free_ai_status(ui)
+        self.assertEqual(label.cget("text"), i18n.tr("chat.free_ai_idle"))
+        active[0] = "chat-a"
+        ui.settings.agent.memory_dream_web = False
+        ChatPanel._refresh_free_ai_status(ui)
+        self.assertEqual(label.cget("text"), i18n.tr("chat.free_ai_off"))
 
     def test_long_context_menu_keeps_last_action_reachable(self):
         from blackchpok_ide import widgets, theme
@@ -2407,7 +2573,7 @@ class WorkspaceDockTests(unittest.TestCase):
                 status=queue_engine.PAUSED)
             callbacks = []
             workers = []
-            host = SimpleNamespace(chat=panel, workspace=workspace, app=None,
+            host = SimpleNamespace(chat=panel, settings=settings, app=None,
                 agent=SimpleNamespace(_project_turn_id="turn"), _active_chat_id=lambda: "one",
                 task_queue=SimpleNamespace(get=lambda task_id: task if task_id == task.id else None),
                 set_status=Mock(), tabs=SimpleNamespace(by_path=Mock(return_value=None)), open_path=Mock(),

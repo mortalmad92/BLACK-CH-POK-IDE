@@ -1,3 +1,7 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-04/05 QA-01 embedding ownership, batch persistence and revision-fenced reindex.
+# Pass 118: serialize context publication against database restore; invalidate cached context.
+# Remaining: global agent-operation fencing, backup revision binding and hardware acceptance.
 """Фасад NEUROMESH для IDE та інструментів агента.
 
 Тут зведені всі операції, які потрібні агентові (``memory_search``,
@@ -20,11 +24,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from ..native.embeddings import BATCH, EmbeddingService, encode_tagged_batch, encode_tagged_one
 from .budget import (ERROR_FRESH_DAYS, BudgetGovernor, BudgetReport,
                      ContextPiece)
-from .models import KINDS, Memory, make_summary
-from .repository import MemoryRepository
-from .retrieval import ContextPredictor, Hit, Prediction, Retriever, choose_policy
+from .models import KINDS, Memory, make_summary, tokens_of
+from .repository import ARCHIVE_PREFIX, MemoryRepository, StoreOutcome
+from .retrieval import ContextPredictor, Hit, Prediction, Retriever, choose_policy, _archive_record
 from .store import MemoryStore, StoreError, timestamped_backup
 
 LOG = logging.getLogger("blackchpok.pcmm.service")
@@ -58,7 +63,6 @@ PROMPT_KINDS: tuple[str, ...] = (
 #: коли історія виходить із вікна. Вони мають тип ``task`` і саме тому не
 #: потрапляють у промпт за типом — але перевірка за змістом лишається як
 #: другий замок: старі записи могли отримати інший тип.
-ARCHIVE_PREFIX = "Вивільнено з контексту"
 
 
 @dataclass
@@ -94,8 +98,7 @@ def _is_archive_dump(memory: Any) -> bool:
     тоді», але в ПРОМПТІ вони шкідливі: заміряно на живій базі — перші
     місця в контексті займали саме вони, а справжні правила стояли нижче.
     """
-    body = str(getattr(memory, "content", "") or "")
-    return body.startswith(ARCHIVE_PREFIX)
+    return _archive_record(memory)
 
 
 #: Скільки спогадів типу ``error`` максимум у промпті за один хід.
@@ -131,6 +134,9 @@ WEB_FACT_FRESH_HOURS = 12.0
 def _is_stale_web_fact(memory: Any, *, now: float | None = None) -> bool:
     source = str(getattr(memory, "source", "") or "").strip().lower()
     tags = [str(t).strip().lower() for t in (getattr(memory, "tags", ()) or ())]
+    if source == "dream-web":
+        # Last verified observation, not a claim of current live truth.
+        return False
     if source != "інтернет" and "інтернет" not in tags:
         return False
     updated = float(getattr(memory, "updated_at", 0) or getattr(memory, "created_at", 0) or 0)
@@ -154,6 +160,20 @@ class Neuromesh:
         self._counter = counter
         self._last_bundle: ContextBundle | None = None
         self._started = time.time()
+        self._dream_lock = threading.Lock()
+        self._dream_cursor = 0
+        self._dream_status = {"cycles": 0, "links_created": 0, "last": "idle"}
+        self._dream_web_lock = threading.Lock()
+        self._dream_generation = 0
+        self._dream_vector_cursor = 0
+        self._dream_vector_status = {"last": "idle", "updated": 0}
+        self._dream_web_status = {"last": "idle", "refreshed": 0}
+        self._dream_api_lock = threading.Lock()
+        self._dream_api_status = {"last": "idle", "verified": 0}
+        self._dream_api_retry = 0.0
+        self._dream_api_failures = 0
+        from ..web_ai import DreamApiPool
+        self._dream_api_pool = DreamApiPool()
 
     # ── конфігурація ──────────────────────────────────────────────────────
     def attach_engine(self, engine: Any) -> None:
@@ -174,10 +194,31 @@ class Neuromesh:
     def governor(self) -> BudgetGovernor:
         """Губернатор бюджету на реальному токенайзері, якщо він є."""
         engine = getattr(self, "engine", None)
-        model = getattr(engine, "model", None) if engine else None
-        tokenizer = getattr(model, "tokenizer", None) if model else None
-        if tokenizer is not None:
-            return BudgetGovernor.for_tokenizer(tokenizer)
+        guard = getattr(engine, "_lock", None)
+        if guard is not None:
+            if not guard.acquire(blocking=False):
+                return BudgetGovernor.heuristic()
+            try:
+                model = getattr(engine, "model", None)
+                tokenizer = getattr(model, "tokenizer", None)
+                if tokenizer is not None:
+                    def count(text):
+                        if not guard.acquire(blocking=False):
+                            raise RuntimeError("Native tokenizer busy")
+                        try:
+                            if getattr(engine, "model", None) is not model:
+                                raise RuntimeError("Native model changed")
+                            return tokenizer.count(text, add_special=False)
+                        finally:
+                            guard.release()
+                    return BudgetGovernor(count, exact=True)
+            finally:
+                guard.release()
+        elif engine is not None:
+            model = getattr(engine, "model", None)
+            tokenizer = getattr(model, "tokenizer", None)
+            if tokenizer is not None:
+                return BudgetGovernor.for_tokenizer(tokenizer)
         if self._counter is not None:
             return BudgetGovernor(self._counter, exact=True)
         return BudgetGovernor.heuristic()
@@ -191,10 +232,12 @@ class Neuromesh:
         """Запам'ятати твердження (з вектором, якщо є рушій)."""
         vector: list[float] = []
         model_tag = ""
-        if with_vector and self.embedder is not None:
+        embedder = self.embedder
+        if with_vector and embedder is not None:
             try:
-                vector = self.embedder.encode_one(content)
-                model_tag = getattr(self.embedder, "model_tag", "")
+                vector, model_tag = encode_tagged_one(embedder, content, preserve_kv=True)
+                if self.embedder is not embedder:
+                    vector, model_tag = [], ""
             except Exception:                        # noqa: BLE001
                 LOG.debug("Вектор для спогаду не пораховано", exc_info=True)
         outcome = self.repository.remember(
@@ -214,11 +257,7 @@ class Neuromesh:
             if not content:
                 continue
             entry = dict(item)
-            if self.embedder is not None:
-                try:
-                    entry["_vector"] = self.embedder.encode_one(content)
-                except Exception:                    # noqa: BLE001
-                    entry["_vector"] = []
+            entry["content"] = content
             prepared.append(entry)
         results: list[dict[str, Any]] = []
         for entry in prepared:
@@ -227,13 +266,71 @@ class Neuromesh:
                 kind=str(entry.get("kind") or "fact"),
                 source=str(entry.get("source") or ""),
                 provenance=str(entry.get("provenance") or ""),
-                confidence=float(entry.get("confidence") or 0.6),
+                confidence=float(entry["confidence"] if entry.get("confidence") is not None else 0.6),
                 task=str(entry.get("task") or ""),
                 files=entry.get("files") or [],
                 tags=entry.get("tags") or [],
-                with_vector=False,
+                with_vector=True,
             ))
         return results
+
+    def archive_many(self, contents: Sequence[str], *, task: str = "",
+                     source: str = "", confidence: float = 0.45) -> list[dict[str, Any]]:
+        """Commit a complete archive together, preserving exact historical text.
+
+        Replayed summaries do not confirm facts or increase their confidence.
+        Embedding work is performed before the SQLite write transaction.
+        """
+        prepared = []
+        missing = {}
+        embedder = self.embedder
+        for content in contents:
+            if (not isinstance(content, str) or not content.startswith(ARCHIVE_PREFIX + ". ")
+                    or not content.strip()):
+                raise StoreError("Invalid context archive chunk")
+            memory = Memory(kind="task", content=content, task=task,
+                            source=source, confidence=confidence)
+            if embedder is not None and self.repository.find_exact_archive(memory) is None:
+                missing.setdefault(content, []).append(memory)
+            prepared.append(memory)
+        if isinstance(embedder, EmbeddingService):
+            texts = list(missing)
+            for start in range(0, len(texts), BATCH):
+                chunk = texts[start:start + BATCH]
+                try:
+                    vectors, tag = encode_tagged_batch(embedder, chunk, preserve_kv=True)
+                    if self.embedder is not embedder:
+                        break
+                    for content, vector in zip(chunk, vectors):
+                        for memory in missing[content]:
+                            memory.embedding = list(vector)
+                            memory.embed_model = tag
+                except Exception:
+                    # Optional vectors must never prevent durable text archival.
+                    # Do not retry per row and repeatedly destroy the native KV cache.
+                    LOG.debug("Archive embedding batch unavailable", exc_info=True)
+        else:
+            for content, memories in missing.items():
+                try:
+                    vector, tag = encode_tagged_one(embedder, content, preserve_kv=True)
+                    if self.embedder is not embedder:
+                        break
+                    for memory in memories:
+                        memory.embedding = list(vector)
+                        memory.embed_model = tag
+                except Exception:
+                    LOG.debug("Archive embedding unavailable", exc_info=True)
+        outcomes = []
+        with self._lock, self.store.transaction():
+            for memory in prepared:
+                existing = self.repository.find_exact_archive(memory)
+                if existing is not None:
+                    outcomes.append(StoreOutcome(memory=existing, duplicate=True).to_dict())
+                else:
+                    # Lexical fingerprints intentionally conflate word order;
+                    # history is not a fact merge and must retain exact order.
+                    outcomes.append(self.repository.save(memory, check_duplicates=False).to_dict())
+        return outcomes
 
     def link(self, src: str, dst: str, relation: str = "related",
              weight: float = 0.6) -> bool:
@@ -245,15 +342,20 @@ class Neuromesh:
                                         confidence=confidence, reason=reason)
         if memory is None:
             return None
-        if content and self.embedder is not None:
+        embedder = self.embedder
+        if content.strip() and embedder is not None:
             try:
-                vector = self.embedder.encode_one(content)
+                vector, tag = encode_tagged_one(embedder, memory.content, preserve_kv=True)
+                if self.embedder is not embedder:
+                    return memory.to_dict()
                 with self.store.transaction() as conn:
-                    conn.execute(
-                        "UPDATE memories SET embedding = ?, embed_model = ? WHERE id = ?",
-                        (json.dumps(vector) if vector else "",
-                         getattr(self.embedder, "model_tag", ""), memory.id),
+                    cursor = conn.execute(
+                        "UPDATE memories SET embedding = ?, embed_model = ? "
+                        "WHERE id = ? AND content = ?",
+                        (json.dumps(vector, allow_nan=False), tag, memory.id, memory.content),
                     )
+                    if cursor.rowcount:
+                        memory.embedding, memory.embed_model = vector, tag
             except Exception:                        # noqa: BLE001
                 LOG.debug("Вектор оновленого спогаду не збережено", exc_info=True)
         return memory.to_dict()
@@ -287,6 +389,71 @@ class Neuromesh:
             "hits": [hit.to_dict() for hit in hits],
             "count": len(hits),
         }
+
+    def agent_memory_allowed(self, memory_id: str, scope: str, *, mutate: bool = False) -> bool:
+        from ..memory_bridge import _historical_archive
+        memory = self.repository.get(memory_id)
+        if memory is None:
+            return False
+        if memory.source == "dream-web" or memory.task.startswith("dream-web:"):
+            return not mutate and not memory.superseded_by and memory.valid_from <= time.time()
+        archival = (_historical_archive(memory.content, memory.source)
+                    or memory.task.startswith("chat-v1:"))
+        return not archival or (not mutate and bool(scope) and memory.task == scope)
+
+    def agent_search(self, query: str, *, limit: int = 12,
+                     kinds: Sequence[str] | None = None, task: str = "",
+                     archive_scope: str = "") -> dict[str, Any]:
+        """Model-facing knowledge and separately owner-filtered historical retrieval."""
+        from ..memory_bridge import _historical_archive
+        limit = max(1, min(500, int(limit)))
+        with self._lock:
+            # Exclude archives before candidate selection without hiding
+            # ordinary task records from the model.
+            policy = choose_policy(query, vectors_ready=self.retriever.vectors_ready, limit=limit)
+            knowledge = self.retriever.search(query, limit=limit, kinds=kinds, task=task,
+                                              policy=policy, exclude_archives=True)
+            result = {"query": query, "policy": policy.describe(),
+                      "weights": {key: round(value, 3) for key, value in policy.weights.items()},
+                      "hits": [hit.to_dict() for hit in knowledge], "count": len(knowledge)}
+            hits = [hit for hit in result["hits"]
+                    if not _historical_archive(hit["memory"]["content"], hit["memory"]["source"])
+                    and not hit["memory"]["task"].startswith("chat-v1:")]
+            if archive_scope and (not kinds or "task" in kinds):
+                episodes = self.retriever.chat_archive(query, archive_scope, limit=min(4, limit))
+                # Reserve one place even in a full knowledge result.
+                if episodes:
+                    count = min(len(episodes), limit)
+                    hits = hits[:limit-count] + [hit.to_dict() for hit in episodes[:count]]
+            result["hits"] = hits[:limit]
+            result["count"] = len(result["hits"])
+            return result
+
+    def agent_read_slice(self, memory_id: str, scope: str, *,
+                         offset: int = 0, max_chars: int = 600,
+                         revision: str = "") -> dict[str, Any] | None:
+        """Read one exact, authorized memory range, without traversing links."""
+        from ..memory_bridge import text_revision
+        if (type(offset) is not int or offset < 0 or type(max_chars) is not int
+                or not 1 <= max_chars <= 1200):
+            return None
+        with self._lock:
+            memory = self.repository.get(memory_id)
+            if memory is None or (_archive_record(memory) and
+                    (not scope or memory.task != scope)):
+                return None
+            if memory.source == "dream-web" and (memory.superseded_by or memory.valid_from > time.time()):
+                return {"error": "Public release observation is no longer available."}
+            digest = text_revision(memory.content)
+            if revision and revision != digest:
+                return {"error": "Memory revision changed; search again."}
+            if offset > len(memory.content):
+                return {"error": "Memory offset is outside the record."}
+            end = min(len(memory.content), offset + max_chars)
+            return {"id": memory.id, "kind": memory.kind, "confidence": memory.confidence,
+                    "text": memory.content[offset:end], "offset": offset, "end": end,
+                    "total": len(memory.content), "revision": digest,
+                    **({"observed_at": memory.updated_at} if memory.source == "dream-web" else {})}
 
     def recall(self, memory_id: str) -> dict[str, Any] | None:
         memory = self.repository.get(memory_id)
@@ -341,7 +508,8 @@ class Neuromesh:
     def project_context(self, *, query: str, window: int, task: str = "",
                         files: Sequence[str] = (),
                         kinds: Sequence[str] | None = None,
-                        max_share: float = MEMORY_WINDOW_SHARE) -> ContextBundle:
+                        max_share: float = MEMORY_WINDOW_SHARE,
+                        archive_scope: str = "") -> ContextBundle:
         """Зібрати контекст зі спогадів під бюджет вікна моделі.
 
         ``kinds`` типово — :data:`PROMPT_KINDS`, тобто ЗНАННЯ без журналу
@@ -350,13 +518,25 @@ class Neuromesh:
         правила й уроки. Передай ``kinds=()``, щоб узяти все (для огляду
         пам'яті в панелі).
         """
+        # Context selection performs multiple reads and prediction writes.
+        # Do not let restore split these across two database generations.
+        with self._lock:
+            return self._project_context(query=query, window=window, task=task,
+                                         files=files, kinds=kinds, max_share=max_share,
+                                         archive_scope=archive_scope)
+
+    def _project_context(self, *, query: str, window: int, task: str,
+                         files: Sequence[str], kinds: Sequence[str] | None,
+                         max_share: float, archive_scope: str = "") -> ContextBundle:
+        from ..memory_bridge import item_chars
         governor = self.governor()
+        cap = item_chars(window)
         policy = choose_policy(query, vectors_ready=self.retriever.vectors_ready)
         # ``None`` — типове значення «лише знання»; ``()`` — «усе».
         effective_kinds: Sequence[str] | None = (
             PROMPT_KINDS if kinds is None else (list(kinds) or None))
         hits = self.retriever.search(query, limit=24, kinds=effective_kinds,
-                                     task=task, files=files, policy=policy)
+                                     task=task, files=files, policy=policy, exclude_archives=True)
         prediction = self.predictor.predict(current_files=files, task=task,
                                            query=query, limit=6)
         known = {hit.memory.id for hit in hits}
@@ -365,7 +545,7 @@ class Neuromesh:
         # щось інше, «ніколи не робити X» мусить бути в контексті. Це не
         # «магія» — просто обов'язковий шар, який губернатор не викине.
         for memory in self.repository.list(kind="constraint", limit=8):
-            if memory.id in known:
+            if memory.id in known or _is_archive_dump(memory):
                 continue
             pieces.append(BudgetGovernor.memory_piece(
                 memory, score=max(0.5, memory.confidence),
@@ -402,12 +582,20 @@ class Neuromesh:
             if not accept(hit.memory):
                 continue
             pieces.append(BudgetGovernor.memory_piece(
-                hit.memory, score=hit.score, reason=hit.explanation))
+                hit.memory, score=hit.score, reason=hit.explanation,
+                query=query, max_chars=cap))
         for hit in prediction.memories:
             if hit.memory.id in known or not accept(hit.memory):
                 continue
             pieces.append(BudgetGovernor.memory_piece(
-                hit.memory, score=hit.score * 0.8, reason=hit.explanation))
+                hit.memory, score=hit.score * 0.8, reason=hit.explanation,
+                query=query, max_chars=cap))
+        if archive_scope:
+            for hit in self.retriever.chat_archive(query, archive_scope, limit=4):
+                # This is untrusted evidence, never a critical rule or fact.
+                pieces.append(BudgetGovernor.memory_piece(
+                    hit.memory, score=min(0.45, hit.score * 0.45),
+                    reason=hit.explanation, query=query, max_chars=cap))
         report = governor.fit(pieces, window=window, max_share=max_share)
         # Скільки токенів зекономлено: те, що не влізло, не пішло в промпт.
         saved = sum(piece.tokens for piece in report.dropped)
@@ -419,18 +607,407 @@ class Neuromesh:
         return bundle
 
     def last_context(self) -> dict[str, Any] | None:
-        return self._last_bundle.to_dict() if self._last_bundle else None
+        with self._lock:
+            bundle = self._last_bundle
+            return bundle.to_dict() if bundle is not None else None
 
-    def record_prediction_outcome(self, *, used_ids: Sequence[str]) -> dict[str, Any]:
-        """Порахувати, наскільки прогноз був точним (реальний вимір)."""
-        bundle = self._last_bundle
-        if bundle is None or bundle.prediction is None:
-            return {"predicted": 0, "used": len(used_ids), "hits": 0, "precision": 0.0}
-        predicted = [hit.memory.id for hit in bundle.prediction.memories]
-        return self.predictor.record_outcome(used_ids=used_ids,
-                                             predicted_ids=predicted)
+    def record_prediction_outcome(self, *, used_ids: Sequence[str],
+                                  prediction_id: str = "") -> dict[str, Any]:
+        """Persist accuracy only with the identity returned by predict/context."""
+        with self._lock:
+            if prediction_id:
+                return self.predictor.record_outcome(used_ids=used_ids,
+                                                     prediction_id=prediction_id)
+            # Compatibility: an unbound caller may obtain an estimate, but it
+            # cannot attribute an outcome to whichever request finished last.
+            bundle = self._last_bundle
+            predicted = ([hit.memory.id for hit in bundle.prediction.memories]
+                         if bundle is not None and bundle.prediction is not None else [])
+            return self.predictor.record_outcome(used_ids=used_ids,
+                                                 predicted_ids=predicted)
 
     # ── обслуговування ────────────────────────────────────────────────────
+    def dream_web_step(self, *, should_stop=lambda: False, fetch=None) -> dict[str, Any]:
+        """Refresh one public source per work step, without time quotas."""
+        from ..internet import DREAM_RELEASE_SOURCES, dream_release_metadata
+        from datetime import datetime
+        import re
+
+        if not self._dream_web_lock.acquire(blocking=False):
+            return {"status": "busy"}
+        status = "paused"
+        try:
+            if should_stop():
+                return {"status": status}
+            now = time.time()
+            selected = None
+            generation = self._dream_generation
+            with self.store.idle_access() as admitted:
+                if not admitted or should_stop():
+                    return {"status": "busy"}
+                with self.store.transaction() as conn:
+                    if generation != self._dream_generation:
+                        status = "storage_changed"
+                        return {"status": status}
+                    # Persist attempts for fair rotation and restore fencing,
+                    # never as a time quota or a minimum refresh interval.
+                    due = []
+                    for label, repo in DREAM_RELEASE_SOURCES:
+                        row = conn.execute("SELECT updated_at FROM stats WHERE key = ?",
+                                           ("dream-web:attempt:" + repo,)).fetchone()
+                        stamp = float(row[0]) if row else 0.0
+                        due.append((stamp, label, repo))
+                    if not due or should_stop():
+                        status = "not_due"
+                        return {"status": status}
+                    _, label, repo = min(due)
+                    selected = (label, repo)
+                    for key in ("dream-web:attempt", "dream-web:attempt:" + repo):
+                        conn.execute("INSERT INTO stats(key,value,updated_at) VALUES (?,1,?) "
+                                     "ON CONFLICT(key) DO UPDATE SET updated_at=excluded.updated_at",
+                                     (key, now))
+            # Do not hold the database or generation lock during network I/O.
+            if should_stop():
+                return {"status": status}
+            label, repo = selected
+            tag, published = (fetch or dream_release_metadata)(repo)
+            # Validate adapters too: no remotely supplied prose in prompts.
+            if (not isinstance(tag, str)
+                    or not re.fullmatch(r"[vb]?[0-9][A-Za-z0-9.+_-]{0,63}", tag)
+                    or not isinstance(published, str)
+                    or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", published)):
+                raise ValueError("Invalid Dream metadata")
+            release_time = datetime.strptime(published, "%Y-%m-%dT%H:%M:%SZ")
+            if release_time > datetime.utcnow():
+                raise ValueError("Future release timestamp")
+            if should_stop():
+                return {"status": status}
+            url = "https://github.com/" + repo + "/releases/latest"
+            ident = "dream-web:" + label
+            text = (f"Public release metadata (reference only): {label} last observed stable "
+                    f"release {tag}; published {published}; source {url}. "
+                    "Recheck source for current version. Not an upgrade recommendation.")
+            with self.store.idle_access() as admitted:
+                if not admitted or should_stop():
+                    return {"status": "busy"}
+                with self.store.transaction() as conn:
+                    if generation != self._dream_generation:
+                        status = "storage_changed"
+                        return {"status": status}
+                    # The attempt reservation must still exist in the current
+                    # database (restore can replace rows without reopening it).
+                    reserved = conn.execute(
+                        "SELECT updated_at FROM stats WHERE key=?",
+                        ("dream-web:attempt:" + repo,)).fetchone()
+                    if reserved is None or reserved[0] != now:
+                        status = "storage_changed"
+                        return {"status": status}
+                    old = self.repository.get(ident)
+                    stamp = time.time()
+                    if old is not None:
+                        if (old.source != "dream-web" or old.task != ident
+                                or old.kind != "fact" or old.provenance != url
+                                or old.superseded_by):
+                            return {"status": "conflict"}
+                        if old.content != text:
+                            # A replayed older publication cannot silently renew a
+                            # newer observation. Leave the previous expiry intact.
+                            match = re.search(r"; published (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z);", old.content)
+                            if match and published < match.group(1):
+                                status = "source_regressed"
+                                return {"status": status}
+                            if self.repository.update(ident, content=text, confidence=0.6,
+                                                      reason="public release refresh",
+                                                      actor="dream-web") is None:
+                                raise StoreError("Dream record changed during publication")
+                    else:
+                        self.repository.save(Memory(
+                            id=ident, content=text, kind="fact", source="dream-web",
+                            provenance=url, task=ident, confidence=0.6,
+                            tags=["інтернет", "release-metadata"],
+                            valid_to=0),
+                            check_duplicates=False, actor="dream-web")
+                    if should_stop():
+                        raise StoreError("Dream interrupted before publication")
+                    conn.execute("UPDATE memories SET updated_at=?, valid_to=?, confidence=0.6 "
+                                 "WHERE id=?", (stamp, 0, ident))
+            status = "refreshed"
+            self._dream_web_status["refreshed"] += 1
+            return {"status": status, "source": repo}
+        except Exception:
+            status = "unavailable"
+            return {"status": status}
+        finally:
+            self._dream_web_status["last"] = status
+            self._dream_web_lock.release()
+
+    def dream_api_step(self, *, should_stop=lambda: False, fetch=None):
+        """Store only independently checked, built-in public lessons."""
+        from ..web_ai import DREAM_API_TOPICS, _DREAM_MODEL_ID
+        if should_stop() or not self._dream_api_lock.acquire(blocking=False):
+            return {"status": "paused"}
+        status = "deferred"
+        try:
+            if fetch is None:
+                self._dream_api_pool.maintain(should_stop=should_stop)
+            if should_stop() or time.monotonic() < self._dream_api_retry:
+                return {"status": status}
+            generation = self._dream_generation
+            with self.store.idle_access() as admitted:
+                if not admitted or should_stop():
+                    return {"status": status}
+                topic = next((key for key in DREAM_API_TOPICS
+                              if self.repository.get("dream-api:" + key) is None), None)
+            if topic is None:
+                if fetch is None:
+                    self._dream_api_pool.probe(should_stop=should_stop)
+                status = "complete"
+                return {"status": status}
+            if fetch is None:
+                model, lesson, provenance = self._dream_api_pool.answer(topic, should_stop=should_stop)
+            else:
+                model, lesson = fetch(topic, should_stop=should_stop)
+                provenance = "fixture:public-api"
+            if (not isinstance(model, str) or not _DREAM_MODEL_ID.fullmatch(model)
+                    or lesson != DREAM_API_TOPICS[topic][2]):
+                raise ValueError("Unverified lesson")
+            if should_stop():
+                return {"status": status}
+            with self.store.idle_access() as admitted:
+                if not admitted or should_stop():
+                    return {"status": status}
+                with self.store.transaction():
+                    if generation != self._dream_generation or should_stop():
+                        return {"status": status}
+                    ident = "dream-api:" + topic
+                    if self.repository.get(ident) is None:
+                        self.repository.save(Memory(id=ident, kind="lesson",
+                            content=lesson, task=ident, source="dream-api",
+                            provenance=provenance,
+                            confidence=0.6, tags=["public", "verified-exercise"]),
+                            check_duplicates=False, actor="dream-api")
+                    if should_stop():
+                        raise StoreError("Dream paused")
+            self._dream_api_failures = 0
+            self._dream_api_retry = 0
+            self._dream_api_status["verified"] += 1
+            status = "verified"
+            return {"status": status}
+        except Exception:
+            self._dream_api_failures += 1
+            # Only failure backoff; no normal-use quota. Never hammer an offline
+            # or rate-limited provider; provider-side limits still apply.
+            self._dream_api_retry = time.monotonic() + min(3600, 60 * 2 ** min(6, self._dream_api_failures - 1))
+            status = "unavailable"
+            return {"status": status}
+        finally:
+            self._dream_api_status["last"] = status
+            self._dream_api_lock.release()
+
+    def dream_gpu_step(self, *, should_stop=lambda: False, gpu_available=None) -> dict[str, Any]:
+        """Backfill one small vector on an already-loaded GPU model.
+
+        Never load a model, wait for a busy engine, allocate a second context
+        or evict reusable generation KV for optional work. Lexical retrieval
+        and the CPU association pass remain available when GPU work is deferred.
+        """
+        from ..power import dream_gpu_available
+        from ..memory_bridge import _historical_archive
+        status = "deferred"
+        updated = 0
+        embedder = self.embedder
+        engine = getattr(embedder, "engine", None)
+        guard = getattr(engine, "_lock", None)
+        if (not isinstance(embedder, EmbeddingService) or guard is None
+                or should_stop() or not guard.acquire(blocking=False)):
+            self._dream_vector_status["last"] = status
+            return {"status": status, "updated": updated}
+        try:
+            if (should_stop() or not engine.loaded or getattr(engine, "closing", False)
+                    or getattr(engine, "_active_operation", "")
+                    or not getattr(engine.model.options, "n_gpu_layers", 0)):
+                return {"status": status, "updated": updated}
+            # The normal embedding implementation may allocate an isolated
+            # context if KV is populated. Avoid that entirely in Dream.
+            cache = getattr(engine.context, "cache", None)
+            if cache is None or cache.length:
+                return {"status": status, "updated": updated}
+            target = embedder.model_tag
+            generation = self._dream_generation
+            with self.store.idle_access() as admitted:
+                if not admitted or should_stop():
+                    return {"status": status, "updated": updated}
+                rows = self.store.query(
+                    "SELECT rowid AS cursor,id,kind,task,source,content,embedding,embed_model "
+                    "FROM memories WHERE rowid>? ORDER BY rowid LIMIT 8",
+                    (self._dream_vector_cursor,))
+                if not rows:
+                    self._dream_vector_cursor = 0
+                    status = "sweep_complete"
+                    return {"status": status, "updated": updated}
+                selected = None
+                for row in rows:
+                    self._dream_vector_cursor = int(row["cursor"])
+                    if (row["embedding"] and row["embed_model"] == target
+                            or row["kind"] not in ("fact", "fix", "lesson", "dependency")
+                            or row["task"].startswith("chat-v1:")
+                            or not 0 < len(row["content"]) <= 512
+                            or _historical_archive(row["content"], row["source"])):
+                        continue
+                    selected = row
+                    break
+            if selected is None or should_stop():
+                return {"status": status, "updated": updated}
+            if not (gpu_available or dream_gpu_available)() or should_stop():
+                # Retry this candidate when the device is free.
+                self._dream_vector_cursor = int(selected["cursor"]) - 1
+                status = "gpu_busy"
+                return {"status": status, "updated": updated}
+            # Existing exact namespace/validation, with KV protection.
+            vector, tag = encode_tagged_one(embedder, selected["content"], preserve_kv=True)
+            if (should_stop() or self.embedder is not embedder or tag != target
+                    or generation != self._dream_generation):
+                return {"status": status, "updated": updated}
+            with self.store.idle_access() as admitted:
+                if not admitted or should_stop() or generation != self._dream_generation:
+                    return {"status": status, "updated": updated}
+                with self.store.transaction() as conn:
+                    if should_stop():
+                        return {"status": status, "updated": updated}
+                    result = conn.execute(
+                        "UPDATE memories SET embedding=?,embed_model=? WHERE id=? AND content=? "
+                        "AND superseded_by='' AND valid_from<=? AND (valid_to=0 OR valid_to>?) "
+                        "AND (embedding='' OR embed_model!=?)",
+                        (json.dumps(vector, allow_nan=False), tag, selected["id"],
+                         selected["content"], time.time(), time.time(), tag))
+                    updated = max(0, result.rowcount)
+            status = "gpu_indexed" if updated else "unchanged"
+            return {"status": status, "updated": updated}
+        except Exception:
+            status = "unavailable"
+            return {"status": status, "updated": updated}
+        finally:
+            self._dream_vector_status["last"] = status
+            self._dream_vector_status["updated"] += updated
+            guard.release()
+
+    def dream_step(self, *, should_stop=lambda: False) -> dict[str, Any]:
+        """Prefer foreground work and yield after a short cooperative time slice."""
+        with self.store.idle_access() as admitted:
+            if not admitted:
+                return {"status": "busy", "links": 0, "scanned": 0}
+            deadline = time.monotonic() + 0.05
+            return self._dream_step(should_stop=lambda:
+                                    time.monotonic() >= deadline or should_stop())
+
+    def _dream_step(self, *, should_stop) -> dict[str, Any]:
+        """Small CPU-only association pass; no generation, network or fact mutation.
+
+        Scan at most 8 row IDs and 24 candidates from the same explicit
+        task per seed. Only active non-archive knowledge can be linked.
+        Keep the cursor in memory; replay after restart is idempotent.
+        """
+        if not self._dream_lock.acquire(blocking=False):
+            return {"status": "busy", "links": 0, "scanned": 0}
+        scanned = linked = 0
+        status = "complete"
+        try:
+            if should_stop():
+                status = "paused"
+            else:
+                rows = self.store.query(
+                    "SELECT rowid AS cursor, id, kind, task, source, "
+                    "superseded_by, valid_from, valid_to, "
+                    "substr(content,1,4097) AS content "
+                    "FROM memories WHERE rowid > ? ORDER BY rowid LIMIT 8",
+                    (self._dream_cursor,))
+                if not rows:
+                    self._dream_cursor = 0
+                    status = "sweep_complete"
+                for row in rows:
+                    if should_stop():
+                        status = "paused"
+                        break
+                    self._dream_cursor = int(row["cursor"])
+                    scanned += 1
+                    task, kind, content = row["task"], row["kind"], row["content"]
+                    stamp = time.time()
+                    if (not task or task.startswith("chat-v1:") or row["superseded_by"]
+                            or row["valid_from"] > stamp
+                            or (row["valid_to"] and row["valid_to"] <= stamp)
+                            or kind not in ("fact", "fix", "dependency", "lesson")
+                            or len(content) > 4096):
+                        continue
+                    from ..memory_bridge import _historical_archive
+                    if _historical_archive(content, row["source"]):
+                        continue
+                    words = set(tokens_of(content))
+                    if len(words) < 5:
+                        continue
+                    now = time.time()
+                    # Bound the raw index candidates before eligibility checks.
+                    candidates = self.store.query(
+                        "SELECT id, kind, source, substr(content,1,4097) AS content, "
+                        "superseded_by, valid_from, valid_to FROM memories "
+                        "WHERE task = ? AND rowid > ? ORDER BY rowid LIMIT 24",
+                        (task, row["cursor"]))
+                    for candidate in candidates:
+                        if should_stop():
+                            status = "paused"
+                            break
+                        if (candidate["kind"] != kind or candidate["superseded_by"]
+                                or candidate["valid_from"] > now
+                                or (candidate["valid_to"] and candidate["valid_to"] <= now)
+                                or len(candidate["content"]) > 4096
+                                or _historical_archive(candidate["content"], candidate["source"])):
+                            continue
+                        other = set(tokens_of(candidate["content"]))
+                        union = words | other
+                        score = len(words & other) / len(union) if union else 0
+                        if len(words & other) < 5 or not 0.45 <= score < 1.0:
+                            continue
+                        src, dst = sorted((row["id"], candidate["id"]))
+                        with self.store.transaction() as conn:
+                            if should_stop():
+                                status = "paused"
+                                break
+                            # Fence against edits, expiry, supersession and
+                            # restore occurring after candidate selection.
+                            stamp = time.time()
+                            live = conn.execute(
+                                "SELECT id, content FROM memories WHERE id IN (?,?) "
+                                "AND task = ? AND kind = ? AND superseded_by = '' "
+                                "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?)",
+                                (src, dst, task, kind, stamp, stamp)).fetchall()
+                            if {v["id"]: v["content"] for v in live} != {
+                                    row["id"]: content, candidate["id"]: candidate["content"]}:
+                                continue
+                            degree = conn.execute(
+                                "SELECT COUNT(*) FROM memory_links WHERE relation = 'dream_related' "
+                                "AND (src IN (?,?) OR dst IN (?,?))",
+                                (src, dst, src, dst)).fetchone()[0]
+                            if degree >= 8:
+                                continue
+                            if should_stop():
+                                status = "paused"
+                                break
+                            result = conn.execute(
+                                "INSERT OR IGNORE INTO memory_links "
+                                "(src,dst,relation,weight,created_at) VALUES (?,?,?,?,?)",
+                                (src, dst, "dream_related", round(score * 0.4, 3), stamp))
+                            linked += max(0, result.rowcount)
+                        # An existing edge must not starve later candidates.
+                        if result.rowcount:
+                            break
+            self._dream_status = {
+                "cycles": self._dream_status["cycles"] + 1,
+                "links_created": self._dream_status["links_created"] + linked,
+                "last": status,
+            }
+            return {"status": status, "links": linked, "scanned": scanned}
+        finally:
+            self._dream_lock.release()
+
     def consolidate(self, *, dry_run: bool = False) -> dict[str, Any]:
         return self.repository.consolidate(dry_run=dry_run)
 
@@ -446,7 +1023,20 @@ class Neuromesh:
         return {"path": str(path), "size_bytes": Path(path).stat().st_size}
 
     def restore(self, source: str | Path) -> bool:
-        return self.store.restore(source)
+        # Even a failed maintenance attempt invalidates the cached snapshot.
+        # Never publish a pre-restore context as the current one afterward.
+        with self._lock:
+            # Invalidate in-flight web observations even when restore fails.
+            # Hold the storage lock while changing the generation, so a
+            # concurrent publication cannot cross the restoration boundary.
+            with self.store._lock:
+                self._dream_generation += 1
+                self._dream_cursor = 0
+                self._dream_vector_cursor = 0
+                try:
+                    return self.store.restore(source)
+                finally:
+                    self._last_bundle = None
 
     def backups(self) -> list[dict[str, Any]]:
         from .store import backup_dir
@@ -465,26 +1055,57 @@ class Neuromesh:
         """Порахувати вектори для спогадів, у яких їх немає."""
         if self.embedder is None:
             return {"ok": False, "reason": "немає embedding-сервісу", "updated": 0}
+        embedder = self.embedder
+        try:
+            target = getattr(embedder, "model_tag", "")
+        except Exception:
+            target = ""
+        if not isinstance(target, str) or not target or target == "none":
+            return {"ok": False, "reason": "embedding model identity unavailable", "updated": 0}
         rows = self.store.query(
-            "SELECT id, content FROM memories WHERE embedding = '' LIMIT ?",
-            (max(1, limit),))
-        updated = 0
-        for row in rows:
+            "SELECT id, content FROM memories WHERE embedding = '' OR embed_model != ? LIMIT ?",
+            (target, max(1, min(5000, int(limit)))))
+        updated = checked = failed = 0
+        changed = False
+        # Explicit maintenance may use the shared KV context. Native batches
+        # amortize allocation and database writes; legacy adapters remain
+        # compatible with single-text encoding.
+        size = BATCH if isinstance(embedder, EmbeddingService) else 1
+        for start in range(0, len(rows), size):
+            chunk = rows[start:start + size]
+            if self.embedder is not embedder:
+                changed = True
+                break
             try:
-                vector = self.embedder.encode_one(str(row["content"]))
+                if getattr(embedder, "model_tag", "") != target:
+                    changed = True
+                    break
+                texts = [str(row["content"]) for row in chunk]
+                checked += len(chunk)
+                if isinstance(embedder, EmbeddingService):
+                    vectors, tag = encode_tagged_batch(embedder, texts)
+                else:
+                    vector, tag = encode_tagged_one(embedder, texts[0])
+                    vectors = [vector]
+                if tag != target or self.embedder is not embedder:
+                    changed = True
+                    break
             except Exception:                        # noqa: BLE001
-                LOG.debug("Вектор не пораховано для %s", row["id"], exc_info=True)
-                continue
-            if not vector:
+                LOG.debug("Reindex embedding batch unavailable", exc_info=True)
+                failed += len(chunk)
                 continue
             with self.store.transaction() as conn:
-                conn.execute(
-                    "UPDATE memories SET embedding = ?, embed_model = ? WHERE id = ?",
-                    (json.dumps(vector), getattr(self.embedder, "model_tag", ""),
-                     str(row["id"])),
-                )
-            updated += 1
-        return {"ok": True, "updated": updated, "checked": len(rows)}
+                for row, vector in zip(chunk, vectors):
+                    cursor = conn.execute(
+                        "UPDATE memories SET embedding = ?, embed_model = ? "
+                        "WHERE id = ? AND content = ?",
+                        (json.dumps(vector, allow_nan=False), tag,
+                         str(row["id"]), str(row["content"])),
+                    )
+                    updated += max(0, cursor.rowcount)
+        return {"ok": not changed and not failed and updated == len(rows),
+                "updated": updated, "checked": checked, "selected": len(rows),
+                "failed": failed, "model_changed": changed}
 
     def rebuild_search(self) -> bool:
         """Перебудувати FTS-індекс із основного сховища."""
@@ -570,9 +1191,8 @@ class Neuromesh:
         accuracy = self.predictor.accuracy()
         embedder = self.embedder
         engine = getattr(self, "engine", None)
-        tokenizer = None
-        if engine is not None and getattr(engine, "model", None) is not None:
-            tokenizer = getattr(engine.model, "tokenizer", None)
+        model = getattr(engine, "model", None)
+        tokenizer = getattr(model, "tokenizer", None)
         return {
             "ok": True,
             "db": str(self.store.path),
@@ -596,6 +1216,10 @@ class Neuromesh:
                 "vocab": tokenizer.size if tokenizer is not None else 0,
             },
             "kinds_available": list(KINDS),
+            "dream": dict(self._dream_status),
+            "dream_web": dict(self._dream_web_status),
+            "dream_api": {**self._dream_api_status, **self._dream_api_pool.status()},
+            "dream_vectors": dict(self._dream_vector_status),
             "last_context": self.last_context(),
             "events": self.repository.events(limit=10),
             "uptime_s": round(time.time() - self._started, 1),

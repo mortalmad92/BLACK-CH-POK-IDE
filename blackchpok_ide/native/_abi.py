@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 QA-01 truthful ABI diagnostics; structure declarations unchanged.
+# Remaining: compile-time native header/layout witness and physical ABI acceptance.
 """Базові ctypes-структури та прототипи llama.cpp (GGML).
 
 Модуль — «фундамент» власного рушія: тут оголошені C-структури та сигнатури
@@ -5,10 +8,10 @@
 ставить у ``userdata/runtime``. Жодної логіки — лише опис ABI.
 
 Розкладка структур відповідає апстрім-заголовкам llama.cpp (build 12129,
-версія 0.9.0-dev). Якщо рушій оновиться й змінить поля, :mod:`._bindings`
-перевірить збіг через ``llama_model_default_params`` — розміри структур
-читаються з самої бібліотеки, тому розбіжність видно одразу, а не через
-«дивні» падіння посеред генерації.
+версія 0.9.0-dev). Наявність експортів не доводить сумісність ABI:
+ctypes.sizeof перевіряє лише Python-опис. Фактичні розміри та зміщення
+мають бути підтверджені заголовками й окремим нативним тестом конкретної
+збірки до затвердження релізу.
 """
 
 from __future__ import annotations

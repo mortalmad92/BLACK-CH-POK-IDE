@@ -7,6 +7,21 @@ from blackchpok_ide import crypto_ui, theme
 
 
 class CryptoUITests(unittest.TestCase):
+    def test_local_transfer_receipt_survives_relay_scheduling_failure(self):
+        ui = SimpleNamespace(master=SimpleNamespace(swarm_p2p=Mock()),
+                             _refresh_live_views=Mock())
+        block = SimpleNamespace(index=7, block_hash="a" * 64)
+        with patch.object(wallet_dialog.threading, "Thread", side_effect=RuntimeError("offline")), \
+                patch.object(wallet_dialog.messagebox, "showinfo") as info:
+            wallet_dialog.WalletCabinetDialog._show_local_transfer_receipt(ui, block, parent=ui)
+        ui.master.swarm_p2p.broadcast_block.assert_not_called()
+        ui._refresh_live_views.assert_called_once_with(force=True)
+        info.assert_called_once()
+        receipt = info.call_args.args[1]
+        self.assertIn(block.block_hash, receipt)
+        self.assertIn("Network finality not verified", receipt)
+        self.assertIn("Do not resend the payment", receipt)
+
     def test_striping_preserves_semantic_tags(self):
         tags = {"a": ("sender", "tx_in"), "b": ("recipient", "tx_out", "crypto_even")}
         tree = Mock()
@@ -300,7 +315,8 @@ class OwnerOperationDialogTests(unittest.TestCase):
                 ("transfer", self.chain.transfer, {"recipient": "fixture", "amount": 2})):
             self.ask_owner_credentials.return_value = (self.revision, self.digest, self.phrase)
             self.assertIs(self.invoke(operation, **params), method.return_value)
-            method.assert_called_once_with(**params, totp_code="123456",
+            extra = {"owner_treasury": True} if operation == "transfer" else {}
+            method.assert_called_once_with(**params, **extra, totp_code="123456",
                 encrypted_owner=(self.revision, self.digest, self.phrase))
 
     def test_explicit_legacy_choice_does_not_prompt_for_owner_phrase(self):
@@ -444,6 +460,12 @@ class WalletWindowAuthorizationTests(unittest.TestCase):
         self.assertTrue(self.authorize())
         self.assertEqual(self.ask.call_count, 2)
 
+    def test_cached_login_is_invalidated_by_binding_change(self):
+        self.assertTrue(self.authorize())
+        self.chain.get_onchain_2fa_commitment.return_value = "new-binding"
+        self.assertTrue(self.authorize())
+        self.assertEqual(self.ask.call_count, 2)
+
     def test_encrypted_mode_does_not_reuse_cached_login(self):
         self.chain._encrypted_wallet_mode = True
         self.assertTrue(self.authorize())
@@ -454,6 +476,24 @@ class WalletWindowAuthorizationTests(unittest.TestCase):
         self.chain.get_2fa_settings.return_value = {"auto_lock_minutes": 0}
         self.assertTrue(self.authorize())
         self.ask.assert_called_once()
+
+    def test_personal_cabinet_opt_out_clears_cached_authentication(self):
+        self.assertTrue(self.authorize())
+        self.assertTrue(wallet_dialog.authorize_wallet_window(
+            self.parent, self.chain, "Test", skip_cabinet_lock=True))
+        self.assertEqual(self.parent._chpok_2fa_verified_until, 0.0)
+        self.ask.assert_called_once()
+        self.assertTrue(self.authorize())
+        self.assertEqual(self.ask.call_count, 2)
+
+    def test_explicit_device_cabinet_preference_invalidates_cached_confirmation(self):
+        self.parent._chpok_2fa_verified_until = float("inf")
+        self.chain.has_recoverable_2fa_secret.return_value = False
+        self.assertTrue(wallet_dialog.authorize_wallet_window(
+            self.parent, self.chain, "Test", skip_cabinet_lock=True))
+        self.ask.assert_not_called()
+        self.assertEqual(self.parent._chpok_2fa_verified_until, 0.0)
+        self.assertFalse(self.authorize())
 
     def test_ledger_binding_requires_authentication_even_if_local_flag_missing(self):
         self.chain.is_2fa_confirmed.return_value = False
@@ -634,27 +674,97 @@ class OwnerActivationDialogTests(MemberActivationDialogTests):
 
 
 class IndependentChainStatusTests(unittest.TestCase):
+    def make_ui(self, main_window, health):
+        ui = SimpleNamespace(swarm_node=None, _chain_session_unavailable=True,
+                             _chain_supervisor=Mock(), _ui_call=Mock(),
+                             _timer_alive=lambda: True)
+        ui._chain_supervisor.snapshot.return_value = health
+        ui._chain_financial_view = main_window.BlackChpokIDE._chain_financial_view.__get__(ui)
+        ui._open_chain_account = main_window.BlackChpokIDE._open_chain_account.__get__(ui)
+        return ui
+
     def test_wallet_button_does_not_open_second_chain_when_server_owns_it(self):
-        from blackchpok_ide import main_window, chain_client
-        ui = SimpleNamespace(swarm_node=None, _chain_session_unavailable=True)
+        from blackchpok_ide import main_window, chain_control
         health = {"status": "RUNNING", "mode": "LOCAL_RELAY", "authenticated": False,
                   "audit": {"status": "PASS", "code": "OK", "block_count": 5}}
-        with patch.object(chain_client, "read_chain_health", return_value=health), patch.object(
-                main_window, "messagebox") as messages, patch.object(
-                wallet_dialog, "WalletCabinetDialog") as dialog:
-            main_window.BlackChpokIDE.open_wallet_cabinet(ui)
-            messages.showinfo.assert_called_once()
-            dialog.assert_not_called()
-
-    def test_wallet_button_reports_unavailable_server_without_creating_wallet(self):
-        from blackchpok_ide import main_window, chain_client
-        ui = SimpleNamespace(swarm_node=None, _chain_session_unavailable=True)
-        with patch.object(chain_client, "read_chain_health", return_value={"status": "UNAVAILABLE"}), patch.object(
+        ui = self.make_ui(main_window, health)
+        with patch.object(chain_control, "secure_status") as network, patch.object(
                 main_window, "messagebox") as messages, patch.object(
                 wallet_dialog, "WalletCabinetDialog") as dialog:
             main_window.BlackChpokIDE.open_wallet_cabinet(ui)
             messages.showwarning.assert_called_once()
+            network.assert_not_called()
             dialog.assert_not_called()
+
+    def test_wallet_button_reports_unavailable_server_without_creating_wallet(self):
+        from blackchpok_ide import main_window, chain_control
+        ui = self.make_ui(main_window, {"status": "UNAVAILABLE"})
+        with patch.object(chain_control, "secure_status") as network, patch.object(
+                main_window, "messagebox") as messages, patch.object(
+                wallet_dialog, "WalletCabinetDialog") as dialog:
+            main_window.BlackChpokIDE.open_wallet_cabinet(ui)
+            messages.showwarning.assert_called_once()
+            network.assert_not_called()
+            dialog.assert_not_called()
+
+    def test_owned_wallet_dispatches_only_authenticated_account_request(self):
+        from blackchpok_ide import main_window, chain_control
+        health = dict(status="RUNNING", mode="LOCAL_RELAY", authenticated=True, owned=True,
+                      audit=dict(status="PASS", code="OK", block_count=1))
+        ui = self.make_ui(main_window, health)
+        ui._chain_supervisor.port = 39930
+        ui._ui_call = lambda callback, *args: callback(*args)
+        with patch.object(chain_control, "secure_status", return_value={
+                "status": "ACCOUNT_UI_QUEUED", "authenticated": True}) as network, patch.object(
+                main_window, "threading") as threads, patch.object(
+                main_window, "messagebox") as messages, patch.object(
+                wallet_dialog, "WalletCabinetDialog") as dialog:
+            threads.Thread.side_effect = lambda **kw: SimpleNamespace(start=kw["target"])
+            main_window.BlackChpokIDE.open_wallet_cabinet(ui)
+            network.assert_called_once_with(39930, account_view="wallet")
+            messages.showwarning.assert_not_called()
+            dialog.assert_not_called()
+            self.assertFalse(ui._chain_account_pending)
+
+    def test_owned_financial_cabinet_dispatches_only_explicit_read_only_choice(self):
+        from blackchpok_ide import main_window, chain_control
+        finance=dict(wallet="chpok1"+"a"*38,height=1,tip="b"*64,
+            local_balance_atomic=1,finality_verified=False,available_atomic=None,
+            reserved_atomic=None,spent_ai_atomic=None,earned_ai_atomic=None,
+            refunded_atomic=None,pending_atomic=None)
+        health=dict(status="RUNNING",mode="LOCAL_RELAY",authenticated=True,owned=True,
+                    audit=dict(status="PASS",code="OK",block_count=1),financial=finance)
+        ui=self.make_ui(main_window,health)
+        ui._request_member_transfer_quote=Mock()
+        ui._reconcile_member_review_quote=Mock()
+        with patch.object(chain_control,"secure_status") as network, patch.object(
+                main_window,"messagebox") as messages, patch.object(wallet_dialog,"WalletCabinetDialog") as dialog:
+            for choice in (None,True,False):
+                messages.askyesnocancel.return_value=choice
+                main_window.BlackChpokIDE._show_chain_finance(ui)
+            ui._request_member_transfer_quote.assert_called_once_with()
+            ui._reconcile_member_review_quote.assert_called_once_with()
+            network.assert_not_called()
+            dialog.assert_not_called()
+
+    def test_missing_chain_never_opens_local_wallet(self):
+        from blackchpok_ide import main_window
+        ui=SimpleNamespace(swarm_node=None)
+        with patch.object(main_window,"messagebox") as messages, patch.object(
+                wallet_dialog,"WalletCabinetDialog") as dialog:
+            main_window.BlackChpokIDE.open_wallet_cabinet(ui)
+            messages.showwarning.assert_called_once()
+            dialog.assert_not_called()
+
+
+class QRLayoutTests(unittest.TestCase):
+    def test_qr_modules_never_clip_even_for_large_matrix(self):
+        for modules in (29, 57, 185):
+            cell, pixels = wallet_dialog._qr_layout(modules)
+            self.assertGreaterEqual(cell, 3)
+            self.assertEqual(pixels, cell * modules)
+        with self.assertRaises(ValueError):
+            wallet_dialog._qr_layout(0)
 
 
 class AuthenticatorKeypadTests(unittest.TestCase):

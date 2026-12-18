@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-10/14/15 reject expired or clock-rollback verification and stop work beyond evidence lifetime.
 """Contract-bound verifier adapter for controlled testnet runners.
 
 A registered check is trusted local code; never import or execute a command
@@ -102,8 +104,13 @@ def verify_piece(manifest, plan, *, attempt, inputs, body, worker_key,
     evidence_until = min(now+300,manifest.deadline)
     outcomes = []
     blocked = False
+    last_observed = now
     for gate in plan.gates:
-        if blocked or stop() or int(clock())>=manifest.deadline:
+        gate_start = integer(int(clock()),0,2**63-1)
+        if gate_start < last_observed:
+            return None
+        last_observed = gate_start
+        if blocked or stop() or gate_start>=evidence_until:
             status = "UNKNOWN"
         else:
             check = registry.get(gate.implementation)
@@ -112,8 +119,13 @@ def verify_piece(manifest, plan, *, attempt, inputs, body, worker_key,
             else:
                 try:
                     result = check(subject,stop)
+                    checked_at = integer(int(clock()),0,2**63-1)
+                    if checked_at < last_observed:
+                        return None
+                    last_observed = checked_at
+                    if checked_at >= evidence_until:
+                        return None
                     if type(result) is GateVerdict:
-                        checked_at = integer(int(clock()),0,2**63-1)
                         status = result.status if checked_at<result.expires_at else "UNKNOWN"
                         if status=="PASS":
                             evidence_until = min(evidence_until,result.expires_at)
@@ -130,7 +142,7 @@ def verify_piece(manifest, plan, *, attempt, inputs, body, worker_key,
         outcomes.append((gate.name,status))
         blocked = blocked or status!="PASS"
     now = integer(int(clock()),0,2**63-1)
-    if stop() or now>=evidence_until:
+    if stop() or now<last_observed or now>=evidence_until:
         return None
     evidence = Evidence(manifest.digest,plan.subject,attempt,artifact,
                         inputs,plan.environment,verifier,tuple(outcomes),

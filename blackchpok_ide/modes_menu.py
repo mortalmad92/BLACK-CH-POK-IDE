@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 retain current mode highlight and refresh reused menu rows; cancel stale placement.
 """Спливне меню режимів роботи агента.
 
 Компактна картка під кнопкою режиму в заголовку сесії:
@@ -36,6 +38,8 @@ class ModeMenu(tk.Toplevel):
         self.current = modes.normalise(current)
         self._rows: list[tk.Frame] = []
         self._anchor: Optional[tk.Misc] = None
+        self._placement=None
+        self.bind("<Escape>",lambda _e:self.close())
         self.withdraw()
         self.overrideredirect(True)
         widgets.register_popover(self)
@@ -55,13 +59,20 @@ class ModeMenu(tk.Toplevel):
         host.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 4))
         host.columnconfigure(0, weight=1)
 
-        for mode in modes.MODES:
-            self._row(host, mode)
+        self._host=host
+        self._refresh_rows()
 
         footer = tk.Label(body, text="режим змінює дозволи й ліміт кроків агента",
                           bg=theme.BG_ELEVATED, fg=theme.FG_FAINT, font=theme.font(7),
                           anchor="w")
         footer.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
+
+    def _refresh_rows(self):
+        for row in self._rows:
+            row.destroy()
+        self._rows.clear()
+        for mode in modes.MODES:
+            self._row(self._host,mode)
 
     def _row(self, host: tk.Misc, mode: modes.AgentMode) -> None:
         active = mode.key == self.current
@@ -85,11 +96,10 @@ class ModeMenu(tk.Toplevel):
                         wraplength=330)
         hint.grid(row=1, column=1, sticky="ew", pady=(0, 6))
 
-        if active:
-            tk.Label(row, text="✓", bg=bg, fg=theme.ACCENT,
-                     font=theme.font(9)).grid(row=0, column=2, padx=(4, 10))
-
-        labels = (icon, title, hint)
+        check=tk.Label(row,text="✓" if active else "",bg=bg,fg=theme.ACCENT,font=theme.font(9))
+        check.grid(row=0,column=2,padx=(4,10))
+        row._normal_colour=bg
+        labels=(icon,title,hint,check)
         for widget in (row, *labels):
             widget.bind("<Enter>", lambda _e, r=row, ls=labels: self._hover(r, ls, True))
             widget.bind("<Leave>", lambda _e, r=row, ls=labels: self._hover(r, ls, False))
@@ -97,7 +107,7 @@ class ModeMenu(tk.Toplevel):
         self._rows.append(row)
 
     def _hover(self, row: tk.Frame, labels, enter: bool) -> None:
-        colour = theme.BG_HOVER if enter else theme.BG_ELEVATED
+        colour=theme.BG_HOVER if enter else row._normal_colour
         try:
             row.configure(bg=colour)
             for label in labels:
@@ -106,19 +116,25 @@ class ModeMenu(tk.Toplevel):
             pass
 
     def _pick(self, key: str) -> None:
-        self.current = modes.normalise(key)
-        if self.on_pick is not None:
-            self.on_pick(self.current)
-        self.close()
+        selected=modes.normalise(key)
+        try:
+            if self.on_pick is not None:
+                self.on_pick(selected)
+            self.current=selected
+        finally:
+            self.close()
 
     # ── геометрія ──────────────────────────────────────────────────────────
     def show_below(self, widget: tk.Misc) -> None:
         self._anchor = widget
         try:
+            self._refresh_rows()
             self.deiconify()
             self.update_idletasks()
             self._place()
-            self.after_idle(self._place)
+            if self._placement is not None:
+                self.after_cancel(self._placement)
+            self._placement=self.after_idle(self._place)
             try:
                 self.attributes("-topmost", True)
             except tk.TclError:
@@ -129,12 +145,13 @@ class ModeMenu(tk.Toplevel):
 
     def _place(self) -> None:
         """Розмір і позиція під якорем, гарантовано в межах екрана."""
-        anchor = self._anchor
-        if anchor is None or not anchor.winfo_exists():
-            return
+        self._placement=None
+        anchor=self._anchor
         try:
+            if anchor is None or not anchor.winfo_exists() or not self.winfo_viewable():
+                return
             self.update_idletasks()
-            width = 420
+            width=min(420,max(1,self.winfo_screenwidth()-16))
             height = max(140, self.winfo_reqheight())
             x = anchor.winfo_rootx()
             y = anchor.winfo_rooty() + anchor.winfo_height() + 6
@@ -160,6 +177,10 @@ class ModeMenu(tk.Toplevel):
 
     def close(self) -> None:
         try:
+            if self._placement is not None:
+                self.after_cancel(self._placement)
+                self._placement=None
+            self._anchor=None
             self.withdraw()
         except tk.TclError:
             pass

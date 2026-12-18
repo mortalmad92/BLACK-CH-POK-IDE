@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-19 bounded PNG decode and all-asset preflight pinned to approved delivery; portable path alias rejection.
 """Bounded static PNG artifacts for multimodal review/testnet.
 
 Cheap container checks are not a decoder or proof of image quality.
@@ -85,13 +87,18 @@ def _validate_png_pixels(body, expected):
             if kind == b"IDAT":
                 if stream.eof:
                     raise ValueError("Unexpected data after PNG zlib stream")
-                pixels = stream.decompress(memoryview(body)[offset+8:offset+8+length],
-                                           limit-total+1)
-                if len(pixels) > limit-total or stream.unconsumed_tail or stream.unused_data:
-                    raise ValueError("PNG decoded byte budget or stream boundary exceeded")
-                if any(value > 4 for value in pixels[(-total) % stride::stride]):
-                    raise ValueError("Invalid PNG scanline filter")
-                total += len(pixels)
+                remaining=memoryview(body)[offset+8:offset+8+length]
+                while remaining:
+                    pixels=stream.decompress(remaining,min(256*1024,limit-total+1))
+                    if len(pixels)>limit-total or stream.unused_data:
+                        raise ValueError("PNG decoded byte budget or stream boundary exceeded")
+                    if any(value>4 for value in pixels[(-total)%stride::stride]):
+                        raise ValueError("Invalid PNG scanline filter")
+                    total+=len(pixels)
+                    tail=stream.unconsumed_tail
+                    if tail and not pixels and len(tail)==len(remaining):
+                        raise ValueError("PNG decoder made no progress")
+                    remaining=tail
             offset += length+12
     except zlib.error as exc:
         raise ValueError("Invalid PNG zlib stream") from exc
@@ -136,6 +143,29 @@ class Asset:
             raise ValueError("Only explicit PNG asset paths are supported")
 
 
+def _portable_asset_paths(paths):
+    """Reject case aliases at any path component and file/directory overlaps."""
+    if type(paths) not in (tuple,list,set,frozenset) or not 1<=len(paths)<=4:
+        raise ValueError("Invalid asset path collection")
+    checked=tuple(safe_relative_path(path) for path in paths)
+    if len(set(checked))!=len(checked):
+        raise ValueError("Duplicate asset paths")
+    prefixes={}
+    files={path.casefold() for path in checked}
+    if len(files)!=len(checked):
+        raise ValueError("Case-aliased asset files")
+    for path in checked:
+        components=path.split("/")
+        for index in range(1,len(components)+1):
+            prefix="/".join(components[:index])
+            folded=prefix.casefold()
+            if prefixes.setdefault(folded,prefix)!=prefix:
+                raise ValueError("Case-aliased asset directory")
+            if index<len(components) and folded in files:
+                raise ValueError("Asset file/directory overlap")
+    return frozenset(checked)
+
+
 @dataclass(frozen=True)
 class AssetDelivery:
     task: str
@@ -150,25 +180,90 @@ class AssetDelivery:
                 or sum(a.media.size for a in self.assets)>MAX_BYTES
                 or sum(a.media.width*a.media.height for a in self.assets)>MAX_PIXELS):
             raise ValueError("Invalid bounded asset delivery")
+        _portable_asset_paths(tuple(a.path for a in self.assets))
 
     @property
     def digest(self):
         return commitment("media-delivery-v1",asdict(self))
 
 
-def validate_delivery(task,delivery,*,allowed_paths,read_blob):
-    """Cheap exact structural verification; never apply files or accept payment."""
+def _delivery_scope(task,delivery,allowed_paths):
     if (type(task) is not MediaTask or task.modality not in IMAGE_OUTPUT
             or type(delivery) is not AssetDelivery or delivery.task!=task.digest
             or len(delivery.assets)!=task.output_count
             or sum(a.media.size for a in delivery.assets)>task.max_output_bytes):
-        return False
-    allowed=frozenset(safe_relative_path(p) for p in allowed_paths)
+        raise ValueError("Asset delivery differs from task")
+    allowed=_portable_asset_paths(allowed_paths)
     if {a.path for a in delivery.assets}!=allowed:
-        return False
+        raise ValueError("Asset delivery differs from approved paths")
     for asset in delivery.assets:
         if (asset.media.width,asset.media.height)!=(task.output_width,task.output_height):
+            raise ValueError("Asset geometry differs from task")
+
+
+def validate_delivery(task,delivery,*,allowed_paths,read_blob):
+    """Cheap exact structural verification; never decode, apply files or pay."""
+    try:
+        _delivery_scope(task,delivery,allowed_paths)
+        if not callable(read_blob):
             return False
-        if inspect_png(read_blob(asset.media.digest))!=asset.media:
-            return False
-    return True
+        return all(inspect_png(read_blob(asset.media.digest))==asset.media
+                   for asset in delivery.assets)
+    except (OSError,ValueError,TypeError,KeyError):
+        return False
+
+
+@dataclass(frozen=True)
+class PreparedAsset:
+    asset: Asset
+    body: bytes
+
+
+@dataclass(frozen=True)
+class AssetPreflight:
+    delivery_digest: str
+    files: tuple[PreparedAsset,...]
+
+
+def preflight_asset_delivery(task,delivery,*,expected_delivery_digest,
+                             allowed_paths,read_blob,stop=lambda:False):
+    """Trusted worker-only all-asset validation of exact approved CAS bytes.
+
+    The host supplies the independently approved digest and paths. The reader
+    must enforce bounded I/O and its own storage containment. No files are
+    written; successful output pins the immutable bytes actually decoded.
+    Cancellation returns None; invalid input raises without a partial result.
+    This is neither semantic approval, workspace apply nor spending authority.
+    """
+    digest_value(expected_delivery_digest)
+    _delivery_scope(task,delivery,allowed_paths)
+    if delivery.digest!=expected_delivery_digest:
+        raise ValueError("Asset delivery commitment mismatch")
+    if not callable(read_blob) or not callable(stop):
+        raise ValueError("Expected read-only blob reader and cancellation check")
+    prepared=[]
+    bodies={}
+    # Finish structural verification of the entire set before decoding.
+    for asset in delivery.assets:
+        if stop():
+            return None
+        digest=asset.media.digest
+        if digest not in bodies:
+            body=read_blob(digest)
+            if type(body) is not bytes or len(body)!=asset.media.size:
+                raise ValueError("Asset blob size or type mismatch")
+            bodies[digest]=body
+        body=bodies[digest]
+        if inspect_png(body)!=asset.media:
+            raise ValueError("Asset blob differs from approved descriptor")
+        prepared.append(PreparedAsset(asset,body))
+    decoded=set()
+    for item in prepared:
+        if stop():
+            return None
+        if item.asset.media not in decoded:
+            decode_png_worker(item.body,item.asset.media)
+            decoded.add(item.asset.media)
+    if stop():
+        return None
+    return AssetPreflight(expected_delivery_digest,tuple(prepared))

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-02 CHAIN-03 bounded exact wallet recovery reads, noncreating recovery CLI and selected archive recheck.
 """Offline encrypted historical recovery commands, without opening the IDE.
 
 No command activates consensus, signs transactions or writes the live ledger.
@@ -38,10 +40,8 @@ def _read_wallet(local: Path) -> dict:
                                              wallet_only=True, require_pair=True)
     # No discovery, synchronization or wallet initialization.
     path = local / "chpok_wallet.key"
-    if path.is_symlink() or not path.is_file():
-        raise OSError("Existing wallet unavailable.")
-    with path.open("rb") as stream:
-        raw = stream.read(vault._MAX_KEY_BYTES + 1)
+    from .skill_security import read_bounded_bytes
+    raw=read_bounded_bytes(path,local,limit=vault._MAX_KEY_BYTES)
     vault._validate(raw, "wallet")
     return mesh._validate_key_bytes(raw, False)
 
@@ -125,7 +125,9 @@ def main(argv=None) -> int:
     if args.mode == "extract" and args.destination is None:
         parser.error("--destination is required; extracted history is plaintext.")
     try:
-        local = mesh.default_chain_dir()
+        local=mesh.default_chain_dir(create=False)
+        if not local.is_dir():
+            raise OSError("Existing recovery directory unavailable.")
         if args.mode == "readiness":
             print(json.dumps(readiness(local), indent=2, sort_keys=True))
             return 0
@@ -166,15 +168,19 @@ def main(argv=None) -> int:
                 pin = checkpoint.load(address)
                 if pin is not None and pin["backup_id"] != args.backup_id:
                     raise PermissionError("A different backup is already selected.")
-                history.recover_backup(args.backup_id, phrase, local, cloud,
-                                       expected_receipt=receipt, repair=True)
+                history.recover_backup(args.backup_id,phrase,local,cloud,
+                                       expected_receipt=receipt,repair=True)
+                if checkpoint.load(address)!=pin or device.load_review_receipt(address)!=receipt:
+                    raise PermissionError("Recovery selection changed.")
                 result = {"status": "BACKUP_COPIES_VERIFIED", "selection_changed": False}
             elif args.mode in ("verify", "repair"):
                 raw, _, _ = checkpoint.recover_pinned(address, phrase, local, cloud,
                                                         repair=args.mode == "repair")
                 result = {"status": "BACKUP_VERIFIED", "block_count": len(ledger_disk.decode_rows(raw))}
             elif args.mode == "extract":
-                _, receipt, pin = checkpoint.recover_pinned(address, phrase, local, cloud)
+                _,receipt,pin=checkpoint.recover_pinned(address,phrase,local,cloud)
+                if checkpoint.load(address)!=pin or device.load_review_receipt(address)!=receipt:
+                    raise PermissionError("Recovery selection changed.")
                 history.extract_for_review(pin["backup_id"], phrase, local, cloud,
                     args.destination, expected_receipt=receipt, consent=True)
                 result = {"status": "PLAINTEXT_REVIEW_COPY_EXTRACTED"}

@@ -1,9 +1,12 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 SEC-01 validate project-local filesystem operations and restore nested tree selection.
 """Файлове дерево робочої теки (ліва панель сучасної IDE)."""
 
 from __future__ import annotations
 
 import logging
 import os
+import stat
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
@@ -132,27 +135,55 @@ class FileTree(ttk.Frame):
     # ── корінь ─────────────────────────────────────────────────────────────
     def set_root(self, folder: Path) -> None:
         # Приймає й рядок: теку передає палітра команд і налаштування.
-        folder = Path(folder)
-        self.root_dir = folder
+        folder=Path(folder).resolve(strict=True)
+        if not folder.is_dir():
+            raise ValueError("Workspace directory unavailable")
+        self.root_dir=folder
         self.title.configure(text=f"ПРОВІДНИК · {folder.name.upper() or folder}")
         self.refresh()
 
     def refresh(self) -> None:
-        if not self.root_dir or not self.root_dir.exists():
+        if not self.root_dir or not self.root_dir.is_dir():
+            self.tree.delete(*self.tree.get_children(""))
+            self._nodes.clear()
             return
-        selected = self.tree.selection()
+        selected=self.tree.selection()
         open_paths = [self._nodes[item] for item in selected if item in self._nodes]
         self.tree.delete(*self.tree.get_children(""))
         self._nodes.clear()
         self._insert_children("", self.root_dir)
         if open_paths:
-            for item, path in list(self._nodes.items()):
-                if path in open_paths:
-                    self.tree.selection_set(item)
-                    break
+            self.reveal(open_paths[0])
+
+    def _checked(self,path,*,allow_missing=False):
+        if self.root_dir is None:
+            raise PermissionError("Workspace unavailable")
+        root=self.root_dir
+        path=Path(path)
+        if not path.is_absolute() or not path.is_relative_to(root):
+            raise PermissionError("Path outside workspace")
+        current=root
+        for part in path.relative_to(root).parts:
+            if part in ("..","."):
+                raise PermissionError("Unsafe workspace path")
+            current=current/part
+            try:
+                info=current.lstat()
+            except FileNotFoundError:
+                if allow_missing:
+                    continue
+                raise
+            if stat.S_ISLNK(info.st_mode) or getattr(info,"st_file_attributes",0)&0x400:
+                raise PermissionError("Linked path refused")
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                raise PermissionError("Special file refused")
+        if path.resolve()!=path or not path.resolve().is_relative_to(root):
+            raise PermissionError("Workspace path changed")
+        return path
 
     def _insert_children(self, parent: str, folder: Path) -> None:
         try:
+            self._checked(folder)
             entries = sorted(
                 folder.iterdir(),
                 key=lambda p: (not p.is_dir(), p.name.lower()),
@@ -160,6 +191,10 @@ class FileTree(ttk.Frame):
         except OSError:
             return
         for entry in entries:
+            try:
+                self._checked(entry)
+            except (OSError,ValueError,RuntimeError):
+                continue
             if entry.name in SKIP_DIRS and entry.is_dir():
                 continue
             if entry.name.startswith(".") and entry.is_dir() and entry.name not in {".agents", ".cursor"}:
@@ -171,7 +206,9 @@ class FileTree(ttk.Frame):
                 self.tree.insert(item, "end", text="…", tags=("placeholder",))
 
     def _on_expand(self, _event=None) -> None:
-        item = self.tree.focus()
+        self._expand_item(self.tree.focus())
+
+    def _expand_item(self,item):
         if not item or item not in self._nodes:
             return
         path = self._nodes[item]
@@ -191,7 +228,10 @@ class FileTree(ttk.Frame):
             self.tree.item(item, open=not self.tree.item(item, "open"))
             self._on_expand()
             return
-        self.open_path(path)
+        try:
+            self.open_path(self._checked(path))
+        except (OSError,ValueError,RuntimeError):
+            self._notify("Файл недоступний у робочій теці.")
 
     def open_path(self, path: Path) -> None:
         path = Path(path)
@@ -206,7 +246,8 @@ class FileTree(ttk.Frame):
             return
         try:
             path = Path(path)
-            relative = path.resolve().relative_to(self.root_dir.resolve())
+            path=self._checked(path.absolute())
+            relative=path.relative_to(self.root_dir)
         except (ValueError, TypeError, OSError):
             return
         parent_item = ""
@@ -219,8 +260,9 @@ class FileTree(ttk.Frame):
                     found = child
                     break
             if found is None:
-                self.tree.item(parent_item, open=True)
-                self._on_expand()
+                if parent_item:
+                    self.tree.item(parent_item,open=True)
+                    self._expand_item(parent_item)
                 for child in self.tree.get_children(parent_item):
                     if self._nodes.get(child) == current:
                         found = child
@@ -231,12 +273,19 @@ class FileTree(ttk.Frame):
             self.tree.item(found, open=current.is_dir())
         if parent_item:
             self.tree.selection_set(parent_item)
+            self.tree.focus(parent_item)
             self.tree.see(parent_item)
 
     # ── дії ────────────────────────────────────────────────────────────────
     def selected_path(self) -> Optional[Path]:
         item = self.tree.focus()
-        return self._nodes.get(item) if item else None
+        path=self._nodes.get(item) if item else None
+        if path is None:
+            return None
+        try:
+            return self._checked(path)
+        except (OSError,ValueError,RuntimeError):
+            return None
 
     def _open_selected(self) -> None:
         path = self.selected_path()
@@ -272,20 +321,24 @@ class FileTree(ttk.Frame):
         name = simpledialog.askstring("Створити", label, parent=self)
         if not name:
             return
-        target = folder / name.strip().replace("\\", "/")
         try:
-            if kind == "dir" or name.endswith("/"):
-                target.mkdir(parents=True, exist_ok=True)
+            clean=name.strip().replace("\\","/")
+            if not clean or ":" in clean or clean.startswith("/") or any(p in (".","..") for p in clean.split("/")):
+                raise ValueError("Invalid relative name")
+            target=self._checked(folder/clean,allow_missing=True)
+            if kind=="dir" or name.endswith("/"):
+                target.mkdir(parents=True,exist_ok=False)
             else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if not target.exists():
-                    target.write_text("", encoding="utf-8")
+                target.parent.mkdir(parents=True,exist_ok=True)
+                self._checked(target.parent)
+                with target.open("x",encoding="utf-8"):
+                    pass
             self.refresh()
             self.reveal(target)
             if target.is_file():
                 self.on_open(target)
             self._notify(f"Створено: {target.name}")
-        except OSError as exc:
+        except (OSError,ValueError,RuntimeError) as exc:
             self._notify(f"Не вдалось створити: {exc}")
 
     def _rename_selected(self) -> None:
@@ -298,10 +351,17 @@ class FileTree(ttk.Frame):
         if not new_name or new_name == path.name:
             return
         try:
-            path.rename(path.parent / new_name)
+            new_name=new_name.strip()
+            if not new_name or new_name in (".","..") or any(c in new_name for c in ("/","\\",":")):
+                raise ValueError("Invalid file name")
+            self._checked(path)
+            target=self._checked(path.parent/new_name,allow_missing=True)
+            if target.exists() or target.is_symlink():
+                raise FileExistsError("Destination exists")
+            path.rename(target)
             self.refresh()
             self._notify(f"Перейменовано: {new_name}")
-        except OSError as exc:
+        except (OSError,ValueError,RuntimeError) as exc:
             self._notify(f"Не вдалось перейменувати: {exc}")
 
     def _delete_selected(self) -> None:
@@ -310,9 +370,16 @@ class FileTree(ttk.Frame):
         path = self.selected_path()
         if not path:
             return
+        try:
+            before=self._checked(path).lstat()
+        except (OSError,ValueError,RuntimeError):
+            return
         if not messagebox.askyesno("Видалити", f"Видалити «{path.name}»?\n\nЦе незворотно.", parent=self):
             return
         try:
+            current=self._checked(path).lstat()
+            if (before.st_dev,before.st_ino,before.st_mode)!=(current.st_dev,current.st_ino,current.st_mode):
+                raise PermissionError("File changed after confirmation")
             if path.is_dir():
                 import shutil
 
@@ -321,15 +388,21 @@ class FileTree(ttk.Frame):
                 path.unlink()
             self.refresh()
             self._notify(f"Видалено: {path.name}")
-        except OSError as exc:
+        except (OSError,ValueError,RuntimeError) as exc:
             self._notify(f"Не вдалось видалити: {exc}")
 
     def _on_context(self, event) -> None:
         item = self.tree.identify_row(event.y)
-        if item:
-            self.tree.selection_set(item)
-            self.tree.focus(item)
-        self.menu.tk_popup(event.x_root, event.y_root)
+        if not item or item not in self._nodes:
+            return
+        self.tree.selection_set(item)
+        self.tree.focus(item)
+        if self.selected_path() is None:
+            return
+        try:
+            self.menu.tk_popup(event.x_root,event.y_root)
+        finally:
+            self.menu.grab_release()
 
     def _notify(self, message: str) -> None:
         if self.on_status:

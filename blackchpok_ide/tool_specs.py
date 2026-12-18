@@ -248,6 +248,47 @@ _NOTES: dict[str, dict[str, Any]] = {
         "failure_modes": ("змін немає → порожній diff, це нормально",),
         "example": {},
     },
+    "git_branches": {
+        "purpose": "локальні та кешовані remote refs; порівняння двох гілок",
+        "category": "exec", "risk": RISK_READ_ONLY,
+        "side_effects": "немає; не оновлює віддалені refs",
+        "failure_modes": ("використовуй точні refs з переліку",),
+        "example": {"base": "refs/heads/main", "target": "refs/heads/dev"},
+    },
+    "git_prepare_commit": {
+        "purpose": "підготувати точний план коміту вибраних файлів без Git-запису",
+        "category": "exec", "risk": RISK_READ_ONLY, "parallel_safe": False,
+        "side_effects": "немає; лише Git metadata і обмежені вихідні файли",
+        "timeout": 90.0, "retries": 0,
+        "example": {"branch": "refs/heads/main", "expected_head": "<exact SHA>",
+                    "files": [{"path": "calc.py", "sha256": "<exact SHA-256>"}]},
+    },
+    "git_create_commit": {
+        "purpose": "створити перевірений Git commit object без переміщення гілки",
+        "category": "exec", "risk": RISK_LOCAL, "parallel_safe": False,
+        "side_effects": "локальні Git objects; без змін HEAD, індексу чи публікації",
+        "timeout": 180.0, "retries": 0,
+    },
+    "github_publish_candidate": {
+        "purpose": "публікувати перевірений кандидат GitHub з атомарною перевіркою HEAD",
+        "category": "exec", "risk": RISK_EXTERNAL, "parallel_safe": False,
+        "side_effects": "один новий коміт у наявній явно дозволеній гілці GitHub",
+        "timeout": 180.0, "retries": 0,
+    },
+    "github_review": {
+        "purpose": "перевірити актуальний SHA гілки й статуси GitHub Actions дозволеного origin",
+        "category": "exec", "risk": RISK_READ_ONLY, "parallel_safe": False,
+        "side_effects": "HTTPS GET лише до дозволеного GitHub repository",
+        "timeout": 45.0, "retries": 0,
+        "example": {"branch": "main"},
+    },
+    "git_read_revision": {
+        "purpose": "прочитати обмежений фрагмент файлу з точної Git-ревізії",
+        "category": "exec", "risk": RISK_READ_ONLY,
+        "side_effects": "немає; лише локальні об'єкти Git",
+        "failure_modes": ("зміна ревізії → онови git_branches",),
+        "example": {"ref": "refs/heads/main", "path": "README.md"},
+    },
     "git_remote_info": {
         "purpose": "стан репозиторію й адреса GitHub (для питання користувачу)",
         "category": "exec", "risk": RISK_READ_ONLY,
@@ -290,6 +331,13 @@ _NOTES: dict[str, dict[str, Any]] = {
         "failure_modes": ("непідтримуваний формат або відсутній Node.js → перевірка недоступна",),
         "example": {"path": "calc.py"},
     },
+    "isolated_python_tests": {
+        "purpose": "ізольований unittest вибраного знімка Python-файлів",
+        "category": "exec", "risk": RISK_READ_ONLY, "parallel_safe": False,
+        "side_effects": "тимчасовий контейнер; без змін робочої теки",
+        "timeout": 90.0, "retries": 0,
+        "example": {"files": ["calc.py", "test_calc.py"], "test_file": "test_calc.py"},
+    },
     "self_diagnose": {
         "purpose": ("перевірити саму IDE: файли стану, синтаксис власних "
                     "модулів, робочу теку, реєстр інструментів"),
@@ -306,6 +354,12 @@ _NOTES: dict[str, dict[str, Any]] = {
         "failure_modes": ("правка не компілюється → файл лишається як був",),
         "timeout": 120.0,
         "example": {},
+    },
+    "install_managed_library": {
+        "purpose": "Stage an approved pinned library and verify its supported isolated smoke scope",
+        "category": "exec", "risk": RISK_EXTERNAL, "parallel_safe": False,
+        "side_effects": "download, isolated local files and approved fixed smoke; no host or project activation",
+        "timeout": 180.0, "retries": 0, "example": {"name": "packaging"},
     },
     "search_web": {
         "purpose": "пошук в інтернеті: ціни, новини, версії, документація",

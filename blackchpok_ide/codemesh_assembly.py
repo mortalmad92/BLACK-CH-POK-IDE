@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-11/14 reject portable reserved aliases and NUL-bearing text during assembly.
 """Deterministic scoped byte-edit assembly for a single immutable file snapshot.
 
 Transport chunks and semantic pieces are separate: this module only combines
@@ -28,6 +30,7 @@ def safe_relative_path(value):
     for component in components:
         if (not _COMPONENT.fullmatch(component) or component in (".", "..")
                 or component.endswith((" ", ".")) or _DEVICE.fullmatch(component)
+                or _DEVICE.fullmatch(component.split(".",1)[0].rstrip(" "))
                 or component.casefold() in (".git", ".env", ".ssh")):
             raise ValueError("Unsafe or unsupported path")
     if PurePosixPath(value).is_absolute():
@@ -74,6 +77,8 @@ def assemble_file(path, base, edits, *, allowed_pieces):
     allowed = frozenset(identifier(piece) for piece in allowed_pieces)
     base_hash = sha256(base).hexdigest()
     base.decode("utf-8", errors="strict")
+    if b"\0" in base:
+        raise ValueError("Binary base is not a text snapshot")
     for edit in edits:
         if (type(edit) is not ByteEdit or edit.piece_id not in allowed
                 or edit.path != path or edit.base_digest != base_hash
@@ -84,6 +89,8 @@ def assemble_file(path, base, edits, *, allowed_pieces):
         if base[edit.start:edit.end] == edit.replacement:
             raise ValueError("No-op edit")
         edit.replacement.decode("utf-8", errors="strict")
+        if b"\0" in edit.replacement:
+            raise ValueError("Binary replacement is not a text edit")
         # UTF-8 continuation bytes cannot begin a valid semantic boundary.
         for offset in (edit.start, edit.end):
             if offset < len(base) and base[offset] & 0xC0 == 0x80:

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-11/14 bounded delivery preparation, exact recovery commitments and read-only interrupted-delivery classification.
 """Contract-scoped multi-file assembly for remote staging (review/testnet).
 
 This module processes text snapshots, not a live user workspace. It creates
@@ -58,6 +60,8 @@ class ScopeContract:
                 raise ValueError("Ambiguous path or file base")
         if len(files)>MAX_FILES:
             raise ValueError("Too many scoped files")
+        if _aliased_paths({path for path,_ in files.values()}):
+            raise ValueError("Aliased or conflicting scoped paths")
 
     @cached_property
     def digest(self):
@@ -78,6 +82,8 @@ def decode_edits(piece,raw):
         if (type(item) is not dict or set(item)!={"path","base_digest","start",
                                                  "end","preimage_digest","replacement"}):
             raise ValueError("Unexpected edit shape")
+        if type(item["replacement"]) is not str:
+            raise ValueError("Invalid replacement encoding")
         replacement = base64.b64decode(item["replacement"],validate=True)
         if base64.b64encode(replacement).decode("ascii")!=item["replacement"]:
             raise ValueError("Noncanonical replacement")
@@ -125,7 +131,7 @@ class DeliveryManifest:
 
 
 def prepare_delivery(manifest, contract, *, piece_root, pieces, read_base, emit):
-    """Assemble remotely one file at a time; emit to a private staging CAS.
+    """Assemble a bounded complete delivery before emitting to private staging CAS.
 
     pieces must be the trusted journal's accepted piece bytes. The supplied
     piece_root is the journal's verified root, not a remote self-claim.
@@ -139,7 +145,8 @@ def prepare_delivery(manifest, contract, *, piece_root, pieces, read_base, emit)
         raise PermissionError("Scope contract mismatch")
     digest_value(piece_root)
     expected = {p.piece_id for p in manifest.pieces}
-    if set(pieces)!=expected or {s.piece for s in contract.scopes}!=expected:
+    if (not isinstance(pieces,Mapping) or len(pieces)!=len(expected)
+            or set(pieces)!=expected or {s.piece for s in contract.scopes}!=expected):
         raise ValueError("Missing or unexpected pieces/scopes")
     scopes = {}
     for scope in contract.scopes:
@@ -148,6 +155,8 @@ def prepare_delivery(manifest, contract, *, piece_root, pieces, read_base, emit)
     total_patch = 0
     for spec in manifest.pieces:
         raw = pieces[spec.piece_id]
+        if type(raw) is not bytes:
+            raise ValueError("Invalid accepted patch bytes")
         total_patch += len(raw)
         if len(raw)>spec.max_bytes or total_patch>MAX_DELIVERY:
             raise ValueError("Patch budget exceeded")
@@ -159,6 +168,7 @@ def prepare_delivery(manifest, contract, *, piece_root, pieces, read_base, emit)
             if len(by_path[edit.path])>MAX_EDITS:
                 raise ValueError("Per-file edit budget exceeded")
     files = []
+    prepared = []
     total = 0
     for path,edits in sorted(by_path.items()):
         base = read_base(path)
@@ -169,9 +179,14 @@ def prepare_delivery(manifest, contract, *, piece_root, pieces, read_base, emit)
         total += changed.size
         if total>MAX_DELIVERY:
             raise ValueError("Delivery byte budget exceeded")
-        emit(after,result)
+        prepared.append((after,result))
         files.append(changed)
-    return DeliveryManifest(manifest.digest,manifest.base_digest,piece_root,tuple(files))
+    delivery = DeliveryManifest(manifest.digest,manifest.base_digest,piece_root,tuple(files))
+    # No staging callback until every edit, base snapshot and manifest is valid.
+    # The caller still owns cleanup if the storage callback itself fails.
+    for after,result in prepared:
+        emit(after,result)
+    return delivery
 
 
 def group_delivery_digest(delivery, final_tree_digest):
@@ -357,3 +372,207 @@ def preflight_delivery(delivery, *, expected_delivery_digest, allowed_paths,
 
     return DeliveryPreflight(delivery.digest, () if conflicts else tuple(ready),
                              tuple(conflicts))
+
+
+
+def revalidate_preflight(delivery, preflight, *, expected_delivery_digest,
+                         allowed_paths, read_current, editor_states):
+    """Recheck an earlier complete preflight without re-reading mutable CAS.
+
+    The trusted apply controller must invoke this under its own workspace and
+    editor mutation fence immediately before journal preparation. It must not
+    write on a conflict. This helper does not acquire that fence, create a
+    journal, apply files, grant settlement, or authorize the delivery.
+    """
+    if type(delivery) is not DeliveryManifest or type(preflight) is not DeliveryPreflight:
+        raise ValueError("Expected immutable delivery and preflight")
+    digest_value(expected_delivery_digest)
+    if (delivery.digest!=expected_delivery_digest
+            or preflight.delivery_digest!=expected_delivery_digest or not preflight.ok
+            or type(preflight.files) is not tuple
+            or any(type(item) is not PreflightFile for item in preflight.files)
+            or tuple(item.entry for item in preflight.files)!=delivery.files):
+        return DeliveryPreflight(delivery.digest,(),
+                                 (DeliveryConflict(None,"preflight_mismatch"),))
+    pinned={}
+    previous={}
+    for item in preflight.files:
+        if (type(item.editor) is not EditorFileState or type(item.staged_body) is not bytes
+                or len(item.staged_body)!=item.entry.size
+                or sha256(item.staged_body).hexdigest()!=item.entry.after):
+            return DeliveryPreflight(delivery.digest,(),
+                                     (DeliveryConflict(item.entry.path,"preflight_invalid"),))
+        pinned[item.entry.after]=item.staged_body
+        previous[item.entry.path]=item.editor
+    checked=preflight_delivery(delivery,expected_delivery_digest=expected_delivery_digest,
+        allowed_paths=allowed_paths,read_current=read_current,editor_states=editor_states,
+        read_staged=pinned.get)
+    if not checked.ok:
+        return checked
+    conflicts=tuple(DeliveryConflict(item.entry.path,"editor_revision_changed")
+                    for item in checked.files if previous[item.entry.path]!=item.editor)
+    if conflicts:
+        return DeliveryPreflight(delivery.digest,(),conflicts)
+    return checked
+
+
+@dataclass(frozen=True)
+class RecoveryFile:
+    entry: ChangedFile
+    before_size: int
+
+    def __post_init__(self):
+        if type(self.entry) is not ChangedFile:
+            raise ValueError("Expected exact delivery entry")
+        integer(self.before_size,0,MAX_FILE_BYTES)
+
+
+@dataclass(frozen=True)
+class DeliveryRecovery:
+    """Local recovery commitment; contains no code or external authorization."""
+    workspace: str
+    delivery: str
+    files: tuple[RecoveryFile,...]
+
+    def __post_init__(self):
+        digest_value(self.workspace)
+        digest_value(self.delivery)
+        if (type(self.files) is not tuple or not 1<=len(self.files)<=MAX_FILES
+                or any(type(item) is not RecoveryFile for item in self.files)
+                or tuple(sorted(self.files,key=lambda item:item.entry.path))!=self.files
+                or len({item.entry.path for item in self.files})!=len(self.files)
+                or _aliased_paths({item.entry.path for item in self.files})
+                or sum(item.before_size for item in self.files)>MAX_DELIVERY
+                or sum(item.entry.size for item in self.files)>MAX_DELIVERY):
+            raise ValueError("Invalid bounded recovery collection")
+
+    @cached_property
+    def digest(self):
+        return commitment("delivery-recovery-v1",asdict(self))
+
+
+@dataclass(frozen=True)
+class RecoveryObservation:
+    path: str
+    disk: str
+    editor: str
+
+
+@dataclass(frozen=True)
+class RecoveryAssessment:
+    state: str
+    files: tuple[RecoveryObservation,...]
+    # No assessment itself authorizes replay, rollback or settlement.
+
+
+def prepare_recovery(delivery,preflight,*,workspace,expected_delivery_digest,
+                     allowed_paths,read_current,editor_states,save_blob,read_blob):
+    """Capture exact preimages and postimages in trusted private durable storage.
+
+    Called under the host mutation fence before any workspace writes. The
+    storage adapter must durably save exact bytes by digest, outside the
+    workspace, with appropriate access control. It must accept empty blobs.
+    Verify readback of all blobs, then return a record for the host to persist
+    durably before applying anything. No workspace write or automatic replay.
+    """
+    digest_value(workspace)
+    if not callable(save_blob) or not callable(read_blob):
+        raise ValueError("Expected trusted recovery storage")
+    originals={}
+    original_total=0
+    def capture(path):
+        nonlocal original_total
+        body=read_current(path)
+        if type(body) is bytes and len(body)<=MAX_FILE_BYTES:
+            original_total+=len(body)
+            if original_total>MAX_DELIVERY:
+                raise OSError("Recovery preimage byte budget exceeded")
+            originals[path]=body
+        return body
+    checked=revalidate_preflight(delivery,preflight,
+        expected_delivery_digest=expected_delivery_digest,allowed_paths=allowed_paths,
+        read_current=capture,editor_states=editor_states)
+    if not checked.ok:
+        raise PermissionError("Delivery changed before recovery preparation")
+    record=DeliveryRecovery(workspace,delivery.digest,
+        tuple(RecoveryFile(item.entry,len(originals[item.entry.path])) for item in checked.files))
+    blobs={}
+    for item in checked.files:
+        blobs[item.entry.before]=originals[item.entry.path]
+        blobs[item.entry.after]=item.staged_body
+    for digest,body in blobs.items():
+        save_blob(digest,body)
+    for digest,body in blobs.items():
+        stored=read_blob(digest)
+        if type(stored) is not bytes or stored!=body:
+            raise OSError("Recovery blob readback mismatch")
+    return record
+
+
+def assess_recovery(delivery,record,*,workspace,expected_recovery_digest,
+                    expected_delivery_digest,allowed_paths,read_current,
+                    editor_states,read_blob):
+    """Read-only classification of an interrupted delivery; never retry writes.
+
+    Expected commitments and workspace identity come from the trusted local
+    recovery journal, not a remote sender or the record being checked.
+    Both original and staged bytes must still exist and match. A mixed state
+    is not an error by itself; unknown bytes or editor state require review.
+    The host must recheck under its mutation fence before any manual action.
+    """
+    for value in (workspace,expected_recovery_digest,expected_delivery_digest):
+        digest_value(value)
+    if (type(delivery) is not DeliveryManifest or type(record) is not DeliveryRecovery
+            or record.workspace!=workspace or record.delivery!=delivery.digest
+            or delivery.digest!=expected_delivery_digest or record.digest!=expected_recovery_digest
+            or tuple(item.entry for item in record.files)!=delivery.files):
+        raise PermissionError("Recovery identity mismatch")
+    if type(allowed_paths) not in (tuple,list,set,frozenset) or len(allowed_paths)>MAX_FILES:
+        raise ValueError("Invalid approved recovery paths")
+    allowed=frozenset(safe_relative_path(path) for path in allowed_paths)
+    targets={item.entry.path for item in record.files}
+    if len(allowed)!=len(allowed_paths) or not targets.issubset(allowed) or _aliased_paths(allowed|targets):
+        raise PermissionError("Recovery path scope mismatch")
+    if not isinstance(editor_states,Mapping):
+        raise ValueError("Expected explicit editor state mapping")
+    editors={path:editor_states.get(path) for path in targets}
+    observations=[]
+    for item in record.files:
+        entry=item.entry
+        for digest,size in ((entry.before,item.before_size),(entry.after,entry.size)):
+            try:
+                body=read_blob(digest)
+            except OSError:
+                body=None
+            if type(body) is not bytes or len(body)!=size or sha256(body).hexdigest()!=digest:
+                return RecoveryAssessment("recovery_storage_invalid",())
+        try:
+            current=read_current(entry.path)
+        except OSError:
+            current=None
+        if type(current) is not bytes or len(current)>MAX_FILE_BYTES:
+            disk="unavailable"
+            current_digest=None
+        else:
+            current_digest=sha256(current).hexdigest()
+            disk=("before" if current_digest==entry.before and len(current)==item.before_size else
+                  "after" if current_digest==entry.after and len(current)==entry.size else "conflict")
+        editor=editors[entry.path]
+        if type(editor) is not EditorFileState:
+            editor_status="unknown"
+        elif editor.dirty:
+            editor_status="dirty"
+        elif editor.opened and (disk not in ("before","after") or editor.buffer_digest!=current_digest):
+            editor_status="stale"
+        else:
+            editor_status="clean"
+        observations.append(RecoveryObservation(entry.path,disk,editor_status))
+    if any(item.disk not in ("before","after") or item.editor!="clean" for item in observations):
+        state="manual_review"
+    elif all(item.disk=="before" for item in observations):
+        state="all_before"
+    elif all(item.disk=="after" for item in observations):
+        state="all_after"
+    else:
+        state="mixed"
+    return RecoveryAssessment(state,tuple(observations))

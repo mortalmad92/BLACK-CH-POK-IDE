@@ -1,0 +1,391 @@
+"""Revision-bound, byte-preserving point edits shared by coding routes.
+
+No filesystem access or model inference. Unchanged bytes are copied verbatim.
+Offsets are computed by the host, never guessed by the language model.
+"""
+from __future__ import annotations
+
+from hashlib import sha256
+import re
+
+MAX_FILE = 8 * 1024 * 1024
+MAX_REPLACEMENT = 256 * 1024
+MAX_FRAGMENT = 32 * 1024
+BOM = b"\xef\xbb\xbf"
+_EOL = re.compile(rb"\r\n|\r|\n")
+
+
+def digest(data: bytes) -> str:
+    return sha256(data).hexdigest()
+
+
+def text_bytes(data: bytes, *, limit=MAX_FILE) -> bytes:
+    if type(data) is not bytes or len(data) > limit or b"\0" in data:
+        raise ValueError("Invalid bounded text bytes")
+    data.decode("utf-8", errors="strict")
+    return data
+
+
+def _lines(base: bytes):
+    text_bytes(base)
+    start = len(BOM) if base.startswith(BOM) else 0
+    for match in _EOL.finditer(base, start):
+        yield start, match.start(), match.end()
+        start = match.end()
+    if start < len(base):
+        yield start, len(base), len(base)
+
+
+def _range(base, start, end):
+    if (type(start) is not int or type(end) is not int
+            or not 1 <= start <= end):
+        raise ValueError("Invalid line range")
+    left = None
+    for number, (a, b, c) in enumerate(_lines(base), 1):
+        if number == start:
+            left = a
+        if number == end:
+            return left, b, c
+    raise ValueError("Line range outside current revision")
+
+
+def line_span(base: bytes, start: int, end: int):
+    """Absolute byte range, including the selected lines' own terminators."""
+    left, _, right = _range(base, start, end)
+    return left, right
+
+
+def _replacement(value: str) -> bytes:
+    if type(value) is not str:
+        raise ValueError("Expected replacement text")
+    return text_bytes(value.encode("utf-8"), limit=MAX_REPLACEMENT)
+
+
+def _line_style(base: bytes, left: int, right: int) -> bytes:
+    """Use the affected line's terminator, or the last preceding terminator."""
+    match = _EOL.search(base, left, right) or _EOL.search(base, right)
+    if match:
+        return match.group()
+    pos = max(base.rfind(b"\r", 0, left), base.rfind(b"\n", 0, left))
+    if pos < 0:
+        return b"\n"
+    if base[pos:pos+1] == b"\n" and pos > 0 and base[pos-1:pos] == b"\r":
+        return b"\r\n"
+    return base[pos:pos+1]
+
+
+def line_change(base: bytes, start: int, end: int, new_string: str):
+    """Compute one edit, preserving BOM and untouched mixed line endings."""
+    left, last_body, right = _range(base, start, end)
+    raw = _replacement(new_string)
+    old_tail = base[last_body:right]
+    style = _line_style(base, left, right)
+    if raw:
+        lines = _EOL.split(raw)
+        if _EOL.search(raw) and lines[-1] == b"":
+            lines.pop()
+        raw = style.join(lines) + old_tail
+    # Newline conversion and preservation of the old tail may expand a
+    # valid input beyond the actual patch limit. Reject before publication.
+    text_bytes(raw, limit=MAX_REPLACEMENT)
+    if len(base) - (right - left) + len(raw) > MAX_FILE:
+        raise ValueError("Edited file exceeds size limit")
+    return left, right, raw
+
+
+def exact_changes(base: bytes, old_string: str, new_string: str, *, replace_all=False):
+    """Exact text matching, allowing only equivalent newline encodings."""
+    text_bytes(base)
+    old = _replacement(old_string)
+    new = _replacement(new_string)
+    if not old or type(replace_all) is not bool:
+        raise ValueError("A nonempty exact preimage is required")
+    pattern = rb"(?:\r\n|\r(?!\n)|(?<!\r)\n)".join(re.escape(part) for part in _EOL.split(old))
+    offset = len(BOM) if base.startswith(BOM) else 0
+    matches = []
+    for match in re.compile(pattern).finditer(base, offset):
+        matches.append(match)
+        if len(matches) > 256 or (len(matches) > 1 and not replace_all):
+            raise ValueError("Ambiguous or excessive matches; narrow the fragment")
+    if not matches:
+        raise ValueError("Exact preimage not found; read the current fragment")
+    changes = []
+    projected_size = len(base)
+    for match in matches:
+        replacement = new
+        if _EOL.search(new):
+            style = _line_style(base, match.start(), match.end())
+            replacement = _EOL.sub(lambda _: style, new)
+        text_bytes(replacement, limit=MAX_REPLACEMENT)
+        projected_size += len(replacement) - (match.end() - match.start())
+        if projected_size > MAX_FILE:
+            raise ValueError("Edited file exceeds size limit")
+        changes.append((match.start(), match.end(), replacement))
+    return tuple(changes)
+
+
+def append_text(base: bytes, value: str) -> bytes:
+    """Append without changing any original byte, including mixed line endings."""
+    text_bytes(base)
+    raw = _replacement(value)
+    if not raw.strip():
+        raise ValueError("Empty append")
+    # Only the final existing terminator determines append style. Avoid
+    # allocating a match object for every line of a large file.
+    style = _line_style(base, len(base), len(base))
+    raw = _EOL.sub(lambda _: style, raw)
+    # Bound the normalized payload; implicit separators are included in the
+    # final file limit, not the caller's payload limit.
+    text_bytes(raw, limit=MAX_REPLACEMENT)
+    separator = style if base not in (b"", BOM) and not base.endswith((b"\r", b"\n")) else b""
+    tail = b"" if raw.endswith(style) else style
+    if len(base) + len(separator) + len(raw) + len(tail) > MAX_FILE:
+        raise ValueError("Edited file exceeds size limit")
+    return text_bytes(b"".join((base, separator, raw, tail)))
+
+
+def apply_changes(base: bytes, changes) -> bytes:
+    text_bytes(base)
+    if not changes or len(changes) > 256:
+        raise ValueError("Invalid edit count")
+    cursor = 0
+    projected_size = len(base)
+    verified = []
+    for start, end, replacement in changes:
+        if (type(start) is not int or type(end) is not int
+                or not cursor <= start < end <= len(base)):
+            raise ValueError("Invalid or overlapping edit")
+        if base.startswith(BOM) and start < len(BOM):
+            raise ValueError("Cannot change the file BOM")
+        for offset in (start, end):
+            if offset < len(base) and base[offset] & 0xc0 == 0x80:
+                raise ValueError("Edit splits UTF-8 character")
+            if 0 < offset < len(base) and base[offset-1:offset+1] == b"\r\n":
+                raise ValueError("Edit splits CRLF terminator")
+        text_bytes(replacement, limit=MAX_REPLACEMENT)
+        projected_size += len(replacement) - (end - start)
+        verified.append((start, end, replacement))
+        cursor = end
+    # Check the final bound before allocating any unchanged byte slices.
+    if projected_size > MAX_FILE:
+        raise ValueError("Edited file exceeds size limit")
+    cursor = 0
+    chunks = []
+    for start, end, replacement in verified:
+        chunks.extend((base[cursor:start], replacement))
+        cursor = end
+    chunks.append(base[cursor:])
+    return text_bytes(b"".join(chunks))
+
+
+# Explicit development-only candidate. The default production implementation
+# remains Python. Do not infer trust from a DLL's existence or a local hash.
+# The caller must already trust the exact locally built artifact.
+_python_line_span = line_span
+_python_line_change = line_change
+_python_exact_changes = exact_changes
+_python_append_text = append_text
+_python_apply_changes = apply_changes
+_rust_candidate = None
+
+
+def runtime_backend():
+    return "rust" if _rust_candidate is not None else "python"
+
+
+def enable_rust_candidate(path, expected_sha256):
+    """Select a trusted local development artifact before starting any tasks.
+
+    No auto-discovery or loading from user data/PATH. The digest checks file
+    identity, not publisher trust. This is not a production artifact installer.
+    Do not call concurrently with edits; selection is process-lifetime.
+    """
+    import ctypes
+    import hashlib
+    from pathlib import Path
+
+    global _rust_candidate
+    if _rust_candidate is not None:
+        raise RuntimeError("Point Edit backend already selected")
+    path = Path(path)
+    if not path.is_absolute() or path.is_symlink():
+        raise ValueError("Expected absolute trusted native artifact")
+    path = path.resolve(strict=True)
+    if not path.is_file() or not isinstance(expected_sha256, str):
+        raise ValueError("Invalid native artifact")
+    with path.open("rb") as source:
+        actual = hashlib.file_digest(source, "sha256").hexdigest()
+    if actual != expected_sha256:
+        raise ValueError("Point Edit artifact digest mismatch")
+    library = ctypes.CDLL(str(path))
+    version = library.chpok_point_edit_abi
+    version.argtypes = []
+    version.restype = ctypes.c_uint32
+    if version() != 1:
+        raise RuntimeError("Incompatible Point Edit ABI")
+    call = library.chpok_point_edit_v1
+    call.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t,
+                     ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+    call.restype = ctypes.c_ssize_t
+    # Retain the library for the process lifetime. Validate a real call before
+    # reporting selected Rust; failure leaves the original backend selected.
+    candidate = (library, call)
+    if _native_call(candidate, 1, b"x\r\n", b"\x01\0\0\0" * 2, 128) != b"\0\0\0\0\x03\0\0\0":
+        raise RuntimeError("Point Edit ABI smoke mismatch")
+    _rust_candidate = candidate
+
+
+def _native_call(candidate, op, base, payload, capacity):
+    import ctypes
+    output = ctypes.create_string_buffer(capacity)
+    size = candidate[1](op, base, len(base), payload, len(payload), output, capacity)
+    if not 1 <= size <= capacity:
+        raise RuntimeError("Point Edit native ABI failure")
+    tag = output[0]
+    if tag not in (b"\0", b"\x01"):
+        raise RuntimeError("Point Edit native response tag mismatch")
+    response = ctypes.string_at(ctypes.addressof(output) + 1, size - 1)
+    if tag == b"\x01":
+        raise ValueError(response.decode("utf-8", "strict"))
+    return response
+
+
+def _native_number(value):
+    return value.to_bytes(4, "little")
+
+
+def _native_blob(raw):
+    return _native_number(len(raw)) + raw
+
+
+def _native_range(start, end):
+    if type(start) is not int or type(end) is not int or not 1 <= start <= end:
+        raise ValueError("Invalid line range")
+    if end > MAX_FILE:
+        raise ValueError("Line range outside current revision")
+    return _native_number(start) + _native_number(end)
+
+
+def _native_read_change(raw, offset=0):
+    import struct
+    if len(raw) - offset < 12:
+        raise RuntimeError("Truncated native edit")
+    start, end, size = struct.unpack_from("<III", raw, offset)
+    offset += 12
+    if size > MAX_REPLACEMENT or size > len(raw) - offset:
+        raise RuntimeError("Invalid native edit length")
+    return (start, end, raw[offset:offset + size]), offset + size
+
+
+def line_span(base, start, end):
+    candidate = _rust_candidate
+    if candidate is None:
+        return _python_line_span(base, start, end)
+    import struct
+    request = _native_range(start, end)
+    text_bytes(base)
+    response = _native_call(candidate, 1, base, request, 128)
+    if len(response) != 8:
+        raise RuntimeError("Invalid native span")
+    left, right = struct.unpack("<II", response)
+    if not 0 <= left < right <= len(base):
+        raise RuntimeError("Invalid native span bounds")
+    return left, right
+
+
+def line_change(base, start, end, new_string):
+    candidate = _rust_candidate
+    if candidate is None:
+        return _python_line_change(base, start, end, new_string)
+    request = _native_range(start, end)
+    text_bytes(base)
+    raw = _replacement(new_string)
+    request += _native_blob(raw)
+    capacity = max(128, min(MAX_REPLACEMENT, 2 * len(raw) + 2) + 13)
+    response = _native_call(candidate, 2, base, request, capacity)
+    edit, offset = _native_read_change(response)
+    if offset != len(response) or not 0 <= edit[0] < edit[1] <= len(base):
+        raise RuntimeError("Invalid native line edit")
+    return edit
+
+
+def exact_changes(base, old_string, new_string, *, replace_all=False):
+    candidate = _rust_candidate
+    if candidate is None:
+        return _python_exact_changes(base, old_string, new_string, replace_all=replace_all)
+    text_bytes(base)
+    old, new = _replacement(old_string), _replacement(new_string)
+    if not old or type(replace_all) is not bool:
+        raise ValueError("A nonempty exact preimage is required")
+    request = bytes([replace_all]) + _native_blob(old) + _native_blob(new)
+    # Replacements can expand to at most twice their UTF-8 byte length.
+    # Successful output has at most MAX_FILE replacement bytes in total.
+    count_bound = 256 if replace_all else 1
+    capacity = max(128, min(MAX_FILE, count_bound * min(MAX_REPLACEMENT, 2 * len(new)))
+                   + count_bound * 12 + 5)
+    response = _native_call(candidate, 3, base, request, capacity)
+    if len(response) < 4:
+        raise RuntimeError("Truncated native edit list")
+    count = int.from_bytes(response[:4], "little")
+    if not 1 <= count <= 256 or (count > 1 and not replace_all):
+        raise RuntimeError("Invalid native edit count")
+    offset, cursor, changes = 4, 0, []
+    for _ in range(count):
+        edit, offset = _native_read_change(response, offset)
+        if not cursor <= edit[0] < edit[1] <= len(base):
+            raise RuntimeError("Invalid native edit bounds")
+        cursor = edit[1]
+        changes.append(edit)
+    if offset != len(response):
+        raise RuntimeError("Unexpected native edit data")
+    return tuple(changes)
+
+
+def append_text(base, value):
+    candidate = _rust_candidate
+    if candidate is None:
+        return _python_append_text(base, value)
+    text_bytes(base)
+    raw = _replacement(value)
+    request = _native_blob(raw)
+    capacity = max(128, min(MAX_FILE, len(base) + 2 * len(raw) + 4) + 1)
+    response = _native_call(candidate, 4, base, request, capacity)
+    if not response.startswith(base):
+        raise RuntimeError("Native append changed original bytes")
+    return text_bytes(response)
+
+
+def apply_changes(base, changes):
+    candidate = _rust_candidate
+    if candidate is None:
+        return _python_apply_changes(base, changes)
+    text_bytes(base)
+    if not changes or len(changes) > 256:
+        raise ValueError("Invalid edit count")
+    # Bound the wire payload before allocating it. Preserve the Python
+    # preflight contract; the native core independently checks offsets.
+    cursor, size, validated = 0, len(base), []
+    for start, end, replacement in changes:
+        if (type(start) is not int or type(end) is not int
+                or not cursor <= start < end <= len(base)):
+            raise ValueError("Invalid or overlapping edit")
+        if base.startswith(BOM) and start < len(BOM):
+            raise ValueError("Cannot change the file BOM")
+        for offset in (start, end):
+            if offset < len(base) and base[offset] & 0xc0 == 0x80:
+                raise ValueError("Edit splits UTF-8 character")
+            if 0 < offset < len(base) and base[offset-1:offset+1] == b"\r\n":
+                raise ValueError("Edit splits CRLF terminator")
+        text_bytes(replacement, limit=MAX_REPLACEMENT)
+        size += len(replacement) - (end - start)
+        cursor = end
+        validated.append((start, end, replacement))
+    if size > MAX_FILE:
+        raise ValueError("Edited file exceeds size limit")
+    request = _native_number(len(validated)) + b"".join(
+        _native_number(a) + _native_number(b) + _native_blob(raw)
+        for a, b, raw in validated)
+    response = _native_call(candidate, 5, base, request, max(128, size + 1))
+    if len(response) != size:
+        raise RuntimeError("Native edit size mismatch")
+    return text_bytes(response)

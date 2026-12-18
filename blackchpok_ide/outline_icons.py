@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 bound icon raster allocation and explicitly release supersampled raster.
 """Original outline icons on a normalized 24-unit grid.
 
 Pillow rasterizes the paths at high resolution; no downloaded fonts or assets,
@@ -99,7 +101,9 @@ def _draw_brand_orbits(draw, point, scale, color):
 
 def render_icon(name: str, color: str, size: int) -> Image.Image:
     """Render a transparent, antialiased icon at any supported display size."""
-    size = max(8, int(size))
+    if type(size) is not int or not 1<=size<=256:
+        raise ValueError("Icon size outside supported range")
+    size=max(8,size)
     side = size * 4
     factor = side / 24
     stroke = max(1, round(1.7 * factor))
@@ -127,4 +131,7 @@ def render_icon(name: str, color: str, size: int) -> Image.Image:
                                        outline=color, width=stroke)
             elif op == "a":
                 draw.arc(box, coords[4], coords[5], fill=color, width=stroke)
-    return image.resize((size, size), Image.Resampling.LANCZOS)
+    try:
+        return image.resize((size,size),Image.Resampling.LANCZOS)
+    finally:
+        image.close()

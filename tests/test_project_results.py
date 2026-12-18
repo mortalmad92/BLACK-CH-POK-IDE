@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02 align failure preservation fixture with operation dispatch identity and check missing context cannot close task.
+# Remaining: remaining project result tests not reviewed; full suite execution deferred.
 """Actual local file results, durable queue metadata and scoped runner events."""
 from dataclasses import replace
 import os
@@ -106,20 +109,22 @@ class ProjectResultTests(unittest.TestCase):
         panel.show_history([])
         callbacks = Queue()
         host = SimpleNamespace(
-            chat_store=store, chat=panel, workspace=self.workspace,
+            chat_store=store, chat=panel, settings=SimpleNamespace(workspace=self.workspace),
             agent=SimpleNamespace(busy=False, _project_turn_id=self.runner._project_turn_id,
                                   _project_chat_id=chat.id),
             file_tree=Mock(), chat_list=Mock(), task_queue=Mock(), tabs=Mock(), app=Mock(),
             _ui_call=lambda f, *args: callbacks.put(lambda: f(*args)),
-            _apply_workspace=lambda path: setattr(host, "workspace", path),
+            _apply_workspace=lambda path: setattr(host.settings, "workspace", path),
             _autonomous_other_project=Mock(return_value=False), open_path=Mock(),
             _load_chat_context=Mock(), _save_chat_context=Mock(), _close_project_gate=Mock(),
             _hide_welcome=Mock(), _sync_chat_title=Mock(), _sync_chat_model=Mock(),
             _sync_chat_queue=Mock(), set_status=Mock(), _remember_layout=Mock(),
+            _computer_session=Mock(),
         )
         for name in ("open_chat", "_active_chat_id", "_present_project_result",
                      "_restore_chat_project_result", "_project_result_scope_current",
-                     "_refresh_project_results", "_project_result_action", "on_close"):
+                     "_refresh_project_results", "_project_result_action", "on_close",
+                     "_revoke_computer"):
             setattr(host, name, getattr(BlackChpokIDE, name).__get__(host))
         return host, callbacks
 
@@ -140,6 +145,7 @@ class ProjectResultTests(unittest.TestCase):
         self.assertNotIn("unchanged fixture", store.path.read_text(encoding="utf-8"))
         other = store.create(workspace=str(self.root))
         host.open_chat(other.id)
+        host._computer_session.stop.assert_called_once_with()
         self.assertFalse(host.chat._project_result_rows)
         host.open_chat(owner.id)
         self.assertTrue(all(row.status == "unavailable" for row in host.chat._project_result_rows))
@@ -214,7 +220,7 @@ class ProjectResultTests(unittest.TestCase):
         self.assertIsNone(other.project_result)
         host.open_chat(owner.id)
         finish = callbacks.get(timeout=3)
-        host.workspace = self.root
+        host.settings.workspace = self.root
         finish()
         self.assertEqual(host.chat._project_result_rows[0].status, "unavailable")
 
@@ -243,30 +249,31 @@ class ProjectResultTests(unittest.TestCase):
         self.write()
         owner = host.chat_store.active()
         owner.workspace = "."
-        host.workspace = Path.cwd()
-        event = dict(self.runner._emit.call_args.kwargs, workspace=str(host.workspace))
+        host.settings.workspace = Path.cwd()
+        event = dict(self.runner._emit.call_args.kwargs, workspace=str(host.settings.workspace))
         host._present_project_result(event)
         self.assertEqual(host.chat._project_result_rows[0].status, "current")
         restored = Chat.from_dict(owner.to_dict())
         self.assertEqual(restored.workspace, ".")
-        self.assertEqual(restored.project_result.workspace, str(host.workspace))
+        self.assertEqual(restored.project_result.workspace, str(host.settings.workspace))
         moved = Chat.from_dict(dict(owner.to_dict(), workspace=str(self.root)))
         self.assertIsNone(moved.project_result)
 
     def test_chat_flush_serializes_with_inflight_write_and_fences_old_timer(self):
         from blackchpok_ide.chat_store import ChatStore
+        from blackchpok_ide import durable_io
 
         store = ChatStore(self.root / "chats.json")
         in_replace, release = threading.Event(), threading.Event()
-        replace_file = os.replace
+        publish_file = durable_io.publish_staged
 
-        def publish(source, target):
+        def publish(source, target, *, replace):
             in_replace.set()
             if not release.wait(3):
                 raise OSError("timed out waiting for fixture")
-            replace_file(source, target)
+            publish_file(source,target,replace=replace)
 
-        with patch("blackchpok_ide.chat_store.os.replace", side_effect=publish) as writer:
+        with patch.object(durable_io,"publish_staged",side_effect=publish) as writer:
             owner = store.create(title="before")
             old = store._save_timer
             try:
@@ -284,6 +291,126 @@ class ProjectResultTests(unittest.TestCase):
             self.assertEqual(writer.call_count, 2)
         self.assertEqual(ChatStore(store.path).active().title, "latest")
 
+    def test_streamed_export_matches_legacy_format_and_preserves_destination_on_failure(self):
+        from blackchpok_ide.chat_store import ChatStore
+        store = ChatStore(self.root / "chats.json")
+        owner = store.create(title="stream")
+        store.append_many(owner.id, [("user", "first"), ("assistant", "second")])
+        self.assertTrue(store.flush())
+        target = self.root / "export.md"
+        expected = store.export_markdown(owner.id)
+        self.assertIn("first\n\n---\n\n", expected)
+        self.assertTrue(expected.endswith("second\n\n---\n"))
+        with patch.object(store, "export_markdown", side_effect=AssertionError("whole history copy")):
+            store.write_markdown(owner.id, target)
+        self.assertEqual(target.read_text(encoding="utf-8"), expected)
+
+        def failed(_chat_id):
+            yield "partial export"
+            raise OSError("fixture")
+        with patch.object(store, "iter_markdown", side_effect=failed):
+            with self.assertRaises(OSError):
+                store.write_markdown(owner.id, target)
+        self.assertEqual(target.read_text(encoding="utf-8"), expected)
+        self.assertEqual(list(self.root.glob(".chpok-export-*")), [])
+        original = store.path.read_bytes()
+        with self.assertRaises(OSError):
+            store.write_markdown(owner.id, store.path)
+        self.assertEqual(store.path.read_bytes(), original)
+
+    def test_history_slash_command_is_local(self):
+        from blackchpok_ide import slash_commands
+        for query in ("/history", "/історія"):
+            command, argument = slash_commands.parse(query)
+            self.assertEqual(command.name, "історія")
+            self.assertEqual(argument, "")
+
+    def test_history_pages_have_stable_cursor_on_append(self):
+        from blackchpok_ide.chat_store import ChatStore
+        store = ChatStore(self.root / "chats.json")
+        owner = store.create(title="paged")
+        store.append_many(owner.id, [("user", str(i)) for i in range(501)])
+        newest, cursor = store.history_page(owner.id, limit=10000)
+        self.assertEqual([m.text for m in newest], [str(i) for i in range(301, 501)])
+        store.append("assistant", "new")
+        earlier, cursor = store.history_page(owner.id, before=cursor, limit=200)
+        self.assertEqual([m.text for m in earlier], [str(i) for i in range(101, 301)])
+        oldest, cursor = store.history_page(owner.id, before=cursor)
+        self.assertEqual([m.text for m in oldest], [str(i) for i in range(1, 101)])
+        first, cursor = store.history_page(owner.id, before=cursor)
+        self.assertEqual([m.text for m in first], ["0"])
+        self.assertEqual(cursor, 0)
+        self.assertEqual(store.history_page(owner.id, before=0), ([], 0))
+        self.assertEqual(store.history_page("missing"), ([], 0))
+        self.assertTrue(store.flush())
+
+    def test_context_fallback_does_not_scan_cold_messages(self):
+        from blackchpok_ide.chat_store import ChatMessage
+        from blackchpok_ide.main_window import BlackChpokIDE
+
+        class GuardedList(list):
+            def __iter__(self):
+                raise AssertionError("unexpected full transcript scan")
+            def __reversed__(self):
+                for i in range(len(self) - 1, -1, -1):
+                    if i < 100:
+                        raise AssertionError("unexpected cold history scan")
+                    yield self[i]
+
+        rows = GuardedList([ChatMessage("user", str(i)) for i in range(140)])
+        rows.append(ChatMessage("tool", "not part of chat fallback"))
+        owner = SimpleNamespace(messages=rows)
+        host = SimpleNamespace(chat_store=SimpleNamespace(get=lambda _: owner))
+        result = BlackChpokIDE._context_from_messages(host, "fixture")
+        self.assertEqual([item["content"] for item in result], [str(i) for i in range(100, 140)])
+
+    def test_checkpoint_stages_trust_context_and_digest_together(self):
+        from blackchpok_ide.chat_store import ChatStore
+
+        store = ChatStore(self.root / "chats.json")
+        owner = store.create(title="checkpoint")
+        self.assertTrue(store.flush())
+        messages = [{"role": "user", "content": "original goal"},
+                    {"role": "assistant", "content": "restricted result",
+                     "tool_calls": [{"id": "fixture"}]}]
+        state = {"goal": "original goal", "guardian_reference_only": True}
+        digest = {"entries": [{"role": "user", "text": "earlier goal", "at": 1.0}]}
+        with patch.object(store, "save", wraps=store.save) as save:
+            self.assertTrue(store.store_checkpoint(owner.id, messages=messages,
+                                                  state=state, digest=digest))
+            self.assertEqual(save.call_count, 1)
+            self.assertFalse(store.store_checkpoint(owner.id, messages=messages,
+                                                   state={}, digest=None))
+            self.assertEqual(save.call_count, 1)
+        messages[1]["tool_calls"][0]["id"] = "changed"
+        self.assertTrue(store.flush())
+        restored = ChatStore(store.path)
+        self.assertEqual(restored.load_state(owner.id), state)
+        self.assertEqual(restored.load_context(owner.id)[1]["tool_calls"][0]["id"], "fixture")
+        self.assertEqual(restored.load_digest(owner.id)["entries"][0]["text"], "earlier goal")
+
+    def test_chat_flush_follows_generation_replaced_while_waiting(self):
+        from blackchpok_ide.chat_store import ChatStore
+
+        store = ChatStore(self.root / "chats.json")
+        owner = store.create(title="before")
+        first = store._save_timer
+        first.cancel()
+        write_pending = store._write_pending
+
+        def replace_generation(timer):
+            if timer is first:
+                owner.title = "latest"
+                store.save()
+                store._save_timer.cancel()
+            return write_pending(timer)
+
+        with patch.object(store, "_write_pending", side_effect=replace_generation) as writer:
+            self.assertTrue(store.flush())
+            self.assertEqual(writer.call_count, 2)
+        self.assertIs(store._saved_timer, store._save_timer)
+        self.assertEqual(ChatStore(store.path).active().title, "latest")
+
     def test_editor_veto_leaves_shutdown_retryable_without_teardown_or_prompt(self):
         from blackchpok_ide import main_window
 
@@ -295,6 +422,7 @@ class ProjectResultTests(unittest.TestCase):
             for attempt in (1, 2):
                 host.on_close()
                 self.assertFalse(host._closing)
+                self.assertEqual(host._computer_session.stop.call_count, attempt)
                 self.assertEqual(host.tabs.close_all.call_count, attempt)
                 host.tabs.close_all.assert_called_with()
                 self.assertEqual(host._save_all_silently.call_count, attempt)
@@ -312,7 +440,7 @@ class ProjectResultTests(unittest.TestCase):
         previous = store.path.read_bytes()
         self.write()
         host._present_project_result(self.runner._emit.call_args.kwargs)
-        with patch("blackchpok_ide.chat_store.os.replace", side_effect=OSError("fixture")), \
+        with patch("blackchpok_ide.chat_store.durable_io.publish_staged", side_effect=OSError("fixture")), \
                 patch.object(main_window.messagebox, "askyesno", return_value=False) as confirm, \
                 self.assertLogs("blackchpok.chats", level="WARNING"):
             for language in ("uk", "en"):
@@ -330,7 +458,9 @@ class ProjectResultTests(unittest.TestCase):
         untouched = self.root / "broken.json"
         untouched.write_bytes(b"malformed")
         with self.assertLogs("blackchpok.chats", level="WARNING"):
-            self.assertTrue(ChatStore(untouched).flush())
+            damaged=ChatStore(untouched)
+            self.assertTrue(damaged.storage_fault)
+            self.assertFalse(damaged.flush())
         self.assertEqual(untouched.read_bytes(), b"malformed")
 
     def test_wrapped_append_and_delete_record_actual_latest_result(self):
@@ -472,7 +602,9 @@ class ProjectResultTests(unittest.TestCase):
         verdict = TaskValidator(lambda: self.workspace).validate(
             task, "Created result.txt", changed=["result.txt"])
         self.assertFalse(verdict.ok)
-        self.write(runner=runner)
+        edited = runner.call_tool("edit_file", {"path":"result.txt","old_string":"old file",
+                                                "new_string":"actual local result"})
+        self.assertTrue(edited.ok, edited.output)
         self.assertTrue(TaskValidator(lambda: self.workspace).validate(task, "Done").ok)
         (self.workspace / "result.txt").write_text("newer user edit", encoding="utf-8")
         self.assertFalse(TaskValidator(lambda: self.workspace).validate(task, "Done").ok)
@@ -502,8 +634,11 @@ class ProjectResultTests(unittest.TestCase):
         task.files_changed = ["invented.py"]
         executor = QueueExecutor(queue, validator=TaskValidator(lambda: self.workspace))
         executor.current_id = task.id
-        executor.finish(False, "Could not finish", changed=["another-invented.py"])
-        self.assertEqual(task.status, FAILED)
+        executor.finish(False,"Stale completion",changed=["another-invented.py"])
+        self.assertTrue(task.active)
+        executor.finish(False,"Could not finish",changed=["another-invented.py"],
+                        operation_context=context)
+        self.assertEqual(task.status,FAILED)
         self.assertEqual(task.files_changed, ["result.txt"])
         self.assertEqual(results.parse_artifacts(task.result_files)[0].path, "result.txt")
 
@@ -564,7 +699,7 @@ class ProjectResultTests(unittest.TestCase):
     def test_static_preview_rechecks_revision_scope_and_cancel_after_start(self):
         for change in ("file", "workspace", "cancel", "exception"):
             with self.subTest(change=change):
-                artifact = self.write("index.html", "<h1>Original revision</h1>")
+                artifact = self.write(f"{change}.html", "<h1>Original revision</h1>")
                 selected = [self.workspace]
                 cancel = threading.Event()
                 controller = AppController(lambda: selected[0])

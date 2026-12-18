@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02 bounded structured step parsing including brackets inside quoted strings.
 """Розбиття великого промту на чергу задач силами локальної моделі.
 
 Ідея: користувач пише одне велике завдання («зроби онлайн-журнал з форумом,
@@ -22,6 +24,7 @@ LOG = logging.getLogger("blackchpok.planner")
 
 #: Скільки кроків вважати нормою (більше — модель занадто дробить).
 DEFAULT_MAX_STEPS = 30
+MAX_PLAN_CHARS = 256 * 1024
 #: Скільки символів вважати «великим» завданням.
 #: Калібровано на реальному брифі: справжнє ТЗ сайту — 2726 символів,
 #: 23 рядки, 16 речень. Поріг 180 не пропускає короткі доручення
@@ -62,19 +65,25 @@ def parse_steps(raw: str, *, limit: int = DEFAULT_MAX_STEPS) -> list[str]:
     Терпимо до будь-якого формату: JSON-масив, список з маркерами, нумерація
     або просто рядки. Модель не завжди слухається інструкції «лише JSON».
     """
-    text = (raw or "").strip()
+    if type(limit) is not int or not 1<=limit<=256:
+        raise ValueError("Invalid plan step limit")
+    if type(raw) is not str or len(raw)>MAX_PLAN_CHARS:
+        return []
+    text=raw.strip()
     if not text:
         return []
 
     # 1. JSON-масив десь у тексті.
-    for match in re.finditer(r"\[(?:.|\n)*?\]", text):
+    from itertools import islice
+    decoder=json.JSONDecoder()
+    for match in islice(re.finditer(r"\[",text),64):
         try:
-            data = json.loads(match.group(0))
-        except json.JSONDecodeError:
+            data,_=decoder.raw_decode(text,match.start())
+        except (ValueError,RecursionError):
             continue
-        if isinstance(data, list):
-            steps = [_clean_step(item) for item in data if isinstance(item, str)]
-            steps = [step for step in steps if step]
+        if type(data) is list and all(type(item) is str for item in data):
+            steps=[_clean_step(item) for item in data]
+            steps=[step for step in steps if step]
             if steps:
                 return steps[:limit]
 
@@ -93,6 +102,10 @@ def parse_steps(raw: str, *, limit: int = DEFAULT_MAX_STEPS) -> list[str]:
     steps = [step for step in steps if step]
     if steps:
         return steps[:limit]
+
+    # A broken structured response is not a list of executable prose steps.
+    if text.lstrip().startswith(("[","{","```json")):
+        return []
 
     # 3. Останній шанс: рядки, що схожі на дію.
     for line in text.splitlines():

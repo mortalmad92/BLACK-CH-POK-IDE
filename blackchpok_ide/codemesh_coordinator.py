@@ -1,3 +1,7 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: GPU-04/14 durable coordinator request/lease fences and cooperative cancellation.
+# Pass 94–95: retain cancellation reconciliation requests, prevent stale phase resurrection and expose pending cleanup.
+# Remaining: multi-process orchestration, exact recovery and physical remote acceptance.
 """Bounded durable orchestration for CodeMesh testnet jobs.
 
 Run tick() in a background worker. The trusted host supplies approved
@@ -9,19 +13,19 @@ from __future__ import annotations
 from dataclasses import asdict
 from hashlib import sha256
 from io import BytesIO
-import json
 import sqlite3
 from contextlib import contextmanager
 from time import time
 
 from .codemesh_client import ThinClient
-from .codemesh_execution import RemoteRequest, select_peer, plan_request
+from .codemesh_execution import ExecutionPeer, RemoteRequest, select_peer, plan_request
 from .codemesh_journal import PieceJournal
 from .codemesh_protocol import Evidence, canonical, digest_value, integer, blob_digest
-from .codemesh_wire import _strict_json
+from .codemesh_wire import _strict_json, validate_trusted_keys
 from .codemesh_transfer import MAX_BLOB
 
 from .codemesh_storage import StorageCodec
+from .scoped_code_edit import grants_from_blobs, validate_patch
 
 MAX_INPUTS = 254
 TERMINAL = frozenset(("failed","expired","canceled","deferred","acknowledged"))
@@ -54,10 +58,33 @@ def decode_evidence(raw):
     return Evidence(**data)
 
 
+def _object(raw):
+    if type(raw) is not bytes or not 1 <= len(raw) <= 262144:
+        raise ValueError("Invalid persisted coordinator payload")
+    data = _strict_json(raw)
+    if type(data) is not dict or canonical(data) != raw:
+        raise ValueError("Noncanonical persisted coordinator payload")
+    return data
+
+
 def _request(data):
+    if type(data) is not dict or type(data.get("blob_digests")) is not list:
+        raise ValueError("Invalid persisted blob references")
     data = dict(data)
     data["blob_digests"] = tuple(data["blob_digests"])
     return RemoteRequest(**data)
+
+
+def _decode_request(raw):
+    return _request(_object(raw))
+
+
+def _peer(raw):
+    data = _object(raw)
+    if type(data.get("roles")) is not list:
+        raise ValueError("Invalid persisted peer roles")
+    data["roles"] = tuple(data["roles"])
+    return ExecutionPeer(**data)
 
 
 class MeshCoordinator:
@@ -72,7 +99,8 @@ class MeshCoordinator:
     not a wallet reservation. Failed attempts never authorize payment.
     """
     def __init__(self, path, journal, *, inputs, peers, client_for,
-                 allowed_keys, environment, clock=time, storage_key=None, reputation=None):
+                 allowed_keys, environment, clock=time, storage_key=None, reputation=None,
+                 require_scoped_edits=False):
         if not isinstance(journal,PieceJournal) or journal.manifest.network!="testnet":
             raise ValueError("Only approved testnet journal supported")
         if not all(callable(x) for x in (inputs,peers,client_for,clock)):
@@ -88,14 +116,20 @@ class MeshCoordinator:
         if reputation is not None and type(reputation) is not ReputationRouter:
             raise ValueError("Expected explicit local reputation router")
         self.reputation = reputation
-        self.allowed = frozenset(digest_value(key) for key in allowed_keys)
+        if type(require_scoped_edits) is not bool:
+            raise ValueError("Explicit scoped editing policy required")
+        self.require_scoped_edits = require_scoped_edits
+        if type(allowed_keys) not in (tuple, list, set, frozenset):
+            raise ValueError("Invalid coordinator trust scope")
+        self.allowed = validate_trusted_keys(allowed_keys) if allowed_keys else frozenset()
         self.environment = digest_value(environment)
         if self.environment not in journal.environments:
             raise ValueError("Unapproved verifier environment")
         self._cursor = 0
         self._ready_cursor = 0
-        from threading import Lock
+        from threading import Event, Lock
         self._tick_lock = Lock()
+        self._cancelled = Event()
         with self._db() as db:
             self._codec.bind(db)
             db.execute("CREATE TABLE IF NOT EXISTS scope (id INTEGER PRIMARY KEY, digest TEXT NOT NULL)")
@@ -104,6 +138,8 @@ class MeshCoordinator:
             scope = commitment("coordinator-scope",[self.manifest.digest,self.environment,sorted(self.allowed)])
             if self.reputation is not None:
                 scope = commitment("coordinator-ranked-scope",[scope,self.reputation.digest])
+            if self.require_scoped_edits:
+                scope = commitment("coordinator-scoped-edits-v1", scope)
             if row is None:
                 db.execute("INSERT INTO scope VALUES (1,?)",(scope,))
             elif row[0]!=scope:
@@ -118,6 +154,7 @@ class MeshCoordinator:
     def _db(self):
         db = sqlite3.connect(self.path,timeout=2,isolation_level=None)
         try:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
             yield db
@@ -147,9 +184,13 @@ class MeshCoordinator:
 
     def _set(self,attempt,phase,*,candidate=None,verify_request=None):
         with self._db() as db:
-            db.execute("UPDATE attempts SET phase=?,candidate=?,verify_request=? WHERE attempt=?",
+            if self._cancelled.is_set():
+                return False
+            result = db.execute("""UPDATE attempts SET phase=?,candidate=?,verify_request=?
+                WHERE attempt=? AND phase IN ('code_submit','code_poll','verify_submit','verify_poll')""",
                        (phase,self._pack("candidate",attempt,candidate),
                         self._pack("verify-request",attempt,verify_request),attempt))
+            return result.rowcount == 1
 
     def _fail(self,lease,reason):
         self.journal.fail(lease["piece_id"],lease["attempt_id"],reason)
@@ -160,11 +201,25 @@ class MeshCoordinator:
         # router never falls back to advertised scores on failure.
         return observations if self.reputation is None else self.reputation.ranked(observations,role)
 
+    def _scoped_grants(self, piece, blobs):
+        grants = grants_from_blobs(blobs.values(),
+            contract_digest=self.manifest.contract_digest, piece=piece)
+        if self.require_scoped_edits and (not grants or len(grants) != len(blobs)):
+            raise PermissionError("Scoped coding requires only approved fragment envelopes")
+        return grants
+
+    def _validate_scoped_candidate(self, piece, candidate, blobs):
+        grants = self._scoped_grants(piece, blobs)
+        if grants:
+            validate_patch(candidate, grants, contract_digest=self.manifest.contract_digest,
+                           piece=piece)
+
     def _start(self,piece):
         raw = self.inputs(piece)
         if type(raw) is not tuple or len(raw)>MAX_INPUTS:
             raise ValueError("Invalid approved context")
         blobs,size = approved_bundle(raw)
+        self._scoped_grants(piece, blobs)
         observations = self.peers()
         with self._db() as db:
             remaining = self._remaining(db)
@@ -193,7 +248,7 @@ class MeshCoordinator:
             remaining_micro=remaining)
         quote = coder.max_charge_micro+verifier.max_charge_micro
         with self._db() as db:
-            if quote>self._remaining(db):
+            if self._cancelled.is_set() or quote>self._remaining(db):
                 # Lease remains fenced and will expire; no dispatch occurred.
                 return False
             db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,NULL,NULL)",
@@ -209,7 +264,7 @@ class MeshCoordinator:
                            (retained["source_attempt"],piece)).fetchone()
         if row is None:
             return False
-        coder=_request(json.loads(self._unpack("coder",retained["source_attempt"],row[0])))
+        coder=_decode_request(self._unpack("coder",retained["source_attempt"],row[0]))
         if (coder.role!="coder" or coder.manifest_digest!=self.manifest.digest
                 or coder.piece_id!=piece or coder.peer_key!=retained["worker_key"]
                 or coder.input_digest!=retained["input_digest"]
@@ -234,6 +289,7 @@ class MeshCoordinator:
             return False
         attempt=lease["attempt_id"]
         candidate=retained["body"]
+        self._validate_scoped_candidate(piece, candidate, base)
         metadata=canonical({"manifest":self.manifest.digest,"piece":piece,
             "attempt":attempt,"inputs":lease["input_digest"],"worker":coder.peer_key,
             "artifact":blob_digest(candidate),"context":list(coder.blob_digests)})
@@ -245,7 +301,7 @@ class MeshCoordinator:
             "verifier",verifier.key,verifier.environment,tuple(blobs),total,
             verifier.max_charge_micro,lease["expires_at"])
         with self._db() as db:
-            if verifier.max_charge_micro>self._remaining(db):
+            if self._cancelled.is_set() or verifier.max_charge_micro>self._remaining(db):
                 self.journal.fail(piece,attempt,"budget_changed")
                 return False
             db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,?,?)",
@@ -275,14 +331,24 @@ class MeshCoordinator:
         verifier_raw = self._unpack("verifier",attempt,verifier_raw)
         candidate = self._unpack("candidate",attempt,candidate)
         verify_raw = self._unpack("verify-request",attempt,verify_raw)
-        coder = _request(json.loads(coder_raw))
+        coder = _decode_request(coder_raw)
+        verifier = _peer(verifier_raw)
         reused=lease.get("reuse_digest")
         if reused is not None and (phase not in ("verify_submit","verify_poll")
                 or blob_digest(candidate)!=reused):
             raise ValueError("Refresh lease requires exact retained bytes")
-        if ((reused is None and coder.attempt_id!=attempt) or coder.piece_id!=piece
-                or coder.peer_key!=lease["worker_key"] or coder.input_digest!=lease["input_digest"]):
+        if (coder.manifest_digest != self.manifest.digest or coder.role != "coder"
+                or coder.peer_key not in self.allowed or coder.environment != self.environment
+                or (reused is None and (coder.attempt_id != attempt
+                                        or coder.deadline != lease["expires_at"]))
+                or coder.piece_id != piece or coder.peer_key != lease["worker_key"]
+                or coder.input_digest != lease["input_digest"]
+                or verifier.key == coder.peer_key or verifier.key not in self.allowed
+                or verifier.key not in self.journal.trusted_keys
+                or verifier.environment != self.environment or "verifier" not in verifier.roles):
             raise ValueError("Persisted request differs from live lease")
+        if stop():
+            return
         if phase=="code_submit":
             blobs,_ = approved_bundle(self.inputs(piece))
             report = self._upload_submit(coder,blobs,stop)
@@ -308,11 +374,11 @@ class MeshCoordinator:
                 self._fail(lease,"oversized_piece")
                 return
             artifact = blob_digest(candidate)
-            verifier = json.loads(verifier_raw)
             original = self.inputs(piece)
             base,_ = approved_bundle(original)
             if tuple(base)!=coder.blob_digests:
                 raise ValueError("Approved context changed")
+            self._validate_scoped_candidate(piece, candidate, base)
             metadata = canonical({"manifest":self.manifest.digest,"piece":piece,
                 "attempt":attempt,"inputs":lease["input_digest"],
                 "worker":coder.peer_key,"artifact":artifact,
@@ -321,25 +387,33 @@ class MeshCoordinator:
                 raise ValueError("Ambiguous verifier metadata reference")
             blobs,size = approved_bundle(original+(candidate,metadata))
             request = RemoteRequest(self.manifest.digest,piece,attempt,
-                lease["input_digest"],"verifier",verifier["key"],verifier["environment"],
-                tuple(blobs),size,verifier["max_charge_micro"],lease["expires_at"])
+                lease["input_digest"],"verifier",verifier.key,verifier.environment,
+                tuple(blobs),size,verifier.max_charge_micro,lease["expires_at"])
             self._set(attempt,"verify_submit",candidate=candidate,
                       verify_request=canonical(asdict(request)).decode("ascii"))
             return
         if phase not in ("verify_submit","verify_poll"):
             self._fail(lease,"unknown_phase")
             return
-        request = _request(json.loads(verify_raw))
-        if (request.attempt_id!=attempt or request.piece_id!=piece
-                or request.input_digest!=lease["input_digest"]
-                or request.peer_key==coder.peer_key
-                or request.peer_key!=json.loads(verifier_raw)["key"]):
+        request = _decode_request(verify_raw)
+        if (request.manifest_digest != self.manifest.digest or request.role != "verifier"
+                or request.deadline != lease["expires_at"]
+                or request.attempt_id != attempt or request.piece_id != piece
+                or request.input_digest != lease["input_digest"]
+                or request.peer_key != verifier.key or request.environment != verifier.environment
+                or request.charge_cap_micro != verifier.max_charge_micro):
             raise ValueError("Verifier request mismatch")
+        # Revalidate the exact immutable grant and patch on recovery too.
+        original = self.inputs(piece)
+        base,_ = approved_bundle(original)
+        if tuple(base) != coder.blob_digests:
+            raise ValueError("Approved context changed")
+        self._validate_scoped_candidate(piece, candidate, base)
         if phase=="verify_submit":
             metadata = canonical({"manifest":self.manifest.digest,"piece":piece,
                 "attempt":attempt,"inputs":lease["input_digest"],"worker":coder.peer_key,
                 "artifact":blob_digest(candidate),"context":list(coder.blob_digests)})
-            blobs,_ = approved_bundle(self.inputs(piece)+(candidate,metadata))
+            blobs,_ = approved_bundle(original+(candidate,metadata))
             report = self._upload_submit(request,blobs,stop)
             if report is None:
                 return
@@ -358,7 +432,11 @@ class MeshCoordinator:
         raw = client.result(request.digest,should_stop=stop)
         if raw is None:
             return
+        if stop():
+            return
         evidence = decode_evidence(raw)
+        if stop():
+            return
         if evidence.verifier_key!=request.peer_key or not self.journal.accept(
                 piece,attempt,candidate,evidence):
             self._fail(lease,"quality_rejected")
@@ -369,14 +447,21 @@ class MeshCoordinator:
         """Advance at most one logical action. Never run on the UI thread."""
         if not self._tick_lock.acquire(blocking=False):
             return "busy"
+        original_stop = stop
+        def stop():
+            return self._cancelled.is_set() or original_stop()
         try:
+            if self.journal.is_canceled():
+                self._cancelled.set()
+                return "paused"
             if stop() or int(self.clock())>=self.manifest.deadline:
                 return "paused"
             leases = self.journal.active_leases()
             live = {lease["attempt_id"] for lease in leases}
             with self._db() as db:
-                rows = db.execute("SELECT attempt FROM attempts WHERE phase NOT IN ('verified','failed','stale')").fetchall()
-                db.executemany("UPDATE attempts SET phase='stale',candidate=NULL,verify_request=NULL WHERE attempt=?",
+                rows = db.execute("SELECT attempt FROM attempts WHERE phase NOT IN ('verified','failed','stale','cancel_pending')").fetchall()
+                db.executemany("""UPDATE attempts SET phase='stale',candidate=NULL,verify_request=NULL
+                    WHERE attempt=? AND phase IN ('code_submit','code_poll','verify_submit','verify_poll')""",
                                [(key,) for (key,) in rows if key not in live])
             ready = self.journal.ready(limit=16)
             if ready:
@@ -410,31 +495,41 @@ class MeshCoordinator:
             self._tick_lock.release()
 
     def cancel(self):
-        """Persist cancellation first; try to stop only known live remote jobs.
+        """Persist local denial first; retain uncertain remote cleanup requests.
 
-        Failed network cancellation leaves leases subject to expiry; local
-        acceptance is already blocked, and no payment can be authorized.
+        A failed or expired remote reply does not prove the backend stopped.
+        Retry only cancellation of already-known exact request identities.
         """
-        leases = self.journal.active_leases()
+        self._cancelled.set()
         self.journal.cancel()
-        pending = []
         with self._db() as db:
-            for lease in leases:
-                row = db.execute("SELECT phase,coder,verify_request FROM attempts WHERE attempt=?",
-                                 (lease["attempt_id"],)).fetchone()
-                if row is not None:
-                    phase,coder,verifier = row
-                    attempt = lease["attempt_id"]
-                    pending.append(self._unpack("verify-request",attempt,verifier)
-                        if phase.startswith("verify_") and verifier else self._unpack("coder",attempt,coder))
-            db.execute("UPDATE attempts SET phase='stale',candidate=NULL,verify_request=NULL WHERE phase NOT IN ('verified','failed','stale')")
+            rows = db.execute("""SELECT attempt,phase,coder,verify_request FROM attempts
+                WHERE phase IN ('code_submit','code_poll','verify_submit','verify_poll','cancel_pending')""").fetchall()
+            db.execute("""UPDATE attempts SET phase='cancel_pending',candidate=NULL
+                WHERE phase IN ('code_submit','code_poll','verify_submit','verify_poll')""")
         unconfirmed = 0
-        for raw in pending:
+        for attempt, phase, coder, verifier in rows:
             try:
-                request = _request(json.loads(raw))
+                is_verify = phase.startswith("verify_") or (phase == "cancel_pending" and verifier is not None)
+                label = "verify-request" if is_verify else "coder"
+                raw = self._unpack(label, attempt, verifier if is_verify else coder)
+                request = _decode_request(raw)
+                if (request.manifest_digest != self.manifest.digest
+                        or request.peer_key not in self.allowed
+                        or request.attempt_id != attempt
+                        or request.role != ("verifier" if is_verify else "coder")):
+                    raise PermissionError("Cancellation request scope mismatch")
                 report = self.client_for(request).cancel(request.digest)
-                if report.get("state") not in TERMINAL and report.get("state")!="completed":
+                # Only explicit cleanup acknowledgment settles this control
+                # message; it is never proof that the backend has stopped.
+                if (report.get("job") != request.digest
+                        or report.get("payment_authorized") is not False
+                        or report.get("state") not in ("acknowledged","canceled")):
                     unconfirmed += 1
+                    continue
+                with self._db() as db:
+                    db.execute("""UPDATE attempts SET phase='stale',verify_request=NULL
+                        WHERE attempt=? AND phase='cancel_pending'""", (attempt,))
             except Exception:
                 unconfirmed += 1
         return unconfirmed
@@ -443,5 +538,10 @@ class MeshCoordinator:
         report = self.journal.progress()
         with self._db() as db:
             report["quote_remaining_micro"] = self._remaining(db)
+            if report["canceled"]:
+                report["remote_cancel_unconfirmed"] = db.execute(
+                    "SELECT COUNT(*) FROM attempts WHERE phase IN "
+                    "('code_submit','code_poll','verify_submit','verify_poll','cancel_pending')"
+                ).fetchone()[0]
         report["spend_authorized"] = False
         return report

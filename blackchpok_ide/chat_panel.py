@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05/06 attachment composer admission, bypass text-only planning, restore pending chips on done.
+# Remaining: full UI lifecycle, hot-queue ownership, physical Tk acceptance and large chat rendering.
 """Права панель агента: стрічка повідомлень, виклики інструментів, композер.
 
 Повідомлення малюються картками в прокручуваному полотні — так само, як у
@@ -7,6 +10,8 @@
 
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Sequence
 import difflib
 import logging
 import queue
@@ -23,11 +28,12 @@ from . import (autonomy, command_menu, deep_mode, deep_view, effort, markdown_vi
                message_parts, model_menu, permissions, planner, safe,
                slash_commands, stage_strip, stats_bar, task_plan, theme, thumbs,
                voice, voice_panel, widgets, work_log)
-from .agent import AgentEvent, AgentRunner
+from .agent import AgentEvent, AgentRunner, TURN_DISPLAY_EVENTS
 from .agent_tools import ToolRegistry
 from .config import Settings
-from . import i18n, icons, file_evidence
-from .chat_activity_view import project_activity, result_group
+from . import i18n, icons, file_evidence, response_engine
+from .chat_activity_view import (activity_from_meta, activity_to_meta,
+                                 project_activity, result_group)
 from .chat_activity_ribbon import ActivityRibbon
 from . import project_results
 from .project_results_view import ProjectResultsView
@@ -79,6 +85,11 @@ SETTLE_SCROLL_TRIES = 3
 #: Без межі випадкові натискання Enter накопичували б десятки задач, і
 #: агент працював би годинами, витрачаючи токени на те, що вже неактуальне.
 HOT_QUEUE_LIMIT = 8
+
+
+class _FollowUps(list[str]):
+    """Each chat and workspace owns its own pause state."""
+    paused = False
 
 
 class Transcript:
@@ -391,6 +402,59 @@ class _QueueStrip(tk.Frame):
             self._rows.append(row)
 
 
+# Only preference flags; never put permission/security controls in this strip.
+QUICK_AGENT_FLAGS = (
+    ("memory_participates", "chat.quick_memory", "settings.memory_participation"),
+    ("memory_dream", "chat.quick_dream", "settings.memory_dream"),
+    ("memory_dream_web", "chat.quick_online", "settings.memory_dream_web"),
+    ("self_learning", "chat.quick_learning", "chat.quick_learning_tip"),
+    ("long_chat", "chat.quick_history", "settings.long_chat"),
+)
+
+
+class _QuickToggle(tk.Frame):
+    """Compact keyboard-operable switch with explicit ON/OFF state."""
+
+    def __init__(self, master, label_key, tip_key, command):
+        super().__init__(master, bg=theme.BG_ALT, cursor="hand2", takefocus=True,
+                         bd=0, highlightthickness=1, highlightbackground=theme.BG_ALT,
+                         highlightcolor=theme.ACCENT)
+        self.label_key = label_key
+        self.command = command
+        self.track = tk.Canvas(self, width=30, height=16, bd=0,
+                               highlightthickness=0, bg=theme.BG_ALT, cursor="hand2")
+        self.track.pack(side="left", padx=(2, 4))
+        self.label = tk.Label(self, bg=theme.BG_ALT, font=theme.font(9),
+                              cursor="hand2", padx=0, pady=2)
+        self.label.pack(side="left", padx=(0, 3))
+        for child in (self, self.track, self.label):
+            child.bind("<Button-1>", self._invoke)
+        self.bind("<space>", self._invoke)
+        self.bind("<Return>", self._invoke)
+        widgets.Tip(self.label, i18n.tr(tip_key))
+
+    def _invoke(self, _event=None):
+        self.focus_set()
+        self.command()
+        return "break"
+
+    def paint(self, enabled, *, paused=False):
+        self.configure(bg=theme.BG_ALT, highlightbackground=theme.BG_ALT,
+                       highlightcolor=theme.ACCENT)
+        self.track.configure(bg=theme.BG_ALT)
+        self.track.delete("all")
+        colour = theme.ACCENT if enabled and not paused else theme.BORDER
+        self.track.create_oval(1, 2, 14, 15, fill=colour, outline=colour)
+        self.track.create_rectangle(7, 2, 23, 15, fill=colour, outline=colour)
+        self.track.create_oval(16, 2, 29, 15, fill=colour, outline=colour)
+        x = 17 if enabled else 3
+        self.track.create_oval(x, 4, x+9, 13, fill=theme.ON_ACCENT if enabled and not paused
+                               else theme.FG_BRIGHT, outline="")
+        state = "chat.quick_paused" if paused else ("chat.quick_on" if enabled else "chat.quick_off")
+        self.label.configure(bg=theme.BG_ALT, fg=theme.FG if enabled and not paused else theme.FG_DIM,
+                             text=f"{i18n.tr(self.label_key)} {i18n.tr(state)}")
+
+
 class _ComposerPill(tk.Frame):
     """Пігулка вибору над полем вводу: «🗂 проєкт ▾» або «◈ режим ▾».
 
@@ -537,6 +601,7 @@ class ChatPanel(tk.Frame):
         #: Новий запит користувача — привід відкрити справу в панелі «Справи».
         self.on_case_start: Optional[Callable[[str], None]] = None
         self.on_permission_change: Optional[Callable[[str], None]] = None
+        self.on_quick_flag: Optional[Callable[[str, bool], bool]] = None
         #: Зміна рівня свободи дій (кроки + уточнення). Це НЕ дозволи:
         #: права на файли й команди лишаються в ``on_permission_change``.
         self.on_set_autonomy: Optional[Callable[[str], None]] = None
@@ -544,6 +609,7 @@ class ChatPanel(tk.Frame):
         self.on_feedback: Optional[Callable[[str], None]] = None
         self.on_pick_model: Optional[Callable[[], None]] = None
         self.on_export: Optional[Callable[[], None]] = None
+        self.on_history: Optional[Callable[[], None]] = None
         self.on_use_skill: Optional[Callable[[str], None]] = None
         self.on_model_pick: Optional[Callable[[str], None]] = None
         self.on_voice_query: Optional[Callable[[str], None]] = None
@@ -802,9 +868,8 @@ class ChatPanel(tk.Frame):
 
         # The new tabs are projections of received events, not model claims.
         self._activity = work_log.ActivityLedger()
-        self._activity_ribbon = ActivityRibbon(self.thoughts_dock)
-        self._activity_ribbon.grid(row=1,column=0,columnspan=2,sticky="ew",padx=10,pady=(2,4))
-        self._activity_ribbon.grid_remove()
+        # Each active turn owns its inline message; history cards are immutable.
+        self._inline_activity_card = None
         self._activity_visual_dirty = False
         self._activity_visual_last = 0.0
         self._activity_visual_lang = i18n.get_lang()
@@ -1005,6 +1070,14 @@ class ChatPanel(tk.Frame):
                               pady=(4, 4))
         self.stage_strip.on_open = self._open_stage_details
         self.stage_strip.grid_remove()
+
+        self.quick_flags_row = tk.Frame(self.bottom_box, bg=theme.BG_ALT)
+        self.quick_flags_row.grid(row=2, column=0, sticky="ew", padx=theme.SPACE_SM, pady=(0, 2))
+        self._quick_flags = {}
+        for key, label, tip in QUICK_AGENT_FLAGS:
+            self._quick_flags[key] = _QuickToggle(
+                self.quick_flags_row, label, tip, lambda k=key: self._flip_quick_flag(k))
+        self.refresh_quick_flags()
 
         # 2a4. Глибоке мислення — ОКРЕМА зона над формою, не в стрічці чату.
         # Раніше картка аналізу росла в чаті й витісняла форму вводу за
@@ -1283,7 +1356,7 @@ class ChatPanel(tk.Frame):
         self.model_button.grid(row=0, column=3, sticky="e", padx=(0, 8))
         widgets.Tip(self.model_button, "\u041c\u043e\u0434\u0435\u043b\u044c \u0456 \u0437\u0443\u0441\u0438\u043b\u043b\u044f")
         self.mode_label = widgets.HoverLabel(
-            tools_row, "Черга: 0", self._show_hot_queue_popup,
+            tools_row, i18n.tr("followup.badge", count=0), self._show_hot_queue_popup,
             bg=theme.BG_INPUT, fg=theme.FG_FAINT, font=theme.font(8), padx=5)
         self.mode_label.grid(row=0, column=4, sticky="e", padx=(0, 8))
         self._queue_badge_job = self.after(500, self._tick_queue_badge)
@@ -1304,6 +1377,11 @@ class ChatPanel(tk.Frame):
         self.stats_bar = stats_bar.StatsBar(self.bottom_box, self.fonts, bg=theme.BG_ALT)
         self.stats_bar.grid(row=6, column=0, sticky="ew", padx=theme.SPACE_SM,
                            pady=(2, theme.SPACE_SM))
+
+        self.free_ai_label = tk.Label(self.bottom_box, text=i18n.tr("chat.free_ai_idle"),
+                                      bg=theme.BG_ALT, fg=theme.FG_DIM,
+                                      font=theme.font(9), anchor="w", justify="left")
+        self.free_ai_label.grid(row=7, column=0, sticky="ew", padx=theme.SPACE_SM, pady=(0, 2))
 
         # Композер у зовнішньому контейнері (для тестів і вбудовування).
         #
@@ -1330,15 +1408,52 @@ class ChatPanel(tk.Frame):
         # Вузька колонка — приховуємо другорядні підписи, щоб не тіснити поле.
         self.bottom_box.bind("<Configure>", self._on_composer_resize, add="+")
 
+    def _flip_quick_flag(self, key: str) -> None:
+        if key not in self._quick_flags or self.on_quick_flag is None:
+            return
+        self.on_quick_flag(key, not bool(getattr(self.settings.agent, key, True)))
+        self.refresh_quick_flags()
+
+    def refresh_quick_flags(self) -> None:
+        for key, control in self._quick_flags.items():
+            enabled = bool(getattr(self.settings.agent, key, True))
+            paused = enabled and key in ("memory_dream", "memory_dream_web") and (
+                not self.settings.agent.memory_participates or
+                (key == "memory_dream_web" and not self.settings.agent.memory_dream))
+            control.paint(enabled, paused=paused)
+        self._layout_quick_flags(self.bottom_box.winfo_width())
+
+    def _layout_quick_flags(self, width: int) -> None:
+        # Geometry is not yet known during construction. Start in the
+        # reference layout and reflow on the first real Configure event.
+        available = max(1, (width if width > 1 else 720) - 2 * theme.SPACE_SM)
+        row = column = used = 0
+        for control in self._quick_flags.values():
+            size = control.winfo_reqwidth() + 6
+            if column and used + size > available:
+                row += 1
+                column = used = 0
+            position = (row, column)
+            if getattr(control, "_quick_position", None) != position:
+                control.grid(row=row, column=column, sticky="w", padx=(0, 6), pady=1)
+                control._quick_position = position
+            used += size
+            column += 1
+        self._quick_flag_rows = row + 1
+
     def minimum_composer_height(self) -> int:
         extra_row = 34 if getattr(self, "_composer_compact", False) else 0
-        return round((theme.COMPOSER_HEIGHT + extra_row) * max(1.0, theme.font_scale()))
+        switches = 26 * getattr(self, "_quick_flag_rows", 1)
+        return round((theme.COMPOSER_HEIGHT + extra_row + switches + 34) * max(1.0, theme.font_scale()))
 
     def _on_composer_resize(self, event=None) -> None:
         """Reflow the existing actions; no feature disappears in a narrow pane."""
         width = getattr(event, "width", 0) or self.bottom_box.winfo_width()
         if width <= 1:
             return
+        self._layout_quick_flags(width)
+        if getattr(self, "free_ai_label", None) is not None:
+            self.free_ai_label.configure(wraplength=max(80, width - 2 * theme.SPACE_SM))
         # One row fits the reference-sized pane; high UI scales wrap earlier.
         compact = width < round(520 * theme.font_scale())
         if compact == getattr(self, "_composer_compact", None):
@@ -2021,11 +2136,18 @@ class ChatPanel(tk.Frame):
                         where="меню режимів")
 
     def stop(self) -> None:
-        if self.runner and self.runner.busy:
-            self.runner.cancel()
-            self._note("Агента зупинено користувачем.")
-            self.set_busy(False)
-
+        runner = self.runner
+        if runner is None:
+            return
+        # done may already be in Tk's queue, or a worker-exit retry may be due.
+        pending = self._hot_queue
+        if pending:
+            pending.paused = True
+        if runner.busy:
+            runner.cancel()
+            self._note(i18n.tr("followup.stopping"))
+        elif pending:
+            self._note(i18n.tr("followup.paused"))
 
     def _chat_neon_tick(self) -> None:
         """BlackChpok IDE 3.0.0."""
@@ -2283,8 +2405,7 @@ class ChatPanel(tk.Frame):
             self.stage_strip.clear()
         if hasattr(self, "_activity"):
             self._activity.clear()
-            if hasattr(self, "_activity_ribbon"):
-                self._activity_ribbon.show_view(project_activity(self._activity.rows))
+            self._inline_activity_card = None
             self._activity_visual_dirty = False
             self._show_timeline("collapsed")
             self.thoughts_dock.grid_remove()
@@ -2337,17 +2458,23 @@ class ChatPanel(tk.Frame):
         if not messages:
             self._welcome()
             return
-        items = list(messages)
-        skipped = 0
-        if len(items) > HISTORY_RENDER_LIMIT:
-            skipped = len(items) - HISTORY_RENDER_LIMIT
-            items = items[-HISTORY_RENDER_LIMIT:]
+        # Avoid copying the entire transcript just to render its last page.
+        if isinstance(messages, Sequence):
+            skipped = max(0, len(messages) - HISTORY_RENDER_LIMIT)
+            items = messages[-HISTORY_RENDER_LIMIT:]
+        else:
+            items = deque(maxlen=HISTORY_RENDER_LIMIT)
+            count = 0
+            for message in messages:
+                items.append(message)
+                count += 1
+            skipped = count - len(items)
         self._replaying = True
         self._batch_fits = True
         try:
             if skipped:
                 self._note(f"Показано останні {len(items)} повідомлень із "
-                           f"{len(items) + skipped}. Старіші лишились у сховищі.")
+                           f"{len(items) + skipped}. Старіші: /історія або /history.")
             for message in items:
                 role = getattr(message, "role", "")
                 text = getattr(message, "text", "") or ""
@@ -2361,7 +2488,9 @@ class ChatPanel(tk.Frame):
                     card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
                     self.transcript.add(f"\n{ROLE_USER}\n{text}\n")
                 elif role == "assistant":
-                    self._add_assistant(text)
+                    meta = getattr(message, "meta", None)
+                    view = activity_from_meta(meta.get("inline_activity")) if isinstance(meta, dict) else None
+                    self._add_assistant(text, activity_view=view)
                 elif role == "tool":
                     self._note(text)
         finally:
@@ -2767,6 +2896,9 @@ class ChatPanel(tk.Frame):
         elif name == "експорт":
             if self.on_export:
                 self.on_export()
+        elif name == "історія":
+            if self.on_history:
+                self.on_history()
         elif name == "скіли":
             if self.on_open_skills:
                 self.on_open_skills()
@@ -3035,7 +3167,16 @@ class ChatPanel(tk.Frame):
             return ""
         return self.input_box.get("1.0", "end-1c").strip()
 
+    def _desktop_reserved(self) -> bool:
+        runner = getattr(self, "runner", None)
+        session = getattr(runner, "desktop_session", None)
+        return bool(getattr(runner, "_desktop_turn", False) is True or
+                    (session is not None and session.status()["state"] != "stopped"))
+
     def _send_from_box(self) -> None:
+        if self._desktop_reserved():
+            self._note(i18n.tr("computer.use_panel"), kind="error")
+            return
         if self._maybe_slash():
             return
         text = self._composer_text()
@@ -3045,6 +3186,9 @@ class ChatPanel(tk.Frame):
             else:
                 self.input_box.focus_set()
                 return
+        if self._pending_image_paths() and self.runner and self.runner.busy:
+            self._note("Зачекай завершення поточного ходу перед надсиланням вкладень.",kind="error")
+            return
         self._clear_box()
         self._send(text)
 
@@ -3125,6 +3269,9 @@ class ChatPanel(tk.Frame):
         self._show_placeholder()
 
     def _queue_current(self) -> None:
+        if self._desktop_reserved():
+            self._note(i18n.tr("computer.use_panel"), kind="error")
+            return
         text = self._composer_text()
         if not text:
             self._note("Напиши задачу, щоб додати її в чергу.")
@@ -3185,6 +3332,17 @@ class ChatPanel(tk.Frame):
                    kind="error")
         return False
 
+    def _hot_scope(self):
+        provider = self.chat_id_provider
+        chat = str(provider() or "") if callable(provider) else ""
+        workspace = self.settings.workspace
+        return chat, Path(workspace) if workspace else None
+
+    @property
+    def _hot_queue(self) -> _FollowUps:
+        # Reading the badge must not create empty queues for every visited chat.
+        return getattr(self, "_hot_queues", {}).get(self._hot_scope(), _FollowUps())
+
     def _queue_hot(self, text: str) -> None:
         """Поставити запит у чергу «на льоту» — він стартує після ходу.
 
@@ -3201,28 +3359,25 @@ class ChatPanel(tk.Frame):
             return
         # Обмеження на довжину черги: інакше випадкові натискання Enter
         # накопичували б десятки задач, і агент працював би годинами.
-        pending = getattr(self, "_hot_queue", None)
-        if pending is None:
-            pending = []
-            self._hot_queue = pending
+        if not hasattr(self, "_hot_queues"):
+            self._hot_queues = {}
+        pending = self._hot_queues.setdefault(self._hot_scope(), _FollowUps())
         if len(pending) >= HOT_QUEUE_LIMIT:
             self._note(
                 f"Черга вже має {len(pending)} запитів — дочекайся, поки "
                 f"агент їх виконає.", kind="error")
             return
+        if not pending:
+            pending.paused = False
         pending.append(clean)
-        card = self._new_card(ROLE_USER, accent=theme.CHAT_USER, bg=theme.BG_CARD)
-        self._body_text(card, clean, tag_colour=theme.FG_BRIGHT)
-        self._show_card_thumbs(card, self._pending_image_paths())
+        self._record_user_request(clean)
         self._last_user_text = clean
-        self.transcript.add(f"\n{ROLE_USER}\n{clean}\n")
-        self._remember("user", clean)
         self._scroll_to_end()
-        self._note(
-            f"Запит додано в чергу на льоту ({len(pending)}). "
-            f"Він піде одразу після поточного кроку.", kind="info")
+        message = (i18n.tr("followup.paused") if pending.paused else
+                   i18n.tr("followup.enqueued", count=len(pending)))
+        self._note(message, kind="info")
         if self.on_status:
-            self.on_status("Запит у черзі — стартує після поточного кроку.")
+            self.on_status(message)
 
     def _cancel_queue_badge(self, event=None) -> None:
         if event is not None and event.widget is not self:
@@ -3241,8 +3396,40 @@ class ChatPanel(tk.Frame):
         if self.winfo_exists():
             self._queue_badge_job = self.after(600, self._tick_queue_badge)
 
+    def _refresh_free_ai_status(self) -> None:
+        label = getattr(self, "free_ai_label", None)
+        if label is None:
+            return
+        runner = getattr(self, "runner", None)
+        state = getattr(self.registry, "free_ai_status", {})
+        provider = getattr(self, "chat_id_provider", None)
+        chat_id = str(provider() if callable(provider) else getattr(runner, "_project_chat_id", ""))
+        owner = (id(runner), getattr(runner, "_project_turn_id", None), chat_id)
+        phase = state.get("phase") if runner is not None and state.get("owner") == owner else ""
+        online = getattr(self.settings.agent, "memory_dream_web", False)
+        if not online:
+            text = i18n.tr("chat.free_ai_off")
+            phase = ""
+        elif phase == "active":
+            text = i18n.tr("chat.free_ai_active", endpoint=state["endpoint"])
+        elif phase == "done":
+            text = i18n.tr("chat.free_ai_done", endpoint=state["endpoint"],
+                           seconds=f'{state["seconds"]:.1f}')
+            rate = state.get("tokens_per_second")
+            if rate is not None:
+                text += " · " + i18n.tr("chat.free_ai_rate", rate=f"{rate:.1f}")
+        elif phase in ("unavailable", "cancelled"):
+            text = i18n.tr("chat.free_ai_local")
+        else:
+            text = i18n.tr("chat.free_ai_idle")
+        if label.cget("text") != text:
+            label.configure(text=text)
+        label.configure(bg=theme.BG_ALT, fg=theme.ACCENT if phase == "active" else theme.FG_DIM)
+
     def _refresh_queue_badge(self) -> None:
         try:
+            if getattr(self, "free_ai_label", None) is not None:
+                self._refresh_free_ai_status()
             hot_cnt = len(getattr(self, "_hot_queue", []) or [])
             q_cnt = 0
             top = self.winfo_toplevel()
@@ -3254,37 +3441,55 @@ class ChatPanel(tk.Frame):
             total = hot_cnt + q_cnt
             if getattr(self, "mode_label", None) is not None and self.mode_label.winfo_exists():
                 self.mode_label.configure(
-                    text=f"\u0427\u0435\u0440\u0433\u0430: {total}",
+                    text=i18n.tr("followup.badge", count=total),
                     fg=(theme.ACCENT if total > 0 else theme.FG_FAINT),
                 )
         except Exception:
             pass
 
     def _show_hot_queue_popup(self) -> None:
-        hot_list = list(getattr(self, "_hot_queue", []) or [])
+        source = self._hot_queue
+        hot_list = list(source)
         items = []
         if hot_list:
-            items.append((f"Гаряча черга ({len(hot_list)})", None))
+            items.append((i18n.tr("followup.title", count=len(hot_list)), None))
+            runner = self.runner
+            turn = getattr(runner, "_project_turn_id", None)
+
+            def ready():
+                return (runner is not None and self.runner is runner
+                        and getattr(runner, "_project_turn_id", None) == turn
+                        and not self._busy and not runner.busy
+                        and not getattr(self, "_dispatching_followup", False))
+
+            def resume():
+                # The menu may outlive a chat switch or an automatic dispatch.
+                if ready() and self._hot_queue is source and source == hot_list:
+                    self._run_hot_next(manual=True)
+                    self._refresh_queue_badge()
+
+            if ready():
+                items.append((i18n.tr("followup.run_next"), resume))
             for idx, item in enumerate(hot_list):
                 short = str(item).replace("\n", " ").strip()
                 if len(short) > 54:
                     short = short[:51] + "…"
                 def remove(i=idx, expected=item):
                     reqs = getattr(self, "_hot_queue", None)
-                    if isinstance(reqs, list) and 0 <= i < len(reqs) and reqs[i] == expected:
+                    if reqs is source and reqs == hot_list and reqs[i] == expected:
                         reqs.pop(i)
                     self._refresh_queue_badge()
                 items.append((f"{idx + 1}. {short}  [✕]", remove))
             def clear():
                 reqs = getattr(self, "_hot_queue", None)
-                if isinstance(reqs, list):
+                if reqs is source and reqs == hot_list:
                     reqs.clear()
                 self._refresh_queue_badge()
-            items.extend([("", None), ("Очистити гарячу чергу", clear)])
+            items.extend([("", None), (i18n.tr("followup.clear"), clear)])
         else:
-            items.append(("Гаряча черга порожня (0)", None))
+            items.append((i18n.tr("followup.empty"), None))
         if self.on_open_queue:
-            items.extend([("", None), ("Відкрити панель завдань →", self.on_open_queue)])
+            items.extend([("", None), (i18n.tr("followup.tasks"), self.on_open_queue)])
         point = SimpleNamespace(x_root=self.mode_label.winfo_rootx(),
                                 y_root=self.mode_label.winfo_rooty() + self.mode_label.winfo_height())
         self._chat_menu(point, items)
@@ -3294,24 +3499,66 @@ class ChatPanel(tk.Frame):
         pending = getattr(self, "_hot_queue", None)
         if not pending:
             return ""
-        return pending.pop(0)
+        text = pending.pop(0)
+        if not pending:
+            self._hot_queues.pop(self._hot_scope(), None)
+        return text
 
     @property
     def hot_pending(self) -> int:
         """Скільки запитів чекає в «гарячій» черзі."""
         return len(getattr(self, "_hot_queue", None) or ())
 
-    def _run_hot_next(self) -> bool:
+    def _run_hot_next(self, *, manual: bool = False) -> bool:
         """Запустити наступний гарячий запит (кличе обробник ``done``).
 
         Повертає ``True``, якщо робота справді почалась — тоді стрічка не
         показує «готово» передчасно.
         """
-        text = self.take_hot_request()
-        if not text:
+        pending = self._hot_queue
+        if not pending or self.runner is None or getattr(self, "_dispatching_followup", False):
             return False
-        self._note(f"Беруся за запит із черги: {text[:80]}")
-        return bool(self._send(text, hot=True))
+        # A text-only follow-up must never consume a newer image draft.
+        if self._pending_image_paths() or (pending.paused and not manual):
+            return False
+        if self.runner.busy:
+            # done precedes the operation callback and worker thread exit.
+            # Keep the head in place until start can accept it.
+            runner = self.runner
+            turn = getattr(runner, "_project_turn_id", None)
+
+            def retry():
+                if (self.runner is runner and self._hot_queue is pending
+                        and getattr(runner, "_project_turn_id", None) == turn):
+                    self._run_hot_next()
+
+            self.after(50, retry)
+            return False
+        scope = self._hot_scope()
+        text = pending[0]
+        self._dispatching_followup = True
+        try:
+            if not self._send(text, hot=True):
+                return False
+        finally:
+            self._dispatching_followup = False
+        # A manual launch runs one item only. Keep any paused tail paused.
+        if pending and pending[0] == text:
+            pending.pop(0)
+        if not pending and self._hot_queues.get(scope) is pending:
+            self._hot_queues.pop(scope)
+        return True
+
+    def _record_user_request(self, text: str) -> None:
+        """Queued requests are already displayed and saved when enqueued."""
+        card = self._new_card(ROLE_USER, accent=theme.CHAT_USER, bg=theme.BG_CARD)
+        self._body_text(card, text, tag_colour=theme.FG_BRIGHT)
+        card.add_action("\u21ba", lambda t=text: self.rerun(t), "\u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
+        card.add_action("\u270e", lambda t=text: self.set_text(t), "\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
+        card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
+        self._show_card_thumbs(card, self._pending_image_paths())
+        self.transcript.add(f"\n{ROLE_USER}\n{text}\n")
+        self._remember("user", text)
 
     def _send(self, text: str, *, deep: Optional[bool] = None,
               plan_step: bool = False, hot: bool = False, operation_context=None) -> bool:
@@ -3336,25 +3583,13 @@ class ChatPanel(tk.Frame):
         # The task executor owns refused queue attempts. Never duplicate one
         # in the ordinary hot queue, where its recovery context would be lost.
         runner = getattr(self, "runner", None)
+        if ChatPanel._desktop_reserved(self):
+            self._note(i18n.tr("computer.use_panel"), kind="error")
+            return False
         if (plan_step or operation_context is not None) and runner is not None and runner.busy:
             return False
-        # BlackChpok IDE 3.0.0
+        # Queuing a follow-up must never edit the active runner's history.
         self._post_answer_quiet = False
-        try:
-            while self._cards:
-                _last = self._cards[-1]
-                _is_u = bool(getattr(_last, "is_user", False)) or getattr(_last, "role", "") == ROLE_USER or getattr(_last, "title", "") == ROLE_USER
-                if not _is_u:
-                    break
-                _old_c = self._cards.pop()
-                if _old_c.winfo_exists():
-                    _old_c.destroy()
-            _sess = getattr(getattr(self, "runner", None), "session", None)
-            _msgs = getattr(_sess, "messages", None)
-            while isinstance(_msgs, list) and _msgs and isinstance(_msgs[-1], dict) and _msgs[-1].get("role") == "user":
-                _msgs.pop()
-        except Exception:
-            pass
         text = (text or "").strip()
         if not text:
             return False
@@ -3373,10 +3608,16 @@ class ChatPanel(tk.Frame):
             # чергу й стартує САМ, щойно поточний хід завершиться. Модель
             # бачить його наступним кроком — тобто можна додавати
             # уточнення, не зупиняючи роботу.
-            if not plan_step and operation_context is None:
+            if not hot and not plan_step and operation_context is None:
                 self._queue_hot(text)
             return False
-        if not self._project_ok(text):
+        if hot and self._pending_image_paths():
+            return False
+        # A queued message is already retained. Never replace a newer draft
+        # with its text if the project picker must be shown.
+        source = self._hot_queue if hot else None
+        turn = getattr(runner, "_project_turn_id", None) if hot else None
+        if not self._project_ok("" if hot else text):
             return False
         # ── Модель могла бути вивантажена простоєм ─────────────────────────
         # Перевіряємо ПЕРЕД стартом роботи: якщо модель пішла з пам'яті,
@@ -3393,52 +3634,40 @@ class ChatPanel(tk.Frame):
                 self._note("Запит лишається в теці цього чату. Інша папка не відкрита.",
                            kind="error")
                 return False
+        # Folder selection can enter a nested Tk event loop.
+        if hot and (self.runner is not runner or self._hot_queue is not source
+                    or getattr(runner, "_project_turn_id", None) != turn
+                    or not source or source[0] != text or runner.busy
+                    or self._pending_image_paths()):
+            return False
         # Етапи показуємо ОДРАЗУ, до будь-якого розгалуження: людина має
         # бачити поділ задачі навіть тоді, коли далі йде глибокий аналіз
         # або черга. Розбиття локальне (без моделі), тож затримки не додає.
+        self._activity.clear()
+        self._inline_activity_card = None
+        self._activity_visual_dirty = False
         self._show_local_stages(text)
         # Велике завдання розбиваємо на кроки автоматично — без жодних
         # команд. Користувач просто пише, чого хоче, як замовник.
         # Готовий крок плану НЕ розбиваємо: його вже виділила модель, і
         # повторне планування перетворювалось би на нескінченну рекурсію.
-        if (not plan_step and operation_context is None) and self.auto_split and planner.is_big_task(text):
+        if (not plan_step and operation_context is None) and not self._pending_image_paths() and self.auto_split and planner.is_big_task(text):
             if self.on_split_task:
-                card = self._new_card(ROLE_USER, accent=theme.CHAT_USER, bg=theme.BG_CARD)
-                self._body_text(card, text, tag_colour=theme.FG_BRIGHT)
-                card.add_action("\u21ba", lambda t=text: self.rerun(t), "\u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-                card.add_action("\u270e", lambda t=text: self.set_text(t), "\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-                card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-                # Іконки прикріплень лишаються й тут: велике завдання теж
-                # може йти зі скриншотом, і саме цей шлях показує картку
-                # замість звичайного ``_send``.
-                self._show_card_thumbs(card, self._pending_image_paths())
-                self.transcript.add(f"\n{ROLE_USER}\n{text}\n")
-                self._remember("user", text)
+                if not hot:
+                    self._record_user_request(text)
                 self._last_user_text = text
                 self._scroll_to_end()
                 self.on_split_task(text)
                 # Планування почалося — це теж «робота запущена».
                 return True
-        card = self._new_card(ROLE_USER, accent=theme.CHAT_USER, bg=theme.BG_CARD)
-        self._body_text(card, text, tag_colour=theme.FG_BRIGHT)
-        card.add_action("\u21ba", lambda t=text: self.rerun(t), "\u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-        card.add_action("\u270e", lambda t=text: self.set_text(t), "\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-        card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-        # ── Що саме пішло моделі разом із цим запитом ─────────────────────
-        # Знімки прикріплені й одразу зникають зі смуги композера: чергу
-        # очищає ``session.build()`` на першому ж кроці. Без цієї копії
-        # користувач не міг згадати, чи він справді прикріпив картинку —
-        # а модель тим часом могла її й не отримати (див. дефект зору).
-        self._show_card_thumbs(card, self._pending_image_paths())
+        if not hot:
+            self._record_user_request(text)
         try:
             if hasattr(self, 'attachments_row'):
                 for _w in self.attachments_row.winfo_children(): _w.destroy()
                 self.attachments_row.grid_remove()
         except Exception: pass
         self._last_user_text = text
-        # Дії над власним запитом: скопіювати, повторити, відредагувати.
-        self.transcript.add(f"\n{ROLE_USER}\n{text}\n")
-        self._remember("user", text)
         safe.call_quiet(self.on_case_start, text, where="відкриття справи")
         # ── Режим обираємо З ТЕКСТУ, а не з перемикача ────────────────────
         # Користувач пише завдання, а не «режим роботи». Раніше він мусив
@@ -3455,7 +3684,7 @@ class ChatPanel(tk.Frame):
         # Для готового кроку плану глибокий аналіз ВИМКНЕНО завжди: крок
         # уже виділений моделлю, і повторне планування всередині кроку
         # давало рекурсію замість роботи.
-        want_deep = False if plan_step or operation_context is not None else (
+        want_deep = False if plan_step or operation_context is not None or self._pending_image_paths() else (
             self._deep_wanted(text) if deep is None else bool(deep))
         if want_deep:
             self.begin_deep(text)
@@ -3658,6 +3887,9 @@ class ChatPanel(tk.Frame):
             kwargs["chat_id"] = str(provider() or "")
         accepted = bool(self.runner.start(prompt, **kwargs))
         if accepted:
+            # An interrupted answer need not have emitted a final assistant event.
+            if getattr(self, "_stream_parts", None) or getattr(self, "_stream_reasoning", None):
+                self._end_stream()
             self.clear_project_results()
         return accepted
 
@@ -3810,7 +4042,7 @@ class ChatPanel(tk.Frame):
         if not started and not (self.runner and self.runner.busy):
             self.set_busy(False)
 
-    def _remember(self, role: str, text: str) -> None:
+    def _remember(self, role: str, text: str, *, meta=None) -> None:
         """Зберегти повідомлення в історію чатів (якщо підключено).
 
         Під час відтворення збереженої історії запис заборонений: інакше
@@ -3822,8 +4054,9 @@ class ChatPanel(tk.Frame):
             return
         # Збій збереження історії має бути ВИДНО: інакше повідомлення
         # зникає з пам'яті без жодного сліду.
+        kwargs = {"meta": meta} if meta else {}
         safe.call(self.on_message, role, text, where="збереження історії чату",
-                  on_error=self._note)
+                  on_error=self._note, **kwargs)
 
     # ── події агента ───────────────────────────────────────────────────────
 
@@ -3878,6 +4111,13 @@ class ChatPanel(tk.Frame):
             provider = getattr(self, "chat_id_provider", None)
             if callable(provider) and str(provider() or "") != event.data.get("chat_id", ""):
                 return
+            # A project switch may keep the same chat and turn. Compare the
+            # captured absolute path without filesystem I/O on the Tk thread.
+            if event.kind == "done" or event.kind in TURN_DISPLAY_EVENTS:
+                current = getattr(getattr(self, "settings", None), "workspace", None)
+                source = event.data.get("workspace")
+                if not current or not source or Path(source) != Path(current):
+                    return
         safe.call_quiet(self.on_event, event, where="панель справ")
         if event.kind == "assistant":
             self._add_assistant(event.text, offline=bool(event.data.get("offline")),
@@ -3887,30 +4127,23 @@ class ChatPanel(tk.Frame):
             # рядком у зону над формою. Друга гілка `reasoning` нижче була
             # недосяжною — Python зупиняється на першому збігу, тож
             # `_arrow_thought` для думок не викликався взагалі.
-            self._add_reasoning(event.text)
+            thought = response_engine.clean_for_chat(event.text)
+            if thought:
+                self._add_reasoning(thought)
             pass  # SINGLE_UNIFIED_THOUGHTS_DOCK
         elif event.kind == "token":
             self._on_token(event.text)
         elif event.kind == "reasoning_token":
             self._on_reasoning_token(event.text)
         elif event.kind == "tool_call":
-            # BlackChpok IDE 3.0.0
-            try:
-                _tname = str(getattr(event, "tool", "") or getattr(event, "text", "") or "tool").strip()
-                _targ = str(getattr(event, "text", "") or "").strip()[:140]
-                self._add_reasoning(f"\U0001f6e0 \u0406\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442: {_tname}" + (f" ({_targ})" if _targ and _targ != _tname else ""))
-            except Exception:
-                pass
+            # Keep arguments in the tool inspector, never the thought feed.
+            name = str(event.data.get("name") or "tool")
+            self._add_reasoning(f"🛠 Інструмент: {name}")
             self._add_tool_call(event)
         elif event.kind == "tool_result":
-            # BlackChpok IDE 3.0.0
-            try:
-                _res_short = " ".join(str(getattr(event, "text", "") or "").split())[:150]
-                if _res_short:
-                    marker = "✓" if event.data.get("ok") is True else "✗"
-                    self._add_reasoning(f"{marker} Результат: {_res_short}")
-            except Exception:
-                pass
+            name = str(event.data.get("name") or "tool")
+            marker = "✓" if event.data.get("ok") is True else "✗"
+            self._add_reasoning(f"{marker} Результат: {name}")
             self._add_tool_result(event)
         elif event.kind == "status":
             self._add_status(event.text)
@@ -3956,7 +4189,10 @@ class ChatPanel(tk.Frame):
             if self.runner is None or not self.runner.busy:
                 self.set_busy(False)
         elif event.kind == "done":
-            ok = bool(event.data.get("ok", True))
+            if getattr(self, "_stream_parts", None) or getattr(self, "_stream_card", None) is not None:
+                self._end_stream()
+            self._refresh_attachments()
+            ok = event.data.get("ok") is True
             self._finish_work_log(ok=ok)
             try:
                 if getattr(self, "_thought_stages", None):
@@ -3969,6 +4205,9 @@ class ChatPanel(tk.Frame):
             # Хід завершився — етап, що був у роботі, отримує підсумок.
             # Без цього спінер крутився б вічно після останньої відповіді.
             self.finish_stages(ok=ok)
+            # Freeze the current card before any queued turn starts.
+            self._flush_activity_visual(force=True)
+            self._inline_activity_card = None
             # Зона мислення більше не потрібна — приховуємо, щоб не
             # забирала місце над полем вводу.
             # disabled_arrow: self._arrow_thought("", show=False)
@@ -3977,13 +4216,17 @@ class ChatPanel(tk.Frame):
             # створена, і звичайний _scroll_to_end прокручував до ще старої
             # висоти — користувач лишався всередині останньої відповіді.
             self._settle_scroll()
-            # ── Гаряча черга: запит, доданий під час роботи ───────────────
-            # Користувач дописав уточнення, поки агент працював — воно
-            # стартує ЗАРАЗ, щоб не довелось натискати Enter удруге.
-            # ``_send`` уже виставить зайнятість, тому ``set_busy(False)``
-            # вище не лишає стрічку в стані «готово».
+            # A cancelled turn must not silently start more work. Only the
+            # explicit menu action can start the next paused request.
+            pending = self._hot_queue
+            outcome = event.data.get("outcome") or {}
+            if pending and (pending.paused or outcome.get("status") == "cancelled"):
+                pending.paused = True
+                self._note(i18n.tr("followup.paused"))
+                return
             try:
-                self._run_hot_next()
+                if not self._pending_image_paths():
+                    self._run_hot_next()
             except Exception:  # noqa: BLE001 - черга не має ламати хід
                 LOG.debug("Гарячий запит не запущено", exc_info=True)
 
@@ -4018,8 +4261,8 @@ class ChatPanel(tk.Frame):
         if not self._stream_dirty:
             return
         self._stream_dirty = False
-        text = "".join(self._stream_parts)
-        thought = "".join(self._stream_reasoning)
+        text = response_engine.stream_preview("".join(self._stream_parts))
+        thought = response_engine.stream_preview("".join(self._stream_reasoning))
         if thought:
             log = self._work_log()
             if log is not None:
@@ -4085,10 +4328,9 @@ class ChatPanel(tk.Frame):
             return
         self._scroll_to_end()
 
-    def _end_stream(self, final_text: str = "") -> str:
-        """Завершити стрім: прибрати тимчасову картку й віддати повний текст."""
-        collected = "".join(self._stream_parts)
-        text = (final_text or collected).strip()
+    def _end_stream(self, final_text: str | None = None) -> str:
+        """Discard provisional stream; only the final event may supply an answer."""
+        text = response_engine.clean_for_chat(final_text) if final_text is not None else ""
         self._stream_parts.clear()
         self._stream_reasoning.clear()
         self._stream_dirty = False
@@ -4116,7 +4358,7 @@ class ChatPanel(tk.Frame):
         return bool(self._stream_parts) or self._stream_card is not None
 
     def _add_assistant(self, text: str, *, offline: bool = False,
-                       final: bool = True) -> None:
+                       final: bool = True, activity_view=None) -> None:
         """Відповідь агента.
 
         Проміжний текст (модель каже, що робитиме далі) — це рядок журналу
@@ -4126,6 +4368,12 @@ class ChatPanel(tk.Frame):
         картці аналізу**: саме так на скріншоті видно думки агента між
         згортаними блоками.
         """
+        text = response_engine.clean_for_chat(text)
+        # An empty sanitized final is authoritative; never resurrect raw
+        # stream chunks or persist them into chat history.
+        if not text:
+            self._end_stream("")
+            return
         if not final and self.deep_active():
             self._deep_narration(text)
             self.transcript.add(f"\n{ROLE_AGENT}\n{text}\n")
@@ -4148,10 +4396,20 @@ class ChatPanel(tk.Frame):
         text = streamed or text
         self._finish_work_log(ok=True)
         role = "АГЕНТ · локальний роутер" if offline else ROLE_AGENT
-        card = self._new_card(role, accent=theme.CHAT_OK, bg=theme.BG_CARD)
+        if not self._replaying and final:
+            activity_view = project_activity(self._activity.rows)
+        card = None if self._replaying else self._inline_activity_card
+        if card is None or not card.winfo_exists():
+            card = self._new_card(role, accent=theme.CHAT_OK, bg=theme.BG_CARD)
+        if activity_view is not None and activity_view.retained:
+            self._show_inline_activity(card, activity_view)
+        self._inline_activity_card = None
         self._render_markdown(card, text, key_prefix=f"a{len(self._cards)}")
         self.transcript.add(f"\n{role}\n{text}\n")
-        self._remember("assistant", text)
+        meta = {"inline_activity": activity_to_meta(activity_view)} if activity_view is not None and activity_view.retained else None
+        self._remember("assistant", text, meta=meta)
+        if not self._replaying and final:
+            self._activity_visual_dirty = False
         card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "Копіювати відповідь")
         card.add_action("⇥", lambda: self._insert_last_code(card), "Вставити код у редактор")
         self._scroll_to_end()
@@ -4872,25 +5130,43 @@ class ChatPanel(tk.Frame):
         if card is not None:
             try:
                 if card.winfo_exists() and hasattr(card, "add_tool"):
-                    card.add_tool(getattr(event, "tool", ""), getattr(event, "text", ""))
+                    card.add_tool(str(event.data.get("name") or "tool"), "")
             except Exception:
                 pass
 
-    def _flush_activity_visual(self) -> None:
-        if not hasattr(self, "_activity_ribbon"):
+    def _show_inline_activity(self, card, view) -> None:
+        ribbon = getattr(card, "_inline_activity_ribbon", None)
+        if ribbon is None:
+            host = tk.Frame(card.content, bg=theme.BG_CARD)
+            host.pack(fill="x", pady=(0, 6))
+            host.columnconfigure(0, weight=1)
+            ribbon = ActivityRibbon(host)
+            ribbon.grid(row=0, column=0, sticky="ew")
+            card._inline_activity_ribbon = ribbon
+        ribbon.show_view(view)
+
+    def _flush_activity_visual(self, *, force=False) -> None:
+        if not hasattr(self, "_activity"):
             return
         lang=i18n.get_lang()
         language_changed=lang!=self._activity_visual_lang
         if not getattr(self, "_activity_visual_dirty", False) and not language_changed:
             return
         now=time.monotonic()
-        if now-self._activity_visual_last<0.125:
+        if not force and now-self._activity_visual_last<0.125:
             return
         self._activity_visual_last=now
         self._activity_visual_lang=lang
+        activity_dirty = self._activity_visual_dirty
         self._activity_visual_dirty=False
         try:
-            self._activity_ribbon.show_view(project_activity(self._activity.rows))
+            view = project_activity(self._activity.rows)
+            if view.retained and activity_dirty:
+                card = self._inline_activity_card
+                if card is None or not card.winfo_exists():
+                    card = self._new_card(ROLE_AGENT, accent=theme.CHAT_OK, bg=theme.BG_CARD)
+                    self._inline_activity_card = card
+                self._show_inline_activity(card, view)
             if language_changed:
                 self._timeline_tabs["files"].configure(text=i18n.tr("result.files_tab"))
             if self._timeline_mode in ("commands", "results"):
@@ -5018,13 +5294,14 @@ class ChatPanel(tk.Frame):
         if card is not None:
             try:
                 if card.winfo_exists() and hasattr(card, "finish_tool"):
-                    card.finish_tool(getattr(event, "tool", ""), getattr(event, "text", ""))
+                    card.finish_tool(str(event.data.get("name") or "tool"),
+                                     response_engine.tool_display_preview(event.text))
             except Exception:
                 pass
 
     def _add_tool_result(self, event: AgentEvent) -> None:
         self._record_activity(event)
-        ok = bool(event.data.get("ok"))
+        ok = event.data.get("ok") is True
         call_id = str(event.data.get("call_id") or "")
         name = str(event.data.get("name") or "")
         self._deep_tool_done(event)
@@ -5078,8 +5355,7 @@ class ChatPanel(tk.Frame):
             return
         # Повний результат не захаращує стрічку: він за рядком у журналі
         # й відкривається кліком у вікні «Результат інструмента».
-        preview = body if len(body) <= 90 else body[:89] + "…"
-        preview = preview.replace("\n", " ")
+        preview = response_engine.tool_display_preview(body, limit=90)
         if log is not None:
             try:
                 log.add_row(
@@ -5089,7 +5365,7 @@ class ChatPanel(tk.Frame):
                 )
             except tk.TclError:
                 pass
-        self.transcript.add(("✓ " if ok else "✗ ") + body + "\n")
+        self.transcript.add(("✓ " if ok else "✗ ") + name + ": " + preview + "\n")
         self._scroll_to_end()
 
     def _maybe_show_diff(self, data: dict) -> None:
@@ -5417,6 +5693,9 @@ class ChatPanel(tk.Frame):
         if runner is None:
             self._note("Агент ще не готовий — зображення не додано.", kind="error")
             return
+        if runner.busy:
+            self._note("Вкладення можна додати після завершення поточного ходу.",kind="error")
+            return
         if not getattr(runner, "vision_enabled", True):
             # Модель без зору: запит із картинкою сервер відхилив би, тому
             # чесно кажемо про це замість тихого ігнорування.
@@ -5440,6 +5719,10 @@ class ChatPanel(tk.Frame):
             return
         text = str(path)
         if text not in queue:
+            from .provider_adapters import MAX_INLINE_IMAGES
+            if len(queue)>=MAX_INLINE_IMAGES:
+                self._note("Досягнуто ліміт вкладень / Attachment limit reached",kind="error")
+                return
             queue.append(text)
         self._refresh_attachments()
         self._note(f"Зображення додано до запиту: {path.name}")
@@ -5455,6 +5738,7 @@ class ChatPanel(tk.Frame):
         перераховуємо — у темній темі метрики ті самі, але ширина рядка
         може відрізнятись через інший шрифт.
         """
+        self.refresh_quick_flags()
         if not self._cards:
             return
         self._last_wrap = 0

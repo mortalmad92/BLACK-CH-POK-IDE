@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import queue
+from copy import deepcopy
+from decimal import Decimal, InvalidOperation
+from math import isfinite
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Any, Callable, Optional
 
 from . import browser_panel, cloud_agents, secrets, social, theme, voice, widgets
-from . import autonomy
+from . import autonomy, i18n
 from .agent import ModelProbe
-from .config import Settings
+from .config import (Settings, MAX_TOKENS_LIMIT, RESIDENCE_COUNTRIES, normalise_residence_country,
+                     REGIONAL_RESEARCH_DATE, regional_research_key, regional_privacy_research_key)
 from .llm_client import KNOWN_ENDPOINTS
 
 LOG = __import__("logging").getLogger("blackchpok.settings")
@@ -105,6 +109,36 @@ def _working_ceiling(value: Any) -> int:
     except (TypeError, ValueError):
         return 0
     return 0 if number < 0 else number
+
+
+def _numeric_text(widget):
+    if isinstance(widget, tk.Variable):
+        return str(widget._tk.globalgetvar(widget._name)).strip()
+    return str(widget.get()).strip()
+
+
+def _parse_number(raw, kind):
+    text = str(raw).strip().replace(",", ".")
+    if len(text) > 64:
+        raise ValueError("Numeric field too long")
+    try:
+        value = Decimal(text)
+    except InvalidOperation as exc:
+        raise ValueError("Invalid number") from exc
+    if not value.is_finite() or value.copy_abs() > Decimal(10**15):
+        raise ValueError("Number is not finite or too large")
+    if kind == "int":
+        if value != value.to_integral_value():
+            raise ValueError("Integer required")
+        return int(value)
+    number = float(value)
+    if not isfinite(number):
+        raise ValueError("Finite number required")
+    return number
+
+
+def _matches_section(query, *labels):
+    return all(word in " ".join(labels).casefold() for word in query.casefold().split())
 
 
 class _SettingsPage(widgets.ScrollFrame):
@@ -249,6 +283,10 @@ class SettingsDialog(tk.Toplevel):
         self.notebook = notebook
         self._section_buttons = {}
         self._section_pages = {}
+        self._section_search = tk.StringVar(master=parent)
+        ttk.Label(rail, text=i18n.tr("settings.search_sections")).pack(fill="x", padx=8)
+        search_entry = ttk.Entry(rail, textvariable=self._section_search)
+        search_entry.pack(fill="x", padx=8, pady=(2, 6))
         sections = (
             ("Модель", "Провайдер та параметри моделі", self._model_tab),
             ("AI Runtime", "Вбудований рушій, GPU та пам'ять", self._runtime_tab),
@@ -260,7 +298,16 @@ class SettingsDialog(tk.Toplevel):
             ("Соцмережі", "Підключення акаунтів", self._social_tab),
             ("Голос", "Голосове введення та озвучення", self._voice_tab),
         )
-        for title, subtitle, build in sections:
+        aliases = ("model provider llm api модель провайдер",
+                   "runtime gpu vram ram cpu context рушій пам’ять контекст",
+                   "editor font scale theme appearance вигляд шрифт тема масштаб",
+                   "agent autonomy memory security агент автономія безпека",
+                   "setup first run hub panels workspace мережа майстер запуск панелі",
+                   "mcp servers tools дозволи інструменти",
+                   "cloud external providers api хмара", "social accounts соцмережі",
+                   "voice audio microphone голос мікрофон")
+        matches = []
+        for (title, subtitle, build), alias in zip(sections, aliases):
             page = _SettingsPage(notebook)
             notebook.add(page, text=title)
             tk.Label(page.inner, text=title, bg=theme.BG, fg=theme.FG_BRIGHT,
@@ -277,6 +324,22 @@ class SettingsDialog(tk.Toplevel):
             button.pack(fill="x", padx=6, pady=1)
             self._section_buttons[str(page)] = button
             self._section_pages[title] = page
+            matches.append((page, button, title, subtitle, alias))
+
+        empty = ttk.Label(rail, text=i18n.tr("settings.no_sections"), wraplength=150)
+        def filter_sections(*_args):
+            visible = []
+            for page, button, title, subtitle, alias in matches:
+                button.pack_forget()
+                if _matches_section(self._section_search.get(), title, subtitle, alias):
+                    button.pack(fill="x", padx=6, pady=1)
+                    visible.append(page)
+            empty.pack_forget()
+            if not visible:
+                empty.pack(fill="x", padx=8, pady=6)
+            elif notebook.select() not in {str(page) for page in visible}:
+                notebook.select(visible[0])
+        self._section_search.trace_add("write", filter_sections)
 
         def sync_selection(_event=None):
             selected = notebook.select()
@@ -566,13 +629,9 @@ class SettingsDialog(tk.Toplevel):
         return frame
 
     def _on_theme_pick(self, _event=None) -> None:
-        """Застосувати тему одразу — користувач бачить результат у діалозі."""
-        mode = "light" if "світл" in self.theme_combo.get().lower() else "dark"
-        self.settings.ui.theme = mode
-        try:
-            theme.switch_mode(mode, root=self.winfo_toplevel(), theme_obj=self.fonts)
-        except tk.TclError:
-            pass
+        """Theme changes are applied only after successful Save."""
+        # Selection is already in the combobox. Do not mutate live settings.
+        return
 
     def _set_url(self, url: str) -> None:
         self.url_entry.delete(0, "end")
@@ -729,6 +788,50 @@ class SettingsDialog(tk.Toplevel):
         self.restore_var = tk.BooleanVar(value=self.settings.ui.restore_session)
         ttk.Checkbutton(frame, text="Відновлювати відкриті вкладки при старті", variable=self.restore_var).grid(
             row=row, column=1, sticky="w", padx=(10, 0), pady=4)
+        row += 1
+        ttk.Label(frame, text=i18n.tr("settings.residence_country")).grid(
+            row=row, column=0, sticky="w", pady=(10, 4))
+        self.residence_var = tk.StringVar(value=normalise_residence_country(
+            getattr(self.settings.ui, "residence_country", "")))
+        ttk.Combobox(frame, textvariable=self.residence_var, state="readonly",
+                     values=("", *RESIDENCE_COUNTRIES), width=12).grid(
+            row=row, column=1, sticky="w", padx=(10, 0))
+        row += 1
+        ttk.Label(frame, text=i18n.tr("settings.residence_country_note"),
+                  wraplength=420, style="Dim.TLabel").grid(
+            row=row, column=0, columnspan=2, sticky="w")
+        row += 1
+        if not secrets.available():
+            ttk.Label(frame, text=i18n.tr("settings.residence_session_only"),
+                      wraplength=420, style="Dim.TLabel").grid(
+                row=row, column=0, columnspan=2, sticky="w")
+            row += 1
+        self.mature_catalog_var = tk.BooleanVar(
+            value=getattr(self.settings.ui, "show_mature_catalog", False) is True)
+        ttk.Checkbutton(frame, text=i18n.tr("settings.mature_catalog"),
+                        variable=self.mature_catalog_var).grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(12, 4))
+        ttk.Label(frame, text=i18n.tr("settings.mature_catalog_note"),
+                  wraplength=420, style="Dim.TLabel").grid(
+            row=row+1, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        notice = ttk.Label(frame, wraplength=420, justify="left", style="Dim.TLabel")
+        notice.grid(row=row+2, column=0, columnspan=2, sticky="w", pady=(6, 4))
+        def refresh_notice(*_args):
+            notice.configure(text=i18n.tr(regional_research_key(self.residence_var.get()))
+                             + "\n\n" + i18n.tr(regional_privacy_research_key(self.residence_var.get()))
+                             + "\n" + i18n.tr("settings.region_law_date", date=REGIONAL_RESEARCH_DATE))
+        self.residence_var.trace_add("write", refresh_notice)
+        refresh_notice()
+        store = getattr(self.master, "chat_store", None)
+        status = getattr(store, "protection_status", "unknown")
+        if status not in ("legacy", "encrypted", "pending", "read_fault", "write_blocked"):
+            status = "unknown"
+        ttk.Label(frame, text=i18n.tr("privacy.history." + status), wraplength=420,
+                  justify="left").grid(row=row+3, column=0, columnspan=2,
+                                       sticky="w", pady=(6, 0))
+        ttk.Label(frame, text=i18n.tr("privacy.audit_status"), wraplength=420,
+                  justify="left", style="Dim.TLabel").grid(
+            row=row+4, column=0, columnspan=2, sticky="w", pady=(6, 4))
         return frame
 
     # ── розділи програми ───────────────────────────────────────────────────
@@ -784,10 +887,12 @@ class SettingsDialog(tk.Toplevel):
 
         extra = ttk.Frame(frame)
         extra.grid(row=3, column=0, sticky="ew")
-        ttk.Button(extra, text="⚙  Майстер налаштування", style="Icon.TButton",
+        ttk.Button(extra, text=i18n.tr("settings.setup_wizard"), style="Icon.TButton",
                    command=self._open_first_run).pack(side="left")
         ttk.Button(extra, text="Хаб моделей…", style="Icon.TButton",
                    command=self._open_hub).pack(side="left", padx=(8, 0))
+        ttk.Label(frame, text=i18n.tr("settings.network_not_ready"),
+                  wraplength=650, justify="left").grid(row=4, column=0, sticky="ew", pady=(12, 0))
         return frame
 
     def _open_panel(self, key: str) -> None:
@@ -947,6 +1052,37 @@ class SettingsDialog(tk.Toplevel):
                                "видалити. Модель на цьому не перенавчається.",
                   style="Faint.TLabel", wraplength=460).grid(
             row=22, column=0, columnspan=2, sticky="w", pady=(2, 0))
+
+        self.memory_dream_var = tk.BooleanVar(
+            value=getattr(self.settings.agent, "memory_dream", True))
+        ttk.Checkbutton(options, text=i18n.tr("settings.memory_dream"),
+                        variable=self.memory_dream_var).grid(
+            row=23, column=0, columnspan=2, sticky="w", pady=2)
+        self.memory_dream_web_var = tk.BooleanVar(
+            value=getattr(self.settings.agent, "memory_dream_web", True))
+        ttk.Checkbutton(options, text=i18n.tr("settings.memory_dream_web"),
+                        variable=self.memory_dream_web_var).grid(
+            row=24, column=0, columnspan=2, sticky="w", pady=2)
+
+        self.auto_stage_analyzers_var = tk.BooleanVar(
+            value=getattr(self.settings.agent, "auto_stage_analyzers", True))
+        ttk.Checkbutton(options, text=i18n.tr("settings.auto_stage_analyzers"),
+                        variable=self.auto_stage_analyzers_var).grid(
+            row=25, column=0, columnspan=2, sticky="w", pady=2)
+
+        from .env_setup import managed_library_catalog
+        self.allow_managed_libraries_var = tk.BooleanVar(
+            value=getattr(self.settings.agent, "allow_managed_libraries", True))
+        ttk.Checkbutton(options, text=i18n.tr("settings.allow_managed_libraries"),
+                        variable=self.allow_managed_libraries_var).grid(
+            row=26, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        self.managed_library_vars = {}
+        for index, (name, version, license_name, mode) in enumerate(managed_library_catalog()):
+            var = tk.BooleanVar(value=getattr(self.settings.agent, "managed_" + name, True))
+            self.managed_library_vars[name] = var
+            label = name + " " + version + " · " + license_name + " · " + mode
+            ttk.Checkbutton(options, text=label, variable=var).grid(
+                row=27 + index, column=0, columnspan=2, sticky="w", pady=2)
 
         # ── GitHub: питати й відправляти ──────────────────────────────────
         # Питання «оновити файли на GitHub?» — лише питання: сама відправка
@@ -1712,19 +1848,27 @@ class SettingsDialog(tk.Toplevel):
             label, value, hint = bad
             messagebox.showerror(
                 "Налаштування",
-                f"Поле «{label}» містить «{value}».\nОчікується {hint}.",
+                f"Поле «{label}» містить некоректне число.\nОчікується {hint}.",
                 parent=self)
             return
+        live = self.settings
         try:
+            draft = deepcopy(live)
+            self.settings = draft
             self._apply_fields()
         except Exception as exc:                     # noqa: BLE001
-            LOG.warning("Збереження налаштувань упало: %s", exc, exc_info=True)
+            self.settings = live
+            LOG.warning("Settings save failed: %s", type(exc).__name__)
             messagebox.showerror(
                 "Налаштування",
-                f"Не вдалось зберегти налаштування: {exc}",
-                parent=self)
+                i18n.tr("settings.save_failed"), parent=self)
             return
+        self.settings = live
+        live.__dict__.update(draft.__dict__)
+        callback = self.on_saved
         self.destroy()
+        if callback is not None:
+            callback()
 
     def _number_fields(self) -> list[tuple[str, str, str, str]]:
         """(підпис, ім'я змінної, вид, підказка) для числових полів.
@@ -1752,15 +1896,22 @@ class SettingsDialog(tk.Toplevel):
             if widget is None:
                 continue
             try:
-                raw = str(widget.get()).strip()
+                raw = _numeric_text(widget)
             except (AttributeError, tk.TclError):
-                continue
+                return label, "", hint
             if not raw:
                 continue                      # порожнє поле — беремо типове
             # Кома як десятковий розділ — звична для української клавіатури.
-            candidate = raw.replace(",", ".") if kind == "float" else raw
             try:
-                float(candidate) if kind == "float" else int(float(candidate))
+                value = _parse_number(raw, kind)
+                bounds = {"temp_var": (0, 2), "tokens_var": (256, MAX_TOKENS_LIMIT),
+                          "timeout_var": (10, 1800), "size_var": (9, 32),
+                          "scale_var": (0.85, 1.75), "tab_var": (1, 16),
+                          "cloud_tokens": (1, MAX_TOKENS_LIMIT), "cloud_temp": (0, 2),
+                          "voice_seconds": (0.1, 300), "voice_rate": (-10, 10)}
+                low, high = bounds[attribute]
+                if not low <= value <= high:
+                    raise ValueError("Outside range")
             except (TypeError, ValueError):
                 return label, raw, hint
         return None
@@ -1769,18 +1920,12 @@ class SettingsDialog(tk.Toplevel):
         """Прочитати число з поля; некоректне значення → типове."""
         widget = getattr(self, attribute, None)
         try:
-            raw = str(widget.get()).strip() if widget is not None else ""
+            raw = _numeric_text(widget) if widget is not None else ""
         except (AttributeError, tk.TclError):
             raw = ""
         if not raw:
             return default
-        candidate = raw.replace(",", ".") if kind == "float" else raw
-        try:
-            return float(candidate) if kind == "float" else int(float(candidate))
-        except (TypeError, ValueError):
-            LOG.warning("Поле %s: «%s» не число — використано %s",
-                        attribute, raw, default)
-            return default
+        return _parse_number(raw, kind)
 
     def _apply_fields(self) -> None:
         """Перенести значення полів у ``settings`` (без запису на диск)."""
@@ -1804,18 +1949,23 @@ class SettingsDialog(tk.Toplevel):
         s.ui.show_line_numbers = bool(self.numbers_var.get())
         s.ui.highlight_current_line = bool(self.current_line_var.get())
         s.ui.restore_session = bool(self.restore_var.get())
-        s.ui.theme = "light" if "світл" in self.theme_combo.get().lower() else "dark"
+        if hasattr(self, "residence_var"):
+            s.ui.residence_country = normalise_residence_country(self.residence_var.get())
+        if hasattr(self, "mature_catalog_var"):
+            s.ui.show_mature_catalog = self.mature_catalog_var.get() is True
+        s.ui.theme = "light" if self.theme_combo.current() == 1 else "dark"
+        s.ui.normalise()
 
         s.agent.system_prompt = self.prompt_text.get("1.0", "end-1c").strip()
         # Підтвердження команд прибрано з інтерфейсу (див. розділ «Агент»):
         # повна автономія без людини. Пишемо явно, щоб старе ``true`` з
         # ``settings.json`` не повернуло діалог посеред роботи.
-        s.agent.confirm_commands = False
+        # Preserve existing explicit command policy when this form has no control for it.
         s.agent.offline_fallback = bool(self.offline_var.get())
         # Ліміт кроків більше не задається: 0 = без ліміту (див. коментар
         # біля поля в розділі «Агент»). Записуємо явно, щоб старе значення
         # з ``settings.json`` не повернуло стелю після збереження.
-        s.agent.max_steps = 0
+        # Preserve the existing task step limit rather than silently resetting it.
         s.agent.use_skills = bool(self.skills_var.get())
         s.agent.queue_auto_run = bool(self.autorun_var.get())
         s.agent.stream = bool(self.stream_var.get())
@@ -1823,6 +1973,12 @@ class SettingsDialog(tk.Toplevel):
         s.agent.parallel_tools = bool(self.parallel_var.get())
         s.agent.save_traces = bool(self.traces_var.get())
         s.agent.memory_participates = bool(self.memory_join_var.get())
+        s.agent.memory_dream = bool(self.memory_dream_var.get())
+        s.agent.memory_dream_web = bool(self.memory_dream_web_var.get())
+        s.agent.auto_stage_analyzers = bool(self.auto_stage_analyzers_var.get())
+        s.agent.allow_managed_libraries = bool(self.allow_managed_libraries_var.get())
+        for name, var in self.managed_library_vars.items():
+            setattr(s.agent, 'managed_' + name, bool(var.get()))
         s.agent.auto_plan = bool(self.auto_plan_var.get())
         # ── свобода дій: ПІДПИС у списку → ключ ───────────────────────────
         # Комбобокс показує підпис, а зберігається ключ. Шукаємо за
@@ -1954,10 +2110,4 @@ class SettingsDialog(tk.Toplevel):
             values = {name: entry.get().strip() for name, entry in entries.items()}
             s.social.set_values(key, values)
 
-        # SAFE_CLOUD_SAVE
-        try:
-            if hasattr(self, 'cloud_enabled') and hasattr(self.settings, 'cloud'):
-                self.settings.cloud.enabled = bool(self.cloud_enabled.get())
-        except Exception:
-            pass
-        self.settings.save()
+        self.settings.save(raise_on_error=True)

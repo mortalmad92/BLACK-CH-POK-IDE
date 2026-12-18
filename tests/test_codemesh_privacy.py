@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: GPU-18 exercise the real guarded executor clock in inbound consent tests.
 """Deferred tests for the local disclosure boundary, no real data or network."""
 import io
 import unittest
@@ -120,6 +122,7 @@ class DisclosureTests(unittest.TestCase):
         from blackchpok_ide.codemesh_service import GrantedService
         from blackchpok_ide.codemesh_transfer import TransferStore
         from blackchpok_ide.codemesh_background import BackgroundExecutor
+        from blackchpok_ide.provider_admission import OwnerFirstAdmission
         from unittest.mock import Mock
         import base64
 
@@ -131,9 +134,14 @@ class DisclosureTests(unittest.TestCase):
         policy=DisclosurePolicy(D,(
             DisclosureGrant(self.request.digest,PEER,180,(self.blob,)),
             DisclosureGrant(other.digest,PEER,170,(other_blob,))),clock=lambda:self.now)
-        executor=Mock(spec=BackgroundExecutor)
-        executor.clock=lambda:self.now
-        executor.state.return_value=None
+        # Keep the real clock/rollback policy; mock only execution-side I/O.
+        # The older whole-object mock returned a Mock from _now(), causing
+        # legitimate inbound grants to fail closed before their scope checks.
+        executor=BackgroundExecutor(OwnerFirstAdmission(),admit=lambda request:True,
+            execute=lambda request,stop:b"fixture",clock=lambda:self.now)
+        executor.state=Mock(return_value=None)
+        executor.submit=Mock(return_value=True)
+        executor.cancel=Mock(return_value=True)
         with TemporaryDirectory() as directory:
             store=TransferStore(Path(directory)/"transfer.db",manifest=D,recipient=PEER)
             service=GrantedService(executor=executor,store=store,
@@ -175,6 +183,15 @@ class DisclosureTests(unittest.TestCase):
             call("job",asdict(self.request),allowed=False)
             call("status",{"job":self.request.digest},allowed=False)
             call("result",{"job":self.request.digest,"offset":0},allowed=False)
+            # Other grant has not been revoked, but its expiry must not be
+            # reopened by rolling back the executor clock.
+            self.now=169
+            call("blob",{"job":other.digest,"op":"begin","digest":other_blob.digest,
+                         "size":other_blob.size},allowed=False)
+            self.assertFalse(guard(other))
+            call("cancel",{"job":other.digest})
+            executor.cancel.assert_called_with(other.digest)
+            executor.submit.assert_called_once()
 
     def test_transport_rejects_wrong_job_and_legacy_blob_shape(self):
         transport=FakeTransport()

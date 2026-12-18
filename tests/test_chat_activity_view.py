@@ -1,10 +1,55 @@
 """Deferred regression tests for the read-only chat activity projection."""
 import unittest
 from dataclasses import asdict
-from blackchpok_ide.chat_activity_view import project_activity, result_group, MAX_RECORDS, MAX_MARKS
+from blackchpok_ide.chat_activity_view import (activity_from_meta, activity_to_meta,
+    project_activity, result_group, MAX_RECORDS, MAX_MARKS)
 
 
 class ChatActivityViewTests(unittest.TestCase):
+    def test_quick_agent_preferences_save_and_rollback_without_engine_restart(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.config import AgentSettings
+        from blackchpok_ide.main_window import BlackChpokIDE
+        from blackchpok_ide.chat_panel import QUICK_AGENT_FLAGS
+        settings = SimpleNamespace(agent=AgentSettings(), save=Mock())
+        agent = SimpleNamespace(agent_settings=settings.agent, busy=False,
+                                learning=SimpleNamespace(enabled=True), _render_digest=Mock())
+        window = SimpleNamespace(settings=settings, agent=agent, set_status=Mock())
+        for key, _, _ in QUICK_AGENT_FLAGS:
+            self.assertTrue(BlackChpokIDE._on_quick_agent_flag(window, key, False))
+            self.assertFalse(getattr(settings.agent, key))
+        self.assertFalse(agent.learning.enabled)
+        agent._render_digest.assert_called_once()
+        self.assertFalse(BlackChpokIDE._on_quick_agent_flag(window, "confirm_commands", False))
+        settings.save.side_effect = OSError("fixture")
+        self.assertFalse(BlackChpokIDE._on_quick_agent_flag(window, "memory_dream_web", True))
+        self.assertFalse(settings.agent.memory_dream_web)
+
+
+    def test_inline_activity_history_roundtrip_is_redacted(self):
+        import json
+        view = project_activity([{"name":"write_file","ok":True,"path":"secret.py",
+                                  "arguments":"SECRET"}, {"name":"read_file","ok":None}])
+        encoded = json.dumps(activity_to_meta(view))
+        self.assertNotIn("secret.py", encoded)
+        self.assertNotIn("SECRET", encoded)
+        self.assertEqual(activity_from_meta(json.loads(encoded)), view)
+
+    def test_inline_activity_rejects_invalid_saved_counts_and_marks(self):
+        view = project_activity([{"name":"read_file","ok":True}])
+        for key, value in (("version", True), ("retained", MAX_RECORDS+1),
+                           ("succeeded", False), ("marks", [])):
+            data = activity_to_meta(view)
+            data[key] = value
+            self.assertIsNone(activity_from_meta(data))
+        data = activity_to_meta(view)
+        data["marks"][0]["category"] = "<script>"
+        self.assertIsNone(activity_from_meta(data))
+        data = activity_to_meta(view)
+        data["outcomes"]["checks_succeeded"] = 2
+        self.assertIsNone(activity_from_meta(data))
+
     def test_empty(self):
         view=project_activity([])
         self.assertEqual(view.retained,0)
@@ -133,6 +178,37 @@ class ChatActivityViewTests(unittest.TestCase):
         self.assertEqual(host.on_show_results.call_count, 2)
         self.assertEqual(host._notify.call_count, 2)
         host.on_open_file.assert_not_called()
+
+
+class ChatProtocolPresentationTests(unittest.TestCase):
+    def test_partial_protocol_never_visible_during_stream(self):
+        from blackchpok_ide.response_engine import stream_preview
+        for call in ('{"name":"unknown","arguments":{"path":"x"}}',
+                     '<tool_call>{"name":"read_file","arguments":{}}</tool_call>',
+                     '[TOOL_CALLS]read_file[ARGS]{"path":"x"}',
+                     '<|DSML| invoke name="read_file">'):
+            full = "Перевіряю. " + call
+            for end in range(len("Перевіряю. ") + 1, len(full) + 1):
+                self.assertEqual(stream_preview(full[:end]), "Перевіряю.")
+
+    def test_final_removes_protocol_but_preserves_ordinary_json(self):
+        from blackchpok_ide.response_engine import clean_for_chat
+        for raw in ('[{"name":"read_file","arguments":{}},{"name":"unknown","arguments":{}}]',
+                    '{"name":"read_file","arguments":{"path":"x"',
+                    '{"protocol":"blackchpok.tool/v1","ok":true,"output":"internal"}',
+                    '<tool_call>{"name":"read_file","arguments":{}}'):
+            self.assertEqual(clean_for_chat("Готово.\n" + raw), "Готово.")
+        for raw in ('{"arguments":["ordinary data"]}', '[{"title":"one"},{"title":"two"}]'):
+            self.assertEqual(clean_for_chat(raw), raw)
+
+    def test_empty_authoritative_answer_does_not_reuse_stream(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.chat_panel import ChatPanel
+        panel = SimpleNamespace(_stream_parts=['{"name":"unknown","arguments":{}}'],
+                                _stream_reasoning=[], _stream_card=None, _stream_dirty=True)
+        self.assertEqual(ChatPanel._end_stream(panel, ""), "")
+        self.assertEqual(panel._stream_parts, [])
+
 
 
 if __name__=="__main__":

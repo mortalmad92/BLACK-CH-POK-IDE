@@ -36,7 +36,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from . import skills as skills_module
 
@@ -241,8 +241,8 @@ class ExtensionStore:
         # ``create_skill`` навмисно не перезаписує наявний SKILL.md, тому
         # перевірка самим записом була б марною (раніше вона ще й подвійно
         # викликала ``create_skill`` і завжди звітувала «новий»).
-        existed = skills_module.skill_path(self.root, clean).exists()
         try:
+            existed = skills_module.skill_path(self.root, clean).exists()
             path = skills_module.create_skill(self.root, clean, description, body)
         except OSError as exc:
             return ExtensionResult(kind="skill", name=clean,
@@ -537,61 +537,59 @@ RUN_TIMEOUT = 60
 #: Скільки символів результату повертаємо моделі (решта — обрізається).
 MAX_OUTPUT = 20000
 
-#: Скрипт-обгортка: виконується в ОКРЕМОМУ процесі. Ізоляція потрібна, бо
-#: код інструмента написала модель: помилка в ньому не має валити IDE, а
-#: зациклення — тримати головний потік.
-_RUNNER = r'''
-import json, sys, traceback
-payload = json.loads(sys.stdin.read() or "{}")
-code = payload.get("code") or ""
-arguments = payload.get("arguments") or {}
-namespace = {"__name__": "custom_tool"}
-try:
-    exec(compile(code, "<custom_tool>", "exec"), namespace)
-    func = namespace.get("run")
-    if not callable(func):
-        raise SystemExit("У коді немає функції run(**arguments).")
-    result = func(**arguments)
-    text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
-    sys.stdout.write(text if isinstance(text, str) else str(text))
-except SystemExit as exc:
-    sys.stderr.write(str(exc) or "Помилка інструмента")
-    raise SystemExit(2)
-except Exception:
-    sys.stderr.write(traceback.format_exc(limit=6))
-    raise SystemExit(3)
-'''
-
-
 def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
-                    *, timeout: int = RUN_TIMEOUT) -> tuple[bool, str]:
+                    *, timeout: int = RUN_TIMEOUT,
+                    review: Callable[[str], bool] | None = None,
+                    stop: Callable[[], bool] | None = None) -> tuple[bool, str]:
     """Виконати саморобний інструмент в ОКРЕМОМУ процесі.
 
     Повертає ``(успіх, текст)``. Процес ізольований навмисно: код написала
     модель, і його помилка не має ламати IDE, а зациклення — вішати агента.
     """
-    import subprocess
-    import sys
-
-    payload = json.dumps({"code": tool.code, "arguments": dict(arguments or {})},
-                         ensure_ascii=False)
+    from . import guardian_sandbox, endpoint_security
+    from .skill_security import custom_code_findings, restricted_custom_code_findings, MAX_SKILL_BYTES
+    import hashlib
+    code = tool.code
+    findings = custom_code_findings(code)
+    if findings:
+        return False, "Guardian: custom tool blocked (" + ", ".join(findings) + ")."
+    endpoint = endpoint_security.scan_findings(code)
+    scan_unavailable = endpoint == ("native-scan-unavailable",)
+    if endpoint and not scan_unavailable:
+        return False, "Guardian: custom tool blocked (" + ", ".join(endpoint) + ")."
+    # An unconfigured container is not a reason to spawn arbitrary host code.
+    # Clean scans can use the built-in data interpreter too, with the same
+    # restricted grammar and human review as the previous fallback.
+    native_data = guardian_sandbox.native_data_available()
+    restricted = scan_unavailable or native_data
+    if restricted:
+        findings = restricted_custom_code_findings(code)
+        if findings:
+            return False, "Guardian Native restricted: blocked (" + ", ".join(findings) + ")."
+    if not tool.enabled or not callable(review):
+        return False, "Guardian: custom tool requires explicit human review."
     try:
-        proc = subprocess.run(
-            [sys.executable, "-c", _RUNNER],
-            input=payload, text=True, encoding="utf-8", errors="replace",
-            capture_output=True, timeout=max(5, int(timeout or RUN_TIMEOUT)),
-            cwd=str(tool.folder) if tool.folder else None,
-        )
-    except subprocess.TimeoutExpired:
-        return False, (f"Інструмент «{tool.name}» не завершився за "
-                       f"{timeout} с — можливо, чекає на ввід або зациклився.")
-    except OSError as exc:
-        return False, f"Інструмент «{tool.name}» не запустився: {exc}"
-    out = (proc.stdout or "").strip()
-    err = (proc.stderr or "").strip()
-    if proc.returncode != 0:
-        detail = err or out or f"код виходу {proc.returncode}"
-        return False, f"Інструмент «{tool.name}» впав:\n{detail[-2000:]}"
-    if len(out) > MAX_OUTPUT:
-        out = out[:MAX_OUTPUT] + f"\n… (обрізано, усього {len(out)} символів)"
-    return True, out or f"Інструмент «{tool.name}» завершився без результату."
+        payload = json.dumps({"code": code, "arguments": dict(arguments or {})},
+                             ensure_ascii=False, allow_nan=False)
+        raw = payload.encode("utf-8")
+    except (TypeError, ValueError, UnicodeError, RecursionError, OverflowError):
+        return False, "Guardian: invalid custom tool payload."
+    if len(raw) > MAX_SKILL_BYTES:
+        return False, "Guardian: custom tool payload too large for review."
+    digest = hashlib.sha256(raw).hexdigest()
+    mode = ("Guardian Native restricted: native scan unavailable; static subset, not antivirus. / "
+            "Власний сканер недоступний; обмежений статичний аналіз, не антивірус.\n" if scan_unavailable else
+            "Guardian Native restricted: data-only interpreter; no arbitrary Python execution.\n" if native_data else "")
+    boundary = ("Native data-only interpreter: bounded numeric expressions; no Python execution, "
+                "filesystem, processes or network. / Лише обмежені числові вирази.\n\n" if native_data
+                else "Isolated container; no project mounts or network.\n\n")
+    snapshot = mode + "SHA-256: " + digest + "\n" + boundary + payload
+    try:
+        approved = review(snapshot) is True
+    except Exception:
+        approved = False
+    if not approved:
+        return False, "Guardian: custom tool execution not approved."
+    if native_data:
+        return guardian_sandbox.run_native_data(raw, timeout=timeout, stop=stop)
+    return guardian_sandbox.run(raw, timeout=timeout, stop=stop)

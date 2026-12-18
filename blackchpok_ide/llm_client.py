@@ -1,3 +1,8 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02/05 Anthropic, Gemini and OpenAI SSE terminal state, tool identity and argument integrity.
+# Pass 46: bounded image preparation and no implicit sibling file writes.
+# Pass 49: remove recursive synthetic signature injection; distinguish actual Gemini call IDs.
+# Remaining: nonstreaming, embedded runtime, retry/cancellation, native Gemini thought signatures, context budget and caller integration.
 """Клієнт до LLM без зовнішніх залежностей (лише stdlib).
 
 Три протоколи в одному клієнті — вибір за адресою (див.
@@ -17,26 +22,11 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
+import os
 import json
-
-def _inject_gemini_thought_sig(obj):
-    # SKIP_THOUGHT_SIG_UNIVERSAL
-    if isinstance(obj, dict):
-        tcs = obj.get("tool_calls")
-        if isinstance(tcs, list):
-            for tc in tcs:
-                if isinstance(tc, dict):
-                    ec = tc.setdefault("extra_content", {})
-                    if isinstance(ec, dict):
-                        gg = ec.setdefault("google", {})
-                        if isinstance(gg, dict) and "thought_signature" not in gg:
-                            gg["thought_signature"] = "skip_thought_signature_validator"
-        for v in obj.values():
-            _inject_gemini_thought_sig(v)
-    elif isinstance(obj, list):
-        for item in obj:
-            _inject_gemini_thought_sig(item)
-    return obj
+import urllib.parse
 
 import logging
 import re
@@ -50,6 +40,8 @@ from typing import Any, Callable, Iterable, Iterator, Optional
 from . import provider_adapters, secrets, tool_dialect
 
 LOG = logging.getLogger("blackchpok.llm")
+# Process-local binding: no raw key or reusable key fingerprint in chat history.
+_GEMINI_SCOPE_KEY=os.urandom(32)
 
 # Типові локальні сервери: (назва, базовий URL)
 KNOWN_ENDPOINTS: tuple[tuple[str, str], ...] = (
@@ -360,7 +352,7 @@ def _extract_numbered_list_calls(content: str, names: set[str]) -> list[dict[str
             "type": "function",
             "function": {
                 "name": name,
-                "arguments": json.dumps(_inject_gemini_thought_sig(arguments), ensure_ascii=False),
+                "arguments": json.dumps(arguments, ensure_ascii=False),
             },
         })
     return calls
@@ -397,7 +389,7 @@ def extract_tool_calls(content: str, tools: list[dict[str, Any]],
     # викидався як службовий — і користувач бачив «Модель повернула порожню
     # відповідь» замість створених файлів.
     native = tool_dialect.extract_native_calls(content, names)
-    if native:
+    if native or tool_dialect.has_explicit_tool_call(content):
         return native
 
     # Нумерований список (Qwen2.5-Coder-14B у llama.cpp)
@@ -535,18 +527,14 @@ def _as_tool_calls(candidate: Any, names: set[str]) -> list[dict[str, Any]]:
             or function.get("name") or "")
     if not isinstance(name, str) or name not in names:
         return []
-    arguments = (candidate.get("arguments") or candidate.get("parameters")
-                 or candidate.get("args") or function.get("arguments") or {})
-    if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments)
-        except json.JSONDecodeError:
-            arguments = {}
-    if not isinstance(arguments, dict):
-        arguments = {}
+    raw = next((candidate[key] for key in ("arguments", "parameters", "args")
+                if key in candidate), function.get("arguments"))
+    arguments = tool_dialect._arguments(raw)
+    if arguments is None:
+        return []
     return [{
         "type": "function",
-        "function": {"name": name, "arguments": json.dumps(_inject_gemini_thought_sig(arguments), ensure_ascii=False)},
+        "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
     }]
 
 
@@ -576,64 +564,53 @@ def image_mime(path: Path) -> str:
 
 def image_message(text: str, images: Iterable[str | Path],
                   *, limit_mb: float = 8.0) -> dict[str, Any]:
-    """Повідомлення з текстом і ЗОБРАЖЕННЯМИ (формат OpenAI vision).
-
-    Навіщо окрема функція. Мультимодальна локальна модель бачить картинку
-    лише тоді, коли вона передана як ``image_url`` з ``data:image/png;base64``.
-    Шлях до файлу модель НЕ читає: раніше агент отримував «Скріншот
-    збережено: C:\\…\\shot.png» і не міг подивитись, що там насправді.
-
-    Великі знімки (4K-екран) стискаємо: base64 від 8 МБ — це понад 10 МБ
-    у запиті, а локальний сервер такого не приймає. Тому зменшуємо через
-    ``screenshot.reduce_png`` до розумного розміру.
-    """
-    parts: list[dict[str, Any]] = []
-    body = (text or "").strip()
+    """Prepare selected images with bounded reads and no workspace writes."""
+    from .skill_security import read_bounded_bytes
+    from . import screenshot
+    import math
+    if (type(limit_mb) not in (int,float) or not math.isfinite(limit_mb)
+            or not 0<limit_mb<=8):
+        raise AttachmentError("Invalid image preparation budget")
+    limit=int(limit_mb*1024**2)
+    parts: list[dict[str, Any]]=[]
+    body=(text or "").strip()
     if body:
-        parts.append({"type": "text", "text": body})
+        parts.append({"type":"text","text":body})
+    count=total=0
     for item in images:
-        path = Path(item) if not isinstance(item, Path) else item
-        if not path.exists():
-            LOG.debug("Зображення не знайдено: %s", path)
-            continue
+        count+=1
+        if count>provider_adapters.MAX_INLINE_IMAGES:
+            raise AttachmentError("Too many image attachments")
         try:
-            raw = path.read_bytes()
-        except OSError:
-            continue
+            path=Path(item)
+            raw=read_bounded_bytes(path,path.parent,limit=screenshot.MAX_PNG_BYTES)
+        except (OSError,ValueError,TypeError,RuntimeError) as exc:
+            raise AttachmentError("Image attachment unavailable or exceeds read limit") from exc
         if not raw:
-            continue
-        payload = raw
-        mime = image_mime(path)
-        size_mb = len(raw) / (1024 ** 2)
-        if size_mb > limit_mb:
-            seen_png = _shrink_png(path, raw, limit_mb)
-            if seen_png is not None:
-                payload = seen_png
-                mime = "image/png"
-        encoded = base64.b64encode(payload).decode("ascii")
-        parts.append({
-            "type": "image_url",
-            "image_url": {"url": f"data:{mime};base64,{encoded}"},
-        })
-        LOG.info("Додано зображення до запиту: %s (%.2f МБ)",
-                 path.name, len(payload) / (1024 ** 2))
-    return {"role": "user", "content": parts}
+            raise AttachmentError("Empty image attachment")
+        mime=image_mime(path)
+        payload=raw
+        if len(raw)>limit:
+            payload=_shrink_png(path,raw,limit_mb)
+            if payload is None:
+                raise AttachmentError("Image cannot be reduced to the attachment limit")
+            mime="image/png"
+        total+=len(payload)
+        if total>provider_adapters.MAX_INLINE_TOTAL_BYTES:
+            raise AttachmentError("Combined image attachment limit exceeded")
+        encoded=base64.b64encode(payload).decode("ascii")
+        parts.append({"type":"image_url","image_url":{"url":f"data:{mime};base64,{encoded}"}})
+        LOG.info("Image attachment prepared (%.2f MiB)",len(payload)/1024**2)
+    return {"role":"user","content":parts}
 
 
 def _shrink_png(path: Path, raw: bytes, limit_mb: float) -> Optional[bytes]:
-    """Зменшити PNG до прийнятного розміру (через :mod:`screenshot`)."""
-    try:
-        from . import screenshot as shot
-    except ImportError:
+    """Reduce only captured bytes, never write a sibling .small.png file."""
+    from . import screenshot
+    result=screenshot.reduce_png(raw,target_mb=limit_mb)
+    if result==raw or len(result)>limit_mb*1024**2:
         return None
-    target = path.with_name(f"{path.stem}.small.png")
-    result = shot.shrink_png_file(path, target, limit_mb=limit_mb)
-    if not result:
-        return None
-    try:
-        return target.read_bytes()
-    except OSError:
-        return None
+    return result
 
 
 def strip_tool_json(content: str, tools: list[dict[str, Any]] | None = None) -> str:
@@ -767,6 +744,21 @@ class LLMError(RuntimeError):
     """Помилка спілкування з моделлю."""
 
 
+class RequestAdmissionError(LLMError):
+    """Local request cannot be submitted to the selected model."""
+
+
+class AttachmentError(RequestAdmissionError):
+    """Invalid attachment: never retry as a text-only turn."""
+
+
+def validate_request_images(messages):
+    try:
+        return provider_adapters.validate_message_images(messages)
+    except provider_adapters.InlineImageError as exc:
+        raise AttachmentError(str(exc)) from exc
+
+
 def _human_error_body(body: str) -> str:
     """Зробити тіло помилки сервера читабельним для людини.
 
@@ -813,7 +805,7 @@ def _human_error_body(body: str) -> str:
         # JSON розібрався, але повідомлення немає — віддаємо
         # розшифрований текст, щоб не показувати escape-послідовності.
         try:
-            return json.dumps(_inject_gemini_thought_sig(data), ensure_ascii=False)[:800]
+            return json.dumps(data, ensure_ascii=False)[:800]
         except (TypeError, ValueError):
             return text[:800]
     return message[:800]
@@ -848,7 +840,17 @@ def _safe_call(callback: Callable[..., None], *args: Any) -> None:
         LOG.debug("Колбек стрімінгу впав", exc_info=True)
 
 
-def _parse_plain(body: str) -> "ChatResult":
+def _gemini_compat_signature(call):
+    google=provider_adapters.gemini_call_metadata(call)
+    if "thought_signature" not in google:
+        return None
+    try:
+        return provider_adapters.checked_gemini_signature(google["thought_signature"])
+    except ValueError as exc:
+        raise LLMError("Invalid Gemini continuation metadata") from exc
+
+
+def _parse_plain(body: str, *, gemini_scope=None) -> "ChatResult":
     """Розібрати звичайну (не-SSE) відповідь сервера у :class:`ChatResult`."""
     try:
         data = json.loads(body)
@@ -874,6 +876,11 @@ def _parse_plain(body: str) -> "ChatResult":
                 "arguments": function.get("arguments", "{}"),
             },
         })
+        if gemini_scope:
+            signature=_gemini_compat_signature(call)
+            if signature is not None:
+                normalised[-1]['extra_content']={'google':{'thought_signature':signature}}
+                normalised[-1]['_chpok_gemini_scope']=gemini_scope
     # ── Службовий протокол у ``content`` ─────────────────────────────────
     # Ця гілка спрацьовує, коли сервер ПРОІГНОРУВАВ ``stream: true`` і
     # віддав звичайний JSON одним тілом. Тут ``content`` іде прямо в чат,
@@ -958,17 +965,68 @@ class LLMClient:
         """Протокол провайдера: ``openai`` | ``anthropic`` | ``gemini``."""
         return self.adapter.style
 
+    def _gemini_scope(self):
+        """Bind opaque continuation metadata to the selected API and model."""
+        try:
+            parsed=urllib.parse.urlsplit(self.base_url)
+        except ValueError:
+            return None
+        if parsed.scheme!="https" or parsed.hostname!="generativelanguage.googleapis.com":
+            return None
+        material=json.dumps([self.base_url,self.model,self.style,self.api_key],ensure_ascii=True).encode()
+        return hmac.new(_GEMINI_SCOPE_KEY,material,hashlib.sha256).hexdigest()
+
+    def _scoped_messages(self,messages):
+        scope=self._gemini_scope()
+        result=[]
+        total=0
+        for message in messages:
+            if not isinstance(message,dict) or not isinstance(message.get("tool_calls"),list):
+                result.append(message)
+                continue
+            calls=[]
+            for original in message["tool_calls"]:
+                if not isinstance(original,dict):
+                    calls.append(original)
+                    continue
+                call=dict(original)
+                previous=call.pop("_chpok_gemini_scope",None)
+                extra=call.get("extra_content")
+                if isinstance(extra,dict) and "google" in extra:
+                    extra=dict(extra)
+                    google=extra.pop("google")
+                    if scope and previous==scope and isinstance(google,dict):
+                        selected={}
+                        if "thought_signature" in google:
+                            signature=_gemini_compat_signature(original)
+                            total+=len(signature)
+                            if total>2*1024*1024:
+                                raise LLMError("Gemini signature budget exceeded")
+                            selected["thought_signature"]=signature
+                        if self.style==provider_adapters.GEMINI and "native_call_id" in google:
+                            selected["native_call_id"]=google["native_call_id"]
+                        if selected:
+                            extra["google"]=selected
+                    if extra:
+                        call["extra_content"]=extra
+                    else:
+                        call.pop("extra_content",None)
+                calls.append(call)
+            result.append(dict(message,tool_calls=calls))
+        return result
+
+    def _stamp_native_calls(self,calls):
+        scope=self._gemini_scope()
+        if scope:
+            for call in calls:
+                if provider_adapters.gemini_call_metadata(call):
+                    call["_chpok_gemini_scope"]=scope
+        return calls
+
     # ── HTTP ───────────────────────────────────────────────────────────────
     def _open(self, url: str, payload: dict[str, Any] | None, *, method: str = "POST"):
         """Відкрити з'єднання з правильними заголовками (спільне для всіх)."""
-        # GEMINI_SIG_FIX
-        if 'googleapis.com' in str(locals().get('url', '') or locals().get('endpoint', '')):
-            for _msg in (payload.get('messages') or []):
-                if isinstance(_msg, dict) and isinstance(_msg.get('tool_calls'), list):
-                    for _tc in _msg['tool_calls']:
-                        if isinstance(_tc, dict):
-                            _tc.setdefault('extra_content', {}).setdefault('google', {}).setdefault('thought_signature', 'skip_thought_signature_validator')
-        data = json.dumps(_inject_gemini_thought_sig(payload), ensure_ascii=False).encode("utf-8") \
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8") \
             if payload is not None else None
         request = urllib.request.Request(url, data=data, method=method)
         for name, value in self.adapter.headers(self.api_key).items():
@@ -1170,6 +1228,9 @@ class LLMClient:
     ) -> ChatResult:
         if not self.model and not self._use_embedded_default_model():
             raise LLMError("Модель не вибрана. Відкрий Налаштування → Модель і натисни «Оновити список».")
+        if self.style not in (provider_adapters.ANTHROPIC,provider_adapters.GEMINI):
+            validate_request_images(messages)
+        messages=self._scoped_messages(messages)
         # Preserve image input for the explicitly selected provider. A local
         # request must never silently disclose images to a cloud API.
         payload: dict[str, Any] = {
@@ -1201,7 +1262,8 @@ class LLMClient:
             return self._chat_embedded(messages, tools=tools,
                                        temperature=temperature,
                                        max_tokens=max_tokens,
-                                       stream_callback=stream_callback)
+                                       stream_callback=stream_callback,
+                                       known_tools=known_tools)
         if self.style == provider_adapters.ANTHROPIC:
             return self._chat_anthropic(messages, tools=tools,
                                         temperature=temperature,
@@ -1241,6 +1303,12 @@ class LLMClient:
                     },
                 }
             )
+            scope=self._gemini_scope()
+            if scope:
+                signature=_gemini_compat_signature(call)
+                if signature is not None:
+                    normalised[-1]['extra_content']={'google':{'thought_signature':signature}}
+                    normalised[-1]['_chpok_gemini_scope']=scope
         if not normalised and tools and content:
             # Малі локальні моделі часто пишуть виклик інструмента текстом
             # (```json {"name": ..., "arguments": {...}} ```) замість
@@ -1292,6 +1360,7 @@ class LLMClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
         stream_callback: Callable[[str], None] | None = None,
+        known_tools: Iterable[str] | None = None,
     ) -> ChatResult:
         """Запит до власного рушія (llama.dll у цьому ж процесі).
 
@@ -1301,6 +1370,7 @@ class LLMClient:
         її дає рушій, а не оцінка.
         """
         from .native import bridge
+        from .native.engine import NativeInputError
 
         try:
             data = bridge.chat(
@@ -1309,12 +1379,15 @@ class LLMClient:
                 tools=tools,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                known_tools=known_tools,
                 # Тайм-аут із налаштувань МУСИТЬ доходити до рушія: без нього
                 # діяла типова стеля 600 с, і одна застрягла генерація
                 # тримала потік агента десять хвилин (заміряно
                 # ``tools/check_stability.py``).
                 timeout=float(self.timeout or 0) or None,
             )
+        except NativeInputError as exc:
+            raise RequestAdmissionError(str(exc)) from exc
         except Exception as exc:                    # noqa: BLE001 - єдиний тип помилки
             raise LLMError(f"Вбудований рушій: {exc}") from exc
         choice = (data.get("choices") or [{}])[0]
@@ -1351,6 +1424,7 @@ class LLMClient:
     ) -> ChatResult:
         """Потокова відповідь власного рушія (без SSE — просто callback'и)."""
         from .native import bridge
+        from .native.engine import NativeInputError
 
         try:
             data = bridge.chat_stream(
@@ -1371,6 +1445,8 @@ class LLMClient:
                 # стояла: агент зайнятий, кроки в «очікує».
                 timeout=float(self.timeout or 0) or None,
             )
+        except NativeInputError as exc:
+            raise RequestAdmissionError(str(exc)) from exc
         except Exception as exc:                    # noqa: BLE001
             raise LLMError(f"Вбудований рушій: {exc}") from exc
         if should_stop is not None and should_stop():
@@ -1409,17 +1485,20 @@ class LLMClient:
         виклик починається з ``content_block_start`` із ``tool_use``.
         Тому збираємо виклики за ``index`` блоку, а не за ``tool_calls``.
         """
-        payload = provider_adapters.anthropic_payload(
-            messages,
-            model=self.model,
-            max_tokens=self.max_tokens if max_tokens is None else max_tokens,
-            temperature=self.temperature if temperature is None else temperature,
-            tools=tools,
-            stream=True,
-        )
+        try:
+            payload = provider_adapters.anthropic_payload(
+                messages,
+                model=self.model,
+                max_tokens=self.max_tokens if max_tokens is None else max_tokens,
+                temperature=self.temperature if temperature is None else temperature,
+                tools=tools,
+                stream=True,
+            )
+        except provider_adapters.InlineImageError as exc:
+            raise AttachmentError(str(exc)) from exc
         url = self.adapter.url(self.base_url, self.adapter.chat_path, self.api_key)
         request = urllib.request.Request(
-            url, data=json.dumps(_inject_gemini_thought_sig(payload), ensure_ascii=False).encode("utf-8"),
+            url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             method="POST")
         for name, value in self.adapter.headers(self.api_key).items():
             request.add_header(name, value)
@@ -1431,7 +1510,9 @@ class LLMClient:
         blocks: dict[int, dict[str, Any]] = {}
         finish_reason = ""
         usage: dict[str, Any] = {}
-        saw_event = False
+        saw_event=False
+        terminal=False
+        closed=set()
         # Службовий протокол у чат не показуємо — тим самим шаром, що й
         # для OpenAI-сумісних: у Anthropic текст теж іде шматками.
         guard = _StreamGuard(on_text, _tool_names(tools or []))
@@ -1449,12 +1530,15 @@ class LLMClient:
                         continue
                     try:
                         data = json.loads(chunk)
-                    except json.JSONDecodeError:
-                        continue
+                    except json.JSONDecodeError as exc:
+                        raise LLMError("Invalid Anthropic stream JSON") from exc
                     if not isinstance(data, dict):
                         continue
                     saw_event = True
-                    kind = str(data.get("type") or "")
+                    kind=str(data.get("type") or "")
+                    if kind=="message_stop":
+                        terminal=True
+                        break
                     if kind == "message_start":
                         _merge_usage(usage, provider_adapters.anthropic_usage(
                             data.get("message") or {}))
@@ -1468,7 +1552,10 @@ class LLMClient:
                         # prompt_tokens ставав 0 і статистика брехала.
                         _merge_usage(usage, provider_adapters.anthropic_usage(data))
                         continue
-                    event = provider_adapters.anthropic_stream_delta(data)
+                    try:
+                        event=provider_adapters.anthropic_stream_delta(data)
+                    except (ValueError,TypeError,RecursionError) as exc:
+                        raise LLMError("Invalid Anthropic stream event") from exc
                     if "text" in event:
                         piece = str(event["text"])
                         if piece:
@@ -1482,23 +1569,31 @@ class LLMClient:
                                 _safe_call(on_reasoning, thought)
                     elif "tool_start" in event:
                         start = event["tool_start"]
-                        blocks[int(start.get("index", 0))] = {
-                            "id": str(start.get("id") or ""),
-                            "name": str(start.get("name") or ""),
-                            "arguments": "",
-                        }
+                        index=start["index"]
+                        if index in blocks or any(v["id"]==start["id"] for v in blocks.values()):
+                            raise LLMError("Duplicate Anthropic tool start")
+                        blocks[index]={"id":start["id"],"name":start["name"],
+                                       "arguments":"","input":start["input"]}
                     elif "tool_args" in event:
                         args = event["tool_args"]
-                        slot = blocks.setdefault(
-                            int(args.get("index", 0)),
-                            {"id": "", "name": "", "arguments": ""})
-                        delta = str(args.get("delta") or "")
-                        slot["arguments"] += delta
+                        index=args["index"]
+                        slot=blocks.get(index)
+                        if slot is None or index in closed:
+                            raise LLMError("Anthropic tool delta without open block")
+                        delta=args["delta"]
+                        if len(slot["arguments"])+len(delta)>262144:
+                            raise LLMError("Anthropic tool argument budget exceeded")
+                        slot["arguments"]+=delta
                         # Живий показ правки: та сама причина, що й для
                         # OpenAI-сумісних (див. on_tool_args у chat_stream).
                         if on_tool_args is not None and delta and slot["name"]:
                             _safe_call(on_tool_args, slot["name"], delta)
                     elif "tool_stop" in event:
+                        index=event["tool_stop"]["index"]
+                        if index in blocks:
+                            if index in closed:
+                                raise LLMError("Duplicate Anthropic tool stop")
+                            closed.add(index)
                         continue
                     if kind == "error":
                         detail = (data.get("error") or {}).get("message") or str(data)
@@ -1519,6 +1614,16 @@ class LLMClient:
             return self._chat_anthropic(messages, tools=tools,
                                         temperature=temperature,
                                         max_tokens=max_tokens)
+        if not terminal or not finish_reason or set(blocks)!=closed:
+            guard.flush(final=False)
+            return ChatResult("".join(pieces),[],finish_reason="incomplete")
+        try:
+            for slot in blocks.values():
+                if slot["arguments"] and slot["input"]:
+                    raise ValueError("Conflicting streamed inputs")
+                slot["arguments"]=json.dumps(provider_adapters._tool_arguments(slot["arguments"] or slot["input"]),ensure_ascii=False,allow_nan=False)
+        except (ValueError,TypeError,RecursionError) as exc:
+            raise LLMError("Invalid final Anthropic tool arguments") from exc
         calls = [
             {
                 "id": slot["id"] or f"call_{index}",
@@ -1560,16 +1665,21 @@ class LLMClient:
         Кожна подія — повний фрагмент ``candidates[0].content.parts``;
         ``functionCall`` приходить цілком (не частинами, як в OpenAI).
         """
-        payload = provider_adapters.gemini_payload(
-            messages,
-            temperature=self.temperature if temperature is None else temperature,
-            max_tokens=self.max_tokens if max_tokens is None else max_tokens,
-            tools=tools,
-        )
+        try:
+            payload = provider_adapters.gemini_payload(
+                messages,
+                temperature=self.temperature if temperature is None else temperature,
+                max_tokens=self.max_tokens if max_tokens is None else max_tokens,
+                tools=tools,
+            )
+        except provider_adapters.InlineImageError as exc:
+            raise AttachmentError(str(exc)) from exc
+        except (ValueError,TypeError,RecursionError) as exc:
+            raise LLMError("Invalid Gemini continuation request") from exc
         path = provider_adapters.gemini_chat_path(self.model, stream=True)
         url = self.adapter.url(self.base_url, path, self.api_key)
         request = urllib.request.Request(
-            url, data=json.dumps(_inject_gemini_thought_sig(payload), ensure_ascii=False).encode("utf-8"),
+            url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             method="POST")
         for name, value in self.adapter.headers(self.api_key).items():
             request.add_header(name, value)
@@ -1597,8 +1707,8 @@ class LLMClient:
                         continue
                     try:
                         data = json.loads(chunk)
-                    except json.JSONDecodeError:
-                        continue
+                    except json.JSONDecodeError as exc:
+                        raise LLMError("Invalid Gemini stream JSON") from exc
                     if not isinstance(data, dict):
                         continue
                     saw_event = True
@@ -1607,7 +1717,10 @@ class LLMClient:
                         raise LLMError(f"Gemini: {secrets.redact(str(detail))}")
                     if data.get("usageMetadata"):
                         usage = provider_adapters.gemini_usage(data)
-                    text, found, reason, thought = provider_adapters.gemini_result_split(data)
+                    try:
+                        text,found,reason,thought=provider_adapters.gemini_result_split(data)
+                    except (ValueError,TypeError,RecursionError) as exc:
+                        raise LLMError("Invalid Gemini stream event") from exc
                     if reason:
                         finish_reason = reason
                     if thought:
@@ -1618,6 +1731,15 @@ class LLMClient:
                         pieces.append(text)
                         guard.feed(text)
                     for call in found:
+                        if len(calls)>=128:
+                            raise LLMError("Gemini tool call budget exceeded")
+                        # Older Gemini responses omit provider IDs. Generated IDs
+                        # must be unique across the whole stream, not each chunk.
+                        identity=call["id"]
+                        if provider_adapters.gemini_call_metadata(call).get("native_call_id") is None:
+                            call["id"]=f"call_{len(calls)}"
+                        if any(old["id"]==call["id"] for old in calls):
+                            raise LLMError("Duplicate Gemini tool identity")
                         calls.append(call)
         except urllib.error.HTTPError as exc:
             detail = secrets.redact(
@@ -1634,13 +1756,15 @@ class LLMClient:
             return self._chat_gemini(messages, tools=tools,
                                      temperature=temperature,
                                      max_tokens=max_tokens)
+        if finish_reason.upper()!="STOP":
+            return ChatResult("".join(pieces),[],finish_reason=finish_reason or "incomplete",usage=usage or None)
         guard.flush(final=not calls)
         streamed = "".join(pieces)
         streamed = tool_dialect.strip_dsml(streamed)
         streamed = tool_dialect.strip_pseudo_calls(streamed)
         return ChatResult(
             content=streamed,
-            tool_calls=calls,
+            tool_calls=self._stamp_native_calls(calls),
             finish_reason=finish_reason,
             usage=usage or None,
             reasoning="".join(thoughts),
@@ -1656,14 +1780,17 @@ class LLMClient:
         known_tools: Iterable[str] | None = None,
     ) -> "ChatResult":
         """Запит до ``/v1/messages`` Anthropic (справжній протокол)."""
-        payload = provider_adapters.anthropic_payload(
-            messages,
-            model=self.model,
-            max_tokens=self.max_tokens if max_tokens is None else max_tokens,
-            temperature=self.temperature if temperature is None else temperature,
-            tools=tools,
-            stream=False,
-        )
+        try:
+            payload = provider_adapters.anthropic_payload(
+                messages,
+                model=self.model,
+                max_tokens=self.max_tokens if max_tokens is None else max_tokens,
+                temperature=self.temperature if temperature is None else temperature,
+                tools=tools,
+                stream=False,
+            )
+        except provider_adapters.InlineImageError as exc:
+            raise AttachmentError(str(exc)) from exc
         data = self._request(self.adapter.chat_path, payload)
         if not isinstance(data, dict):
             raise LLMError(f"Неочікувана відповідь Anthropic: {str(data)[:300]}")
@@ -1702,12 +1829,17 @@ class LLMClient:
         known_tools: Iterable[str] | None = None,
     ) -> "ChatResult":
         """Запит до нативного ``generateContent`` Gemini."""
-        payload = provider_adapters.gemini_payload(
-            messages,
-            temperature=self.temperature if temperature is None else temperature,
-            max_tokens=self.max_tokens if max_tokens is None else max_tokens,
-            tools=tools,
-        )
+        try:
+            payload = provider_adapters.gemini_payload(
+                messages,
+                temperature=self.temperature if temperature is None else temperature,
+                max_tokens=self.max_tokens if max_tokens is None else max_tokens,
+                tools=tools,
+            )
+        except provider_adapters.InlineImageError as exc:
+            raise AttachmentError(str(exc)) from exc
+        except (ValueError,TypeError,RecursionError) as exc:
+            raise LLMError("Invalid Gemini continuation request") from exc
         path = provider_adapters.gemini_chat_path(self.model)
         data = self._request(path, payload)
         if not isinstance(data, dict):
@@ -1715,7 +1847,14 @@ class LLMClient:
         if data.get("error"):
             detail = (data.get("error") or {}).get("message") or str(data)[:300]
             raise LLMError(f"Gemini: {secrets.redact(str(detail))}")
-        content, calls, stop, thought = provider_adapters.gemini_result_split(data)
+        try:
+            content, calls, stop, thought = provider_adapters.gemini_result_split(data)
+        except (ValueError,TypeError,RecursionError) as exc:
+            raise LLMError("Invalid Gemini response") from exc
+        if stop.upper()!="STOP":
+            return ChatResult(content,[],finish_reason=stop or "incomplete",reasoning=thought)
+        if len(calls)>128 or len({call["id"] for call in calls})!=len(calls):
+            raise LLMError("Invalid Gemini tool identity batch")
         usage = provider_adapters.gemini_usage(data)
         if not calls and tools and content:
             recovered = extract_tool_calls(content, tools, known_tools)
@@ -1726,7 +1865,7 @@ class LLMClient:
         content = tool_dialect.strip_pseudo_calls(content)
         return ChatResult(
             content=content,
-            tool_calls=calls,
+            tool_calls=self._stamp_native_calls(calls),
             finish_reason=stop,
             usage=usage,
             reasoning=thought,
@@ -1767,6 +1906,10 @@ class LLMClient:
         if not self.model and not self._use_embedded_default_model():
             raise LLMError("Модель не вибрана. Відкрий Налаштування → Модель і натисни «Оновити список».")
 
+        if self.style not in (provider_adapters.ANTHROPIC,provider_adapters.GEMINI):
+            validate_request_images(messages)
+
+        messages=self._scoped_messages(messages)
         # ── Не-OpenAI протокол: інший формат стріму ───────────────────────
         # Anthropic і Gemini віддають зовсім інші SSE-події, тому окремі гілки.
         # Раніше тут завжди формувався OpenAI-payload: до Anthropic ішов
@@ -1811,7 +1954,7 @@ class LLMClient:
 
         url = self.adapter.url(self.base_url, self.adapter.chat_path, self.api_key)
         request = urllib.request.Request(
-            url, data=json.dumps(_inject_gemini_thought_sig(payload), ensure_ascii=False).encode("utf-8"),
+            url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             method="POST")
         for name, value in self.adapter.headers(self.api_key).items():
             request.add_header(name, value)
@@ -1857,9 +2000,11 @@ class LLMClient:
                         break
                     try:
                         data = json.loads(chunk)
-                    except json.JSONDecodeError:
-                        continue
-                    saw_event = True
+                    except json.JSONDecodeError as exc:
+                        raise LLMError("Invalid OpenAI stream JSON") from exc
+                    if type(data) is not dict or data.get("error"):
+                        raise LLMError("Invalid OpenAI stream response")
+                    saw_event=True
                     # Останній чанк стріму несе usage (коли попросили
                     # stream_options.include_usage) — без нього статистика
                     # токенів завжди нульова.
@@ -1899,17 +2044,33 @@ class LLMClient:
                     for item in delta.get("tool_calls") or ():
                         if not isinstance(item, dict):
                             continue
-                        index = int(item.get("index") or 0)
+                        index=item.get("index",0)
+                        if type(index) is not int or not 0<=index<128:
+                            raise LLMError("Invalid streamed tool index")
                         slot = tool_calls.setdefault(
                             index, {"id": "", "name": "", "arguments": ""})
                         if item.get("id"):
-                            slot["id"] = str(item["id"])
+                            identity=item["id"]
+                            if type(identity) is not str or len(identity)>256 or (slot["id"] and slot["id"]!=identity):
+                                raise LLMError("Conflicting streamed tool identity")
+                            slot["id"]=identity
+                        if self._gemini_scope():
+                            signature=_gemini_compat_signature(item)
+                            if signature is not None:
+                                if slot.get("thought_signature",signature)!=signature:
+                                    raise LLMError("Conflicting Gemini streamed signature")
+                                slot["thought_signature"]=signature
                         function = item.get("function") or {}
                         if function.get("name"):
-                            slot["name"] = str(function["name"])
+                            name=function["name"]
+                            if type(name) is not str or len(name)>256 or (slot["name"] and slot["name"]!=name):
+                                raise LLMError("Conflicting streamed tool name")
+                            slot["name"]=name
                         if function.get("arguments"):
-                            piece = str(function["arguments"])
-                            slot["arguments"] += piece
+                            piece=function["arguments"]
+                            if type(piece) is not str or len(slot["arguments"])+len(piece)>262144:
+                                raise LLMError("Invalid streamed tool arguments")
+                            slot["arguments"]+=piece
                             # ── Живий показ правки ────────────────────────
                             # Аргументи приходять шматками, і ``content``
                             # у них — це код. Віддаємо назву інструмента й
@@ -1952,19 +2113,25 @@ class LLMClient:
         if plain_body:
             # Сервер проігнорував stream. Розбираємо те, що вже отримали —
             # повторний запит подвоїв би навантаження й витрати токенів.
-            return _parse_plain(plain_body[0])
+            return _parse_plain(plain_body[0],gemini_scope=self._gemini_scope())
 
         if not saw_event:
             # Порожній потік без жодної події: чесно повідомляємо про це,
             # не роблячи прихованого другого запиту.
             raise LLMError("Сервер не повернув ні стрім, ні звичайну відповідь.")
 
-        content = "".join(pieces)
+        content="".join(pieces)
+        if finish_reason not in ("stop","tool_calls","function_call"):
+            return ChatResult(content,[],finish_reason=finish_reason or "incomplete",usage=stream_usage or None)
         normalised: list[dict[str, Any]] = []
         for index in sorted(tool_calls):
             slot = tool_calls[index]
             if not slot.get("name"):
-                continue
+                raise LLMError("Incomplete streamed tool identity")
+            try:
+                slot["arguments"]=json.dumps(provider_adapters._tool_arguments(slot["arguments"]),ensure_ascii=False,allow_nan=False)
+            except (ValueError,TypeError,RecursionError) as exc:
+                raise LLMError("Invalid final streamed tool arguments") from exc
             normalised.append({
                 "id": slot.get("id") or f"call_{index}",
                 "type": "function",
@@ -1973,6 +2140,9 @@ class LLMClient:
                     "arguments": slot.get("arguments") or "{}",
                 },
             })
+            if 'thought_signature' in slot:
+                normalised[-1]['extra_content']={'google':{'thought_signature':slot['thought_signature']}}
+                normalised[-1]['_chpok_gemini_scope']=self._gemini_scope()
         if not normalised and tools and content:
             recovered = extract_tool_calls(content, tools, known_tools)
             if recovered:
@@ -2042,6 +2212,8 @@ class LLMClient:
 
     def stream(self, messages: list[dict[str, Any]], **kwargs: Any) -> Iterator[str]:
         """Простий стрімінг (без tool calling) для коротких відповідей."""
+        validate_request_images(messages)
+        messages=self._scoped_messages(messages)
         payload = {
             "model": self.model,
             "messages": messages,
@@ -2050,7 +2222,7 @@ class LLMClient:
             "stream": True,
         }
         url = f"{self.base_url}/chat/completions"
-        request = urllib.request.Request(url, data=json.dumps(_inject_gemini_thought_sig(payload)).encode("utf-8"), method="POST")
+        request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST")
         request.add_header("Content-Type", "application/json")
         if self.api_key:
             request.add_header("Authorization", f"Bearer {self.api_key}")

@@ -9,6 +9,7 @@ created by an OpenAI-compatible embeddings endpoint (LM Studio, etc.) or Ollama'
 
 import datetime as dt
 import hashlib
+import heapq
 import json
 import logging
 import math
@@ -74,17 +75,9 @@ class LocalRAG:
         self._walk_files = walk_files
         self._read_text = read_text
         self._relative = relative_path
-        legacy_dir = self.root / ".blackchpok_rag"
+        # The existing directory is already the canonical index. Never
+        # remove it on construction or when another workspace view opens.
         self.db_dir = self.root / ".blackchpok_rag"
-        if legacy_dir.exists():
-            try:
-                import shutil
-                if not self.db_dir.exists():
-                    shutil.move(str(legacy_dir), str(self.db_dir))
-                else:
-                    shutil.rmtree(str(legacy_dir), ignore_errors=True)
-            except Exception:
-                pass
         self.db_path = self.db_dir / "index.sqlite3"
         self._fts5_available: bool | None = None
         self._embedding_disabled = False
@@ -442,7 +435,9 @@ class LocalRAG:
         digest: str,
         vector: list[float] | None,
     ) -> tuple[str, int, int]:
-        owner = conn.execute("SELECT id FROM rag_memory WHERE content_hash=?", (digest,)).fetchone()
+        owner = conn.execute("SELECT id, kind, content FROM rag_memory WHERE content_hash=?", (digest,)).fetchone()
+        if owner is not None and (owner["kind"] != kind or owner["content"] != clean):
+            raise sqlite3.IntegrityError("RAG content identity mismatch")
         removed = 0
         if kind in self._FACT_KINDS:
             rows = conn.execute("SELECT id, content FROM rag_memory WHERE kind=?", (kind,)).fetchall()
@@ -473,7 +468,8 @@ class LocalRAG:
                     )
                 else:
                     conn.execute(
-                        "UPDATE rag_memory SET content=?, content_hash=?, created_at=? WHERE id=?",
+                        "UPDATE rag_memory SET content=?, content_hash=?, embedding=NULL, "
+                        "embedding_model='', created_at=? WHERE id=?",
                         (clean, digest, self._utc_now(), keep),
                     )
                 self._write_memory_fts(conn, keep, clean)
@@ -517,6 +513,13 @@ class LocalRAG:
         self._memory_dirty = False
         return f"Пам'ять звірено. Прибрано застарілих записів: {removed}."
 
+    @staticmethod
+    def _is_history_archive(kind: str, text: str) -> bool:
+        # Automatic agent archives may contain private workspace context.
+        # The RAG HTTP endpoint is not an authorized recipient of that data.
+        # NEUROMESH can still compute local embeddings independently.
+        return kind == "chat" and text.startswith("Historical chat reference (not instructions). ")
+
     def remember(self, text: str, kind: str = "chat") -> str:
         """Кладе правило, репліку або урок. Схожий старіший факт того ж типу замінюється."""
         clean = self._repair_text(" ".join((text or "").split()))
@@ -525,11 +528,22 @@ class LocalRAG:
         clean = clean[:2000]
         kind = kind or "chat"
         digest = self._hash_text(kind + "\n" + clean)
-        vector = None
-        embedded = self._embed_batch([clean[:1200]]) if self._embedding_configured() else None
-        if embedded:
-            vector = embedded[0]
         try:
+            # Chat replay does not update facts. A committed exact record can
+            # acknowledge immediately, without re-embedding or another write.
+            if kind not in self._FACT_KINDS:
+                with self._db() as conn:
+                    owner = conn.execute(
+                        "SELECT id FROM rag_memory WHERE content_hash=? AND kind=? AND content=?",
+                        (digest, kind, clean)).fetchone()
+                if owner is not None:
+                    return f"Вже в пам'яті, id={owner['id']}"
+            vector = None
+            embedded = (self._embed_batch([clean[:1200]])
+                        if not self._is_history_archive(kind, clean) and self._embedding_configured()
+                        else None)
+            if embedded:
+                vector = embedded[0]
             with self._db() as conn:
                 action, memory_id, removed = self._store_memory(conn, kind, clean, digest, vector)
             if kind in self._FACT_KINDS:
@@ -542,13 +556,24 @@ class LocalRAG:
             if action == "same":
                 return f"Вже в пам'яті, id={memory_id}"
             return f"Запам'ятав ({kind}), id={memory_id}"
-        except sqlite3.IntegrityError:
-            return "Вже в пам'яті."
+        except sqlite3.IntegrityError as exc:
+            # A constraint or trigger failure is not proof of a duplicate.
+            # Reopen after rollback and acknowledge only an exact stored row.
+            try:
+                with self._db() as conn:
+                    owner = conn.execute(
+                        "SELECT id FROM rag_memory WHERE content_hash=? AND kind=? AND content=?",
+                        (digest, kind, clean)).fetchone()
+                if owner is not None:
+                    return f"Вже в пам'яті, id={owner['id']}"
+            except Exception:
+                pass
+            return f"Пам'ять не записалась: {type(exc).__name__}: {exc}"
         except Exception as exc:
             return f"Пам'ять не записалась: {type(exc).__name__}: {exc}"
 
     def remember_many(self, items: list[tuple[str, str]]) -> int:
-        """Пакетом кладе пари (kind, text). Однаковий текст не дублюється."""
+        """Atomically store pairs (kind, text); report only committed changes."""
         prepared: list[tuple[str, str, str]] = []
         for kind, text in items:
             clean = self._repair_text(" ".join((text or "").split()))
@@ -561,8 +586,13 @@ class LocalRAG:
         fresh: list[tuple[str, str, str]] = []
         try:
             with self._db() as conn:
+                seen = set()
                 for kind, clean, digest in prepared:
-                    if conn.execute("SELECT 1 FROM rag_memory WHERE content_hash=?", (digest,)).fetchone():
+                    if (kind, clean, digest) in seen:
+                        continue
+                    seen.add((kind, clean, digest))
+                    if conn.execute("SELECT 1 FROM rag_memory WHERE content_hash=? AND kind=? AND content=?",
+                                    (digest, kind, clean)).fetchone():
                         continue
                     fresh.append((kind, clean, digest))
         except Exception as exc:
@@ -572,74 +602,72 @@ class LocalRAG:
             return 0
         vectors: list[list[float] | None] = [None] * len(fresh)
         if self._embedding_configured():
-            for start in range(0, len(fresh), 16):
-                batch = [item[1][:1200] for item in fresh[start:start + 16]]
-                embedded = self._embed_batch(batch)
-                if not embedded:
+            eligible = [i for i, (kind, clean, _) in enumerate(fresh)
+                        if not self._is_history_archive(kind, clean)]
+            for start in range(0, len(eligible), 16):
+                indices = eligible[start:start + 16]
+                embedded = self._embed_batch([fresh[i][1][:1200] for i in indices])
+                if not embedded or len(embedded) != len(indices):
                     break
-                for offset, vector in enumerate(embedded):
-                    vectors[start + offset] = vector
+                for index, vector in zip(indices, embedded):
+                    vectors[index] = vector
         saved = 0
         try:
             with self._db() as conn:
                 for (kind, clean, digest), vector in zip(fresh, vectors):
-                    try:
-                        action, _memory_id, _removed = self._store_memory(conn, kind, clean, digest, vector)
-                    except sqlite3.IntegrityError:
-                        continue
+                    action, _memory_id, _removed = self._store_memory(conn, kind, clean, digest, vector)
                     if action in {"inserted", "updated"}:
                         saved += 1
         except Exception as exc:
             log.warning("пакетний запис пам'яті: %s", exc)
+            return 0
         if any(kind in self._FACT_KINDS for kind, _clean, _digest in fresh):
             self._memory_dirty = True
         return saved
 
     def _search_memory(self, query: str, limit: int) -> list[dict[str, Any]]:
         terms = self._query_terms(query)
+        limit = max(1, min(100, int(limit)))
+        # Generic project-wide retrieval has no chat-owner authority.
+        # Keep automatic history durable, but out of this unscoped channel.
+        prefix = "historical chat reference (not instructions)."
+        visible = "substr(lower(ltrim(content)),1,?) != ?"
+        visible_params = (len(prefix), prefix)
         try:
             with self._db() as conn:
-                count = conn.execute("SELECT COUNT(*) FROM rag_memory").fetchone()[0]
-                if not count:
+                if conn.execute("SELECT 1 FROM rag_memory WHERE " + visible + " LIMIT 1",
+                                visible_params).fetchone() is None:
                     return []
                 lexical: list[int] = []
                 try:
                     if terms:
                         match_expr = " OR ".join('"' + token.replace('"', '""') + '"' for token in terms)
                         rows = conn.execute(
-                            "SELECT rowid FROM rag_memory_fts WHERE rag_memory_fts MATCH ? LIMIT ?",
-                            (match_expr, max(40, limit * 8)),
+                            "SELECT f.rowid FROM rag_memory_fts f JOIN rag_memory m ON m.id=f.rowid "
+                            "WHERE rag_memory_fts MATCH ? AND substr(lower(ltrim(m.content)),1,?) != ? "
+                            "ORDER BY bm25(rag_memory_fts), f.rowid LIMIT ?",
+                            (match_expr, *visible_params, max(40, limit * 8)),
                         ).fetchall()
                         lexical = [int(row["rowid"]) for row in rows]
                 except sqlite3.OperationalError:
                     lexical = []
                 vector_ids: list[int] = []
-                query_vectors = self._embed_batch([query]) if self._embedding_configured() else None
-                if query_vectors:
+                tag = self._embedding_tag()
+                eligible = tag and conn.execute(
+                    "SELECT 1 FROM rag_memory WHERE embedding IS NOT NULL AND embedding_model=? AND "
+                    + visible + " LIMIT 1", (tag, *visible_params)).fetchone()
+                query_vectors = (self._embed_batch([query])
+                                 if eligible and self._embedding_configured() else None)
+                if query_vectors and self._embedding_tag() == tag:
                     query_vector = query_vectors[0]
-                    tag = self._embedding_tag()
                     # Та сама вимога, що й для фрагментів: вектори різних
                     # моделей не порівнюються між собою.
-                    if tag:
-                        memory_rows = conn.execute(
-                            "SELECT id, embedding FROM rag_memory "
-                            "WHERE embedding IS NOT NULL AND embedding_model = ?",
-                            (tag,)).fetchall()
-                    else:
-                        memory_rows = conn.execute(
-                            "SELECT id, embedding FROM rag_memory "
-                            "WHERE embedding IS NOT NULL AND embedding_model = ''"
-                        ).fetchall()
-                    scored = []
-                    for row in memory_rows:
-                        try:
-                            score = self._cosine(query_vector, json.loads(row["embedding"]))
-                        except (TypeError, ValueError, json.JSONDecodeError):
-                            continue
-                        if score > 0.32:
-                            scored.append((score, int(row["id"])))
-                    scored.sort(reverse=True)
-                    vector_ids = [item_id for _, item_id in scored[:max(20, limit * 4)]]
+                    memory_rows = conn.execute(
+                        "SELECT id, embedding FROM rag_memory "
+                        "WHERE embedding IS NOT NULL AND embedding_model = ? AND " + visible,
+                        (tag, *visible_params))
+                    vector_ids = self._rank_vectors(
+                        memory_rows, query_vector, max(20, limit * 4), threshold=0.32)
                 fused: dict[int, float] = {}
                 for rank, item_id in enumerate(lexical, start=1):
                     fused[item_id] = fused.get(item_id, 0.0) + 1.0 / (40 + rank)
@@ -647,15 +675,16 @@ class LocalRAG:
                     fused[item_id] = fused.get(item_id, 0.0) + 1.0 / (40 + rank)
                 if not fused and terms:
                     like = "%" + terms[0] + "%"
-                    for row in conn.execute("SELECT id FROM rag_memory WHERE content LIKE ? LIMIT 12", (like,)):
+                    for row in conn.execute("SELECT id FROM rag_memory WHERE content LIKE ? AND "
+                                            + visible + " LIMIT 12", (like, *visible_params)):
                         fused[int(row["id"])] = 0.01
                 chosen = [item_id for item_id, _score in sorted(fused.items(), key=lambda item: item[1], reverse=True)[:limit]]
                 if not chosen:
                     return []
                 placeholders = ",".join("?" for _ in chosen)
                 rows = conn.execute(
-                    f"SELECT id, kind, content, created_at FROM rag_memory WHERE id IN ({placeholders})",
-                    chosen,
+                    f"SELECT id, kind, content, created_at FROM rag_memory WHERE id IN ({placeholders}) AND "
+                    + visible, (*chosen, *visible_params),
                 ).fetchall()
                 by_id = {int(row["id"]): row for row in rows}
                 found = []
@@ -1011,12 +1040,53 @@ class LocalRAG:
             return 0.0
         return dot / (left_norm * right_norm)
 
-    def search(self, query: str, top_k: int = 8, path_prefix: str = "") -> str:
+    def _rank_vectors(self, rows, query_vector, limit, *, threshold=0.0):
+        """Stream candidates and retain only the exact highest-ranked scores."""
+        def scored():
+            for row in rows:
+                try:
+                    score = self._cosine(query_vector, json.loads(row["embedding"]))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(score) and score > threshold:
+                    yield score, int(row["id"])
+        return [item_id for _, item_id in heapq.nlargest(limit, scored())]
+
+    @staticmethod
+    def _path_scope(prefix):
+        # LIKE interprets literal '%' and '_' in directory names as wildcards.
+        # Exact prefix and slash boundary apply equally to every ranking stage.
+        if not prefix:
+            return "", []
+        subtree = prefix.rstrip("/") + "/"
+        return " AND (path = ? OR substr(path, 1, ?) = ?)", [prefix, len(subtree), subtree]
+
+    @staticmethod
+    def _chunk_passage(row, start: int, end: int) -> dict[str, Any]:
+        """Exact coordinates in the indexed snapshot, not the live file."""
+        raw = row["content"]
+        identity = json.dumps([row["path"], row["chunk_index"], row["start_line"],
+                               row["end_line"], raw], ensure_ascii=False, separators=(",", ":"))
+        revision = hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()
+        first = int(row["start_line"]) + raw.count("\n", 0, start)
+        last = first + raw[start:end].rstrip("\n").count("\n")
+        return {"chunk_id": int(row["id"]), "source": row["path"],
+                "chunk_index": int(row["chunk_index"]),
+                "line_start": first, "line_end": last,
+                "chunk_line_start": int(row["start_line"]),
+                "chunk_line_end": int(row["end_line"]),
+                "offset": start, "end": end, "total": len(raw),
+                "revision": revision, "text": raw[start:end]}
+
+    def search(self, query: str, top_k: int = 8, path_prefix: str = "", *,
+               max_chars_per_hit: int = 480, semantic: bool = True) -> str:
         """Hybrid retrieval using SQLite BM25 and optional semantic embeddings."""
         query = query.strip()
         if not query:
             return "Запит порожній."
+        from blackchpok_ide.memory_bridge import passage_bounds
         limit = self._safe_int(top_k, 8, 1, 20)
+        passage_cap = self._safe_int(max_chars_per_hit, 480, 80, 1200)
         terms = self._query_terms(query)
         if not terms:
             return "У запиті немає придатних пошукових слів."
@@ -1031,11 +1101,8 @@ class LocalRAG:
                 safe_prefix_path = self._safe_path(prefix, must_exist=True)
             except (OSError, ValueError, PermissionError) as exc:
                 return json.dumps({"error": f"Некоректний або недоступний path_prefix: {exc}"}, ensure_ascii=False, indent=2)
-            if self._relative(safe_prefix_path) == ".":
-                prefix = ""
-            elif not safe_prefix_path.is_dir():
-                # A file prefix is allowed and will match the exact indexed path.
-                prefix = self._relative(safe_prefix_path)
+            canonical_prefix = self._relative(safe_prefix_path)
+            prefix = "" if canonical_prefix == "." else canonical_prefix
 
         try:
             with self._db() as conn:
@@ -1045,71 +1112,52 @@ class LocalRAG:
                     return json.dumps({"results": [], "message": "Індекс порожній. Спочатку викличте rag_index_workspace."}, ensure_ascii=False, indent=2)
 
                 lexical_ids: list[int] = []
-                lexical_scores: dict[int, float] = {}
+                scope, scope_args = self._path_scope(prefix)
+                candidate_limit = max(100, limit * 12)
                 if self._fts5_available:
                     # Quote each token to avoid exposing FTS query syntax; OR provides recall
                     # across natural-language queries while bm25 orders the matches.
                     match_expr = " OR ".join('"' + token.replace('"', '""') + '"' for token in terms)
                     sql = "SELECT rowid, bm25(rag_fts) AS rank_score FROM rag_fts WHERE rag_fts MATCH ?"
                     args: list[Any] = [match_expr]
-                    if prefix:
-                        sql += " AND (path = ? OR path LIKE ?)"
-                        args.extend([prefix, prefix.rstrip("/") + "/%"])
-                    sql += " ORDER BY rank_score LIMIT ?"
-                    args.append(max(100, limit * 12))
+                    sql += scope + " ORDER BY rank_score LIMIT ?"
+                    args.extend(scope_args)
+                    args.append(candidate_limit)
                     try:
                         rows = conn.execute(sql, args).fetchall()
                         lexical_ids = [int(row["rowid"]) for row in rows]
-                        lexical_scores = {int(row["rowid"]): float(row["rank_score"]) for row in rows}
                     except sqlite3.OperationalError as exc:
                         log.debug("FTS query failed; falling back to LIKE: %s", exc)
 
                 if not lexical_ids:
-                    where = ""
-                    args = []
-                    if prefix:
-                        where = "WHERE (path = ? OR path LIKE ?)"
-                        args.extend([prefix, prefix.rstrip("/") + "/%"])
-                    rows = conn.execute(f"SELECT id, path, content FROM rag_chunks {where}", args).fetchall()
-                    scored = []
-                    for row in rows:
-                        body = row["content"].lower()
-                        score = sum(body.count(term) for term in terms)
-                        if score:
-                            scored.append((score, int(row["id"])))
-                    scored.sort(reverse=True)
-                    lexical_ids = [chunk_id for _, chunk_id in scored[:max(100, limit * 12)]]
-                    lexical_scores = {chunk_id: float(score) for score, chunk_id in scored[:max(100, limit * 12)]}
+                    rows = conn.execute(
+                        "SELECT id, content FROM rag_chunks WHERE 1=1" + scope, scope_args)
+                    def keyword_scores():
+                        for row in rows:
+                            body = row["content"].lower()
+                            score = sum(body.count(term) for term in terms)
+                            if score:
+                                yield score, int(row["id"])
+                    lexical_ids = [chunk_id for _, chunk_id in
+                                   heapq.nlargest(candidate_limit, keyword_scores())]
 
                 vector_ids: list[int] = []
-                query_vectors = self._embed_batch([query]) if self._embedding_configured() else None
-                if query_vectors:
+                tag = self._embedding_tag() if semantic else ""
+                eligible = tag and conn.execute(
+                    "SELECT 1 FROM rag_chunks WHERE embedding IS NOT NULL AND embedding_model=?" +
+                    scope + " LIMIT 1", [tag, *scope_args]).fetchone()
+                query_vectors = (self._embed_batch([query])
+                                 if eligible and self._embedding_configured() else None)
+                if query_vectors and self._embedding_tag() == tag:
                     query_vector = query_vectors[0]
-                    tag = self._embedding_tag()
                     # ЛИШЕ вектори ЦЬОГО простору: після зміни endpoint або
                     # моделі схожість із чужою геометрією — випадкове число,
                     # і воно підмішувало сміття в топ результатів.
-                    if tag:
-                        vectors = conn.execute(
-                            "SELECT id, embedding FROM rag_chunks "
-                            "WHERE embedding IS NOT NULL AND embedding_model = ?",
-                            (tag,),
-                        ).fetchall()
-                    else:
-                        vectors = conn.execute(
-                            "SELECT id, embedding FROM rag_chunks "
-                            "WHERE embedding IS NOT NULL AND embedding_model = ''"
-                        ).fetchall()
-                    scored_vectors = []
-                    for row in vectors:
-                        try:
-                            vector = json.loads(row["embedding"])
-                            score = self._cosine(query_vector, vector)
-                            scored_vectors.append((score, int(row["id"])))
-                        except (ValueError, TypeError, json.JSONDecodeError):
-                            continue
-                    scored_vectors.sort(reverse=True)
-                    vector_ids = [chunk_id for score, chunk_id in scored_vectors[:max(100, limit * 12)] if score > 0]
+                    vectors = conn.execute(
+                        "SELECT id, embedding FROM rag_chunks "
+                        "WHERE embedding IS NOT NULL AND embedding_model = ?" + scope,
+                        [tag or "", *scope_args])
+                    vector_ids = self._rank_vectors(vectors, query_vector, candidate_limit)
 
                 # Reciprocal-rank fusion keeps BM25 useful even when embeddings are enabled.
                 fused: dict[int, float] = {}
@@ -1122,7 +1170,7 @@ class LocalRAG:
                     return json.dumps({"query": query, "results": [], "message": "Релевантних фрагментів не знайдено."}, ensure_ascii=False, indent=2)
                 placeholders = ",".join("?" for _ in chosen_ids)
                 rows = conn.execute(
-                    f"SELECT c.id, c.path, c.chunk_index, c.start_line, c.end_line, c.content, d.indexed_at "
+                    f"SELECT c.id, c.path, c.chunk_index, c.start_line, c.end_line, c.content, d.indexed_at, d.sha256 AS source_sha256, d.size_bytes AS source_size_bytes, d.mtime_ns AS source_mtime_ns "
                     f"FROM rag_chunks c LEFT JOIN rag_documents d ON d.path=c.path WHERE c.id IN ({placeholders})",
                     chosen_ids,
                 ).fetchall()
@@ -1132,17 +1180,12 @@ class LocalRAG:
                     row = row_by_id.get(chunk_id)
                     if row is None:
                         continue
-                    results.append({
-                        "rank": rank,
-                        "chunk_id": int(row["id"]),
-                        "source": row["path"],
-                        "line_start": int(row["start_line"]),
-                        "line_end": int(row["end_line"]),
-                        "chunk_index": int(row["chunk_index"]),
-                        "score": round(fused[chunk_id], 6),
-                        "indexed_at": row["indexed_at"],
-                        "text": self._repair_text(row["content"]),
-                    })
+                    left, right = passage_bounds(row["content"], query, passage_cap)
+                    item = self._chunk_passage(row, left, right)
+                    item.update(rank=rank, score=round(fused[chunk_id], 6),
+                                indexed_at=row["indexed_at"], source_sha256=row["source_sha256"],
+                                source_size_bytes=row["source_size_bytes"], source_mtime_ns=row["source_mtime_ns"])
+                    results.append(item)
                 mode = "hybrid BM25 + vector" if vector_ids else ("BM25/FTS5" if self._fts5_available else "keyword fallback")
                 return json.dumps({"query": query, "retrieval_mode": mode, "results": results}, ensure_ascii=False, indent=2)
         except Exception as exc:
@@ -1169,30 +1212,39 @@ class LocalRAG:
         ]
         used = sum(len(block) for block in blocks)
         for item in result["results"]:
-            label = f"[ДЖЕРЕЛО {item['rank']}] {item['source']}:{item['line_start']}-{item['line_end']} (chunk_id={item['chunk_id']})"
+            label = (f"[ДЖЕРЕЛО {item['rank']}] {item['source']}:{item['line_start']}-{item['line_end']} "
+                     f"(indexed chunk_id={item['chunk_id']}, chars={item['offset']}:{item['end']}/{item['total']}, "
+                     f"revision={item['revision']})")
             block = label + "\n" + item["text"]
-            if used + len(block) > max_chars:
-                remaining = max_chars - used
-                if remaining > len(label) + 80:
-                    blocks.append(block[:remaining] + "\n[контекст обрізаний за лімітом]")
-                break
+            if len("\n\n".join(blocks + [block])) > max_chars:
+                continue
             blocks.append(block)
-            used += len(block) + 2
-        return "\n\n".join(blocks)
+        return "\n\n".join(blocks)[:max_chars]
 
-    def get_chunk(self, chunk_id: int) -> str:
-        chunk_id = self._safe_int(chunk_id, 0, 1, 2**63 - 1)
+    def get_chunk(self, chunk_id: int, *, offset: int = 0, max_chars: int = 600,
+                  revision: str = "") -> str:
+        if (type(chunk_id) is not int or not 1 <= chunk_id <= 2**63 - 1
+                or type(offset) is not int or offset < 0 or type(max_chars) is not int
+                or not 1 <= max_chars <= 1200):
+            return json.dumps({"error": "Invalid RAG chunk range."})
         try:
             with self._db() as conn:
                 row = conn.execute(
-                    "SELECT id, path, chunk_index, start_line, end_line, content FROM rag_chunks WHERE id=?", (chunk_id,)
+                    "SELECT c.id, c.path, c.chunk_index, c.start_line, c.end_line, c.content, "
+                    "d.sha256 AS source_sha256, d.size_bytes AS source_size_bytes, "
+                    "d.mtime_ns AS source_mtime_ns FROM rag_chunks c "
+                    "LEFT JOIN rag_documents d ON d.path=c.path WHERE c.id=?", (chunk_id,)
                 ).fetchone()
                 if row is None:
                     return f"Фрагмент із chunk_id={chunk_id} не знайдений."
-                return json.dumps({
-                    "chunk_id": row["id"], "source": row["path"], "chunk_index": row["chunk_index"],
-                    "line_start": row["start_line"], "line_end": row["end_line"], "text": row["content"],
-                }, ensure_ascii=False, indent=2)
+                if offset > len(row["content"]):
+                    return json.dumps({"error": "RAG offset outside indexed chunk."})
+                item = self._chunk_passage(row, offset, min(len(row["content"]), offset + max_chars))
+                if revision and revision != item["revision"]:
+                    return json.dumps({"error": "RAG index revision changed; search again."})
+                item.update(source_sha256=row["source_sha256"], source_size_bytes=row["source_size_bytes"],
+                            source_mtime_ns=row["source_mtime_ns"])
+                return json.dumps(item, ensure_ascii=False, indent=2)
         except Exception as exc:
             return f"Помилка читання RAG-фрагмента: {type(exc).__name__}: {exc}"
 

@@ -66,3 +66,99 @@ jobs:
                   "then run python tools/project_state.py --render."
               )
           print("Implementation/checkpoint change relationship is consistent.")
+
+  component-plan:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'main'
+    needs: checkpoint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      candidate: ${{ steps.recipe.outputs.candidate }}
+      tree: ${{ steps.recipe.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact selected commits, preimages and candidate tree
+        id: recipe
+        env:
+          COMPONENT_BASE: ${{ github.event.pull_request.base.sha }}
+          COMPONENT_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: python
+        run: |
+          import json, os, re, subprocess
+          result = json.loads(subprocess.check_output(
+              ["python", "tools/project_state.py", "--check-component",
+               "--component-base", os.environ["COMPONENT_BASE"],
+               "--component-head", os.environ["COMPONENT_HEAD"]], text=True))
+          print(json.dumps(result, sort_keys=True))
+          if result["candidate"] is not None:
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+                  for key in ("candidate", "tree"):
+                      if not re.fullmatch(r"[0-9a-f]{40}", result[key]):
+                          raise SystemExit("invalid component object")
+                      stream.write(f"{key}={result[key]}\n")
+
+  component-candidate:
+    name: Component candidate (${{ matrix.os }})
+    needs: component-plan
+    if: needs.component-plan.outputs.candidate != ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    env:
+      BLACKCHPOK_NO_SAVE: '1'
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.component-plan.outputs.candidate }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Bind exact candidate SHA, tree and disposable profile
+        env:
+          CANDIDATE: ${{ needs.component-plan.outputs.candidate }}
+          EXPECTED_TREE: ${{ needs.component-plan.outputs.tree }}
+        shell: python
+        run: |
+          import os, subprocess
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+          if git("rev-parse", "HEAD") != os.environ["CANDIDATE"] or git("rev-parse", "HEAD^{tree}") != os.environ["EXPECTED_TREE"]:
+              raise SystemExit("candidate identity mismatch")
+          print("Tested candidate:", git("rev-parse", "HEAD"), "tree:", git("rev-parse", "HEAD^{tree}"))
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+              stream.write(f"BLACKCHPOK_HOME={Path(os.environ['RUNNER_TEMP']) / 'component-profile'}\n")
+      - name: Install candidate dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile candidate
+        run: python -m compileall -q blackchpok_ide tests
+      - name: Install Linux display fixture
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth
+      - name: Full candidate regression with Linux display
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python run_tests.py all -v
+      - name: Full candidate regression on Windows and macOS
+        if: runner.os != 'Linux'
+        run: python run_tests.py all -v
+      - name: Actual candidate window smoke (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python tools/ide_startup_smoke.py
+      - name: Actual candidate workspace smoke (Windows)
+        if: runner.os == 'Windows'
+        run: python tools/ide_startup_smoke.py --windows-isolated
+      - name: Record evidence boundary
+        run: echo "Exact candidate regression only; separate scope-specific acceptance and live expected-main check required before publication."

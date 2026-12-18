@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-05/06 refreshed empty model list, scrollable model picker and correct popup ownership.
 """Меню вибору моделі для поточного чату.
 
 Виглядає як у сучасних агентних редакторах: компактна картка над композером
@@ -44,8 +46,16 @@ class ModelMenu(tk.Toplevel):
         self.body = tk.Frame(self, bg=theme.BG_CARD)
         self.body.pack(fill="both", expand=True, padx=1, pady=1)
         self.body.columnconfigure(0, weight=1)
-        self.rows_host = tk.Frame(self.body, bg=theme.BG_CARD)
-        self.rows_host.grid(row=0, column=0, sticky="nsew")
+        self.body.rowconfigure(0,weight=1)
+        self._canvas=tk.Canvas(self.body,bg=theme.BG_CARD,highlightthickness=0,height=90)
+        self._canvas.grid(row=0,column=0,sticky="nsew")
+        scroll=tk.Scrollbar(self.body,orient="vertical",command=self._canvas.yview)
+        scroll.grid(row=0,column=1,sticky="ns")
+        self._canvas.configure(yscrollcommand=scroll.set)
+        self.rows_host=tk.Frame(self._canvas,bg=theme.BG_CARD)
+        window=self._canvas.create_window((0,0),window=self.rows_host,anchor="nw")
+        self.rows_host.bind("<Configure>",lambda _e:self._canvas.configure(scrollregion=self._canvas.bbox("all")))
+        self._canvas.bind("<Configure>",lambda e:self._canvas.itemconfigure(window,width=e.width))
         self.rows_host.columnconfigure(0, weight=1)
         self.header = tk.Label(self.body, text="", bg=theme.BG_CARD,
                                fg=theme.FG_FAINT, font=theme.font(8), anchor="w")
@@ -53,6 +63,9 @@ class ModelMenu(tk.Toplevel):
         self._tip_rows: list[tuple[tk.Label, str, str]] = []
         self._anchor: Optional[tk.Misc] = None
         self._outside_bid: Optional[str] = None
+        self._outside_owner=master.winfo_toplevel()
+        self.bind("<Destroy>",self._destroyed,add="+")
+        self.bind("<Escape>",lambda _e:self.back())
 
     # ── сторінки ───────────────────────────────────────────────────────────
     def show_root(self, model: str, effort_key: str, models: list[str] | None = None) -> None:
@@ -60,8 +73,8 @@ class ModelMenu(tk.Toplevel):
         self.page = "root"
         self.current_model = model or ""
         self.current_effort = effort.normalise(effort_key)
-        if models:
-            self.models = list(models)
+        if models is not None:
+            self.models=list(dict.fromkeys(n for n in models if isinstance(n,str) and n.strip()))
         self._clear()
         self._add_row("Модель", self.current_model or "не вибрана", "›",
                       lambda: self.show_models())
@@ -72,6 +85,7 @@ class ModelMenu(tk.Toplevel):
         self._add_row("Зусилля", effort.label_for(self.current_effort), "›",
                       lambda: self.show_efforts())
         self.header.configure(text="Модель застосовується лише до цієї розмови")
+        self._resize_page()
 
     def show_models(self) -> None:
         """Список моделей."""
@@ -86,6 +100,7 @@ class ModelMenu(tk.Toplevel):
             mark = "✓" if name == self.current_model else ""
             self._add_row(name, "", mark, lambda n=name: self._pick_model(n))
         self.header.configure(text="↑↓ вибір, Enter застосувати, Esc назад")
+        self._resize_page()
 
     def show_efforts(self) -> None:
         """Список рівнів зусилля."""
@@ -96,6 +111,7 @@ class ModelMenu(tk.Toplevel):
             self._add_row(level.label, level.hint, mark,
                           lambda k=level.key: self._pick_effort(k))
         self.header.configure(text="Зусилля діє для reasoning-моделей")
+        self._resize_page()
 
     # ── вибір ──────────────────────────────────────────────────────────────
     def _pick_model(self, name: str) -> None:
@@ -128,6 +144,8 @@ class ModelMenu(tk.Toplevel):
                 pass
         self._rows.clear()
         self._tip_rows.clear()
+        self._selected=-1
+        self._canvas.yview_moveto(0)
 
     def _add_row(self, title: str, value: str, mark: str,
                  command: Callable[[], None]) -> None:
@@ -163,6 +181,7 @@ class ModelMenu(tk.Toplevel):
             widget.bind("<Enter>", enter)
             widget.bind("<Leave>", leave)
             widget.bind("<Button-1>", lambda _e: command())
+        row._pick=command
         self._rows.append(row)
         self._tip_rows.append((name, title, value))
 
@@ -170,23 +189,27 @@ class ModelMenu(tk.Toplevel):
     def move(self, step: int) -> str:
         if not self._rows:
             return "break"
-        self._selected = (getattr(self, "_selected", -1) + step) % len(self._rows)
+        self._selected=(self._selected+step)%len(self._rows) if self._selected>=0 else (0 if step>=0 else len(self._rows)-1)
         for index, row in enumerate(self._rows):
             bg = theme.BG_ACTIVE if index == self._selected else theme.BG_CARD
             row.configure(bg=bg)
             for widget in row.winfo_children():
                 widget.configure(bg=bg)
+        row=self._rows[self._selected]
+        self.update_idletasks()
+        total=max(1,self.rows_host.winfo_reqheight())
+        top,bottom=self._canvas.yview()
+        y=row.winfo_y()
+        if y<top*total:
+            self._canvas.yview_moveto(y/total)
+        elif y+row.winfo_height()>bottom*total:
+            self._canvas.yview_moveto(max(0,(y+row.winfo_height()-self._canvas.winfo_height())/total))
         return "break"
 
     def choose(self) -> str:
         index = getattr(self, "_selected", -1)
         if 0 <= index < len(self._rows):
-            row = self._rows[index]
-            for widget in row.winfo_children():
-                if widget.winfo_class() == "Label" and widget.bind("<Button-1>"):
-                    break
-            # Викликаємо прив'язану дію через подію рядка.
-            row.event_generate("<Button-1>")
+            self._rows[index]._pick()
         return "break"
 
     def back(self) -> str:
@@ -196,6 +219,16 @@ class ModelMenu(tk.Toplevel):
             self.show_root(self.current_model, self.current_effort, self.models)
             self._maybe_close_after_pick()
         return "break"
+
+    def _destroyed(self,event):
+        if event.widget is self:
+            self._unbind_outside_close()
+
+    def _resize_page(self):
+        self.update_idletasks()
+        self._canvas.configure(height=min(max(ROW_HEIGHT,self.rows_host.winfo_reqheight()),max(ROW_HEIGHT,self.winfo_screenheight()-100)))
+        if self._anchor is not None and self.visible:
+            self.place_above(self._anchor)
 
     def close(self) -> None:
         self._unbind_outside_close()
@@ -215,10 +248,12 @@ class ModelMenu(tk.Toplevel):
     def place_above(self, widget: tk.Misc) -> None:
         self._anchor = widget
         try:
+            if widget is None or not widget.winfo_exists() or not widget.winfo_viewable():
+                return
             self.deiconify()
             self.update_idletasks()
-            width = max(320, widget.winfo_width())
-            height = max(90, self.winfo_reqheight())
+            width=min(max(320,widget.winfo_width()),max(1,self.winfo_screenwidth()-16))
+            height=min(max(90,self.winfo_reqheight()),max(1,self.winfo_screenheight()-16))
             x = widget.winfo_rootx()
             y = widget.winfo_rooty() - height - 6
             if y < 0:
@@ -244,7 +279,7 @@ class ModelMenu(tk.Toplevel):
         """Слухати кліки в застосунку й закривати картку при кліку ззовні."""
         if self._outside_bid is not None:
             return
-        root = self.winfo_toplevel()
+        root=self._outside_owner
         try:
             self._outside_bid = root.bind("<Button-1>", self._on_any_click, add="+")
         except tk.TclError:
@@ -273,7 +308,7 @@ class ModelMenu(tk.Toplevel):
         if self._outside_bid is None:
             return
         try:
-            self.winfo_toplevel().unbind("<Button-1>", self._outside_bid)
+            self._outside_owner.unbind("<Button-1>",self._outside_bid)
         except tk.TclError:
             pass
         self._outside_bid = None

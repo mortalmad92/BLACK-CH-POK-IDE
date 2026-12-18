@@ -60,6 +60,38 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(session._recall_reserve, 0)
         self.assertNotIn("48173", repr(self.prompt(SimpleNamespace(base_url="https://example.org"))))
 
+    def test_short_recall_is_not_rejected_by_second_pass_admission_floor(self):
+        from unittest.mock import patch
+        self.store.append("user", "Орбіта 48173")
+        recall = self.runner.transcript_recall
+        session = self.runner.session
+        def counter(text):
+            return max(1, (len(text) + 3) // 4)
+        with patch.object(session, "_tokens_in", side_effect=counter):
+            prefix = recall.find(self.chat.id, self.root, self.query,
+                                 budget=819, count=counter)
+            self.assertIn("48173", prefix)
+            self.assertLess(counter(prefix), 96)
+            self.assertIn("48173", self.prompt()[-1]["content"])
+        self.assertEqual(session._recall_reserve, 0)
+
+    def test_recall_does_not_repeat_evidence_still_visible_outside_recent_four(self):
+        fact = "Портал Орбіта працює на порту 48173."
+        self.store.append("user", fact)
+        session = self.runner.session
+        session.messages = [{"role": "user", "content": fact}]
+        for i in range(6):
+            session.add_assistant({"role": "assistant", "content": "Other discussion " + str(i)})
+        session.add_user(self.query)
+        request = self.prompt()
+        self.assertEqual(repr(request).count("48173"), 1)
+        self.assertEqual(request[-1]["content"], self.query)
+        self.assertEqual(session._recall_reserve, 0)
+        # Once the original evidence leaves the active window, recall is
+        # available again; no persistent suppression or negative cache.
+        session.messages = [{"role": "user", "content": self.query}]
+        self.assertIn("48173", self.prompt()[-1]["content"])
+
     def test_local_only_private_and_independent_turn_gates(self):
         self.store.append("user", "Орбіта 48173")
         self.assertIn("48173", repr(self.prompt(SimpleNamespace(base_url="native://local"))))
@@ -118,6 +150,55 @@ class TranscriptTests(unittest.TestCase):
             result = recall.find(self.chat.id, self.root, question, budget=400, count=len)
             self.assertIn(expected, result.splitlines()[1])
             self.assertLessEqual(len(result), 400)
+
+    def test_evicted_rare_term_is_recovered_without_expanding_hot_index(self):
+        from unittest.mock import patch
+        self.store.append("user", "quartzvault original port 48173")
+        self.store.append("assistant", "Verified local endpoint 48173")
+        self.store.append_many(self.chat.id, [
+            ("assistant", f"unrelatedtopic{i} otherwork{i}") for i in range(40)
+        ])
+        self.store.append("assistant", "quartzvault private marker", meta={"private": True})
+        self.store.append("user", "quartzvault password=synthetic-dump")
+        recall = self.runner.transcript_recall
+        with patch("blackchpok_ide.transcript_recall.MAX_INDEX_TERMS", 8):
+            result = recall.find(self.chat.id, self.root, "quartzvault",
+                                 budget=400, count=len)
+        self.assertIn("48173", result)
+        self.assertNotIn("private marker", result)
+        self.assertNotIn("synthetic-dump", result)
+        self.assertLessEqual(len(recall._postings), 8)
+        self.assertNotIn(hash("quartzvault"), recall._postings)
+        self.assertLessEqual(len(result), 400)
+
+    def test_cold_recall_can_find_term_beyond_per_message_index_limit(self):
+        from unittest.mock import patch
+        self.store.append("user", "alpha beta gamma " + "padding " * 20 + "zirconmarker 23917")
+        recall = self.runner.transcript_recall
+        with patch("blackchpok_ide.transcript_recall.MAX_TERMS_PER_MESSAGE", 2):
+            result = recall.find(self.chat.id, self.root, "zirconmarker",
+                                 budget=400, count=len)
+        self.assertIn("23917", result)
+        self.assertNotIn(hash("zirconmarker"), recall._postings)
+
+    def test_cold_recall_reuses_scan_only_for_unchanged_transcript(self):
+        from unittest.mock import patch
+        self.store.append("user", "alpha beta zirconmarker 23917")
+        recall = self.runner.transcript_recall
+        with patch("blackchpok_ide.transcript_recall.MAX_TERMS_PER_MESSAGE", 2):
+            with patch.object(recall, "_scan_cold", wraps=recall._scan_cold) as scan:
+                def find():
+                    return recall.find(self.chat.id, self.root, "zirconmarker",
+                                       budget=400, count=len)
+                self.assertIn("23917", find())
+                self.assertIn("23917", find())
+                self.assertEqual(scan.call_count, 1)
+                self.store.append("user", "alpha beta zirconmarker 48173")
+                self.assertIn("48173", find())
+                self.assertEqual(scan.call_count, 2)
+                self.store.clear_messages(self.chat.id)
+                self.assertNotIn("23917", find())
+                self.assertNotIn("48173", find())
 
     def test_chat_only_sends_recall_in_request_copy_and_never_in_system(self):
         from threading import Event
