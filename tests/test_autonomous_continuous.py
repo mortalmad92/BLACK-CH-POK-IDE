@@ -435,16 +435,20 @@ class MigrationPeerReliabilityTests(unittest.TestCase):
                 json.dumps({"blobs": {"f.py": blob}}), encoding="utf8")
             mesh = CloudMigrationMesh(root, SimpleNamespace(), lambda: True)
             mesh._refresh_routes = Mock()
-            barrier = threading.Barrier(3, timeout=5)
-            def call(route, prompt, stop):
+            barrier = threading.Barrier(6, timeout=5)
+            mesh._available_models = Mock(return_value=("model-a", "model-b"))
+            def call(route, prompt, stop, *, requested, catalog):
                 barrier.wait()
                 self.assertNotIn("<peer-draft>", prompt)
-                return "fn f() -> i32 { 1 }", "fixture"
+                return "fn f() -> i32 { 1 }", requested
             mesh._call = Mock(side_effect=call)
             ticket = mesh.submit("f.py", raw, snippet, lambda: False)
             self.assertTrue(ticket.finished.wait(10))
-            self.assertEqual({d["provider"] for d in receive_peers(ticket, lambda: False, seconds=0)},
-                             {"Gemini", "kilo", "blockrun"})
+            drafts = receive_peers(ticket, lambda: False, seconds=0)
+            self.assertEqual(len(drafts), 6)
+            self.assertEqual({(d["provider"], d["model"]) for d in drafts},
+                             {(route, model) for route in ("Gemini", "kilo", "blockrun")
+                              for model in ("model-a", "model-b")})
 
 
 class SweepProgressTests(unittest.TestCase):
@@ -567,6 +571,12 @@ class AutomaticFreeProviderAdmissionTests(unittest.TestCase):
                 return manifest
             if host == "api.github.com":
                 return {"items": [{"full_name": "unknown/free-api"}]}
+            if host == "gitlab.com":
+                return []
+            if host == "registry.npmjs.org":
+                return {"objects": []}
+            if host == "html.duckduckgo.com":
+                return ""
             if path.endswith("/models"):
                 return {"data": [{"id": "vendor/paid"}, {"id": "vendor/coder:free"}]}
             return {"model": "vendor/coder:free", "choices": [
@@ -699,3 +709,26 @@ class StartupDiscoveryTests(unittest.TestCase):
             self.assertFalse(mesh.worker.is_alive())
             mesh._refresh_routes.assert_called_once()
             self.assertEqual(mesh._call.call_count, 3)
+
+
+class ParallelIndexDiscoveryTests(unittest.TestCase):
+    def test_five_public_search_requests_run_concurrently(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        barrier = threading.Barrier(5, timeout=5)
+        def transport(host, path, payload=None, *, should_stop):
+            self.assertIsNone(payload)
+            barrier.wait()
+            if host == "api.github.com":
+                return {"items": [{"full_name": "org/free-api"}]}
+            if host == "gitlab.com":
+                return [{"path_with_namespace": "org/llm-api"}]
+            if host == "html.duckduckgo.com":
+                return '<a class="result__a" href="https://example.org/docs?secret=ignored">Docs</a>'
+            return {"objects": [{"package": {"name": "free-llm"}}]}
+        pool = DreamApiPool(transport=transport)
+        pool._discover_parallel(lambda: False)
+        self.assertEqual(pool.discovery_scans, 1)
+        self.assertEqual(set(pool.candidates),
+                         {"org/free-api", "gitlab:org/llm-api", "npm:free-llm", "web:example.org"})
+        self.assertEqual((pool.discovery_queries, pool.discovery_successes), (5, 5))
+        self.assertEqual(set(pool.providers), {"kilo", "blockrun"})

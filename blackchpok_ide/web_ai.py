@@ -564,11 +564,15 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
                     last = exc
             raise DreamApiError("Connection unavailable") from last
 
+    # Only fixed anonymous search paths may return HTML. All provider
+    # calls remain JSON; no redirects, credentials or relaxed TLS validation.
+    web_search = (host == "html.duckduckgo.com" and payload is None and not gemini_key
+                  and bool(re.fullmatch(r"/html/\?q=[A-Za-z0-9%+_.~%-]{1,512}", path)))
     conn = PublicConnection(host, timeout=max(1, min(90, timeout)), context=context)
     try:
         if should_stop():
             raise DreamApiError("Paused")
-        headers = {"Accept": "application/json", "Content-Type": "application/json",
+        headers = {"Accept": "text/html" if web_search else "application/json", "Content-Type": "application/json",
                    "User-Agent": "BlackChpokIDE-Dream"}
         if gemini_key:
             headers["x-goog-api-key"] = gemini_key
@@ -591,7 +595,7 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
             body = response.read(limit + 1)
         if len(body) > limit or should_stop():
             raise DreamApiError("Response unavailable")
-        return json.loads(body)
+        return body.decode("utf-8", errors="replace") if web_search else json.loads(body)
     finally:
         conn.close()
 
@@ -609,6 +613,8 @@ class DreamApiPool:
         self.consult_cursor = 0
         self.candidates = ()
         self.discovery_scans = 0
+        self.discovery_queries = 0
+        self.discovery_successes = 0
         self.next_discovery = 0
         self.pending_providers = {}
         self.admission_retry = {}
@@ -644,6 +650,88 @@ class DreamApiPool:
             result[key] = (key, host, base, rule)
         return result
 
+    def _discover_parallel(self, should_stop):
+        """Search public indexes concurrently. Results are metadata, not executable adapters."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from urllib.parse import urlencode
+        queries = (
+            ("github", "api.github.com", "/search/repositories?" + urlencode({
+                "q": "free llm api openai compatible in:name,description", "sort": "updated", "per_page": 20})),
+            ("gitlab", "gitlab.com", "/api/v4/projects?" + urlencode({
+                "search": "free llm api", "visibility": "public", "simple": "true", "per_page": 20})),
+            ("npm", "registry.npmjs.org", "/-/v1/search?" + urlencode({
+                "text": "free llm openai compatible api", "size": 20})),
+            ("web", "html.duckduckgo.com", "/html/?" + urlencode({
+                "q": "free LLM API OpenAI compatible no API key documentation"})),
+            ("web", "html.duckduckgo.com", "/html/?" + urlencode({
+                "q": "free AI inference API chat completions free models developer documentation"})),
+        )
+        def search(job):
+            kind, host, path = job
+            data = self._get(host, path, should_stop=should_stop)
+            if kind == "web":
+                from html.parser import HTMLParser
+                from urllib.parse import urlsplit, parse_qs
+                class Results(HTMLParser):
+                    def __init__(self):
+                        super().__init__(convert_charrefs=True)
+                        self.links = []
+                    def handle_starttag(self, tag, attrs):
+                        attrs = dict(attrs)
+                        if tag == "a" and "result__a" in (attrs.get("class") or "").split():
+                            href = attrs.get("href")
+                            if isinstance(href, str):
+                                self.links.append(href)
+                if not isinstance(data, str):
+                    raise DreamApiError("Invalid search response")
+                parser = Results()
+                parser.feed(data)
+                found = set()
+                for href in parser.links[:20]:
+                    try:
+                        url = urlsplit(href)
+                        if url.hostname in ("duckduckgo.com", "html.duckduckgo.com"):
+                            url = urlsplit(parse_qs(url.query).get("uddg", [""])[0])
+                        host = url.hostname or ""
+                        if (url.scheme == "https" and _DREAM_HOST.fullmatch(host)
+                                and not url.username and not url.password and url.port in (None, 443)):
+                            # Only the public host name enters the candidate list.
+                            # Never follow search-result redirects or query strings.
+                            found.add("web:" + host)
+                    except ValueError:
+                        continue
+                return found
+            if kind == "github":
+                rows = data.get("items", []) if isinstance(data, dict) else []
+                names = [r.get("full_name") for r in rows if isinstance(r, dict)]
+                pattern = r"[A-Za-z0-9_.-]{1,80}/[A-Za-z0-9_.-]{1,100}"
+            elif kind == "gitlab":
+                rows = data if isinstance(data, list) else []
+                names = ["gitlab:" + r["path_with_namespace"] for r in rows
+                         if isinstance(r, dict) and isinstance(r.get("path_with_namespace"), str)]
+                pattern = r"gitlab:[A-Za-z0-9_.-]{1,80}(?:/[A-Za-z0-9_.-]{1,100}){1,4}"
+            else:
+                rows = data.get("objects", []) if isinstance(data, dict) else []
+                names = ["npm:" + r["package"]["name"] for r in rows if isinstance(r, dict)
+                         and isinstance(r.get("package"), dict) and isinstance(r["package"].get("name"), str)]
+                pattern = r"npm:(?:@[A-Za-z0-9_.-]{1,80}/)?[A-Za-z0-9_.-]{1,100}"
+            return {name for name in names[:20] if isinstance(name, str) and re.fullmatch(pattern, name)}
+        found = set()
+        completed = 0
+        with ThreadPoolExecutor(max_workers=len(queries), thread_name_prefix="api-discovery") as executor:
+            for future in as_completed([executor.submit(search, job) for job in queries]):
+                try:
+                    found.update(future.result())
+                    completed += 1
+                except Exception:
+                    continue
+        if not should_stop():
+            self.discovery_queries += len(queries)
+            self.discovery_successes += completed
+            if completed:
+                self.candidates = tuple(sorted(found))
+                self.discovery_scans += 1
+
     def maintain(self, *, should_stop=lambda: False):
         """Refresh reviewed registry and find public integration candidates.
 
@@ -674,58 +762,54 @@ class DreamApiPool:
                 pass
         if not should_stop() and now >= self.next_discovery:
             self.next_discovery = now + 3600
-            try:
-                from urllib.parse import urlencode
-                query = urlencode({"q": "free llm api openai compatible in:name,description",
-                                   "sort": "updated", "per_page": 20})
-                data = self._get("api.github.com", "/search/repositories?" + query,
-                                 should_stop=should_stop)
-                names = {item.get("full_name") for item in data.get("items", [])
-                         if isinstance(item, dict) and isinstance(item.get("full_name"), str)
-                         and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}/[A-Za-z0-9_.-]{1,100}",
-                                          item["full_name"])}
-                if not should_stop():
-                    self.candidates = tuple(sorted(names)[:20])
-                    self.discovery_scans += 1
-            except Exception:
-                pass
-        # At most one new reviewed endpoint is probed per maintenance call.
-        # Search hits themselves never supply destinations or instructions.
-        for key, row in tuple(self.pending_providers.items()):
+            self._discover_parallel(should_stop)
+        # Test reviewed endpoints concurrently; unknown search hits are never
+        # trusted automatically and never receive source code or credentials.
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        jobs = [(key, row) for key, row in self.pending_providers.items()
+                if now >= self.admission_retry.get(row, 0)]
+        def probe(job):
+            key, row = job
             if should_stop():
-                break
-            if now < self.admission_retry.get(row, 0):
-                continue
-            try:
-                models = self._models(row, should_stop)
-                if not models:
-                    raise DreamApiError("No free text models")
-                candidates = [model for model in models if not re.search(
-                    r"(?:^|[-/])(?:vl|vision|audio|image|omni|reasoning|thinking)(?:[-/:]|$)",
-                    model, re.I)]
-                model = (candidates or models)[0]
+                raise DreamApiError("Paused")
+            models = self._models(row, should_stop)
+            if not models:
+                raise DreamApiError("No free text models")
+            candidates = [model for model in models if not re.search(
+                r"(?:^|[-/])(?:vl|vision|audio|image|omni|reasoning|thinking)(?:[-/:]|$)",
+                model, re.I)]
+            for model in (candidates or models):
+                if should_stop():
+                    raise DreamApiError("Paused")
                 data = self._get(row[1], row[2] + "/chat/completions",
                                  {"model": model, "messages": [{"role": "user",
                                     "content": "Reply with exactly CHPOK_OK and nothing else."}],
                                   "max_tokens": 128, "stream": False}, should_stop=should_stop)
                 choice = data["choices"][0]
                 message = choice["message"]
-                if (choice.get("finish_reason") != "stop"
-                        or not isinstance(message.get("content"), str)
-                        or message["content"].strip() != "CHPOK_OK"
-                        or message.get("tool_calls") or message.get("function_call")
-                        or not self.model_matches(row, model, data.get("model", model), models)):
-                    raise DreamApiError("Free completion probe refused")
-                if not should_stop():
-                    self.providers[key] = row
-                    self.pending_providers.pop(key, None)
-                    self.admission_retry.pop(row, None)
-                    self.health[key] = {"failures": 0, "retry": 0, "last": "online",
-                                        "models": len(models)}
-            except Exception as exc:
-                if not should_stop():
-                    self.admission_retry[row] = self.clock() + max(60, getattr(exc, "retry_after", 0))
-            break
+                if (choice.get("finish_reason") == "stop"
+                        and isinstance(message.get("content"), str)
+                        and message["content"].strip() == "CHPOK_OK"
+                        and not message.get("tool_calls")
+                        and not message.get("function_call")
+                        and self.model_matches(row, model, data.get("model", model), models)):
+                    return len(models)
+            raise DreamApiError("Free completion probe refused")
+        if jobs and not should_stop():
+            with ThreadPoolExecutor(max_workers=min(4, len(jobs)), thread_name_prefix="api-admission") as executor:
+                futures = {executor.submit(probe, job): job for job in jobs}
+                for future in as_completed(futures):
+                    key, row = futures[future]
+                    try:
+                        count = future.result()
+                        if not should_stop():
+                            self.providers[key] = row
+                            self.pending_providers.pop(key, None)
+                            self.admission_retry.pop(row, None)
+                            self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": count}
+                    except Exception as exc:
+                        if not should_stop():
+                            self.admission_retry[row] = self.clock() + max(60, getattr(exc, "retry_after", 0))
 
     def _models(self, row, should_stop):
         _, host, base, rule = row

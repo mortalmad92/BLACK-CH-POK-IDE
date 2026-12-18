@@ -283,6 +283,9 @@ class MigrationModels(tk.Frame):
             if route == "discovery":
                 bits.append(i18n.tr("rust.model.discovery_counts", scans=row.get("catalog_scans", 0),
                                     apis=row.get("eligible_models", 0), candidates=row.get("candidates", 0)))
+                if "search_queries" in row:
+                    bits.append(i18n.tr("rust.model.discovery_requests", total=row["search_queries"],
+                                        ok=row.get("search_successes", 0)))
                 if "last_catalog" in row:
                     bits.append(i18n.tr("rust.model.discovery_last", seconds=int(max(0, now-row["last_catalog"]))))
             if route == "local" and "point_reason" in row:

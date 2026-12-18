@@ -135,7 +135,8 @@ class MigrationMonitor:
             if key in data and not phase.startswith("point_repair_") and phase != "peer_skipped":
                 row[key] = safe_label(data[key])
         for key in ("chars", "seconds", "tokens_per_second", "completion_tokens",
-                    "context", "gpu_layers", "eligible_models", "elapsed_seconds", "candidates"):
+                    "context", "gpu_layers", "eligible_models", "elapsed_seconds", "candidates",
+                    "search_queries", "search_successes"):
             value = number(data, key)
             if value is not None:
                 row[key] = value
