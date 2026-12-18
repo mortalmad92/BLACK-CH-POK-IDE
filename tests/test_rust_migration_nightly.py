@@ -1670,6 +1670,24 @@ class NativeExpressionFastPathTests(unittest.TestCase):
 
 
 class OfflineProvisionTests(unittest.TestCase):
+    def test_precompiled_metadata_index_is_profile_bound_and_data_only(self):
+        from tools.guardian_sandbox.guardian_harness import precompiled_cargo_args
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pin = "a"*64
+            name = "libfixture-abcd.rmeta"
+            (root / name).write_bytes(b"inert test metadata")
+            index = root / "index.json"
+            index.write_text(json.dumps({"profile": pin, "externs": {"fixture": name}}))
+            self.assertEqual(precompiled_cargo_args(root, pin),
+                ["-L", "dependency=" + str(root), "--extern", "fixture=" + str(root / name)])
+            with self.assertRaises(ValueError):
+                precompiled_cargo_args(root, "b"*64)
+            for bad in ("../fixture.rmeta", "libfixture-abcd.so", "--flag"):
+                index.write_text(json.dumps({"profile": pin, "externs": {"fixture": bad}}))
+                with self.assertRaises(ValueError):
+                    precompiled_cargo_args(root, pin)
+
     def test_preparation_copies_pinned_bytes_without_build_or_install(self):
         from tools.rust_migration_provision import prepare_context, digest
         with tempfile.TemporaryDirectory() as tmp:

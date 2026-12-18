@@ -172,6 +172,132 @@ def run_transpiler(data):
             return 2
 
 
+def prepare_cargo_metadata():
+    """Image-build only: compile reviewed locked dependencies, never candidate text."""
+    import hashlib
+    import shutil
+    profile = Path("/opt/blackchpok/rust-deps")
+    destination = profile / "precompiled"
+    manifest = (profile / "Cargo.toml").read_bytes()
+    lock = (profile / "Cargo.lock").read_bytes()
+    pin = hashlib.sha256(len(manifest).to_bytes(8, "big") + manifest + lock).hexdigest()
+    if not destination.is_dir() or any(destination.iterdir()):
+        raise ValueError("Expected fresh metadata directory")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "Cargo.toml").write_bytes(manifest)
+        (root / "Cargo.lock").write_bytes(lock)
+        (root / "src").mkdir()
+        (root / "src/lib.rs").write_text("pub fn fixture() {}\n", encoding="ascii")
+        home = root / "cargo-home"
+        home.mkdir()
+        (home / "config.toml").write_text(
+            '[source.crates-io]\nreplace-with = "reviewed-vendor"\n'
+            '[source.reviewed-vendor]\ndirectory = "/opt/blackchpok/rust-deps/vendor"\n'
+            '[net]\noffline = true\n', encoding="utf8")
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": directory,
+               "CARGO_HOME": str(home), "CARGO_TARGET_DIR": str(root / "target"),
+               "RUSTC": "/usr/local/bin/rustc", "LANG": "C.UTF-8",
+               "CARGO_NET_OFFLINE": "true", "RUSTUP_AUTO_INSTALL": "0"}
+        version = subprocess.check_output(["/usr/local/bin/rustc", "--version"], env=env, cwd=root, timeout=5)
+        if not version.startswith(b"rustc 1.85.1 "):
+            raise ValueError("Compiler mismatch")
+        cargo = ["/usr/local/bin/cargo"]
+        meta = json.loads(subprocess.check_output(cargo + ["metadata", "--locked", "--offline",
+            "--format-version", "1", "--filter-platform", "x86_64-unknown-linux-gnu"],
+            cwd=root, env=env, timeout=60))
+        if any("proc-macro" in target["kind"] for pkg in meta["packages"] for target in pkg["targets"]):
+            raise ValueError("Procedural macros not permitted in precompiled profile")
+        root_id = meta["resolve"]["root"]
+        direct = {dep["name"]: dep["pkg"] for node in meta["resolve"]["nodes"] if node["id"] == root_id
+                  for dep in node["deps"]}
+        if not direct or len(direct) > 128:
+            raise ValueError("Invalid direct dependency inventory")
+        messages = subprocess.check_output(cargo + ["check", "--locked", "--offline",
+            "--lib", "--jobs", "1", "--message-format=json"], cwd=root, env=env, timeout=600)
+        if (root / "Cargo.lock").read_bytes() != lock:
+            raise ValueError("Lock changed")
+        artifacts = {}
+        deps = (root / "target/debug/deps").resolve(strict=True)
+        for line in messages.splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("reason") != "compiler-artifact" or row.get("package_id") == root_id:
+                continue
+            if "proc-macro" in row["target"]["kind"]:
+                raise ValueError("Unexpected procedural macro")
+            for filename in row["filenames"]:
+                path = Path(filename)
+                if path.suffix != ".rmeta":
+                    continue
+                if path.resolve(strict=True) != path or path.parent != deps or not path.is_file():
+                    raise ValueError("Invalid metadata artifact")
+                if not re.fullmatch(r"lib[A-Za-z0-9_]+-[a-f0-9]+\.rmeta", path.name):
+                    raise ValueError("Unexpected metadata name")
+                target = destination / path.name
+                if not target.exists():
+                    shutil.copyfile(path, target)
+                artifacts[row["package_id"]] = path.name
+        externs = {name: artifacts[pkg] for name, pkg in direct.items()}
+        if not externs:
+            raise ValueError("No direct dependency metadata")
+        (destination / "index.json").write_text(json.dumps({"profile": pin, "externs": externs},
+            sort_keys=True), encoding="utf8")
+    return 0
+
+
+def precompiled_cargo_args(directory, pin):
+    """Resolve only immutable, image-provisioned metadata; no generated flags."""
+    index = json.loads((directory / "index.json").read_text(encoding="utf8"))
+    externs = index.get("externs")
+    if (index.get("profile") != pin or not isinstance(externs, dict)
+            or not 1 <= len(externs) <= 128):
+        raise ValueError("Precompiled profile mismatch")
+    args = ["-L", "dependency=" + str(directory)]
+    for name, filename in sorted(externs.items()):
+        if (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+                or not isinstance(filename, str)
+                or not re.fullmatch(r"lib[A-Za-z0-9_]+-[a-f0-9]+\.rmeta", filename)):
+            raise ValueError("Invalid precompiled metadata index")
+        artifact = directory / filename
+        if not artifact.is_file() or artifact.is_symlink():
+            raise ValueError("Missing precompiled metadata")
+        args.extend(["--extern", name + "=" + str(artifact)])
+    return args
+
+
+def run_precompiled_cargo(source, pin, directory, receipt):
+    args = precompiled_cargo_args(directory, pin)
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+        root = Path(temporary)
+        candidate = root / "candidate.rs"
+        candidate.write_bytes(source)
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": temporary,
+               "LANG": "C.UTF-8", "RUSTUP_AUTO_INSTALL": "0"}
+        version = subprocess.check_output(["/usr/local/bin/rustc", "--version"], cwd=root, env=env, timeout=5)
+        if not version.startswith(b"rustc 1.85.1 "):
+            raise ValueError("Compiler mismatch")
+        result = subprocess.run(["/usr/local/bin/rustc", "--edition=2021", "--crate-type=lib",
+            "--emit=metadata", "--error-format=json", "-F", "unsafe_code",
+            "-o", str(root / "candidate.rmeta"), *args, str(candidate)], cwd=root, env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            timeout=40, check=False)
+        codes = set()
+        for line in result.stdout[:256*1024].splitlines():
+            try:
+                row = json.loads(line)
+                code = (row.get("code") or {}).get("code")
+                if row.get("level") == "error" and isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code):
+                    codes.add(code)
+            except (ValueError, TypeError, AttributeError):
+                pass
+        receipt["state"] = ("compiled" if result.returncode == 0 and (root / "candidate.rmeta").is_file()
+                            else "failed" if result.returncode > 0 else "blocked")
+        receipt["codes"] = sorted(codes)[:32]
+
+
 def run_cargo_check(data):
     import hashlib
     if (set(data) != {"protocol", "source", "profile"} or type(data["source"]) is not str
@@ -192,6 +318,11 @@ def run_cargo_check(data):
         if (len(manifest) > 64*1024 or len(lock) > 512*1024 or digest != data["profile"]
                 or not (profile / "vendor").is_dir()):
             raise ValueError("profile")
+        precompiled = profile / "precompiled"
+        if precompiled.is_dir():
+            run_precompiled_cargo(source, digest, precompiled, receipt)
+            sys.stdout.write(json.dumps(receipt))
+            return 0
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
             (root / "Cargo.toml").write_bytes(manifest)
@@ -270,4 +401,4 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(prepare_cargo_metadata() if sys.argv[1:] == ["--prepare-cargo"] else main())

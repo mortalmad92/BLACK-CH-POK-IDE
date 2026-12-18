@@ -437,7 +437,11 @@ def verify_prepared_context(root, preparation):
         raise ValueError("Prepared context changed")
 
 
-def prepare_context(bundle, manifest_sha256, output):
+def prepare_context(bundle, manifest_sha256, output, *, precompile_cargo=False, progress=None):
+    def notify(message):
+        if progress is not None:
+            progress(message)
+    notify("Checking pinned bundle manifest")
     if not isinstance(manifest_sha256, str) or not HEX.fullmatch(manifest_sha256):
         raise ValueError("Explicit manifest SHA-256 required")
     bundle = Path(bundle).absolute()
@@ -469,6 +473,8 @@ def prepare_context(bundle, manifest_sha256, output):
     if has_cargo and (not {"rust-deps/Cargo.toml", "rust-deps/Cargo.lock"} <= files.keys()
                       or not any(k.startswith("rust-deps/vendor/") for k in files)):
         raise ValueError("Incomplete Cargo profile")
+    if precompile_cargo and not has_cargo:
+        raise ValueError("Precompilation requires a Cargo profile")
     if not (wheel_names or "bin/depyler" in files or has_cargo):
         raise ValueError("No tool/dependency payload")
     output = Path(output).absolute()
@@ -480,7 +486,7 @@ def prepare_context(bundle, manifest_sha256, output):
         stage = Path(tmp).resolve() / "context"
         stage.mkdir()
         total = 0
-        for name, expected in sorted(files.items()):
+        for index, (name, expected) in enumerate(sorted(files.items()), 1):
             source = bundle / PurePosixPath(name)
             data = read_file(source, bundle, LIMIT-total)
             if digest(data) != expected:
@@ -492,7 +498,11 @@ def prepare_context(bundle, manifest_sha256, output):
                 stream.write(data)
             if name in wheel_names and review_wheel(target) != expected:
                 raise ValueError("Wheel review mismatch")
+            if index == len(files) or index % 100 == 0:
+                notify(f"Verified and copied {index}/{len(files)} files")
+        notify("Checking vendor inventory, lock and file digests")
         profile = cargo_digest(stage) if has_cargo else None
+        notify("Preparing fixed Docker context")
         harness = Path(__file__).with_name("guardian_sandbox") / "guardian_harness.py"
         shutil.copyfile(harness, stage / "guardian_harness.py")
         (stage / "bundle.json").write_bytes(raw)
@@ -513,17 +523,27 @@ def prepare_context(bundle, manifest_sha256, output):
             docker.extend(["COPY bin/depyler /usr/local/bin/depyler", "RUN chmod 0555 /usr/local/bin/depyler"])
         if has_cargo:
             docker.append("COPY rust-deps/ /opt/blackchpok/rust-deps/")
+        if precompile_cargo:
+            docker.extend(["RUN mkdir /opt/blackchpok/rust-deps/precompiled && chown 65534:65534 /opt/blackchpok/rust-deps/precompiled",
+                           "USER 65534:65534",
+                           "RUN /usr/local/bin/python3 -I /opt/blackchpok/guardian_harness.py --prepare-cargo",
+                           "USER 0:0",
+                           "RUN chown -R 0:0 /opt/blackchpok/rust-deps/precompiled && chmod -R a-w /opt/blackchpok/rust-deps/precompiled"])
         docker.extend(["USER 65534:65534", 'ENTRYPOINT ["/opt/blackchpok/guardian_harness.py"]'])
         (stage / "Dockerfile").write_text("\n".join(docker)+"\n", encoding="ascii")
         receipt = {"manifest_sha256": manifest_sha256, "cargo_profile": profile,
                    "wheels": len(wheel_names), "depyler": "bin/depyler" in files,
                    "py2many": any(PurePosixPath(name).name.lower().startswith("py2many-") for name in wheel_names),
                    "state": "prepared-not-built-not-approved"}
+        if precompile_cargo:
+            receipt["precompiled_cargo"] = True
+        notify("Hashing complete generated context")
         receipt["context_sha256"] = context_digest(stage)
         (stage / "preparation.json").write_text(json.dumps(receipt, indent=2)+"\n", encoding="utf8")
         if output.exists() or output.is_symlink():
             raise ValueError("Output already exists")
         stage.rename(output)
+    notify("Context prepared; no approval changed")
     return receipt
 
 
@@ -666,6 +686,8 @@ def main(argv=None):
     parser.add_argument("--plan-sha256", help="independently reviewed acquisition plan pin")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--docker", type=Path, help="explicit trusted local Docker executable; build and smoke")
+    parser.add_argument("--precompile-cargo", action="store_true",
+                        help="prepare a fixed offline dependency-only build for independently reviewed crates")
     args = parser.parse_args(argv)
     if args.fetch_plan is not None:
         if not args.plan_sha256:
@@ -675,14 +697,18 @@ def main(argv=None):
         if args.plan_sha256:
             parser.error("--plan-sha256 requires --fetch-plan")
         pin = args.manifest_sha256
-    preparation = prepare_context(args.bundle, pin, args.output)
+    preparation = prepare_context(args.bundle, pin, args.output,
+                                  precompile_cargo=args.precompile_cargo,
+                                  progress=lambda message: print("[Provision] " + message, file=sys.stderr, flush=True))
     if args.docker is None:
         print(json.dumps(preparation, indent=2))
         return 0
     try:
+        print("[Provision] Building pinned context and running confined smoke checks", file=sys.stderr, flush=True)
         result = build_prepared_image(args.docker, args.output, preparation)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        result = {"state": "build-failed-not-approved", "manifest_sha256": preparation["manifest_sha256"]}
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        result = {"state": "build-failed-not-approved", "manifest_sha256": preparation["manifest_sha256"],
+                  "error_type": type(exc).__name__}
     with (args.output / "build-smoke.json").open("x", encoding="utf8") as stream:
         json.dump(result, stream, indent=2)
         stream.write("\n")
