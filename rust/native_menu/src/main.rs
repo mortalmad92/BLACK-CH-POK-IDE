@@ -293,6 +293,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let shared = result.clone();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(atom_icon())
             .with_inner_size([440.0, 520.0])
             .with_min_inner_size([300.0, 240.0]),
         renderer: eframe::Renderer::Glow,
@@ -408,6 +409,7 @@ fn desktop() -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(atom_icon())
             .with_inner_size([1390., 880.])
             .with_min_inner_size([640., 420.]),
         renderer: eframe::Renderer::Glow,
@@ -465,21 +467,19 @@ struct Desktop {
 }
 #[derive(Default)]
 struct DeskState {
+    connections: [u8; 3],
     theme: String,
-    sizes: [u32; 3],
-    sent: [u32; 3],
+    dock: Dock,
+    sent: String,
+    tab_order: Vec<usize>,
     queue: String,
     branch: String,
-    tasks: bool,
     line: String,
     benchmark: Option<(Instant, u32)>,
     stats: String,
     menus: std::collections::BTreeMap<u8, (u32, Menu)>,
     uk: bool,
     ready: bool,
-    hide_files: bool,
-    hide_chat: bool,
-    terminal: bool,
     palette: bool,
     query: String,
     chat: String,
@@ -634,7 +634,7 @@ impl DeskState {
         }
     }
     fn apply(&mut self, ctx: &egui::Context, (tag, data): Frame) -> Result<(), &'static str> {
-        if matches!(tag, b'M' | b'F' | b'T' | b'H') {
+        if matches!(tag, b'M' | b'F' | b'T' | b'H' | b'N') {
             let mut r = Reader(&data);
             let rev = u32::from_le_bytes(r.take(4)?.try_into().unwrap());
             let menu = parse(r.0)?;
@@ -655,18 +655,20 @@ impl DeskState {
                 self.paint_theme(ctx);
             }
             b'P' => {
-                let dims = s
-                    .split(',')
-                    .filter_map(|x| x.parse::<u32>().ok())
-                    .collect::<Vec<_>>();
-                self.sizes = if dims.len() == 3 && dims.iter().all(|x| (80..=1600).contains(x)) {
-                    [dims[0], dims[1], dims[2]]
-                } else {
-                    [225, 345, 165]
-                };
-                self.sent = self.sizes;
+                self.dock = Dock::parse(&s).unwrap_or_else(|| {
+                    let mut layout = Dock::default();
+                    if ctx.content_rect().width() < 980. {
+                        layout.visible[3] = false;
+                    }
+                    if ctx.content_rect().width() < 760. {
+                        layout.visible[0] = false;
+                    }
+                    layout
+                });
+                self.sent = self.dock.encode();
             }
             b'B' => self.branch = s,
+            b'V' => self.connections = s.as_bytes().try_into().map_err(|_| "status")?,
             b'Q' => self.queue = s,
             b'E' => self.buffer(s),
             b'L' => self.log = s,
@@ -694,6 +696,11 @@ impl DeskState {
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.draw(ctx);
+    }
+}
+impl Desktop {
+    fn draw(&mut self, ctx: &egui::Context) {
         let s = &mut self.ui;
         loop {
             match self.rx.try_recv() {
@@ -731,7 +738,14 @@ impl eframe::App for Desktop {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P)) {
             s.palette = !s.palette;
         }
-        let wide = ctx.content_rect().width() > 940.;
+        let labels = [
+            tr("Activity", "Навігація"),
+            tr("Files", "Файли"),
+            tr("Terminal", "Термінал"),
+            tr("Agent", "Агент"),
+            tr("Queue", "Черга"),
+            tr("Editor", "Редактор"),
+        ];
         let dark = ctx.style().visuals.dark_mode;
         let accent = if dark {
             egui::Color32::from_rgb(101, 231, 172)
@@ -772,18 +786,36 @@ impl eframe::App for Desktop {
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.set_min_height(38.);
-                emblem(ui, 28., ease, accent, violet);
+                emblem(ui, 32., ease);
                 ui.label(egui::RichText::new("BLACK CH·POK").strong().size(16.));
                 ui.separator();
                 ui.toggle_value(&mut s.palette, tr("Commands", "Команди"));
-                if ui.button(tr("Files", "Файли")).clicked() {
-                    s.hide_files = !s.hide_files;
+
+                for kind in [0, 1, 3, 5, 2, 4] {
+                    if panel_icon(ui, kind, labels[kind], s.dock.visible[kind], accent) {
+                        s.dock.toggle(kind);
+                    }
                 }
-                if ui.button(tr("Chat", "Чат")).clicked() {
-                    s.hide_chat = !s.hide_chat;
-                }
-                ui.toggle_value(&mut s.terminal, tr("Terminal", "Термінал"));
-                ui.toggle_value(&mut s.tasks, tr("Queue", "Черга"));
+                ui.menu_button(tr("Layout", "Панелі"), |ui| {
+                    if ui
+                        .button(tr("Restore Python layout", "Повернути розкладку Python"))
+                        .clicked()
+                    {
+                        let next = s.dock.epoch.wrapping_add(1);
+                        s.dock = Dock::default();
+                        s.dock.epoch = next;
+                        ui.close();
+                    }
+                    for (i, name) in labels.iter().enumerate() {
+                        if ui.selectable_label(s.dock.visible[i], *name).clicked() {
+                            s.dock.toggle(i);
+                        }
+                    }
+                    ui.label(tr(
+                        "Drag a panel title onto another panel. Drag edges to resize.",
+                        "Тягніть заголовок на іншу панель. Розмір змінюйте за межі.",
+                    ));
+                });
                 save |= ui
                     .add_enabled(
                         s.dirty() && !s.saving,
@@ -799,6 +831,13 @@ impl eframe::App for Desktop {
                         "black" => tr("Black", "Чорна"),
                         _ => tr("Dark", "Темна"),
                     };
+                    for (code, name) in [("uk", "Українська"), ("en", "English")] {
+                        if language_button(ui, code, name, uk == (code == "uk")).clicked()
+                            && uk != (code == "uk")
+                        {
+                            s.error = !request(&self.out, b'I', code);
+                        }
+                    }
                     egui::ComboBox::from_id_salt("desktop-theme")
                         .selected_text(label(&s.theme))
                         .width(92.)
@@ -854,7 +893,7 @@ impl eframe::App for Desktop {
                                                 if name == group && ui.button(title).clicked() {
                                                     action = Some((b'M', i));
                                                     if name == "Git" {
-                                                        s.terminal = true;
+                                                        s.dock.visible[2] = true;
                                                     }
                                                     ui.close();
                                                 }
@@ -868,6 +907,26 @@ impl eframe::App for Desktop {
             }
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (i,title) in [tr("CHPOK chain","Блокчейн CHPOK"),tr("Global chat","Глобальний чат"),tr("AI chat","Чат ШІ")].iter().enumerate(){
+                    let (state,color)=match s.connections[i]{
+                        b'L'=>(tr("Online · local node","Онлайн · локальний вузол"),accent),
+                        b'R'=>(tr("Local · read only","Локально · лише читання"),violet),
+                        b'1'=>(tr("Online","Онлайн"),accent),
+                        b'0'=>(tr("Offline","Офлайн"),ui.visuals().error_fg_color),
+                        b'S'=>(tr("Starting","Запуск"),ui.visuals().warn_fg_color),
+                        _=>(tr("Unconfirmed","Не підтверджено"),ui.visuals().weak_text_color()),
+                    };
+                    let response=ui.add(egui::Button::new(egui::RichText::new(format!("●  {title}   {state}")).color(color)).frame(false))
+                        .on_hover_text(match i{
+                            0=>tr("Local relay health and audit. Public network connectivity is not verified.","Стан вузла й аудиту. З’єднання з публічною мережею не перевірено."),
+                            1=>tr("Open local history. Global message delivery is not verified.","Відкрити локальну історію. Доставку в глобальну мережу не підтверджено."),
+                            _=>tr("Model status. Show or hide agent.","Стан моделі. Показати або сховати агента."),
+                        });
+                    if response.clicked(){if i==2{s.dock.toggle(3);}else{action=Some((b'N',9+i));}}
+                    ui.separator();
+                }
+            });
             ui.horizontal(|ui| {
                 ui.colored_label(accent, "Rust  /  egui");
                 if ui.small_button("FPS").clicked() {
@@ -902,301 +961,517 @@ impl eframe::App for Desktop {
                 ui.add(egui::Label::new(&s.branch).truncate());
             });
         });
-        if s.tasks {
-            egui::Window::new(tr("Tasks and migration", "Завдання та міграція"))
-                .open(&mut s.tasks)
-                .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for line in s.queue.lines() {
-                            ui.label(line);
-                        }
-                    });
-                });
-        }
-        {
-            let panel = egui::TopBottomPanel::bottom("output")
-                .resizable(true)
-                .default_height(s.sizes[2] as f32)
-                .show_animated(ctx, s.terminal, |ui| {
-                    ui.strong(tr("TERMINAL   /   Output", "ТЕРМІНАЛ   /   Вивід"));
-                    ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut s.line);
-                        if ui
-                            .button(tr("Review in Tk terminal", "Перевірити у терміналі Tk"))
-                            .clicked()
-                            && !s.line.is_empty()
-                        {
-                            s.error = !request(&self.out, b'D', &s.line);
-                        }
-                    });
-                    egui::ScrollArea::both()
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            ui.monospace(&s.log);
-                        });
-                });
-            if let Some(panel) = panel {
-                if s.terminal && ctx.input(|i| i.pointer.any_down()) {
-                    s.sizes[2] = panel.response.rect.height().round() as u32;
-                }
+        let visible = s.dock.visible;
+        let center = s.dock.order.iter().rposition(|&k| visible[k]).unwrap_or(5);
+        let mut swap = None;
+        let order = s.dock.order;
+        for (slot, kind) in order.into_iter().enumerate() {
+            if slot > center {
+                break;
             }
-        }
-        {
-            let panel = egui::SidePanel::left("workspace")
-                .resizable(true)
-                .default_width(s.sizes[0] as f32)
-                .max_width(ctx.content_rect().width() * 0.33)
-                .show_animated(ctx, !s.hide_files, |ui| {
-                    if let Some((_, files)) = s.menus.get(&b'F') {
-                        ui.add_space(10.);
-                        ui.colored_label(
-                            violet,
-                            egui::RichText::new(tr("EXPLORER", "ПРОВІДНИК"))
-                                .size(11.)
-                                .strong(),
-                        );
-                        ui.add_space(6.);
-                        ui.strong(&files.title);
-                        if files.rows.iter().all(|r| r.kind != 1) {
-                            ui.add_space(10.);
-                            ui.weak(tr("No files to display", "Немає файлів для показу"));
-                            if ui.button(tr("Open folder…", "Відкрити папку…")).clicked()
-                            {
-                                action = Some((b'M', 2));
+            let show = visible[kind];
+            let size = s.dock.size[slot] as f32;
+            let available = ctx.available_rect();
+            let id = egui::Id::new(("dock", slot, s.dock.epoch));
+            let mut body = |ui: &mut egui::Ui| {
+                let bounds = ui.max_rect();
+                let color = if kind % 2 == 0 { violet } else { accent };
+                ui.push_id(("pane", kind), |ui| {
+                    ui.horizontal(|ui| {
+                        let handle = ui
+                            .add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("     {}", labels[kind]))
+                                        .color(color)
+                                        .strong()
+                                        .size(13.),
+                                )
+                                .sense(egui::Sense::click_and_drag()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::Grab)
+                            .on_hover_text(tr(
+                                "Drag onto another panel to swap positions",
+                                "Перетягніть на іншу панель, щоб поміняти місцями",
+                            ));
+                        for x in [4., 8.] {
+                            for y in [-4., 0., 4.] {
+                                ui.painter().circle_filled(
+                                    handle.rect.left_center() + egui::vec2(x, y),
+                                    1.15,
+                                    color,
+                                );
                             }
                         }
-                        ui.separator();
-                        egui::ScrollArea::both().show(ui, |ui| {
-                            for (i, r) in files.rows.iter().enumerate() {
-                                if r.kind != 1 {
-                                    continue;
+                        handle.dnd_set_drag_payload(PanelDrag(slot));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button("×")
+                                .on_hover_text(tr("Hide panel", "Сховати панель"))
+                                .clicked()
+                            {
+                                s.dock.toggle(kind);
+                            }
+                        });
+                        if handle.dragged() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        }
+                        handle.context_menu(|ui| {
+                            for (other, &index) in order.iter().enumerate() {
+                                if other != slot && ui.button(labels[index]).clicked() {
+                                    swap = Some((slot, other));
+                                    ui.close();
                                 }
-                                let trimmed = r.label.trim_start();
-                                let pad = (r.label.len() - trimmed.len()) as f32 * 5.;
-                                let folder = trimmed.starts_with(['▾', '▸']);
-                                let title = if folder {
-                                    trimmed[3..].trim_start()
-                                } else {
-                                    trimmed
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.add_space(pad);
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(14., 14.),
-                                        egui::Sense::hover(),
-                                    );
-                                    let p = ui.painter();
-                                    let at = |x, y| rect.center() + egui::vec2(x, y);
-                                    if folder {
-                                        let open = trimmed.starts_with('▾');
-                                        let line = if open {
-                                            vec![at(-5., -2.), at(0., 3.), at(5., -2.)]
-                                        } else {
-                                            vec![at(-2., -5.), at(3., 0.), at(-2., 5.)]
-                                        };
-                                        p.add(egui::Shape::line(
-                                            line,
-                                            egui::Stroke::new(1.7_f32, violet),
-                                        ));
-                                    } else {
-                                        p.rect_stroke(
-                                            rect.shrink2(egui::vec2(2., 1.)),
-                                            2.,
-                                            egui::Stroke::new(1.2_f32, accent),
-                                            egui::StrokeKind::Inside,
-                                        );
-                                        p.line_segment(
-                                            [at(-2., 0.), at(2., 0.)],
-                                            egui::Stroke::new(1_f32, accent),
-                                        );
+                            }
+                        });
+                    });
+                    ui.separator();
+                    match kind {
+                        0 => {
+                            let names = [
+                                tr("Chats", "Чати"),
+                                tr("Files", "Файли"),
+                                tr("Tasks", "Завдання"),
+                                "Git",
+                                tr("Memory", "Пам’ять"),
+                                tr("Tools", "Засоби"),
+                                "MCP",
+                                tr("Runtime", "Рушій"),
+                                tr("Settings", "Параметри"),
+                            ];
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                let space = ui.available_height();
+                                for (i, name) in names.iter().enumerate() {
+                                    if i == 8 {
+                                        ui.add_space((space - 365.).max(0.));
                                     }
-                                    let response = ui.selectable_label(false, title);
-                                    if response.clicked() {
-                                        action = Some((b'F', i));
-                                    }
-                                    response.context_menu(|ui| {
-                                        if ui.button(tr("Open", "Відкрити")).clicked() {
-                                            action = Some((b'F', i));
-                                            ui.close();
+                                    let selected = match i {
+                                        0 => visible[3],
+                                        1 => visible[1],
+                                        2 => visible[4],
+                                        _ => false,
+                                    };
+                                    if ui
+                                        .add_sized(
+                                            [ui.available_width(), 34.],
+                                            egui::Button::selectable(selected, *name),
+                                        )
+                                        .clicked()
+                                    {
+                                        match i {
+                                            0 => s.dock.toggle(3),
+                                            1 => s.dock.toggle(1),
+                                            2 => s.dock.toggle(4),
+                                            _ => action = Some((b'N', i)),
                                         }
-                                        if ui.button(tr("Copy name", "Копіювати назву")).clicked()
+                                    }
+                                }
+                            });
+                        }
+                        1 => {
+                            if let Some((_, files)) = s.menus.get(&b'F') {
+                                ui.add_space(6.);
+                                ui.strong(&files.title);
+                                if files.rows.iter().all(|r| r.kind != 1) {
+                                    ui.add_space(10.);
+                                    ui.weak(tr("No files to display", "Немає файлів для показу"));
+                                    if ui.button(tr("Open folder…", "Відкрити папку…")).clicked()
+                                    {
+                                        action = Some((b'M', 2));
+                                    }
+                                }
+                                ui.separator();
+                                egui::ScrollArea::both().show(ui, |ui| {
+                                    for (i, r) in files.rows.iter().enumerate() {
+                                        if r.kind != 1 {
+                                            continue;
+                                        }
+                                        let trimmed = r.label.trim_start();
+                                        let pad = (r.label.len() - trimmed.len()) as f32 * 5.;
+                                        let folder = trimmed.starts_with(['▾', '▸']);
+                                        let title = if folder {
+                                            trimmed[3..].trim_start()
+                                        } else {
+                                            trimmed
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(pad);
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(14., 14.),
+                                                egui::Sense::hover(),
+                                            );
+                                            let p = ui.painter();
+                                            let at = |x, y| rect.center() + egui::vec2(x, y);
+                                            if folder {
+                                                let open = trimmed.starts_with('▾');
+                                                let line = if open {
+                                                    vec![at(-5., -2.), at(0., 3.), at(5., -2.)]
+                                                } else {
+                                                    vec![at(-2., -5.), at(3., 0.), at(-2., 5.)]
+                                                };
+                                                p.add(egui::Shape::line(
+                                                    line,
+                                                    egui::Stroke::new(1.7_f32, violet),
+                                                ));
+                                            } else {
+                                                p.rect_stroke(
+                                                    rect.shrink2(egui::vec2(2., 1.)),
+                                                    2.,
+                                                    egui::Stroke::new(1.2_f32, accent),
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                p.line_segment(
+                                                    [at(-2., 0.), at(2., 0.)],
+                                                    egui::Stroke::new(1_f32, accent),
+                                                );
+                                            }
+                                            let response = ui.selectable_label(false, title);
+                                            if response.clicked() {
+                                                action = Some((b'F', i));
+                                            }
+                                            response.context_menu(|ui| {
+                                                if ui.button(tr("Open", "Відкрити")).clicked()
+                                                {
+                                                    action = Some((b'F', i));
+                                                    ui.close();
+                                                }
+                                                if ui
+                                                    .button(tr("Copy name", "Копіювати назву"))
+                                                    .clicked()
+                                                {
+                                                    ui.ctx().copy_text(title.into());
+                                                    ui.close();
+                                                }
+                                            });
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                        2 => {
+                            ui.horizontal(|ui| {
+                                ui.text_edit_singleline(&mut s.line);
+                                if ui
+                                    .button(tr(
+                                        "Review in Tk terminal",
+                                        "Перевірити у терміналі Tk",
+                                    ))
+                                    .clicked()
+                                    && !s.line.is_empty()
+                                {
+                                    s.error = !request(&self.out, b'D', &s.line);
+                                }
+                            });
+                            egui::ScrollArea::both()
+                                .stick_to_bottom(true)
+                                .show(ui, |ui| {
+                                    ui.monospace(&s.log);
+                                });
+                        }
+                        3 => {
+                            if let Some((_, models)) = s.menus.get(&b'H') {
+                                egui::ComboBox::from_id_salt("chat-model")
+                                    .selected_text(&models.title)
+                                    .width(ui.available_width())
+                                    .truncate()
+                                    .show_ui(ui, |ui| {
+                                        for (i, r) in models.rows.iter().enumerate() {
+                                            if r.kind == 1
+                                                && ui
+                                                    .selectable_label(
+                                                        r.label == models.title,
+                                                        &r.label,
+                                                    )
+                                                    .clicked()
+                                            {
+                                                action = Some((b'H', i));
+                                            }
+                                        }
+                                    });
+                            }
+                            ui.separator();
+                            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                                ui.add_space(10.);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(tr("Send", "Надіслати"))
+                                                    .color(surface)
+                                                    .strong(),
+                                            )
+                                            .fill(accent),
+                                        )
+                                        .clicked()
+                                        && !s.prompt.trim().is_empty()
+                                    {
+                                        if s.prompt.chars().count() <= 16000
+                                            && request(&self.out, b'C', &s.prompt)
                                         {
-                                            ui.ctx().copy_text(title.into());
-                                            ui.close();
+                                            s.prompt.clear();
+                                        } else {
+                                            s.error = true;
+                                        }
+                                    }
+                                    if ui.button(tr("Stop", "Зупинити")).clicked() {
+                                        request(&self.out, b'X', "");
+                                    }
+                                });
+                                let h = (s.dock.size[5] as f32)
+                                    .min((ui.available_height() * 0.55).max(44.));
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(ui.available_width(), h),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("draft-scroll")
+                                            .max_height(h)
+                                            .show(ui, |ui| {
+                                                ui.add_sized(
+                                                    [ui.available_width(), h],
+                                                    egui::TextEdit::multiline(&mut s.prompt)
+                                                        .hint_text(tr(
+                                                            "Message the agent…",
+                                                            "Повідомлення агенту…",
+                                                        )),
+                                                );
+                                            });
+                                    },
+                                );
+                                let (bar, grip) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 7.),
+                                    egui::Sense::drag(),
+                                );
+                                let grip = grip.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+                                ui.painter().hline(
+                                    bar.center().x - 24.0..=bar.center().x + 24.,
+                                    bar.center().y,
+                                    egui::Stroke::new(
+                                        2_f32,
+                                        if grip.hovered() || grip.dragged() {
+                                            accent
+                                        } else {
+                                            ui.visuals().weak_text_color()
+                                        },
+                                    ),
+                                );
+                                if grip.dragged() {
+                                    s.dock.size[5] =
+                                        (h - grip.drag_delta().y).clamp(44., 1200.).round() as u32;
+                                }
+                                egui::ScrollArea::vertical()
+                                    .stick_to_bottom(true)
+                                    .show(ui, |ui| {
+                                        ui.with_layout(
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| transcript(ui, &s.chat, uk, accent, violet),
+                                        );
+                                    });
+                            });
+                        }
+                        4 => {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                for line in s.queue.lines() {
+                                    ui.label(line);
+                                }
+                            });
+                        }
+                        _ => {
+                            egui::ScrollArea::horizontal().show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    if let Some((_, tabs)) = s.menus.get(&b'T') {
+                                        if s.tab_order.len() != tabs.rows.len() {
+                                            s.tab_order = (0..tabs.rows.len()).collect();
+                                        }
+                                        let mut reorder = None;
+                                        for (position, &i) in s.tab_order.iter().enumerate() {
+                                            let r = &tabs.rows[i];
+                                            if r.kind != 1 {
+                                                continue;
+                                            }
+                                            let response = ui.add(
+                                                egui::Button::selectable(
+                                                    r.label.starts_with('●'),
+                                                    &r.label,
+                                                )
+                                                .sense(egui::Sense::click_and_drag()),
+                                            );
+                                            if response.clicked() {
+                                                action = Some((b'T', i));
+                                            }
+                                            response.dnd_set_drag_payload(TabDrag(position));
+                                            if response.dnd_hover_payload::<TabDrag>().is_some() {
+                                                ui.painter().vline(
+                                                    response.rect.left(),
+                                                    response.rect.y_range(),
+                                                    egui::Stroke::new(2_f32, accent),
+                                                );
+                                            }
+                                            if let Some(from) =
+                                                response.dnd_release_payload::<TabDrag>()
+                                            {
+                                                reorder = Some((from.0, position));
+                                            }
+                                        }
+                                        if let Some((from, to)) = reorder {
+                                            if from < s.tab_order.len() {
+                                                let item = s.tab_order.remove(from);
+                                                s.tab_order.insert(to, item);
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                            ui.separator();
+                            if s.editable {
+                                egui::ScrollArea::both().id_salt(&s.rev).show(ui, |ui| {
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut s.draft)
+                                            .id_salt(&s.rev)
+                                            .code_editor()
+                                            .interactive(!s.saving)
+                                            .desired_width(f32::INFINITY)
+                                            .desired_rows(24)
+                                            .layouter(&mut highlight),
+                                    );
+                                });
+                            } else {
+                                let room = ui.available_height();
+                                egui::ScrollArea::vertical().show(ui, |ui| {
+                                    ui.vertical_centered(|ui| {
+                                        ui.add_space(
+                                            ((room - 348.) * 0.42).max(0.) + (1. - ease) * 14.,
+                                        );
+                                        emblem(ui, 100., ease);
+                                        ui.add_space(8.);
+                                        ui.label(
+                                            egui::RichText::new("BLACK CH·POK").size(27.).strong(),
+                                        );
+                                        ui.colored_label(
+                                            violet,
+                                            egui::RichText::new("I D E    /    R U S T").size(12.),
+                                        );
+                                        ui.add_space(24.);
+                                        if quick_action(
+                                            ui,
+                                            tr("New file", "Новий файл"),
+                                            "Ctrl N",
+                                            0,
+                                            accent,
+                                        ) {
+                                            action = Some((b'M', 1));
+                                        }
+                                        if quick_action(
+                                            ui,
+                                            tr("Open folder…", "Відкрити папку…"),
+                                            "",
+                                            1,
+                                            violet,
+                                        ) {
+                                            action = Some((b'M', 2));
+                                        }
+                                        if quick_action(
+                                            ui,
+                                            tr("Commands", "Команди"),
+                                            "Ctrl P",
+                                            2,
+                                            accent,
+                                        ) {
+                                            s.palette = true;
+                                        }
+                                        if s.menus.get(&b'T').is_some_and(|(_, m)| {
+                                            m.rows.iter().any(|r| r.kind == 1)
+                                        }) {
+                                            ui.weak(tr(
+                                                "Use Tk for large files",
+                                                "Для великих файлів відкрийте Tk",
+                                            ));
                                         }
                                     });
                                 });
                             }
-                        });
-                    }
-                });
-            if let Some(panel) = panel {
-                if !s.hide_files && ctx.input(|i| i.pointer.any_down()) {
-                    s.sizes[0] = panel.response.rect.width().round() as u32;
-                }
-            }
-        }
-        {
-            let panel = egui::SidePanel::right("assistant")
-                .resizable(true)
-                .default_width(s.sizes[1] as f32)
-                .max_width(ctx.content_rect().width() * 0.42)
-                .show_animated(ctx, wide != s.hide_chat, |ui| {
-                    ui.add_space(10.);
-                    ui.colored_label(
-                        accent,
-                        egui::RichText::new(tr("AGENT   /   Chat", "АГЕНТ   /   Чат")).strong(),
-                    );
-                    if let Some((_, models)) = s.menus.get(&b'H') {
-                        egui::ComboBox::from_id_salt("chat-model")
-                            .selected_text(&models.title)
-                            .width(ui.available_width())
-                            .truncate()
-                            .show_ui(ui, |ui| {
-                                for (i, r) in models.rows.iter().enumerate() {
-                                    if r.kind == 1
-                                        && ui
-                                            .selectable_label(r.label == models.title, &r.label)
-                                            .clicked()
-                                    {
-                                        action = Some((b'H', i));
-                                    }
-                                }
-                            });
-                    }
-                    ui.separator();
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                        ui.add_space(10.);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new(tr("Send", "Надіслати"))
-                                            .color(surface)
-                                            .strong(),
-                                    )
-                                    .fill(accent),
-                                )
-                                .clicked()
-                                && !s.prompt.trim().is_empty()
-                            {
-                                if s.prompt.chars().count() <= 16000
-                                    && request(&self.out, b'C', &s.prompt)
-                                {
-                                    s.prompt.clear();
-                                } else {
-                                    s.error = true;
-                                }
-                            }
-                            if ui.button(tr("Stop", "Зупинити")).clicked() {
-                                request(&self.out, b'X', "");
-                            }
-                        });
-                        ui.add(
-                            egui::TextEdit::multiline(&mut s.prompt)
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(3)
-                                .hint_text(tr("Message the agent…", "Повідомлення агенту…")),
-                        );
-                        egui::ScrollArea::vertical()
-                            .stick_to_bottom(true)
-                            .show(ui, |ui| {
-                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                                    transcript(ui, &s.chat, uk, accent, violet)
-                                });
-                            });
-                    });
-                });
-            if let Some(panel) = panel {
-                if wide != s.hide_chat && ctx.input(|i| i.pointer.any_down()) {
-                    s.sizes[1] = panel.response.rect.width().round() as u32;
-                }
-            }
-        }
-        if s.ready && s.sizes != s.sent && !ctx.input(|i| i.pointer.any_down()) {
-            let [a, b, c] = s.sizes;
-            if request(&self.out, b'P', &format!("{a},{b},{c}")) {
-                s.sent = s.sizes;
-            }
-        }
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::central_panel(&ctx.style())
-                    .fill(surface)
-                    .inner_margin(14),
-            )
-            .show(ctx, |ui| {
-                egui::ScrollArea::horizontal().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if let Some((_, tabs)) = s.menus.get(&b'T') {
-                            for (i, r) in tabs.rows.iter().enumerate() {
-                                if r.kind == 1
-                                    && ui
-                                        .selectable_label(r.label.starts_with('●'), &r.label)
-                                        .clicked()
-                                {
-                                    action = Some((b'T', i));
-                                }
-                            }
                         }
-                    });
+                    }
                 });
-                ui.separator();
-                if s.editable {
-                    egui::ScrollArea::both().id_salt(&s.rev).show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut s.draft)
-                                .id_salt(&s.rev)
-                                .code_editor()
-                                .interactive(!s.saving)
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(24)
-                                .layouter(&mut highlight),
+                if let Some(drag) = egui::DragAndDrop::payload::<PanelDrag>(ui.ctx()) {
+                    if drag.0 != slot && ui.rect_contains_pointer(bounds) {
+                        ui.painter()
+                            .rect_filled(bounds, 6., color.gamma_multiply(0.1));
+                        ui.painter().rect_stroke(
+                            bounds,
+                            6.,
+                            egui::Stroke::new(2_f32, color),
+                            egui::StrokeKind::Inside,
                         );
-                    });
-                } else {
-                    let room = ui.available_height();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(((room - 348.) * 0.42).max(0.) + (1. - ease) * 14.);
-                            emblem(ui, 84., ease, accent, violet);
-                            ui.add_space(8.);
-                            ui.label(egui::RichText::new("BLACK CH·POK").size(27.).strong());
-                            ui.colored_label(
-                                violet,
-                                egui::RichText::new("I D E    /    R U S T").size(12.),
-                            );
-                            ui.add_space(24.);
-                            if quick_action(ui, tr("New file", "Новий файл"), "Ctrl N", 0, accent)
-                            {
-                                action = Some((b'M', 1));
-                            }
-                            if quick_action(
-                                ui,
-                                tr("Open folder…", "Відкрити папку…"),
-                                "",
-                                1,
-                                violet,
-                            ) {
-                                action = Some((b'M', 2));
-                            }
-                            if quick_action(ui, tr("Commands", "Команди"), "Ctrl P", 2, accent)
-                            {
-                                s.palette = true;
-                            }
-                            if s.menus
-                                .get(&b'T')
-                                .is_some_and(|(_, m)| m.rows.iter().any(|r| r.kind == 1))
-                            {
-                                ui.weak(tr(
-                                    "Use Tk for large files",
-                                    "Для великих файлів відкрийте Tk",
-                                ));
-                            }
-                        });
-                    });
+                        if ui.input(|i| i.pointer.any_released()) {
+                            swap = Some((drag.0, slot));
+                        }
+                    }
                 }
-            });
+            };
+            let frame = egui::Frame::new()
+                .fill(if kind == 5 {
+                    surface
+                } else {
+                    ctx.style().visuals.panel_fill
+                })
+                .inner_margin(8);
+            let actual = match slot {
+                current if current == center => {
+                    egui::CentralPanel::default()
+                        .frame(frame)
+                        .show(ctx, &mut body);
+                    None
+                }
+                2 => egui::TopBottomPanel::bottom(id)
+                    .frame(frame)
+                    .resizable(true)
+                    .default_height(size)
+                    .height_range(86.0..=(available.height() - 165.).max(86.))
+                    .show_animated(ctx, show, &mut body)
+                    .map(|p| p.response.rect.height()),
+                _ => {
+                    let min = if kind == 0 { 96. } else { 136. };
+                    let max = match slot {
+                        0 => available.width() * 0.25,
+                        1 => available.width() * 0.37,
+                        3 => available.width() * 0.61,
+                        _ => available.width() - 240.,
+                    }
+                    .max(min);
+                    let panel = if slot == 4 {
+                        egui::SidePanel::right(id)
+                    } else {
+                        egui::SidePanel::left(id)
+                    };
+                    panel
+                        .frame(frame)
+                        .resizable(true)
+                        .default_width(size.clamp(min, max))
+                        .width_range(min..=max)
+                        .show_animated(ctx, show, &mut body)
+                        .map(|p| p.response.rect.width())
+                }
+            };
+            if let Some(width) = actual {
+                if show
+                    && ctx.input(|i| i.pointer.any_down())
+                    && egui::DragAndDrop::payload::<PanelDrag>(ctx).is_none()
+                {
+                    s.dock.size[slot] = width.round().clamp(44., 4096.) as u32;
+                }
+            }
+        }
+        if let Some((a, b)) = swap {
+            s.dock.order.swap(a, b);
+            s.dock.epoch = s.dock.epoch.wrapping_add(1);
+            ctx.request_repaint();
+        }
+        if s.ready && !ctx.input(|i| i.pointer.any_down()) {
+            let layout = s.dock.encode();
+            if layout != s.sent && request(&self.out, b'P', &layout) {
+                s.sent = layout;
+            }
+        }
         if s.palette {
             egui::Window::new(tr("Commands  /  Ctrl+P", "Команди  /  Ctrl+P"))
                 .open(&mut s.palette)
@@ -1297,45 +1572,84 @@ mod desktop_tests {
     }
 }
 
-// Resolution-independent folded ribbon, drawn at both header and welcome sizes.
-fn emblem(ui: &mut egui::Ui, size: f32, progress: f32, mint: egui::Color32, lilac: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    let p = ui.painter();
-    let at = |x: f32, y: f32| rect.center() + egui::vec2(x, y) * size;
-    let gap = (1. - progress) * 0.14;
-    for (side, color) in [(-1., mint), (1., lilac)] {
-        let pt = |x: f32, y: f32| at(side * (x + gap), side * y);
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                pt(0.06, -0.39),
-                pt(0.43, -0.17),
-                pt(0.43, 0.04),
-                pt(0.06, -0.18),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                pt(0.43, 0.04),
-                pt(0.43, 0.22),
-                pt(0.06, 0.44),
-                pt(0.06, 0.25),
-            ],
-            color.gamma_multiply(0.8),
-            egui::Stroke::NONE,
-        ));
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                pt(0.06, -0.18),
-                pt(0.22, -0.08),
-                pt(0.22, 0.14),
-                pt(0.06, 0.25),
-            ],
-            color.gamma_multiply(0.6),
-            egui::Stroke::NONE,
-        ));
+// One supersampled mark for the native window, header and start screen.
+fn atom_icon() -> egui::IconData {
+    const N: usize = 128;
+    let mut rgba = Vec::with_capacity(N * N * 4);
+    let colors = [[86, 240, 178], [107, 198, 255], [193, 150, 255]];
+    let axes = [(0_f32, 1_f32), (0.8660254, -0.5), (0.8660254, 0.5)];
+    for j in 0..N {
+        for i in 0..N {
+            let mut rgb = [0_u32; 3];
+            let mut count = 0_u32;
+            for sub in 0..4 {
+                let x = (i as f32 + 0.25 + 0.5 * (sub % 2) as f32) * 2. / N as f32 - 1.;
+                let y = (j as f32 + 0.25 + 0.5 * (sub / 2) as f32) * 2. / N as f32 - 1.;
+                let r = x * x + y * y;
+                if r > 1. {
+                    continue;
+                }
+                let mut color = [10, 16, 27];
+                for (k, (c, s)) in axes.iter().copied().enumerate() {
+                    let u = x * c + y * s;
+                    let v = y * c - x * s;
+                    let dist = ((u / 0.93).powi(2) + (v / 0.404).powi(2)).sqrt();
+                    if (dist - 1.).abs() < 0.065 {
+                        color = colors[k];
+                    }
+                    let side = if k == 2 { -1. } else { 1. };
+                    if (u - side * 0.815).powi(2) + (v - 0.195).powi(2) < 0.0064 {
+                        color = colors[k];
+                    }
+                }
+                if r < 0.135 {
+                    color = [12, 19, 31];
+                    let bowl = (x - 0.032).max(0.).powi(2) + (y.abs() - 0.109).powi(2);
+                    if (-0.158..=-0.065).contains(&x) && y.abs() <= 0.258
+                        || x >= -0.066 && (0.004..=0.0222).contains(&bowl)
+                    {
+                        color = [240, 255, 249];
+                    }
+                }
+                for k in 0..3 {
+                    rgb[k] += color[k];
+                }
+                count += 1;
+            }
+            rgba.extend(rgb.map(|n| (n / count.max(1)) as u8));
+            rgba.push((count * 255 / 4) as u8);
+        }
     }
+    egui::IconData {
+        rgba,
+        width: N as u32,
+        height: N as u32,
+    }
+}
+fn emblem(ui: &mut egui::Ui, size: f32, progress: f32) {
+    let id = egui::Id::new("blackchpok-atom");
+    let texture = ui
+        .ctx()
+        .data(|d| d.get_temp::<egui::TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let icon = atom_icon();
+            let pixels = egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            );
+            let tex = ui
+                .ctx()
+                .load_texture("CHPOK", pixels, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
+            tex
+        });
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    ui.painter().image(
+        texture.id(),
+        rect.shrink(size * 0.18 * (1. - progress)),
+        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+        egui::Color32::WHITE,
+    );
 }
 
 fn quick_action(ui: &mut egui::Ui, label: &str, key: &str, icon: u8, color: egui::Color32) -> bool {
@@ -1441,4 +1755,273 @@ fn transcript(ui: &mut egui::Ui, chat: &str, uk: bool, mint: egui::Color32, lila
             body.push('\n');
         }
     }
+}
+
+struct PanelDrag(usize);
+struct TabDrag(usize);
+
+#[derive(Debug, PartialEq)]
+struct Dock {
+    visible: [bool; 6],
+    order: [usize; 6],
+    size: [u32; 6],
+    epoch: u32,
+}
+impl Default for Dock {
+    fn default() -> Self {
+        Self {
+            visible: [true, true, false, true, false, true],
+            order: [0, 1, 2, 3, 4, 5],
+            size: [118, 244, 194, 376, 248, 85],
+            epoch: 0,
+        }
+    }
+}
+impl Dock {
+    fn toggle(&mut self, kind: usize) {
+        if !self.visible[kind] || self.visible.iter().filter(|&&x| x).count() > 1 {
+            self.visible[kind] = !self.visible[kind];
+        }
+    }
+    fn encode(&self) -> String {
+        let order = self.order.map(|i| i.to_string()).join("");
+        let mask = self.visible.map(|b| if b { "1" } else { "0" }).join("");
+        format!(
+            "{}:{}:{}",
+            order,
+            mask,
+            self.size.map(|n| n.to_string()).join(",")
+        )
+    }
+    fn parse(s: &str) -> Option<Self> {
+        let (order, size) = s.split_once(':')?;
+        let (mask, size) = size.split_once(':')?;
+        if mask.len() != 6 || !mask.contains('1') || !mask.bytes().all(|b| matches!(b, b'0' | b'1'))
+        {
+            return None;
+        }
+        let visible = std::array::from_fn(|i| mask.as_bytes()[i] == b'1');
+        let order: [usize; 6] = order
+            .chars()
+            .map(|c| c.to_digit(10).map(|n| n as usize))
+            .collect::<Option<Vec<_>>>()?
+            .try_into()
+            .ok()?;
+        let mut sorted = order;
+        sorted.sort_unstable();
+        if sorted != [0, 1, 2, 3, 4, 5] {
+            return None;
+        }
+        let size: [u32; 6] = size
+            .split(',')
+            .map(|n| n.parse().ok())
+            .collect::<Option<Vec<_>>>()?
+            .try_into()
+            .ok()?;
+        if !size.iter().all(|x| (44..=4096).contains(x)) {
+            return None;
+        }
+        Some(Self {
+            visible,
+            order,
+            size,
+            epoch: 0,
+        })
+    }
+}
+#[test]
+fn layout_round_trip_rejects_missing_panels_and_extreme_sizes() {
+    let mut dock = Dock::default();
+    dock.order.swap(3, 5);
+    assert_eq!(Dock::parse(&dock.encode()), Some(dock));
+    assert!(Dock::parse("001234:110101:122,220,180,420,250,80").is_none());
+    assert!(Dock::parse("012345:110101:122,220,180,420,250,9999").is_none());
+}
+
+fn panel_icon(
+    ui: &mut egui::Ui,
+    kind: usize,
+    name: &str,
+    shown: bool,
+    accent: egui::Color32,
+) -> bool {
+    use egui::{vec2, Rect, Shape, Stroke};
+    let response = ui
+        .add_sized([31., 29.], egui::Button::selectable(shown, ""))
+        .on_hover_text(name);
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, shown, name));
+    let p = ui.painter();
+    let center = response.rect.center();
+    let xy = |x, y| center + vec2(x, y);
+    let color = if shown || response.hovered() {
+        accent
+    } else {
+        ui.visuals().text_color()
+    };
+    let stroke = Stroke::new(1.4_f32, color);
+    let outline = |w, h| {
+        p.rect_stroke(
+            Rect::from_center_size(center, vec2(w, h)),
+            2.,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+    };
+    let line = |a, b| {
+        p.line_segment([a, b], stroke);
+    };
+    match kind {
+        0 => {
+            outline(17., 15.);
+            line(xy(-3., -7.), xy(-3., 7.));
+        }
+        1 => {
+            p.add(Shape::closed_line(
+                vec![
+                    xy(-8., -6.),
+                    xy(-2., -6.),
+                    xy(1., -3.),
+                    xy(8., -3.),
+                    xy(8., 6.),
+                    xy(-8., 6.),
+                ],
+                stroke,
+            ));
+        }
+        2 => {
+            outline(18., 15.);
+            line(xy(-5., -3.), xy(-2., 0.));
+            line(xy(-2., 0.), xy(-5., 3.));
+            line(xy(0., 3.), xy(5., 3.));
+        }
+        3 => {
+            p.add(Shape::closed_line(
+                vec![
+                    xy(-8., -6.),
+                    xy(8., -6.),
+                    xy(8., 4.),
+                    xy(-1., 4.),
+                    xy(-5., 8.),
+                    xy(-5., 4.),
+                    xy(-8., 4.),
+                ],
+                stroke,
+            ));
+            for x in [-4., 0., 4.] {
+                p.circle_filled(xy(x, -1.), 1., color);
+            }
+        }
+        4 => {
+            for y in [-5., 0., 5.] {
+                p.circle_filled(xy(-6., y), 1.4, color);
+                line(xy(-2., y), xy(7., y));
+            }
+        }
+        _ => {
+            for side in [-1., 1.] {
+                line(xy(4. * side, -5.), xy(8. * side, 0.));
+                line(xy(8. * side, 0.), xy(4. * side, 5.));
+            }
+            line(xy(-2., 7.), xy(2., -7.));
+        }
+    }
+    response.clicked()
+}
+
+#[test]
+fn desktop_drag_and_visibility_restore() {
+    use egui::{pos2, vec2, Event, PointerButton, RawInput, Rect};
+    let ctx = egui::Context::default();
+    let (_tx, rx) = mpsc::sync_channel(8);
+    let (out, _events) = mpsc::sync_channel(16);
+    let mut app = Desktop {
+        rx,
+        out,
+        start: Instant::now(),
+        ui: DeskState::default(),
+    };
+    let mut tick = 0;
+    let mut draw = |app: &mut Desktop, events: Vec<Event>| {
+        tick += 1;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1390., 880.))),
+            time: Some(tick as f64 * 0.1),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.draw(ctx));
+    };
+    for _ in 0..7 {
+        draw(&mut app, vec![]);
+    }
+    let start = pos2(159., 82.);
+    let end = pos2(970., 190.);
+    let press = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    draw(&mut app, vec![Event::PointerMoved(start)]);
+    draw(&mut app, vec![press(start, true)]);
+    draw(&mut app, vec![Event::PointerMoved(start + vec2(25., 0.))]);
+    draw(&mut app, vec![Event::PointerMoved(end)]);
+    draw(&mut app, vec![press(end, false)]);
+    assert_eq!(app.ui.dock.order, [0, 5, 2, 3, 4, 1]);
+    for kind in 0..6 {
+        app.ui.dock.toggle(kind);
+        draw(&mut app, vec![]);
+    }
+    assert!(app.ui.dock.visible.iter().any(|&v| v));
+    assert_eq!(
+        Dock::parse(&app.ui.dock.encode()).unwrap().visible,
+        app.ui.dock.visible
+    );
+}
+
+fn language_button(ui: &mut egui::Ui, code: &str, name: &str, active: bool) -> egui::Response {
+    use egui::{vec2, Color32 as C, Rect, Stroke};
+    let uk = code == "uk";
+    let id = if uk { "UA" } else { "EN" };
+    let button = ui
+        .add_sized(
+            [63., 28.],
+            egui::Button::selectable(active, format!("        {id}")),
+        )
+        .on_hover_text(name);
+    button.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, name));
+    let flag = Rect::from_center_size(button.rect.left_center() + vec2(18., 0.), vec2(22., 14.));
+    let p = ui.painter().with_clip_rect(flag.intersect(ui.clip_rect()));
+    if uk {
+        p.rect_filled(flag, 0., C::from_rgb(0, 87, 183));
+        p.rect_filled(
+            Rect::from_min_max(flag.left_center(), flag.max),
+            0.,
+            C::from_rgb(255, 215, 0),
+        );
+    } else {
+        p.rect_filled(flag, 0., C::from_rgb(1, 33, 105));
+        for (width, col) in [(3_f32, C::WHITE), (1.15, C::from_rgb(200, 16, 46))] {
+            p.line_segment(
+                [flag.left_top(), flag.right_bottom()],
+                Stroke::new(width, col),
+            );
+            p.line_segment(
+                [flag.left_bottom(), flag.right_top()],
+                Stroke::new(width, col),
+            );
+        }
+        for (width, col) in [(5_f32, C::WHITE), (2.6, C::from_rgb(200, 16, 46))] {
+            p.line_segment(
+                [flag.left_center(), flag.right_center()],
+                Stroke::new(width, col),
+            );
+            p.line_segment(
+                [flag.center_top(), flag.center_bottom()],
+                Stroke::new(width, col),
+            );
+        }
+    }
+    button
 }

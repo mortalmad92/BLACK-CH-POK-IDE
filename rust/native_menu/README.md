@@ -6,6 +6,10 @@ The desktop uses dedicated stdin/stdout pipes. Frames have a one-byte type and l
 
 ## Python to Rust coverage
 
+The initial order follows the Python activity rail, file pane, conversation and editor. Drag a heading onto another panel to swap them or right-click its grip to choose a destination. Drag splitters and the composer handle to resize. Toolbar icons restore hidden panels. Layout restores the default arrangement. Panel order, visibility and dimensions are stored in the existing profile. Tab order lasts for the session. The UA and EN flags use the host language preference.
+
+The status strip distinguishes local CHPOK relay health, read-only chat availability and AI model state. Historical review never counts as a connected relay. No public peer reachability or message delivery is inferred. The desktop does not receive ledger or wallet contents via these indicators.
+
 | Existing UI | Rust desktop | Remaining host work |
 | --- | --- | --- |
 | main_window, commands, command_registry | Main window, grouped menu, toolbar, Ctrl+P palette, resizable panels, Light, Dark and Black, animation, status | Startup, lifecycle, full keyboard and accessibility parity, translation audit |

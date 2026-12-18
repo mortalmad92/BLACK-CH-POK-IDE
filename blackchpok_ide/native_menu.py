@@ -219,7 +219,7 @@ def _read_request(stream):
     if len(head) != 5:
         raise EOFError
     size = struct.unpack("<I", head[1:])[0]
-    if size > MAX_WIRE or head[:1] not in (b"A", b"S", b"C", b"X", b"R", b"P", b"D", b"U"):
+    if size > MAX_WIRE or head[:1] not in (b"A", b"S", b"C", b"X", b"R", b"P", b"D", b"U", b"I"):
         raise ValueError("Invalid UI request")
     raw = stream.read(size)
     if len(raw) != size or b"\0" in raw:
@@ -245,6 +245,29 @@ def _commit_buffer(app, base, content):
     editor.modified = True
     app.save_file()
     return editor.get_text() == content and not editor.modified
+
+
+def _connection_states(app):
+    """Three public state codes only. Never forward account data or probe a peer."""
+    from .chain_supervisor import status_presentation
+    supervisor = getattr(app, "_chain_supervisor", None)
+    model = getattr(getattr(app, "header_bar", None), "_model_online", None)
+    agent = "1" if model is True else "0" if model is False else "?"
+    if supervisor is None:
+        return "??" + agent
+    report = supervisor.snapshot()
+    state, _ = status_presentation(report)
+    if state == "connected":
+        # chain_server opens the supervised global history with read_only=True.
+        return ("LR" if report.get("owned") is True else "L0") + agent
+    if report.get("status") in ("STARTING", "STARTING_OR_UNAVAILABLE"):
+        return "SS" + agent
+    if (report.get("status") == "RUNNING" and report.get("authenticated") is True
+            and report.get("mode") == "HISTORICAL_REVIEW_ONLY"):
+        return "R0" + agent
+    if report.get("status") == "HEALTH_STALE" or state == "listening":
+        return "??" + agent
+    return "00" + agent
 
 
 class _Desktop:
@@ -324,6 +347,7 @@ class _Desktop:
             if preference in ("dark", "light", "black"):
                 self.emit(b"U", preference)
             self.emit(b"P", self.layout if isinstance(self.layout, str) and len(self.layout) < 48 else "")
+        if b"M" not in self.rows or self.rows[b"M"][0][2] != i18n.get_lang():
             rows = [("Tk", a.deiconify),
                     ("Файл   /   Новий файл" if uk else "File   /   New file", a.new_file),
                     ("Файл   /   Відкрити папку…" if uk else "File   /   Open folder…", a.open_folder_dialog),
@@ -340,6 +364,19 @@ class _Desktop:
                 label = i18n.translate_text(c.category) + "   /   " + i18n.translate_text(c.label)
                 rows.append((label, lambda c=c: c.is_enabled() and a.run_command(c.key)))
             self.menu(b"M", "BLACK CH·POK", rows, ())
+            self.menu(b"N", "", [
+                ("Chats", lambda: a.show_side("chats")),
+                ("Files", lambda: a.show_side("explorer")),
+                ("Tasks", lambda: a.show_bottom("tasks")),
+                ("Git", lambda: a.show_side("changes")),
+                ("NEUROMESH", lambda: a.show_side("neuromesh")),
+                ("Tools", lambda: a.show_side("tools")),
+                ("MCP", lambda: a.show_side("mcp")),
+                ("Runtime", lambda: a.show_side("runtime")),
+                ("Settings", a.open_settings),
+                ("CHPOK", a._show_chain_finance),
+                ("Chat", lambda: a._open_chain_account("chat")),
+            ], ())
         ft = a.file_tree
         files, keys = [], []
         def walk(parent="", level=0):
@@ -386,6 +423,7 @@ class _Desktop:
                   [(name, lambda n=name: self.pick_model(n)) for name in models] or [("—", None)], models)
         self.emit(b"L", a.terminal.output.get("end-12000c", "end-1c"))
         self.emit(b"G", "1" if chat.streaming else "0")
+        self.emit(b"V", _connection_states(a))
         branch, count = a._git_badge_state()
         self.emit(b"B", f"Git   {branch or '—'}   ·   {count}    |    " + str(a.status_label.cget("text"))[:180])
         tasks = a.task_queue.tasks
@@ -413,11 +451,17 @@ class _Desktop:
         if widgets.active_modal() is not None or getattr(a, "_closing", False):
             self.out.put_nowait(_packet(b"!", b""))
             return
-        if tag == b"U" and value in ("dark", "light", "black"):
+        if tag == b"I" and value in ("uk", "en"):
+            from . import i18n
+            if i18n.get_lang() != value:
+                i18n.set_lang(value)
+        elif tag == b"U" and value in ("dark", "light", "black"):
             a.settings.ui.native_theme = value
             a.settings.save()
         elif tag == b"P":
-            if re.fullmatch(r"[0-9]{2,4},[0-9]{2,4},[0-9]{2,4}", value):
+            if (re.fullmatch(r"[0-5]{6}:[01]{6}:[0-9]{2,4}(,[0-9]{2,4}){5}", value)
+                    and len(set(value[:6])) == 6 and "1" in value[7:13]
+                    and all(44 <= int(n) <= 4096 for n in value[14:].split(","))):
                 a.settings.ui.native_panel_sizes = value
                 a.settings.save()
         elif tag == b"D":
@@ -436,7 +480,7 @@ class _Desktop:
                 self.out.put_nowait(_packet(b"!", b""))
                 return
             i = selected_index(b"SELECT " + index.encode() + b"\n", rows)
-            if group == "M" and i not in self.native_actions:
+            if group == "N" or (group == "M" and i not in self.native_actions):
                 a.deiconify()
                 a.lift()
             if rows[i][1]() is False:

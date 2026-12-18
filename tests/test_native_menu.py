@@ -8,6 +8,49 @@ from blackchpok_ide import native_menu as menu
 
 
 class NativeMenuTests(unittest.TestCase):
+    def test_chain_and_chat_never_infer_public_connectivity(self):
+        from unittest.mock import Mock
+        app = Mock()
+        app.header_bar._model_online = True
+        report = dict(status="RUNNING", mode="LOCAL_RELAY", authenticated=True,
+                      owned=True, audit={"status": "PASS"})
+        app._chain_supervisor.snapshot.return_value = report
+        self.assertEqual(menu._connection_states(app), "LR1")
+        report["owned"] = False
+        self.assertEqual(menu._connection_states(app), "L01")
+        report["authenticated"] = False
+        self.assertEqual(menu._connection_states(app), "??1")
+        report["status"] = "HEALTH_STALE"
+        self.assertEqual(menu._connection_states(app), "??1")
+        report.update(status="RUNNING", mode="HISTORICAL_REVIEW_ONLY", authenticated=True)
+        self.assertEqual(menu._connection_states(app), "R01")
+        report["authenticated"] = False
+        self.assertEqual(menu._connection_states(app), "??1")
+        app.header_bar._model_online = None
+        report["status"] = "STARTING"
+        self.assertEqual(menu._connection_states(app), "SS?")
+        report["status"] = "START_BLOCKED"
+        app.header_bar._model_online = False
+        self.assertEqual(menu._connection_states(app), "000")
+
+    def test_desktop_layout_and_language_admission(self):
+        from unittest.mock import Mock
+        import blackchpok_ide
+        desktop = object.__new__(menu._Desktop)
+        desktop.app = Mock(_closing=False)
+        valid = "032145:110101:118,244,194,376,248,85"
+        with patch.object(blackchpok_ide, "widgets", Mock(active_modal=lambda: None), create=True), \
+                patch("blackchpok_ide.i18n.get_lang", return_value="uk"), \
+                patch("blackchpok_ide.i18n.set_lang") as language:
+            desktop.dispatch(b"I", "en")
+            desktop.dispatch(b"I", "invalid")
+            language.assert_called_once_with("en")
+            for layout in (valid, valid.replace("032145", "002145"),
+                           valid.replace("110101", "000000"), valid.replace("244", "9999")):
+                desktop.dispatch(b"P", layout)
+        self.assertEqual(desktop.app.settings.ui.native_panel_sizes, valid)
+        desktop.app.settings.save.assert_called_once()
+
     def test_black_theme_is_scoped_to_desktop(self):
         from unittest.mock import Mock
         desktop = object.__new__(menu._Desktop)
