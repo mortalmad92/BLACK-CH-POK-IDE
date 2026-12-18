@@ -351,7 +351,9 @@ class MigrationModels(tk.Frame):
                                     rejected=row.get("point_rejections", 0)))
                 bits.append(row["point_reason"])
             if "context" in row:
-                bits.append(f"ctx {row['context']} · GPU {row.get('gpu_layers', '—')}")
+                layers = row.get("gpu_layers")
+                setting = "all (-1)" if layers == -1 else layers if layers is not None else "—"
+                bits.append(f"ctx {row['context']} · GPU n_gpu_layers={setting}")
             if "chars" in row:
                 bits.append(f"{row['chars']} chars")
             if "completion_tokens" in row:

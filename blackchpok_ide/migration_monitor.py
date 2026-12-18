@@ -201,8 +201,15 @@ class MigrationMonitor:
         for key in ("model", "reason", "finish", "purpose"):
             if key in data and not phase.startswith("point_repair_") and phase != "peer_skipped":
                 row[key] = safe_label(data[key])
+        if provider == "local" and phase in ("loading", "loaded", "worker_started"):
+            row.pop("context", None)
+            row.pop("gpu_layers", None)
+            # Engine options report the configured offload, not measured residency.
+            layers = data.get("gpu_layers")
+            if phase == "loaded" and type(layers) is int and -1 <= layers <= 65536:
+                row["gpu_layers"] = layers
         for key in ("chars", "seconds", "tokens_per_second", "completion_tokens",
-                    "context", "gpu_layers", "eligible_models", "elapsed_seconds", "candidates",
+                    "context", "eligible_models", "elapsed_seconds", "candidates",
                     "search_queries", "search_successes", "admission_pending", "admission_backoff",
                     "protected_admitted", "protected_backoff", "endpoint_candidates", "verified_admissions"):
             value = number(data, key)

@@ -173,6 +173,21 @@ class AutonomousContinuousTests(unittest.TestCase):
             event("Gemini", "request_started", attempt=n)
         self.assertEqual(len(monitor.snapshot()["activity"]["Gemini"]), MAX_ACTIVITY)
 
+    def test_local_gpu_setting_survives_progress_and_resets_on_reload(self):
+        import time
+        from blackchpok_ide.migration_monitor import MigrationMonitor
+        monitor = MigrationMonitor(Path("unused"))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        def send(phase, **fields):
+            monitor.ingest(dict(time=stamp, provider="local", phase=phase, **fields))
+            return monitor.snapshot()["rows"]["local"]
+        for layers in (32, -1, 0):
+            send("loaded", context=8192, gpu_layers=layers)
+            self.assertEqual(send("generation_progress", chars=2)["gpu_layers"], layers)
+            self.assertNotIn("context", send("loading"))
+        for invalid in (-2, True, 0.5, "all"):
+            self.assertNotIn("gpu_layers", send("loaded", context=8192, gpu_layers=invalid))
+
     def test_activity_coalesces_progress_without_double_counting(self):
         import time
         from blackchpok_ide.migration_monitor import MigrationMonitor
