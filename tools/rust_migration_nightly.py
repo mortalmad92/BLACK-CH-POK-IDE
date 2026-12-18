@@ -965,7 +965,13 @@ def quality_lock(item, folder, source, code):
     receipt = item.get("compile_receipt", {})
     if (receipt.get("state") != "compiled" or receipt.get("sha256") != digest
             or receipt.get("target") != "linux-container" or receipt.get("compiler") != "1.85.1"):
-        item.pop("functional_receipt", None)
+        # A dependency-compiled draft can also be checked by the existing
+        # non-executing oracle. Never create a META quality lock for Cargo.
+        if (item.get("module_sha256") == digest and receipt.get("sha256") == digest
+                and receipt.get("state") == "failed" and dependency_candidate_ready(item)):
+            item["functional_receipt"] = bounded_expression_comparison(source, code)
+        else:
+            item.pop("functional_receipt", None)
         return
     functional = bounded_expression_comparison(source, code)
     item["functional_receipt"] = functional
@@ -1194,6 +1200,11 @@ def compiler_machine_trial(item, source, snippets, parts, deadline):
             continue
         reviewed = [draft_review(snippet, code) for snippet, code in zip(snippets, patched)]
         if any(findings or clean != code for (clean, findings, _), code in zip(reviewed, patched)):
+            continue
+        # The module-wide oracle may not cover a multipart assembly. Do
+        # not accept a changed part with a known arithmetic regression.
+        if any(before != after and bounded_expression_comparison(snippet, after)["state"] == "failed"
+               for snippet, before, after in zip(snippets, parts, patched)):
             continue
         combined = "\n\n".join(patched)
         digest = hashlib.sha256(combined.encode("utf8")).hexdigest()

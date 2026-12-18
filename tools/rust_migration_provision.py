@@ -566,6 +566,7 @@ def prepare_context(bundle, manifest_sha256, output, *, precompile_cargo=False, 
         receipt = {"manifest_sha256": manifest_sha256, "cargo_profile": profile,
                    "wheels": len(wheel_names), "depyler": "bin/depyler" in files,
                    "py2many": any(PurePosixPath(name).name.lower().startswith("py2many-") for name in wheel_names),
+                   "machine_suggestions": True,
                    "state": "prepared-not-built-not-approved"}
         if precompile_cargo:
             receipt["precompiled_cargo"] = True
@@ -607,7 +608,8 @@ def smoke_image(executable, image, preparation):
     import base64
     from blackchpok_ide.codemesh_sandbox import (DockerSandbox, SandboxProfile, BackendReleaseUncertain,
                                                SandboxPreflightDenied)
-    from .rust_migration_nightly import bounded_expression_comparison, draft_review
+    from .rust_migration_nightly import bounded_expression_comparison, draft_review, machine_repair_parts
+    from blackchpok_ide.guardian_sandbox import rust_machine_suggestions, rust_diagnostic_locations
 
     if not isinstance(image, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
         raise ValueError("Expected immutable local image ID")
@@ -639,12 +641,38 @@ def smoke_image(executable, image, preparation):
             entry["receipt"] = "invalid"
             return None
 
+    def exact_response(value, payload, state):
+        return bool(value and value.get("protocol") == payload["protocol"]
+                    and value.get("sha256") == digest(payload["source"].encode("utf8"))
+                    and value.get("compiler") == "1.85.1" and value.get("state") == state
+                    and ("profile" not in payload or value.get("profile") == payload["profile"]))
+
+    def compiled(payload):
+        value = call(payload)
+        return exact_response(value, payload, "compiled") and value.get("codes") == []
+
     def metadata(code):
-        value = call({"protocol": "rust-metadata-v1", "source": code})
-        return bool(value and value.get("protocol") == "rust-metadata-v1"
-                    and value.get("sha256") == digest(code.encode("utf8"))
-                    and value.get("compiler") == "1.85.1" and value.get("state") == "compiled"
-                    and value.get("codes") == [])
+        return compiled({"protocol": "rust-metadata-v1", "source": code})
+
+    def machine_smoke(protocol, profile=None):
+        # Known invalid immutable binding. No model or private input. Verify
+        # that the compiler returns a complete exact-file MachineApplicable
+        # group, then apply only the expected synthetic fix and recompile.
+        broken = "pub fn fixture() -> i32 { let x = 1; x = 2; x }"
+        expected = broken.replace("let x", "let mut x", 1)
+        payload = {"protocol": protocol, "source": broken}
+        if profile is not None:
+            payload["profile"] = profile
+        value = call(payload)
+        if (not exact_response(value, payload, "failed")
+                or not isinstance(value.get("codes"), list) or "E0384" not in value["codes"]
+                or not any(loc["code"] == "E0384" for loc in rust_diagnostic_locations(value.get("locations")))):
+            return False
+        groups = rust_machine_suggestions(value.get("suggestions"), broken.encode("utf8"))
+        for group in groups:
+            if machine_repair_parts([broken], group) == [expected]:
+                return compiled(dict(payload, source=expected))
+        return False
 
     report = {"image": image, "manifest_sha256": preparation["manifest_sha256"],
               "cargo_profile": preparation.get("cargo_profile"), "checks": {},
@@ -654,6 +682,10 @@ def smoke_image(executable, image, preparation):
         checks["metadata"] = metadata("pub fn fixture(x: i64) -> i64 { x + 1 }")
         if not checks["metadata"]:
             return report
+        if preparation.get("machine_suggestions") is True:
+            checks["machine_metadata"] = machine_smoke("rust-metadata-v1")
+            if not checks["machine_metadata"]:
+                return report
         source = "def fixture(x: int) -> int:\n    return x + 1\n"
         for engine in ("py2many", "depyler"):
             if not preparation.get(engine):
@@ -681,11 +713,10 @@ def smoke_image(executable, image, preparation):
                                for name in names)):
                     raise ValueError("Invalid precompiled smoke inventory")
                 code = "\n".join("extern crate " + name + ";" for name in names) + "\n" + code
-            value = call({"protocol": "rust-cargo-check-v1", "source": code, "profile": profile})
-            checks["cargo"] = bool(value and value.get("protocol") == "rust-cargo-check-v1"
-                                   and value.get("sha256") == digest(code.encode("utf8"))
-                                   and value.get("profile") == profile and value.get("compiler") == "1.85.1"
-                                   and value.get("state") == "compiled" and value.get("codes") == [])
+            checks["cargo"] = compiled({"protocol": "rust-cargo-check-v1", "source": code, "profile": profile})
+            if (checks["cargo"] and preparation.get("precompiled_cargo")
+                    and preparation.get("machine_suggestions") is True):
+                checks["machine_cargo"] = machine_smoke("rust-cargo-check-v1", profile)
         if all(checks.values()):
             report["state"] = "smoke-passed-not-approved"
     except BackendReleaseUncertain:

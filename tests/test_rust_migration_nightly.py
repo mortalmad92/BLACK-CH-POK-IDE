@@ -1095,6 +1095,28 @@ class DurableRustArtifactTests(unittest.TestCase):
 
 
 class CodeQualityLockTests(unittest.TestCase):
+    def test_dependency_success_does_not_hide_known_wrong_expression(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        source = "def f(): return 1"
+        wrong = "fn f() -> i64 { 2 }"
+        digest = hashlib.sha256(wrong.encode()).hexdigest()
+        image, profile = "sha256:"+"a"*64, "b"*64
+        item = {"path": "fixture.py", "module_sha256": digest,
+                "compile_receipt": {"state": "failed", "sha256": digest,
+                                    "compiler": "1.85.1", "target": "linux-container"},
+                "cargo_receipt": {"state": "compiled", "sha256": digest, "profile": profile,
+                                  "image": image, "compiler": "1.85.1", "target": "linux-cargo-container"}}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(sandbox, "_CONFIG", ("docker", image, "1")), \
+             patch.object(sandbox, "cargo_profile", return_value=profile):
+            root = Path(tmp).resolve()
+            nightly.quality_lock(item, root, source, wrong)
+            self.assertEqual(item["functional_receipt"]["state"], "failed")
+            self.assertTrue(nightly.repair_needed(item))
+            self.assertFalse((root / "quality-lock.json").exists())
+            self.assertFalse(item.get("quality_locked", False))
+
     def test_three_argument_oracle_preserves_legacy_evidence(self):
         source = '"""module"""\ndef f(a,b,c):\n    """linear"""\n    return a*b+c'
         rust = "fn f(x:i64, y:i64, z:i64) -> i64 { x*y+z }"
@@ -1579,6 +1601,24 @@ class FocusedCompilerRepairTests(unittest.TestCase):
             failed["codes"] = ["E0599"]
             self.assertIsNone(nightly.compiler_machine_trial(item,
                 "def f(): return 1", ["def f(): return 1"], [old], float("inf")))
+
+    def test_machine_trial_rejects_known_regression_in_one_part(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        parts = ["fn f() -> i64 { 1 }", "fn g() {}"]
+        snippets = ["def f(): return 1", "def g(): pass"]
+        old = "\n\n".join(parts)
+        image = "sha256:"+"a"*64
+        start = old.index("{ 1") + 2
+        receipt = {"state": "failed", "sha256": hashlib.sha256(old.encode()).hexdigest(),
+                   "compiler": "1.85.1", "target": "linux-container", "image": image,
+                   "suggestions": [[{"start": start, "end": start+1, "replacement": "2"}]]}
+        with patch.object(sandbox, "_CONFIG", ("docker", image, "1")), \
+             patch.object(sandbox, "cargo_profile", return_value=None), \
+             patch.object(sandbox, "compile_rust_snapshot") as compiler:
+            self.assertIsNone(nightly.compiler_machine_trial({"compile_receipt": receipt},
+                "\n".join(snippets), snippets, parts, float("inf")))
+            compiler.assert_not_called()
 
     def test_machine_repair_never_edits_part_separator(self):
         self.assertEqual(nightly.machine_repair_parts(["é", "abc"],
@@ -2095,6 +2135,55 @@ class NativeFastPathIntegrationTests(unittest.TestCase):
 
 
 class ProvisionImageSmokeTests(unittest.TestCase):
+    def test_machine_smoke_requires_real_negative_receipt_exact_patch_and_recompile(self):
+        import hashlib
+        from tools import rust_migration_provision as provision
+        from blackchpok_ide.codemesh_sandbox import SandboxResult
+        image, profile = "sha256:"+"a"*64, "b"*64
+        invalid = "pub fn fixture() -> i32 { let x = 1; x = 2; x }"
+        fixed = invalid.replace("let x", "let mut x", 1)
+        start = invalid.index("let x") + 4
+        faults = set()
+        def answer(raw, stop):
+            request = json.loads(raw)
+            code = request["source"]
+            response = {"protocol": request["protocol"], "compiler": "1.85.1",
+                        "sha256": hashlib.sha256(code.encode()).hexdigest(),
+                        "state": "compiled", "codes": []}
+            if "profile" in request:
+                response["profile"] = request["profile"]
+            if code == invalid:
+                response.update(state="failed", codes=["E0384"],
+                    locations=[{"code": "E0384", "line": 1, "column": 37}],
+                    suggestions=[[{"start": start, "end": start, "replacement": "mut "}]])
+                if "missing" in faults:
+                    response.pop("suggestions")
+                if "wrong-patch" in faults:
+                    response["suggestions"][0][0]["replacement"] = "other "
+                if "wrong-profile" in faults and "profile" in request:
+                    response["profile"] = "c"*64
+                if "wrong-location" in faults:
+                    response["locations"] = []
+            elif code == fixed and "recompile-failed" in faults:
+                response.update(state="failed", codes=["E0308"])
+            return SandboxResult("completed", json.dumps(response).encode())
+        spec = {"manifest_sha256": "c"*64, "cargo_profile": profile,
+                "precompiled_cargo": True, "precompiled_externs": ["fixture_dep"],
+                "machine_suggestions": True}
+        with patch.object(provision, "docker_command", return_value=(["docker"], "unix:///var/run/docker.sock", {})), \
+             patch("blackchpok_ide.codemesh_sandbox.DockerSandbox") as factory:
+            factory.return_value.run.side_effect = answer
+            result = provision.smoke_image("docker", image, spec)
+            self.assertEqual(result["state"], "smoke-passed-not-approved")
+            self.assertEqual(result["checks"], {"metadata": True, "machine_metadata": True,
+                                               "cargo": True, "machine_cargo": True})
+            self.assertEqual(factory.return_value.run.call_count, 6)
+            for fault in ("missing", "wrong-patch", "wrong-profile", "wrong-location", "recompile-failed"):
+                faults.clear()
+                faults.add(fault)
+                self.assertEqual(provision.smoke_image("docker", image, spec)["state"],
+                                 "smoke-failed-not-approved", fault)
+
     def test_smoke_requires_real_metadata_and_cargo_receipts(self):
         import hashlib
         from tools import rust_migration_provision as provision
