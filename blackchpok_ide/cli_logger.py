@@ -174,6 +174,8 @@ def _point_edit_runtime_status() -> str:
     except Exception:
         return "Point Edit: unknown | Rust: unconfirmed"
     if backend == "rust":
+        if point_edit.native_policy() == "hybrid":
+            return "Point Edit: Hybrid (PyO3 + Python) | Rust line edits active"
         return "Point Edit: Rust (active)"
     if backend == "python":
         return "Point Edit: Python | Rust: inactive"

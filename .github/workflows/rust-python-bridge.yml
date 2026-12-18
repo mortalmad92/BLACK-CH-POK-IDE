@@ -9,6 +9,8 @@ on:
       - Cargo.toml
       - blackchpok_ide/point_edit.py
       - blackchpok_ide/bench.py
+      - blackchpok_ide/cli_logger.py
+      - tests/test_runtime_logging.py
       - main.py
       - run_rust_migration.bat
       - tests/test_point_edit.py
@@ -72,6 +74,8 @@ jobs:
             bridge-wheel-sha256.json
             bridge-benchmark.json
           if-no-files-found: error
+      - name: Verify runtime telemetry labels
+        run: python -m unittest discover -s tests -p test_runtime_logging.py
       - name: Preserve candidate lock for independent review
         if: always()
         uses: actions/upload-artifact@v4

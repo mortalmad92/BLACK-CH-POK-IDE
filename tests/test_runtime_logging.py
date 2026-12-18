@@ -197,6 +197,23 @@ class RuntimeLoggingTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "output mismatch"):
                 bench.active_point_edit_benchmark()
 
+    def test_hybrid_benchmark_labels_python_routes_honestly(self):
+        from blackchpok_ide import bench, point_edit
+        row = {"input_bytes": 100, "input_sha256": "a", "output_sha256": "b",
+               "wall_p50_ns": 1000, "wall_p95_ns": 2000, "cpu_p50_ns": 500}
+        cases = ("append", "line_edit_apply", "exact_edit_apply", "apply_256")
+        sample = {"results": [dict(row, case=case) for case in cases * 2]}
+        with patch.object(point_edit, "runtime_backend", return_value="rust"), \
+             patch.object(point_edit, "native_policy", return_value="hybrid"), \
+             patch.object(bench, "point_edit_benchmark", side_effect=[sample, sample]):
+            self.assertIn("Hybrid (PyO3 + Python)", cli_logger._point_edit_runtime_status())
+            lines, raw = bench.active_point_edit_benchmark()
+        self.assertIn("active Hybrid", lines[0])
+        self.assertIn("route=Python", lines[1])
+        self.assertIn("route=PyO3 + Python", lines[2])
+        self.assertEqual(raw["active_policy"], "hybrid")
+        self.assertEqual(raw["routes"]["apply_256"], "Python")
+
     def test_terminal_displays_current_startup_summary_once(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

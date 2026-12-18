@@ -494,6 +494,11 @@ def active_point_edit_benchmark():
     options = dict(samples=21, trace_allocations=False, cpu_clock=time.thread_time_ns)
     python = point_edit_benchmark(reference, **options)
     rust = point_edit_benchmark(pe, **options)
+    policy = pe.native_policy()
+    hybrid = policy == "hybrid"
+    label = "Hybrid" if hybrid else "Rust"
+    routes = {"append": "Python", "line_edit_apply": "PyO3 + Python",
+              "exact_edit_apply": "Python", "apply_256": "Python"} if hybrid else {}
     rows = []
     for left, right in zip(python["results"], rust["results"], strict=True):
         for key in ("case", "input_bytes", "input_sha256", "output_sha256"):
@@ -505,17 +510,19 @@ def active_point_edit_benchmark():
         rows.append(
             f"Point Edit BENCH {left['case']} {left['input_bytes']} B | "
             f"Python p50/p95 {p / 1e6:.3f}/{left['wall_p95_ns'] / 1e6:.3f} ms | "
-            f"Rust p50/p95 {r / 1e6:.3f}/{right['wall_p95_ns'] / 1e6:.3f} ms | "
-            f"{p / r:.2f}x | CPU p50 Python/Rust "
+            f"{label} p50/p95 {r / 1e6:.3f}/{right['wall_p95_ns'] / 1e6:.3f} ms | "
+            f"{p / r:.2f}x | CPU p50 Python/{label} "
             f"{_cpu_ms(left['cpu_p50_ns'])}/{_cpu_ms(right['cpu_p50_ns'])} ms"
+            + (f" | route={routes.get(left['case'], 'unknown')}" if hybrid else "")
         )
-    if len(rows) != 8 or pe.runtime_backend() != "rust":
+    if len(rows) != 8 or pe.runtime_backend() != "rust" or pe.native_policy() != policy:
         raise RuntimeError("Benchmark scope or selected backend changed")
     return (
-        "Point Edit BENCH: Python vs active Rust; 21 samples + 2 warmups per workload",
+        f"Point Edit BENCH: Python vs active {label}; 21 samples + 2 warmups per workload",
         *rows,
         "Point Edit BENCH: output parity verified; startup load may affect wall time; RSS/VRAM NOT MEASURED",
     ), {"python": python, "rust": rust, "cpu_clock": "thread_time_ns",
+        "active_policy": policy, "routes": routes,
         "scope": "startup observational; no allocations traced; not isolated acceptance"}
 
 
