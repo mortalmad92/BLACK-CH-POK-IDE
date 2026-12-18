@@ -1715,3 +1715,22 @@ class DiscoveryRecoveryCycleTests(unittest.TestCase):
             pool._admit_protected(lambda: False)
             self.assertIn(key, read_public_peer_routes(handoff))
             self.assertIn(key, pool.admission_proofs)
+
+
+class DiscoveryQuarantineProjectionTests(unittest.TestCase):
+    def test_old_translation_inventory_does_not_resurrect_failed_endpoint(self):
+        from blackchpok_ide.migration_monitor import MigrationMonitor
+        monitor = MigrationMonitor(Path("unused"))
+        endpoint = "https://recover.example.org/v1"
+        name = "discovered-test"
+        def inventory(origin, access, **fields):
+            monitor.ingest({"provider": "discovery", "phase": "provider_inventory",
+                            "origin": origin, "providers": [
+                                {"name": name, "endpoint": endpoint, "access": access, **fields}]})
+        inventory("translation", "translation")
+        inventory("review", "pending", reason="HTTP 429", anonymous_quarantine=True)
+        self.assertEqual(monitor.snapshot()["providers"][name]["access"], "pending")
+        inventory("translation", "translation")
+        self.assertEqual(monitor.snapshot()["providers"][name]["access"], "pending")
+        inventory("review", "protected", verified_at=time.time())
+        self.assertEqual(monitor.snapshot()["providers"][name]["access"], "translation")

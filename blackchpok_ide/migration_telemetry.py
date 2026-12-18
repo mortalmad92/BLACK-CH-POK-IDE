@@ -67,7 +67,8 @@ def publish_inventory(emit, origin, inventory, pool):
         for name, check in list(checks.items()):
             if name in failures:
                 rows.append({"name": name, "endpoint": check["endpoint"], "access": "pending",
-                             "reason": safe_label(failures[name]), "catalog_ok": check["catalog_ok"]})
+                             "reason": safe_label(failures[name]), "catalog_ok": check["catalog_ok"],
+                             "anonymous_quarantine": True})
     pending = getattr(pool, "pending_providers", {})
     pending_reasons = getattr(pool, "admission_reasons", {})
     if isinstance(pending, dict) and isinstance(pending_reasons, dict):

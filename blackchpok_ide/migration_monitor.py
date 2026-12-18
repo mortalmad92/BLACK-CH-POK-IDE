@@ -82,6 +82,8 @@ def validated_inventory(value):
             result[name]["verified_at"] = verified
         if access == "pending" and "reason" in entry:
             result[name].update(reason=safe_label(entry["reason"]), catalog_ok=entry.get("catalog_ok") is True)
+            if entry.get("anonymous_quarantine") is True:
+                result[name]["anonymous_quarantine"] = True
     return result
 
 
@@ -274,6 +276,15 @@ class MigrationMonitor:
                             if old.get("model_count") and not merged.get("model_count"):
                                 merged["model_count"] = old["model_count"]
                         self.providers[name] = merged
+            # The supervisor owns anonymous admission. An old worker inventory
+            # must not resurrect an endpoint after a failed revalidation.
+            quarantined = {entry["endpoint"]: (name, entry)
+                           for name, entry in self.inventories.get("review", {}).items()
+                           if entry.get("anonymous_quarantine")}
+            if quarantined:
+                self.providers = {name: entry for name, entry in self.providers.items()
+                                  if entry["endpoint"] not in quarantined}
+                self.providers.update(dict(quarantined.values()))
             # Across the two producers, the same URL can have a reviewed alias
             # and a discovery hash. Prefer an admitted route over a pending alias.
             by_endpoint = {}
