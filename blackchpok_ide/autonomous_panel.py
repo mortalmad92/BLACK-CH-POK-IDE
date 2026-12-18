@@ -91,7 +91,10 @@ class MigrationProgress(tk.Frame):
         waiting = known and data["done"] == data["total"]
         idle_key = "rust.repair_wait" if waiting and data.get("failed") else ("rust.wait" if waiting else "rust.prepare")
         self.current.configure(text=(data or {}).get("current") or i18n.tr(idle_key))
-        self.stats.configure(text=i18n.tr("rust.stats", **data) if known else "")
+        summary = i18n.tr("rust.stats", **data) if known else ""
+        if known and "ai_compiled" in data:
+            summary += "\n" + i18n.tr("rust.compile_stats", **data)
+        self.stats.configure(text=summary)
 
 
 class MigrationModels(tk.Frame):

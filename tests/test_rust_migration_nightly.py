@@ -316,3 +316,51 @@ class NightlyMigrationTests(unittest.TestCase):
         phases = [call.args[1] for call in log.call_args_list]
         self.assertEqual(phases, ["generation_started", "generation_progress", "response_received"])
         self.assertEqual(log.call_args.kwargs["completion_tokens"], 4)
+
+
+class IsolatedRustCompilerTests(unittest.TestCase):
+    def test_no_approved_isolation_never_dispatches(self):
+        from blackchpok_ide import guardian_sandbox as guard
+        with patch.object(guard, "_RUST_APPROVED", False), patch.object(guard, "run") as run:
+            result = guard.compile_rust_snapshot("pub fn f() -> i32 { 1 }")
+            self.assertEqual(result["state"], "blocked")
+            run.assert_not_called()
+
+    def test_receipt_must_match_source_and_compiler(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as guard
+        source = "pub fn f() -> i32 { 1 }"
+        response = {"protocol": "rust-metadata-v1", "compiler": "1.85.1",
+                    "state": "compiled", "codes": [],
+                    "sha256": hashlib.sha256(source.encode()).hexdigest()}
+        with patch.object(guard, "_RUST_APPROVED", True), patch.object(
+                guard, "_CONFIG", ("docker", "sha256:" + "a"*64, "1")), patch.object(
+                guard, "_UNCERTAIN", False), patch.object(guard, "run") as run:
+            run.return_value = (True, json.dumps(response))
+            self.assertEqual(guard.compile_rust_snapshot(source)["state"], "compiled")
+            response["sha256"] = "0"*64
+            run.return_value = (True, json.dumps(response))
+            self.assertEqual(guard.compile_rust_snapshot(source)["reason"], "invalid-sandbox-receipt")
+
+    def test_module_keeps_draft_and_records_compile_failure(self):
+        local = Mock()
+        local.draft.return_value = ("fn f() -> i32 { false }", "stop")
+        item = {"path": "fixture.py", "function": "module"}
+        receipt = {"state": "failed", "codes": ["E0308"]}
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "blackchpok_ide.guardian_sandbox.compile_rust_snapshot", return_value=receipt):
+            root = Path(tmp)
+            nightly.translate_module(local, item, root, "def f(): return 1", float("inf"), lambda: None)
+            self.assertEqual(item["ai_status"], "review_only")
+            self.assertEqual(item["compile_receipt"], receipt)
+            self.assertEqual(json.loads((root / "compile-receipt.json").read_text()), receipt)
+            self.assertTrue((root / "module.rs.txt").is_file())
+
+    def test_progress_keeps_compile_and_integration_separate(self):
+        from blackchpok_ide.autonomous_migration import queue_progress
+        result = queue_progress({"unit": "file", "discovered": 2, "items": [
+            {"status": "manual_review", "ai_status": "review_only",
+             "compile_receipt": {"state": "compiled"}},
+            {"status": "manual_review", "ai_status": "review_only",
+             "compile_receipt": {"state": "blocked"}}]})
+        self.assertEqual((result["ai_compiled"], result["ai_compile_blocked"], result["drafts"]), (1, 1, 2))

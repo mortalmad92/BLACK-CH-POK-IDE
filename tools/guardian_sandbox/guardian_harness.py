@@ -69,6 +69,55 @@ def run_snapshot(data):
         return 0
 
 
+def run_rust_metadata(data):
+    """Fixed dependency-free compiler invocation; no linking or execution."""
+    import hashlib
+    if set(data) != {"protocol", "source"} or type(data["source"]) is not str:
+        return 2
+    source = data["source"].encode("utf-8")
+    if not source or len(source) > 64 * 1024:
+        return 2
+    receipt = {"protocol": "rust-metadata-v1", "sha256": hashlib.sha256(source).hexdigest(),
+               "compiler": "1.85.1", "state": "blocked", "codes": []}
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        path = root / "candidate.rs"
+        path.write_bytes(source)
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": directory,
+               "LANG": "C.UTF-8", "RUSTUP_AUTO_INSTALL": "0"}
+        try:
+            version = subprocess.run(["/usr/local/bin/rustc", "--version"], cwd=root,
+                                     env=env, capture_output=True, timeout=5, check=False)
+            if version.returncode != 0 or not version.stdout.startswith(b"rustc 1.85.1 "):
+                raise ValueError("compiler")
+            with tempfile.TemporaryFile(dir="/tmp") as output:
+                result = subprocess.run(
+                    ["/usr/local/bin/rustc", "--edition=2021", "--crate-type=lib",
+                     "--emit=metadata", "--error-format=json", "-F", "unsafe_code",
+                     "-o", str(root / "candidate.rmeta"), str(path)],
+                    cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=output,
+                    stderr=subprocess.STDOUT, timeout=40, check=False)
+                receipt["state"] = ("compiled" if result.returncode == 0
+                                    and (root / "candidate.rmeta").is_file()
+                                    else "failed" if result.returncode > 0 else "blocked")
+                output.seek(0)
+                codes = set()
+                for line in output.read(64 * 1024).splitlines():
+                    try:
+                        diagnostic = json.loads(line)
+                        code = (diagnostic.get("code") or {}).get("code")
+                        if (diagnostic.get("level") == "error" and isinstance(code, str)
+                                and re.fullmatch(r"E[0-9]{4}", code)):
+                            codes.add(code)
+                    except (ValueError, TypeError, AttributeError):
+                        pass
+                receipt["codes"] = sorted(codes)[:32]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    sys.stdout.write(json.dumps(receipt))
+    return 0
+
+
 def main():
     raw = sys.stdin.buffer.read(MAX_INPUT + 1)
     if len(raw) > MAX_INPUT:
@@ -79,6 +128,8 @@ def main():
             return 2
         if data.get("protocol") == "python-unittest-snapshot-v1":
             return run_snapshot(data)
+        if data.get("protocol") == "rust-metadata-v1":
+            return run_rust_metadata(data)
         if set(data) != {"code", "arguments"}:
             return 2
         if type(data["code"]) is not str or type(data["arguments"]) is not dict:

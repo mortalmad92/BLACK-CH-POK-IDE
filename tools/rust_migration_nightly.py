@@ -4,8 +4,8 @@ Explicit --self-migrate may create only rust/generated_local.rs from validated
 integer plans. Existing files are never replaced.
 
 Deterministic candidates are compiled to metadata with the existing local
-Rust toolchain. Native LLM drafts are saved as inert text, never compiled or
-executed by this runner. Optional public-source peers use the IDE-controlled online gate.
+Rust toolchain. LLM drafts remain inert; optional approved container metadata
+checks never link or execute model output. Optional public-source peers use the IDE-controlled online gate.
 """
 from __future__ import annotations
 
@@ -305,7 +305,12 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
             return
     if len(outputs) == len(parts):
         # Never include this directory in Cargo. No model output is executed.
-        (folder / "module.rs.txt").write_text("\n\n".join(outputs), encoding="utf8")
+        combined = "\n\n".join(outputs)
+        (folder / "module.rs.txt").write_text(combined, encoding="utf8")
+        from blackchpok_ide.guardian_sandbox import compile_rust_snapshot
+        receipt = compile_rust_snapshot(combined, stop=lambda: stopped() or time.monotonic() >= deadline)
+        item["compile_receipt"] = receipt
+        atomic_json(folder / "compile-receipt.json", receipt)
         item["ai_status"] = "review_only"
     else:
         item["ai_status"] = "failed"

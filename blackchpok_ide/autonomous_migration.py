@@ -46,8 +46,13 @@ def queue_progress(report):
         raise ValueError("inconsistent queue counts")
     if report.get("unit") == "file":
         compiled = sum(len(x.get("compiled_functions", [])) for x in items)
-    return dict(total=total, done=done, compiled=compiled, drafts=drafts,
-                failed=failed, current=current, percent=100 * done // total if total else 0)
+    result = dict(total=total, done=done, compiled=compiled, drafts=drafts,
+                  failed=failed, current=current, percent=100 * done // total if total else 0)
+    if report.get("unit") == "file":
+        checks = [x.get("compile_receipt", {}).get("state") for x in items]
+        result.update(ai_compiled=checks.count("compiled"), ai_compile_failed=checks.count("failed"),
+                      ai_compile_blocked=checks.count("blocked"))
+    return result
 
 
 def prevent_sleep(enabled: bool) -> bool:

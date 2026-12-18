@@ -40,3 +40,19 @@ does not satisfy a generic shell/build command requirement. The distinct
 changed files when combined with a file-change requirement. A successful
 child exit is not proof that untrusted test code is honest. Physical
 container isolation and end-to-end acceptance remain required.
+
+
+## Rust metadata snapshots (migration only)
+
+The separately approved Rust route requires BLACKCHPOK_GUARDIAN_RUST=1
+and the existing approved local Guardian image. The image must contain the
+updated harness and the actual Rust 1.85.1 compiler at /usr/local/bin/rustc;
+a Python-only image will not suffice. Provision and verify the immutable
+image externally; no automated pull, install or fallback to host compilation
+is performed. This route sends a bounded candidate source only, invokes fixed
+rustc metadata flags without Cargo, linking, dependencies or execution, and
+returns the source SHA-256 and bounded error codes. The candidate remains
+review-only regardless of compile status. Linux metadata compilation is
+not Windows/macOS acceptance, behavior parity, or integration. Existing
+sandbox resource limits may block larger candidates. No sandbox approval is
+inferred from a successful host Rust build.

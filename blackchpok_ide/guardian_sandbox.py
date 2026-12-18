@@ -601,3 +601,58 @@ def run(payload: bytes, *, timeout: int = 60, stop=None) -> tuple[bool, str]:
         return False, "Guardian: isolated execution failed; no host fallback."
     finally:
         _LOCK.release()
+
+
+_RUST_APPROVED = os.environ.get("BLACKCHPOK_GUARDIAN_RUST", "") == "1"
+
+
+def compile_rust_snapshot(source, *, stop=None):
+    """Compile metadata only in a separately approved offline container."""
+    import hashlib
+    import json
+    import re
+    from .endpoint_security import scan_findings
+
+    receipt = {"state": "blocked", "codes": [], "target": "linux-container"}
+    if type(source) is not str or not source.strip():
+        return dict(receipt, reason="invalid-source")
+    try:
+        raw = source.encode("utf-8")
+    except UnicodeError:
+        return dict(receipt, reason="invalid-source")
+    receipt["sha256"] = hashlib.sha256(raw).hexdigest()
+    if stop is not None and not callable(stop):
+        return dict(receipt, reason="invalid-cancellation")
+    if stop is not None and stop():
+        return dict(receipt, state="cancelled", reason="cancelled")
+    if len(raw) > 64 * 1024 or scan_findings(source):
+        return dict(receipt, reason="guardian-policy")
+    if re.search(r"\b(?:include|include_str|include_bytes|env|option_env)\s*!|\bextern\s+crate\b", source):
+        return dict(receipt, reason="unsupported-dependency")
+    if not _RUST_APPROVED or _CONFIG[2] != "1" or not all(_CONFIG[:2]) or _UNCERTAIN:
+        return dict(receipt, reason="isolation-unavailable")
+    payload = json.dumps({"protocol": "rust-metadata-v1", "source": source},
+                         ensure_ascii=False).encode("utf-8")
+    if len(payload) > 128 * 1024:
+        return dict(receipt, reason="input-limit")
+    ok, body = run(payload, timeout=60, stop=stop)
+    if stop is not None and stop():
+        return dict(receipt, state="cancelled", reason="cancelled")
+    if not ok:
+        return dict(receipt, reason="sandbox-unavailable")
+    try:
+        data = json.loads(body)
+        if (type(data) is not dict or data.get("protocol") != "rust-metadata-v1"
+                or data.get("sha256") != receipt["sha256"]
+                or data.get("compiler") != "1.85.1"
+                or data.get("state") not in ("compiled", "failed", "blocked")
+                or type(data.get("codes")) is not list
+                or len(data["codes"]) > 32
+                or any(type(code) is not str or not re.fullmatch(r"E[0-9]{4}", code)
+                       for code in data["codes"])):
+            raise ValueError("invalid receipt")
+        return dict(receipt, state=data["state"], codes=data["codes"],
+                    compiler="1.85.1", image=_CONFIG[1],
+                    reason="compiler-" + data["state"])
+    except (ValueError, TypeError, KeyError):
+        return dict(receipt, reason="invalid-sandbox-receipt")
