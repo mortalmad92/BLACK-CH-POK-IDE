@@ -32,7 +32,8 @@ def diagnostic_reason(exc):
         if msg in {"Gemini not configured", "No free peer models", "Network request not admitted",
                    "Non-public network target", "Connection unavailable", "Paused",
                    "Response unavailable", "Credential destination refused", "Invalid model catalog",
-                   "Gemini Free Tier confirmation required", "No approved Gemini Free Tier text models"}:
+                   "Gemini Free Tier confirmation required", "No approved Gemini Free Tier text models",
+                   "No healthy free peer models"}:
             return msg
     if isinstance(exc, ValueError) and str(exc) in {
             "Incomplete peer draft", "Incomplete or unexpected peer draft",
@@ -82,9 +83,48 @@ class CloudMigrationMesh:
         self.rows = {row[0]: row for row in web_ai.DREAM_API_SEEDS}
         self.cursor = 0
         self.cooldown = {}
+        self.model_health = {}
         self.worker = None
         self.probe_threads = []
         self.route_locks = {route: threading.Lock() for route in self.routes}
+
+    def _refresh_routes(self, stop):
+        """Refresh reviewed routes; never send project data to discovery hits."""
+        self.pool.maintain(should_stop=stop)
+        if stop():
+            return
+        current = {key: row for key, row in self.pool.providers.items()
+                   if key not in ("local", "discovery", "Gemini")}
+        for key, row in current.items():
+            if self.rows.get(key) != row:
+                self.model_health.pop(key, None)
+                self.cooldown.pop(key, None)
+                self.route_locks.setdefault(key, threading.Lock())
+        self.rows = current
+        self.routes = ("Gemini", *current)
+        event("discovery", "catalog_received", eligible_models=len(current),
+              candidates=len(self.pool.candidates))
+        for name in self.pool.candidates[:20]:
+            event("discovery", "discovery_candidate", model=safe_label(name))
+
+    def _choose_model(self, route, models, probe=False):
+        now = time.monotonic()
+        health = self.model_health.setdefault(route, {})
+        for model in tuple(health):
+            if model not in models:
+                del health[model]
+        choices = [m for m in models if now >= health.get(m, {}).get("retry", 0)]
+        if not choices:
+            raise web_ai.DreamApiError("No healthy free peer models")
+        untested = [m for m in choices if not health.get(m, {}).get("ok")]
+        if (probe or self.cursor % 4 == 1) and untested:
+            return "kilo-auto/free" if "kilo-auto/free" in untested else untested[self.cursor % len(untested)]
+        return min(choices, key=lambda m: (not health.get(m, {}).get("ok", False),
+                   health.get(m, {}).get("seconds", float("inf")), m))
+
+    def _peer_failure(self, route, model, exc):
+        self.model_health.setdefault(route, {})[model] = {
+            "ok": False, "retry": time.monotonic() + max(60, getattr(exc, "retry_after", 0))}
 
     def _gemini_timeout(self, model):
         # Called under the Gemini route lock. Rotate on the next normal job,
@@ -128,20 +168,33 @@ class CloudMigrationMesh:
             event(route, "catalog_received", purpose=purpose, eligible_models=len(models))
             if not models:
                 raise web_ai.DreamApiError("No free peer models")
-            model = models[self.cursor % len(models)]
+            model = self._choose_model(route, models, probe)
             event(route, "model_selected", purpose=purpose, model=safe_label(model))
-            data = self.pool._get(row[1], row[2] + "/chat/completions",
-                {"model": model, "messages": [{"role": "user", "content": prompt}],
-                 "max_tokens": 128 if probe else 4096, "stream": False}, should_stop=stop)
-            choice = data["choices"][0]
-            msg = choice["message"]
-            event(route, "response_received", purpose=purpose, model=safe_label(model),
-                  finish=safe_label(choice.get("finish_reason")), seconds=round(time.monotonic()-started, 2),
-                  **usage_fields(data.get("usage")), **response_fields(msg.get("content")))
-            if (choice.get("finish_reason") != "stop" or msg.get("tool_calls")
-                    or msg.get("function_call") or data.get("model", model) not in models):
-                raise ValueError("Incomplete or unexpected peer draft")
-            answer = msg.get("content")
+            try:
+                data = self.pool._get(row[1], row[2] + "/chat/completions",
+                    {"model": model, "messages": [{"role": "user", "content": prompt}],
+                     "max_tokens": 128 if probe else 4096, "stream": False}, should_stop=stop)
+                choice = data["choices"][0]
+                msg = choice["message"]
+                actual = data.get("model", model)
+                event(route, "response_received", purpose=purpose, model=safe_label(actual),
+                      finish=safe_label(choice.get("finish_reason")), seconds=round(time.monotonic()-started, 2),
+                      **usage_fields(data.get("usage")), **response_fields(msg.get("content")))
+                if (choice.get("finish_reason") != "stop" or msg.get("tool_calls")
+                        or msg.get("function_call") or not self.pool.model_matches(row, model, actual, models)):
+                    raise ValueError("Incomplete or unexpected peer draft")
+                answer = msg.get("content")
+                if not safe_text(answer) or (probe and answer.strip() != "CHPOK_OK"):
+                    raise ValueError("Peer draft not admitted")
+                if stop():
+                    raise web_ai.DreamApiError("Paused")
+                self.model_health[route][model] = {"ok": True, "retry": 0,
+                                                   "seconds": time.monotonic()-started}
+                model = actual
+            except Exception as exc:
+                if not stop():
+                    self._peer_failure(route, model, exc)
+                raise
         if stop() or not safe_text(answer, key):
             raise ValueError("Peer draft not admitted")
         return answer, model
@@ -180,13 +233,16 @@ class CloudMigrationMesh:
             print(f"[Mesh] {path}: previous peer job still active", flush=True)
             return None
         result = queue.Queue(maxsize=4)
-        routes = self.routes[self.cursor % len(self.routes):] + self.routes[:self.cursor % len(self.routes)]
         self.cursor += 1
 
         def run():
             drafts = []
             def stop():
                 return should_stop() or not self.enabled()
+            if not any(thread.is_alive() for thread in self.probe_threads):
+                self._refresh_routes(stop)
+            offset = self.cursor % len(self.routes)
+            routes = self.routes[offset:] + self.routes[:offset]
             for route in routes:
                 if stop() or len(drafts) >= 2:
                     break

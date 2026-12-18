@@ -246,3 +246,40 @@ class AutonomousContinuousTests(unittest.TestCase):
                                       prefer_lite=mesh.gemini_prefer_lite)
         self.assertEqual(model, "gemini-3.5-flash-lite")
         self.assertEqual(send.call_count, 2)
+
+
+    def test_free_gateway_alias_and_paid_models(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DREAM_API_SEEDS
+        transport = Mock(return_value={"data": [{"id": m} for m in
+            ("kilo-auto/free", "kilo-auto/frontier", "vendor/model:free", "vendor/paid")]})
+        pool = DreamApiPool(transport=transport)
+        row = DREAM_API_SEEDS[0]
+        models = pool._models(row, lambda: False)
+        self.assertEqual(models, ["kilo-auto/free", "vendor/model:free"])
+        self.assertTrue(pool.model_matches(row, "kilo-auto/free", "vendor/backing", models))
+        self.assertFalse(pool.model_matches(row, "vendor/model:free", "vendor/paid", models))
+
+    def test_mesh_model_health_rotates_after_failure(self):
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh
+        mesh = CloudMigrationMesh.__new__(CloudMigrationMesh)
+        mesh.model_health = {}
+        mesh.cursor = 0
+        models = ["a", "b"]
+        first = mesh._choose_model("kilo", models, True)
+        mesh._peer_failure("kilo", first, TimeoutError())
+        self.assertNotEqual(mesh._choose_model("kilo", models, True), first)
+
+    def test_discovery_candidates_do_not_become_routes(self):
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh
+        from blackchpok_ide.web_ai import DREAM_API_SEEDS
+        mesh = CloudMigrationMesh.__new__(CloudMigrationMesh)
+        mesh.pool = Mock()
+        mesh.pool.providers = {row[0]: row for row in DREAM_API_SEEDS}
+        mesh.pool.candidates = ("unknown/free-api",)
+        mesh.rows = dict(mesh.pool.providers)
+        mesh.route_locks = {}
+        mesh.model_health = {}
+        mesh.cooldown = {}
+        mesh._refresh_routes(lambda: False)
+        self.assertEqual(mesh.routes, ("Gemini", "kilo", "blockrun"))
+        self.assertNotIn("unknown/free-api", mesh.rows)

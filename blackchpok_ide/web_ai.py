@@ -585,8 +585,11 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
                 except (ValueError, TypeError, OverflowError):
                     pass
                 raise DreamApiError("HTTP " + str(response.status), retry)
-            body = response.read(512 * 1024 + 1)
-        if len(body) > 512 * 1024 or should_stop():
+            limit = (4 * 1024 * 1024 if payload is None and
+                     host == "ai-gateway.kilo.ai" and path == "/api/v1/models"
+                     else 512 * 1024)
+            body = response.read(limit + 1)
+        if len(body) > limit or should_stop():
             raise DreamApiError("Response unavailable")
         return json.loads(body)
     finally:
@@ -691,10 +694,20 @@ class DreamApiPool:
                 continue
             if rule == "suffix" and model.endswith(":free"):
                 models.add(model)
+            if row == DREAM_API_SEEDS[0] and model == "kilo-auto/free":
+                models.add(model)
             if (rule == "billing" and item.get("billing_mode") == "free"
                     and item.get("available") is True and "chat" in (item.get("categories") or [])):
                 models.add(model)
         return sorted(models)[:128]
+
+    @staticmethod
+    def model_matches(row, requested, actual, models):
+        if isinstance(actual, str) and actual in models:
+            return True
+        # Documented anonymous free-only router may report its backing model.
+        return (row == DREAM_API_SEEDS[0] and requested == "kilo-auto/free"
+                and isinstance(actual, str) and bool(_DREAM_MODEL_ID.fullmatch(actual)))
 
     def _failed(self, key, exc):
         state = self.health.get(key, {})
@@ -761,7 +774,7 @@ class DreamApiPool:
                 actual = data.get("model", model)
                 message = data["choices"][0]["message"]
                 answer = message["content"]
-                if (should_stop() or actual not in models or message.get("tool_calls")
+                if (should_stop() or not self.model_matches(row, model, actual, models) or message.get("tool_calls")
                         or message.get("function_call") or type(answer) is not str
                         or len(answer) > 512 or external_reference_findings(answer)
                         or answer.strip().casefold().rstrip(".;") != DREAM_API_TOPICS[topic][1]):
@@ -831,7 +844,7 @@ class DreamApiPool:
                 message = data["choices"][0]["message"]
                 answer = message["content"]
                 actual = data.get("model", model)
-                if (should_stop() or actual not in models or message.get("tool_calls")
+                if (should_stop() or not self.model_matches(row, model, actual, models) or message.get("tool_calls")
                         or message.get("function_call") or type(answer) is not str
                         or len(answer) > 12000 or external_reference_findings(answer)):
                     raise DreamApiError("Guardian rejected consultation")

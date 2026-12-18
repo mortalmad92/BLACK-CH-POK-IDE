@@ -9,14 +9,14 @@ import unicodedata
 
 from .migration_telemetry import safe_label, response_fields
 
-ROUTES = ("local", "Gemini", "kilo", "blockrun", "Free AI review", "Gemini review")
+ROUTES = ("local", "Gemini", "kilo", "blockrun", "Free AI review", "Gemini review", "discovery")
 PHASES = frozenset({
     "request_started", "model_selected", "catalog_received", "response_received",
     "probe_pass", "probe_unexpected", "probe_failed", "request_failed", "busy",
     "loading", "loaded", "generation_started", "generation_progress",
     "watchdog_wait", "watchdog_stop", "watchdog_timeout", "worker_started",
     "worker_terminate", "worker_exited", "candidate_triaged", "review_response",
-    "review_failed",
+    "review_failed", "discovery_candidate",
 })
 MAX_READ = 128 * 1024
 MAX_LINE = 16 * 1024
@@ -41,7 +41,7 @@ def activity_text(events, empty="No events yet"):
         for key in ("model", "purpose", "file", "reason", "finish"):
             if event.get(key):
                 bits.append(str(event[key]))
-        for key in ("chars", "fragments", "completion_tokens", "tokens_per_second", "seconds", "elapsed_seconds", "attempt"):
+        for key in ("chars", "fragments", "completion_tokens", "tokens_per_second", "seconds", "elapsed_seconds", "attempt", "eligible_models", "candidates"):
             if key in event:
                 bits.append(f"{key}: {event[key]}")
         if event.get("findings"):
@@ -102,7 +102,7 @@ class MigrationMonitor:
             if key in data:
                 row[key] = safe_label(data[key])
         for key in ("chars", "seconds", "tokens_per_second", "completion_tokens",
-                    "context", "gpu_layers", "eligible_models", "elapsed_seconds"):
+                    "context", "gpu_layers", "eligible_models", "elapsed_seconds", "candidates"):
             value = number(data, key)
             if value is not None:
                 row[key] = value
@@ -123,7 +123,7 @@ class MigrationMonitor:
         for key in ("model", "purpose", "file", "reason", "finish"):
             if key in data:
                 activity[key] = safe_label(data[key])
-        for key in ("chars", "fragments", "completion_tokens", "tokens_per_second", "seconds", "elapsed_seconds", "attempt"):
+        for key in ("chars", "fragments", "completion_tokens", "tokens_per_second", "seconds", "elapsed_seconds", "attempt", "eligible_models", "candidates"):
             value = number(data, key)
             if value is not None:
                 activity[key] = value
@@ -201,6 +201,8 @@ def display_state(row, now, online=True, route="local"):
         return ("working", "accent") if phase == "generation_started" and age <= 25 else ("waiting", "warn")
     if phase == "busy":
         return "working", "accent"
+    if route == "discovery" and phase in ("catalog_received", "discovery_candidate"):
+        return "loaded", "accent"
     if phase in ("loading", "worker_started", "request_started", "model_selected", "catalog_received"):
         return ("working", "accent") if age <= 100 else ("waiting", "warn")
     if phase in ("probe_failed", "request_failed", "review_failed", "watchdog_timeout", "probe_unexpected"):

@@ -127,7 +127,11 @@ class MigrationModels(tk.Frame):
         self.activity_button = tk.Button(self, text=i18n.tr("rust.activity.open"),
                                         command=self._open_activity, bg=theme.BG_CARD,
                                         fg=theme.FG, relief="flat", font=theme.font(9))
-        self.activity_button.grid(row=len(ROUTES)+3, column=0, sticky="ew", pady=(3, 4))
+        self.history.grid_configure(row=len(ROUTES)+2)
+        self.copy_log.grid_configure(row=len(ROUTES)+3)
+        for idx, route in enumerate(ROUTES, 2):
+            self.rows[route][0].master.grid_configure(row=idx)
+        self.activity_button.grid(row=1, column=0, sticky="ew", pady=(3, 4))
         for route, (name, detail) in self.rows.items():
             name.configure(cursor="hand2")
             name.bind("<Button-1>", lambda event, route=route: self._open_activity(route))
@@ -233,6 +237,8 @@ class MigrationModels(tk.Frame):
                 bits.append(i18n.tr("rust.model." + row["probe"]))
             if "translation_responses" in row:
                 bits.append(i18n.tr("rust.model.translation_count", count=row["translation_responses"]))
+            if route == "discovery":
+                bits.append(f"API: {row.get('eligible_models', 0)} · candidates: {row.get('candidates', 0)}")
             if "context" in row:
                 bits.append(f"ctx {row['context']} · GPU {row.get('gpu_layers', '—')}")
             if "chars" in row:
