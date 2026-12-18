@@ -1010,3 +1010,11 @@ _STRINGS.update({
     "en": "Probe: unexpected response"
   }
 })
+
+
+_STRINGS.update({
+  "rust.activity.open": {"uk": "AI Live Activity · Відкрити", "en": "AI Live Activity · Open"},
+  "rust.activity.follow": {"uk": "Автопрокручування", "en": "Follow live events"},
+  "rust.activity.notice": {"uk": "Реальні події та доступні фрагменти відповідей. Приватні міркування і локальний код не записуються.", "en": "Real events and available response previews. Private reasoning and local code are not logged."},
+  "rust.activity.empty": {"uk": "Подій цієї моделі ще немає.", "en": "No events from this model yet."}
+})

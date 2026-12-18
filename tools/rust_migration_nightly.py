@@ -384,7 +384,8 @@ class LocalDrafts:
                 event("local", "generation_progress", chars=chars, fragments=fragments,
                       seconds=round(now-started, 2))
                 last_update = now
-        event("local", "generation_started", model=safe_label(self.model), source_chars=len(snippet))
+        event("local", "generation_started", model=safe_label(self.model), source_chars=len(snippet),
+              file=safe_label(path), purpose="translation" if not formula else "formula")
         response = self.bridge.chat(
             [{"role": "user", "content": prompt}], model=self.model,
             tools=None, known_tools=(), temperature=0 if formula else 0.15,

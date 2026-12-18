@@ -121,7 +121,81 @@ class MigrationModels(tk.Frame):
         self.copy_log = tk.Button(self, text=i18n.tr("rust.model.copy_log"), command=self._copy_log,
                                   bg=theme.BG_CARD, fg=theme.FG, relief="flat", font=theme.font(8))
         self.copy_log.grid(row=len(ROUTES)+2, column=0, sticky="ew", pady=(3, 2))
+        self.activity_window = None
+        self.activity_snapshot = {}
+        self.activity_signature = None
+        self.activity_button = tk.Button(self, text=i18n.tr("rust.activity.open"),
+                                        command=self._open_activity, bg=theme.BG_CARD,
+                                        fg=theme.FG, relief="flat", font=theme.font(9))
+        self.activity_button.grid(row=len(ROUTES)+3, column=0, sticky="ew", pady=(3, 4))
+        for route, (name, detail) in self.rows.items():
+            name.configure(cursor="hand2")
+            name.bind("<Button-1>", lambda event, route=route: self._open_activity(route))
         self.bind("<Configure>", self._resize)
+
+    def _open_activity(self, route=None):
+        from .migration_monitor import ROUTES
+        if self.activity_window is not None and self.activity_window.winfo_exists():
+            if route in ROUTES:
+                self.activity_route.set(route)
+            self.activity_window.deiconify()
+            self.activity_window.lift()
+            self._refresh_activity()
+            return
+        window = tk.Toplevel(self)
+        self.activity_window = window
+        window.title("AI Live Activity")
+        window.geometry("850x550")
+        window.configure(bg=theme.BG_ALT)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(2, weight=1)
+        header = tk.Frame(window, bg=theme.BG_ALT)
+        header.grid(row=0, column=0, columnspan=2, sticky="ew", padx=8, pady=8)
+        self.activity_route = tk.StringVar(master=window, value=route if route in ROUTES else ROUTES[0])
+        tk.OptionMenu(header, self.activity_route, *ROUTES, command=lambda _: self._refresh_activity()).pack(side="left")
+        self.activity_follow = tk.BooleanVar(master=window, value=True)
+        tk.Checkbutton(header, text=i18n.tr("rust.activity.follow"), variable=self.activity_follow,
+                       bg=theme.BG_ALT, fg=theme.FG, selectcolor=theme.BG_CARD,
+                       command=self._refresh_activity).pack(side="left", padx=12)
+        tk.Label(window, text=i18n.tr("rust.activity.notice"), anchor="w", justify="left",
+                 wraplength=680, bg=theme.BG_ALT, fg=theme.FG_DIM).grid(row=1, column=0, columnspan=2, sticky="ew", padx=8)
+        self.activity_textbox = tk.Text(window, wrap="word", bg=theme.BG_CARD, fg=theme.FG,
+                                       font=theme.font(10), state="disabled")
+        scrollbar = tk.Scrollbar(window, command=self.activity_textbox.yview)
+        self.activity_textbox.configure(yscrollcommand=scrollbar.set)
+        self.activity_textbox.grid(row=2, column=0, sticky="nsew", padx=(8, 0), pady=8)
+        scrollbar.grid(row=2, column=1, sticky="ns", padx=(0, 8), pady=8)
+        self.activity_signature = None
+        window.protocol("WM_DELETE_WINDOW", self._close_activity)
+        self._refresh_activity()
+
+    def _close_activity(self):
+        if self.activity_window is not None:
+            self.activity_window.destroy()
+            self.activity_window = None
+        self.activity_signature = None
+
+    def _refresh_activity(self):
+        if self.activity_window is None or not self.activity_window.winfo_exists():
+            return
+        from .migration_monitor import activity_text
+        route = self.activity_route.get()
+        events = self.activity_snapshot.get(route, [])
+        follow = self.activity_follow.get()
+        signature = (route, events, follow)
+        if signature == self.activity_signature:
+            return
+        self.activity_signature = signature
+        box = self.activity_textbox
+        position = box.yview()[0]
+        box.configure(state="normal")
+        box.delete("1.0", "end")
+        box.insert("1.0", activity_text(events, i18n.tr("rust.activity.empty")))
+        box.configure(state="disabled")
+        if follow:
+            box.see("end")
+        else:
+            box.yview_moveto(position)
 
     def _resize(self, event):
         width = max(100, event.width - 16)
@@ -139,6 +213,8 @@ class MigrationModels(tk.Frame):
         self.copy_log.configure(state="normal" if self.log_path else "disabled")
         from .migration_monitor import display_state
         snapshot = snapshot or {}
+        self.activity_snapshot = snapshot.get("activity", {})
+        self._refresh_activity()
         rows = snapshot.get("rows", {})
         now = time.time()
         colors = {"ok": theme.SUCCESS, "accent": theme.ACCENT, "warn": theme.WARN,

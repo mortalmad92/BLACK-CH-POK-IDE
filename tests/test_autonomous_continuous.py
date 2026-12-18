@@ -135,3 +135,45 @@ class AutonomousContinuousTests(unittest.TestCase):
         row = {"phase": "watchdog_wait", "phase_time": 100, "last_generation": 99}
         self.assertEqual(display_state(row, 110)[0], "generating")
         self.assertEqual(display_state(row, 130)[0], "waiting")
+
+
+    def test_activity_shows_only_bounded_safe_provider_responses(self):
+        import time
+        from blackchpok_ide.migration_monitor import MigrationMonitor, activity_text, MAX_ACTIVITY
+        monitor = MigrationMonitor(Path("unused"))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        def event(provider, phase, **data):
+            monitor.ingest(dict(time=stamp, provider=provider, phase=phase, **data))
+        event("Gemini", "response_received", chars=4, response_preview="code", reasoning="private", prompt="secret prompt")
+        event("local", "response_received", chars=8, response_preview="private source")
+        event("Gemini", "response_received", chars=30, response_preview="Bearer abcdef123456")
+        event("Gemini", "response_received", chars=20, response_preview="sk-\u200babcdefgh123")
+        event("Gemini", "candidate_triaged", selected=True, findings=["stub", "untrusted"])
+        activity = monitor.snapshot()["activity"]
+        rendered = activity_text(activity["Gemini"])
+        self.assertIn("code", rendered)
+        self.assertIn("selected", rendered)
+        self.assertIn("findings: stub", rendered)
+        self.assertNotIn("private", rendered)
+        self.assertNotIn("secret prompt", rendered)
+        self.assertNotIn("abcdef123456", rendered)
+        self.assertNotIn("abcdefgh123", rendered)
+        self.assertNotIn("untrusted", rendered)
+        self.assertNotIn("private source", activity_text(activity["local"]))
+        for n in range(MAX_ACTIVITY + 5):
+            event("Gemini", "request_started", attempt=n)
+        self.assertEqual(len(monitor.snapshot()["activity"]["Gemini"]), MAX_ACTIVITY)
+
+    def test_activity_coalesces_progress_without_double_counting(self):
+        import time
+        from blackchpok_ide.migration_monitor import MigrationMonitor
+        monitor = MigrationMonitor(Path("unused"))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        for n in range(10):
+            monitor.ingest(dict(time=stamp, provider="local", phase="generation_progress", chars=n))
+        snap = monitor.snapshot()
+        self.assertEqual(len(snap["activity"]["local"]), 1)
+        self.assertEqual(snap["activity"]["local"][0]["chars"], 9)
+        self.assertEqual(snap["rows"]["local"]["responses"], 0)
+        snap["activity"]["local"][0]["chars"] = 42
+        self.assertEqual(monitor.snapshot()["activity"]["local"][0]["chars"], 9)

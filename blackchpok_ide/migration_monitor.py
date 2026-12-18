@@ -5,8 +5,9 @@ from collections import deque
 import datetime
 import json
 import time
+import unicodedata
 
-from .migration_telemetry import safe_label
+from .migration_telemetry import safe_label, response_fields
 
 ROUTES = ("local", "Gemini", "kilo", "blockrun", "Free AI review", "Gemini review")
 PHASES = frozenset({
@@ -19,6 +20,38 @@ PHASES = frozenset({
 })
 MAX_READ = 128 * 1024
 MAX_LINE = 16 * 1024
+MAX_ACTIVITY = 40
+
+
+def display_preview(value):
+    """Display only bounded, filtered response previews, never private reasoning."""
+    if not isinstance(value, str):
+        return None
+    checked = response_fields(value).get("response_preview", "[withheld]")
+    clean = "".join(c for c in checked if c in "\n\t" or not unicodedata.category(c).startswith("C"))
+    return response_fields(clean).get("response_preview", "[withheld]")
+
+
+def activity_text(events, empty="No events yet"):
+    """Plain text only: model output is never executed or interpreted as UI markup."""
+    lines = []
+    for event in events:
+        clock = datetime.datetime.fromtimestamp(event["time"]).strftime("%H:%M:%S")
+        bits = [clock, event["phase"]]
+        for key in ("model", "purpose", "file", "reason", "finish"):
+            if event.get(key):
+                bits.append(str(event[key]))
+        for key in ("chars", "fragments", "completion_tokens", "tokens_per_second", "seconds", "elapsed_seconds", "attempt"):
+            if key in event:
+                bits.append(f"{key}: {event[key]}")
+        if event.get("findings"):
+            bits.append("findings: " + ", ".join(event["findings"]))
+        if "selected" in event:
+            bits.append("selected" if event["selected"] else "not selected")
+        lines.append(" · ".join(bits))
+        if "response_preview" in event:
+            lines.append(event["response_preview"] + ("\n[… truncated]" if event.get("preview_truncated") else ""))
+    return "\n\n".join(lines) if lines else empty
 
 
 def number(data, key):
@@ -34,6 +67,7 @@ class MigrationMonitor:
         self.discard = False
         self.rows = {}
         self.recent = deque(maxlen=12)
+        self.activity = {route: deque(maxlen=MAX_ACTIVITY) for route in ROUTES}
 
     def ingest(self, data):
         if not isinstance(data, dict):
@@ -85,6 +119,29 @@ class MigrationMonitor:
             row.pop("last_generation", None)
         elif phase == "generation_progress":
             row["last_generation"] = stamp
+        activity = {"time": stamp, "phase": phase}
+        for key in ("model", "purpose", "file", "reason", "finish"):
+            if key in data:
+                activity[key] = safe_label(data[key])
+        for key in ("chars", "fragments", "completion_tokens", "tokens_per_second", "seconds", "elapsed_seconds", "attempt"):
+            value = number(data, key)
+            if value is not None:
+                activity[key] = value
+        if phase == "candidate_triaged":
+            activity["findings"] = tuple(row.get("findings", []))
+            activity["selected"] = data.get("selected") is True
+        if phase in ("response_received", "review_response"):
+            # Local private source previews remain withheld, even for older or forged events.
+            preview = "[withheld]" if route == "local" else display_preview(data.get("response_preview"))
+            if preview is not None:
+                activity["response_preview"] = preview
+                activity["preview_truncated"] = data.get("preview_truncated") is True
+        history = self.activity[route]
+        # Coalesce adjacent progress samples without erasing completed responses.
+        if history and phase in ("generation_progress", "watchdog_wait") and history[-1]["phase"] == phase:
+            history[-1] = activity
+        else:
+            history.append(activity)
         if phase not in ("generation_progress", "watchdog_wait", "catalog_received", "model_selected"):
             self.recent.append({"route": route, "phase": phase, "time": stamp,
                                 "reason": safe_label(data.get("reason", "")) if data.get("reason") else "",
@@ -100,6 +157,8 @@ class MigrationMonitor:
                     self.discard = False
                     self.rows.clear()
                     self.recent.clear()
+                    for history in self.activity.values():
+                        history.clear()
                 stream.seek(self.offset)
                 chunk = stream.read(MAX_READ)
         except OSError:
@@ -125,7 +184,8 @@ class MigrationMonitor:
 
     def snapshot(self):
         return {"rows": {route: dict(self.rows.get(route, {})) for route in ROUTES},
-                "recent": list(self.recent)}
+                "recent": list(self.recent),
+                "activity": {route: [dict(event) for event in history] for route, history in self.activity.items()}}
 
 
 def display_state(row, now, online=True, route="local"):
