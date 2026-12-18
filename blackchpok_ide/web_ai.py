@@ -617,6 +617,11 @@ class DreamApiPool:
         self.discovery_successes = 0
         self.next_discovery = 0
         self.pending_providers = {}
+        # Unknown anonymous endpoints can earn synthetic-only review access.
+        # They never become source-translation routes or receive credentials.
+        self.protected_providers = {}
+        self.protected_retry = {}
+        self.protected_reasons = {}
         self.admission_retry = {}
         self.admission_reasons = {}
         self.next_catalog = 0
@@ -650,6 +655,113 @@ class DreamApiPool:
                 raise DreamApiError("Invalid provider declaration")
             result[key] = (key, host, base, rule)
         return result
+
+    @staticmethod
+    def _endpoint_candidate(value):
+        """Recognize explicit public OpenAI-compatible API URLs, not arbitrary web pages."""
+        from urllib.parse import urlsplit
+        if not isinstance(value, str) or len(value) > 2048:
+            return None
+        try:
+            url = urlsplit(value)
+            host = url.hostname or ""
+            if (url.scheme != "https" or not _DREAM_HOST.fullmatch(host)
+                    or url.username or url.password or url.port not in (None, 443)):
+                return None
+            match = re.fullmatch(r"(/(?:api/)?v1)(?:/(?:models|chat/completions))?/?", url.path)
+            if match:
+                base = match[1]
+            elif host.startswith("api.") and url.path in ("", "/"):
+                base = "/v1"
+            else:
+                return None
+            return "endpoint:" + host + base
+        except ValueError:
+            return None
+
+    @property
+    def review_providers(self):
+        return {**self.protected_providers, **self.providers}
+
+    def _admit_protected(self, should_stop):
+        """Anonymous, fixed synthetic tasks only; successful catalog is not enough."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from .autonomous_migration import review_order
+        import hashlib
+        now = self.clock()
+        known = {row[1:3] for row in (*self.providers.values(), *self.pending_providers.values())}
+        for key, row in list(self.protected_providers.items()):
+            if row[1:3] in known:
+                self.protected_providers.pop(key, None)
+        jobs = []
+        for candidate in self.candidates:
+            if not candidate.startswith("endpoint:"):
+                continue
+            endpoint = candidate[len("endpoint:"):]
+            host, slash, tail = endpoint.partition("/")
+            if not slash or self._endpoint_candidate("https://" + endpoint) != candidate:
+                continue
+            base = "/" + tail
+            if (host, base) in known:
+                continue
+            key = "discovered-" + hashlib.sha256(endpoint.encode()).hexdigest()[:16]
+            row = (key, host, base, "anonymous")
+            if key not in self.protected_providers and now >= self.protected_retry.get(key, 0):
+                jobs.append(row)
+        jobs = jobs[:max(0, min(8, 32-len(self.protected_providers)))]
+        def probe(row):
+            models = self._models(row, should_stop)
+            if not models:
+                raise DreamApiError("No anonymous text models")
+            for model in models[:4]:
+                if should_stop():
+                    raise DreamApiError("Paused")
+                try:
+                    data = self._get(row[1], row[2] + "/chat/completions", {
+                        "model": model, "messages": [{"role": "user", "content": CONSULT_TASKS["rust_review"]}],
+                        "max_tokens": 128, "stream": False}, should_stop=should_stop)
+                    choice = data["choices"][0]
+                    message = choice["message"]
+                    if (choice.get("finish_reason") not in ("stop", None)
+                            or message.get("tool_calls") or message.get("function_call")
+                            or not self.model_matches(row, model, data.get("model", model), models)):
+                        continue
+                    answer = message.get("content")
+                    if not isinstance(answer, str) or len(answer) > 128:
+                        continue
+                    review_order(answer)
+                    return len(models)
+                except Exception as exc:
+                    if getattr(exc, "retry_after", 0) or str(exc) in ("HTTP 401", "HTTP 403", "HTTP 429"):
+                        raise
+            raise DreamApiError("Synthetic review probe refused")
+        if not jobs or should_stop():
+            return
+        with ThreadPoolExecutor(max_workers=min(4, len(jobs)), thread_name_prefix="protected-admission") as executor:
+            futures = {executor.submit(probe, row): row for row in jobs}
+            for future in as_completed(futures):
+                row = futures[future]
+                key = row[0]
+                if should_stop():
+                    continue
+                try:
+                    count = future.result()
+                    self.protected_providers[key] = row
+                    self.protected_retry.pop(key, None)
+                    self.protected_reasons.pop(key, None)
+                    self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": count}
+                except Exception as exc:
+                    self.protected_retry[key] = self.clock() + max(120, getattr(exc, "retry_after", 0))
+                    reason = str(exc)
+                    self.protected_reasons[key] = reason if reason in (
+                        "No anonymous text models", "Synthetic review probe refused",
+                        "Non-public network target", "Connection unavailable") or re.fullmatch(
+                            r"HTTP [1-5][0-9]{2}", reason) else type(exc).__name__
+        # Keep metadata bounded even if search results change every scan.
+        if len(self.protected_retry) > 256:
+            for key in list(self.protected_retry)[:-128]:
+                self.protected_retry.pop(key, None)
+                self.protected_reasons.pop(key, None)
 
     def _discover_parallel(self, should_stop):
         """Search public indexes concurrently. Results are metadata, not executable adapters."""
@@ -699,6 +811,9 @@ class DreamApiPool:
                             # Only the public host name enters the candidate list.
                             # Never follow search-result redirects or query strings.
                             found.add("web:" + host)
+                            endpoint = self._endpoint_candidate(url.geturl())
+                            if endpoint:
+                                found.add(endpoint)
                     except ValueError:
                         continue
                 return found
@@ -716,7 +831,22 @@ class DreamApiPool:
                 names = ["npm:" + r["package"]["name"] for r in rows if isinstance(r, dict)
                          and isinstance(r.get("package"), dict) and isinstance(r["package"].get("name"), str)]
                 pattern = r"npm:(?:@[A-Za-z0-9_.-]{1,80}/)?[A-Za-z0-9_.-]{1,100}"
-            return {name for name in names[:20] if isinstance(name, str) and re.fullmatch(pattern, name)}
+            found = {name for name in names[:20] if isinstance(name, str) and re.fullmatch(pattern, name)}
+            for row in rows[:20]:
+                if not isinstance(row, dict):
+                    continue
+                if kind == "github":
+                    homepage = row.get("homepage")
+                elif kind == "npm":
+                    package = row.get("package")
+                    links = package.get("links", {}) if isinstance(package, dict) else {}
+                    homepage = links.get("homepage") if isinstance(links, dict) else None
+                else:
+                    homepage = None
+                endpoint = self._endpoint_candidate(homepage)
+                if endpoint:
+                    found.add(endpoint)
+            return found
         found = set()
         completed = 0
         with ThreadPoolExecutor(max_workers=len(queries), thread_name_prefix="api-discovery") as executor:
@@ -749,9 +879,9 @@ class DreamApiPool:
                 current = self._manifest(data)
                 if not should_stop():
                     self.health = {key: value for key, value in self.health.items()
-                                   if key in current and current[key] == self.providers.get(key)}
+                                   if key in self.protected_providers or (key in current and current[key] == self.providers.get(key))}
                     self.consult_metrics = {key: value for key, value in self.consult_metrics.items()
-                                            if key in current and current[key] == self.providers.get(key)}
+                                            if key in self.protected_providers or (key in current and current[key] == self.providers.get(key))}
                     # A reviewed registry entry is not proof of a usable
                     # free completion. New/changed routes enter quarantine.
                     self.pending_providers = {key: row for key, row in current.items()
@@ -764,8 +894,8 @@ class DreamApiPool:
         if not should_stop() and now >= self.next_discovery:
             self.next_discovery = now + 3600
             self._discover_parallel(should_stop)
-        # Test reviewed endpoints concurrently; unknown search hits are never
-        # trusted automatically and never receive source code or credentials.
+        # Test reviewed endpoints concurrently. Unknown explicit API endpoints
+        # can earn a separate anonymous, fixed-question review capability.
         from concurrent.futures import ThreadPoolExecutor, as_completed
         jobs = [(key, row) for key, row in self.pending_providers.items()
                 if now >= self.admission_retry.get(row, 0)]
@@ -818,6 +948,8 @@ class DreamApiPool:
                                             "Invalid model catalog", "Non-public network target",
                                             "Connection unavailable") or re.fullmatch(r"HTTP [1-5][0-9]{2}", reason))
                                 else type(exc).__name__)
+        if not should_stop():
+            self._admit_protected(should_stop)
 
     def _models(self, row, should_stop):
         _, host, base, rule = row
@@ -837,6 +969,23 @@ class DreamApiPool:
                 models.add(model)
             if (rule == "billing" and item.get("billing_mode") == "free"
                     and item.get("available") is True and "chat" in (item.get("categories") or [])):
+                models.add(model)
+            if rule == "anonymous":
+                # No account, key or payment information is sent. Reject
+                # explicit paid rates; unknown pricing is synthetic-only.
+                if item.get("available") is False or item.get("billing_mode") not in (None, "free"):
+                    continue
+                pricing = item.get("pricing")
+                if pricing is not None:
+                    if not isinstance(pricing, dict):
+                        continue
+                    try:
+                        if any(float(pricing.get(k, 0)) != 0 for k in ("prompt", "completion", "request")):
+                            continue
+                    except (ValueError, TypeError, OverflowError):
+                        continue
+                if re.search(r"(?:^|[-/])(?:vl|vision|audio|image|omni|embedding|embeddings|rerank)(?:[-/:]|$)", model, re.I):
+                    continue
                 models.add(model)
         return sorted(models)[:128]
 
@@ -952,12 +1101,13 @@ class DreamApiPool:
                             " Give concise generic advice and optional small example. "
                             "No external commands, credentials, network access or tool calls.")
             messages = [{"role": "user", "content": question}]
+        available = self.review_providers if task == "rust_review" and not file_mode else self.providers
         if provider is not None:
-            if task != "rust_review" or file_mode or provider not in self.providers:
+            if task != "rust_review" or file_mode or provider not in available:
                 raise DreamApiError("Public consultation not admitted")
-            rows = [self.providers[provider]]
+            rows = [available[provider]]
         else:
-            rows = list(self.providers.values())
+            rows = list(available.values())
         self.consult_cursor += 1
         # Reviewer calls are independent consultations; randomize only the
         # admitted free routes, never the credential destination.
@@ -1015,7 +1165,8 @@ class DreamApiPool:
                     raise DreamApiError("Guardian rejected consultation")
                 if review:
                     from .autonomous_migration import review_order
-                    if data["choices"][0].get("finish_reason") != "stop":
+                    finish = data["choices"][0].get("finish_reason")
+                    if finish != "stop" and not (row[3] == "anonymous" and finish is None):
                         raise ValueError("Incomplete peer draft")
                     review_order(answer)
                     state = health.setdefault(model, {})

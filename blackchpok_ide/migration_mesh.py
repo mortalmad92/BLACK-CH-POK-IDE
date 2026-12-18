@@ -172,6 +172,11 @@ class CloudMigrationMesh:
         for key, reason in reasons.items():
             if key in pending:
                 event("discovery", "discovery_candidate", model=safe_label(key), reason=safe_label(reason))
+        protected = getattr(self.pool, "protected_providers", {})
+        if isinstance(protected, dict):
+            for key, row in protected.items():
+                event("discovery", "discovery_candidate", model=safe_label(row[1]),
+                      reason="admitted-protected-review-only")
         if scans > getattr(self, "last_discovery_scan", 0):
             self.last_discovery_scan = scans
             for name in self.pool.candidates[:100]:

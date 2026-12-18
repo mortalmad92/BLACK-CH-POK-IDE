@@ -414,7 +414,7 @@ class MigrationSession:
                     if not cancelled():
                         self._review_failure("Free AI", exc)
                 routes = self._review_routes(health, previous, time.monotonic(),
-                                             (*pool.providers, *(("Gemini",) if self.cloud is not None else ())))
+                                             (*pool.review_providers, *(("Gemini",) if self.cloud is not None else ())))
                 for route in routes:
                     if cancelled():
                         break

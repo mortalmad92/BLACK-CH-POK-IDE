@@ -806,3 +806,51 @@ class LatePeerCacheTests(unittest.TestCase):
         self.assertEqual(cache.take(cache.key("f.py", b"def f(): return 1", "return 1")), [])
         self.assertEqual(cache.take(key), [draft])
         self.assertEqual(cache.take(key), [])
+
+
+class ProtectedDiscoveryAdmissionTests(unittest.TestCase):
+    def test_unknown_endpoint_earns_review_only_after_anonymous_response(self):
+        from blackchpok_ide.web_ai import DreamApiPool, CONSULT_TASKS
+        calls = []
+        def transport(host, path, payload=None, *, should_stop):
+            calls.append((host, path, payload))
+            if path.endswith("/models"):
+                return {"data": [{"id": "unknown/coder"}, {"id": "paid", "pricing": {"prompt": "1"}}]}
+            return {"model": "unknown/coder", "choices": [
+                {"message": {"content": "unsafe,stub,platform,panic,missing"}}]}
+        pool = DreamApiPool(transport=transport, clock=lambda: 10)
+        pool.next_catalog = pool.next_discovery = 100
+        pool.candidates = ("endpoint:api.example.org/v1", "web:unrelated.example.org", "unknown/free-api")
+        pool.maintain()
+        self.assertEqual(len(pool.protected_providers), 1)
+        key = next(iter(pool.protected_providers))
+        self.assertNotIn(key, pool.providers)
+        self.assertIn(key, pool.review_providers)
+        self.assertEqual(calls[-1][2]["messages"], [{"role": "user", "content": CONSULT_TASKS["rust_review"]}])
+        answer, _ = pool.consult("rust", "rust_review", provider=key)
+        self.assertEqual(answer, "unsafe,stub,platform,panic,missing")
+        with self.assertRaises(ValueError):
+            pool.consult("rust", "debugging", provider=key)
+        self.assertTrue(all(c[0] == "api.example.org" for c in calls))
+        self.assertTrue(all(c[2] is None or c[2]["model"] == "unknown/coder" for c in calls))
+
+    def test_empty_or_tool_call_does_not_admit_unknown_endpoint(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        for message in ({"content": ""}, {"content": "unsafe,stub,platform,panic,missing",
+                                            "tool_calls": [{"name": "bad"}]}):
+            pool = DreamApiPool(transport=Mock(side_effect=[
+                {"data": [{"id": "unknown/coder"}]}, {"choices": [{"message": message}]}]),
+                clock=lambda: 10)
+            pool.next_catalog = pool.next_discovery = 100
+            pool.candidates = ("endpoint:api.example.org/v1",)
+            pool.maintain()
+            self.assertFalse(pool.protected_providers)
+            self.assertTrue(pool.protected_retry)
+
+    def test_only_explicit_public_api_candidates(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        self.assertEqual(DreamApiPool._endpoint_candidate("https://example.org/api/v1/models"),
+                         "endpoint:example.org/api/v1")
+        for url in ("http://api.example.org/v1", "https://user:pass@api.example.org/v1",
+                    "https://example.org/blog", "https://api.example.org:8443/v1"):
+            self.assertIsNone(DreamApiPool._endpoint_candidate(url))
