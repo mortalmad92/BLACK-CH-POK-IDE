@@ -10,6 +10,7 @@ import threading
 import time
 
 from . import secrets, web_ai
+from .migration_telemetry import event, response_fields, usage_fields, safe_label
 
 MAX_PEER_TEXT = 12000
 SECRET_PATTERN = re.compile(
@@ -79,8 +80,13 @@ class CloudMigrationMesh:
         self.cursor = 0
         self.cooldown = {}
         self.worker = None
+        self.probe_threads = []
+        self.route_locks = {route: threading.Lock() for route in self.routes}
 
-    def _call(self, route, prompt, stop):
+    def _call(self, route, prompt, stop, *, probe=False):
+        started = time.monotonic()
+        purpose = "probe" if probe else "translation"
+        event(route, "request_started", purpose=purpose)
         if route == "Gemini":
             cfg = self.settings
             key = str(getattr(cfg, "api_key", "") or "").strip()
@@ -88,30 +94,44 @@ class CloudMigrationMesh:
             if (getattr(cfg, "provider", "") != "gemini" or not key
                     or not re.fullmatch(r"gemini-[A-Za-z0-9._-]{1,100}", model)):
                 raise web_ai.DreamApiError("Gemini not configured")
+            event(route, "model_selected", purpose=purpose, model=safe_label(model))
             data = self.transport("generativelanguage.googleapis.com",
                 "/v1beta/models/" + model + ":generateContent",
                 {"contents": [{"parts": [{"text": prompt}]}],
-                 "generationConfig": {"maxOutputTokens": 4096, "temperature": 0}},
+                 "generationConfig": {"maxOutputTokens": 128 if probe else 4096, "temperature": 0}},
                 should_stop=stop, gemini_key=key, timeout=75)
             candidate = data["candidates"][0]
-            if candidate.get("finishReason") != "STOP":
-                raise ValueError("Incomplete peer draft")
-            parts = candidate["content"]["parts"]
+            finish = safe_label(candidate.get("finishReason"))
+            parts = candidate.get("content", {}).get("parts", [])
             if any(not isinstance(x, dict) or "functionCall" in x or "executableCode" in x for x in parts):
                 raise ValueError("Peer attempted tool dispatch")
             answer = "".join(x.get("text", "") for x in parts if not x.get("thought"))
+            raw_usage = data.get("usageMetadata", {})
+            usage = {"prompt_tokens": raw_usage.get("promptTokenCount"),
+                     "completion_tokens": raw_usage.get("candidatesTokenCount"),
+                     "total_tokens": raw_usage.get("totalTokenCount")} if isinstance(raw_usage, dict) else {}
+            event(route, "response_received", purpose=purpose, model=safe_label(model),
+                  finish=finish, seconds=round(time.monotonic()-started, 2),
+                  **usage_fields(usage), **response_fields(answer, key=key))
+            if finish != "STOP":
+                raise ValueError("Incomplete peer draft")
         else:
             key = ""
             row = self.rows[route]
             models = self.pool._models(row, stop)
+            event(route, "catalog_received", purpose=purpose, eligible_models=len(models))
             if not models:
                 raise web_ai.DreamApiError("No free peer models")
             model = models[self.cursor % len(models)]
+            event(route, "model_selected", purpose=purpose, model=safe_label(model))
             data = self.pool._get(row[1], row[2] + "/chat/completions",
                 {"model": model, "messages": [{"role": "user", "content": prompt}],
-                 "max_tokens": 4096, "stream": False}, should_stop=stop)
+                 "max_tokens": 128 if probe else 4096, "stream": False}, should_stop=stop)
             choice = data["choices"][0]
             msg = choice["message"]
+            event(route, "response_received", purpose=purpose, model=safe_label(model),
+                  finish=safe_label(choice.get("finish_reason")), seconds=round(time.monotonic()-started, 2),
+                  **usage_fields(data.get("usage")), **response_fields(msg.get("content")))
             if (choice.get("finish_reason") != "stop" or msg.get("tool_calls")
                     or msg.get("function_call") or data.get("model", model) not in models):
                 raise ValueError("Incomplete or unexpected peer draft")
@@ -119,6 +139,29 @@ class CloudMigrationMesh:
         if stop() or not safe_text(answer, key):
             raise ValueError("Peer draft not admitted")
         return answer, model
+
+    def probe_all(self, should_stop):
+        """One small, real completion per provider, independent of project source."""
+        def probe(route):
+            def stop():
+                return should_stop() or not self.enabled()
+            if stop():
+                return
+            with self.route_locks[route]:
+                if stop():
+                    return
+                try:
+                    answer, model = self._call(route, "Reply with exactly CHPOK_OK and nothing else.", stop, probe=True)
+                    event(route, "probe_pass" if answer.strip() == "CHPOK_OK" else "probe_unexpected",
+                          model=safe_label(model))
+                except Exception as exc:
+                    self.cooldown[route] = time.monotonic() + max(
+                        60, min(86400, getattr(exc, "retry_after", 0)))
+                    event(route, "probe_failed", reason=diagnostic_reason(exc))
+        for route in self.routes:
+            thread = threading.Thread(target=probe, args=(route,), name="migration-probe-"+route, daemon=True)
+            self.probe_threads.append(thread)
+            thread.start()
 
     def submit(self, path, raw, snippet, should_stop):
         """Start one independent translation+revision chain alongside local work."""
@@ -154,6 +197,9 @@ class CloudMigrationMesh:
                     prompt += ("\nIndependently correct the previous peer draft, including missing behavior, "
                                "and return a complete improved candidate.\n<peer-draft>\n"
                                + drafts[-1]["code"] + "\n</peer-draft>")
+                if not self.route_locks[route].acquire(blocking=False):
+                    event(route, "busy", reason="health_check_or_translation")
+                    continue
                 try:
                     print(f"[Mesh] {route}: translating {path}", flush=True)
                     code, model = self._call(route, prompt, stop)
@@ -167,6 +213,9 @@ class CloudMigrationMesh:
                     self.cooldown[route] = time.monotonic() + max(
                         60, min(86400, getattr(exc, "retry_after", 0)))
                     print(f"[Mesh] {route}: {diagnostic_reason(exc)}; local work continues", flush=True)
+                    event(route, "request_failed", purpose="translation", reason=diagnostic_reason(exc))
+                finally:
+                    self.route_locks[route].release()
             result.put(None)
 
         self.worker = threading.Thread(target=run, name="cloud-migration-peer", daemon=True)

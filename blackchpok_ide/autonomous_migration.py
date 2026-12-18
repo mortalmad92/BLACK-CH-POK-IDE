@@ -92,6 +92,25 @@ class MigrationSession:
         if self.online is not None:
             threading.Thread(target=self._review, name="migration-review", daemon=True).start()
 
+    def _write_review_event(self, provider, phase, **fields):
+        import time
+        try:
+            line = "[Model] " + json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                     "provider": provider, "phase": phase, **fields}, ensure_ascii=True) + "\n"
+            with self.log_path.open("ab", buffering=0) as log:
+                log.write(line.encode("utf8"))
+        except OSError:
+            pass
+
+    def _review_event(self, provider, answer, info):
+        from .migration_telemetry import response_fields, safe_label
+        self._write_review_event(provider, "review_response", model=safe_label(info.get("model")),
+                                 **response_fields(answer))
+
+    def _review_failure(self, provider, exc):
+        from .migration_mesh import diagnostic_reason
+        self._write_review_event(provider, "review_failed", reason=diagnostic_reason(exc))
+
     def _review(self):
         def cancelled():
             return self._stop.is_set() or not self.active or not self.online()
@@ -116,8 +135,9 @@ class MigrationSession:
                         try:
                             answer, info = pool.consult("rust", "rust_review", should_stop=cancelled)
                             selected = (review_order(answer), info, route)
-                        except Exception:
-                            pass
+                            self._review_event(route, answer, info)
+                        except Exception as exc:
+                            self._review_failure(route, exc)
                         finally:
                             lock.release()
                     elif self.cloud is not None and time.monotonic() >= gemini_after:
@@ -125,7 +145,9 @@ class MigrationSession:
                             from .web_ai import gemini_migration_review
                             answer, info = gemini_migration_review(self.cloud(), should_stop=cancelled)
                             selected = (review_order(answer), info, route)
+                            self._review_event(route, answer, info)
                         except Exception as exc:
+                            self._review_failure(route, exc)
                             gemini_after = time.monotonic() + max(60, min(86400, getattr(exc, "retry_after", 0)))
                     if selected is not None:
                         preferred = "Gemini" if route == "Free AI" else "Free AI"

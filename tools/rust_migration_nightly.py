@@ -26,6 +26,7 @@ import time
 
 from .rust_migration_engine import generate
 from .rust_migration_preflight import MAX_SOURCE
+from blackchpok_ide.migration_telemetry import event, response_fields, usage_fields, safe_label
 
 ROOT = Path(__file__).resolve().parents[1]
 def python_sources(revision):
@@ -344,10 +345,12 @@ class LocalDrafts:
                 time.sleep(delay)
             # Reserve KV headroom on 12 GB boards if full offload repeatedly
             # shrinks context. Still require GPU execution, never CPU-only.
+            event("local", "loading", model=safe_label(self.model), requested_context=ctx, requested_gpu_layers=layers)
             info = bridge.load(self.model, ctx=ctx, gpu_layers=layers)
             if not info.get("gpu_layers"):
                 raise RuntimeError("GPU layers unavailable for self-migration")
             if info.get("context_actual", 0) >= ctx:
+                event("local", "loaded", model=safe_label(self.model), context=info.get("context_actual"), gpu_layers=info.get("gpu_layers"))
                 return
             bridge.unload()
         raise RuntimeError("GPU context too small for migration")
@@ -369,14 +372,33 @@ class LocalDrafts:
         formula = getattr(self, "formula_mode", False)
         if formula:
             prompt = snippet
+        started = time.monotonic()
+        chars = fragments = 0
+        last_update = 0.0
+        def progress(piece):
+            nonlocal chars, fragments, last_update
+            chars += len(piece)
+            fragments += 1
+            now = time.monotonic()
+            if not last_update or now - last_update >= 10:
+                event("local", "generation_progress", chars=chars, fragments=fragments,
+                      seconds=round(now-started, 2))
+                last_update = now
+        event("local", "generation_started", model=safe_label(self.model), source_chars=len(snippet))
         response = self.bridge.chat(
             [{"role": "user", "content": prompt}], model=self.model,
             tools=None, known_tools=(), temperature=0 if formula else 0.15,
             max_tokens=200 if formula else 3072,
             timeout=max(1, min(600, deadline - time.monotonic())),
-            should_stop=lambda: time.monotonic() >= deadline)
+            should_stop=lambda: time.monotonic() >= deadline, on_text=progress)
         choice = response["choices"][0]
         body = choice["message"].get("content", "")
+        elapsed = max(0.001, time.monotonic()-started)
+        counts = usage_fields(response.get("usage"))
+        event("local", "response_received", model=safe_label(self.model),
+              finish=safe_label(choice.get("finish_reason")), seconds=round(elapsed, 2),
+              tokens_per_second=round(counts["completion_tokens"]/elapsed, 2) if "completion_tokens" in counts else None,
+              **counts, **response_fields(body, preview=False))
         if choice["message"].get("tool_calls") or choice["message"].get("function_call"):
             raise ValueError("tool requests are disabled for unattended migration")
         if not isinstance(body, str) or not body.strip():
@@ -425,11 +447,19 @@ class WatchedDrafts:
         self.connection = None
 
     def _receive(self, seconds):
-        until = time.monotonic() + max(0, seconds)
+        started = time.monotonic()
+        until = started + max(0, seconds)
+        next_notice = started + 30
         while not stopped() and time.monotonic() < until:
             if self.connection.poll(min(0.5, max(0, until - time.monotonic()))):
                 break
+            now = time.monotonic()
+            if now >= next_notice:
+                event("local", "watchdog_wait", elapsed_seconds=round(now-started),
+                      remaining_seconds=max(0, round(until-now)), worker_alive=bool(self.process and self.process.is_alive()))
+                next_notice = now + 30
         else:
+            event("local", "watchdog_stop" if stopped() else "watchdog_timeout", elapsed_seconds=round(time.monotonic()-started))
             raise TimeoutError("migration stopped or local model watchdog expired")
         status, payload = self.connection.recv()
         if status == "error":
@@ -447,6 +477,7 @@ class WatchedDrafts:
         self.process, self.connection = process, parent
         try:
             process.start()
+            event("local", "worker_started", pid=process.pid, model=safe_label(self.model))
         finally:
             child.close()
         status, _ = self._receive(min(LOAD_TIMEOUT, deadline - time.monotonic()))
@@ -472,6 +503,7 @@ class WatchedDrafts:
         if process is not None and process.pid is not None:
             process.join(2)
             if process.is_alive():
+                event("local", "worker_terminate", pid=process.pid)
                 process.terminate()
                 process.join(5)
             if process.is_alive():
@@ -479,6 +511,7 @@ class WatchedDrafts:
                 process.join(5)
             if process.is_alive():
                 raise RuntimeError("could not stop local model process safely")
+            event("local", "worker_exited", pid=process.pid, exit_code=process.exitcode)
             process.close()
         self.process = None
 
@@ -517,6 +550,7 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
             try:
                 body, finish = local.draft(item["path"], name, snippet, deadline)
                 if finish == "stop":
+                    (folder / f"local-response-{sequence}.rs.txt").write_text(body, encoding="utf8")
                     candidates.append(("local", body))
                 else:
                     (folder / f"ai-partial-{sequence}.rs.txt").write_text(body, encoding="utf8")
@@ -553,6 +587,9 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
             item["producer"] = producer
             attempt["producer"] = producer
             attempt["candidates"] = [{"producer": row[1], "findings": row[4]} for row in scored]
+            for row in scored:
+                event(row[1], "candidate_triaged", file=item["path"], attempt=sequence,
+                      findings=row[4], selected=row[1] == producer)
             if len(scored) > 1:
                 print(f"[Mesh] {item['path']}: selected {producer} ({len(findings)} findings)", flush=True)
             old_score = item.get("best_findings_count")
@@ -738,6 +775,9 @@ def _run_pass(args, rev, deadline):
                         except OSError:
                             return False
                     mesh = CloudMigrationMesh(ROOT, Settings.load().cloud, enabled)
+                    if not getattr(args, "_mesh_probed", False):
+                        mesh.probe_all(lambda: stopped() or time.monotonic() >= deadline)
+                        args._mesh_probed = True
                 except Exception:
                     print("[Migration] Cloud mesh unavailable; continuing locally.", flush=True)
             for item, folder, snippet in pending:

@@ -1,0 +1,50 @@
+"""Bounded local-only model diagnostics for unattended migration.
+
+Log actual responses, not prompts or reasoning. Credential-like answers are
+withheld from this diagnostic channel; original candidate handling is separate.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+
+from . import secrets
+
+_PRIVATE = re.compile(r"AIza[0-9A-Za-z_-]{30,}|(?:ghp_|github_pat_|sk_live_|sk-proj-)[0-9A-Za-z_-]{12,}|"
+                      r"-----BEGIN [A-Z ]*PRIVATE KEY-----|dpapi:v1:[A-Za-z0-9+/=]{16,}")
+
+
+def event(provider, phase, **fields):
+    """Single-line JSON avoids multiline/control-character log injection."""
+    print("[Model] " + json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                   "provider": provider, "phase": phase, **fields},
+                                  ensure_ascii=True, allow_nan=False), flush=True)
+
+
+def response_fields(body, *, key="", preview=True):
+    if not isinstance(body, str):
+        return {"chars": 0, "response_type": type(body).__name__}
+    result = {"chars": len(body), "sha256": hashlib.sha256(body.encode("utf8", errors="replace")).hexdigest()}
+    if not preview or (key and key in body) or secrets.redact(body) != body or _PRIVATE.search(body):
+        result["response_preview"] = "[withheld]"
+    else:
+        result["response_preview"] = body[:1200]
+        result["preview_truncated"] = len(body) > 1200
+    return result
+
+
+def usage_fields(usage):
+    if not isinstance(usage, dict):
+        return {}
+    result = {}
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = usage.get(key)
+        if type(value) is int and 0 <= value <= 10000000:
+            result[key] = value
+    return result
+
+
+def safe_label(value):
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:/ -]{1,160}", value) and not _PRIVATE.search(value) and secrets.redact(value) == value else "unknown"

@@ -292,3 +292,27 @@ class NightlyMigrationTests(unittest.TestCase):
         self.assertEqual(diagnostic_reason(DreamApiError("HTTP 429")), "HTTP 429")
         self.assertEqual(diagnostic_reason(TimeoutError("private response")), "network timeout")
         self.assertEqual(diagnostic_reason(DreamApiError("private response")), "DreamApiError")
+
+
+    def test_model_diagnostics_withhold_credentials_and_bound_preview(self):
+        from blackchpok_ide.migration_telemetry import response_fields, usage_fields
+        self.assertEqual(response_fields("AIza" + "a"*35)["response_preview"], "[withheld]")
+        self.assertEqual(response_fields("private output", preview=False)["response_preview"], "[withheld]")
+        self.assertEqual(len(response_fields("x"*2000)["response_preview"]), 1200)
+        self.assertEqual(usage_fields({"prompt_tokens": 12, "completion_tokens": 7, "other": "secret"}),
+                         {"prompt_tokens": 12, "completion_tokens": 7})
+
+    def test_local_model_reports_actual_progress_and_usage(self):
+        local = nightly.LocalDrafts("fixture")
+        local.bridge = Mock()
+        def reply(*args, **kwargs):
+            kwargs["on_text"]("fn f() {}")
+            return {"choices": [{"finish_reason": "stop", "message": {"content": "fn f() {}"}}],
+                    "usage": {"prompt_tokens": 8, "completion_tokens": 4}}
+        local.bridge.chat.side_effect = reply
+        with patch.object(nightly, "event") as log:
+            self.assertEqual(local.draft("fixture.py", "f", "def f(): pass", time.monotonic()+10),
+                             ("fn f() {}", "stop"))
+        phases = [call.args[1] for call in log.call_args_list]
+        self.assertEqual(phases, ["generation_started", "generation_progress", "response_received"])
+        self.assertEqual(log.call_args.kwargs["completion_tokens"], 4)

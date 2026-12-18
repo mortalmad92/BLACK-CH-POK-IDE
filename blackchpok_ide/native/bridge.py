@@ -228,6 +228,7 @@ def chat(
     timeout: float | None = None,
     require_loaded: bool = False,
     known_tools: Iterable[str] | None = None,
+    on_text: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Блокуюча генерація у форматі відповіді OpenAI.
 
@@ -262,6 +263,7 @@ def chat(
         timeout=float(timeout) if timeout and timeout > 0 else 0.0,
         expected_model=identity,
         known_tools=known_tools,
+        **({"on_text": on_text} if on_text is not None else {}),
     )
     text = payload_in.get("text") or ""
     text, reasoning = _split_thinking(text)
