@@ -133,6 +133,8 @@ _STRINGS: dict[str, dict[str, str]] = {
     "rust.brief.work": {"uk": "Відповіді {count}    ·    Обрано {used}", "en": "Replies {count}    ·    Selected {used}"},
     "rust.brief.review": {"uk": "Відповіді {count}", "en": "Replies {count}"},
     "rust.queue": {"uk": "Оброблено файлів {done} / {total}", "en": "Processed files {done} / {total}"},
+    "rust.cargo_ready": {"uk": "Cargo: профіль налаштовано (не є доказом збірки)", "en": "Cargo: profile configured (not build evidence)"},
+    "rust.cargo_missing": {"uk": "Cargo: профіль залежностей недоступний", "en": "Cargo: dependency profile unavailable"},
     "rust.stats": {"uk": "Скомпільовано функцій {compiled}\nЧернеток {drafts} · Помилок {failed}", "en": "Compiled functions {compiled}\nDrafts {drafts} · Failed {failed}"},
     "rust.integrated_modules": {"uk": "Інтегровано модулів: {count} / {total}", "en": "Integrated modules: {count} / {total}"},
     "rust.migration_context": {"uk": "NEUROMESH: записів {stored} · знайдено {remembered} · використано {recall}\nRAG: фрагментів {rag} · залежностей Git {deps}", "en": "NEUROMESH: saved {stored} · recalled {remembered} · used {recall}\nRAG: passages {rag} · Git dependencies {deps}"},

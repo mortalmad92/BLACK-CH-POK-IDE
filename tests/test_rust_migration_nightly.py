@@ -1773,6 +1773,12 @@ class ProvisionImageSmokeTests(unittest.TestCase):
             self.assertEqual(result["state"], "smoke-passed-not-approved")
             self.assertEqual(result["checks"], {"metadata": True, "cargo": True})
             self.assertEqual(factory.return_value.run.call_count, 2)
+            spec.update(precompiled_cargo=True, precompiled_externs=["fixture_dep"])
+            self.assertEqual(provision.smoke_image("docker", image, spec)["state"], "smoke-passed-not-approved")
+            payload = json.loads(factory.return_value.run.call_args.args[0])
+            self.assertIn("extern crate fixture_dep;", payload["source"])
+            spec["precompiled_externs"] = ["invalid;code"]
+            self.assertNotEqual(provision.smoke_image("docker", image, spec)["state"], "smoke-passed-not-approved")
             factory.return_value.run.side_effect = None
             factory.return_value.run.return_value = SandboxResult("failed")
             self.assertEqual(provision.smoke_image("docker", image, spec)["state"], "smoke-failed-not-approved")

@@ -384,6 +384,15 @@ class MigrationSupervisorRecoveryTests(unittest.TestCase):
 
 
 class MigrationCurrentFileTests(unittest.TestCase):
+    def test_cargo_configuration_is_not_integrated_progress(self):
+        from blackchpok_ide.autonomous_migration import queue_progress
+        report = {"unit": "file", "discovered": 1, "cargo_profile_available": True,
+                  "items": [{"status": "manual_review", "ai_status": "review_only"}]}
+        result = queue_progress(report)
+        self.assertTrue(result["cargo_profile_available"])
+        self.assertEqual(result["integrated_modules"], 0)
+        self.assertEqual(result["done"], 1)
+
     def test_running_file_takes_priority_over_later_queued_retries(self):
         from blackchpok_ide.autonomous_migration import queue_progress
         result = queue_progress({"unit": "file", "discovered": 3, "items": [

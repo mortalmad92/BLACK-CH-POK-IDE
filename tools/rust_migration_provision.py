@@ -322,7 +322,7 @@ def acquire_bundle(plan, plan_sha256, output):
     return digest(manifest)
 
 
-def verify_vendor(root, locked):
+def verify_vendor(root, locked, *, progress=None):
     """Match every vendored crate and file to the reviewed lock inventory.
 
     This verifies consistency, not provenance of a maliciously repackaged
@@ -368,11 +368,13 @@ def verify_vendor(root, locked):
             if not isinstance(listed[name], str) or digest(read_file(path, root, LIMIT)) != listed[name]:
                 raise ValueError("Vendor file checksum mismatch")
         seen.add(key)
+        if progress is not None:
+            progress(f"Verified vendored crates {len(seen)}/{len(expected)}")
     if seen != expected.keys():
         raise ValueError("Missing locked registry crate")
 
 
-def cargo_digest(root):
+def cargo_digest(root, *, progress=None):
     manifest = read_file(root / "rust-deps/Cargo.toml", root, 64*1024)
     lock = read_file(root / "rust-deps/Cargo.lock", root, 512*1024)
     data = tomllib.loads(manifest.decode("utf8"))
@@ -400,7 +402,7 @@ def cargo_digest(root):
         if "source" in dep and (dep["source"] != "registry+https://github.com/rust-lang/crates.io-index"
                 or not HEX.fullmatch(str(dep.get("checksum", "")))):
             raise ValueError("Non-registry or unpinned Cargo dependency")
-    verify_vendor(root, locked)
+    verify_vendor(root, locked, progress=progress)
     return digest(len(manifest).to_bytes(8, "big") + manifest + lock)
 
 
@@ -501,7 +503,7 @@ def prepare_context(bundle, manifest_sha256, output, *, precompile_cargo=False, 
             if index == len(files) or index % 100 == 0:
                 notify(f"Verified and copied {index}/{len(files)} files")
         notify("Checking vendor inventory, lock and file digests")
-        profile = cargo_digest(stage) if has_cargo else None
+        profile = cargo_digest(stage, progress=notify) if has_cargo else None
         notify("Preparing fixed Docker context")
         harness = Path(__file__).with_name("guardian_sandbox") / "guardian_harness.py"
         shutil.copyfile(harness, stage / "guardian_harness.py")
@@ -537,6 +539,12 @@ def prepare_context(bundle, manifest_sha256, output, *, precompile_cargo=False, 
                    "state": "prepared-not-built-not-approved"}
         if precompile_cargo:
             receipt["precompiled_cargo"] = True
+            dependencies = tomllib.loads((stage / "rust-deps/Cargo.toml").read_text(encoding="utf8")).get("dependencies", {})
+            names = sorted(name.replace("-", "_") for name in dependencies)
+            if (not names or len(names) > 128 or len(set(names)) != len(names)
+                    or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in names)):
+                raise ValueError("Invalid smoke dependency inventory")
+            receipt["precompiled_externs"] = names
         notify("Hashing complete generated context")
         receipt["context_sha256"] = context_digest(stage)
         (stage / "preparation.json").write_text(json.dumps(receipt, indent=2)+"\n", encoding="utf8")
@@ -621,6 +629,13 @@ def smoke_image(executable, image, preparation):
         profile = preparation.get("cargo_profile")
         if profile:
             code = "pub fn fixture(x: i64) -> i64 { x + 1 }"
+            if preparation.get("precompiled_cargo"):
+                names = preparation.get("precompiled_externs")
+                if (not isinstance(names, list) or not 1 <= len(names) <= 128
+                        or any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+                               for name in names)):
+                    raise ValueError("Invalid precompiled smoke inventory")
+                code = "\n".join("extern crate " + name + ";" for name in names) + "\n" + code
             value = call({"protocol": "rust-cargo-check-v1", "source": code, "profile": profile})
             checks["cargo"] = bool(value and value.get("protocol") == "rust-cargo-check-v1"
                                    and value.get("sha256") == digest(code.encode("utf8"))

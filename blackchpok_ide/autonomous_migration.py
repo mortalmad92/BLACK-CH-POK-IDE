@@ -326,6 +326,8 @@ def queue_progress(report, *, audit=None):
                   failed=failed, current=current, percent=100 * done // total if total else 0)
     if report.get("unit") == "file":
         result["integrated_modules"] = len(set(report.get("integrated_files", [])))
+        if type(report.get("cargo_profile_available")) is bool:
+            result["cargo_profile_available"] = report["cargo_profile_available"]
         result.update(context_rag_hits=sum(x.get("context_rag_hits", 0) for x in items),
                       context_memory_hits=sum(x.get("context_memory_hits", 0) for x in items),
                       context_dependency_hits=sum(x.get("context_dependency_hits", 0) for x in items))

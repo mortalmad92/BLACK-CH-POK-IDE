@@ -92,14 +92,15 @@ class MigrationProgress(tk.Frame):
         self.columns = 0
         self.more = tk.Button(self, command=self._toggle, bg=theme.BG_CARD, fg=theme.ACCENT,
                               text="▸ " + i18n.tr("rust.more"), relief="flat", font=theme.font(8))
-        self.more.grid(row=4, column=0, sticky="w")
-        self.stats = label(5, 0, theme.FG_DIM, 8)
+        self.integration = label(4, 0, theme.FG_DIM, 9)
+        self.more.grid(row=5, column=0, sticky="w")
+        self.stats = label(6, 0, theme.FG_DIM, 8)
         self.stats.grid_remove()
         self.staging_path = ""
         self.copy_staging = tk.Button(self, text=i18n.tr("rust.copy_staging"),
                                       command=self._copy_staging, bg=theme.BG_CARD,
                                       fg=theme.FG, relief="flat", font=theme.font(8))
-        self.copy_staging.grid(row=6, column=0, columnspan=2, sticky="ew")
+        self.copy_staging.grid(row=7, column=0, columnspan=2, sticky="ew")
         self.copy_staging.grid_remove()
         self.bind("<Configure>", self._resize)
         self.display(None)
@@ -123,7 +124,7 @@ class MigrationProgress(tk.Frame):
             for i, value in enumerate(self.metrics.values()):
                 self.band.columnconfigure(i, weight=int(i < columns), uniform="metrics" if i < columns else "")
                 value.master.grid(row=i//columns, column=i%columns, sticky="ew", padx=2, pady=2)
-        for widget in (self.current, self.stats):
+        for widget in (self.current, self.stats, self.integration):
             widget.configure(wraplength=max(100, event.width - 6))
 
     def display(self, data):
@@ -134,6 +135,12 @@ class MigrationProgress(tk.Frame):
         fraction = data["done"] / data["total"] if known else 0
         self.percent.configure(text=f"{fraction:.1%}" if known else "—")
         self.fill.place(x=0, y=0, relheight=1, relwidth=fraction)
+        integrated = (data or {}).get("integrated_modules")
+        if known and type(integrated) is int:
+            line = i18n.tr("rust.integrated_modules", count=integrated, total=data["total"])
+            self.integration.configure(text=line + f" ({integrated / data['total']:.1%})")
+        else:
+            self.integration.configure(text="")
         waiting = known and data["done"] == data["total"]
         pending = known and data.get("metadata_remaining", 0) > 0
         idle_key = ("rust.repair_wait" if waiting and (data.get("failed") or pending)
@@ -145,6 +152,8 @@ class MigrationProgress(tk.Frame):
             if "sweep_round" in data:
                 summary += "\n" + i18n.tr("rust.sweep_stats", **data)
             summary += "\n" + i18n.tr("rust.compile_stats", **data)
+            if "cargo_profile_available" in data:
+                summary += "\n" + i18n.tr("rust.cargo_ready" if data["cargo_profile_available"] else "rust.cargo_missing")
             if "verified_cargo_checked" in data:
                 summary += "\n" + i18n.tr("rust.dependency_stats",
                     cargo=data["verified_cargo_checked"], transpiled=data.get("verified_transpiled", 0))

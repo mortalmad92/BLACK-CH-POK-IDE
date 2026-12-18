@@ -203,6 +203,9 @@ def prepare_cargo_metadata():
         if not version.startswith(b"rustc 1.85.1 "):
             raise ValueError("Compiler mismatch")
         cargo = ["/usr/local/bin/cargo"]
+        host_info = subprocess.check_output(["/usr/local/bin/rustc", "-vV"], env=env, cwd=root, timeout=5)
+        if b"host: x86_64-unknown-linux-gnu" not in host_info.splitlines():
+            raise ValueError("Precompiled profile requires the reviewed x86_64 Linux target")
         meta = json.loads(subprocess.check_output(cargo + ["metadata", "--locked", "--offline",
             "--format-version", "1", "--filter-platform", "x86_64-unknown-linux-gnu"],
             cwd=root, env=env, timeout=60))
@@ -279,13 +282,16 @@ def run_precompiled_cargo(source, pin, directory, receipt):
         version = subprocess.check_output(["/usr/local/bin/rustc", "--version"], cwd=root, env=env, timeout=5)
         if not version.startswith(b"rustc 1.85.1 "):
             raise ValueError("Compiler mismatch")
-        result = subprocess.run(["/usr/local/bin/rustc", "--edition=2021", "--crate-type=lib",
-            "--emit=metadata", "--error-format=json", "-F", "unsafe_code",
-            "-o", str(root / "candidate.rmeta"), *args, str(candidate)], cwd=root, env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            timeout=40, check=False)
+        with tempfile.TemporaryFile(dir="/tmp") as output:
+            result = subprocess.run(["/usr/local/bin/rustc", "--edition=2021", "--crate-type=lib",
+                "--emit=metadata", "--error-format=json", "-F", "unsafe_code",
+                "-o", str(root / "candidate.rmeta"), *args, str(candidate)], cwd=root, env=env,
+                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                timeout=40, check=False)
+            output.seek(0)
+            diagnostics = output.read(256*1024)
         codes = set()
-        for line in result.stdout[:256*1024].splitlines():
+        for line in diagnostics.splitlines():
             try:
                 row = json.loads(line)
                 code = (row.get("code") or {}).get("code")
