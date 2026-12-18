@@ -68,6 +68,21 @@ def publish_inventory(emit, origin, inventory, pool):
             if name in failures:
                 rows.append({"name": name, "endpoint": check["endpoint"], "access": "pending",
                              "reason": safe_label(failures[name]), "catalog_ok": check["catalog_ok"]})
+    # Surface every explicit discovered endpoint, even before a probe has run.
+    # Search-result hosts and repository names are not API addresses.
+    from .web_ai import DreamApiPool
+    known = {row["endpoint"] for row in rows}
+    candidates = getattr(pool, "candidates", ())
+    if isinstance(candidates, (tuple, list)):
+        for candidate in candidates:
+            if not isinstance(candidate, str) or not candidate.startswith("endpoint:"):
+                continue
+            endpoint = "https://" + candidate[9:]
+            if endpoint in known or DreamApiPool._endpoint_candidate(endpoint) != candidate:
+                continue
+            rows.append({"name": DreamApiPool._protected_key(candidate[9:]),
+                         "endpoint": endpoint, "access": "pending"})
+            known.add(endpoint)
     for start in range(0, max(1, len(rows)), 48):
         emit("discovery", "provider_inventory", origin=origin, providers=rows[start:start+48],
              batch=batch, page=start//48, final=start+48 >= len(rows))

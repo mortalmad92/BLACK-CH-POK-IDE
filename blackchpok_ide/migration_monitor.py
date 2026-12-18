@@ -64,6 +64,35 @@ def validated_inventory(value):
     return result
 
 
+def copy_api_inventory(snapshot, route="discovery", *, addresses_only=False):
+    """Export validated HTTPS endpoints and public model metadata, never keys or logs."""
+    providers = snapshot.get("providers", {})
+    rows = snapshot.get("rows", {})
+    entries = {}
+    for name, entry in providers.items():
+        if isinstance(entry, dict):
+            entries.update(validated_inventory([dict(entry, name=name)]))
+    if route != "discovery":
+        name = route.removesuffix(" review")
+        entries = {name: entries[name]} if name in entries else {}
+    if addresses_only:
+        return "\n".join(sorted({entry["endpoint"] for entry in entries.values()}))
+    result = []
+    for name, entry in sorted(entries.items()):
+        models = set()
+        for row in (rows.get(name, {}), rows.get(name + " review", {})):
+            observed = row.get("models", [])
+            if isinstance(observed, (list, tuple)):
+                models.update(safe_label(model) for model in observed if isinstance(model, str))
+            if isinstance(row.get("model"), str):
+                models.add(safe_label(row["model"]))
+        models.discard("")
+        result.append("\n".join((name + " [" + entry["access"] + "]", entry["endpoint"],
+                                 "Models: " + ", ".join(sorted(models)),
+                                 *([entry["reason"]] if entry.get("reason") else []))))
+    return "\n\n".join(result)
+
+
 def live_speeds(row, now):
     """Rates are delivered characters per second, never token estimates."""
     return [(model, rate) for model, rate, stamp in row.get("rates", {}).values()

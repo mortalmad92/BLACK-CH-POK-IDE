@@ -1479,3 +1479,27 @@ class IndependentCloudModelSlotsTests(unittest.TestCase):
                 release.set()
                 self.assertTrue(one.finished.wait(5))
             self.assertEqual(mesh.model_slots, {})
+
+
+class DiscoveryClipboardTests(unittest.TestCase):
+    def test_inventory_includes_unprobed_addresses_and_exports_all(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        from blackchpok_ide.migration_monitor import MigrationMonitor, copy_api_inventory
+        from blackchpok_ide.migration_telemetry import publish_inventory
+        pool = DreamApiPool()
+        pool.candidates = tuple(f"endpoint:p{i}.example.org/v1" for i in range(90)) + (
+            "endpoint:api.example.org/v1?key=secret", "web:example.org", "org/repo")
+        monitor = MigrationMonitor(Path("unused"))
+        def emit(provider, phase, **data):
+            monitor.ingest(dict(provider=provider, phase=phase, **data))
+        publish_inventory(emit, "translation", [], pool)
+        snapshot = monitor.snapshot()
+        self.assertEqual(len(snapshot["providers"]), 90)
+        addresses = copy_api_inventory(snapshot, addresses_only=True)
+        self.assertEqual(len(addresses.splitlines()), 90)
+        self.assertNotIn("secret", addresses)
+        name = pool._protected_key("p89.example.org/v1")
+        self.assertEqual(copy_api_inventory(snapshot, name, addresses_only=True),
+                         "https://p89.example.org/v1")
+        self.assertIn("[pending]", copy_api_inventory(snapshot, name))
+

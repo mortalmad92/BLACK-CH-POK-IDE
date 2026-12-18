@@ -280,6 +280,15 @@ class MigrationModels(tk.Frame):
                                        relief="flat", cursor="hand2", font=theme.font(10))
                     toggle.configure(command=lambda d=detail, b=toggle: self._expand(d, b))
                     toggle.grid(row=0, column=3, rowspan=2, padx=3)
+                    if route != "local":
+                        copy_address = tk.Button(box, text=i18n.tr("rust.copy_api_addresses" if route == "discovery" else "rust.copy_api_address"),
+                            bg=theme.BG_CARD, fg=theme.ACCENT, relief="flat", cursor="hand2", font=theme.font(8),
+                            command=lambda value=route: self._copy_api(value, addresses_only=True))
+                        copy_address.grid(row=3, column=0, columnspan=2, sticky="ew", padx=3)
+                        copy_data = tk.Button(box, text=i18n.tr("rust.copy_api_data"),
+                            bg=theme.BG_CARD, fg=theme.ACCENT, relief="flat", cursor="hand2", font=theme.font(8),
+                            command=lambda value=route: self._copy_api(value))
+                        copy_data.grid(row=3, column=2, columnspan=2, sticky="ew", padx=3)
                     brief.bind("<Button-1>", lambda event, b=toggle: b.invoke())
                     self.briefs[route] = (brief, dot)
                     self.rows[route] = (name, detail)
@@ -383,11 +392,19 @@ class MigrationModels(tk.Frame):
             self.clipboard_clear()
             self.clipboard_append(self.log_path)
 
+    def _copy_api(self, route, *, addresses_only=False):
+        from .migration_monitor import copy_api_inventory
+        value = copy_api_inventory(getattr(self, "_api_snapshot", {}), route, addresses_only=addresses_only)
+        if value:
+            self.clipboard_clear()
+            self.clipboard_append(value)
+
     def display(self, snapshot, online=True, log_path=""):
         self.log_path = str(log_path) if log_path else ""
         self.copy_log.configure(state="normal" if self.log_path else "disabled")
         from .migration_monitor import display_state
         snapshot = snapshot or {}
+        self._api_snapshot = snapshot
         self.activity_snapshot = snapshot.get("activity", {})
         self._arrange(snapshot)
         self._refresh_activity()
@@ -415,7 +432,7 @@ class MigrationModels(tk.Frame):
             name.configure(text=f"{route}   ·   {i18n.tr('rust.model.' + state)}", fg=colors[color])
             if route == "discovery":
                 short = [i18n.tr("rust.brief.discovery", hits=row.get("candidates", "—"),
-                                 urls=row.get("endpoint_candidates", "—"), apis=row.get("eligible_models", "—"))]
+                                 urls=len({entry["endpoint"] for entry in snapshot.get("providers", {}).values()}) if snapshot.get("inventory_received") else row.get("endpoint_candidates", "—"), apis=len({entry["endpoint"] for entry in snapshot.get("providers", {}).values() if entry["access"] != "pending"}) if snapshot.get("inventory_received") else row.get("eligible_models", "—"))]
             else:
                 model = row.get("model")
                 if live and route != "local":

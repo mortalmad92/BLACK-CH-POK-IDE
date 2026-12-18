@@ -1121,9 +1121,12 @@ class DreamApiPool:
                     '"no api key" "openai" in:readme topic:llm',
                     '"keyless" "chat/completions" in:readme',
                     '"free" "openai compatible" "no signup" in:readme')
+        # Search all independent GitHub queries for migration, rather than
+        # waiting for several rotating discovery cycles. Ordinary Dream is unchanged.
+        github_searches = searches if self.migration_reviews else (searches[self.discovery_scans % len(searches)],)
         queries = (
-            ("github", "api.github.com", "/search/repositories?" + urlencode({
-                "q": searches[self.discovery_scans % len(searches)], "sort": "updated", "per_page": 20})),
+            *(("github", "api.github.com", "/search/repositories?" + urlencode({
+                "q": query, "sort": "updated", "per_page": 20})) for query in github_searches),
             ("gitlab", "gitlab.com", "/api/v4/projects?" + urlencode({
                 "search": "free llm api", "visibility": "public", "simple": "true", "per_page": 20})),
             ("npm", "registry.npmjs.org", "/-/v1/search?" + urlencode({
@@ -1240,6 +1243,7 @@ class DreamApiPool:
                 # Keep endpoints awaiting a quota retry across rotating searches.
                 found.update(c for c in self.candidates if c.startswith("endpoint:") and
                              (self.discovery_store is not None or
+                              self._protected_key(c[9:]) in self.protected_providers or
                               self.protected_retry.get(self._protected_key(c[9:]), 0) > self.clock()))
                 self.candidates = tuple(sorted(found))
                 self.discovery_scans += 1
@@ -1372,7 +1376,8 @@ class DreamApiPool:
             if type(model) is not str or not _DREAM_MODEL_ID.fullmatch(model):
                 continue
             if rule == "suffix" and model.endswith(":free"):
-                models.add(model)
+                if item.get("available") is not False and item.get("billing_mode") in (None, "free"):
+                    models.add(model)
             if row == DREAM_API_SEEDS[0] and model == "kilo-auto/free":
                 models.add(model)
             if (rule == "billing" and item.get("billing_mode") == "free"
