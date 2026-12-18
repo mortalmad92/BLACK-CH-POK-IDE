@@ -137,3 +137,20 @@ updating Guardian approvals. Optional TRANSPILERS=1 and CARGO_PROFILE=<64 lowerc
 hex> registry values alongside the existing IMAGE in
 HKCU\Software\BlackChpokIDE\RustMigration are now read by the worker; remove
 or update these when changing image. Explicit environment settings win.
+
+
+### Optional one-command build and smoke
+
+Pass --docker with the absolute trusted local Docker executable to the
+provision command. It verifies the reviewed local base digest and rejects
+base ONBUILD triggers/volumes, builds the freshly prepared context with
+--network=none and --pull=false, records the local immutable image ID, and
+runs fixed synthetic metadata, requested transpiler and Cargo checks through
+the existing Guardian container backend. Transpiler smoke requires independent
+expression parity and metadata success. build-smoke.json distinguishes
+build failure, unavailable isolation, failed probes, uncertain cleanup, and
+successful smoke. It never overwrites the current approved image or registry.
+The build uses the trusted local daemon; build-step network isolation is not
+a guarantee that the daemon itself cannot access a network. The reviewed base
+must already be present. Physical acceptance, licensing and explicit image
+approval remain separate.

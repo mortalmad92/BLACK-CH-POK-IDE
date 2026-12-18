@@ -1690,3 +1690,46 @@ class NativeFastPathIntegrationTests(unittest.TestCase):
             self.assertEqual(item["producer"], "native-ast")
             self.assertTrue(item["quality_locked"])
             self.assertEqual(item["functional_receipt"]["state"], "passed")
+
+
+class ProvisionImageSmokeTests(unittest.TestCase):
+    def test_smoke_requires_real_metadata_and_cargo_receipts(self):
+        import hashlib
+        from tools import rust_migration_provision as provision
+        from blackchpok_ide.codemesh_sandbox import SandboxResult
+        image = "sha256:" + "a"*64
+        profile = "b"*64
+        def answer(raw, stop):
+            request = json.loads(raw)
+            response = {"protocol": request["protocol"], "compiler": "1.85.1",
+                        "sha256": hashlib.sha256(request["source"].encode()).hexdigest(),
+                        "state": "compiled", "codes": []}
+            if "profile" in request:
+                response["profile"] = request["profile"]
+            return SandboxResult("completed", json.dumps(response).encode())
+        with patch.object(provision, "docker_command", return_value=(["docker"], "unix:///var/run/docker.sock", {})), \
+             patch("blackchpok_ide.codemesh_sandbox.DockerSandbox") as factory:
+            factory.return_value.run.side_effect = answer
+            spec = {"manifest_sha256": "c"*64, "cargo_profile": profile}
+            result = provision.smoke_image("docker", image, spec)
+            self.assertEqual(result["state"], "smoke-passed-not-approved")
+            self.assertEqual(result["checks"], {"metadata": True, "cargo": True})
+            self.assertEqual(factory.return_value.run.call_count, 2)
+            factory.return_value.run.side_effect = None
+            factory.return_value.run.return_value = SandboxResult("failed")
+            self.assertEqual(provision.smoke_image("docker", image, spec)["state"], "smoke-failed-not-approved")
+
+    def test_build_rejects_unreviewed_base_triggers(self):
+        from tools import rust_migration_provision as provision
+        base = "example/base@sha256:" + "a"*64
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(provision, "docker_command", return_value=(["docker"], "unix:///var/run/docker.sock", {})), \
+             patch.object(provision.subprocess, "run") as run:
+            context = Path(tmp)
+            raw = json.dumps({"base": base}).encode()
+            (context / "bundle.json").write_bytes(raw)
+            run.return_value.stdout = json.dumps([{"RepoDigests": [base], "Os": "linux",
+                                                  "Config": {"OnBuild": ["RUN unexpected"]}}]).encode()
+            with self.assertRaises(ValueError):
+                provision.build_prepared_image("docker", context, {"manifest_sha256": provision.digest(raw)})
+            run.assert_called_once()

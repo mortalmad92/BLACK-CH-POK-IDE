@@ -1,6 +1,7 @@
 """Prepare an offline image context from an explicitly reviewed bundle.
 
 No downloads, host execution of dependencies, Docker startup or auto approval.
+An explicit trusted Docker path enables an optional local image build and smoke checks.
 The operator's independent manifest pin is a trust input, not a license verdict.
 """
 from __future__ import annotations
@@ -8,6 +9,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -171,6 +175,7 @@ def prepare_context(bundle, manifest_sha256, output):
         (stage / "Dockerfile").write_text("\n".join(docker)+"\n", encoding="ascii")
         receipt = {"manifest_sha256": manifest_sha256, "cargo_profile": profile,
                    "wheels": len(wheel_names), "depyler": "bin/depyler" in files,
+                   "py2many": any(PurePosixPath(name).name.lower().startswith("py2many-") for name in wheel_names),
                    "state": "prepared-not-built-not-approved"}
         (stage / "preparation.json").write_text(json.dumps(receipt, indent=2)+"\n", encoding="utf8")
         if output.exists() or output.is_symlink():
@@ -179,14 +184,153 @@ def prepare_context(bundle, manifest_sha256, output):
     return receipt
 
 
+def docker_command(executable):
+    """Use the same local-only daemon and environment boundary as Guardian."""
+    executable = Path(executable)
+    if not executable.is_absolute() or executable.resolve(strict=True) != executable or not executable.is_file():
+        raise ValueError("Expected trusted absolute Docker executable")
+    endpoint = ("npipe:////./pipe/dockerDesktopLinuxEngine" if sys.platform == "win32"
+                else "unix:///var/run/docker.sock")
+    env = {key: os.environ[key] for key in (
+        "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
+        if key in os.environ}
+    env["DOCKER_CONFIG"] = str(executable.parent / "blackchpok-empty-docker-config")
+    return [str(executable), "--host", endpoint], endpoint, env
+
+
+def smoke_image(executable, image, preparation):
+    """Real synthetic calls only, through the existing confined backend.
+
+    A successful smoke is not permission to activate the image.
+    """
+    import base64
+    from blackchpok_ide.codemesh_sandbox import DockerSandbox, SandboxProfile, BackendReleaseUncertain
+    from .rust_migration_nightly import bounded_expression_comparison, draft_review
+
+    if not isinstance(image, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise ValueError("Expected immutable local image ID")
+    prefix, endpoint, _ = docker_command(executable)
+    backend = DockerSandbox(prefix[0], endpoint, SandboxProfile(
+        image=image, entrypoint="/opt/blackchpok/guardian_harness.py",
+        memory_mib=256, timeout_seconds=60, output_bytes=65536), approved=True)
+    def call(payload):
+        result = backend.run(json.dumps(payload, ensure_ascii=False).encode("utf8"), lambda: False)
+        if result.status != "completed":
+            return None
+        try:
+            value = json.loads(result.body)
+            return value if type(value) is dict else None
+        except (ValueError, UnicodeError, RecursionError):
+            return None
+
+    def metadata(code):
+        value = call({"protocol": "rust-metadata-v1", "source": code})
+        return bool(value and value.get("protocol") == "rust-metadata-v1"
+                    and value.get("sha256") == digest(code.encode("utf8"))
+                    and value.get("compiler") == "1.85.1" and value.get("state") == "compiled"
+                    and value.get("codes") == [])
+
+    report = {"image": image, "manifest_sha256": preparation["manifest_sha256"],
+              "cargo_profile": preparation.get("cargo_profile"), "checks": {},
+              "state": "smoke-failed-not-approved"}
+    checks = report["checks"]
+    try:
+        checks["metadata"] = metadata("pub fn fixture(x: i64) -> i64 { x + 1 }")
+        if not checks["metadata"]:
+            return report
+        source = "def fixture(x: int) -> int:\n    return x + 1\n"
+        for engine in ("py2many", "depyler"):
+            if not preparation.get(engine):
+                continue
+            checks[engine] = False
+            data = call({"protocol": "python-rust-transpile-v1", "engine": engine, "source": source})
+            if (not data or data.get("protocol") != "python-rust-transpile-v1"
+                    or data.get("engine") != engine or data.get("source_sha256") != digest(source.encode("utf8"))
+                    or not isinstance(data.get("rust_b64"), str) or len(data["rust_b64"]) > 16000):
+                continue
+            try:
+                code = base64.b64decode(data["rust_b64"], validate=True).decode("utf8")
+            except (ValueError, UnicodeError):
+                continue
+            code, findings, _ = draft_review(source, code)
+            checks[engine] = bool(not findings and bounded_expression_comparison(source, code)["state"] == "passed"
+                                  and metadata(code))
+        profile = preparation.get("cargo_profile")
+        if profile:
+            code = "pub fn fixture(x: i64) -> i64 { x + 1 }"
+            value = call({"protocol": "rust-cargo-check-v1", "source": code, "profile": profile})
+            checks["cargo"] = bool(value and value.get("protocol") == "rust-cargo-check-v1"
+                                   and value.get("sha256") == digest(code.encode("utf8"))
+                                   and value.get("profile") == profile and value.get("compiler") == "1.85.1"
+                                   and value.get("state") == "compiled" and value.get("codes") == [])
+        if all(checks.values()):
+            report["state"] = "smoke-passed-not-approved"
+    except BackendReleaseUncertain:
+        report["state"] = "cleanup-uncertain-not-approved"
+    except (OSError, ValueError, RuntimeError):
+        report["state"] = "sandbox-unavailable-not-approved"
+    return report
+
+
+def build_prepared_image(executable, context, preparation):
+    """Build only the freshly prepared reviewed context; never change approvals.
+
+    Local base presence is checked before build. --network=none controls build
+    steps, not the daemon itself; the operator owns daemon/network trust.
+    """
+    prefix, _, env = docker_command(executable)
+    context = Path(context).resolve(strict=True)
+    spec = json.loads((context / "bundle.json").read_bytes())
+    if digest((context / "bundle.json").read_bytes()) != preparation["manifest_sha256"]:
+        raise ValueError("Prepared manifest changed")
+    base = spec["base"]
+    if not BASE.fullmatch(base):
+        raise ValueError("Invalid prepared base")
+    def inspect(reference):
+        result = subprocess.run(prefix + ["image", "inspect", reference], env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=15, check=True)
+        rows = json.loads(result.stdout)
+        if type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict:
+            raise ValueError("Invalid image inspection")
+        return rows[0]
+    base_info = inspect(base)
+    config = base_info.get("Config") or {}
+    if (base not in (base_info.get("RepoDigests") or []) or base_info.get("Os") != "linux"
+            or config.get("OnBuild") or config.get("Volumes")):
+        raise ValueError("Local base identity or configuration rejected")
+    # No user-controlled Dockerfile flags, tags, mounts or build arguments.
+    with tempfile.TemporaryDirectory(prefix=".guardian-build-", dir=context.parent) as tmp:
+        iid = Path(tmp) / "image-id"
+        subprocess.run(prefix + ["build", "--network=none", "--pull=false", "--force-rm",
+                                 "--iidfile", str(iid), str(context)], env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900, check=True)
+        image = iid.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image) or inspect(image).get("Id") != image:
+        raise ValueError("Built image identity mismatch")
+    return smoke_image(executable, image, preparation)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--docker", type=Path, help="explicit trusted local Docker executable; build and smoke")
     args = parser.parse_args(argv)
-    print(json.dumps(prepare_context(args.bundle, args.manifest_sha256, args.output), indent=2))
-    return 0
+    preparation = prepare_context(args.bundle, args.manifest_sha256, args.output)
+    if args.docker is None:
+        print(json.dumps(preparation, indent=2))
+        return 0
+    try:
+        result = build_prepared_image(args.docker, args.output, preparation)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        result = {"state": "build-failed-not-approved", "manifest_sha256": preparation["manifest_sha256"]}
+    with (args.output / "build-smoke.json").open("x", encoding="utf8") as stream:
+        json.dump(result, stream, indent=2)
+        stream.write("\n")
+    print(json.dumps(result, indent=2))
+    return 0 if result["state"] == "smoke-passed-not-approved" else 1
 
 
 if __name__ == "__main__":
