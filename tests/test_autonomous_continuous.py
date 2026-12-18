@@ -1035,3 +1035,17 @@ class DynamicProviderInventoryTests(unittest.TestCase):
         monitor.ingest({"provider": "discovery", "phase": "provider_inventory", "origin": "translation",
                         "providers": []})
         self.assertEqual(model_groups(monitor.snapshot())[2], ())
+
+
+    def test_review_only_provider_is_visible_without_claiming_translation(self):
+        from blackchpok_ide.migration_monitor import MigrationMonitor, model_groups
+        monitor = MigrationMonitor(Path("unused"))
+        row = {"name": "newapi", "endpoint": "https://api.example.org/v1", "access": "review"}
+        monitor.ingest({"provider": "discovery", "phase": "provider_inventory", "origin": "review",
+                        "providers": [row]})
+        self.assertEqual(model_groups(monitor.snapshot())[2], ("newapi",))
+        self.assertEqual(model_groups(monitor.snapshot())[3], ())
+        self.assertEqual(monitor.snapshot()["providers"]["newapi"]["access"], "review")
+        monitor.ingest({"provider": "discovery", "phase": "provider_inventory", "origin": "translation",
+                        "providers": [dict(row, access="translation")]})
+        self.assertEqual(monitor.snapshot()["providers"]["newapi"]["access"], "translation")

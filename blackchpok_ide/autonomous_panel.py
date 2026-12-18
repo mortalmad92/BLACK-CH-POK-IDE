@@ -288,11 +288,13 @@ class MigrationModels(tk.Frame):
         colors = {"ok": theme.SUCCESS, "accent": theme.ACCENT, "warn": theme.WARN,
                   "error": theme.ERROR, "dim": theme.FG_FAINT}
         for route, (name, detail) in self.rows.items():
+            provider = snapshot.get("providers", {}).get(route.removesuffix(" review"), {})
             row = rows.get(route, {})
+            if provider.get("access") in ("protected", "review") and not route.endswith(" review"):
+                row = rows.get(route + " review", {})
             state, color = display_state(row, now, online, route)
             name.configure(text=f"● {route} · {i18n.tr('rust.model.' + state)}", fg=colors[color])
             bits = []
-            provider = snapshot.get("providers", {}).get(route.removesuffix(" review"), {})
             if provider and route != "discovery":
                 bits.append(provider["endpoint"])
                 bits.append(i18n.tr("rust.access." + provider["access"]))

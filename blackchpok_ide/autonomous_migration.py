@@ -500,7 +500,7 @@ class MigrationSession:
                     if not cancelled():
                         self._review_failure("Free AI", exc)
                 inventory = [{"name": key, "endpoint": "https://" + row[1] + row[2],
-                              "access": "protected" if key in pool.protected_providers else "translation"}
+                              "access": "protected" if key in pool.protected_providers else "review"}
                              for key, row in pool.review_providers.items()]
                 from .cloud_agents import gemini_free_confirmed
                 try:
@@ -509,7 +509,7 @@ class MigrationSession:
                     gemini_ready = False
                 if gemini_ready:
                     inventory.append({"name": "Gemini", "endpoint": "https://generativelanguage.googleapis.com/v1beta",
-                                      "access": "translation"})
+                                      "access": "review"})
                 self._write_review_event("discovery", "provider_inventory", origin="review", providers=inventory[:65])
                 routes = self._review_routes(health, previous, time.monotonic(),
                                              (*pool.review_providers, *(("Gemini",) if gemini_ready else ())))

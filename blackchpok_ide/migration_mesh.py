@@ -234,7 +234,7 @@ class CloudMigrationMesh:
                      for access, entries in (("translation", current), ("protected", protected), ("pending", pending))
                      for key, row in entries.items() if isinstance(row, (tuple, list)) and len(row) == 4]
         from .cloud_agents import gemini_free_confirmed
-        if gemini_free_confirmed(self.settings):
+        if gemini_free_confirmed(getattr(self, "settings", None)):
             inventory.append({"name": "Gemini", "endpoint": "https://generativelanguage.googleapis.com/v1beta",
                               "access": "translation"})
         event("discovery", "provider_inventory", origin="translation", providers=inventory[:65])

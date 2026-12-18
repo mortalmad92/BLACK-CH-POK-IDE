@@ -28,7 +28,7 @@ HEALTH_FIELDS = ("health_known", "health_unreliable", "health_quarantined", "hea
                  "health_streak", "health_model_failures", "health_model_successes",
                  "health_retry_seconds")
 MAX_READ = 128 * 1024
-MAX_LINE = 16 * 1024
+MAX_LINE = 32 * 1024
 MAX_ACTIVITY = 40
 
 
@@ -43,7 +43,7 @@ def validated_inventory(value):
             continue
         name, endpoint, access = (entry.get(k) for k in ("name", "endpoint", "access"))
         if (not isinstance(name, str) or not re.fullmatch(r"(?:Gemini|[a-z][a-z0-9_-]{0,39})", name)
-                or name in ("local", "discovery") or access not in ("translation", "protected", "pending")
+                or name in ("local", "discovery") or access not in ("translation", "review", "protected", "pending")
                 or not isinstance(endpoint, str) or len(endpoint) > 180):
             continue
         try:
@@ -68,7 +68,7 @@ def model_groups(snapshot):
     # Before the first inventory, preserve actual legacy activity only.
     if not snapshot.get("inventory_received"):
         approved = sorted(k for k in ("Gemini", "kilo", "blockrun", "grexlabs") if rows.get(k))
-    reviews = [k + " review" for k in approved if rows.get(k + " review") or k in inventory]
+    reviews = [k + " review" for k in approved if rows.get(k + " review")]
     if rows.get("Free AI review"):
         reviews.append("Free AI review")
     return (("discovery",), ("local",), tuple(approved), tuple(reviews))
@@ -266,8 +266,7 @@ class MigrationMonitor:
                     self.inventories.clear()
                     self.providers.clear()
                     self.recent.clear()
-                    for history in self.activity.values():
-                        history.clear()
+                    self.activity = {route: deque(maxlen=MAX_ACTIVITY) for route in ROUTES}
                 stream.seek(self.offset)
                 chunk = stream.read(MAX_READ)
         except OSError:

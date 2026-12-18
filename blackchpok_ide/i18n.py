@@ -990,6 +990,7 @@ _STRINGS.update({
   "rust.group.cloud": {"uk": "ДОПУЩЕНІ ХМАРНІ API ТА МОДЕЛІ", "en": "ADMITTED CLOUD APIs AND MODELS"},
   "rust.group.review": {"uk": "ДОПОМІЖНА РЕВІЗІЯ", "en": "AUXILIARY REVIEWS"},
   "rust.access.translation": {"uk": "Допущено · публічний код і ревізія", "en": "Admitted · public code and review"},
+  "rust.access.review": {"uk": "Допущено до ревізії · переклад ще не підтверджено", "en": "Admitted for review · translation not yet confirmed"},
   "rust.access.protected": {"uk": "Захищений допуск · нейтральні завдання", "en": "Protected admission · neutral tasks"},
   "rust.access.pending": {"uk": "Очікує допуску", "en": "Pending admission"},
   "rust.model.catalog_names": {"uk": "Доступні моделі: {count}", "en": "Eligible models: {count}"},
