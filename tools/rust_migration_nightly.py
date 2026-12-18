@@ -330,10 +330,44 @@ def restore_reviewed_module(item, folder, source, deadline):
             and receipt.get("target") == "linux-container"):
         return True
     if (type(receipt) is dict and receipt.get("sha256") == digest
-            and receipt.get("state") == "blocked"
+            and receipt.get("state") in ("blocked", "cancelled")
             and time.time() < item.get("compile_retry_after", 0)):
         return True
     check_module_metadata(item, folder, combined, deadline)
+    return True
+
+
+def recover_mismatched_module(item, folder, raw):
+    """Move invalid staging evidence aside before scheduling a fresh attempt.
+
+    Never compile or overwrite a mismatched artifact. The queue lock serializes
+    writers; the archive stays beside the original source-digest directory.
+    """
+    if item.get("reason") not in ("saved-draft-mismatch", "saved-draft-missing"):
+        return False
+    if stopped():
+        return False
+    if folder.is_symlink() or folder.resolve() != folder or not folder.is_dir():
+        raise ValueError("Unsafe staging recovery directory")
+    # A crash after rename leaves the archive intact and a fresh empty
+    # directory can be created by the normal queue on the next pass.
+    if any(folder.iterdir()):
+        archive = Path(tempfile.mkdtemp(prefix=folder.name + "-recovery-", dir=folder.parent))
+        try:
+            folder.rename(archive / "original")
+        except OSError:
+            try:
+                archive.rmdir()
+            except OSError:
+                pass
+            raise
+        folder.mkdir()
+        item.setdefault("recovery_archives", []).append(archive.name + "/original")
+    for key in ("compile_receipt", "compile_retry_after", "restored", "findings",
+                "best_findings_count", "attempt", "parts", "part", "reason"):
+        item.pop(key, None)
+    item.update(ai_status="retrying", status="manual_review", accepted=False)
+    stage_module(item, folder, raw)
     return True
 
 
@@ -341,7 +375,7 @@ def check_module_metadata(item, folder, combined, deadline):
     from blackchpok_ide.guardian_sandbox import compile_rust_snapshot
     receipt = compile_rust_snapshot(combined, stop=lambda: stopped() or time.monotonic() >= deadline)
     item["compile_receipt"] = receipt
-    item["compile_retry_after"] = time.time() + 300 if receipt.get("state") == "blocked" else 0
+    item["compile_retry_after"] = time.time() + 300 if receipt.get("state") in ("blocked", "cancelled") else 0
     atomic_json(folder / "compile-receipt.json", receipt)
 
 
@@ -865,15 +899,25 @@ def _run_pass(args, rev, deadline):
             item["revision"] = rev
             if not args.no_ai:
                 restored = restore_reviewed_module(item, folder, snippet, deadline)
-                if restored:
-                    if item.get("restored"):
-                        print(f"[Migration] Reused staged draft: {path}", flush=True)
+                if restored and item.get("ai_status") == "review_only":
+                    print(f"[Migration] Reused staged draft: {path}", flush=True)
                     checkpoint()
                     continue
-                if item.get("ai_status") == "review_only" and not stopped():
+                if not restored and item.get("ai_status") == "review_only" and not stopped():
                     # A report alone cannot prove the candidate still exists.
                     item.update(ai_status="failed", reason="saved-draft-missing",
                                 compile_receipt={"state": "blocked", "reason": "saved-draft-missing"})
+                if item.get("reason") in ("saved-draft-mismatch", "saved-draft-missing"):
+                    try:
+                        if recover_mismatched_module(item, folder, raw):
+                            print(f"[Migration] Archived invalid draft; queued repair: {path}", flush=True)
+                        else:
+                            item["ai_status"] = "failed"
+                    except (OSError, ValueError) as exc:
+                        item["ai_status"] = "failed"
+                        item["recovery_error"] = type(exc).__name__
+                        print(f"[Migration] Staging recovery deferred: {type(exc).__name__}", flush=True)
+                    checkpoint()
             if item.get("ai_status") not in ("review_only", "failed"):
                 pending.append((item, folder, snippet))
         checkpoint()
@@ -1029,7 +1073,14 @@ def main(argv=None):
                     break
                 if result == 0:
                     saved = json.loads((progress_root(args) / rev / "report.json").read_text(encoding="utf8"))
-                    if saved.get("state") == "finished" or args.no_ai:
+                    compile_pending = any(
+                        item.get("compile_receipt", {}).get("state") in ("blocked", "cancelled")
+                        and item.get("ai_status") == "review_only"
+                        and item.get("compile_receipt", {}).get("reason") in (
+                            "isolation-unavailable", "sandbox-unavailable", "invalid-sandbox-receipt",
+                            "cancelled", "compiler-blocked")
+                        for item in saved.get("items", []))
+                    if (saved.get("state") == "finished" and not compile_pending) or args.no_ai:
                         previous = rev
                         print("[Migration] Queue drained; waiting for a new local revision (24/7).", flush=True)
                     else:

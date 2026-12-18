@@ -469,3 +469,50 @@ class AutonomousFaultIsolationTests(unittest.TestCase):
                     nightly.atomic_json(target, {"new": True})
             self.assertEqual(json.loads(target.read_text()), {"old": True})
             self.assertEqual(list(Path(tmp).iterdir()), [target])
+
+
+class MismatchedModuleRecoveryTests(unittest.TestCase):
+    def test_preserves_old_evidence_and_requeues(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve() / "digest"
+            folder.mkdir()
+            (folder / "module.rs.txt").write_text("invalid draft", encoding="utf8")
+            (folder / "part-0001").mkdir()
+            (folder / "part-0001" / "state.json").write_text("old state", encoding="utf8")
+            item = {"path": "fixture.py", "reason": "saved-draft-mismatch",
+                    "ai_status": "failed", "compile_receipt": {"state": "blocked"},
+                    "restored": True}
+            with patch.object(nightly, "stage_module") as stage:
+                self.assertTrue(nightly.recover_mismatched_module(item, folder, b"source"))
+                stage.assert_called_once_with(item, folder, b"source")
+            archive = folder.parent / item["recovery_archives"][0]
+            self.assertEqual((archive / "module.rs.txt").read_text(), "invalid draft")
+            self.assertEqual((archive / "part-0001" / "state.json").read_text(), "old state")
+            self.assertEqual(list(folder.iterdir()), [])
+            self.assertEqual(item["ai_status"], "retrying")
+            self.assertFalse(item["accepted"])
+            self.assertNotIn("compile_receipt", item)
+
+    def test_rename_failure_keeps_original_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve() / "digest"
+            folder.mkdir()
+            (folder / "module.rs.txt").write_text("old")
+            item = {"reason": "saved-draft-mismatch", "ai_status": "failed"}
+            with patch.object(Path, "rename", side_effect=PermissionError()), patch.object(
+                    nightly, "stage_module") as stage:
+                with self.assertRaises(PermissionError):
+                    nightly.recover_mismatched_module(item, folder, b"source")
+                stage.assert_not_called()
+            self.assertEqual((folder / "module.rs.txt").read_text(), "old")
+            self.assertEqual(item["ai_status"], "failed")
+
+    def test_isolation_block_is_not_a_draft_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            item = {"ai_status": "review_only", "compile_receipt": {
+                "state": "blocked", "reason": "isolation-unavailable"}}
+            with patch.object(nightly, "stage_module") as stage:
+                self.assertFalse(nightly.recover_mismatched_module(item, folder, b"source"))
+                stage.assert_not_called()
+            self.assertEqual(item["ai_status"], "review_only")
