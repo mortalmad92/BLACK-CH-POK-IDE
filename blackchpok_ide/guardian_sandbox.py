@@ -11,6 +11,8 @@ import logging
 import os
 import sys
 from threading import Lock
+from collections import OrderedDict
+from copy import deepcopy
 
 from .codemesh_sandbox import (DockerSandbox, SandboxProfile, BackendReleaseUncertain,
                                SandboxPreflightDenied)
@@ -623,6 +625,11 @@ def rust_diagnostic_locations(value):
     return result
 
 
+# Cache negative compiler evidence only, never successful acceptance.
+_RUST_FAILURE_CACHE = OrderedDict()
+_RUST_FAILURE_LOCK = Lock()
+
+
 def compile_rust_snapshot(source, *, stop=None):
     """Compile metadata only in a separately approved offline container."""
     import hashlib
@@ -648,6 +655,12 @@ def compile_rust_snapshot(source, *, stop=None):
         return dict(receipt, reason="unsupported-dependency")
     if not _RUST_APPROVED or _CONFIG[2] != "1" or not all(_CONFIG[:2]) or _UNCERTAIN:
         return dict(receipt, reason="isolation-unavailable")
+    cache_key = (_CONFIG[0], _CONFIG[1], "rust-metadata-v1", "1.85.1", receipt["sha256"])
+    with _RUST_FAILURE_LOCK:
+        cached = _RUST_FAILURE_CACHE.get(cache_key)
+        if cached is not None:
+            _RUST_FAILURE_CACHE.move_to_end(cache_key)
+            return dict(deepcopy(cached), cache_hit=True)
     payload = json.dumps({"protocol": "rust-metadata-v1", "source": source},
                          ensure_ascii=False).encode("utf-8")
     if len(payload) > 128 * 1024:
@@ -668,10 +681,17 @@ def compile_rust_snapshot(source, *, stop=None):
                 or any(type(code) is not str or not re.fullmatch(r"E[0-9]{4}", code)
                        for code in data["codes"])):
             raise ValueError("invalid receipt")
-        return dict(receipt, state=data["state"], codes=data["codes"],
-                    locations=rust_diagnostic_locations(data.get("locations", [])),
-                    compiler="1.85.1", image=_CONFIG[1],
-                    reason="compiler-" + data["state"])
+        verified = dict(receipt, state=data["state"], codes=data["codes"],
+                        locations=rust_diagnostic_locations(data.get("locations", [])),
+                        compiler="1.85.1", image=_CONFIG[1],
+                        reason="compiler-" + data["state"])
+        if verified["state"] == "failed" and (verified["codes"] or verified["locations"]):
+            with _RUST_FAILURE_LOCK:
+                _RUST_FAILURE_CACHE[cache_key] = deepcopy(verified)
+                _RUST_FAILURE_CACHE.move_to_end(cache_key)
+                while len(_RUST_FAILURE_CACHE) > 128:
+                    _RUST_FAILURE_CACHE.popitem(last=False)
+        return verified
     except (ValueError, TypeError, KeyError):
         return dict(receipt, reason="invalid-sandbox-receipt")
 

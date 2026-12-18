@@ -352,6 +352,46 @@ class NightlyMigrationTests(unittest.TestCase):
 
 
 class IsolatedRustCompilerTests(unittest.TestCase):
+    def test_negative_cache_bound_to_image_and_exact_source(self):
+        import hashlib
+        from collections import OrderedDict
+        from blackchpok_ide import guardian_sandbox as guard
+        source = "pub fn cache_fixture_20261218() -> i32 { false }"
+        def response(payload, **kwargs):
+            raw = json.loads(payload)["source"]
+            return True, json.dumps({"protocol": "rust-metadata-v1", "compiler": "1.85.1",
+                "state": "failed", "codes": ["E0308"],
+                "sha256": hashlib.sha256(raw.encode()).hexdigest()})
+        with patch.object(guard, "_RUST_FAILURE_CACHE", OrderedDict()), \
+                patch.object(guard, "_RUST_APPROVED", True), patch.object(guard, "_UNCERTAIN", False), \
+                patch.object(guard, "_CONFIG", ("docker", "sha256:" + "a"*64, "1")), \
+                patch.object(guard, "run", side_effect=response) as runner:
+            first = guard.compile_rust_snapshot(source)
+            first["codes"].clear()
+            second = guard.compile_rust_snapshot(source)
+            self.assertEqual(second["codes"], ["E0308"])
+            self.assertTrue(second["cache_hit"])
+            self.assertEqual(runner.call_count, 1)
+            self.assertEqual(guard.compile_rust_snapshot(source, stop=lambda: True)["state"], "cancelled")
+            guard.compile_rust_snapshot(source + "\n")
+            with patch.object(guard, "_CONFIG", ("docker", "sha256:" + "b"*64, "1")):
+                guard.compile_rust_snapshot(source)
+            self.assertEqual(runner.call_count, 3)
+
+    def test_structural_inventory_and_compiler_hint_families(self):
+        source = "class A:\n    def f(self):\n        pass\nasync def g():\n    pass\n"
+        self.assertEqual(set(nightly.source_symbol_inventory(source).split(", ")), {"A", "f", "g"})
+        self.assertEqual(nightly.source_symbol_inventory("    def partial(self):"), "partial")
+        self.assertIn("initialization", nightly.compiler_hints(["E0015"]))
+        self.assertIn("delimiters", nightly.compiler_hints(["syntax"]))
+
+    def test_cancelled_peer_does_not_damage_health(self):
+        from blackchpok_ide import migration_mesh, web_ai
+        mesh = object.__new__(migration_mesh.CloudMigrationMesh)
+        mesh.model_health = {}
+        mesh._peer_failure("fixture", "fixture-model", web_ai.DreamApiError("Paused"))
+        self.assertEqual(mesh.model_health, {})
+
     def test_no_approved_isolation_never_dispatches(self):
         from blackchpok_ide import guardian_sandbox as guard
         with patch.object(guard, "_RUST_APPROVED", False), patch.object(guard, "run") as run:

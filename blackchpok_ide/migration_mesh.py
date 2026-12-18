@@ -357,6 +357,7 @@ class CloudMigrationMesh:
                 return halt.is_set() or should_stop()
 
             def work():
+                retry_at = {}
                 # Let the foreground reserve its routes first.
                 while not halt.wait(1) and not stop():
                     if not self.enabled():
@@ -370,6 +371,10 @@ class CloudMigrationMesh:
                         # Bound bookkeeping to the current lookahead window.
                         valid = {self.late_cache.key(*row) for row in batch
                                  if public_part(self.manifest, *row)}
+                        retry_at = {key: when for key, when in retry_at.items() if key in valid}
+                        for key, ticket in self.prefetched.items():
+                            if key in valid and ticket.finished.is_set() and not self.late_cache.contains(key):
+                                retry_at[key] = time.monotonic() + 5
                         self.prefetched = {key: ticket for key, ticket in self.prefetched.items()
                                            if key in valid and (not ticket.finished.is_set()
                                                                or self.late_cache.contains(key))}
@@ -379,16 +384,18 @@ class CloudMigrationMesh:
                         if not public_part(self.manifest, path, raw, snippet):
                             continue
                         key = self.late_cache.key(path, raw, snippet)
-                        if key in self.prefetched or self.late_cache.contains(key):
+                        if (key in self.prefetched or self.late_cache.contains(key)
+                                or time.monotonic() < retry_at.get(key, 0)):
                             continue
                         try:
                             ticket = self.submit(path, raw, snippet, stop, prefetch=True)
                         except Exception:
+                            retry_at[key] = time.monotonic() + 5
                             continue
                         if ticket is not None:
                             self.prefetched[key] = ticket
-                            event("local", "peer_prefetch", file=safe_label(path),
-                                  reason="idle-provider-lookahead")
+                        else:
+                            retry_at[key] = time.monotonic() + 5
             self.lookahead_worker = threading.Thread(target=work, name="migration-lookahead", daemon=True)
             self.lookahead_worker.start()
 
@@ -561,6 +568,8 @@ class CloudMigrationMesh:
     def _peer_failure(self, route, model, exc):
         # Credentials and shared provider quotas are not a model-quality defect.
         reason = diagnostic_reason(exc)
+        if reason == "Paused":
+            return  # Cancellation is not a model reliability failure.
         if web_ai.connection_recovery(reason)[0] in ("authorization", "free_access", "quota", "dns", "tls", "security"):
             return
         kind = ("empty" if reason == "Empty peer text" else
@@ -1106,6 +1115,10 @@ class CloudMigrationMesh:
                     finally:
                         release(model)
 
+                if prefetch and models and not stop():
+                    event("local", "peer_prefetch", file=safe_label(path),
+                          reason="idle-provider-lookahead", route=safe_label(route),
+                          reserved_models=len(models))
                 workers = []
                 try:
                     for model in models:
