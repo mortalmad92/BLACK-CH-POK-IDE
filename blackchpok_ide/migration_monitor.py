@@ -81,7 +81,9 @@ class MigrationMonitor:
             row["failures"] += 1
         if phase.startswith("probe_"):
             row["probe"] = phase
-        if phase in ("generation_started", "generation_progress"):
+        if phase == "generation_started":
+            row.pop("last_generation", None)
+        elif phase == "generation_progress":
             row["last_generation"] = stamp
         if phase not in ("generation_progress", "watchdog_wait", "catalog_received", "model_selected"):
             self.recent.append({"route": route, "phase": phase, "time": stamp,
@@ -132,10 +134,13 @@ def display_state(row, now, online=True, route="local"):
         return "disabled", "dim"
     phase = row.get("phase", "unknown")
     age = max(0, now - row.get("phase_time", now))
-    if phase == "watchdog_wait":
-        return "waiting", "warn"
-    if phase in ("generation_started", "generation_progress"):
-        return ("generating", "ok") if age <= 25 else ("waiting", "warn")
+    if phase in ("watchdog_wait", "generation_started", "generation_progress"):
+        last = row.get("last_generation")
+        if last is not None and 0 <= now - last <= 25:
+            return "generating", "ok"
+        return ("working", "accent") if phase == "generation_started" and age <= 25 else ("waiting", "warn")
+    if phase == "busy":
+        return "working", "accent"
     if phase in ("loading", "worker_started", "request_started", "model_selected", "catalog_received"):
         return ("working", "accent") if age <= 100 else ("waiting", "warn")
     if phase in ("probe_failed", "request_failed", "review_failed", "watchdog_timeout", "probe_unexpected"):

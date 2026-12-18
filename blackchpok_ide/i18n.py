@@ -991,3 +991,22 @@ _STRINGS.update({
     "en": "RECENT MODEL EVENTS"
   }
 })
+
+_STRINGS.update({
+  "rust.model.copy_log": {
+    "uk": "Копіювати шлях до журналу",
+    "en": "Copy log path"
+  },
+  "rust.model.probe_pass": {
+    "uk": "Тест відповіді: пройдено",
+    "en": "Response probe: passed"
+  },
+  "rust.model.probe_failed": {
+    "uk": "Тест відповіді: помилка",
+    "en": "Response probe: failed"
+  },
+  "rust.model.probe_unexpected": {
+    "uk": "Тест: неочікувана відповідь",
+    "en": "Probe: unexpected response"
+  }
+})

@@ -117,6 +117,10 @@ class MigrationModels(tk.Frame):
         self.history = tk.Label(self, bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(8),
                                 anchor="w", justify="left", wraplength=240)
         self.history.grid(row=len(ROUTES)+1, column=0, sticky="ew", pady=(4, 2))
+        self.log_path = ""
+        self.copy_log = tk.Button(self, text=i18n.tr("rust.model.copy_log"), command=self._copy_log,
+                                  bg=theme.BG_CARD, fg=theme.FG, relief="flat", font=theme.font(8))
+        self.copy_log.grid(row=len(ROUTES)+2, column=0, sticky="ew", pady=(3, 2))
         self.bind("<Configure>", self._resize)
 
     def _resize(self, event):
@@ -125,7 +129,14 @@ class MigrationModels(tk.Frame):
             detail.configure(wraplength=width)
         self.history.configure(wraplength=width)
 
-    def display(self, snapshot, online=True):
+    def _copy_log(self):
+        if self.log_path:
+            self.clipboard_clear()
+            self.clipboard_append(self.log_path)
+
+    def display(self, snapshot, online=True, log_path=""):
+        self.log_path = str(log_path) if log_path else ""
+        self.copy_log.configure(state="normal" if self.log_path else "disabled")
         from .migration_monitor import display_state
         snapshot = snapshot or {}
         rows = snapshot.get("rows", {})
@@ -142,6 +153,8 @@ class MigrationModels(tk.Frame):
             if row:
                 bits.append(i18n.tr("rust.model.counts", responses=row.get("responses", 0),
                                     failed=row.get("failures", 0), selected=row.get("selected", 0)))
+            if row.get("probe") in ("probe_pass", "probe_failed", "probe_unexpected"):
+                bits.append(i18n.tr("rust.model." + row["probe"]))
             if "translation_responses" in row:
                 bits.append(i18n.tr("rust.model.translation_count", count=row["translation_responses"]))
             if "context" in row:

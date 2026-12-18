@@ -128,3 +128,10 @@ class AutonomousContinuousTests(unittest.TestCase):
         monitor.ingest(dict(time=stamp, provider="Gemini", phase="review_response", chars=12))
         self.assertFalse(monitor.snapshot()["rows"]["Gemini"])
         self.assertEqual(monitor.snapshot()["rows"]["Gemini review"]["responses"], 1)
+
+
+    def test_watchdog_does_not_mislabel_active_generation(self):
+        from blackchpok_ide.migration_monitor import display_state
+        row = {"phase": "watchdog_wait", "phase_time": 100, "last_generation": 99}
+        self.assertEqual(display_state(row, 110)[0], "generating")
+        self.assertEqual(display_state(row, 130)[0], "waiting")

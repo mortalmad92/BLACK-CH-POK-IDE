@@ -5587,9 +5587,10 @@ class BlackChpokIDE(tk.Tk):
                 self.after(0, self.on_close)
             return
         self.autonomous_panel.migration.display(session.progress)
-        self.autonomous_panel.migration_models.display(session.model_activity, online=session.mesh_file.exists())
+        self.autonomous_panel.migration_models.display(session.model_activity, online=session.mesh_file.exists(),
+                                                       log_path=session.log_path)
         focus = ("Зупиняю після поточної операції" if engine.stopping else
-                 f"Rust 24/7: {session.status} · {session.reviewer} · {session.log_path}")
+                 f"Rust 24/7: {session.status} · reviewer: {session.reviewer}")
         if engine.focus.text != focus:
             engine.focus.text = focus
             self.autonomous_panel.refresh()
