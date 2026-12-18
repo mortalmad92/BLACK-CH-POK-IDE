@@ -1410,3 +1410,72 @@ class PublicDirectoryDiscoveryTests(unittest.TestCase):
         self.assertEqual(pool._discover_directories(lambda: False), {"endpoint:api.example.org/v1"})
         self.assertEqual(pool.directory_results["llms.free"]["status"], "HTTP 429")
         self.assertEqual(pool.directory_results["freeinference.dev"]["endpoints"], 1)
+
+
+class IndependentCloudModelSlotsTests(unittest.TestCase):
+    def _mesh(self, root, sources):
+        import hashlib
+        import json
+        from types import SimpleNamespace
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh
+        (root / "docs").mkdir()
+        (root / "docs" / "rust_public_sources.json").write_text(
+            json.dumps({"blobs": {path: hashlib.sha1(
+                b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+                for path, raw in sources.items()}}), encoding="utf8")
+        mesh = CloudMigrationMesh(root, SimpleNamespace(), lambda: True)
+        mesh.routes = ("kilo",)
+        mesh._schedule_discovery = Mock()
+        return mesh
+
+    def test_all_models_on_one_endpoint_start_concurrently(self):
+        import threading
+        from blackchpok_ide.migration_mesh import receive_peers
+        raw = b"def f(): return 1"
+        with tempfile.TemporaryDirectory() as tmp:
+            mesh = self._mesh(Path(tmp), {"f.py": raw})
+            models = tuple(f"model-{i:03}" for i in range(70))
+            mesh._available_models = Mock(return_value=models)
+            barrier = threading.Barrier(len(models), timeout=12)
+            def call(route, prompt, stop, *, requested, catalog):
+                barrier.wait()
+                return "fn f() -> i32 { 1 }", requested
+            mesh._call = Mock(side_effect=call)
+            ticket = mesh.submit("f.py", raw, raw.decode(), lambda: False)
+            self.assertTrue(ticket.finished.wait(20))
+            self.assertEqual({row["model"] for row in receive_peers(ticket, lambda: False, 0)}, set(models))
+            self.assertEqual(mesh.model_slots, {})
+
+    def test_fast_model_reused_while_slow_sibling_stays_busy(self):
+        import threading
+        import time
+        from blackchpok_ide.migration_mesh import receive_peers
+        first, second = b"def f(): return 1", b"def g(): return 2"
+        with tempfile.TemporaryDirectory() as tmp:
+            mesh = self._mesh(Path(tmp), {"f.py": first, "g.py": second})
+            mesh._available_models = Mock(return_value=("fast", "slow"))
+            slow_started = threading.Event()
+            release = threading.Event()
+            def call(route, prompt, stop, *, requested, catalog):
+                if requested == "slow":
+                    slow_started.set()
+                    release.wait(10)
+                return "fn f() -> i32 { 1 }", requested
+            mesh._call = Mock(side_effect=call)
+            one = mesh.submit("f.py", first, first.decode(), lambda: False)
+            try:
+                self.assertTrue(slow_started.wait(3))
+                limit = time.monotonic() + 3
+                while time.monotonic() < limit:
+                    with mesh.health_lock:
+                        if ("kilo", "fast") not in mesh.model_slots:
+                            break
+                    time.sleep(0.01)
+                two = mesh.submit("g.py", second, second.decode(), lambda: False)
+                self.assertTrue(two.finished.wait(3))
+                self.assertEqual([r["model"] for r in receive_peers(two, lambda: False, 0)], ["fast"])
+                self.assertFalse(one.finished.is_set())
+            finally:
+                release.set()
+                self.assertTrue(one.finished.wait(5))
+            self.assertEqual(mesh.model_slots, {})
