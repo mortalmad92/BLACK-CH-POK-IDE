@@ -43,6 +43,7 @@ class TerminalPanel(tk.Frame):
         self._fallback = False
         self._ui_queue: "queue.Queue[tuple[str, object]]" = queue.Queue()
         self._drain_after: Optional[str] = None
+        self._shown_startup_summary: tuple[str, ...] = ()
         self._build()
         self.bind("<Destroy>", self._on_destroy, add="+")
         self._drain()
@@ -170,9 +171,22 @@ class TerminalPanel(tk.Frame):
     def _on_shell_exit(self, code: int) -> None:
         self._ui_queue.put(("exit", code))
 
+    def _show_startup_summary(self) -> None:
+        # The diagnostic worker publishes an immutable current-session
+        # snapshot; no disk reads or test execution in the Tk event loop.
+        from .self_diagnostics import latest_startup_summary
+        summary = latest_startup_summary()
+        if not summary or summary == self._shown_startup_summary:
+            return
+        self._shown_startup_summary = summary
+        self.write_text("[Самоперевірка IDE]", "info")
+        for line in summary:
+            self.write_text(line, "err" if ": FAIL " in line else "info")
+
     def _drain(self) -> None:
         """Виконати накопичені оновлення (лише головний потік)."""
         try:
+            self._show_startup_summary()
             for _ in range(200):
                 try:
                     kind, payload = self._ui_queue.get_nowait()

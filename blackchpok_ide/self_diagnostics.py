@@ -1,7 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
 # Scope: Compile source without execution, distinguish packaged source absence, report publication failures.
-"""Silent startup self-diagnostics for BlackChpok IDE 3.1.0.
-Prints errors to stderr and records a bounded ledger audit in the application profile.
+"""Bounded startup self-diagnostics for BlackChpok IDE 3.1.0.
+Reports actual results to the startup console, terminal panel and profile.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import logging
 import tokenize
 import sys
 import threading
+import time
 
 
 MODULES_TO_CHECK = (
@@ -24,9 +25,66 @@ MODULES_TO_CHECK = (
 )
 
 
+
+# Immutable, process-local display snapshot. Only the existing diagnostic
+# publisher updates it; the GUI reads it on its own event loop, never on a
+# background thread. Nothing is restored from an older session's report.
+_latest_summary: tuple[str, ...] = ()
+
+
+def latest_startup_summary() -> tuple[str, ...]:
+    return _latest_summary
+
+
+def point_edit_smoke() -> tuple[str, list[str]]:
+    """Exercise the actual selected backend on tiny in-memory fixtures only."""
+    started = time.perf_counter()
+    try:
+        from . import point_edit as pe
+        backend = pe.runtime_backend()
+        if backend not in ("python", "rust"):
+            raise ValueError("unknown backend")
+    except Exception:
+        return "Point Edit [unknown]: NOT CHECKED", ["[POINT EDIT] Backend unavailable."]
+
+    base = b"x\r\n"
+    edit = (0, 3, b"y\r\n")
+
+    def rejects_split_crlf():
+        try:
+            pe.apply_changes(base, [(2, 3, b"")])
+        except ValueError:
+            return True
+        return False
+
+    checks = (
+        ("line_span", lambda: pe.line_span(base, 1, 1) == (0, 3)),
+        ("line_change", lambda: pe.line_change(base, 1, 1, "y") == edit),
+        ("exact_changes", lambda: pe.exact_changes(base, "x", "y") == ((0, 1, b"y"),)),
+        ("append_text", lambda: pe.append_text(base, "y") == b"x\r\ny\r\n"),
+        ("apply_changes", lambda: pe.apply_changes(base, [edit]) == b"y\r\n"),
+        ("reject_split_crlf", rejects_split_crlf),
+    )
+    failed = []
+    for name, check in checks:
+        try:
+            passed = check() is True
+        except Exception:
+            passed = False
+        if not passed:
+            failed.append(f"[POINT EDIT] {name} failed.")
+    label = "Rust" if backend == "rust" else "Python"
+    status = "FAIL" if failed else "PASS"
+    elapsed = (time.perf_counter() - started) * 1000
+    return (f"Point Edit [{label}]: {status} {len(checks)-len(failed)}/{len(checks)} "
+            f"({elapsed:.2f} ms; startup smoke only)", failed)
+
+
 def run_startup_diagnostics(log_path: Path | None = None, *, publish=None) -> list[str]:
     """Runs fast syntax, module import, and blockchain integrity checks at startup."""
     errors: list[str] = []
+    point_status, point_errors = point_edit_smoke()
+    errors.extend(point_errors)
     pkg_dir = Path(__file__).resolve().parent
     from .config import app_data_dir, write_text_atomic
     report_file = log_path or (app_data_dir() / "diagnostic_report.log")
@@ -72,20 +130,28 @@ def run_startup_diagnostics(log_path: Path | None = None, *, publish=None) -> li
         ledger_status = "AUDIT_UNAVAILABLE"
         errors.append("[BLOCKCHAIN] Read-only startup audit unavailable.")
 
+    summary = (point_status,
+               f"Source compilation: {source_status}; ledger audit: {ledger_status}",
+               f"Startup diagnostics: {len(errors)} error(s); full suite NOT RUN")
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if errors:
         body = (f"=== BlackChpok IDE 3.1.0 DIAGNOSTIC ERRORS ({ts}) ===\n"
                 f"Source compilation: {source_status}; ledger audit: {ledger_status}\n"
-                + "\n\n".join(errors) + "\n")
+                + point_status + "\n" + "\n\n".join(errors) + "\n")
     else:
         body = (f"[{ts}] 0 diagnostic errors; source compilation: {source_status}; "
-                f"ledger audit: {ledger_status}.\n")
+                f"ledger audit: {ledger_status}.\n{point_status}\n")
 
     def write_report():
+        global _latest_summary
         try:
             write_text_atomic(report_file, body)
         except Exception:
             logging.getLogger(__name__).warning("Startup diagnostic report could not be saved")
+        _latest_summary = summary
+        logger = logging.getLogger("blackchpok.tests")
+        for line in summary:
+            logger.info("%s", line)
         if errors and sys.stderr is not None:
             try:
                 print(body, file=sys.stderr, flush=True)

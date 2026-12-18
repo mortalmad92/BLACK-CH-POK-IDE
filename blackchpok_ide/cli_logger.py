@@ -74,6 +74,7 @@ class CleanCliFormatter(logging.Formatter):
         "blackchpok.server_state": ("SERVER", "\033[33m"),
         "blackchpok.agent": ("AGENT", "\033[94m"),
         "blackchpok.chain": ("CHAIN", "\033[92m"),
+        "blackchpok.tests": ("TEST", "\033[36m"),
     }
 
     def __init__(self, use_color: bool = True) -> None:

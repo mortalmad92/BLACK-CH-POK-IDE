@@ -147,6 +147,40 @@ class RuntimeLoggingTests(unittest.TestCase):
         emit("failure", logging.ERROR)
         self.assertEqual(stream.getvalue().count("failure"), 2)
 
+    def test_startup_point_edit_smoke_reports_actual_backend(self):
+        from blackchpok_ide import point_edit, self_diagnostics
+        with patch.object(point_edit, "runtime_backend", return_value="python"):
+            status, errors = self_diagnostics.point_edit_smoke()
+        self.assertIn("Point Edit [Python]: PASS 6/6", status)
+        self.assertEqual(errors, [])
+        with patch.object(point_edit, "runtime_backend", return_value="rust"), \
+             patch.object(point_edit, "line_span", return_value=(9, 10)):
+            status, errors = self_diagnostics.point_edit_smoke()
+        self.assertIn("Point Edit [Rust]: FAIL 5/6", status)
+        self.assertEqual(errors, ["[POINT EDIT] line_span failed."])
+        with patch.object(point_edit, "runtime_backend", return_value="unknown"):
+            status, errors = self_diagnostics.point_edit_smoke()
+        self.assertIn("NOT CHECKED", status)
+        self.assertTrue(errors)
+
+    def test_terminal_displays_current_startup_summary_once(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide import self_diagnostics
+        from blackchpok_ide.terminal import TerminalPanel
+        panel = SimpleNamespace(_shown_startup_summary=(), write_text=Mock())
+        with patch.object(self_diagnostics, "latest_startup_summary", return_value=()):
+            TerminalPanel._show_startup_summary(panel)
+        panel.write_text.assert_not_called()
+        summary = ("Point Edit [Rust]: PASS 6/6 (0.10 ms; startup smoke only)",
+                   "Startup diagnostics: 0 error(s); full suite NOT RUN")
+        with patch.object(self_diagnostics, "latest_startup_summary", return_value=summary):
+            TerminalPanel._show_startup_summary(panel)
+            TerminalPanel._show_startup_summary(panel)
+        self.assertEqual(panel.write_text.call_count, 3)
+        panel.write_text.assert_any_call(summary[0], "info")
+        panel.write_text.assert_any_call(summary[1], "info")
+
     def test_diagnostics_cancellation_prevents_late_publication(self):
         import threading
         from blackchpok_ide import self_diagnostics
