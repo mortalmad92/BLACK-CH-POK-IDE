@@ -95,7 +95,7 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
 /// Write large results directly into caller storage, avoiding a full Rust
 /// allocation and an additional complete file copy. Validate every request
 /// before writing; reserve byte zero for the status tag.
-fn dispatch_into(op: u32, base: &[u8], payload: &[u8], output: &mut [u8])
+fn dispatch_into(op: u32, base: &[u8], payload: &[u8], capacity: usize, mut copy: impl FnMut(usize, &[u8]))
     -> Result<Option<usize>, &'static str>
 {
     let mut r = Reader { rest: payload };
@@ -103,7 +103,7 @@ fn dispatch_into(op: u32, base: &[u8], payload: &[u8], output: &mut [u8])
         4 => {
             let value = r.text()?;
             r.done()?;
-            append_into(base, value, output)
+            point_edit::append_into(base, value, capacity, copy)
         }
         5 => {
             let count = r.number()?;
@@ -118,14 +118,14 @@ fn dispatch_into(op: u32, base: &[u8], payload: &[u8], output: &mut [u8])
                 changes.push(Change { start, end, replacement });
             }
             r.done()?;
-            apply_into(base, &changes, output)
+            point_edit::apply_into(base, &changes, capacity, copy)
         }
         _ => {
             let data = dispatch(op, base, payload)?;
-            if output.len() < data.len() {
+            if capacity < data.len() {
                 return Ok(None);
             }
-            output[..data.len()].copy_from_slice(&data);
+            copy(0, &data);
             Ok(Some(data.len()))
         }
     }
@@ -171,22 +171,31 @@ pub unsafe extern "C" fn chpok_point_edit_v1(
         let payload = if payload_len == 0 { &[] } else {
             unsafe { std::slice::from_raw_parts(payload, payload_len) }
         };
-        // SAFETY: the ABI requires non-overlapping readable inputs and a
-        // writable output region. Slice lifetime is limited to this call.
-        let output = unsafe { std::slice::from_raw_parts_mut(output, output_capacity) };
-        match dispatch_into(op, base, payload, &mut output[1..]) {
+        // A C caller may provide uninitialized writable memory. Do not
+        // construct a Rust reference to that memory; copy initialized input
+        // slices only after the complete operation and capacity are validated.
+        let capacity = output_capacity - 1;
+        let copy = |offset: usize, bytes: &[u8]| {
+            assert!(offset <= capacity && bytes.len() <= capacity - offset);
+            if !bytes.is_empty() {
+                // SAFETY: validated capacity, initialized source slice and
+                // caller-guaranteed non-overlap, including tag at offset zero.
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output.add(offset + 1), bytes.len()) };
+            }
+        };
+        match dispatch_into(op, base, payload, capacity, copy) {
             Ok(Some(n)) => {
-                output[0] = 0;
+                unsafe { output.write(0) };
                 (n + 1) as isize
             }
             Ok(None) => -3,
             Err(message) => {
                 let bytes = message.as_bytes();
-                if bytes.len() >= output.len() {
+                if bytes.len() > capacity {
                     return -3;
                 }
-                output[1..1 + bytes.len()].copy_from_slice(bytes);
-                output[0] = 1;
+                copy(0, bytes);
+                unsafe { output.write(1) };
                 (bytes.len() + 1) as isize
             }
         }
@@ -201,10 +210,18 @@ pub unsafe extern "C" fn chpok_point_edit_v1(
 mod abi_tests {
     use super::*;
 
+    fn dispatch_slice(op: u32, base: &[u8], payload: &[u8], out: &mut [u8])
+        -> Result<Option<usize>, &'static str>
+    {
+        dispatch_into(op, base, payload, out.len(), |offset, bytes| {
+            out[offset..offset + bytes.len()].copy_from_slice(bytes);
+        })
+    }
+
     #[test]
     fn rejects_malformed_frames() {
         for (op, payload) in [(0, vec![]), (1, vec![0]), (4, vec![255; 4]), (5, vec![0; 4])] {
-            assert!(dispatch_into(op, b"x", &payload, &mut [0; 32]).is_err());
+            assert!(dispatch_slice(op, b"x", &payload, &mut [0; 32]).is_err());
         }
         assert!(dispatch(1, b"x", &[1, 0, 0, 0, 1, 0, 0, 0, 0]).is_err());
         let mut out = [0; 16];
@@ -222,10 +239,10 @@ mod abi_tests {
         append_request.extend_from_slice(b"a\nb");
         let expected = append_text(base, "a\nb").unwrap();
         let mut result = vec![0xa5; expected.len()];
-        assert_eq!(dispatch_into(4, base, &append_request, &mut result), Ok(Some(expected.len())));
+        assert_eq!(dispatch_slice(4, base, &append_request, &mut result), Ok(Some(expected.len())));
         assert_eq!(result, expected);
         let mut short = [0xa5; 2];
-        assert_eq!(dispatch_into(4, base, &append_request, &mut short), Ok(None));
+        assert_eq!(dispatch_slice(4, base, &append_request, &mut short), Ok(None));
         assert_eq!(short, [0xa5; 2]);
 
         let edits = vec![Change { start: 4, end: 5, replacement: b"hello".to_vec() }];
@@ -234,13 +251,13 @@ mod abi_tests {
         change(&mut request, &edits[0]);
         let expected = apply_changes(base, &edits).unwrap();
         let mut result = vec![0xa5; expected.len() + 5];
-        assert_eq!(dispatch_into(5, base, &request, &mut result), Ok(Some(expected.len())));
+        assert_eq!(dispatch_slice(5, base, &request, &mut result), Ok(Some(expected.len())));
         assert_eq!(&result[..expected.len()], expected.as_slice());
         assert_eq!(&result[expected.len()..], &[0xa5; 5]);
-        assert_eq!(dispatch_into(5, base, &request, &mut short), Ok(None));
+        assert_eq!(dispatch_slice(5, base, &request, &mut short), Ok(None));
         assert_eq!(short, [0xa5; 2]);
         request.push(0);
-        assert!(dispatch_into(5, base, &request, &mut result).is_err());
+        assert!(dispatch_slice(5, base, &request, &mut result).is_err());
     }
 
     #[test]

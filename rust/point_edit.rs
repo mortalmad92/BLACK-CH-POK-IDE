@@ -143,14 +143,14 @@ pub fn append_text(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
 }
 
 /// Validate before touching caller storage. A short buffer is not an edit error.
-pub(crate) fn append_into(base: &[u8], value: &str, output: &mut [u8]) -> EditResult<Option<usize>> {
+pub(crate) fn append_into(base: &[u8], value: &str, capacity: usize, mut copy: impl FnMut(usize, &[u8])) -> EditResult<Option<usize>> {
     let (separator, raw, tail, size) = append_parts(base, value)?;
-    if output.len() < size {
+    if capacity < size {
         return Ok(None);
     }
     let mut cursor = 0;
     for part in [base, separator, raw.as_slice(), tail] {
-        output[cursor..cursor + part.len()].copy_from_slice(part);
+        copy(cursor, part);
         cursor += part.len();
     }
     Ok(Some(size))
@@ -295,22 +295,22 @@ pub fn apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
     Ok(result)
 }
 
-pub(crate) fn apply_into(base: &[u8], changes: &[Change], output: &mut [u8]) -> EditResult<Option<usize>> {
+pub(crate) fn apply_into(base: &[u8], changes: &[Change], capacity: usize, mut copy: impl FnMut(usize, &[u8])) -> EditResult<Option<usize>> {
     let size = apply_size(base, changes)?;
-    if output.len() < size {
+    if capacity < size {
         return Ok(None);
     }
     let (mut src, mut dst) = (0, 0);
     for change in changes {
         let prefix = &base[src..change.start];
-        output[dst..dst + prefix.len()].copy_from_slice(prefix);
+        copy(dst, prefix);
         dst += prefix.len();
         let replacement = &change.replacement;
-        output[dst..dst + replacement.len()].copy_from_slice(replacement);
+        copy(dst, replacement);
         dst += replacement.len();
         src = change.end;
     }
-    output[dst..size].copy_from_slice(&base[src..]);
+    copy(dst, &base[src..]);
     Ok(Some(size))
 }
 
