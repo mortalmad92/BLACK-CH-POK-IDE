@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T00:16:20Z",
+  "updated_at": "2026-12-18T00:17:27Z",
   "last_code_sha": "13239f30d765e396965cc6ccbc5dc356f3fb9867",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
@@ -6270,7 +6270,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify exact-head Dream online, dictionary compression and archive regressions; measure real token/KV savings, 8k–64k rollovers, restart and physical RAM/VRAM; expand trusted public metadata sources only with opt-in and bounded evidence.",
+      "next_action": "Verify exact-head Dream online, dictionary compression and archive regressions; measure real token/KV savings, 8k–64k rollovers, restart and physical RAM/VRAM; expand trusted public metadata sources only with opt-in and bounded evidence. Integrate CORE KNOWLEDGE vendor/runtime/private separation with existing NEUROMESH/RAG; verify token savings, offline first-run, stale revocation and atomic pack update/rollback.",
       "blocker": "Exact-head CI pending. Prior full Linux discovery passed 1941 tests (12 skipped); Windows native desktop smoke activation timed out. Physical GPU, owner Windows/Xlite and long-chat acceptance open.",
       "evidence_ids": [
         "local-transcript-c2b0d70",
@@ -6341,7 +6341,13 @@
         "blackchpok_ide/pcmm/repository.py",
         "blackchpok_ide/pcmm/store.py",
         "blackchpok_ide/settings_dialog.py",
-        "blackchpok_ide/tool_protocol.py"
+        "blackchpok_ide/tool_protocol.py",
+        "blackchpok_ide/knowledge_pack.py",
+        "blackchpok_ide/tool_specs.py",
+        "blackchpok_ide/tool_lazy.py",
+        "blackchpok_ide/ast_index.py",
+        "docs/MASTER_ROADMAP.md",
+        "AGENTS.md"
       ]
     },
     {
@@ -6881,7 +6887,7 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules.",
+      "next_action": "Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. Then extend existing knowledge_pack/tool_specs/LazyToolRouter with verified offline self-knowledge of all built-in tools/modules, language/backend metadata and bounded on-demand discovery; preserve active phase and Point Edit order.",
       "blocker": "Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
@@ -6956,7 +6962,13 @@
         "blackchpok_ide/power.py",
         "blackchpok_ide/settings_dialog.py",
         "blackchpok_ide/tool_protocol.py",
-        "tests/test_pcmm_durability.py"
+        "tests/test_pcmm_durability.py",
+        "blackchpok_ide/knowledge_pack.py",
+        "blackchpok_ide/tool_specs.py",
+        "blackchpok_ide/tool_lazy.py",
+        "blackchpok_ide/ast_index.py",
+        "docs/MASTER_ROADMAP.md",
+        "AGENTS.md"
       ]
     },
     {
@@ -7363,7 +7375,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "13239f30d765e396965cc6ccbc5dc356f3fb9867",
+    "expected_ref": "51616f42923af06e87b3a9368fdf90864a158f72",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
