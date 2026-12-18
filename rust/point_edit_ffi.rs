@@ -3,6 +3,8 @@
 #[path = "point_edit.rs"]
 mod point_edit;
 pub use point_edit::*;
+#[path = "png_filter.rs"]
+mod png_filter;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -84,6 +86,13 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
                 change(&mut out, c);
             }
         }
+        6 => {
+            let channels = r.take(1)?[0] as usize;
+            let filter = r.take(1)?[0];
+            let previous = r.take(base.len())?;
+            r.done()?;
+            out = png_filter::unfilter(base, previous, channels, filter)?;
+        }
         _ => return Err("Unknown Point Edit operation"),
     }
     if out.len() >= MAX_OUTPUT {
@@ -130,6 +139,9 @@ fn dispatch_into(op: u32, base: &[u8], payload: &[u8], capacity: usize, mut copy
         }
     }
 }
+
+#[no_mangle]
+pub extern "C" fn chpok_png_filter_abi() -> u32 { 1 }
 
 #[no_mangle]
 pub extern "C" fn chpok_point_edit_abi() -> u32 {

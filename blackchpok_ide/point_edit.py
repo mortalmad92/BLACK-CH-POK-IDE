@@ -433,3 +433,29 @@ def apply_changes(base, changes):
     if len(response) != size:
         raise RuntimeError("Native edit size mismatch")
     return text_bytes(response)
+
+
+def native_png_row(line, previous, channels, filter_type):
+    """Optional scanline accelerator from the explicitly selected local DLL.
+
+    No new discovery/loading. Older ABI builds or oversized/malformed rows
+    retain the existing Python route. A real native failure is not hidden.
+    """
+    candidate = _rust_candidate
+    if candidate is None or len(line) > MAX_FILE or len(line) != len(previous):
+        return None
+    if channels not in (3, 4) or filter_type not in (1, 2, 3, 4) or len(line) % channels:
+        return None
+    import ctypes
+    version = getattr(candidate[0], "chpok_png_filter_abi", None)
+    if version is None:
+        return None
+    version.argtypes = []
+    version.restype = ctypes.c_uint32
+    if version() != 1:
+        return None
+    result = _native_call(candidate, 6, bytes(line), bytes([channels, filter_type]) + bytes(previous),
+                          max(128, len(line) + 1))
+    if len(result) != len(line):
+        raise RuntimeError("Invalid Rust PNG scanline length")
+    return bytearray(result)
