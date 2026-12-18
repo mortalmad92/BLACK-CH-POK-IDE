@@ -284,7 +284,7 @@ fn apply_size(base: &[u8], changes: &[Change]) -> EditResult<usize> {
 pub fn apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
     let size = apply_size(base, changes)?;
     let mut result = Vec::with_capacity(size);
-    cursor = 0;
+    let mut cursor = 0;
     for change in changes {
         result.extend_from_slice(&base[cursor..change.start]);
         result.extend_from_slice(&change.replacement);
