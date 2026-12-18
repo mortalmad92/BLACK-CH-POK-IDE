@@ -67,7 +67,8 @@ def public_part(manifest, path, raw, snippet):
 
 class PeerTicket(queue.Queue):
     """A bounded, part-specific result channel. Cancellation never waits on HTTP."""
-    def __init__(self):
+    def __init__(self, *, retain_late=False):
+        self.retain_late = retain_late
         # Bounded by the registry's maximum 32 providers x 128 models.
         # No result is dropped just because more than three models respond.
         super().__init__(maxsize=32 * 128 + 128 + 1)
@@ -78,17 +79,45 @@ class PeerTicket(queue.Queue):
         self.cancelled.set()
 
 
+class LatePeerCache:
+    """Bounded in-process, exact-source alternatives; never acceptance evidence."""
+    def __init__(self):
+        from collections import OrderedDict
+        self.entries = OrderedDict()
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def key(path, raw, snippet):
+        return (path, hashlib.sha256(raw).hexdigest(),
+                hashlib.sha256(snippet.encode("utf8")).hexdigest())
+
+    def remember(self, key, draft):
+        with self.lock:
+            rows = self.entries.setdefault(key, [])
+            if not any(row["code"] == draft["code"] for row in rows):
+                rows.append(dict(draft))
+                del rows[:-8]
+            self.entries.move_to_end(key)
+            while len(self.entries) > 64:
+                self.entries.popitem(last=False)
+
+    def take(self, key):
+        with self.lock:
+            return self.entries.pop(key, [])
+
+
 class CloudMigrationMesh:
     """One part-specific cloud job across all eligible models, with bounded parallelism.
 
     Public-source provenance is checked before dispatch. No user files, tools,
     local runtime state, or unverified local source is sent to any provider.
     """
-    def __init__(self, root, settings, enabled, *, pool=None, transport=None, health_state=None):
+    def __init__(self, root, settings, enabled, *, pool=None, transport=None, health_state=None, late_cache=None):
         manifest = json.loads((Path(root) / "docs" / "rust_public_sources.json").read_text(encoding="utf8"))
         self.manifest = manifest["blobs"]
         self.settings = settings
         self.enabled = enabled
+        self.late_cache = late_cache if late_cache is not None else LatePeerCache()
         self.transport = transport or web_ai._dream_http
         self.gemini_transport = transport
         self.gemini_prefer_lite = False
@@ -129,15 +158,19 @@ class CloudMigrationMesh:
             scans = 0
         queries = getattr(self.pool, "discovery_queries", 0)
         successes = getattr(self.pool, "discovery_successes", 0)
+        pending = getattr(self.pool, "pending_providers", {})
+        pending = pending if isinstance(pending, dict) else {}
+        reasons = getattr(self.pool, "admission_reasons", {})
+        reasons = reasons if isinstance(reasons, dict) else {}
         event("discovery", "catalog_received", eligible_models=len(current),
               candidates=len(self.pool.candidates), scans=scans,
               search_queries=queries if type(queries) is int else 0,
               search_successes=successes if type(successes) is int else 0,
-              admission_pending=len(self.pool.pending_providers),
+              admission_pending=len(pending),
               admission_backoff=sum(self.pool.clock() < self.pool.admission_retry.get(row, 0)
-                                    for row in self.pool.pending_providers.values()))
-        for key, reason in getattr(self.pool, "admission_reasons", {}).items():
-            if key in self.pool.pending_providers:
+                                    for row in pending.values()))
+        for key, reason in reasons.items():
+            if key in pending:
                 event("discovery", "discovery_candidate", model=safe_label(key), reason=safe_label(reason))
         if scans > getattr(self, "last_discovery_scan", 0):
             self.last_discovery_scan = scans
@@ -448,10 +481,15 @@ class CloudMigrationMesh:
             return None
         # An old slow API must not exclude unrelated healthy providers.
         self.peer_workers = [worker for worker in self.peer_workers if worker.is_alive()]
+        cache_key = self.late_cache.key(path, raw, snippet)
+        result = PeerTicket(retain_late=True)
+        for draft in self.late_cache.take(cache_key):
+            result.put_nowait(draft)
         if len(self.peer_workers) >= 4:
             event("local", "peer_skipped", file=safe_label(path), reason="peer-capacity-busy")
-            return None
-        result = PeerTicket()
+            result.put_nowait(None)
+            result.finished.set()
+            return result
         self.cursor += 1
 
         def run():
@@ -507,7 +545,9 @@ class CloudMigrationMesh:
                             try:
                                 code, actual = self._call(route, prompt, stop, requested=model, catalog=catalog)
                                 if not stop():
-                                    result.put_nowait({"provider": route, "model": actual, "code": code})
+                                    draft = {"provider": route, "model": actual, "code": code}
+                                    self.late_cache.remember(cache_key, draft)
+                                    result.put_nowait(draft)
                             except Exception as exc:
                                 if not stop():
                                     # Model-specific failures already enter the model quarantine.

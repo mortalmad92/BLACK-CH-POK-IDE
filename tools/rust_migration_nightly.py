@@ -86,6 +86,8 @@ def stopped():
     return False
 LOAD_TIMEOUT = 240
 DRAFT_TIMEOUT = 660
+FIRST_OUTPUT_TIMEOUT = 180
+OUTPUT_IDLE_TIMEOUT = 120
 
 
 def git(*args):
@@ -873,12 +875,17 @@ class LocalDrafts:
         last_update = 0.0
         def progress(piece):
             nonlocal chars, fragments, last_update
+            if not piece:
+                return
             chars += len(piece)
             fragments += 1
             now = time.monotonic()
             if not last_update or now - last_update >= 10:
                 event("local", "generation_progress", chars=chars, fragments=fragments,
                       seconds=round(now-started, 2))
+                sink = getattr(self, "progress_sink", None)
+                if sink is not None:
+                    sink(chars)
                 last_update = now
         event("local", "generation_started", model=safe_label(self.model), source_chars=len(snippet),
               file=safe_label(path), purpose="point_repair" if point_repair else ("translation" if not formula else "formula"))
@@ -912,6 +919,7 @@ def _model_worker(connection, model, formula_mode=False, preferred_gpu_layers=No
     local = LocalDrafts(model)
     local.formula_mode = formula_mode
     local.preferred_gpu_layers = preferred_gpu_layers
+    local.progress_sink = lambda chars: connection.send(("progress", chars))
     try:
         local.start()
         connection.send(("ready", local.preferred_gpu_layers))
@@ -945,25 +953,39 @@ class WatchedDrafts:
         self.connection = None
         self.preferred_gpu_layers = None
 
-    def _receive(self, seconds):
+    def _receive(self, seconds, *, generation=False):
         started = time.monotonic()
         until = started + max(0, seconds)
+        idle_until = started + FIRST_OUTPUT_TIMEOUT if generation else until
         next_notice = started + 30
-        while not stopped() and time.monotonic() < until:
-            if self.connection.poll(min(0.5, max(0, until - time.monotonic()))):
+        last_chars = 0
+        reason = "hard-deadline"
+        while not stopped():
+            now = time.monotonic()
+            if now >= min(until, idle_until):
+                reason = ("first-output-stall" if not last_chars else "output-stall") if idle_until < until else "hard-deadline"
                 break
+            if self.connection.poll(min(0.5, max(0, min(until, idle_until) - now))):
+                status, payload = self.connection.recv()
+                if generation and status == "progress":
+                    if type(payload) is int and payload > last_chars:
+                        last_chars = payload
+                        idle_until = time.monotonic() + OUTPUT_IDLE_TIMEOUT
+                    continue
+                if status == "error":
+                    raise RuntimeError(payload)
+                return status, payload
+            if self.process is not None and not self.process.is_alive():
+                raise EOFError("local model worker exited without a response")
             now = time.monotonic()
             if now >= next_notice:
                 event("local", "watchdog_wait", elapsed_seconds=round(now-started),
-                      remaining_seconds=max(0, round(until-now)), worker_alive=bool(self.process and self.process.is_alive()))
+                      remaining_seconds=max(0, round(min(until, idle_until)-now)),
+                      worker_alive=bool(self.process and self.process.is_alive()))
                 next_notice = now + 30
-        else:
-            event("local", "watchdog_stop" if stopped() else "watchdog_timeout", elapsed_seconds=round(time.monotonic()-started))
-            raise TimeoutError("migration stopped or local model watchdog expired")
-        status, payload = self.connection.recv()
-        if status == "error":
-            raise RuntimeError(payload)
-        return status, payload
+        event("local", "watchdog_stop" if stopped() else "watchdog_timeout",
+              elapsed_seconds=round(time.monotonic()-started), reason=reason)
+        raise TimeoutError("migration stopped or local model watchdog expired: " + reason)
 
     def start(self, deadline):
         if self.process is not None and self.process.is_alive():
@@ -992,7 +1014,7 @@ class WatchedDrafts:
         if seconds <= 0:
             raise TimeoutError("nightly budget reached")
         self.connection.send((path, name, snippet, seconds))
-        status, result = self._receive(seconds)
+        status, result = self._receive(seconds, generation=True)
         if status != "ok":
             raise RuntimeError("unexpected local model response")
         return result
@@ -1560,14 +1582,17 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                     cleaned, defects, policy = draft_review(snippet, draft)
                     scored.append((point_candidate_rank(snippet, cleaned, defects),
                                    producer, draft, cleaned, defects, policy))
-                _, producer, body, code, findings, reviewer = min(scored, key=lambda row: row[0])
+                local_row = next((row for row in scored if row[1] == "local"), None)
+                winner = (local_row if local_row is not None and not local_row[4]
+                          else min(scored, key=lambda row: (row[0], row[1] != "local")))
+                _, producer, body, code, findings, reviewer = winner
                 finish = "stop"
                 item["producer"] = producer
                 attempt["producer"] = producer
                 attempt["candidates"] = [{"producer": row[1], "findings": row[4]} for row in scored]
                 for row in scored:
                     event(row[1], "candidate_triaged", file=item["path"], attempt=sequence,
-                          findings=row[4], selected=row[1] == producer)
+                          findings=row[4], selected=row is winner)
                 if len(scored) > 1:
                     print(f"[Mesh] {item['path']}: selected {producer} ({len(findings)} findings)", flush=True)
                 old_rank = None
@@ -1640,11 +1665,12 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
         item["ai_status"] = "failed" if duplicate_exhausted or len(attempts) == MAX_ATTEMPTS else "time_budget_reached"
         checkpoint()
     finally:
-        # A finished/exhausted/interrupted part relinquishes its peer job.
-        # In-flight HTTP may finish later; it cannot block or enter another part.
+        # Live peers may finish independently and retain exact-source alternatives.
+        # Manual tickets keep their original cancellation contract.
         from blackchpok_ide.migration_mesh import PeerTicket
         if isinstance(ticket, PeerTicket):
-            ticket.cancel()
+            if stopped() or time.monotonic() >= deadline or not ticket.retain_late:
+                ticket.cancel()
 
 
 def keep_awake():
@@ -1694,6 +1720,16 @@ def queue_has_unfinished_work(report):
                or item.get("compile_receipt", {}).get("state") != "compiled"
                or item.get("functional_receipt", {}).get("state") == "failed"
                for item in items)
+
+
+def interleave_migration_work(repairs, pending):
+    """Prioritize repair without starving new modules in a long error queue."""
+    from itertools import zip_longest
+    for repair, new in zip_longest(repairs, pending):
+        if repair is not None:
+            yield "repair", repair
+        if new is not None:
+            yield "translate", new
 
 
 def _run_pass(args, rev, deadline):
@@ -1895,40 +1931,41 @@ def _run_pass(args, rev, deadline):
                     if not hasattr(args, "_mesh_health_state"):
                         from threading import RLock
                         args._mesh_health_state = ({}, {}, RLock())
+                    if not hasattr(args, "_mesh_late_state"):
+                        from blackchpok_ide.migration_mesh import LatePeerCache
+                        args._mesh_late_state = LatePeerCache()
                     mesh = CloudMigrationMesh(ROOT, Settings.load().cloud, enabled,
-                                              health_state=args._mesh_health_state)
+                                              health_state=args._mesh_health_state,
+                                              late_cache=args._mesh_late_state)
                     if not getattr(args, "_mesh_probed", False):
                         mesh.probe_all(lambda: stopped() or time.monotonic() >= deadline)
                         args._mesh_probed = True
                 except Exception:
                     print("[Migration] Cloud mesh unavailable; continuing locally.", flush=True)
-            for item, folder, snippet in compiler_pending:
+            for kind, (item, folder, snippet) in interleave_migration_work(compiler_pending, pending):
                 if stopped() or time.monotonic() >= deadline:
                     break
                 try:
                     raw = git("show", f"{rev}:{item['path']}") if mesh is not None else None
-                    repair_compiler_failure(local, item, folder, snippet, deadline, checkpoint, sweep,
-                                            mesh=mesh, raw=raw)
-                except (OSError, ValueError, KeyError) as exc:
-                    item["compiler_repair_result"] = type(exc).__name__
-                    checkpoint()
-            for item, folder, snippet in pending:
-                if stopped() or time.monotonic() >= deadline:
-                    break
-                try:
-                    raw = git("show", f"{rev}:{item['path']}") if mesh is not None else None
-                    translate_module(local, item, folder, snippet, deadline, checkpoint, mesh=mesh, raw=raw)
-                    if args.continuous:
-                        repair_compiler_failure(local, item, folder, snippet, deadline, checkpoint, sweep,
-                                                mesh=mesh, raw=raw)
+                    if kind == "repair":
+                        repair_compiler_failure(local, item, folder, snippet, deadline, checkpoint,
+                                                sweep, mesh=mesh, raw=raw)
+                    else:
+                        translate_module(local, item, folder, snippet, deadline, checkpoint, mesh=mesh, raw=raw)
+                        if args.continuous:
+                            repair_compiler_failure(local, item, folder, snippet, deadline, checkpoint,
+                                                    sweep, mesh=mesh, raw=raw)
                 except (ValueError, OSError, KeyError) as exc:
-                    item["ai_status"] = "failed"
-                    item["reason"] = type(exc).__name__
+                    if kind == "repair":
+                        item["compiler_repair_result"] = type(exc).__name__
+                    else:
+                        item["ai_status"] = "failed"
+                        item["reason"] = type(exc).__name__
                     checkpoint()
                 if item.get("ai_status") in ("review_only", "failed"):
                     item["sweep_seen"] = sweep
                     checkpoint()
-                print(f"[Migration] AI {item['path']} -> {item.get('ai_status', 'interrupted')}", flush=True)
+                print(f"[Migration] {kind} {item['path']} -> {item.get('ai_status', 'interrupted')}", flush=True)
         report["state"] = "interrupted" if stopped() else ("time_budget_reached" if time.monotonic() >= deadline else "finished")
         if report["state"] == "finished" and any(
                 item.get("ai_status") == "failed" or

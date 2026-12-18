@@ -790,3 +790,17 @@ class IndependentDiscoveryDispatchTests(unittest.TestCase):
             finally:
                 release.set()
                 mesh.discovery_worker.join(5)
+
+
+class LatePeerCacheTests(unittest.TestCase):
+    def test_late_candidate_is_scoped_to_exact_source_and_part(self):
+        from blackchpok_ide.migration_mesh import LatePeerCache
+        cache = LatePeerCache()
+        key = cache.key("f.py", b"def f(): return 1", "def f(): return 1")
+        draft = {"provider": "kilo", "model": "fixture", "code": "fn f() -> i32 { 1 }"}
+        cache.remember(key, draft)
+        cache.remember(key, draft)
+        self.assertEqual(cache.take(cache.key("f.py", b"def f(): return 2", "def f(): return 1")), [])
+        self.assertEqual(cache.take(cache.key("f.py", b"def f(): return 1", "return 1")), [])
+        self.assertEqual(cache.take(key), [draft])
+        self.assertEqual(cache.take(key), [])

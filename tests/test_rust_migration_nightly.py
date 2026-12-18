@@ -1162,3 +1162,51 @@ class MigrationContextTests(unittest.TestCase):
             text, stats = context.collect({"path": "a.py"}, "def f(): return 1")
             self.assertIn("E0308", text)
             self.assertEqual(stats["context_memory_hits"], 1)
+
+
+class LocalPriorityRecoveryTests(unittest.TestCase):
+    def test_repair_queue_interleaves_new_modules(self):
+        self.assertEqual(list(nightly.interleave_migration_work([1, 2, 3], [4, 5])),
+                         [("repair", 1), ("translate", 4), ("repair", 2),
+                          ("translate", 5), ("repair", 3)])
+
+    def test_clean_local_candidate_has_priority(self):
+        import queue
+        ticket = queue.Queue()
+        ticket.put({"provider": "Gemini", "model": "fixture", "code": "fn f() -> i32 { 2 }"})
+        local = Mock()
+        local.draft.return_value = ("fn f() -> i32 { 1 }", "stop")
+        with tempfile.TemporaryDirectory() as tmp:
+            item = {"path": "fixture.py", "function": "f"}
+            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+                                     float("inf"), lambda: None, ticket=ticket)
+            self.assertEqual(item["producer"], "local")
+
+    def test_watchdog_detects_no_first_output(self):
+        local = nightly.WatchedDrafts("fixture")
+        local.connection = Mock()
+        clock = [0.0]
+        def poll(seconds):
+            clock[0] += seconds
+            return False
+        local.connection.poll.side_effect = poll
+        with patch.object(nightly.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(nightly, "stopped", return_value=False), patch.object(nightly, "event"):
+            with self.assertRaisesRegex(TimeoutError, "first-output-stall"):
+                local._receive(660, generation=True)
+        self.assertEqual(clock[0], nightly.FIRST_OUTPUT_TIMEOUT)
+
+    def test_watchdog_progress_extends_idle_deadline(self):
+        local = nightly.WatchedDrafts("fixture")
+        local.connection = Mock()
+        clock = [0.0]
+        messages = [(100, ("progress", 10)), (200, ("progress", 20)),
+                    (250, ("ok", ("code", "stop")))]
+        def poll(seconds):
+            clock[0] += seconds
+            return bool(messages and clock[0] >= messages[0][0])
+        local.connection.poll.side_effect = poll
+        local.connection.recv.side_effect = lambda: messages.pop(0)[1]
+        with patch.object(nightly.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(nightly, "stopped", return_value=False), patch.object(nightly, "event"):
+            self.assertEqual(local._receive(660, generation=True), ("ok", ("code", "stop")))
