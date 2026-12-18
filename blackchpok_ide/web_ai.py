@@ -521,6 +521,62 @@ class DreamApiError(ValueError):
         self.retry_after = retry_after
 
 
+def connection_recovery(reason, *, catalog=False):
+    """Return a fixed safe action, minimum retry seconds, and scope.
+
+    Provider error bodies are never interpreted as instructions.
+    """
+    if reason in ("HTTP 401", "HTTP 403", "HTTP 407", "Credential destination refused"):
+        return "authorization", 900, "endpoint"
+    if reason == "HTTP 402":
+        return "free_access", 1800, "endpoint"
+    if reason == "HTTP 429":
+        return "quota", 120, "endpoint"
+    if reason in ("HTTP 404", "HTTP 410", "HTTP 405"):
+        return "catalog", 300 if catalog else 0, "endpoint" if catalog else "model"
+    if reason in ("HTTP 400", "HTTP 406", "HTTP 415", "HTTP 422", "HTTP 501"):
+        return "format", 120 if catalog else 0, "endpoint" if catalog else "model"
+    if reason in ("gaierror", "DNS resolution failed"):
+        return "dns", 120, "endpoint"
+    if reason in ("TLS certificate rejected", "TLS handshake failed", "SSLCertVerificationError", "SSLError"):
+        return "tls", 900, "endpoint"
+    if reason in ("Non-public network target", "Network request not admitted", "Guardian rejected consultation"):
+        return "security", 1800, "endpoint"
+    if reason in ("network timeout", "TimeoutError", "Connection unavailable",
+                  "ConnectionError", "ConnectionResetError", "ConnectionRefusedError",
+                  "HTTP 408", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"):
+        return "reconnect", 15, "endpoint"
+    if reason in ("Invalid model catalog", "No free text models", "No anonymous text models"):
+        return "catalog", 300, "endpoint"
+    if reason in ("Empty peer text", "Incomplete peer draft", "Incomplete or unexpected peer draft",
+                  "Peer draft not admitted", "Peer attempted tool dispatch"):
+        return "model", 0, "model"
+    return "recheck", 60, "endpoint"
+
+
+def connection_reason(exc):
+    import socket
+    import ssl
+    if isinstance(exc, socket.gaierror):
+        return "DNS resolution failed"
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return "TLS certificate rejected"
+    if isinstance(exc, ssl.SSLError):
+        return "TLS handshake failed"
+    if isinstance(exc, TimeoutError):
+        return "network timeout"
+    if isinstance(exc, DreamApiError):
+        reason = str(exc)
+        if re.fullmatch(r"HTTP [1-5][0-9]{2}", reason) or reason in (
+                "DNS resolution failed", "TLS certificate rejected", "TLS handshake failed",
+                "Connection unavailable", "Non-public network target", "Network request not admitted",
+                "Credential destination refused", "Guardian rejected consultation",
+                "Invalid model catalog", "No free text models", "No anonymous text models",
+                "Response unavailable", "Synthetic review probe refused", "Free completion probe refused"):
+            return reason
+    return type(exc).__name__
+
+
 def _migration_stream(response, gemini, sample, should_stop, deadline):
     """Reassemble bounded text-only SSE into the existing validated response shape."""
     import json
@@ -614,7 +670,10 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
         r"/v1beta/models/gemini-[A-Za-z0-9._-]{1,100}:generateContent", path))
     if gemini_key and (host != "generativelanguage.googleapis.com" or not (gemini_catalog or gemini_generation)):
         raise DreamApiError("Credential destination refused")
-    addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    try:
+        addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise DreamApiError("DNS resolution failed") from exc
     def public(row):
         ip = ipaddress.ip_address(row[4][0])
         return ip.is_global and not ip.is_multicast and not ip.is_reserved
@@ -638,7 +697,11 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
                 except OSError as exc:
                     raw.close()
                     last = exc
-            raise DreamApiError("Connection unavailable") from last
+            reason = connection_reason(last)
+            if reason not in ("TLS certificate rejected", "TLS handshake failed", "network timeout"):
+                reason = "Connection unavailable"
+            # A later attempt resolves DNS again; never disable TLS verification.
+            raise DreamApiError(reason) from last
 
     # Only fixed anonymous search paths and public GitHub README paths
     # may return text. Provider calls remain JSON; no redirects or credentials.
@@ -683,7 +746,7 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
                      headers=headers)
         with conn.getresponse() as response:
             if response.status != 200:
-                if streaming and response.status in (400, 404, 406, 415, 422, 501):
+                if streaming and response.status in (400, 404, 405, 406, 415, 422, 501):
                     # Revert on the next independent job. Never resend or bypass backoff.
                     _json_only_until[stream_route] = time.monotonic() + 1800
                 retry = 0
@@ -1095,12 +1158,10 @@ class DreamApiPool:
                     self.admission_proofs.pop(key, None)
                     self.recheck_at.pop(key, None)
                     self.model_catalogs.pop(key, None)
-                    self.protected_retry[key] = self.clock() + max(120, getattr(exc, "retry_after", 0))
-                    reason = str(exc)
-                    self.protected_reasons[key] = reason if reason in (
-                        "No anonymous text models", "Synthetic review probe refused", "Invalid model catalog", "Response unavailable",
-                        "Non-public network target", "Connection unavailable") or re.fullmatch(
-                            r"HTTP [1-5][0-9]{2}", reason) else type(exc).__name__
+                    reason = connection_reason(exc)
+                    _, delay, _ = connection_recovery(reason, catalog=not self.protected_checks.get(key, {}).get("catalog_ok"))
+                    self.protected_retry[key] = self.clock() + max(120, delay, getattr(exc, "retry_after", 0))
+                    self.protected_reasons[key] = reason
                     self._notify_discovery()
         # Never evict live Retry-After fences to make room for new endpoints.
         for key, until in list(self.protected_retry.items()):
@@ -1501,13 +1562,10 @@ class DreamApiPool:
                                 self.admission_proofs.pop(key, None)
                                 self.recheck_at.pop(key, None)
                                 self.model_catalogs.pop(key, None)
-                            self.admission_retry[row] = self.clock() + max(60, getattr(exc, "retry_after", 0))
-                            reason = str(exc)
-                            self.admission_reasons[key] = (reason if isinstance(exc, DreamApiError) and
-                                (reason in ("No free text models", "Free completion probe refused",
-                                            "Invalid model catalog", "Non-public network target",
-                                            "Connection unavailable") or re.fullmatch(r"HTTP [1-5][0-9]{2}", reason))
-                                else type(exc).__name__)
+                            reason = connection_reason(exc)
+                            _, delay, _ = connection_recovery(reason, catalog=True)
+                            self.admission_retry[row] = self.clock() + max(60, delay, getattr(exc, "retry_after", 0))
+                            self.admission_reasons[key] = reason
                             self._notify_discovery()
         if self.probe_unknown and not should_stop():
             if self.migration_reviews:
@@ -1580,7 +1638,8 @@ class DreamApiPool:
     def _failed(self, key, exc):
         state = self.health.get(key, {})
         failures = min(16, state.get("failures", 0) + 1)
-        retry = max(getattr(exc, "retry_after", 0), min(3600, 30 * 2 ** failures))
+        _, delay, _ = connection_recovery(connection_reason(exc))
+        retry = max(delay, getattr(exc, "retry_after", 0), min(3600, 30 * 2 ** failures))
         self.health[key] = {"failures": failures, "retry": self.clock() + retry,
                             "last": "offline", "models": 0}
 

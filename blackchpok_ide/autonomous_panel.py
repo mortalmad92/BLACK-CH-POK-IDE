@@ -581,6 +581,10 @@ class MigrationModels(tk.Frame):
             status, reason = api_permission_status(snapshot, name, getattr(self, "_api_online", False), allowed)
             if not self.api_show_all.get() and status != "ready":
                 continue
+            if reason and reason != "unknown":
+                from .web_ai import connection_recovery
+                action, _, _ = connection_recovery(reason, catalog=entry["access"] == "pending")
+                reason += " · " + i18n.tr("rust.api_recovery_" + action)
             count = entry.get("model_count")
             if count is None:
                 count = snapshot.get("rows", {}).get(name, {}).get("eligible_models", "—")

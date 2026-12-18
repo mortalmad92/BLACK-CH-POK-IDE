@@ -1734,3 +1734,30 @@ class DiscoveryQuarantineProjectionTests(unittest.TestCase):
         self.assertEqual(monitor.snapshot()["providers"][name]["access"], "pending")
         inventory("review", "protected", verified_at=time.time())
         self.assertEqual(monitor.snapshot()["providers"][name]["access"], "translation")
+
+
+class ConnectionRecoveryPolicyTests(unittest.TestCase):
+    def test_network_failure_actions_and_scopes(self):
+        import socket
+        import ssl
+        from blackchpok_ide.web_ai import connection_recovery, connection_reason
+        self.assertEqual(connection_recovery("HTTP 404"), ("catalog", 0, "model"))
+        self.assertEqual(connection_recovery("HTTP 404", catalog=True), ("catalog", 300, "endpoint"))
+        self.assertEqual(connection_recovery("HTTP 429")[0], "quota")
+        self.assertEqual(connection_recovery("HTTP 401")[0], "authorization")
+        self.assertEqual(connection_recovery("HTTP 402")[0], "free_access")
+        self.assertEqual(connection_recovery("Non-public network target")[0], "security")
+        self.assertEqual(connection_reason(socket.gaierror()), "DNS resolution failed")
+        self.assertEqual(connection_reason(ssl.SSLCertVerificationError()), "TLS certificate rejected")
+
+    def test_catalog_errors_invalidate_only_affected_route(self):
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh
+        from blackchpok_ide.web_ai import DreamApiError
+        mesh = CloudMigrationMesh.__new__(CloudMigrationMesh)
+        mesh.cooldown = {}
+        mesh.catalog_cache = {"a": ("old",), "b": ("other",)}
+        mesh._provider_failure("a", DreamApiError("HTTP 404"))
+        self.assertNotIn("a", mesh.catalog_cache)
+        self.assertIn("b", mesh.catalog_cache)
+        mesh._provider_failure("b", DreamApiError("HTTP 429", retry_after=300))
+        self.assertGreaterEqual(mesh.cooldown["b"], time.monotonic() + 299)

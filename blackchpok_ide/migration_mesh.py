@@ -25,8 +25,9 @@ SENSITIVE_PATH = re.compile(r"(?:secret|credential|wallet|keyring|guardian|keyst
 
 def diagnostic_reason(exc):
     """Allowlisted diagnostics only: no response body, credentials or URLs."""
-    if isinstance(exc, TimeoutError):
-        return "network timeout"
+    network_reason = web_ai.connection_reason(exc)
+    if network_reason in ("network timeout", "DNS resolution failed", "TLS certificate rejected", "TLS handshake failed"):
+        return network_reason
     if isinstance(exc, web_ai.DreamApiError):
         msg = str(exc)
         if re.fullmatch(r"HTTP [1-5][0-9]{2}", msg):
@@ -504,20 +505,13 @@ class CloudMigrationMesh:
                 state["seconds"] = 0.75 * state.get("seconds", seconds) + 0.25 * seconds
             self._health_event(route, model)
 
-    def _provider_failure(self, route, exc):
-        # A bad completion does not block other healthy models at this API.
-        # Rate-limit, authentication, and server errors apply to the route.
+    def _provider_failure(self, route, exc, *, catalog=False):
         reason = diagnostic_reason(exc)
-        if reason in ("Empty peer text", "Incomplete peer draft",
-                      "Incomplete or unexpected peer draft", "Peer draft not admitted",
-                      "Peer attempted tool dispatch", "HTTP 404"):
-            delay = 0
-        elif reason == "network timeout":
-            delay = 15
-        else:
-            delay = 60
+        action, delay, _ = web_ai.connection_recovery(reason, catalog=catalog)
         delay = max(delay, getattr(exc, "retry_after", 0))
         with getattr(self, "health_lock", nullcontext()):
+            if action in ("catalog", "format", "authorization", "free_access", "security", "tls"):
+                getattr(self, "catalog_cache", {}).pop(route, None)
             self.cooldown[route] = max(self.cooldown.get(route, 0), time.monotonic() + delay)
 
     def _gemini_timeout(self, model):
@@ -830,7 +824,7 @@ class CloudMigrationMesh:
                         catalog = tuple(self._available_models(route, stop))
                     except Exception as exc:
                         if not stop():
-                            self._provider_failure(route, exc)
+                            self._provider_failure(route, exc, catalog=True)
                             event(route, "request_failed", purpose="catalog", reason=diagnostic_reason(exc))
                         return
                     eligible = self._all_eligible(route, catalog)
@@ -878,8 +872,9 @@ class CloudMigrationMesh:
                             result.put_nowait(draft)
                     except Exception as exc:
                         if not route_stop():
-                            if diagnostic_reason(exc) in ("HTTP 401", "HTTP 403", "HTTP 429",
-                                    "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"):
+                            reason = diagnostic_reason(exc)
+                            action, _, scope = web_ai.connection_recovery(reason)
+                            if scope == "endpoint" or action in ("catalog", "format"):
                                 self._provider_failure(route, exc)
                             event(route, "request_failed", purpose="translation",
                                   model=safe_label(model), reason=diagnostic_reason(exc))
