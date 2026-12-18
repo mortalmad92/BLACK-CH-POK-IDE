@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T00:17:27Z",
-  "last_code_sha": "13239f30d765e396965cc6ccbc5dc356f3fb9867",
+  "updated_at": "2026-12-18T00:28:15Z",
+  "last_code_sha": "794a18b47e5af7ed33bcde65377e48a2faaaef48",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5031,6 +5031,32 @@
       "rust_puzzles": [
         "point-edit"
       ]
+    },
+    {
+      "id": "point-startup-smoke-terminal-794a18b",
+      "kind": "implementation",
+      "subject_sha": "794a18b47e5af7ed33bcde65377e48a2faaaef48",
+      "subject_tree_sha": "01b2e6d148482677eefcd85a15d00a73bef7f3cc",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/794a18b47e5af7ed33bcde65377e48a2faaaef48",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Existing post-lock background diagnostics and in-process GUI terminal display; no subprocess, compiler or network added to smoke checks.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:28:15Z",
+      "summary": "Six small Point Edit active-backend checks (five public operations plus invalid CRLF rejection), real count/time, explicit full-suite NOT RUN, TEST console logging and one current-session terminal snapshot per panel. Added two regression methods; latest diagnostics code not yet executed on physical PC or CI.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ]
     }
   ],
   "requirements": [
@@ -6983,8 +7009,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Point Edit: run targeted CI for 13239f3; remeasure all eight adapter workloads against owner acb924e observations. Preserve the measured line-edit gain, fix regressions in exact search/append/apply without weakening bounds or byte parity. Owner actual dev IDE startup is confirmed; verify real file edit caller, rollback, artifact trust, macOS and RSS in batched acceptance. Continue independent current-phase work without waiting for unrelated full CI; publish accepted packages against live main, no migration credit until active accepted replacement.",
-      "blocker": "Physical developer IDE startup and native public API confirmed. Owner benchmark has substantial line-edit gain but six workload regressions; new optimization unverified. macOS, actual file-edit caller, trusted packaging/default activation, RSS and main reconciliation still open; old rolling recipe stale after PR51 merge. No migration credit.",
+      "next_action": "Point Edit: run targeted CI for 13239f3; remeasure all eight adapter workloads against owner acb924e observations. Preserve the measured line-edit gain, fix regressions in exact search/append/apply without weakening bounds or byte parity. Owner actual dev IDE startup is confirmed; verify real file edit caller, rollback, artifact trust, macOS and RSS in batched acceptance. Continue independent current-phase work without waiting for unrelated full CI; publish accepted packages against live main, no migration credit until active accepted replacement. Verify the new post-lock startup smoke report in the owner's console and Terminal panel, including Python fallback and failure display; extend the existing diagnostics with future modules without full-suite startup overhead.",
+      "blocker": "Physical developer IDE startup and native public API confirmed. Owner benchmark has substantial line-edit gain but six workload regressions; new optimization unverified. macOS, actual file-edit caller, trusted packaging/default activation, RSS and main reconciliation still open; old rolling recipe stale after PR51 merge. No migration credit. New startup diagnostics and GUI output authored but not yet runtime verified.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -7003,7 +7029,8 @@
         "point-dev-ci-d325e3e",
         "point-owner-benchmark-acb924e",
         "point-owner-dev-launch-74a6296",
-        "point-copy-search-opt-13239f3"
+        "point-copy-search-opt-13239f3",
+        "point-startup-smoke-terminal-794a18b"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7026,7 +7053,9 @@
         "blackchpok_ide/cli_logger.py",
         "tests/test_runtime_logging.py",
         "rust/point_edit_ffi.rs",
-        "main.py"
+        "main.py",
+        "blackchpok_ide/self_diagnostics.py",
+        "blackchpok_ide/terminal.py"
       ]
     }
   ],
@@ -7375,7 +7404,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "51616f42923af06e87b3a9368fdf90864a158f72",
+    "expected_ref": "794a18b47e5af7ed33bcde65377e48a2faaaef48",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
