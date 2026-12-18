@@ -66,7 +66,9 @@ DRAFT_TIMEOUT = 660
 
 def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args],
-                                   timeout=30, stderr=subprocess.PIPE)
+                                   timeout=30, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                   env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1",
+                                            GCM_INTERACTIVE="never"))
 
 
 def atomic_json(path, value):
@@ -131,7 +133,8 @@ def compile_candidate(source):
         proc = subprocess.run(["rustc", "+1.85.1", "--edition=2021",
                                "--crate-type=lib", "--emit=metadata",
                                "-o", str(Path(tmp) / "candidate.rmeta"), str(path)],
-                              cwd=tmp, capture_output=True, text=True,
+                              cwd=tmp, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              env=dict(os.environ, RUSTUP_AUTO_INSTALL="0"),
                               encoding="utf-8", errors="replace", timeout=120)
         return proc.returncode == 0, (proc.stdout + proc.stderr)[-12000:]
 
@@ -165,6 +168,8 @@ class LocalDrafts:
             should_stop=lambda: time.monotonic() >= deadline)
         choice = response["choices"][0]
         body = choice["message"].get("content", "")
+        if choice["message"].get("tool_calls") or choice["message"].get("function_call"):
+            raise ValueError("tool requests are disabled for unattended migration")
         if not isinstance(body, str) or not body.strip():
             raise ValueError("empty local model draft")
         return body[:MAX_DRAFT], str(choice.get("finish_reason", "unknown"))
@@ -292,6 +297,11 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint):
             checkpoint()
             return
         except Exception as exc:
+            if stopped():
+                attempts.pop()
+                item["ai_status"] = "interrupted"
+                checkpoint()
+                return
             attempt["state"] = "failed"
             attempt["error"] = f"{type(exc).__name__}: {str(exc)[:500]}"
             item["ai_status"] = "retrying"
@@ -317,16 +327,37 @@ def keep_awake():
         print("[Migration] Could not inhibit sleep; keep the PC awake manually.", flush=True)
 
 
+def progress_root(args):
+    base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "BlackChpokMigration"
+    identity = json.dumps([os.path.normcase(str(ROOT.resolve())), None if args.no_ai else args.model])
+    return base / ("queue-" + hashlib.sha256(identity.encode()).hexdigest()[:20])
+
+
 def run_pass(args, rev, deadline):
+    if not args.continuous:
+        return _run_pass(args, rev, deadline)
+    # Reuse the OS descriptor lock only, scoped to migration data. A fresh
+    # session has its own stop/heartbeat, but resumes the same durable queue.
+    from blackchpok_ide.wallet_process_lock import wallet_process_lock, WalletProcessLockError
+    root = progress_root(args)
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        with wallet_process_lock(root / "worker.lock"):
+            return _run_pass(args, rev, deadline)
+    except WalletProcessLockError:
+        print("[Migration] Queue busy or unavailable; retrying automatically.", flush=True)
+        return 1
+
+
+def _run_pass(args, rev, deadline):
     # Each pass uses one immutable Git revision.
     
-    # Each invocation gets its own output directory; no existing result
-    # is overwritten, including after interruption.
+    # Bounded nightly invocations remain independent.
     base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "BlackChpokMigration"
     base.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    if args.stop_file and args.continuous:
-        out = args.stop_file.resolve().parent / "revisions" / rev
+    if args.continuous:
+        out = progress_root(args) / rev
         out.mkdir(parents=True, exist_ok=True)
     else:
         out = Path(tempfile.mkdtemp(prefix=f"{stamp}-{rev[:8]}-", dir=base))
@@ -420,6 +451,18 @@ def run_pass(args, rev, deadline):
     return 0 if report["state"] in ("finished", "completed_with_errors", "time_budget_reached", "interrupted") else 1
 
 
+def resolve_model(requested):
+    from blackchpok_ide.native.manager import ModelManager
+    manager = ModelManager()
+    # Only the CLI default can fall back. Never replace the user's IDE selection.
+    for key in ([requested] if requested is not None else
+                [DEFAULT_MODEL, "Qwen2.5-14B-Instruct-Q4_K_M"]):
+        entry = manager.get(key)
+        if entry and entry.complete and not entry.error and not entry.is_projector and not entry.is_embedding:
+            return key
+    return None
+
+
 def main(argv=None):
     global _STOP_FILE, _HEARTBEAT_FILE
     parser = argparse.ArgumentParser(description=__doc__)
@@ -427,7 +470,7 @@ def main(argv=None):
     parser.add_argument("--continuous", action="store_true", help="no time limit; wait for new local revisions")
     parser.add_argument("--stop-file", type=Path)
     parser.add_argument("--heartbeat-file", type=Path)
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--model")
     parser.add_argument("--no-ai", action="store_true")
     args = parser.parse_args(argv)
     if not args.continuous and not 0 < args.hours <= 24:
@@ -435,6 +478,13 @@ def main(argv=None):
     _STOP_FILE = args.stop_file.resolve() if args.stop_file else None
     _HEARTBEAT_FILE = args.heartbeat_file.resolve() if args.heartbeat_file else None
     os.chdir(ROOT)
+    if not args.no_ai:
+        model = resolve_model(args.model)
+        if not model:
+            print("[Migration] Local model unavailable. Queue preserved.", flush=True)
+            return 1
+        args.model = model
+        print(f"[Migration] Local model: {Path(model).name}", flush=True)
     keep_awake()
     deadline = float("inf") if args.continuous else time.monotonic() + args.hours * 3600
     previous = ""
