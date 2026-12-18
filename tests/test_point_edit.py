@@ -251,6 +251,38 @@ def write_rust_oracle(path):
     print(f"Python oracle cases: {len(rows)}")
 
 
+def check_png_migration(directory, reference=None):
+    """Exercise generated _paeth through read_png, including RGB and alpha stripping."""
+    import struct
+    import zlib
+    from pathlib import Path
+    from unittest.mock import patch
+    from blackchpok_ide import multiscale as png
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    results = []
+    for width, height in ((1, 1), (2, 3), (257, 19)):
+        for channels, kind in ((3, 2), (4, 6)):
+            stride = width * channels
+            raw = b"".join(b"\x04" + bytes((i * 137 + y * 73) % 256 for i in range(stride))
+                           for y in range(height))
+            header = struct.pack(">IIBBBBB", width, height, 8, kind, 0, 0, 0)
+            path = Path(directory) / "paeth.png"
+            path.write_bytes(png.PNG_SIGNATURE + chunk(b"IHDR", header)
+                             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+            with patch.object(pe, "_native_call", wraps=pe._native_call) as calls:
+                decoded = png.read_png(path)
+                if reference is None:
+                    calls.assert_not_called()
+                else:
+                    assert calls.call_count == 1 and calls.call_args.args[1] == 9
+                    assert decoded == reference[len(results)]
+            results.append(decoded)
+    return results
+
+
 def run_rust_adapter_checks(*, benchmark=False):
     """Run the same public API tests through the explicitly selected native ABI."""
     import contextlib
@@ -273,6 +305,7 @@ def run_rust_adapter_checks(*, benchmark=False):
     with tempfile.TemporaryDirectory() as directory:
         before, after = (Path(directory) / n for n in ("python.tsv", "rust.tsv"))
         write_rust_oracle(before)
+        png_reference = check_png_migration(directory)
         if benchmark:
             python_output = io.StringIO()
             with contextlib.redirect_stdout(python_output):
@@ -283,6 +316,8 @@ def run_rust_adapter_checks(*, benchmark=False):
         assert pe.runtime_backend() == "python"
         pe.enable_local_rust_candidate(digest)
         assert pe.runtime_backend() == "rust"
+        check_png_migration(directory, png_reference)
+        print(f"PNG Paeth public decoder differential cases via Rust frame ABI: {len(png_reference)}")
         print("Point Edit public API backend: Rust (explicit test process)")
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(PointEditTests)
         result = unittest.TextTestRunner(verbosity=2).run(suite)

@@ -4,8 +4,19 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - rust/point_edit.rs
-      - rust/point_edit_ffi.rs
+      - rust/*.rs
+      - tools/rust_migration*.py
+      - tools/audit_discovery.py
+      - tools/guardian_sandbox/**
+      - blackchpok_ide/*migration*.py
+      - blackchpok_ide/web_ai.py
+      - blackchpok_ide/guardian_sandbox.py
+      - blackchpok_ide/multiscale.py
+      - tests/test_rust_migration*.py
+      - tests/test_autonomous_continuous.py
+      - docs/free_ai_providers.json
+      - docs/rust_public_sources.json
+      - run_rust_migration.bat
       - Cargo.toml
       - Cargo.lock
       - blackchpok_ide/point_edit.py
@@ -15,8 +26,19 @@ on:
   push:
     branches: [STABLE, main]
     paths:
-      - rust/point_edit.rs
-      - rust/point_edit_ffi.rs
+      - rust/*.rs
+      - tools/rust_migration*.py
+      - tools/audit_discovery.py
+      - tools/guardian_sandbox/**
+      - blackchpok_ide/*migration*.py
+      - blackchpok_ide/web_ai.py
+      - blackchpok_ide/guardian_sandbox.py
+      - blackchpok_ide/multiscale.py
+      - tests/test_rust_migration*.py
+      - tests/test_autonomous_continuous.py
+      - docs/free_ai_providers.json
+      - docs/rust_public_sources.json
+      - run_rust_migration.bat
       - Cargo.toml
       - Cargo.lock
       - blackchpok_ide/point_edit.py
@@ -56,6 +78,13 @@ jobs:
           python-version: "3.12"
       - name: Verify pinned Python behavior
         run: python -m unittest discover -s tests -p test_point_edit.py -v
+      - name: Verify migration queue and generated Paeth source
+        shell: bash
+        run: |
+          python -m unittest discover -s tests -p 'test_rust_migration_engine.py'
+          python -m unittest discover -s tests -p 'test_rust_migration_nightly.py'
+          python -m unittest discover -s tests -p 'test_autonomous_continuous.py'
+          python tools/rust_migration_engine.py blackchpok_ide/multiscale.py --function _paeth --output rust/generated_paeth.rs --verify
       - name: Generate synthetic oracle
         run: python -c "import os, runpy; runpy.run_path('tests/test_point_edit.py')['write_rust_oracle'](os.environ['POINT_EDIT_FIXTURES'])"
       - name: Install pinned Rust toolchain
