@@ -968,6 +968,8 @@ def gemini_free_generate(settings, payload, *, should_stop=lambda: False, transp
         except DreamApiError as exc:
             # A removed model may be replaced by another admitted model. A 429
             # may be project-wide, so honor caller backoff instead of retrying.
+            if str(exc) in ("HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"):
+                on_timeout(model)
             if str(exc) != "HTTP 404" or model == models[-1]:
                 raise
 

@@ -365,3 +365,83 @@ class PointDiagnosticMonitorTests(unittest.TestCase):
         self.assertEqual(row["point_rejections"], 1)
         self.assertEqual(row["point_reason"], "invalid-json")
         self.assertEqual(row["reason"], "generation")
+
+
+class MigrationPeerReliabilityTests(unittest.TestCase):
+    def test_explicit_text_model_preferred_for_translation(self):
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh
+        mesh = CloudMigrationMesh.__new__(CloudMigrationMesh)
+        mesh.model_health = {}
+        mesh.cursor = 0
+        models = ["kilo-auto/free", "vendor/model-vl:free", "vendor/coder:free"]
+        self.assertEqual(mesh._choose_model("kilo", models), "vendor/coder:free")
+
+    def test_cancelled_request_is_not_watchdog_or_failure(self):
+        import time
+        from blackchpok_ide.migration_monitor import MigrationMonitor, display_state
+        monitor = MigrationMonitor(Path("unused"))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        for phase in ("request_started", "peer_skipped", "request_cancelled"):
+            monitor.ingest(dict(time=stamp, provider="kilo", phase=phase))
+        row = monitor.snapshot()["rows"]["kilo"]
+        self.assertEqual(row["failures"], 0)
+        self.assertEqual(row["peer_skips"], 1)
+        self.assertEqual(display_state(row, time.time()+300, True, "kilo")[0], "cancelled")
+
+    def test_native_progress_prefix_does_not_lose_probe_event(self):
+        import json
+        import time
+        from blackchpok_ide.migration_monitor import MigrationMonitor
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "log"
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            data = dict(time=stamp, provider="kilo", phase="response_received", chars=8,
+                        finish="stop", purpose="probe")
+            path.write_text("....[Model] " + json.dumps(data) + "\n", encoding="utf8")
+            monitor = MigrationMonitor(path)
+            monitor.poll()
+            self.assertEqual(monitor.snapshot()["rows"]["kilo"]["responses"], 1)
+
+    def test_gemini_503_rotates_next_request_without_resending(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.cloud_agents import gemini_free_key_fingerprint
+        from blackchpok_ide.web_ai import gemini_free_generate, DreamApiError
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh
+        cloud = SimpleNamespace(provider="gemini", api_key="test-key",
+                                gemini_free_key=gemini_free_key_fingerprint("test-key"))
+        catalog = {"models": [{"name": "models/" + name,
+                    "supportedGenerationMethods": ["generateContent"]}
+                    for name in ("gemini-3.8-flash", "gemini-3.5-flash-lite")]}
+        mesh = CloudMigrationMesh.__new__(CloudMigrationMesh)
+        mesh.gemini_prefer_lite = False
+        send = Mock(side_effect=[catalog, DreamApiError("HTTP 503")])
+        with self.assertRaises(DreamApiError):
+            gemini_free_generate(cloud, {}, transport=send, on_timeout=mesh._gemini_timeout)
+        self.assertEqual(send.call_count, 2)
+        self.assertTrue(mesh.gemini_prefer_lite)
+
+    def test_peers_run_independently_and_do_not_forward_peer_code(self):
+        import hashlib
+        from types import SimpleNamespace
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh, receive_peers
+        raw = b"def f(): return 1"
+        snippet = raw.decode()
+        blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            import json
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "rust_public_sources.json").write_text(
+                json.dumps({"blobs": {"f.py": blob}}), encoding="utf8")
+            mesh = CloudMigrationMesh(root, SimpleNamespace(), lambda: True)
+            mesh._refresh_routes = Mock()
+            barrier = threading.Barrier(3, timeout=5)
+            def call(route, prompt, stop):
+                barrier.wait()
+                self.assertNotIn("<peer-draft>", prompt)
+                return "fn f() -> i32 { 1 }", "fixture"
+            mesh._call = Mock(side_effect=call)
+            ticket = mesh.submit("f.py", raw, snippet, lambda: False)
+            self.assertTrue(ticket.finished.wait(10))
+            self.assertEqual({d["provider"] for d in receive_peers(ticket, lambda: False, seconds=0)},
+                             {"Gemini", "kilo", "blockrun"})

@@ -957,6 +957,10 @@ _STRINGS.update({
     "uk": "процес зупинено",
     "en": "process stopped"
   },
+  "rust.model.cancelled": {
+    "uk": "запит скасовано",
+    "en": "request cancelled"
+  },
   "rust.model.incomplete": {
     "uk": "неповна відповідь",
     "en": "incomplete response"

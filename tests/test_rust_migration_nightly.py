@@ -817,3 +817,20 @@ class BoundedPointRetryTests(unittest.TestCase):
         item["retry_round"] = 1
         self.assertEqual(nightly.point_repair_history(item, digest), {})
         self.assertEqual(first[digest]["count"], 2)
+
+
+class MigrationPriorQualityTests(unittest.TestCase):
+    def test_large_cloud_prior_is_available_for_full_repair(self):
+        base = "fn f() { todo!(); }\n" + "// explanation\n" * 330
+        local = Mock()
+        local.draft.return_value = ("fn f() {}\nfn g() {}", "stop")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(nightly, "try_point_repair", return_value=None):
+            root = Path(tmp).resolve()
+            (root / "best-draft.rs.txt").write_text(base, encoding="utf8")
+            item = {"path": "fixture.py", "function": "module", "findings": ["stub", "missing"]}
+            nightly.draft_with_retry(local, item, root, "def f(): pass\ndef g(): pass",
+                                     float("inf"), lambda: None)
+            prompt = local.draft.call_args.args[1]
+            self.assertIn("Required missing symbols: g", prompt)
+            self.assertIn(base, prompt)
+            self.assertEqual(item["ai_status"], "review_only")

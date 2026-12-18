@@ -18,6 +18,7 @@ PHASES = frozenset({
     "worker_terminate", "worker_exited", "candidate_triaged", "review_response",
     "review_failed", "discovery_candidate", "point_repair_applied",
     "point_repair_requested", "point_repair_skipped", "point_repair_rejected",
+    "request_cancelled", "peer_skipped",
 })
 MAX_READ = 128 * 1024
 MAX_LINE = 16 * 1024
@@ -93,6 +94,8 @@ class MigrationMonitor:
                 row["selected"] += 1
             defects = data.get("findings")
             row["findings"] = [x for x in defects if x in ("stub", "unsafe", "platform", "panic", "missing")] if isinstance(defects, list) else []
+        elif phase == "peer_skipped":
+            row["peer_skips"] = row.get("peer_skips", 0) + 1
         elif phase.startswith("point_repair_"):
             field = {"point_repair_applied": "point_repairs", "point_repair_requested": "point_requests",
                      "point_repair_skipped": "point_skips", "point_repair_rejected": "point_rejections"}[phase]
@@ -105,7 +108,7 @@ class MigrationMonitor:
             for key in ("chars", "seconds", "tokens_per_second", "completion_tokens", "finish", "reason"):
                 row.pop(key, None)
         for key in ("model", "reason", "finish", "purpose"):
-            if key in data and not phase.startswith("point_repair_"):
+            if key in data and not phase.startswith("point_repair_") and phase != "peer_skipped":
                 row[key] = safe_label(data[key])
         for key in ("chars", "seconds", "tokens_per_second", "completion_tokens",
                     "context", "gpu_layers", "eligible_models", "elapsed_seconds", "candidates"):
@@ -181,6 +184,8 @@ class MigrationMonitor:
             self.partial = b""
             self.discard = True
         for line in lines:
+            # Native GGML progress dots can prefix structured events.
+            line = line.lstrip(b".")
             if not line.startswith(b"[Model] ") or len(line) > MAX_LINE:
                 continue
             try:
@@ -213,6 +218,8 @@ def display_state(row, now, online=True, route="local"):
         return ("working", "accent") if age <= 100 else ("waiting", "warn")
     if phase in ("probe_failed", "request_failed", "review_failed", "watchdog_timeout", "probe_unexpected"):
         return "error", "error"
+    if phase == "request_cancelled":
+        return "cancelled", "dim"
     if phase in ("worker_terminate", "worker_exited", "watchdog_stop"):
         return "stopped", "dim"
     if phase in ("probe_pass", "review_response", "response_received"):
