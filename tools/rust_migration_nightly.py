@@ -455,6 +455,12 @@ def check_module_metadata(item, folder, combined, deadline, *, trial_receipt=Non
     item["compile_receipt"] = receipt
     item["compile_retry_after"] = time.time() + 300 if receipt.get("state") in ("blocked", "cancelled") else 0
     atomic_json(folder / "compile-receipt.json", receipt)
+    from blackchpok_ide.migration_telemetry import event, safe_label
+    event("local", "metadata_checked", file=safe_label(item.get("path")),
+          state=safe_label(receipt.get("state")), reason=safe_label(receipt.get("reason")),
+          compiler=safe_label(receipt.get("compiler")), target=safe_label(receipt.get("target")),
+          codes=[code for code in (receipt.get("codes") or []) if isinstance(code, str)
+                 and re.fullmatch(r"E[0-9]{4}", code)][:32])
 
 
 def bounded_expression_comparison(source, rust, *, legacy=False):

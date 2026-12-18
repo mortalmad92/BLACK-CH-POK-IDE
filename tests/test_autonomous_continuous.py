@@ -1905,3 +1905,46 @@ class DiscoveryOwnerTelemetryTests(unittest.TestCase):
         pool.maintain()
         self.assertEqual(pool.admission_retry[row], 280)
         self.assertIn("fixture", pool.pending_providers)
+
+
+class MigrationDebugReportTests(unittest.TestCase):
+    def test_copy_includes_typed_errors_and_progress_but_not_raw_payloads(self):
+        import json
+        from blackchpok_ide.migration_monitor import build_debug_report
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "supervisor.log"
+            stamp = "2026-12-18T13:38:57+0200"
+            error = dict(time=stamp, provider="grexlabs", phase="request_failed",
+                         reason="HTTP 429", api_key="SECRET_FIXTURE_KEY",
+                         response_preview="PRIVATE_SOURCE_FIXTURE")
+            records = [error, dict(error, time="2026-12-18T13:39:57+0200"),
+                       dict(time=stamp, provider="local", phase="metadata_checked",
+                            state="failed", file="blackchpok_ide/ui_diagnostics.py", codes=["E0308", "raw instructions"]),
+                       dict(time=stamp, provider="local", phase="generation_progress", chars=20),
+                       dict(time=stamp, provider="local", phase="response_received",
+                            model="local", response_preview="PRIVATE_SOURCE_FIXTURE", chars=30)]
+            path.write_text("\n".join("[Model] " + json.dumps(record) for record in records)
+                            + "\n[Migration] Results: C:\\Users\\PRIVATE_USER\\file\n", encoding="utf8")
+            (root / "heartbeat.progress.json").write_text(json.dumps({"done": 33, "ai_compiled": 1,
+                "current": "PRIVATE_SOURCE_FIXTURE"}), encoding="utf8")
+            snapshot = {"providers": {"a": {"access": "pending", "reason": "HTTP 401"}}}
+            report = build_debug_report(path, snapshot)
+            for expected in ("HTTP 429", "repeated 2x", "E0308", "metadata_checked",
+                             "ui_diagnostics.py", '"done": 33', "HTTP 401"):
+                self.assertIn(expected, report)
+            for forbidden in ("SECRET_FIXTURE_KEY", "PRIVATE_SOURCE_FIXTURE", "PRIVATE_USER",
+                              "generation_progress", "raw instructions"):
+                self.assertNotIn(forbidden, report)
+
+    def test_budget_keeps_compiler_failure_over_routine_response(self):
+        import json
+        from blackchpok_ide.migration_monitor import build_debug_report
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "supervisor.log"
+            records = [dict(provider="local", phase="metadata_checked", state="failed", codes=["E0308"])]
+            records += [dict(provider="local", phase="response_received", chars=i) for i in range(20)]
+            path.write_text("\n".join("[Model] "+json.dumps(record) for record in records), encoding="utf8")
+            report = build_debug_report(path, max_events=1)
+            self.assertIn("E0308", report)
+            self.assertNotIn('"phase": "response_received"', report)

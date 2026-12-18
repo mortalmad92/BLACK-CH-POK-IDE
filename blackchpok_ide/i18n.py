@@ -1048,6 +1048,9 @@ _STRINGS.update({
 
 _STRINGS.update({
   "rust.model.open_log": {"uk": "Відкрити журнал · LIVE", "en": "Open log · LIVE"},
+  "rust.model.copy_debug": {"uk": "Копіювати для відладки", "en": "Copy debug report"},
+  "rust.model.debug_copied": {"uk": "Діагностику скопійовано. Можна вставити в чат.", "en": "Diagnostics copied. Ready to paste into chat."},
+  "rust.model.debug_copy_failed": {"uk": "Не вдалося скопіювати діагностику", "en": "Could not copy diagnostics"},
   "rust.model.follow_log": {"uk": "Стежити за кінцем", "en": "Follow tail"},
   "rust.model.log_unavailable": {"uk": "Журнал ще недоступний", "en": "Log not yet available"},
   "rust.api_search": {"uk": "Пошук API", "en": "Search APIs"},

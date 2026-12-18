@@ -402,7 +402,7 @@ class MigrationModels(tk.Frame):
             self.log_window.lift()
             return
         from pathlib import Path
-        from .migration_monitor import read_log_tail
+        from .migration_monitor import read_log_tail, build_debug_report
         window = self.log_window = tk.Toplevel(self)
         window.title(i18n.tr("rust.model.open_log"))
         window.geometry("960x620")
@@ -413,6 +413,24 @@ class MigrationModels(tk.Frame):
         follow = tk.BooleanVar(master=window, value=True)
         tk.Checkbutton(toolbar, text=i18n.tr("rust.model.follow_log"), variable=follow,
                        bg=theme.BG_ALT, fg=theme.FG, selectcolor=theme.BG_CARD).pack(side="right")
+        actions = tk.Frame(window, bg=theme.BG_ALT)
+        actions.pack(fill="x")
+        feedback = tk.Label(actions, bg=theme.BG_ALT, fg=theme.FG_DIM, anchor="w")
+        feedback.pack(side="right", fill="x", expand=True)
+
+        def copy_debug():
+            try:
+                if not self.log_path:
+                    raise FileNotFoundError()
+                report = build_debug_report(Path(self.log_path), getattr(self, "_api_snapshot", {}))
+                window.clipboard_clear()
+                window.clipboard_append(report)
+                feedback.configure(text=i18n.tr("rust.model.debug_copied"))
+            except (OSError, ValueError, tk.TclError):
+                feedback.configure(text=i18n.tr("rust.model.debug_copy_failed"))
+
+        tk.Button(actions, text=i18n.tr("rust.model.copy_debug"), command=copy_debug,
+                  bg=theme.BG_CARD, fg=theme.FG, relief="flat").pack(side="left", padx=4, pady=3)
         body = tk.Frame(window)
         body.pack(fill="both", expand=True)
         scroll = tk.Scrollbar(body)

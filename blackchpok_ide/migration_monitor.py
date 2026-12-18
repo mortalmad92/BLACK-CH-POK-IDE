@@ -45,6 +45,164 @@ def read_log_tail(path, limit=LOG_VIEW_TAIL):
     if start:
         data = data.partition(b"\n")[2]
     return data.decode("utf8", errors="replace")
+
+_DEBUG_PHASES = frozenset({
+    "request_failed", "probe_failed", "probe_unexpected", "review_failed",
+    "watchdog_timeout", "watchdog_stop", "worker_terminate", "worker_exited",
+    "candidate_triaged", "duplicate_candidate", "point_repair_applied",
+    "point_repair_rejected", "point_repair_skipped", "model_health", "model_quality",
+    "response_received", "review_response", "discovery_candidate", "catalog_received",
+    "metadata_checked", "request_cancelled", "peer_skipped", "loaded",
+})
+_DEBUG_LABELS = ("provider", "phase", "model", "purpose", "reason", "finish", "file",
+                 "health_model", "quality_model", "state", "compiler", "target")
+_DEBUG_NUMBERS = ("attempt", "chars", "seconds", "eligible_models", "candidates", "scans",
+                  "search_queries", "search_successes", "verified_admissions", "quality_score",
+                  "quality_samples", "gpu_layers", "context", "health_streak", "health_retry_seconds")
+_DEBUG_COUNTS = ("total", "done", "drafts", "ai_compiled", "ai_compile_failed", "ai_compile_blocked",
+                 "integrated_modules", "compiled", "failed", "sweep_round", "point_repairs",
+                 "context_rag_hits", "context_memory_hits", "context_dependency_hits")
+_DEBUG_FINDINGS = frozenset({"stub", "unsafe", "platform", "panic", "missing"})
+
+
+def _debug_label(key, value):
+    label = safe_label(value)
+    if key == "file":
+        if not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.py", label):
+            return None
+    elif key == "reason":
+        # Only machine-like reason codes; do not copy arbitrary server prose.
+        if not re.fullmatch(r"HTTP [1-5][0-9]{2}|[A-Za-z][A-Za-z0-9_-]{0,79}", label):
+            return "withheld"
+    elif not re.fullmatch(r"[A-Za-z0-9_.:/ -]{1,160}", label) or "://" in label:
+        return "withheld"
+    return label
+
+
+def _debug_event(data):
+    if not isinstance(data, dict) or not isinstance(data.get("phase"), str) or data["phase"] not in _DEBUG_PHASES:
+        return None
+    result = {}
+    for key in _DEBUG_LABELS:
+        if key in data:
+            value = _debug_label(key, data[key])
+            if value is not None:
+                result[key] = value
+    for key in _DEBUG_NUMBERS:
+        value = data.get(key)
+        if type(value) in (int, float) and -1 <= value <= 10000000:
+            result[key] = value
+    values = data.get("codes")
+    if isinstance(values, list):
+        result["codes"] = sorted(set(v for v in values if isinstance(v, str) and re.fullmatch(r"E[0-9]{4}", v)))[:32]
+    findings = data.get("findings")
+    if isinstance(findings, list):
+        result["findings"] = sorted(set(v for v in findings if isinstance(v, str) and v in _DEBUG_FINDINGS))
+    if type(data.get("selected")) is bool:
+        result["selected"] = data["selected"]
+    stamp = data.get("time")
+    if not isinstance(stamp, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}", stamp):
+        stamp = ""
+    return stamp, result
+
+
+def build_debug_report(path, snapshot=None, *, scan_bytes=2*1024*1024, max_events=150):
+    """Export recent diagnostic metadata; never raw prompts, code or response bodies."""
+    from collections import Counter, OrderedDict
+    if scan_bytes <= 0 or max_events <= 0:
+        raise ValueError("Invalid debug report budget")
+    raw = read_log_tail(path, limit=scan_bytes)
+    snapshot = snapshot or {}
+    lines = ["BLACKCHPOK IDE | Migration debug report",
+             "Recent log tail (up to %d KiB); raw responses, prompts and inventory pages excluded." % (scan_bytes//1024)]
+    try:
+        with (path.parent / "heartbeat.progress.json").open("rb") as stream:
+            payload = stream.read(128*1024+1)
+        progress = json.loads(payload) if len(payload) <= 128*1024 else {}
+        if isinstance(progress, dict):
+            counts = {key: progress[key] for key in _DEBUG_COUNTS
+                      if type(progress.get(key)) is int and 0 <= progress[key] <= 10000000}
+            if counts:
+                lines.append("Progress: " + json.dumps(counts, ensure_ascii=True))
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+    providers = snapshot.get("providers", {})
+    reasons = Counter(_debug_label("reason", row.get("reason", "awaiting-probe"))
+                      for row in providers.values() if row.get("access") == "pending")
+    lines.append("Discovery: " + json.dumps({"total": len(providers),
+                 "pending": sum(reasons.values()), "admitted": len(providers)-sum(reasons.values())}))
+    if reasons:
+        lines.append("Pending reasons: " + json.dumps(dict(reasons.most_common(15))))
+    for route, row in snapshot.get("rows", {}).items():
+        if not isinstance(row, dict) or not row:
+            continue
+        if route not in ("local", "discovery") and route.removesuffix(" review") not in providers:
+            continue
+        entry = {"provider": _debug_label("provider", route)}
+        for key in ("phase", "model", "reason", "health_model"):
+            if key in row:
+                entry[key] = _debug_label(key, row[key])
+        for key in ("responses", "failures", "selected", "health_known", "health_quarantined",
+                    "health_retry_seconds", "catalog_scans", "search_queries", "search_successes"):
+            value = number(row, key)
+            if value is not None:
+                entry[key] = value
+        lines.append("State: " + json.dumps(entry, ensure_ascii=True))
+        if len(lines) >= 64:
+            lines.append("Additional provider states omitted; use Discovery for the full inventory.")
+            break
+    events = OrderedDict()
+    ignored = 0
+    for line in raw.splitlines():
+        if not line.startswith("[Model] ") or len(line) > MAX_LINE:
+            # Old logs can contain useful host-authored compiler summaries.
+            match = re.fullmatch(r"\[Migration\] (?:Immediate compiler repair: ([A-Za-z0-9_./-]+\.py) \((E\d{4}(?:,E\d{4})*|syntax)\)|Compiler repair succeeded: ([A-Za-z0-9_./-]+\.py))", line)
+            if not match:
+                ignored += 1
+                continue
+            file = _debug_label("file", match[1] or match[3])
+            if file is None:
+                ignored += 1
+                continue
+            stamp, result = "", {"phase": "legacy-compiler-repair", "file": file,
+                                 "state": "started" if match[1] else "compiled"}
+            if match[2]:
+                result["codes"] = re.findall(r"E[0-9]{4}", match[2])[:32]
+        else:
+            try:
+                parsed = _debug_event(json.loads(line[8:]))
+            except (ValueError, TypeError, RecursionError):
+                parsed = None
+            if parsed is None:
+                ignored += 1
+                continue
+            stamp, result = parsed
+        key = json.dumps(result, sort_keys=True, ensure_ascii=True)
+        # Group variable response timings separately from actual error identity.
+        old = events.pop(key, None)
+        events[key] = (old[0] if old else stamp, stamp, (old[2] if old else 0)+1,
+                       result["phase"])
+    lines.append("Recent diagnostics (%d low-value/unparsed lines omitted):" % ignored)
+    if len(events) > max_events:
+        lines.append("%d older/distinct diagnostics omitted." % (len(events)-max_events))
+    # Prefer failures and compiler evidence over routine successful replies.
+    important = {"metadata_checked", "legacy-compiler-repair", "request_failed", "probe_failed",
+                 "review_failed", "watchdog_timeout", "point_repair_rejected", "duplicate_candidate"}
+    keys = list(events)
+    selected = set([k for k in keys if events[k][3] in important][-max_events:])
+    for key in reversed(keys):
+        if len(selected) >= max_events:
+            break
+        selected.add(key)
+    for key in keys:
+        if key not in selected:
+            continue
+        first, last, count, _ = events[key]
+        lines.append((last + " " if last else "") + key +
+                     (f" | repeated {count}x; first={first}" if count > 1 else ""))
+    return "\n".join(lines)
+
+
 ERROR_PHASES = frozenset(("probe_failed", "request_failed", "review_failed", "watchdog_timeout", "probe_unexpected"))
 
 
