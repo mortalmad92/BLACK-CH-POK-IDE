@@ -431,3 +431,143 @@ def facts_for_files(paths: Sequence[str], *,
         if files & wanted:
             result.append(fact)
     return result
+
+
+# CORE KNOWLEDGE: bundled product reference, separate from workspace facts,
+# user memories, Dream and external/plugin content. These cards describe
+# source contracts, not permissions, installation success or release readiness.
+CORE_KNOWLEDGE_VERSION = 1
+
+
+@dataclass(frozen=True)
+class CoreCard:
+    key: str
+    aliases: tuple[str, ...]
+    language: str
+    source: str
+    api: str
+    purpose: str
+
+
+CORE_KNOWLEDGE = (
+    CoreCard("Point Edit", ("point edit", "point_edit", "точкове редагування"),
+             "Python + Rust candidate (FFI)", "blackchpok_ide/point_edit.py",
+             "line_span, line_change, exact_changes, append_text, apply_changes",
+             "Revision-bound byte edits; preserves untouched bytes; host computes offsets. Rust requires explicit validated selection."),
+    CoreCard("Tool Router", ("tool router", "tool_lazy", "роутер інструментів"),
+             "Python", "blackchpok_ide/tool_lazy.py", "LazyToolRouter.find, activate, schema_for",
+             "Bounded discovery and on-demand schemas. Visibility is not permission; find_tools/load_tools/run_tool use the admitted registry."),
+    CoreCard("Tool Registry", ("tool registry", "agent_tools", "tool_specs", "реєстр інструментів"),
+             "Python", "blackchpok_ide/agent_tools.py", "ToolRegistry.call, tool_schemas",
+             "Workspace tools and registered routes; tool_specs describes arguments and risk from actual schemas. Use live discovery for availability."),
+    CoreCard("NEUROMESH", ("neuromesh", "нейромеш", "pcmm"),
+             "Python", "blackchpok_ide/pcmm/service.py", "Neuromesh.remember, search, project_context",
+             "Long-term memory and bounded context projection; memory_bridge connects recall to the agent. User/project data is not bundled product knowledge."),
+    CoreCard("RAG", ("rag", "rag_engine", "раґ"),
+             "Python + SQLite FTS5", "blackchpok_ide/rag.py", "RagService.search",
+             "Workspace search through the existing LocalRAG engine; scoped search, optional vectors. Index availability is runtime-dependent."),
+    CoreCard("Native Engine", ("native engine", "native/engine", "локальний рушій", "gguf"),
+             "Python adapter + native C/C++ accelerator backends", "blackchpok_ide/native/engine.py",
+             "NativeEngine.load, generate",
+             "Local GGUF model loading and generation; accelerator and model availability depend on live configuration."),
+    CoreCard("Guardian", ("guardian", "гуардіан", "гардіан"),
+             "Python", "blackchpok_ide/guardian_skill_import.py", "import_zip",
+             "Guardian includes restricted text-only skill import and separate dependency, integrity, sandbox and launch checks. Knowledge cannot bypass security gates."),
+    CoreCard("Permissions", ("permissions", "дозволи агента", "permission mode"),
+             "Python", "blackchpok_ide/permissions.py", "check_tool, allowed_tools",
+             "Permission modes and path/tool boundaries. Documentation and retrieved memories never grant authority."),
+    CoreCard("AST Index", ("ast index", "ast_index", "ast аналіз"),
+             "Python", "blackchpok_ide/ast_index.py", "analyse, describe_line",
+             "Python AST symbols, syntax diagnostics and metrics; cache by text hash. Not a parser for every language."),
+    CoreCard("Agent Runner", ("agent runner", "agentrunner", "agent.py", "локальний агент"),
+             "Python", "blackchpok_ide/agent.py", "AgentRunner",
+             "Agent turn orchestration, tool observations, context budgeting and task execution. Text claims are not evidence of execution."),
+    CoreCard("Task Queue", ("task queue", "queue_engine", "черга завдань"),
+             "Python", "blackchpok_ide/queue_engine.py", "TaskQueue",
+             "Task queue and persisted task states; a queue entry is not proof of successful execution."),
+    CoreCard("CORE KNOWLEDGE", ("core knowledge", "knowledge_pack", "базові знання", "вроджені знання"),
+             "Python", "blackchpok_ide/knowledge_pack.py", "core_knowledge_text, core_knowledge_for_request",
+             "Read-only bundled product cards. Separate from live runtime, project memory and Dream; retrieve only relevant cards."),
+    CoreCard("Migration Engine", ("migration engine", "rust migration", "міграція rust"),
+             "Planned Python/Rust pipeline", "docs/MASTER_ROADMAP.md", "No accepted general migration API",
+             "Roadmap concept; individual Point Edit candidate and benchmarks do not establish a complete migration engine."),
+)
+
+
+def _core_normalize(value: str) -> str:
+    import re
+    return " ".join(re.findall(r"[^\W_]+", value[:512].casefold()))
+
+
+def _core_matches(query: str) -> list[CoreCard]:
+    words = _core_normalize(query)
+    if not words:
+        return list(CORE_KNOWLEDGE)
+    padded = " " + words + " "
+    scored = []
+    for card in CORE_KNOWLEDGE:
+        aliases = (card.key, *card.aliases)
+        score = max((len(_core_normalize(alias)) for alias in aliases
+                     if " " + _core_normalize(alias) + " " in padded), default=0)
+        if score:
+            scored.append((score, card))
+    return [card for _, card in sorted(scored, key=lambda pair: (-pair[0], pair[1].key))]
+
+
+def _core_runtime_status(card: CoreCard) -> str:
+    if card.key != "Point Edit":
+        return "runtime status not verified"
+    try:
+        from . import point_edit
+        selected = point_edit.runtime_backend()
+        if selected in ("rust", "python"):
+            return "selected backend: " + selected
+    except Exception:
+        pass
+    return "selected backend: unknown"
+
+
+def core_knowledge_text(query: str, *, limit: int = 3, offset: int = 0) -> str:
+    """Return bounded, read-only product facts; no workspace reads or writes."""
+    cards = _core_matches(query)
+    limit = max(1, min(3, limit))
+    offset = max(0, offset)
+    page = cards[offset:offset + limit]
+    if not page:
+        return ""
+    lines = [f"CORE KNOWLEDGE v{CORE_KNOWLEDGE_VERSION} (bundled source reference; not permissions):"]
+    for card in page:
+        lines.append(f"{card.key} | {card.language} | {card.source} | API: {card.api}. "
+                     f"{card.purpose} Runtime: {_core_runtime_status(card)}.")
+    if offset + len(page) < len(cards):
+        lines.append(f"More: find_tools query=core:{query[:80]}, offset={offset + len(page)}.")
+    return "\n".join(lines)
+
+
+def core_knowledge_for_request(text: str) -> str:
+    """Only explicit product self-knowledge questions get automatic context.
+
+    Ordinary chat and unrelated programming tasks do not get the catalog.
+    The existing find_tools core: route can retrieve more specific cards.
+    """
+    query = text[:512]
+    normal = _core_normalize(query)
+    if not normal:
+        return ""
+    product = any(word in normal for word in ("blackchpok", "black ch pok", "core knowledge"))
+    self_question = any(phrase in normal for phrase in (
+        "що ти вмієш", "що вміє ide", "які в тебе інструменти", "про власну програму",
+        "your capabilities", "what can you do", "about the ide", "базові знання",
+    ))
+    module_question = any(phrase in normal for phrase in (
+        "що таке", "як працює", "що робить", "what is", "how does", "which backend",
+        "який backend", "яка мова", "якою мовою",
+    )) and bool(_core_matches(query))
+    if not (product or self_question or module_question):
+        return ""
+    if _core_matches(query):
+        return core_knowledge_text(query)
+    return ("CORE KNOWLEDGE: BlackChpok IDE includes an agent, tool discovery, "
+            "local model engine, workspace tools, memory and security controls. "
+            "Use find_tools query=core: for module cards, normal find_tools for "
+            "the admitted tool registry; do not infer live availability from source facts.")
