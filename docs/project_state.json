@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T00:28:15Z",
-  "last_code_sha": "794a18b47e5af7ed33bcde65377e48a2faaaef48",
+  "updated_at": "2026-12-18T00:34:42Z",
+  "last_code_sha": "50bbfeb80f393937209eeab83acbe3c0b5c415ac",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5057,6 +5057,54 @@
       "rust_puzzles": [
         "point-edit"
       ]
+    },
+    {
+      "id": "point-owner-startup-bench-6f97821",
+      "kind": "manual",
+      "subject_sha": "6f97821024e87c439ae60127220cc5b13ce0adc2",
+      "subject_tree_sha": "022617d15cb397c182ebb64611ae1aeb59a3a4ee",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows owner PC"
+      ],
+      "environment": "Owner startup console, Ryzen 5 3600, RTX 3060; active validated Rust adapter, 21 samples plus 2 warmups; concurrent startup.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:34:42Z",
+      "summary": "Smoke PASS 6/6, 282 source files compiled, zero diagnostic errors; ledger absent, full suite not run. p50 Python/Rust ms for 64019 B: append 0.044/0.073, line 1.143/0.116, exact 0.090/0.135, apply256 0.446/0.553; 8000019 B: append 10.608/14.742, line 134.060/22.646, exact 18.512/22.816, apply256 11.954/14.941. Output parity verified. Line gain 9.85x/5.92x; six regressions, quantized CPU timer, no RSS/VRAM. No isolated benchmark or migration acceptance.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/6f97821024e87c439ae60127220cc5b13ce0adc2"
+    },
+    {
+      "id": "core-knowledge-first-50bbfeb",
+      "kind": "implementation",
+      "subject_sha": "50bbfeb80f393937209eeab83acbe3c0b5c415ac",
+      "subject_tree_sha": "d4d5d3a02d258b12236efeaa86a5137fe5ffab68",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Existing knowledge_pack, find_tools and agent context tail; no additional dependency, network, workspace storage or model training.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:34:42Z",
+      "summary": "Added 13 bundled module cards, bounded three-card lookup via find_tools core: and relevant product-query context; selected Point Edit backend read live, other runtime state unverified; planned Migration Engine labeled planned. Four regression methods added; CI and real model not verified. Full generated tool/module metadata, packaging, revocation, language packs and measurements remain open.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/50bbfeb80f393937209eeab83acbe3c0b5c415ac"
     }
   ],
   "requirements": [
@@ -6296,8 +6344,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify exact-head Dream online, dictionary compression and archive regressions; measure real token/KV savings, 8k–64k rollovers, restart and physical RAM/VRAM; expand trusted public metadata sources only with opt-in and bounded evidence. Integrate CORE KNOWLEDGE vendor/runtime/private separation with existing NEUROMESH/RAG; verify token savings, offline first-run, stale revocation and atomic pack update/rollback.",
-      "blocker": "Exact-head CI pending. Prior full Linux discovery passed 1941 tests (12 skipped); Windows native desktop smoke activation timed out. Physical GPU, owner Windows/Xlite and long-chat acceptance open.",
+      "next_action": "Verify exact-head Dream online, dictionary compression and archive regressions; measure real token/KV savings, 8k–64k rollovers, restart and physical RAM/VRAM; expand trusted public metadata sources only with opt-in and bounded evidence. Integrate CORE KNOWLEDGE vendor/runtime/private separation with existing NEUROMESH/RAG; verify token savings, offline first-run, stale revocation and atomic pack update/rollback. First 13 CORE KNOWLEDGE cards and existing discovery route published in 50bbfeb; verify fresh offline and actual model behavior, then expand generated metadata and bounded retrieval incrementally.",
+      "blocker": "Exact-head CI pending. Prior full Linux discovery passed 1941 tests (12 skipped); Windows native desktop smoke activation timed out. Physical GPU, owner Windows/Xlite and long-chat acceptance open. CORE KNOWLEDGE initial implementation is not runtime/CI accepted.",
       "evidence_ids": [
         "local-transcript-c2b0d70",
         "ci-amsi-c6e4c97",
@@ -6332,7 +6380,8 @@
         "dream-compression-b491155",
         "ci-runtime-787ca68",
         "ci-runtime-af96345",
-        "ci-runtime-b491155-pending"
+        "ci-runtime-b491155-pending",
+        "core-knowledge-first-50bbfeb"
       ],
       "affected_paths": [
         "blackchpok_ide/model_verify.py",
@@ -6373,7 +6422,8 @@
         "blackchpok_ide/tool_lazy.py",
         "blackchpok_ide/ast_index.py",
         "docs/MASTER_ROADMAP.md",
-        "AGENTS.md"
+        "AGENTS.md",
+        "tests/test_tool_registry_budget.py"
       ]
     },
     {
@@ -6913,8 +6963,8 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. Then extend existing knowledge_pack/tool_specs/LazyToolRouter with verified offline self-knowledge of all built-in tools/modules, language/backend metadata and bounded on-demand discovery; preserve active phase and Point Edit order.",
-      "blocker": "Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open.",
+      "next_action": "Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. Then extend existing knowledge_pack/tool_specs/LazyToolRouter with verified offline self-knowledge of all built-in tools/modules, language/backend metadata and bounded on-demand discovery; preserve active phase and Point Edit order. First 13 CORE KNOWLEDGE cards and existing discovery route published in 50bbfeb; verify fresh offline and actual model behavior, then expand generated metadata and bounded retrieval incrementally.",
+      "blocker": "Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. CORE KNOWLEDGE initial implementation is not runtime/CI accepted.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
         "native-tool-recovery-5f40a13",
@@ -6948,7 +6998,8 @@
         "ci-runtime-af96345",
         "ci-runtime-b491155-pending",
         "ci-runtime-21c336c",
-        "ci-runtime-0acd9ef"
+        "ci-runtime-0acd9ef",
+        "core-knowledge-first-50bbfeb"
       ],
       "affected_paths": [
         "blackchpok_ide/llm_client.py",
@@ -6994,7 +7045,8 @@
         "blackchpok_ide/tool_lazy.py",
         "blackchpok_ide/ast_index.py",
         "docs/MASTER_ROADMAP.md",
-        "AGENTS.md"
+        "AGENTS.md",
+        "tests/test_tool_registry_budget.py"
       ]
     },
     {
@@ -7009,8 +7061,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Point Edit: run targeted CI for 13239f3; remeasure all eight adapter workloads against owner acb924e observations. Preserve the measured line-edit gain, fix regressions in exact search/append/apply without weakening bounds or byte parity. Owner actual dev IDE startup is confirmed; verify real file edit caller, rollback, artifact trust, macOS and RSS in batched acceptance. Continue independent current-phase work without waiting for unrelated full CI; publish accepted packages against live main, no migration credit until active accepted replacement. Verify the new post-lock startup smoke report in the owner's console and Terminal panel, including Python fallback and failure display; extend the existing diagnostics with future modules without full-suite startup overhead.",
-      "blocker": "Physical developer IDE startup and native public API confirmed. Owner benchmark has substantial line-edit gain but six workload regressions; new optimization unverified. macOS, actual file-edit caller, trusted packaging/default activation, RSS and main reconciliation still open; old rolling recipe stale after PR51 merge. No migration credit. New startup diagnostics and GUI output authored but not yet runtime verified.",
+      "next_action": "Preserve the owner-confirmed 9.85x/5.92x line-edit gain; optimize six slower workloads and repeat isolated adapter measurements, improve CPU timer resolution or mark unavailable. Verify actual caller, rollback, macOS, trusted packaging, RSS and main reconciliation; startup console smoke and benchmark now observed, GUI panel not physically confirmed. No migration credit.",
+      "blocker": "Six benchmark regressions on owner PC; no isolated measurement, adequate short-operation CPU timing, RSS, actual edit caller, macOS or trusted packaging acceptance. Main reconciliation remains open.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -7030,7 +7082,8 @@
         "point-owner-benchmark-acb924e",
         "point-owner-dev-launch-74a6296",
         "point-copy-search-opt-13239f3",
-        "point-startup-smoke-terminal-794a18b"
+        "point-startup-smoke-terminal-794a18b",
+        "point-owner-startup-bench-6f97821"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7404,7 +7457,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "794a18b47e5af7ed33bcde65377e48a2faaaef48",
+    "expected_ref": "50bbfeb80f393937209eeab83acbe3c0b5c415ac",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

@@ -366,10 +366,6 @@ class ToolSearchRankingTests(unittest.TestCase):
         self.assertEqual(router.find("lookup"), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class CoreKnowledgeTests(unittest.TestCase):
     def test_no_ordinary_chat_or_unrelated_coding_injection(self):
         from blackchpok_ide.knowledge_pack import core_knowledge_for_request
@@ -413,3 +409,7 @@ class CoreKnowledgeTests(unittest.TestCase):
         tool = AgentRunner._call_lazy_control(runner, "find_tools", {"query": "read_file"})
         self.assertTrue(tool.ok)
         self.assertIn("read_file", tool.output)
+
+
+if __name__ == "__main__":
+    unittest.main()
