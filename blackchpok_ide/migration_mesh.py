@@ -74,6 +74,7 @@ class CloudMigrationMesh:
         self.enabled = enabled
         self.transport = transport or web_ai._dream_http
         self.gemini_transport = transport
+        self.gemini_prefer_lite = False
         self.pool = pool or web_ai.DreamApiPool(
             transport=lambda host, path, payload=None, *, should_stop: self.transport(
                 host, path, payload, should_stop=should_stop, timeout=75 if payload else 15))
@@ -84,6 +85,11 @@ class CloudMigrationMesh:
         self.worker = None
         self.probe_threads = []
         self.route_locks = {route: threading.Lock() for route in self.routes}
+
+    def _gemini_timeout(self, model):
+        # Called under the Gemini route lock. Rotate on the next normal job,
+        # not immediately after a possibly still-running remote request.
+        self.gemini_prefer_lite = not model.endswith("-lite")
 
     def _call(self, route, prompt, stop, *, probe=False):
         started = time.monotonic()
@@ -98,6 +104,7 @@ class CloudMigrationMesh:
                 {"contents": [{"parts": [{"text": prompt}]}],
                  "generationConfig": {"maxOutputTokens": 128 if probe else 4096, "temperature": 0}},
                 should_stop=stop, transport=self.gemini_transport, timeout=75,
+                prefer_lite=self.gemini_prefer_lite, on_timeout=self._gemini_timeout,
                 on_model=lambda model: event(route, "model_selected", purpose=purpose, model=safe_label(model)))
             candidate = data["candidates"][0]
             finish = safe_label(candidate.get("finishReason"))

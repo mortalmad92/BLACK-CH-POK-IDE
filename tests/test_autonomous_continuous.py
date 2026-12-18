@@ -222,3 +222,27 @@ class AutonomousContinuousTests(unittest.TestCase):
                        "supportedGenerationMethods": ["generateContent"]}]}])
         self.assertEqual(gemini_free_catalog("test-key", transport=send), ("gemini-3.5-flash-lite",))
         self.assertEqual(send.call_args.args[1], "/v1beta/models?pageSize=100&pageToken=next")
+
+
+    def test_gemini_timeout_defers_model_switch_until_next_job(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.cloud_agents import gemini_free_key_fingerprint
+        from blackchpok_ide.web_ai import gemini_free_generate
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh
+        cloud = SimpleNamespace(provider="gemini", api_key="test-key",
+                                gemini_free_key=gemini_free_key_fingerprint("test-key"))
+        catalog = {"models": [{"name": "models/" + name,
+                    "supportedGenerationMethods": ["generateContent"]}
+                    for name in ("gemini-3.8-flash", "gemini-3.5-flash-lite")]}
+        mesh = CloudMigrationMesh.__new__(CloudMigrationMesh)
+        mesh.gemini_prefer_lite = False
+        send = Mock(side_effect=[catalog, TimeoutError("late reply")])
+        with self.assertRaises(TimeoutError):
+            gemini_free_generate(cloud, {}, transport=send, on_timeout=mesh._gemini_timeout)
+        self.assertTrue(mesh.gemini_prefer_lite)
+        self.assertEqual(send.call_count, 2)
+        send = Mock(side_effect=[catalog, {"ok": True}])
+        _, model = gemini_free_generate(cloud, {}, transport=send,
+                                      prefer_lite=mesh.gemini_prefer_lite)
+        self.assertEqual(model, "gemini-3.5-flash-lite")
+        self.assertEqual(send.call_count, 2)

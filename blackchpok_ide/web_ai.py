@@ -926,7 +926,8 @@ def gemini_free_catalog(key, *, should_stop=lambda: False, transport=None):
 
 
 def gemini_free_generate(settings, payload, *, should_stop=lambda: False, transport=None,
-                         on_model=lambda model: None, timeout=75):
+                         on_model=lambda model: None, timeout=75, prefer_lite=False,
+                         on_timeout=lambda model: None):
     """Autonomous Gemini is always free-only. Never retry quota or auth failures."""
     from .cloud_agents import gemini_free_confirmed
     if not gemini_free_confirmed(settings):
@@ -935,6 +936,8 @@ def gemini_free_generate(settings, payload, *, should_stop=lambda: False, transp
     models = gemini_free_catalog(key, should_stop=should_stop, transport=transport)
     if not models:
         raise DreamApiError("No approved Gemini Free Tier text models")
+    if prefer_lite:
+        models = tuple(sorted(models, key=lambda model: not model.endswith("-lite")))
     call = transport or _dream_http
     for model in models:
         if should_stop():
@@ -944,6 +947,11 @@ def gemini_free_generate(settings, payload, *, should_stop=lambda: False, transp
             data = call("generativelanguage.googleapis.com", "/v1beta/models/" + model + ":generateContent",
                         payload, should_stop=should_stop, gemini_key=key, timeout=timeout)
             return data, model
+        except TimeoutError:
+            # The provider may still be processing this request. Do not resend
+            # immediately; let the caller's cooldown run before the next job.
+            on_timeout(model)
+            raise
         except DreamApiError as exc:
             # A removed model may be replaced by another admitted model. A 429
             # may be project-wide, so honor caller backoff instead of retrying.
@@ -956,7 +964,7 @@ def gemini_migration_review(settings, *, should_stop=lambda: False, transport=No
     data, model = gemini_free_generate(settings,
                 {"contents": [{"parts": [{"text": CONSULT_TASKS["rust_review"]}]}],
                  "generationConfig": {"maxOutputTokens": 1024, "temperature": 0}},
-                should_stop=should_stop, transport=transport, timeout=12)
+                should_stop=should_stop, transport=transport, timeout=30, prefer_lite=True)
     if should_stop():
         raise DreamApiError("Paused")
     candidate = data["candidates"][0]
