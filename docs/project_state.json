@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T00:34:42Z",
-  "last_code_sha": "50bbfeb80f393937209eeab83acbe3c0b5c415ac",
+  "updated_at": "2026-12-18T00:44:16Z",
+  "last_code_sha": "3b46de0a3208192b9eeb4707d9f1913fee33b6b4",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5105,6 +5105,55 @@
       "summary": "Added 13 bundled module cards, bounded three-card lookup via find_tools core: and relevant product-query context; selected Point Edit backend read live, other runtime state unverified; planned Migration Engine labeled planned. Four regression methods added; CI and real model not verified. Full generated tool/module metadata, packaging, revocation, language packs and measurements remain open.",
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/50bbfeb80f393937209eeab83acbe3c0b5c415ac"
+    },
+    {
+      "id": "point-direct-output-74560f4",
+      "kind": "implementation",
+      "subject_sha": "74560f4a8eb63d047f7dd9f9cb0f221b30075fea",
+      "subject_tree_sha": "65a9f4bcda7330fa17d19331ed2693f35248bff1",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Existing dependency-free Rust and ABI v1; no new crates.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:44:16Z",
+      "summary": "Append/apply prevalidate full size and write directly into caller buffer, avoiding intermediate full-file Rust output allocation/copy. Preserve uninitialized C buffer contract via checked pointer copy, short-buffer no-write, and tag semantics. Added ABI regression; zero thread CPU samples displayed below resolution. CI queued 50194824016; no compilation or speedup measured in this environment.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/74560f4a8eb63d047f7dd9f9cb0f221b30075fea"
+    },
+    {
+      "id": "rust-migration-preflight-3b46de0",
+      "kind": "implementation",
+      "subject_sha": "3b46de0a3208192b9eeb4707d9f1913fee33b6b4",
+      "subject_tree_sha": "77410f871294a9a8528b3eebabefa27353f87dee",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Offline Python standard library AST/symtable, no third-party execution.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:44:16Z",
+      "summary": "Read-only typed top-level function preflight, conservative dependency closure, SHA-256, blockers and optional local candidate source export; six unit test methods added. No converter installed or run; no Rust acceptance. Next evaluate pinned audited py2many on synthetic fixture and PyO3/Maturin packaging only after Point Edit evidence.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3b46de0a3208192b9eeb4707d9f1913fee33b6b4"
     }
   ],
   "requirements": [
@@ -7061,8 +7110,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Preserve the owner-confirmed 9.85x/5.92x line-edit gain; optimize six slower workloads and repeat isolated adapter measurements, improve CPU timer resolution or mark unavailable. Verify actual caller, rollback, macOS, trusted packaging, RSS and main reconciliation; startup console smoke and benchmark now observed, GUI panel not physically confirmed. No migration credit.",
-      "blocker": "Six benchmark regressions on owner PC; no isolated measurement, adequate short-operation CPU timing, RSS, actual edit caller, macOS or trusted packaging acceptance. Main reconciliation remains open.",
+      "next_action": "Build and run exact candidate 74560f4 on Windows and CI, repeat all eight adapter benchmarks; preserve line-edit gain and optimize exact search separately. Verify actual caller, rollback, macOS, trusted packaging and RSS. Run migration preflight unit tests; evaluate pinned, audited py2many locally on a synthetic typed function, then compare PyO3/Maturin packaging against existing ABI without adding unapproved dependencies. No next puzzle until Point Edit accepted or explicitly blocked.",
+      "blocker": "New direct-buffer candidate uncompiled in current environment (no rustc/Cargo); CI queued. Six prior regressions, exact search optimization, physical caller and independent performance, RSS, macOS and packaging acceptance remain open. Preflight tests and converter evaluation unverified.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -7083,7 +7132,9 @@
         "point-owner-dev-launch-74a6296",
         "point-copy-search-opt-13239f3",
         "point-startup-smoke-terminal-794a18b",
-        "point-owner-startup-bench-6f97821"
+        "point-owner-startup-bench-6f97821",
+        "point-direct-output-74560f4",
+        "rust-migration-preflight-3b46de0"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7108,7 +7159,10 @@
         "rust/point_edit_ffi.rs",
         "main.py",
         "blackchpok_ide/self_diagnostics.py",
-        "blackchpok_ide/terminal.py"
+        "blackchpok_ide/terminal.py",
+        "blackchpok_ide/bench.py",
+        "tools/rust_migration_preflight.py",
+        "tests/test_rust_migration_preflight.py"
       ]
     }
   ],
@@ -7457,7 +7511,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "50bbfeb80f393937209eeab83acbe3c0b5c415ac",
+    "expected_ref": "3b46de0a3208192b9eeb4707d9f1913fee33b6b4",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

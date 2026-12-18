@@ -128,6 +128,8 @@
 
 **Startup Rust benchmark clarification (owner 2026-12-18).** Keep startup smoke distinct from real speed measurement. When trusted Rust Point Edit is active and smoke passes, reuse the eight-workload benchmark in the existing diagnostic worker. Compare the retained Python reference and live public Rust adapter without switching backends. Display p50/p95, thread CPU and ratios in console and Terminal; save raw samples and hashes in the diagnostic report. No global tracemalloc during IDE operation; startup results are observational, not isolated acceptance. Report unmeasured RSS/VRAM and inactive/failing states; no whole-IDE speedup or migration credit.
 
+**Migration preflight (2026-12-18).** Use `python tools/rust_migration_preflight.py <file> --function <name>` for a bounded static candidate dependency inventory and `--emit-source` for local candidate input only when the conservative checks pass. Neither a ready manifest nor generated Rust grants acceptance. Keep source local, review pinned py2many/PyO3/Maturin dependencies and licenses before execution, and require exact differential tests and real adapter benchmarks.
+
 ## Як читати відсотки
 
 Оцінки інженерної готовності приблизні, не відсотки написаних рядків коду та не результат формального аудиту. Шкала: 0% — лише задум; 25% — прототип; 50% — суттєва реалізація, але відсутні критичні компоненти; 75% — інтегровано, потрібні практичні перевірки; 100% — виконані всі критерії приймання, включно з реальними тестами на цільових ОС. Проміжні значення — експертна оцінка. Усі оцінки нижче необхідно уточнювати на основі доказів, не підвищувати автоматично від кількості тестів. Позначати окремо код, модульні тести, інтеграційні тести та фізичні випробування.

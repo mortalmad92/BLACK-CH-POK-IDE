@@ -58,6 +58,8 @@ Follow the Rust-first policy at the top of MASTER_ROADMAP.md for every contribut
 
 **Startup Rust benchmark clarification (owner 2026-12-18).** Keep startup smoke distinct from real speed measurement. When trusted Rust Point Edit is active and smoke passes, reuse the eight-workload benchmark in the existing diagnostic worker. Compare the retained Python reference and live public Rust adapter without switching backends. Display p50/p95, thread CPU and ratios in console and Terminal; save raw samples and hashes in the diagnostic report. No global tracemalloc during IDE operation; startup results are observational, not isolated acceptance. Report unmeasured RSS/VRAM and inactive/failing states; no whole-IDE speedup or migration credit.
 
+**Migration preflight (2026-12-18).** Use `python tools/rust_migration_preflight.py <file> --function <name>` for a bounded static candidate dependency inventory and `--emit-source` for local candidate input only when the conservative checks pass. Neither a ready manifest nor generated Rust grants acceptance. Keep source local, review pinned py2many/PyO3/Maturin dependencies and licenses before execution, and require exact differential tests and real adapter benchmarks.
+
 ### Checkpoint and handoff
 
 - Save after each coherent code change and before yielding for CI, another blocker, a handoff or context exhaustion. The coordinator records the exact implemented revision, observed evidence, unresolved requirements and next atomic action in `docs/project_state.json`; update the corresponding roadmap evidence when its status changes and publication is authorized. Historical worker receipts remain immutable evidence.
