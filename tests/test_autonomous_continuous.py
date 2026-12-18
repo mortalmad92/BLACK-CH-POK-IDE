@@ -1086,9 +1086,8 @@ class DocumentationDiscoveryTests(unittest.TestCase):
             calls.append((host, path, payload))
             if host == "api.github.com" and path.startswith("/search/"):
                 return {"items": [{"full_name": "org/free-api", "default_branch": "main"}]}
-            if host == "api.github.com" and path == "/repos/org/free-api/readme":
-                text = "API base: https://api.example.org/v1\nDocs https://example.org/blog"
-                return {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+            if host == "raw.githubusercontent.com" and path == "/org/free-api/main/README.md":
+                return "API base: https://api.example.org/v1\nDocs https://example.org/blog"
             if host == "gitlab.com":
                 return []
             if host == "registry.npmjs.org":
@@ -1155,3 +1154,42 @@ class ReviewModelFallbackTests(unittest.TestCase):
             pool.consult("rust", "rust_review", provider="kilo")
         self.assertEqual(calls, ["a:free"])
         self.assertGreaterEqual(pool.health["kilo"]["retry"], 310)
+
+
+class PublicReadmeFallbackTests(unittest.TestCase):
+    def test_nonstandard_readme_uses_official_api_after_not_found(self):
+        import base64
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        calls = []
+        def transport(host, path, payload=None, *, should_stop):
+            calls.append((host, path))
+            if host == "raw.githubusercontent.com":
+                raise DreamApiError("HTTP 404")
+            return {"encoding": "base64", "content": base64.b64encode(
+                b"https://api.example.org/v1").decode()}
+        pool = DreamApiPool(transport=transport)
+        found = pool._discover_readmes({"org/free": "main"}, lambda: False)
+        self.assertEqual(found, {"endpoint:api.example.org/v1"})
+        self.assertEqual(pool.documentation_sources, {"org/free": "github-api"})
+        self.assertEqual(len(calls), 2)
+
+    def test_readme_denial_is_reported_without_fallback(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        transport = Mock(side_effect=DreamApiError("HTTP 429", 600))
+        pool = DreamApiPool(transport=transport)
+        self.assertEqual(pool._discover_readmes({"org/free": "main"}, lambda: False), set())
+        self.assertEqual(pool.documentation_errors, {"org/free": "HTTP 429"})
+        transport.assert_called_once()
+
+    def test_named_kilo_model_precedes_auto_router_on_initial_review(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        models = []
+        def transport(host, path, payload=None, *, should_stop):
+            if path.endswith("/models"):
+                return {"data": [{"id": "kilo-auto/free"}, {"id": "vendor/coder:free"}]}
+            models.append(payload["model"])
+            return {"model": payload["model"], "choices": [{"finish_reason": "stop",
+                    "message": {"content": "unsafe,stub,platform,panic,missing"}}]}
+        pool = DreamApiPool(transport=transport)
+        pool.consult("rust", "rust_review", provider="kilo")
+        self.assertEqual(models, ["vendor/coder:free"])

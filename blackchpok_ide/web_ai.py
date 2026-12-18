@@ -564,15 +564,18 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
                     last = exc
             raise DreamApiError("Connection unavailable") from last
 
-    # Only fixed anonymous search paths may return HTML. All provider
-    # calls remain JSON; no redirects, credentials or relaxed TLS validation.
+    # Only fixed anonymous search paths and public GitHub README paths
+    # may return text. Provider calls remain JSON; no redirects or credentials.
+    public_readme = (host == "raw.githubusercontent.com" and payload is None and not gemini_key
+                     and bool(re.fullmatch(r"/[A-Za-z0-9_.-]{1,80}/[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/README\.md", path))
+                     and all(segment not in (".", "..") for segment in path.split("/")))
     web_search = (host == "html.duckduckgo.com" and payload is None and not gemini_key
                   and bool(re.fullmatch(r"/html/\?q=[A-Za-z0-9%+_.~%-]{1,512}", path)))
     conn = PublicConnection(host, timeout=max(1, min(90, timeout)), context=context)
     try:
         if should_stop():
             raise DreamApiError("Paused")
-        headers = {"Accept": "text/html" if web_search else "application/json", "Content-Type": "application/json",
+        headers = {"Accept": "text/html" if web_search else ("text/plain" if public_readme else "application/json"), "Content-Type": "application/json",
                    "User-Agent": "BlackChpokIDE-Dream"}
         if gemini_key:
             headers["x-goog-api-key"] = gemini_key
@@ -589,13 +592,13 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
                 except (ValueError, TypeError, OverflowError):
                     pass
                 raise DreamApiError("HTTP " + str(response.status), retry)
-            limit = (4 * 1024 * 1024 if payload is None and
+            limit = (131072 if public_readme else 4 * 1024 * 1024 if payload is None and
                      host == "ai-gateway.kilo.ai" and path == "/api/v1/models"
                      else 512 * 1024)
             body = response.read(limit + 1)
         if len(body) > limit or should_stop():
             raise DreamApiError("Response unavailable")
-        return body.decode("utf-8", errors="replace") if web_search else json.loads(body)
+        return body.decode("utf-8", errors="replace") if web_search or public_readme else json.loads(body)
     finally:
         conn.close()
 
@@ -619,6 +622,8 @@ class DreamApiPool:
         self.discovery_errors = {}
         self.documentation_checked = 0
         self.documentation_successes = 0
+        self.documentation_errors = {}
+        self.documentation_sources = {}
         self.documentation_cursor = 0
         self.next_discovery = 0
         self.pending_providers = {}
@@ -786,42 +791,71 @@ class DreamApiPool:
                 result.add(endpoint)
         return result
 
+    @staticmethod
+    def _discovery_reason(exc):
+        reason = str(exc)
+        if (re.fullmatch(r"HTTP [1-5][0-9]{2}", reason)
+                or reason in ("Invalid README", "Invalid search response", "Response unavailable",
+                              "Non-public network target", "Connection unavailable",
+                              "Network request not admitted", "Paused")):
+            return reason
+        return type(exc).__name__
+
     def _discover_readmes(self, repositories, should_stop):
         """Read public GitHub README metadata only. Never run code or follow links."""
         import base64
         from concurrent.futures import ThreadPoolExecutor, as_completed
         from urllib.parse import quote
-        names = sorted(set(repositories))
+        names = sorted(repositories)
+        self.documentation_errors = {}
+        self.documentation_sources = {}
         if not names or should_stop():
             return set()
         start = self.documentation_cursor % len(names)
         batch = (names[start:] + names[:start])[:8]
         self.documentation_cursor += len(batch)
         def read(name):
-            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}/[A-Za-z0-9_.-]{1,100}", name):
-                return None
+            if (not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}/[A-Za-z0-9_.-]{1,100}", name)
+                    or any(part in (".", "..") for part in name.split("/"))):
+                raise DreamApiError("Invalid README")
+            branch = repositories[name]
+            # Public raw README is a normal documentation route. Do not
+            # fall back after a denial, rate limit, or transport failure.
+            if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}", branch):
+                try:
+                    body = self._get("raw.githubusercontent.com",
+                                     "/" + name + "/" + branch + "/README.md",
+                                     should_stop=should_stop)
+                    if not isinstance(body, str) or len(body.encode("utf8")) > 131072:
+                        raise DreamApiError("Invalid README")
+                    return self._explicit_api_mentions(body), "raw"
+                except DreamApiError as exc:
+                    if str(exc) != "HTTP 404" or exc.retry_after:
+                        raise
+            # Resolve other README filenames through the official contents API.
             data = self._get("api.github.com", "/repos/" + quote(name, safe="/") + "/readme",
                              should_stop=should_stop)
             if (not isinstance(data, dict) or data.get("encoding") != "base64"
                     or not isinstance(data.get("content"), str)
                     or len(data["content"]) > 200000):
-                return None
+                raise DreamApiError("Invalid README")
             body = base64.b64decode("".join(data["content"].split()), validate=True)
             if len(body) > 131072:
-                return None
-            return self._explicit_api_mentions(body.decode("utf8", errors="replace"))
+                raise DreamApiError("Invalid README")
+            return self._explicit_api_mentions(body.decode("utf8", errors="replace")), "github-api"
         found = set()
         with ThreadPoolExecutor(max_workers=min(4, len(batch)), thread_name_prefix="api-readme") as executor:
             futures = {executor.submit(read, name): name for name in batch}
             for future in as_completed(futures):
                 self.documentation_checked += 1
+                name = futures[future]
                 try:
-                    endpoints = future.result()
-                    if endpoints is not None:
-                        self.documentation_successes += 1
-                        found.update(endpoints)
-                except Exception:
-                    continue
+                    endpoints, source = future.result()
+                    self.documentation_successes += 1
+                    self.documentation_sources[name] = source
+                    found.update(endpoints)
+                except Exception as exc:
+                    self.documentation_errors[name] = self._discovery_reason(exc)
         return found
 
     def _discover_parallel(self, should_stop):
@@ -840,7 +874,7 @@ class DreamApiPool:
             ("web", "html.duckduckgo.com", "/html/?" + urlencode({
                 "q": "free AI inference API chat completions free models developer documentation"})),
         )
-        repositories = set()
+        repositories = {}
         def search(job):
             kind, host, path = job
             data = self._get(host, path, should_stop=should_stop)
@@ -905,7 +939,7 @@ class DreamApiPool:
                     if (isinstance(name, str) and re.fullmatch(pattern, name)
                             and isinstance(row.get("default_branch"), str)
                             and row.get("private") is not True):
-                        repositories.add(name)
+                        repositories[name] = row["default_branch"]
                 elif kind == "npm":
                     package = row.get("package")
                     links = package.get("links", {}) if isinstance(package, dict) else {}
@@ -932,9 +966,7 @@ class DreamApiPool:
                     completed += 1
                 except Exception as exc:
                     index = futures[future]
-                    reason = str(exc)
-                    errors[queries[index][0] + ":" + str(index+1)] = (
-                        reason if re.fullmatch(r"HTTP [1-5][0-9]{2}", reason) else type(exc).__name__)
+                    errors[queries[index][0] + ":" + str(index+1)] = self._discovery_reason(exc)
         if not should_stop():
             found.update(self._discover_readmes(repositories, should_stop))
             self.discovery_errors = errors
@@ -1243,7 +1275,8 @@ class DreamApiPool:
                         continue
                     verified = self.admission_proofs.get(key, {}).get("requested")
                     choices = sorted(eligible, key=lambda name: (
-                        health.get(name, {}).get("attempts", 0), name != verified, name))[:3]
+                        health.get(name, {}).get("attempts", 0),
+                        name == "kilo-auto/free", name != verified, name))[:3]
                 else:
                     choices = [models[self.consult_cursor % len(models)]]
                 for model in choices:
