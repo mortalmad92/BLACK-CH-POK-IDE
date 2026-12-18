@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T01:47:53Z",
-  "last_code_sha": "dcb47243b181ac8e07fd6cff68dbeaff85cd9d12",
+  "updated_at": "2026-12-18T01:53:23Z",
+  "last_code_sha": "ccd3fc274fc4636de4d7f406c16efb3420ff99a2",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5410,6 +5410,29 @@
       "summary": "dcb4724: run_rust_migration.bat --self-migrate uses local GPU model expression plans for layout.clamp and context_budget._snap_up only. Trusted AST contracts, deterministic Rust emitter, 738 differential cases, exclusive output, local-formulas feature and validated DLL startup. Windows RTX 3060 14B GPU run reached the IDE banner. Final adapter tested separately: 1344 parity, 41 Python and 11 Rust tests. Median us Python vs adapter 0.301/0.881 and 0.395/0.640. Slower; experimental only, no default switch or credit. Normal staging stays read-only. Architecture exception: reviewed tools/rust_migration_engine.py, rust/generated_paeth.rs, rust/point_edit_ffi.rs and Cargo.toml. One isolated rust/generated_local.rs needed for exclusive creation without overwriting the existing PNG oracle or hand-written ABI. No new dependency.",
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/dcb47243b181ac8e07fd6cff68dbeaff85cd9d12"
+    },
+    {
+      "id": "rust-overnight-ccd3fc2",
+      "kind": "implementation",
+      "subject_sha": "ccd3fc274fc4636de4d7f406c16efb3420ff99a2",
+      "subject_tree_sha": "bb1a7c3239c02c8468e55beb1f634cd6b6eddd00",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows, RTX 3060, Qwen2.5-14B-Instruct Q4_K_M",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T01:53:23Z",
+      "summary": "ccd3fc2: run_rust_nightly.bat without arguments verifies the two approved scalar formulas on local GPU then opens the developer IDE and starts supervised staging without menu interaction. Windows live run on 252e755 with launcher changes passed 738 checks, activated both formulas, compiled one candidate and saved one review-only draft of 99 tasks, then began tile_boxes. Two 512-token loads recovered to 8192 automatically. Subsequent pre-draft context guard tested with mocks. 29 targeted tests passed. CI 50204824314 queued. No full overnight soak, unrestricted model code execution or migration credit.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/ccd3fc274fc4636de4d7f406c16efb3420ff99a2"
     }
   ],
   "requirements": [
@@ -7366,7 +7389,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Keep scalar formulas experimental. Profile bounded batch workloads before widening model translation contracts. Verify CI, platforms and moved main.",
+      "next_action": "Check overnight completion and errors, resume and idle revision wake. Verify final GPU context guard physically. Keep scalar integrations experimental. Reconcile CI and moved main.",
       "blocker": "Exact GitHub CI unavailable at check. Full desktop soak and cross-platform acceptance pending. Drafts remain inert and review-only.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
@@ -7401,7 +7424,8 @@
         "rust-layout-7762d33",
         "rust-progress-30f090f",
         "rust-png-frame-a988bd6",
-        "rust-local-gpu-dcb4724"
+        "rust-local-gpu-dcb4724",
+        "rust-overnight-ccd3fc2"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7793,7 +7817,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "dcb47243b181ac8e07fd6cff68dbeaff85cd9d12",
+    "expected_ref": "ccd3fc274fc4636de4d7f406c16efb3420ff99a2",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
