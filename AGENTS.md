@@ -24,11 +24,19 @@ The machine-readable operational record is `docs/project_state.json`; `docs/PROJ
 ### Rust full-stack vertical migration — owner decision 2026-12-18
 
 - Migrate one complete functional vertical slice at a time: native Rust UI, application state, domain/service logic, persistence where applicable, and tests together. The target is a standalone Rust application, not a permanent Rust renderer around Python/Tk.
-- Reuse verified Rust components and the existing egui/eframe shell. Prefer direct typed Rust calls and shared native services. Do not add Python bridge callbacks, IPC commands, Tk-dependent state or duplicate implementations just to mark a panel migrated. Use existing compatibility paths only for functionality not yet ported; preserve them until the replacement passes acceptance.
+- Reuse verified Rust components and the existing egui/eframe shell. Prefer direct typed Rust calls and shared native services. Do not add Python bridge callbacks, IPC commands, Tk-dependent state or duplicate implementations just to mark a panel migrated. Use existing compatibility paths where necessary; preserve the entire working Python application and its compatibility paths throughout migration, including already ported slices.
 - Read the current Python implementation, contracts and tests as the behavioral reference. Preserve data formats, authorization, Guardian, rollback, recovery, localization, offline mode and user-visible functionality. When a service is shared, migrate the service once and reuse it across UI and agent; do not create a separate engine per panel.
 - Acceptance of each slice requires real end-to-end functionality, parity/regression tests, a verified standalone Rust execution path without Python/Tk for that slice, error handling and cross-platform checks on Windows, Linux X11/Wayland and macOS. Measure performance and do not infer speedup or full parity from compilation, screenshots, mock data or a UI-only test.
 - Work incrementally in STABLE using existing files/modules where practical. Preserve existing local/Codex work, use non-forced updates, and only promote accepted components to MAIN under the existing release gates. Rust Migration remains a permanent feature and is itself migrated by the same approach.
 - This decision supersedes the earlier UI-first/Python-host architecture as the development target, not the existing compatibility or security gates. English remains primary/default; Ukrainian remains a complete secondary localization.
+
+### Preserve the complete Python application until full Rust migration — owner decision 2026-12-18
+
+- Keep the complete existing Python/Tk application, modules, launchers, dependencies, tests, data compatibility and accumulated implementation work in the repository and runnable throughout migration. Do not delete or retire a Python implementation merely because its individual Rust replacement passed acceptance.
+- Develop the independent Rust application incrementally, including approved new roadmap functionality directly in Rust. Preserve the existing Python launch path and opt-in native launch paths; do not force a premature switch or require new Python bridges for standalone Rust slices.
+- Maintain legacy bug fixes, security fixes, and data compatibility as needed. Reuse Python behavior and tests as the reference for migration parity. New Rust-only functionality does not require a duplicate Python implementation.
+- Only consider retiring legacy application code after full functional migration, integrated end-to-end acceptance on all supported platforms, data/recovery verification, and explicit owner approval of the transition. Retain a recoverable source baseline and rollback path. Existing release gates and privacy/Guardian requirements remain.
+- This retention rule supersedes earlier statements permitting removal of legacy fallbacks after individual slice acceptance. It does not prevent accepting or integrating completed Rust slices incrementally.
 
 ### Rust-first development of roadmap features — owner decision 2026-12-18
 
