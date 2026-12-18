@@ -52,6 +52,20 @@ The Changes toggle shows a bounded red/green changed range against the
 last opened/saved revision. It is not a minimal diff or agent operation
 history. Full IDE-08 live edit parity remains outstanding.
 
+### Native file creation and project search
+
+The file panel creates an empty file or directory in the currently selected
+folder using exclusive creation; names that escape the folder, platform
+device names, existing entries and reserved native state are refused.
+Project Search scans saved UTF-8 source/text files on a background worker,
+with literal matching and optional Unicode lowercase comparison. Results
+show file, line and preview; clicking opens the file (no cursor jump yet).
+Search excludes common private/build paths, skips links and unsupported
+files, and is bounded to 8192 directory entries, 64 MiB of reads, 64 directory
+levels and 400 matches. Limits and unreadable files are reported; search
+is not a comprehensive secret scanner. No data leaves the machine.
+No agent authority, rename/delete or Python bridge is introduced.
+
 ## Python to Rust coverage
 
 The initial order follows the Python activity rail, file pane, conversation and editor. Drag a heading onto another panel to swap them or right-click its grip to choose a destination. Drag splitters and the composer handle to resize. Toolbar icons restore hidden panels. Layout restores the default arrangement. Panel order, visibility and dimensions are stored in the existing profile. Tab order lasts for the session. The UA and EN flags use the host language preference.

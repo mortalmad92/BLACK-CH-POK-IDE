@@ -16,6 +16,8 @@ const MAX_SCAN: usize = 8192;
 const MAX_MATCHES: usize = 400;
 const MAX_TABS: usize = 32;
 const MAX_SESSION: usize = 128 * 1024;
+const SEARCH_BYTES: usize = 64 * 1024 * 1024;
+const SEARCH_DEPTH: usize = 64;
 const SESSION_NAME: &str = ".chpok-native-session";
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -75,6 +77,42 @@ struct Entry { path: PathBuf, directory: bool }
 
 struct Listing { entries: Vec<Entry>, limited: bool }
 
+#[derive(Debug)]
+struct SearchHit { path: PathBuf, line: usize, preview: String }
+#[derive(Default)]
+struct SearchResult { hits: Vec<SearchHit>, files: usize, skipped: usize, limited: bool }
+
+fn new_name(name: &str) -> io::Result<()> {
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"].iter().any(|prefix| stem.strip_prefix(*prefix)
+            .is_some_and(|n| matches!(n, "1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³")));
+    if name.is_empty() || name.len() > 240 || name != name.trim()
+        || name.ends_with('.') || device
+        || name.chars().any(|c| c.is_control() || "/\\:<>\"|?*".contains(c))
+        || !matches!(Path::new(name).components().collect::<Vec<_>>().as_slice(), [Component::Normal(_)])
+        || private_entry(name.as_ref()) {
+        return Err(invalid("Invalid or reserved file name"));
+    }
+    Ok(())
+}
+
+fn search_excluded(name: &std::ffi::OsStr) -> bool {
+    let n = name.to_string_lossy().to_ascii_lowercase();
+    private_entry(name) || n.starts_with('.') || n.starts_with("owner_master")
+        || n.contains(".bak") || n.ends_with("_secret.json")
+        || matches!(n.as_str(), "userdata" | "logs" | "build" | "dist" |
+            "downloads" | "chats.json" | "queue.json" | "session.json" | "secrets.json" |
+            "credentials.json" | "wallet.json" | "tokens.json")
+}
+
+fn searchable(path: &Path) -> bool {
+    let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "rs"|"py"|"pyi"|"js"|"jsx"|"ts"|"tsx"|"md"|"txt"|
+        "toml"|"json"|"yaml"|"yml"|"html"|"css"|"c"|"h"|"cpp"|"hpp"|
+        "java"|"kt"|"go"|"rb"|"php"|"sh"|"ps1"|"bat"|"sql"|"xml"|"swift")
+}
+
 #[derive(Clone)]
 struct Buffer {
     path: PathBuf,
@@ -128,6 +166,87 @@ impl Workspace {
         }
         entries.sort_by(|a,b| b.directory.cmp(&a.directory).then(a.path.cmp(&b.path)));
         Ok(Listing { entries, limited })
+    }
+
+    fn create(&self, folder: &Path, name: &str, directory: bool) -> io::Result<PathBuf> {
+        new_name(name)?;
+        let parent = self.checked(folder)?;
+        if !parent.is_dir() { return Err(invalid("Expected directory")); }
+        let path = parent.join(name);
+        // Exclusive creation: never replace existing files, folders or links.
+        if directory {
+            fs::create_dir(&path)?;
+        } else {
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            opts.open(&path)?.sync_all()?;
+        }
+        #[cfg(unix)]
+        File::open(&parent)?.sync_all()?;
+        let relative = folder.join(name);
+        self.checked(&relative)?;
+        Ok(relative)
+    }
+
+    fn search(&self, query: &str, insensitive: bool) -> io::Result<SearchResult> {
+        if query.trim().is_empty() || query.len() > 1024 || query.chars().any(|c| matches!(c, '\0' | '\n' | '\r')) {
+            return Err(invalid("Invalid search query"));
+        }
+        let needle = if insensitive { query.to_lowercase() } else { query.to_owned() };
+        let mut result = SearchResult::default();
+        let mut pending = vec![(PathBuf::new(), 0usize)];
+        let mut entries = 0;
+        let mut bytes = 0;
+        'scan: while let Some((folder, depth)) = pending.pop() {
+            let path = match self.checked(&folder) {
+                Ok(p) => p,
+                Err(_) => { result.skipped += 1; continue; }
+            };
+            let list = match fs::read_dir(path) {
+                Ok(list) => list,
+                Err(_) => { result.skipped += 1; continue; }
+            };
+            let mut children = Vec::new();
+            for entry in list {
+                if entries == MAX_SCAN { result.limited = true; break; }
+                entries += 1;
+                let Ok(entry) = entry else { result.skipped += 1; continue; };
+                if search_excluded(&entry.file_name()) { continue; }
+                let Ok(meta) = fs::symlink_metadata(entry.path()) else { result.skipped += 1; continue; };
+                if linked(&meta) { continue; }
+                let relative = folder.join(entry.file_name());
+                if meta.is_dir() {
+                    if depth < SEARCH_DEPTH { children.push(relative); }
+                    else { result.limited = true; }
+                    continue;
+                }
+                if !regular(&meta) || !searchable(&relative) || meta.len() > MAX_FILE as u64 { continue; }
+                // Charge the maximum possible read, even if file changes.
+                if bytes + MAX_FILE > SEARCH_BYTES { result.limited = true; break 'scan; }
+                bytes += MAX_FILE;
+                let Ok(buffer) = self.open(&relative) else { result.skipped += 1; continue; };
+                bytes -= MAX_FILE - buffer.raw.len();
+                result.files += 1;
+                for (index, line) in buffer.text.lines().enumerate() {
+                    let found = if insensitive { line.to_lowercase().contains(&needle) } else { line.contains(&needle) };
+                    if found {
+                        if result.hits.len() == MAX_MATCHES { result.limited = true; break 'scan; }
+                        result.hits.push(SearchHit { path: relative.clone(), line: index+1,
+                            preview: line.chars().take(240).collect() });
+                    }
+                }
+            }
+            if entries == MAX_SCAN { result.limited = true; break; }
+            children.sort();
+            pending.extend(children.into_iter().rev().map(|p| (p, depth+1)));
+        }
+        result.hits.sort_by(|a,b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+        Ok(result)
     }
 
     fn bytes(&self, relative: &Path) -> io::Result<(Vec<u8>, Metadata)> {
@@ -429,6 +548,8 @@ enum Reply {
     Save(Saved),
     SessionSaved,
     Restored(Session, Vec<Buffer>, usize),
+    Created(PathBuf, bool),
+    Search(String, SearchResult),
 }
 
 #[derive(Clone, Copy)]
@@ -446,6 +567,12 @@ struct NativeApp {
     theme: String,
     discard: Option<Discard>,
     show_diff: bool,
+    create_name: String,
+    create_directory: bool,
+    show_search: bool,
+    project_query: String,
+    insensitive: bool,
+    search_result: Option<(String, SearchResult)>,
     smoke: bool,
     smoke_frames: usize,
     smoke_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -458,7 +585,10 @@ impl NativeApp {
             workspace, folder: PathBuf::new(), entries: Vec::new(), limited: false,
             tabs: Tabs::default(), pending: None, status: String::new(),
             uk: false, theme: "dark".into(),
-            discard: None, show_diff: false, smoke, smoke_frames: 0, smoke_ok,
+            discard: None, show_diff: false,
+            create_name: String::new(), create_directory: false, show_search: false,
+            project_query: String::new(), insensitive: false, search_result: None,
+            smoke, smoke_frames: 0, smoke_ok,
         };
         app.paint(ctx);
         if smoke { app.open(PathBuf::from("smoke.txt"), ctx); }
@@ -514,6 +644,23 @@ impl NativeApp {
         }
     }
 
+    fn create_entry(&mut self, ctx: &egui::Context) {
+        let folder = self.folder.clone();
+        let name = self.create_name.clone();
+        let directory = self.create_directory;
+        self.start(ctx, move |w| Ok(Reply::Created(w.create(&folder, &name, directory)?, directory)));
+    }
+
+    fn project_search(&mut self, ctx: &egui::Context) {
+        let query = self.project_query.clone();
+        let insensitive = self.insensitive;
+        self.search_result = None;
+        self.start(ctx, move |w| {
+            let result = w.search(&query, insensitive)?;
+            Ok(Reply::Search(query, result))
+        });
+    }
+
     fn save_session(&mut self, ctx: &egui::Context) {
         if self.dirty() { return; }
         let session = Session {
@@ -550,6 +697,16 @@ impl NativeApp {
                 self.tabs.apply_saved(saved);
                 self.status = self.tr("Saved and verified", "Збережено й перевірено").into();
             }
+            Ok(Reply::Created(path, directory)) => {
+                self.create_name.clear();
+                self.status = format!("{}: {}", self.tr("Created", "Створено"), path.display());
+                self.search_result = None;
+                // Refresh on the worker; creation success is not undone by a listing error.
+                let parent = path.parent().unwrap_or(Path::new("")).to_owned();
+                self.list(parent, ctx);
+                if !directory { self.status = format!("{}: {}", self.tr("File created", "Файл створено"), path.display()); }
+            }
+            Ok(Reply::Search(query, result)) => self.search_result = Some((query, result)),
             Ok(Reply::SessionSaved) => {
                 self.status = self.tr("Session saved (paths only)", "Сеанс збережено (лише шляхи)").into();
             }
@@ -609,6 +766,7 @@ impl NativeApp {
                 save_session = ui.add_enabled(!dirty && !locked, egui::Button::new(tr("Save session", "Зберегти сеанс"))).clicked();
                 restore_session = ui.add_enabled(!dirty && !locked, egui::Button::new(tr("Restore session", "Відновити сеанс"))).clicked();
                 ui.toggle_value(&mut self.show_diff, tr("Changes", "Зміни"));
+                ui.toggle_value(&mut self.show_search, tr("Project search", "Пошук у проєкті"));
                 if busy { ui.spinner(); }
                 ui.weak(tr("Local Rust · no Python", "Локальний Rust · без Python"));
             });
@@ -624,6 +782,8 @@ impl NativeApp {
         });
         let mut folder = None;
         let mut file = None;
+        let mut create = false;
+        let mut search = false;
         egui::SidePanel::left("native-workspace-tree").resizable(true).default_width(300.).show(ctx, |ui| {
             ui.heading(tr("Files", "Файли"));
             ui.label(self.workspace.root.display().to_string());
@@ -633,6 +793,14 @@ impl NativeApp {
                     folder = Some(self.folder.parent().unwrap_or(Path::new("")).to_owned());
                 }
                 refresh = ui.add_enabled(!locked, egui::Button::new(tr("Refresh","Оновити"))).clicked();
+            });
+            ui.separator();
+            ui.add_enabled(!locked, egui::TextEdit::singleline(&mut self.create_name)
+                .hint_text(tr("New name", "Нова назва")).char_limit(240));
+            ui.horizontal(|ui| {
+                ui.add_enabled(!locked, egui::Checkbox::new(&mut self.create_directory, tr("Folder", "Папка")));
+                create = ui.add_enabled(!locked && !self.create_name.is_empty(),
+                    egui::Button::new(tr("Create", "Створити"))).clicked();
             });
             if self.limited { ui.weak(tr("Listing limited to 512 entries", "Список обмежено 512 записами")); }
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -646,6 +814,36 @@ impl NativeApp {
                 }
             });
         });
+        if self.show_search {
+            egui::SidePanel::right("native-project-search").resizable(true).default_width(340.).show(ctx, |ui| {
+                ui.heading(tr("Project search", "Пошук у проєкті"));
+                ui.add_enabled(!locked, egui::TextEdit::singleline(&mut self.project_query)
+                    .hint_text(tr("Literal text", "Точний текст")).char_limit(256));
+                ui.add_enabled(!locked, egui::Checkbox::new(&mut self.insensitive,
+                    tr("Ignore case", "Без урахування регістру")));
+                search = ui.add_enabled(!locked && !self.project_query.trim().is_empty(),
+                    egui::Button::new(tr("Search disk files", "Шукати у файлах на диску"))).clicked();
+                ui.weak(tr("Saved UTF-8 files only; excludes common private and build paths.",
+                    "Лише збережені UTF-8 файли; типові приватні та службові шляхи виключено."));
+                if let Some((query, result)) = &self.search_result {
+                    ui.label(format!("{query} · {} {} · {} {}", result.hits.len(), tr("matches","збігів"),
+                        result.files, tr("files","файлів")));
+                    if result.limited || result.skipped > 0 {
+                        ui.weak(format!("{} · {}: {}", if result.limited { tr("Partial results","Часткові результати") }
+                            else { tr("Search finished","Пошук завершено") }, tr("Unreadable","Недоступні"), result.skipped));
+                    }
+                    egui::ScrollArea::vertical().id_salt("native-project-results").show(ui, |ui| {
+                        for hit in &result.hits {
+                            if ui.add_enabled(!locked, egui::Button::new(format!("{}:{}", hit.path.display(), hit.line))).clicked() {
+                                file = Some(hit.path.clone());
+                            }
+                            ui.label(&hit.preview);
+                            ui.separator();
+                        }
+                    });
+                }
+            });
+        }
         let mut select = None;
         let mut close = None;
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -718,6 +916,8 @@ impl NativeApp {
             if save { self.save(ctx); }
             else if save_session { self.save_session(ctx); }
             else if restore_session { self.restore_session(ctx); }
+            else if create { self.create_entry(ctx); }
+            else if search { self.project_search(ctx); }
             else if let Some(i) = close {
                 if self.tabs.items[i].dirty() { self.discard = Some(Discard::Tab(i)); }
                 else { self.tabs.remove(i); }
@@ -897,6 +1097,45 @@ mod tests {
         assert_eq!(changed_range("a\n", "a"), (1, vec!["a\n"], vec!["a"]));
         assert_eq!(changed_range("a\nb", "a\n"), (2, vec!["b"], vec![]));
         assert_eq!(changed_range("same", "same"), (2, vec![], vec![]));
+    }
+
+    #[test]
+    fn create_never_replaces_and_rejects_reserved_names() {
+        let f = Fixture::new();
+        let w = Workspace::new(&f.0).unwrap();
+        let folder = w.create(Path::new(""), "тести", true).unwrap();
+        let file = w.create(&folder, "main.rs", false).unwrap();
+        fs::write(f.0.join(&file), "keep").unwrap();
+        assert!(w.create(&folder, "main.rs", false).is_err());
+        assert_eq!(w.open(&file).unwrap().text, "keep");
+        for name in ["", "..", "../out", "a/b", "a\\b", "C:foo", "NUL.txt", "COM¹", "a.", " a", ".git", ".chpok-native-session"] {
+            assert!(w.create(Path::new(""), name, false).is_err(), "{name}");
+        }
+        assert!(w.create(Path::new("../"), "outside.rs", false).is_err());
+    }
+
+    #[test]
+    fn project_search_real_utf8_scope_and_result_bounds() {
+        let f = Fixture::new();
+        fs::create_dir(f.0.join("src")).unwrap();
+        fs::create_dir(f.0.join("userdata")).unwrap();
+        fs::write(f.0.join("src/a.rs"), "Привіт\nHELLO\nhello\n").unwrap();
+        fs::write(f.0.join("userdata/private.txt"), "hello").unwrap();
+        fs::write(f.0.join(".env.txt"), "hello").unwrap();
+        fs::write(f.0.join("secret.key"), "hello").unwrap();
+        fs::write(f.0.join("binary.rs"), b"hello\0").unwrap();
+        let w = Workspace::new(&f.0).unwrap();
+        let exact = w.search("hello", false).unwrap();
+        assert_eq!(exact.hits.len(), 1);
+        assert_eq!(exact.hits[0].line, 3);
+        let folded = w.search("hello", true).unwrap();
+        assert_eq!(folded.hits.iter().map(|h| h.line).collect::<Vec<_>>(), [2,3]);
+        assert_eq!(w.search("ПРИВІТ", true).unwrap().hits.len(), 1);
+        fs::write(f.0.join("many.txt"), "hello\n".repeat(MAX_MATCHES+1)).unwrap();
+        let many = w.search("hello", false).unwrap();
+        assert_eq!(many.hits.len(), MAX_MATCHES);
+        assert!(many.limited);
+        assert!(w.search("", false).is_err());
     }
 
     #[cfg(unix)]
