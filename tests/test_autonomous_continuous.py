@@ -347,3 +347,21 @@ class MigrationCurrentFileTests(unittest.TestCase):
              "ai_status": "retrying"}]})
         self.assertEqual(result["current"], "queued.py")
         self.assertEqual(result["done"], 0)
+
+
+class PointDiagnosticMonitorTests(unittest.TestCase):
+    def test_point_events_do_not_replace_generation_state(self):
+        from blackchpok_ide.migration_monitor import MigrationMonitor
+        import time
+        monitor = MigrationMonitor(Path("unused"))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        for phase, reason in (("generation_started", "generation"),
+                              ("point_repair_requested", "replace-lines"),
+                              ("point_repair_rejected", "invalid-json")):
+            monitor.ingest(dict(time=stamp, provider="local", phase=phase, reason=reason))
+        row = monitor.snapshot()["rows"]["local"]
+        self.assertEqual(row["phase"], "generation_started")
+        self.assertEqual(row["point_requests"], 1)
+        self.assertEqual(row["point_rejections"], 1)
+        self.assertEqual(row["point_reason"], "invalid-json")
+        self.assertEqual(row["reason"], "generation")

@@ -663,3 +663,31 @@ class MigrationPointRepairTests(unittest.TestCase):
         two = "fn f() { panic!(); panic!(); }"
         self.assertLess(nightly.point_candidate_rank(source, one, ["panic"]),
                         nightly.point_candidate_rank(source, two, ["panic"]))
+
+
+class PointDiagnosticsTests(unittest.TestCase):
+    def test_bad_json_reports_reason_without_publishing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "best-draft.rs.txt").write_text("fn f() {\n    panic!();\n}")
+            local = Mock()
+            local.draft.return_value = ("not JSON", "stop")
+            item = {"path": "fixture.py"}
+            with patch.object(nightly, "event") as emit:
+                self.assertIsNone(nightly.try_point_repair(local, item, root,
+                    "def f(): pass", float("inf"), 1))
+            self.assertEqual(item["point_last_reason"], "invalid-json")
+            self.assertEqual([c.args[1] for c in emit.call_args_list],
+                             ["point_repair_requested", "point_repair_rejected"])
+            self.assertFalse((root / "point-repair-1.json").exists())
+
+    def test_preferred_gpu_configuration_is_reused(self):
+        from blackchpok_ide.native import bridge
+        worker = nightly.LocalDrafts("local")
+        worker.preferred_gpu_layers = 32
+        with patch.object(bridge, "runtime") as runtime, patch.object(bridge, "load") as load:
+            runtime.return_value.engine.lib.supports_gpu_offload = True
+            load.return_value = {"context_actual": 8192, "gpu_layers": 32}
+            worker.start()
+            load.assert_called_once_with("local", ctx=8192, gpu_layers=32)
+            self.assertEqual(worker.preferred_gpu_layers, 32)

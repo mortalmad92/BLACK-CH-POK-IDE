@@ -244,6 +244,11 @@ class MigrationModels(tk.Frame):
                 bits.append(i18n.tr("rust.model.translation_count", count=row["translation_responses"]))
             if route == "discovery":
                 bits.append(f"API: {row.get('eligible_models', 0)} · candidates: {row.get('candidates', 0)}")
+            if route == "local" and "point_reason" in row:
+                bits.append(i18n.tr("rust.point_diagnostics", requested=row.get("point_requests", 0),
+                                    applied=row.get("point_repairs", 0), skipped=row.get("point_skips", 0),
+                                    rejected=row.get("point_rejections", 0)))
+                bits.append(row["point_reason"])
             if "context" in row:
                 bits.append(f"ctx {row['context']} · GPU {row.get('gpu_layers', '—')}")
             if "chars" in row:

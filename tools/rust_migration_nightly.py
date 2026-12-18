@@ -478,7 +478,9 @@ class LocalDrafts:
         ctx = 2048 if getattr(self, "formula_mode", False) else 8192
         # VRAM can still be returning from the previous owner. A successful
         # load with a 512-token fallback is not a usable migration context.
-        for delay, layers in ((0, -1), (5, -1), (10, 32)):
+        preferred = getattr(self, "preferred_gpu_layers", None)
+        plans = ((0, 32), (5, -1), (10, 32)) if preferred == 32 else ((0, -1), (5, -1), (10, 32))
+        for delay, layers in plans:
             if delay:
                 time.sleep(delay)
             # Reserve KV headroom on 12 GB boards if full offload repeatedly
@@ -488,6 +490,7 @@ class LocalDrafts:
             if not info.get("gpu_layers"):
                 raise RuntimeError("GPU layers unavailable for self-migration")
             if info.get("context_actual", 0) >= ctx:
+                self.preferred_gpu_layers = layers
                 event("local", "loaded", model=safe_label(self.model), context=info.get("context_actual"), gpu_layers=info.get("gpu_layers"))
                 return
             bridge.unload()
@@ -559,13 +562,14 @@ class LocalDrafts:
             self.bridge.unload()
 
 
-def _model_worker(connection, model, formula_mode=False):
+def _model_worker(connection, model, formula_mode=False, preferred_gpu_layers=None):
     """Separate process owns the model, with no interactive input."""
     local = LocalDrafts(model)
     local.formula_mode = formula_mode
+    local.preferred_gpu_layers = preferred_gpu_layers
     try:
         local.start()
-        connection.send(("ready", None))
+        connection.send(("ready", local.preferred_gpu_layers))
         while True:
             request = connection.recv()
             if request is None:
@@ -594,6 +598,7 @@ class WatchedDrafts:
         self.model = model
         self.process = None
         self.connection = None
+        self.preferred_gpu_layers = None
 
     def _receive(self, seconds):
         started = time.monotonic()
@@ -622,16 +627,19 @@ class WatchedDrafts:
         context = mp.get_context("spawn")
         parent, child = context.Pipe()
         process = context.Process(target=_model_worker, args=(child, self.model,
-                                  getattr(self, "formula_mode", False)), daemon=True)
+                                  getattr(self, "formula_mode", False),
+                                  self.preferred_gpu_layers), daemon=True)
         self.process, self.connection = process, parent
         try:
             process.start()
             event("local", "worker_started", pid=process.pid, model=safe_label(self.model))
         finally:
             child.close()
-        status, _ = self._receive(min(LOAD_TIMEOUT, deadline - time.monotonic()))
+        status, preferred = self._receive(min(LOAD_TIMEOUT, deadline - time.monotonic()))
         if status != "ready":
             raise RuntimeError("unexpected local model startup response")
+        if type(preferred) is int and preferred in (-1, 32):
+            self.preferred_gpu_layers = preferred
 
     def draft(self, path, name, snippet, deadline):
         self.start(deadline)
@@ -708,24 +716,34 @@ def try_point_repair(local, item, folder, snippet, deadline, sequence):
     from blackchpok_ide import point_edit
     from blackchpok_ide.endpoint_security import scan_findings
 
+    def declined(reason, *, attempted=False):
+        phase = "point_repair_rejected" if attempted else "point_repair_skipped"
+        item["point_last_reason"] = reason
+        event("local", phase, file=safe_label(item["path"]), reason=reason, attempt=sequence)
+        return None
+
     folder = folder.absolute()
     if folder.resolve() != folder:
-        return None
+        return declined("redirected-staging")
     previous = folder / "best-draft.rs.txt"
-    if not previous.is_file() or stopped() or time.monotonic() >= deadline:
-        return None
+    if not previous.is_file():
+        return declined("prior-draft-unavailable")
+    if stopped() or time.monotonic() >= deadline:
+        return declined("cancelled")
     # The stored prior may contain markdown; work on its reviewed code only.
     try:
         prior = read_staged_text(previous, 16000)
         code, findings, _ = draft_review(snippet, prior)
     except (ValueError, OSError, TypeError, RuntimeError):
-        return None
-    if not findings or not code or len(code.encode("utf8")) > 12000:
-        return None
+        return declined("prior-draft-invalid")
+    if not findings or not code:
+        return declined("no-repairable-findings")
+    if len(code.encode("utf8")) > 12000:
+        return declined("draft-size-limit")
     base = code.encode("utf8")
     revision = point_edit.digest(base)
     if item.get("point_attempted_sha256") == revision:
-        return None
+        return declined("revision-already-attempted")
     lines = code.split("\n")
     missing = missing_symbols(snippet, code)
     hits = [i for i, line in enumerate(lines, 1)
@@ -739,18 +757,18 @@ def try_point_repair(local, item, folder, snippet, deadline, sequence):
         context = "\n".join(lines[-4:])
     else:
         if not hits or len(lines) < 2:
-            return None
+            return declined("no-safe-local-span")
         # Repair a compact cluster rather than spanning unrelated defects.
         start = hits[0]
         end = max(i for i in hits if i <= start + 7)
         if end - start + 1 >= len(lines):
-            return None
+            return declined("span-is-whole-draft")
         try:
             left, right = point_edit.line_span(base, start, end)
         except (ValueError, RuntimeError, UnicodeError):
-            return None
+            return declined("invalid-line-span")
         if right - left > 1600:
-            return None
+            return declined("span-size-limit")
         selected = base[left:right].decode("utf8")
         context = "\n".join(lines[max(0, start-4):min(len(lines), end+3)])
     request = json.dumps({
@@ -762,31 +780,42 @@ def try_point_repair(local, item, folder, snippet, deadline, sequence):
     item["point_attempted_sha256"] = revision
     # A model/pipe failure must reach the caller's existing worker recovery.
     # Never submit full generation to a pipe that may still have a stale reply.
-    reply, finish = local.draft(item["path"], "migration-point-repair-v1", request, deadline)
+    event("local", "point_repair_requested", file=safe_label(item["path"]),
+          attempt=sequence, reason="append-missing" if append_missing else "replace-lines")
     try:
-        if finish != "stop" or stopped() or not isinstance(reply, str) or len(reply.encode("utf8")) > 8000:
-            return None
-        patch = json.loads(reply)
+        reply, finish = local.draft(item["path"], "migration-point-repair-v1", request, deadline)
+    except Exception:
+        declined("model-request-failed", attempted=True)
+        raise
+    try:
+        if stopped():
+            return declined("cancelled", attempted=True)
+        if finish != "stop" or not isinstance(reply, str) or len(reply.encode("utf8")) > 8000:
+            return declined("incomplete-or-oversized-reply", attempted=True)
+        try:
+            patch = json.loads(reply)
+        except (ValueError, RecursionError):
+            return declined("invalid-json", attempted=True)
         if (type(patch) is not dict or set(patch) != {"sha256", "replacement"}
                 or patch["sha256"] != revision or type(patch["replacement"]) is not str
                 or len(patch["replacement"].encode("utf8")) > 2400):
-            return None
+            return declined("invalid-patch-or-revision", attempted=True)
         if append_missing:
             edited = point_edit.append_text(base, patch["replacement"])
             if not edited.startswith(base):
-                return None
+                return declined("unchanged-region-violation", attempted=True)
         else:
             change = point_edit.line_change(base, start, end, patch["replacement"])
             if change[:2] != (left, right):
-                return None
+                return declined("invalid-edit-range", attempted=True)
             edited = point_edit.apply_changes(base, (change,))
             if edited != base[:left] + change[2] + base[right:]:
-                return None
+                return declined("unchanged-region-violation", attempted=True)
         if edited == base or len(edited) > 16000:
-            return None
+            return declined("unchanged-or-oversized-edit", attempted=True)
         # A changing preimage invalidates the proposal; preserve the original draft.
         if read_staged_text(previous, 16000) != prior:
-            return None
+            return declined("stale-preimage", attempted=True)
         result = edited.decode("utf8")
         cleaned, defects, _ = draft_review(snippet, result)
         before = point_defect_counts(snippet, code, findings)
@@ -794,8 +823,10 @@ def try_point_repair(local, item, folder, snippet, deadline, sequence):
         if (cleaned != result.strip() or not set(defects) <= set(findings)
                 or not missing_symbols(snippet, cleaned) <= missing
                 or any(value > before.get(key, 0) for key, value in after.items())
-                or sum(after.values()) >= sum(before.values()) or scan_findings(result)):
-            return None
+                or sum(after.values()) >= sum(before.values())):
+            return declined("no-static-improvement", attempted=True)
+        if scan_findings(result):
+            return declined("guardian-policy", attempted=True)
         artifact = folder / f"point-repair-{sequence}.rs.txt"
         with artifact.open("xb") as stream:
             stream.write(edited)
@@ -810,11 +841,12 @@ def try_point_repair(local, item, folder, snippet, deadline, sequence):
                    "defects_before": before, "defects_after": after}
         atomic_json(folder / f"point-repair-{sequence}.json", receipt)
         item["point_repairs"] = item.get("point_repairs", 0) + 1
+        item["point_last_reason"] = "applied"
         event("local", "point_repair_applied", file=item["path"], reason=receipt["backend"], attempt=sequence)
         print(f"[Migration] Point Edit {receipt['backend']}: {item['path']} lines {start}-{end}", flush=True)
         return result
     except (ValueError, OSError, TypeError, RuntimeError, EOFError, UnicodeError, AttributeError, KeyError):
-        return None
+        return declined("edit-or-evidence-failed", attempted=True)
 
 
 def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, ticket=None, peer_factory=None):

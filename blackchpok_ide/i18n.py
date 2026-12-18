@@ -124,6 +124,7 @@ _STRINGS: dict[str, dict[str, str]] = {
     "rust.stats": {"uk": "Скомпільовано функцій {compiled}\nЧернеток {drafts} · Помилок {failed}", "en": "Compiled functions {compiled}\nDrafts {drafts} · Failed {failed}"},
     "rust.compile_stats": {"uk": "AI Rust (metadata): {ai_compiled} · помилок {ai_compile_failed} · заблоковано {ai_compile_blocked}\nВідновлено чернеток: {ai_restored}", "en": "AI Rust (metadata): {ai_compiled} · failed {ai_compile_failed} · blocked {ai_compile_blocked}\nRestored drafts: {ai_restored}"},
     "rust.point_stats": {"uk": "Точкових правок: {count} · Без ізоляції: {blocked}", "en": "Point repairs: {count} · Isolation unavailable: {blocked}"},
+    "rust.point_diagnostics": {"uk": "Point Edit: запитів {requested} · успішно {applied} · пропущено {skipped} · відхилено {rejected}", "en": "Point Edit: requests {requested} · applied {applied} · skipped {skipped} · rejected {rejected}"},
     "rust.wait": {"uk": "Очікування нової ревізії", "en": "Waiting for a new revision"},
     "rust.prepare": {"uk": "Підготовка черги…", "en": "Preparing queue…"},
     "tool.numbered_listing": {

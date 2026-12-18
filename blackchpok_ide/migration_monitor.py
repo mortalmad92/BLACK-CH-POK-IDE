@@ -17,6 +17,7 @@ PHASES = frozenset({
     "watchdog_wait", "watchdog_stop", "watchdog_timeout", "worker_started",
     "worker_terminate", "worker_exited", "candidate_triaged", "review_response",
     "review_failed", "discovery_candidate", "point_repair_applied",
+    "point_repair_requested", "point_repair_skipped", "point_repair_rejected",
 })
 MAX_READ = 128 * 1024
 MAX_LINE = 16 * 1024
@@ -92,8 +93,11 @@ class MigrationMonitor:
                 row["selected"] += 1
             defects = data.get("findings")
             row["findings"] = [x for x in defects if x in ("stub", "unsafe", "platform", "panic", "missing")] if isinstance(defects, list) else []
-        elif phase == "point_repair_applied":
-            row["point_repairs"] = row.get("point_repairs", 0) + 1
+        elif phase.startswith("point_repair_"):
+            field = {"point_repair_applied": "point_repairs", "point_repair_requested": "point_requests",
+                     "point_repair_skipped": "point_skips", "point_repair_rejected": "point_rejections"}[phase]
+            row[field] = row.get(field, 0) + 1
+            row["point_reason"] = safe_label(data.get("reason"))
         else:
             row["phase"] = phase
             row["phase_time"] = stamp
@@ -101,7 +105,7 @@ class MigrationMonitor:
             for key in ("chars", "seconds", "tokens_per_second", "completion_tokens", "finish", "reason"):
                 row.pop(key, None)
         for key in ("model", "reason", "finish", "purpose"):
-            if key in data:
+            if key in data and not phase.startswith("point_repair_"):
                 row[key] = safe_label(data[key])
         for key in ("chars", "seconds", "tokens_per_second", "completion_tokens",
                     "context", "gpu_layers", "eligible_models", "elapsed_seconds", "candidates"):
