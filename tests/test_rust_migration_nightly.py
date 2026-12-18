@@ -1801,6 +1801,26 @@ class OfflineProvisionTests(unittest.TestCase):
                 prepare_context(bundle, digest(raw), root / "bad")
             self.assertFalse((root / "bad").exists())
 
+    def test_partial_repair_requires_strict_error_subset_and_exact_environment(self):
+        from blackchpok_ide import guardian_sandbox as sandbox
+        image = "sha256:" + "f"*64
+        def item(digest, codes):
+            return {"source_sha256": "a"*64, "module_sha256": digest,
+                    "compile_receipt": {"state": "failed", "sha256": digest,
+                        "codes": codes, "compiler": "1.85.1", "target": "linux-container", "image": image}}
+        old = item("b"*64, ["E0308", "E0432"])
+        new = item("c"*64, ["E0308"])
+        with patch.object(sandbox, "_CONFIG", ("docker", image, "1")), patch.object(sandbox, "cargo_profile", return_value=None):
+            self.assertTrue(nightly.partial_repair_improves(old, new))
+            self.assertFalse(nightly.repair_candidate_compiled(new, allow_dependency=True))
+            for codes in ([], ["E0308", "E0432"], ["E0599"]):
+                self.assertFalse(nightly.partial_repair_improves(old, item("c"*64, codes)))
+            new["functional_receipt"] = {"state": "failed"}
+            self.assertFalse(nightly.partial_repair_improves(old, new))
+            new.pop("functional_receipt")
+            new["compile_receipt"]["image"] = "other"
+            self.assertFalse(nightly.partial_repair_improves(old, new))
+
     def test_dependency_repair_evidence_requires_current_profile_and_image(self):
         from blackchpok_ide import guardian_sandbox as sandbox
         h = "a"*64

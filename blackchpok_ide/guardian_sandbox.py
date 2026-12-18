@@ -775,6 +775,12 @@ def check_cargo_snapshot(source, *, stop=None):
             return dict(receipt, reason="guardian-policy")
         if stop is not None and stop():
             return dict(receipt, state="cancelled", reason="cancelled")
+        cache_key = (_CONFIG[0], _CONFIG[1], "rust-cargo-check-v1", "1.85.1", profile, receipt["sha256"])
+        with _RUST_FAILURE_LOCK:
+            cached = _RUST_FAILURE_CACHE.get(cache_key)
+            if cached is not None:
+                _RUST_FAILURE_CACHE.move_to_end(cache_key)
+                return dict(deepcopy(cached), cache_hit=True)
         payload = json.dumps({"protocol": "rust-cargo-check-v1", "source": source,
                               "profile": profile}, ensure_ascii=False).encode("utf8")
         if len(payload) > 128*1024:
@@ -792,7 +798,14 @@ def check_cargo_snapshot(source, *, stop=None):
                 or any(not isinstance(code, str) or not re.fullmatch(r"E[0-9]{4}", code)
                        for code in data["codes"])):
             return dict(receipt, reason="invalid-sandbox-receipt")
-        return dict(receipt, state=data["state"], codes=data["codes"], compiler="1.85.1",
-                    reason="cargo-"+data["state"])
+        verified = dict(receipt, state=data["state"], codes=data["codes"], compiler="1.85.1",
+                        reason="cargo-"+data["state"])
+        if verified["state"] == "failed" and verified["codes"]:
+            with _RUST_FAILURE_LOCK:
+                _RUST_FAILURE_CACHE[cache_key] = deepcopy(verified)
+                _RUST_FAILURE_CACHE.move_to_end(cache_key)
+                while len(_RUST_FAILURE_CACHE) > 128:
+                    _RUST_FAILURE_CACHE.popitem(last=False)
+        return verified
     except (OSError, ValueError, TypeError, RecursionError):
         return dict(receipt, reason="invalid-sandbox-receipt")

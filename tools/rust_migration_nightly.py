@@ -943,6 +943,45 @@ def repair_candidate_compiled(item, *, allow_dependency):
         allow_dependency and receipt.get("state") == "failed" and dependency_candidate_ready(item))
 
 
+def partial_repair_improves(previous, candidate):
+    """Keep strictly reduced error families as an unfinished staging seed.
+
+    Comparing distinct diagnostic codes is only a heuristic. Require exact
+    bytes, the same compiler/image/profile, no known functional regression,
+    and a strict subset of nonempty typed errors. Never grant acceptance.
+    """
+    if previous.get("functional_receipt", {}).get("state") in ("passed", "failed"):
+        return False
+    if candidate.get("functional_receipt", {}).get("state") == "failed":
+        return False
+    if previous.get("source_sha256") != candidate.get("source_sha256"):
+        return False
+    from blackchpok_ide import guardian_sandbox as sandbox
+    before_cargo = current_dependency_receipt(previous)
+    after_cargo = current_dependency_receipt(candidate)
+    if before_cargo or after_cargo:
+        before, after = before_cargo, after_cargo
+        target = "linux-cargo-container"
+    else:
+        before, after = previous.get("compile_receipt", {}), candidate.get("compile_receipt", {})
+        target = "linux-container"
+    if not sandbox._CONFIG[1] or previous.get("module_sha256") == candidate.get("module_sha256"):
+        return False
+    for item, receipt in ((previous, before), (candidate, after)):
+        digest = item.get("module_sha256")
+        codes = receipt.get("codes")
+        if (not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)
+                or receipt.get("sha256") != digest or receipt.get("state") != "failed"
+                or receipt.get("target") != target or receipt.get("compiler") != "1.85.1"
+                or receipt.get("image") != sandbox._CONFIG[1]
+                or not isinstance(codes, list) or not 0 < len(codes) < 32
+                or any(not isinstance(code, str) or not re.fullmatch(r"E[0-9]{4}", code) for code in codes)
+                or any(loc["code"] == "syntax" for loc in
+                       sandbox.rust_diagnostic_locations(receipt.get("locations", [])))):
+            return False
+    return set(after["codes"]) < set(before["codes"])
+
+
 def repair_needed(item):
     if item.get("functional_receipt", {}).get("state") == "failed":
         return True
@@ -1025,7 +1064,7 @@ def repair_location_evidence(metadata, dependency_codes):
 
 
 def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, sweep, *, mesh=None, raw=None):
-    """Bounded compiler-guided trial. Keep the previous draft on any failed trial."""
+    """Bounded trial; archive the previous draft before retaining any improvement."""
     receipt = item.get("compile_receipt", {})
     functional_failed = item.get("functional_receipt", {}).get("state") == "failed"
     if (item.get("ai_status") != "review_only" or not repair_needed(item)
@@ -1141,12 +1180,15 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
             else new_receipt.get("state", candidate.get("ai_status", "interrupted")))
         if (stopped() or time.monotonic() >= deadline
                 or candidate.get("ai_status") != "review_only"
-                or not repair_candidate_compiled(candidate, allow_dependency=allow_dependency)):
+                or not (repair_candidate_compiled(candidate, allow_dependency=allow_dependency)
+                        or (not functional_failed and partial_repair_improves(item, candidate)))):
             return False
         if not restore_reviewed_module(candidate, trial, source, deadline):
             return False
+        complete = repair_candidate_compiled(candidate, allow_dependency=allow_dependency)
+        partial = not functional_failed and partial_repair_improves(item, candidate)
         if (candidate.get("ai_status") != "review_only"
-                or not repair_candidate_compiled(candidate, allow_dependency=allow_dependency)
+                or not (complete or partial)
                 or candidate.get("functional_receipt", {}).get("state") == "failed"
                 or (functional_failed and candidate.get("functional_receipt", {}).get("state") != "passed")):
             return False
@@ -1177,9 +1219,9 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
                 item.pop(key, None)
         item["restored"] = False
         result = ("compiled" if item.get("compile_receipt", {}).get("state") == "compiled"
-                  else "dependency-compiled")
+                  else "dependency-compiled" if complete else "partial-improvement")
         item["compiler_repair_result"] = result
-        print(f"[Migration] Compiler repair succeeded ({result}): {item['path']}", flush=True)
+        print(f"[Migration] Compiler repair retained ({result}): {item['path']}", flush=True)
         return True
     except (OSError, ValueError, KeyError) as exc:
         item["compiler_repair_result"] = type(exc).__name__
