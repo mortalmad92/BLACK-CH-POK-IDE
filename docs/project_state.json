@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T18:41:59Z",
-  "last_code_sha": "d13a7a66ae84fd097924935fdf0b34ddfc44bc65",
+  "updated_at": "2026-12-18T18:59:02Z",
+  "last_code_sha": "b926bc2ac66456e4e128d1e1a8fc7711f1fff2b7",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5687,6 +5687,27 @@
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50363181567",
       "summary": "Protocol tests isolated from optional Pillow imports after Linux and Windows CI failure. 5 host and 6 catalog tests passed locally with python -S. Windows and Linux advanced past host tests on retry. Build and macOS pending. Observed automatic Black and Ukrainian selection on restart with local model online. Desktop code remains 491fb1a. Intervening non-UI d13a7a6 brought in via fast-forward without independent acceptance."
+    },
+    {
+      "id": "desktop-chat-b926bc2",
+      "kind": "implementation",
+      "subject_sha": "b926bc2ac66456e4e128d1e1a8fc7711f1fff2b7",
+      "subject_tree_sha": "32686b24bd337c2c7f361e99bb57cf2918aecc03",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe 0.33.3 Glow",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-18T18:59:02Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b926bc2ac66456e4e128d1e1a8fc7711f1fff2b7",
+      "summary": "Desktop fe1f2b7 added adjustable panel placement and visibility, UA/EN flags, atom icon and separate local chain, chat and model status. Markdown code cards use existing parser with bounded frames and isolated drafts. Windows release build and host launch observed. Eight Rust and eight Python native menu tests passed. Manual copy/edit interaction, live streaming, exact CI and full platform acceptance pending. No main switch."
     }
   ],
   "requirements": [
@@ -7643,7 +7664,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Native UI owner priority: verify real chat generation, stop and tool approval with a disposable local profile, reconcile editor recovery and finish host-backed panels listed in rust/native_menu/README.md. Keep Tk fallback, no default switch or migration credit. Verify AI Horde admission and second independent synthetic review after timeout backoff. Show per-model completed work separately from provider totals. Verify fresh supervisor on current HEAD, sustained recovery across provider quotas, real local and cloud speed display, multi-module parity and caller acceptance. Validate shared pool and stream protections in ordinary agent and queue paths. Current implementation remains Rust Migration only: validate independent model reservations and reuse of idle models without waiting for slow siblings; no artificial fixed model-count ceilings. Preserve this design for the future shared subagent phase after migration acceptance.",
+      "next_action": "Verify clipboard and draft controls against fenced replies in an isolated local session. Native UI owner priority: verify real chat generation, stop and tool approval with a disposable local profile, reconcile editor recovery and finish host-backed panels listed in rust/native_menu/README.md. Keep Tk fallback, no default switch or migration credit. Verify AI Horde admission and second independent synthetic review after timeout backoff. Show per-model completed work separately from provider totals. Verify fresh supervisor on current HEAD, sustained recovery across provider quotas, real local and cloud speed display, multi-module parity and caller acceptance. Validate shared pool and stream protections in ordinary agent and queue paths. Current implementation remains Rust Migration only: validate independent model reservations and reuse of idle models without waiting for slow siblings; no artificial fixed model-count ceilings. Preserve this design for the future shared subagent phase after migration acceptance.",
       "blocker": "24h fault soak and full automatic integration remain open. Synthetic-only anonymous access. Guardian policy block on one restored draft, no isolation outage. No new migration credit.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
@@ -7689,7 +7710,8 @@
         "migration-stream-22bbe41",
         "horde-a72b3ab",
         "native-desktop-491fb1a",
-        "native-ui-tests-ab40949"
+        "native-ui-tests-ab40949",
+        "desktop-chat-b926bc2"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -8087,7 +8109,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "ab409490ec4bfeafaa5899fb84c02a16fb547f5e",
+    "expected_ref": "b926bc2ac66456e4e128d1e1a8fc7711f1fff2b7",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
