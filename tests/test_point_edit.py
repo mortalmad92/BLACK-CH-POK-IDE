@@ -318,6 +318,49 @@ def check_image_pipeline(directory, reference=None):
     return results
 
 
+def check_screenshot_pipeline(reference=None):
+    """Actual screenshot public API, including alpha, odd dimensions and ultrawide."""
+    import hashlib
+    import struct
+    import time
+    import zlib
+    from unittest.mock import patch
+    from blackchpok_ide import screenshot as shot
+    results = []
+    for w, h in ((5, 7), (3440, 1440)):
+        bgra = (bytes(range(256)) * ((w*h*4+255)//256))[:w*h*4]
+        with patch.object(pe, "_native_call", wraps=pe._native_call) as calls:
+            start = time.perf_counter()
+            encoded = shot.to_png(w, h, bgra)
+            decoded = shot.decode_png(encoded)
+            assert decoded is not None and decoded[:2] == (w, h)
+            shrunk = shot.shrink_png(w, h, bgra, step=3)
+            elapsed = time.perf_counter() - start
+            ops = [c.args[1] for c in calls.call_args_list]
+        result = (hashlib.sha256(encoded).hexdigest(), hashlib.sha256(decoded[2]).hexdigest(),
+                  shrunk[:2], hashlib.sha256(shrunk[2]).hexdigest())
+        assert ops == ([] if reference is None else [11, 12, 13]), ops
+        if reference is not None:
+            assert result == reference[len(results)]
+        results.append(result)
+        print(f"Screenshot pipeline {w}x{h}: {elapsed*1000:.1f} ms; native ops={ops}")
+    # Independently constructed RGBA frame with each PNG filter, nonopaque alpha.
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag+data))
+    header = struct.pack(">IIBBBBB", 2, 5, 8, 6, 0, 0, 0)
+    raw = b"".join(bytes([i]) + bytes((j*17+i*19)%256 for j in range(8)) for i in range(5))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    with patch.object(pe, "_native_call", wraps=pe._native_call) as calls:
+        rgba = shot.decode_png(png)
+        assert rgba is not None and rgba[:2] == (2, 5)
+        assert [c.args[1] for c in calls.call_args_list] == ([] if reference is None else [12])
+    results.append(rgba)
+    if reference is not None:
+        assert results == reference
+    assert shot.decode_png(png[:-1]) is None
+    return results
+
+
 def run_rust_adapter_checks(*, benchmark=False):
     """Run the same public API tests through the explicitly selected native ABI."""
     import contextlib
@@ -342,6 +385,7 @@ def run_rust_adapter_checks(*, benchmark=False):
         write_rust_oracle(before)
         png_reference = check_png_migration(directory)
         image_reference = check_image_pipeline(directory)
+        screenshot_reference = check_screenshot_pipeline()
         if benchmark:
             python_output = io.StringIO()
             with contextlib.redirect_stdout(python_output):
@@ -354,6 +398,7 @@ def run_rust_adapter_checks(*, benchmark=False):
         assert pe.runtime_backend() == "rust"
         check_png_migration(directory, png_reference)
         check_image_pipeline(directory, image_reference)
+        check_screenshot_pipeline(screenshot_reference)
         print(f"PNG Paeth public decoder differential cases via Rust frame ABI: {len(png_reference)}")
         print("Point Edit public API backend: Rust (explicit test process)")
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(PointEditTests)
@@ -492,6 +537,7 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
         write_rust_oracle(before)
         png_reference = check_png_migration(directory)
         image_reference = check_image_pipeline(directory)
+        screenshot_reference = check_screenshot_pipeline()
         if benchmark_path is not None:
             from blackchpok_ide.bench import point_edit_benchmark
             baseline = point_edit_benchmark(samples=7, trace_allocations=False)
@@ -503,6 +549,7 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
         assert pe.native_png_frame_backend() == pe.native_png_backend() == pe.native_rgb_backend() == "rust"
         check_png_migration(directory, png_reference)
         check_image_pipeline(directory, image_reference)
+        check_screenshot_pipeline(screenshot_reference)
         # Reject excessive image bounds without allocating the requested buffer.
         with unittest.TestCase().assertRaises(ValueError):
             pe._pyo3_module.dispatch(10, b"abc", b"", pe.MAX_IMAGE + 2)
@@ -545,6 +592,7 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
                 raise AssertionError("Hybrid public API oracle differs")
             print("Hybrid Point Edit differential cases:", count)
             check_image_pipeline(directory, image_reference)
+            check_screenshot_pipeline(screenshot_reference)
 
 
 def compare_pyo3_benchmarks(baseline, native):

@@ -64,9 +64,44 @@ pub fn resize(rgb: &[u8], w: usize, h: usize, tw: usize, th: usize)
     Ok(out)
 }
 
+/// Match screenshot.shrink_png: average complete integer blocks and discard edges.
+pub fn shrink_bgra(bgra: &[u8], w: usize, h: usize, step: usize) -> Result<Vec<u8>, &'static str> {
+    const BAD: &str = "Invalid BGRA shrink";
+    if w < 4 || h < 4 || step < 2 || step > w.min(h)
+        || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(bgra.len())
+        || bgra.len() > MAX_IMAGE {
+        return Err(BAD);
+    }
+    let (ow, oh) = (w / step, h / step);
+    let mut out = Vec::with_capacity(ow * oh * 4);
+    let area = (step * step) as u64;
+    for y in 0..oh {
+        for x in 0..ow {
+            let mut sum = [0u64; 4];
+            for dy in 0..step {
+                let start = ((y * step + dy) * w + x * step) * 4;
+                for pixel in bgra[start..start + step * 4].chunks_exact(4) {
+                    for c in 0..4 { sum[c] += u64::from(pixel[c]); }
+                }
+            }
+            out.extend(sum.map(|v| (v / area) as u8));
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bgra_integer_blocks_discard_edges() {
+        let pixels: Vec<u8> = (0..5*5).flat_map(|i| [i, i+1, i+2, 255]).collect();
+        assert_eq!(shrink_bgra(&pixels, 5, 5, 2).unwrap(),
+                   [3,4,5,255,5,6,7,255,13,14,15,255,15,16,17,255]);
+        assert!(shrink_bgra(&pixels, 5, 5, 6).is_err());
+        assert!(shrink_bgra(&[], usize::MAX, 5, 2).is_err());
+    }
+
     #[test]
     fn crop_and_average() {
         let rgb = [10,20,30, 30,40,50, 50,60,70, 70,80,90];

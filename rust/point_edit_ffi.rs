@@ -29,7 +29,7 @@ const MAX_OUTPUT: usize = MAX_WIRE + 1;
 // their original 8 MiB input limit and original wire/output limits.
 pub const MAX_IMAGE: usize = 32 * 1024 * 1024;
 
-fn image_operation(op: u32) -> bool { matches!(op, 6..=10) }
+fn image_operation(op: u32) -> bool { matches!(op, 6..=13) }
 
 struct Reader<'a> {
     rest: &'a [u8],
@@ -134,6 +134,21 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
             r.done()?;
             out = png_filter::pack_rgb(base, w, h)?;
         }
+        11 => {
+            let (w, h) = (r.number()?, r.number()?);
+            r.done()?;
+            out = png_filter::pack_bgra(base, w, h)?;
+        }
+        12 => {
+            let (w, h, channels) = (r.number()?, r.number()?, r.number()?);
+            r.done()?;
+            out = png_filter::decode_bgra(base, w, h, channels)?;
+        }
+        13 => {
+            let (w, h, step) = (r.number()?, r.number()?, r.number()?);
+            r.done()?;
+            out = rgb_transform::shrink_bgra(base, w, h, step)?;
+        }
         _ => return Err("Unknown Point Edit operation"),
     }
     let output_limit = if image_operation(op) { MAX_IMAGE + 1 } else { MAX_OUTPUT };
@@ -215,6 +230,9 @@ pub extern "C" fn chpok_image_capacity_v1() -> u32 { MAX_IMAGE as u32 }
 
 #[no_mangle]
 pub extern "C" fn chpok_png_pack_abi() -> u32 { 1 }
+
+#[no_mangle]
+pub extern "C" fn chpok_screenshot_abi() -> u32 { 1 }
 
 #[no_mangle]
 pub extern "C" fn chpok_point_edit_abi() -> u32 {

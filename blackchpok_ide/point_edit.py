@@ -624,6 +624,10 @@ def _smoke_native_images(candidate):
             (7, b"\x01\x02\x03\x04\x05\x06", wire(2, 1, 1, 0, 2, 1), b"\x04\x05\x06"),
             (8, b"\x02\x04\x06\x04\x06\x08", wire(2, 1, 1, 1), b"\x03\x05\x07")),
         "chpok_png_pack_abi": ((10, b"\x01\x02\x03", wire(1, 1), b"\x00\x01\x02\x03"),),
+        "chpok_screenshot_abi": (
+            (11, b"\x03\x02\x01\xff", wire(1, 1), b"\x00\x01\x02\x03"),
+            (12, b"\x00\x01\x02\x03\x07", wire(1, 1, 4), b"\x03\x02\x01\x07"),
+            (13, b"\x01\x02\x03\x04" * 16, wire(4, 4, 2), b"\x01\x02\x03\x04" * 4)),
     }
     for symbol, probes in capabilities.items():
         if _image_capability(candidate, symbol) != 1:
@@ -733,3 +737,36 @@ def native_rgb_transform(op, rgb, width, height, params, out_w, out_h):
     if len(response) != size:
         raise RuntimeError("Invalid Rust RGB result length")
     return response
+
+def native_screenshot_backend():
+    return _png_backend("chpok_screenshot_abi")
+
+
+def native_screenshot_transform(op, raw, width, height, extra=None):
+    """Only exact bounded frames cross the already selected native ABI."""
+    candidate = _rust_candidate
+    if candidate is None or native_screenshot_backend() != "rust":
+        return None
+    limit = _native_image_limit()
+    if (type(raw) not in (bytes, bytearray)
+            or any(type(v) is not int or not 0 < v <= limit for v in (width, height))
+            or len(raw) > limit):
+        return None
+    if op == 11 and extra is None:
+        expected, size = width * height * 4, (width * 3 + 1) * height
+    elif op == 12 and type(extra) is int and extra in (3, 4):
+        expected, size = (width * extra + 1) * height, width * height * 4
+        if len(raw) == expected and max(raw[::width * extra + 1]) > 4:
+            return None
+    elif op == 13 and type(extra) is int and 2 <= extra <= min(width, height) and min(width, height) >= 4:
+        expected, size = width * height * 4, (width // extra) * (height // extra) * 4
+    else:
+        return None
+    if len(raw) != expected or not 0 < size <= limit:
+        return None
+    params = (width, height) if extra is None else (width, height, extra)
+    result = _native_call(candidate, op, bytes(raw), b"".join(_native_number(v) for v in params),
+                          max(128, size + 1))
+    if len(result) != size:
+        raise RuntimeError("Invalid Rust screenshot result length")
+    return result

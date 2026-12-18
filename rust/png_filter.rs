@@ -32,6 +32,14 @@ fn reconstruct(out: &mut [u8], previous: &[u8], channels: usize, filter: u8) {
 /// Decode the complete inflated frame in one ABI call. Keep the previous
 /// unfiltered row (including alpha) until the next predictor has used it.
 pub fn decode(raw: &[u8], width: usize, height: usize, channels: usize) -> Result<Vec<u8>, &'static str> {
+    decode_frame(raw, width, height, channels, false)
+}
+
+pub fn decode_bgra(raw: &[u8], width: usize, height: usize, channels: usize) -> Result<Vec<u8>, &'static str> {
+    decode_frame(raw, width, height, channels, true)
+}
+
+fn decode_frame(raw: &[u8], width: usize, height: usize, channels: usize, bgra: bool) -> Result<Vec<u8>, &'static str> {
     const BAD: &str = "Invalid PNG frame";
     if !matches!(channels, 3 | 4) || width == 0 || height == 0 || raw.len() > super::MAX_IMAGE {
         return Err(BAD);
@@ -41,7 +49,9 @@ pub fn decode(raw: &[u8], width: usize, height: usize, channels: usize) -> Resul
     if size.checked_mul(height) != Some(raw.len()) {
         return Err(BAD);
     }
-    let mut rgb = Vec::with_capacity(width * height * 3);
+    let output_size = width.checked_mul(height).and_then(|n| n.checked_mul(if bgra { 4 } else { 3 }))
+        .filter(|&n| n <= super::MAX_IMAGE).ok_or(BAD)?;
+    let mut rgb = Vec::with_capacity(output_size);
     let mut previous = vec![0; stride];
     let mut line = vec![0; stride];
     for row in raw.chunks_exact(size) {
@@ -51,7 +61,12 @@ pub fn decode(raw: &[u8], width: usize, height: usize, channels: usize) -> Resul
             kind @ 1..=4 => reconstruct(&mut line, &previous, channels, kind),
             _ => return Err(BAD),
         }
-        if channels == 3 {
+        if bgra {
+            for pixel in line.chunks_exact(channels) {
+                rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0],
+                    if channels == 4 { pixel[3] } else { 255 }]);
+            }
+        } else if channels == 3 {
             rgb.extend_from_slice(&line);
         } else {
             for pixel in line.chunks_exact(4) {
@@ -66,20 +81,34 @@ pub fn decode(raw: &[u8], width: usize, height: usize, channels: usize) -> Resul
 /// Encode the filter-none scanlines consumed by the existing Python zlib
 /// encoder. No compression, filesystem access or change to PNG format.
 pub fn pack_rgb(rgb: &[u8], width: usize, height: usize) -> Result<Vec<u8>, &'static str> {
+    pack_frame(rgb, width, height, false)
+}
+
+pub fn pack_bgra(bgra: &[u8], width: usize, height: usize) -> Result<Vec<u8>, &'static str> {
+    pack_frame(bgra, width, height, true)
+}
+
+fn pack_frame(rgb: &[u8], width: usize, height: usize, bgra: bool) -> Result<Vec<u8>, &'static str> {
     const BAD: &str = "Invalid RGB frame";
     if width == 0 || height == 0 || rgb.len() > super::MAX_IMAGE {
         return Err(BAD);
     }
-    let stride = width.checked_mul(3).ok_or(BAD)?;
+    let stride = width.checked_mul(if bgra { 4 } else { 3 }).ok_or(BAD)?;
     if stride.checked_mul(height) != Some(rgb.len()) {
         return Err(BAD);
     }
-    let size = stride.checked_add(1).and_then(|n| n.checked_mul(height))
+    let size = width.checked_mul(3).and_then(|n| n.checked_add(1)).and_then(|n| n.checked_mul(height))
         .filter(|&n| n <= super::MAX_IMAGE).ok_or(BAD)?;
     let mut raw = Vec::with_capacity(size);
     for row in rgb.chunks_exact(stride) {
         raw.push(0);
-        raw.extend_from_slice(row);
+        if bgra {
+            for pixel in row.chunks_exact(4) {
+                raw.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+            }
+        } else {
+            raw.extend_from_slice(row);
+        }
     }
     Ok(raw)
 }
@@ -97,6 +126,15 @@ mod tests {
         assert!(pack_rgb(&[], 0, 1).is_err());
         assert!(pack_rgb(&[], usize::MAX, 1).is_err());
         assert!(pack_rgb(&[], 1, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn bgra_alpha_and_channel_order() {
+        assert_eq!(pack_bgra(&[3,2,1,7,6,5,4,8], 2, 1).unwrap(), [0,1,2,3,4,5,6]);
+        assert_eq!(decode_bgra(&[0,1,2,3,7], 1, 1, 4).unwrap(), [3,2,1,7]);
+        assert_eq!(decode_bgra(&[0,1,2,3], 1, 1, 3).unwrap(), [3,2,1,255]);
+        assert!(decode_bgra(&[5,1,2,3], 1, 1, 3).is_err());
+        assert!(pack_bgra(&[1,2,3], 1, 1).is_err());
     }
 
     #[test]
