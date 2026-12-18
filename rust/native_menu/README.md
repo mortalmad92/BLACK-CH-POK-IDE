@@ -12,6 +12,30 @@ Owner decision (2026-12-18): the existing BCUI1 desktop is a compatibility rende
 
 Approved new roadmap functionality is implemented directly in the native Rust architecture, with real services and state, persistence where applicable, and end-to-end tests. It may be added alongside migration when prerequisites are satisfied; do not introduce new Python UI/service implementations merely as intermediate ports. Prefer extending the existing shell and shared native services. Keep unported host functionality available until acceptance. Track new feature completion separately from legacy migration parity. The same Guardian, bilingual, multiplatform and release requirements apply.
 
+## Standalone native workspace (IDE-06 candidate)
+
+After building the existing locked native crate, run the executable directly:
+`blackchpok-menu --native-workspace /absolute/path/to/trusted/workspace`.
+No Python, Tk, IPC or model server is started. This is a real manual editor
+slice, not the complete IDE. It reuses the emblem, palette, syntax highlighter
+and bilingual controls. It supports bounded directory browsing, UTF-8
+(including BOM) file editing, literal in-buffer search, Ctrl+S, discard
+confirmation and exact preimage/re-read checks. Filesystem work is on a
+background worker. Saves retain a uniquely named .chpok-native-backup-* file
+in the same directory and stage the replacement there. Existing .bak files
+are not touched. Unsupported encodings, large files (>512 KiB), excluded
+directories and links/reparse entries are refused. Unix hardlinks are
+refused; Windows hardlink identity and hostile concurrent path replacement
+require additional platform-specific acceptance. This is a cooperative
+manual trusted-workspace editor, not a filesystem security sandbox or
+agent write interface. Keep the original IDE for full functionality,
+automatic recovery, multi-tab editing, agent/model features and legacy
+encoding/backup handling. Theme/language toggles are session-local in this
+candidate. Default is English. No legacy data format migration is claimed.
+
+CI adds a real Linux display smoke for this standalone mode, plus Rust
+filesystem tests on all three OS targets. No new dependencies or lock changes.
+
 ## Python to Rust coverage
 
 The initial order follows the Python activity rail, file pane, conversation and editor. Drag a heading onto another panel to swap them or right-click its grip to choose a destination. Drag splitters and the composer handle to resize. Toolbar icons restore hidden panels. Layout restores the default arrangement. Panel order, visibility and dimensions are stored in the existing profile. Tab order lasts for the session. The UA and EN flags use the host language preference.

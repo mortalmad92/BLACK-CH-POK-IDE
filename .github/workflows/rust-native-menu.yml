@@ -67,6 +67,17 @@ jobs:
           python -c "from blackchpok_ide.native_menu import encode_menu; import pathlib; pathlib.Path('menu-smoke.bin').write_bytes(encode_menu('Файл',[('Відкрити',lambda:None),('',None),('Зберегти',lambda:None)],True))"
           timeout 30s xvfb-run -a rust/native_menu/target/release/blackchpok-menu --smoke-window < menu-smoke.bin > menu-smoke.txt
           grep -x CANCEL menu-smoke.txt
+      - name: Standalone Rust workspace display smoke
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          printf 'native smoke\n' > "$fixture/smoke.txt"
+          timeout 30s xvfb-run -a rust/native_menu/target/release/blackchpok-menu --native-workspace-smoke "$fixture" > workspace-smoke.txt
+          grep -x NATIVE_WORKSPACE_OK workspace-smoke.txt
       - name: Record binary SHA-256
         shell: bash
         run: python -c "import hashlib,pathlib,json; p=pathlib.Path('rust/native_menu/target/release'); f=next(x for x in p.iterdir() if x.name in ('blackchpok-menu','blackchpok-menu.exe')); pathlib.Path('menu-binary-sha256.json').write_text(json.dumps({'filename':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()}))"

@@ -1,8 +1,10 @@
 //! Rust desktop and popup renderer for Windows/Linux/macOS.
-//! No command execution, networking, filesystem or Python interpreter.
+//! Compatibility renderer and opt-in standalone local workspace.
+//! No command execution, networking or embedded Python interpreter.
 #![forbid(unsafe_code)]
 
 use eframe::egui;
+mod workspace;
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
 
@@ -278,6 +280,14 @@ impl eframe::App for App {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    if let Some(mode) = args.next() {
+        if mode == "--native-workspace" || mode == "--native-workspace-smoke" {
+            let root = args.next().ok_or("Expected an explicit workspace directory")?;
+            if args.next().is_some() { return Err("Unexpected workspace argument".into()); }
+            return workspace::run(std::path::PathBuf::from(root), mode == "--native-workspace-smoke");
+        }
+    }
     if std::env::args().nth(1).as_deref() == Some("--desktop") {
         return desktop();
     }

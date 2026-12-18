@@ -1,0 +1,584 @@
+//! Standalone IDE-06 candidate: manual workspace editing, independent of Tk/IPC.
+//! Explicitly selected trusted local directories only; not an agent sandbox.
+//! All filesystem work runs off the render thread.
+#![forbid(unsafe_code)]
+
+use eframe::egui;
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+const MAX_FILE: usize = 512 * 1024;
+const MAX_ENTRIES: usize = 512;
+const MAX_SCAN: usize = 8192;
+const MAX_MATCHES: usize = 400;
+static NONCE: AtomicU64 = AtomicU64::new(0);
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn linked(meta: &Metadata) -> bool {
+    if meta.file_type().is_symlink() { return true; }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 { return true; }
+    }
+    false
+}
+
+fn regular(meta: &Metadata) -> bool {
+    if linked(meta) || !meta.is_file() { return false; }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 { return false; }
+    }
+    true
+}
+
+fn same_revision(a: &Metadata, b: &Metadata) -> bool {
+    if a.len() != b.len() || a.modified().ok() != b.modified().ok() { return false; }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (a.dev(), a.ino(), a.ctime(), a.ctime_nsec()) !=
+           (b.dev(), b.ino(), b.ctime(), b.ctime_nsec()) { return false; }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if a.creation_time() != b.creation_time() || a.last_write_time() != b.last_write_time() {
+            return false;
+        }
+    }
+    true
+}
+
+fn private_entry(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy().to_ascii_lowercase();
+    matches!(name.as_str(), ".git" | ".hg" | ".svn" | "node_modules" |
+        "target" | ".venv" | "venv" | "__pycache__" | ".blackchpok_rag")
+        || name.starts_with(".chpok-native-")
+}
+
+#[derive(Clone)]
+struct Workspace { root: PathBuf }
+
+struct Entry { path: PathBuf, directory: bool }
+
+struct Listing { entries: Vec<Entry>, limited: bool }
+
+#[derive(Clone)]
+struct Buffer {
+    path: PathBuf,
+    raw: Vec<u8>,
+    text: String,
+    bom: bool,
+}
+
+struct Saved { buffer: Buffer, backup: Option<PathBuf> }
+
+impl Workspace {
+    fn new(path: &Path) -> io::Result<Self> {
+        if linked(&fs::symlink_metadata(path)?) { return Err(invalid("Linked workspace")); }
+        let root = path.canonicalize()?;
+        if !root.is_dir() { return Err(invalid("Expected directory")); }
+        Ok(Self { root })
+    }
+
+    fn checked(&self, relative: &Path) -> io::Result<PathBuf> {
+        let root_meta = fs::symlink_metadata(&self.root)?;
+        if linked(&root_meta) || !root_meta.is_dir() || self.root.canonicalize()? != self.root {
+            return Err(invalid("Workspace changed"));
+        }
+        let mut full = self.root.clone();
+        for part in relative.components() {
+            let Component::Normal(name) = part else { return Err(invalid("Invalid relative path")); };
+            if private_entry(name) { return Err(invalid("Excluded workspace entry")); }
+            full.push(name);
+            if linked(&fs::symlink_metadata(&full)?) { return Err(invalid("Linked workspace entry")); }
+        }
+        let canonical = full.canonicalize()?;
+        if !canonical.starts_with(&self.root) { return Err(invalid("Outside workspace")); }
+        Ok(full)
+    }
+
+    fn list(&self, relative: &Path) -> io::Result<Listing> {
+        let path = self.checked(relative)?;
+        if !path.is_dir() { return Err(invalid("Expected directory")); }
+        let mut entries = Vec::new();
+        let mut limited = false;
+        for (index, item) in fs::read_dir(path)?.enumerate() {
+            if index >= MAX_SCAN || entries.len() >= MAX_ENTRIES {
+                limited = true;
+                break;
+            }
+            let item = item?;
+            if private_entry(&item.file_name()) { continue; }
+            let Ok(meta) = fs::symlink_metadata(item.path()) else { continue; };
+            if linked(&meta) || (!meta.is_dir() && !regular(&meta)) { continue; }
+            entries.push(Entry { path: relative.join(item.file_name()), directory: meta.is_dir() });
+        }
+        entries.sort_by(|a,b| b.directory.cmp(&a.directory).then(a.path.cmp(&b.path)));
+        Ok(Listing { entries, limited })
+    }
+
+    fn bytes(&self, relative: &Path) -> io::Result<(Vec<u8>, Metadata)> {
+        let path = self.checked(relative)?;
+        let before = fs::symlink_metadata(&path)?;
+        if !regular(&before) || before.len() > MAX_FILE as u64 {
+            return Err(invalid("Unsupported or oversized file"));
+        }
+        let file = File::open(&path)?;
+        let opened = file.metadata()?;
+        if !regular(&opened) || !same_revision(&before, &opened) {
+            return Err(invalid("File changed before read"));
+        }
+        let mut data = Vec::new();
+        (&file).take(MAX_FILE as u64 + 1).read_to_end(&mut data)?;
+        let after = fs::symlink_metadata(self.checked(relative)?)?;
+        if data.len() > MAX_FILE || data.len() as u64 != opened.len()
+            || !regular(&after) || !same_revision(&opened, &file.metadata()?)
+            || !same_revision(&opened, &after) {
+            return Err(invalid("File changed during read"));
+        }
+        Ok((data, after))
+    }
+
+    fn open(&self, path: &Path) -> io::Result<Buffer> {
+        let (raw, _) = self.bytes(path)?;
+        let bom = raw.starts_with(&[0xef, 0xbb, 0xbf]);
+        let text = std::str::from_utf8(&raw[if bom {3} else {0}..])
+            .map_err(|_| invalid("Only UTF-8 text is supported"))?;
+        if text.contains('\0') { return Err(invalid("Binary file")); }
+        Ok(Buffer { path: path.to_owned(), text: text.to_owned(), raw, bom })
+    }
+
+    fn save(&self, original: &Buffer, text: String) -> io::Result<Saved> {
+        let mut raw = Vec::new();
+        if original.bom { raw.extend_from_slice(&[0xef,0xbb,0xbf]); }
+        raw.extend_from_slice(text.as_bytes());
+        if raw.len() > MAX_FILE || text.contains('\0') {
+            return Err(invalid("Invalid or oversized text"));
+        }
+        let (current, meta) = self.bytes(&original.path)?;
+        if current != original.raw { return Err(invalid("External changes; save refused")); }
+        if raw == current {
+            return Ok(Saved { buffer: original.clone(), backup: None });
+        }
+        if meta.permissions().readonly() { return Err(invalid("Read-only file")); }
+        let destination = self.checked(&original.path)?;
+        let directory = destination.parent().ok_or_else(|| invalid("No parent"))?;
+        // Retain a unique durable preimage instead of overwriting a legacy .bak.
+        let mut backup = Staged::create(directory, "backup")?;
+        backup.file.as_mut().unwrap().write_all(&current)?;
+        backup.file.as_ref().unwrap().sync_all()?;
+        backup.close_file();
+        backup.keep = true;
+        let backup_path = backup.path.clone();
+        let mut stage = Staged::create(directory, "stage")?;
+        stage.file.as_mut().unwrap().write_all(&raw)?;
+        stage.file.as_ref().unwrap().set_permissions(meta.permissions())?;
+        stage.file.as_ref().unwrap().sync_all()?;
+        // Cooperative revision fence, not an OS-level compare-and-swap.
+        let (observed, latest) = self.bytes(&original.path)?;
+        if observed != current || !same_revision(&meta, &latest)
+            || self.checked(&original.path)? != destination {
+            return Err(invalid("External changes before replace; backup retained"));
+        }
+        // Windows does not allow renaming every open file. Close our handle.
+        stage.close_file();
+        fs::rename(&stage.path, &destination)?;
+        stage.keep = true;
+        #[cfg(unix)]
+        {
+            // Ensure directory metadata is flushed where supported.
+            File::open(directory)?.sync_all()?;
+        }
+        let saved = self.open(&original.path)?;
+        if saved.raw != raw { return Err(invalid("Post-save revision changed; backup retained")); }
+        Ok(Saved { buffer: saved, backup: Some(backup_path) })
+    }
+}
+
+// The path is created exclusively, with restrictive Unix permissions.
+// Never delete another writer's existing file.
+struct Staged { path: PathBuf, file: Option<File>, keep: bool }
+
+impl Staged {
+    fn create(directory: &Path, kind: &str) -> io::Result<Self> {
+        for _ in 0..64 {
+            let id = NONCE.fetch_add(1, Ordering::Relaxed);
+            let path = directory.join(format!(".chpok-native-{kind}-{}-{id}", std::process::id()));
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
+                Ok(file) => return Ok(Self { path, file: Some(file), keep: false }),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(invalid("Cannot allocate a unique staging file"))
+    }
+
+    fn close_file(&mut self) {
+        self.file.take();
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        self.close_file();
+        if !self.keep { let _ = fs::remove_file(&self.path); }
+    }
+}
+
+enum Reply {
+    List(PathBuf, Listing),
+    Open(Buffer),
+    Save(Saved),
+}
+
+struct NativeApp {
+    workspace: Workspace,
+    folder: PathBuf,
+    entries: Vec<Entry>,
+    limited: bool,
+    buffer: Option<Buffer>,
+    draft: String,
+    pending: Option<Receiver<io::Result<Reply>>>,
+    status: String,
+    backup: Option<PathBuf>,
+    query: String,
+    uk: bool,
+    theme: String,
+    discard: bool,
+    close_after_discard: bool,
+    smoke: bool,
+    smoke_frames: usize,
+    smoke_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl NativeApp {
+    fn new(workspace: Workspace, ctx: &egui::Context, smoke: bool,
+           smoke_ok: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        let mut app = Self {
+            workspace, folder: PathBuf::new(), entries: Vec::new(), limited: false,
+            buffer: None, draft: String::new(), pending: None, status: String::new(),
+            backup: None, query: String::new(), uk: false, theme: "dark".into(),
+            discard: false, close_after_discard: false, smoke, smoke_frames: 0, smoke_ok,
+        };
+        app.paint(ctx);
+        if smoke { app.open(PathBuf::from("smoke.txt"), ctx); }
+        else { app.list(PathBuf::new(), ctx); }
+        app
+    }
+
+    fn tr(&self, en: &'static str, uk: &'static str) -> &'static str {
+        if self.uk { uk } else { en }
+    }
+
+    fn paint(&self, ctx: &egui::Context) {
+        // Reuse the existing IDE palette; no second design system.
+        super::DeskState { theme: self.theme.clone(), ..Default::default() }.paint_theme(ctx);
+    }
+
+    fn dirty(&self) -> bool {
+        self.buffer.as_ref().is_some_and(|b| b.text != self.draft)
+    }
+
+    fn start(&mut self, ctx: &egui::Context,
+             job: impl FnOnce(Workspace) -> io::Result<Reply> + Send + 'static) {
+        if self.pending.is_some() { return; }
+        let (tx, rx) = mpsc::sync_channel(1);
+        let workspace = self.workspace.clone();
+        let ctx = ctx.clone();
+        self.pending = Some(rx);
+        self.status.clear();
+        std::thread::spawn(move || {
+            let _ = tx.send(job(workspace));
+            ctx.request_repaint();
+        });
+    }
+
+    fn list(&mut self, folder: PathBuf, ctx: &egui::Context) {
+        self.start(ctx, move |w| Ok(Reply::List(folder.clone(), w.list(&folder)?)));
+    }
+
+    fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.dirty() { return; }
+        self.start(ctx, move |w| Ok(Reply::Open(w.open(&path)?)));
+    }
+
+    fn save(&mut self, ctx: &egui::Context) {
+        if !self.dirty() { return; }
+        if let Some(buffer) = self.buffer.clone() {
+            let text = self.draft.clone();
+            self.start(ctx, move |w| Ok(Reply::Save(w.save(&buffer, text)?)));
+        }
+    }
+
+    fn poll(&mut self) {
+        let Some(rx) = &self.pending else { return; };
+        let result = match rx.try_recv() {
+            Ok(value) => value,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(invalid("Workspace worker stopped")),
+        };
+        self.pending = None;
+        match result {
+            Ok(Reply::List(folder, listing)) => {
+                self.folder = folder;
+                self.entries = listing.entries;
+                self.limited = listing.limited;
+            }
+            Ok(Reply::Open(buffer)) => {
+                self.draft.clone_from(&buffer.text);
+                self.buffer = Some(buffer);
+                self.backup = None;
+                self.query.clear();
+            }
+            Ok(Reply::Save(saved)) => {
+                self.draft.clone_from(&saved.buffer.text);
+                self.buffer = Some(saved.buffer);
+                self.backup = saved.backup;
+                self.status = self.tr("Saved and verified", "Збережено й перевірено").into();
+            }
+            Err(error) => self.status = format!("{}: {error}", self.tr("Operation refused", "Операцію відхилено")),
+        }
+    }
+
+    fn draw(&mut self, ctx: &egui::Context) {
+        self.poll();
+        let uk = self.uk;
+        let tr = |en: &'static str, ua: &'static str| if uk { ua } else { en };
+        let busy = self.pending.is_some();
+        let dirty = self.dirty();
+        if ctx.input(|i| i.viewport().close_requested()) && (busy || dirty) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if !busy { self.discard = true; self.close_after_discard = true; }
+        }
+        let mut save = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
+        let mut refresh = false;
+        egui::TopBottomPanel::top("native-workspace-header").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                super::emblem(ui, 32., 1.);
+                ui.heading("BLACK CH·POK IDE");
+                ui.separator();
+                ui.label(tr("Native workspace", "Нативний проєкт"));
+                if super::language_button(ui, "en", "English", !uk).clicked() { self.uk = false; }
+                if super::language_button(ui, "uk", "Українська", uk).clicked() { self.uk = true; }
+                let old = self.theme.clone();
+                egui::ComboBox::from_id_salt("native-workspace-theme")
+                    .selected_text(&self.theme).show_ui(ui, |ui| {
+                        for (key, label) in [("dark",tr("Dark","Темна")),
+                                             ("light",tr("Light","Світла")),
+                                             ("black",tr("Black","Чорна"))] {
+                            ui.selectable_value(&mut self.theme, key.into(), label);
+                        }
+                    });
+                if old != self.theme { self.paint(ctx); }
+                save |= ui.add_enabled(dirty && !busy, egui::Button::new(tr("Save", "Зберегти"))).clicked();
+                if ui.add_enabled(dirty && !busy, egui::Button::new(tr("Discard changes", "Відкинути зміни"))).clicked() {
+                    self.discard = true;
+                    self.close_after_discard = false;
+                }
+                if busy { ui.spinner(); }
+                ui.weak(tr("Local Rust · no Python", "Локальний Rust · без Python"));
+            });
+        });
+        egui::TopBottomPanel::bottom("native-workspace-status").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(&self.status);
+                if let Some(path) = &self.backup {
+                    ui.weak(format!("{}: {}", tr("Backup", "Резервна копія"), path.display()));
+                }
+                if dirty { ui.label(tr("Unsaved", "Незбережено")); }
+            });
+        });
+        let mut folder = None;
+        let mut file = None;
+        egui::SidePanel::left("native-workspace-tree").resizable(true).default_width(300.).show(ctx, |ui| {
+            ui.heading(tr("Files", "Файли"));
+            ui.label(self.workspace.root.display().to_string());
+            ui.label(self.folder.display().to_string());
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!busy && !self.folder.as_os_str().is_empty(), egui::Button::new("↑")).clicked() {
+                    folder = Some(self.folder.parent().unwrap_or(Path::new("")).to_owned());
+                }
+                refresh = ui.add_enabled(!busy, egui::Button::new(tr("Refresh","Оновити"))).clicked();
+            });
+            if self.limited { ui.weak(tr("Listing limited to 512 entries", "Список обмежено 512 записами")); }
+            if dirty { ui.weak(tr("Save or discard before opening another file.", "Збережіть або відкиньте зміни перед відкриттям іншого файла.")); }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for entry in &self.entries {
+                    let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
+                    let label = format!("{} {name}", if entry.directory { "▸" } else { "  " });
+                    if ui.add_enabled(!busy && (entry.directory || !dirty), egui::Button::new(label)).clicked() {
+                        if entry.directory { folder = Some(entry.path.clone()); }
+                        else { file = Some(entry.path.clone()); }
+                    }
+                }
+            });
+        });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if let Some(buffer) = &self.buffer {
+                ui.heading(buffer.path.display().to_string());
+                ui.horizontal(|ui| {
+                    ui.label(tr("Find in file", "Пошук у файлі"));
+                    ui.add(egui::TextEdit::singleline(&mut self.query).char_limit(256));
+                    ui.weak(format!("{} B", self.draft.len()));
+                });
+                if !self.query.is_empty() {
+                    egui::ScrollArea::vertical().id_salt("native-find").max_height(120.).show(ui, |ui| {
+                        let mut count = 0;
+                        for (i, line) in self.draft.lines().enumerate() {
+                            if line.contains(&self.query) {
+                                count += 1;
+                                if count > MAX_MATCHES { ui.weak(tr("More matches", "Є інші збіги")); break; }
+                                ui.monospace(format!("{}: {}", i+1, line.chars().take(180).collect::<String>()));
+                            }
+                        }
+                        if count == 0 { ui.weak(tr("No matches", "Немає збігів")); }
+                    });
+                }
+                egui::ScrollArea::both().id_salt("native-editor").show(ui, |ui| {
+                    ui.add_enabled(!busy, egui::TextEdit::multiline(&mut self.draft)
+                        .code_editor().id_salt(&buffer.path).char_limit(MAX_FILE).desired_width(f32::INFINITY)
+                        .desired_rows(26).layouter(&mut super::highlight));
+                });
+            } else {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(60.);
+                    super::emblem(ui, 72., 1.);
+                    ui.heading(tr("Open a text file", "Відкрийте текстовий файл"));
+                    ui.label(tr("UTF-8 · 512 KiB · revision-checked save",
+                                "UTF-8 · 512 КіБ · збереження з перевіркою ревізії"));
+                    ui.weak(tr("Agent and network features remain in the existing IDE.",
+                               "Агент і мережеві функції залишаються в наявній IDE."));
+                });
+            }
+        });
+        if !busy {
+            if save { self.save(ctx); }
+            else if let Some(path) = file { self.open(path, ctx); }
+            else if let Some(path) = folder { self.list(path, ctx); }
+            else if refresh { self.list(self.folder.clone(), ctx); }
+        }
+        if self.discard {
+            let mut discard = false;
+            let mut cancel = false;
+            egui::Window::new(tr("Discard unsaved changes?", "Відкинути незбережені зміни?"))
+                .collapsible(false).show(ctx, |ui| {
+                    discard = ui.button(tr("Discard", "Відкинути")).clicked();
+                    cancel = ui.button(tr("Keep editing", "Продовжити")).clicked();
+                });
+            if discard {
+                if let Some(buffer) = &self.buffer { self.draft.clone_from(&buffer.text); }
+                if self.close_after_discard { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+            }
+            if discard || cancel { self.discard = false; self.close_after_discard = false; }
+        }
+        if self.smoke && self.pending.is_none() {
+            self.smoke_frames += 1;
+            if self.smoke_frames >= 3 {
+                self.smoke_ok.store(self.buffer.as_ref().is_some_and(|b| b.text == "native smoke\n"),
+                                    Ordering::Release);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else { ctx.request_repaint(); }
+        }
+    }
+}
+
+impl eframe::App for NativeApp {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) { self.draw(ctx); }
+}
+
+pub fn run(root: PathBuf, smoke: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let workspace = Workspace::new(&root)?;
+    let smoke_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let result = smoke_ok.clone();
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_icon(super::atom_icon())
+            .with_inner_size([1390.,880.]).with_min_inner_size([640.,420.]),
+        renderer: eframe::Renderer::Glow, multisampling: 0, ..Default::default()
+    };
+    eframe::run_native("BLACK CH·POK IDE / Native Workspace", opts, Box::new(move |cc|
+        Ok(Box::new(NativeApp::new(workspace, &cc.egui_ctx, smoke, result)))))?;
+    if smoke {
+        if !smoke_ok.load(Ordering::Acquire) { return Err("Native workspace smoke failed".into()); }
+        println!("NATIVE_WORKSPACE_OK");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("chpok-workspace-test-{}-{}",
+                std::process::id(), NONCE.fetch_add(1,Ordering::Relaxed)));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+    #[test]
+    fn real_unicode_file_save_keeps_preimage_and_detects_external_edit() {
+        let f = Fixture::new();
+        let path = f.0.join("код.rs");
+        let old = b"\xef\xbb\xbf// old\r\n";
+        fs::write(&path, old).unwrap();
+        let w = Workspace::new(&f.0).unwrap();
+        let b = w.open(Path::new("код.rs")).unwrap();
+        assert_eq!(b.text, "// old\r\n");
+        assert!(w.save(&b, b.text.clone()).unwrap().backup.is_none());
+        let result = w.save(&b, "// новий\r\n".into()).unwrap();
+        assert_eq!(fs::read(result.backup.unwrap()).unwrap(), old);
+        assert_eq!(fs::read(&path).unwrap(), result.buffer.raw);
+        assert!(result.buffer.bom);
+        fs::write(&path, "external").unwrap();
+        assert!(w.save(&result.buffer, "overwrite".into()).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "external");
+    }
+
+    #[test]
+    fn rejects_binary_oversize_traversal_and_excluded_paths() {
+        let f = Fixture::new();
+        fs::write(f.0.join("binary"), [0, 1]).unwrap();
+        fs::write(f.0.join("large"), vec![b'a'; MAX_FILE+1]).unwrap();
+        fs::create_dir(f.0.join(".git")).unwrap();
+        let w = Workspace::new(&f.0).unwrap();
+        for p in ["binary", "large", "../outside", ".git", "missing"] {
+            assert!(w.open(Path::new(p)).is_err(), "{p}");
+        }
+        assert!(w.open(&f.0.join("binary")).is_err());
+        assert_eq!(w.list(Path::new("")).unwrap().entries.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symbolic_and_hard_links() {
+        let f = Fixture::new();
+        fs::write(f.0.join("real"), "safe").unwrap();
+        std::os::unix::fs::symlink(f.0.join("real"), f.0.join("sym")).unwrap();
+        fs::hard_link(f.0.join("real"), f.0.join("hard")).unwrap();
+        let w = Workspace::new(&f.0).unwrap();
+        assert!(w.open(Path::new("sym")).is_err());
+        assert!(w.open(Path::new("hard")).is_err());
+        assert!(w.open(Path::new("real")).is_err());
+    }
+}
