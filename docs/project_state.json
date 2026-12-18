@@ -6718,7 +6718,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify exact-head Dream online, dictionary compression and archive regressions; measure real token/KV savings, 8k–64k rollovers, restart and physical RAM/VRAM; expand trusted public metadata sources only with opt-in and bounded evidence. Integrate CORE KNOWLEDGE vendor/runtime/private separation with existing NEUROMESH/RAG; verify token savings, offline first-run, stale revocation and atomic pack update/rollback. First 13 CORE KNOWLEDGE cards and existing discovery route published in 50bbfeb; verify fresh offline and actual model behavior, then expand generated metadata and bounded retrieval incrementally.",
+      "next_action": "Verify exact-head Dream online, dictionary compression and archive regressions; measure real token/KV savings, 8k–64k rollovers, restart and physical RAM/VRAM; expand trusted public metadata sources only with opt-in and bounded evidence. Integrate CORE KNOWLEDGE vendor/runtime/private separation with existing NEUROMESH/RAG; verify token savings, offline first-run, stale revocation and atomic pack update/rollback. First 13 CORE KNOWLEDGE cards and existing discovery route published in 50bbfeb; verify fresh offline and actual model behavior, then expand generated metadata and bounded retrieval incrementally. Generalize migration NEUROMESH/RAG, typed repair experience, deduplication, Dream and CORE KNOWLEDGE to all authorized agent and queue consumers; keep private data local and prove bounded retrieval.",
       "blocker": "Exact-head CI pending. Prior full Linux discovery passed 1941 tests (12 skipped); Windows native desktop smoke activation timed out. Physical GPU, owner Windows/Xlite and long-chat acceptance open. CORE KNOWLEDGE initial implementation is not runtime/CI accepted.",
       "evidence_ids": [
         "local-transcript-c2b0d70",
@@ -7337,7 +7337,7 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. Then extend existing knowledge_pack/tool_specs/LazyToolRouter with verified offline self-knowledge of all built-in tools/modules, language/backend metadata and bounded on-demand discovery; preserve active phase and Point Edit order. First 13 CORE KNOWLEDGE cards and existing discovery route published in 50bbfeb; verify fresh offline and actual model behavior, then expand generated metadata and bounded retrieval incrementally.",
+      "next_action": "Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. Then extend existing knowledge_pack/tool_specs/LazyToolRouter with verified offline self-knowledge of all built-in tools/modules, language/backend metadata and bounded on-demand discovery; preserve active phase and Point Edit order. First 13 CORE KNOWLEDGE cards and existing discovery route published in 50bbfeb; verify fresh offline and actual model behavior, then expand generated metadata and bounded retrieval incrementally. Mandatory shared-agent inheritance: expose admitted external AI APIs as lazy local-agent tools outside migration; reuse common task planning/queue, dispatch, Guardian, recovery, verified results and telemetry. Verify ordinary agent, Inline Edit and autonomous task execution.",
       "blocker": "Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. CORE KNOWLEDGE initial implementation is not runtime/CI accepted.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
@@ -7435,7 +7435,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Check bounded retry outcomes and full queue, validate module semantics independently before activation. Monitor CI, reconcile moved main.",
+      "next_action": "Check bounded retry outcomes and full queue, validate module semantics independently before activation. Monitor CI, reconcile moved main. Classify each migration improvement for shared reuse or mode-specific adapter; verify inheritance through existing agent and task-queue paths. Preserve all admitted external APIs as tools of local AI, not migration-exclusive providers.",
       "blocker": "Exact GitHub CI unavailable at check. Full desktop soak and cross-platform acceptance pending. Drafts remain inert and review-only.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
