@@ -242,7 +242,11 @@ class CloudMigrationMesh:
             inventory.append({"name": "Gemini", "endpoint": "https://generativelanguage.googleapis.com/v1beta",
                               "access": "translation"})
         event("discovery", "provider_inventory", origin="translation", providers=inventory[:65])
+        proofs = getattr(self.pool, "admission_proofs", {})
+        proofs = proofs if isinstance(proofs, dict) else {}
         event("discovery", "catalog_received", eligible_models=len(current),
+              verified_admissions=len(proofs),
+              endpoint_candidates=sum(isinstance(x, str) and x.startswith("endpoint:") for x in self.pool.candidates),
               protected_admitted=len(protected),
               protected_backoff=sum(self.pool.clock() < until for until in protected_retry.values()),
               candidates=len(self.pool.candidates), scans=scans,

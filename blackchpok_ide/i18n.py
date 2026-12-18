@@ -996,6 +996,7 @@ _STRINGS.update({
   "rust.model.catalog_names": {"uk": "Доступні моделі: {count}", "en": "Eligible models: {count}"},
   "rust.model.pending_name": {"uk": "Очікує: {name} · {endpoint}", "en": "Pending: {name} · {endpoint}"},
   "rust.model.discovery_counts": {"uk": "Сканувань: {scans} · допущено API: {apis} · знайдено кандидатів: {candidates}", "en": "Scans: {scans} · admitted APIs: {apis} · candidates: {candidates}"},
+  "rust.model.discovery_evidence": {"uk": "Знайдено адрес API: {endpoints} · нових допусків із реальною відповіддю: {verified}", "en": "API endpoints found: {endpoints} · new admissions with real replies: {verified}"},
   "rust.model.discovery_protected": {"uk": "Захищені ревізори: {admitted} · повтор після паузи: {backoff}", "en": "Protected reviewers: {admitted} · retry backoff: {backoff}"},
   "rust.model.discovery_admission": {"uk": "Очікують допуску: {pending} · повтор після паузи: {backoff}", "en": "Pending admission: {pending} · retry backoff: {backoff}"},
   "rust.model.discovery_requests": {"uk": "Пошукових запитів: {total} · успішних: {ok}", "en": "Search requests: {total} · successful: {ok}"},

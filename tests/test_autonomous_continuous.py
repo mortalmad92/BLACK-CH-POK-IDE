@@ -826,8 +826,13 @@ class ProtectedDiscoveryAdmissionTests(unittest.TestCase):
         key = next(iter(pool.protected_providers))
         self.assertNotIn(key, pool.providers)
         self.assertIn(key, pool.review_providers)
+        self.assertEqual(pool.admission_proofs[key]["probe"], "synthetic-review")
+        self.assertEqual(pool.admission_proofs[key]["model"], "unknown/coder")
         self.assertEqual(calls[-1][2]["messages"], [{"role": "user", "content": CONSULT_TASKS["rust_review"]}])
+        before = len(calls)
         answer, _ = pool.consult("rust", "rust_review", provider=key)
+        self.assertGreater(len(calls), before)
+        self.assertEqual(pool.consult_metrics[key]["count"], 1)
         self.assertEqual(answer, "unsafe,stub,platform,panic,missing")
         with self.assertRaises(ValueError):
             pool.consult("rust", "debugging", provider=key)

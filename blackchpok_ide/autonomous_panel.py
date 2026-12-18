@@ -334,6 +334,9 @@ class MigrationModels(tk.Frame):
                 if "search_queries" in row:
                     bits.append(i18n.tr("rust.model.discovery_requests", total=row["search_queries"],
                                         ok=row.get("search_successes", 0)))
+                if "endpoint_candidates" in row:
+                    bits.append(i18n.tr("rust.model.discovery_evidence", endpoints=row["endpoint_candidates"],
+                        verified=row.get("verified_admissions", 0)))
                 if "admission_pending" in row:
                     bits.append(i18n.tr("rust.model.discovery_admission",
                         pending=row["admission_pending"], backoff=row.get("admission_backoff", 0)))

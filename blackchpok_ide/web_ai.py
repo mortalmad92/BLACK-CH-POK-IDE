@@ -624,6 +624,7 @@ class DreamApiPool:
         self.protected_reasons = {}
         self.admission_retry = {}
         self.admission_reasons = {}
+        self.admission_proofs = {}
         self.next_catalog = 0
         self.next_probe = 0
         self.probe_cursor = 0
@@ -693,6 +694,7 @@ class DreamApiPool:
         for key, row in list(self.protected_providers.items()):
             if row[1:3] in known:
                 self.protected_providers.pop(key, None)
+                self.admission_proofs.pop(key, None)
         jobs = []
         for candidate in self.candidates:
             if not candidate.startswith("endpoint:"):
@@ -708,6 +710,9 @@ class DreamApiPool:
             row = (key, host, base, "anonymous")
             if key not in self.protected_providers and now >= self.protected_retry.get(key, 0):
                 jobs.append(row)
+        # Fresh endpoints must not be starved by repeatedly failing routes.
+        jobs.sort(key=lambda row: (row[0] in self.protected_retry,
+                                   self.protected_retry.get(row[0], 0), row[0]))
         jobs = jobs[:max(0, min(8, 32-len(self.protected_providers)))]
         def probe(row):
             models = self._models(row, should_stop)
@@ -730,7 +735,7 @@ class DreamApiPool:
                     if not isinstance(answer, str) or len(answer) > 128:
                         continue
                     review_order(answer)
-                    return len(models)
+                    return len(models), model, data.get("model", model)
                 except Exception as exc:
                     if getattr(exc, "retry_after", 0) or str(exc) in ("HTTP 401", "HTTP 403", "HTTP 429"):
                         raise
@@ -745,8 +750,10 @@ class DreamApiPool:
                 if should_stop():
                     continue
                 try:
-                    count = future.result()
+                    count, requested, actual = future.result()
                     self.protected_providers[key] = row
+                    self.admission_proofs[key] = {"row": row, "requested": requested,
+                        "model": actual, "probe": "synthetic-review", "time": time.time()}
                     self.protected_retry.pop(key, None)
                     self.protected_reasons.pop(key, None)
                     self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": count}
@@ -903,6 +910,8 @@ class DreamApiPool:
                                               if self.providers.get(key) != row}
                     self.providers = {key: row for key, row in current.items()
                                       if self.providers.get(key) == row}
+                    self.admission_proofs = {key: proof for key, proof in self.admission_proofs.items()
+                        if proof["row"] == self.providers.get(key) or proof["row"] == self.protected_providers.get(key)}
             except Exception:
                 # Temporary catalog failure does not disable the last usable registry.
                 pass
@@ -940,7 +949,7 @@ class DreamApiPool:
                             and not message.get("tool_calls")
                             and not message.get("function_call")
                             and self.model_matches(row, model, data.get("model", model), models)):
-                        return len(models)
+                        return len(models), model, data.get("model", model)
                 except Exception as exc:
                     if should_stop() or getattr(exc, "retry_after", 0) or str(exc) in (
                             "HTTP 401", "HTTP 403", "HTTP 429", "Non-public network target",
@@ -956,9 +965,11 @@ class DreamApiPool:
                 for future in as_completed(futures):
                     key, row = futures[future]
                     try:
-                        count = future.result()
+                        count, requested, actual = future.result()
                         if not should_stop():
                             self.providers[key] = row
+                            self.admission_proofs[key] = {"row": row, "requested": requested,
+                                "model": actual, "probe": "CHPOK_OK", "time": time.time()}
                             self.pending_providers.pop(key, None)
                             self.admission_retry.pop(row, None)
                             self.admission_reasons.pop(key, None)
@@ -1168,8 +1179,9 @@ class DreamApiPool:
                     eligible = [name for name in models if self.clock() >= health.get(name, {}).get("retry", 0)]
                     if not eligible:
                         continue
+                    verified = self.admission_proofs.get(key, {}).get("requested")
                     model = min(eligible, key=lambda name: (
-                        health.get(name, {}).get("attempts", 0), name))
+                        health.get(name, {}).get("attempts", 0), name != verified, name))
                     state = health.setdefault(model, {})
                     state["attempts"] = state.get("attempts", 0) + 1
                 else:
