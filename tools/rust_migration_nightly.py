@@ -460,7 +460,12 @@ def check_dependency_candidate(item, folder, code, deadline):
         return
     if (old.get("profile") == profile and old.get("image") == sandbox._CONFIG[1]
             and (old.get("state") in ("compiled", "failed") or time.time() < item.get("cargo_retry_after", 0))):
-        return
+        try:
+            if json.loads(read_staged_text((folder / "cargo-receipt.json").absolute(), 16384)) == old:
+                return
+        except (OSError, ValueError, TypeError, RecursionError):
+            pass
+        item.pop("cargo_receipt", None)
     if stopped() or time.monotonic() >= deadline:
         return
     result = sandbox.check_cargo_snapshot(code, stop=lambda: stopped() or time.monotonic() >= deadline)
@@ -813,9 +818,25 @@ def quality_lock(item, folder, source, code):
     print(f"[Migration] Quality lock: {item['path']} ({functional['state']}, {functional['cases']} cases)", flush=True)
 
 
+def dependency_candidate_ready(item):
+    """Defer rewriting only; never grant std-only META or release credit."""
+    from blackchpok_ide import guardian_sandbox as sandbox
+    profile = sandbox.cargo_profile()
+    cargo = item.get("cargo_receipt", {})
+    meta = item.get("compile_receipt", {})
+    digest = item.get("module_sha256")
+    return bool(profile and isinstance(cargo, dict) and isinstance(digest, str)
+                and re.fullmatch(r"[a-f0-9]{64}", digest)
+                and cargo.get("sha256") == meta.get("sha256") == digest
+                and cargo.get("profile") == profile and cargo.get("image") == sandbox._CONFIG[1]
+                and cargo.get("compiler") == "1.85.1" and cargo.get("target") == "linux-cargo-container"
+                and cargo.get("state") == "compiled")
+
+
 def repair_needed(item):
-    return (item.get("compile_receipt", {}).get("state") == "failed"
-            or item.get("functional_receipt", {}).get("state") == "failed")
+    if item.get("functional_receipt", {}).get("state") == "failed":
+        return True
+    return item.get("compile_receipt", {}).get("state") == "failed" and not dependency_candidate_ready(item)
 
 
 def compiler_hints(codes):
@@ -2660,6 +2681,17 @@ def load_migration_guardian():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\BlackChpokIDE\RustMigration") as key:
             values = {name: winreg.QueryValueEx(key, name)[0] for name in keys}
+            # Optional settings are read from the same operator-approved key.
+            for name in ("TRANSPILERS", "CARGO_PROFILE"):
+                if prefix + name in os.environ:
+                    continue
+                try:
+                    value = winreg.QueryValueEx(key, name)[0]
+                except (OSError, KeyError):
+                    continue
+                if (name == "TRANSPILERS" and value == "1" or
+                        name == "CARGO_PROFILE" and isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)):
+                    values[name] = value
     except OSError:
         return False
     if (not all(type(value) is str for value in values.values())

@@ -1623,3 +1623,46 @@ class NativeExpressionFastPathTests(unittest.TestCase):
             self.assertEqual(compiler.call_count, 1)
         with patch.object(sandbox, "compile_rust_snapshot", return_value={"state": "blocked"}):
             self.assertIsNone(nightly.native_expression_candidate(source, float("inf")))
+
+
+class OfflineProvisionTests(unittest.TestCase):
+    def test_preparation_copies_pinned_bytes_without_build_or_install(self):
+        from tools.rust_migration_provision import prepare_context, digest
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            bundle = root / "bundle"
+            (bundle / "notices").mkdir(parents=True)
+            (bundle / "bin").mkdir()
+            files = {"notices/LICENSE.txt": b"review fixture", "bin/depyler": b"inert fixture"}
+            for name, data in files.items():
+                (bundle / name).write_bytes(data)
+            raw = json.dumps({"version": 1, "base": "example/base@sha256:" + "a"*64,
+                "files": {name: digest(data) for name, data in files.items()}}).encode()
+            (bundle / "bundle.json").write_bytes(raw)
+            out = root / "context"
+            receipt = prepare_context(bundle, digest(raw), out)
+            self.assertEqual(receipt["state"], "prepared-not-built-not-approved")
+            self.assertEqual((out / "bin/depyler").read_bytes(), files["bin/depyler"])
+            self.assertIn("COPY bin/depyler", (out / "Dockerfile").read_text())
+            (bundle / "bin/depyler").write_bytes(b"modified")
+            with self.assertRaises(ValueError):
+                prepare_context(bundle, digest(raw), root / "bad")
+            self.assertFalse((root / "bad").exists())
+
+    def test_cargo_success_defers_repair_not_metadata_acceptance(self):
+        from blackchpok_ide import guardian_sandbox as sandbox
+        h = "a"*64
+        item = {"ai_status": "review_only", "module_sha256": h,
+                "compile_receipt": {"state": "failed", "sha256": h},
+                "cargo_receipt": {"state": "compiled", "sha256": h, "profile": "b"*64,
+                    "image": sandbox._CONFIG[1], "compiler": "1.85.1",
+                    "target": "linux-cargo-container"}}
+        with patch.object(sandbox, "cargo_profile", return_value="b"*64):
+            self.assertFalse(nightly.repair_needed(item))
+            self.assertTrue(nightly.queue_has_unfinished_work(
+                {"items": [item], "discovered": 1, "state": "finished"}))
+            item["functional_receipt"] = {"state": "failed"}
+            self.assertTrue(nightly.repair_needed(item))
+            item.pop("functional_receipt")
+            item["cargo_receipt"]["sha256"] = "c"*64
+            self.assertTrue(nightly.repair_needed(item))

@@ -111,3 +111,29 @@ cargo-receipt.json records exact source SHA-256, image and profile; it
 does not count as std-only META, functional parity or integration. Existing
 quality locks and acceptance gates remain unchanged. Transpiler draft cache
 is source- and image-bound and always re-reviewed and recompiled.
+
+
+## Offline dependency bundle preparation
+
+tools.rust_migration_provision prepares a fresh Docker build context without
+installing host packages or changing approvals. Supply bundle.json with
+version=1, base (immutable repository@sha256 reference of a reviewed, locally
+available Python/Rust image), and files (relative path to SHA-256 mapping).
+Allowed paths: wheels/*.whl, bin/depyler, rust-deps/Cargo.toml,
+rust-deps/Cargo.lock, rust-deps/vendor/**, notices/**. Include upstream
+licenses and transitive notices. Independently review the exact manifest hash,
+all artifacts, and their licenses and advisories. The helper verifies copied
+bytes, rejects links, uses the existing wheel review and checks pinned Cargo
+dependencies. It generates a wheel hash lock, fixed Dockerfile and Cargo
+profile hash; it does not fetch or build an image.
+
+Example (substitute reviewed paths and pin):
+python -m tools.rust_migration_provision --bundle C:\reviewed-bundle --manifest-sha256 REVIEWED_SHA256 --output C:\guardian-context
+
+Build the unchanged context with a trusted local Docker CLI, --network=none
+and --pull=false, using the already locally available pinned base. Independently
+review the resulting image ID and test physical isolation and actual tools before
+updating Guardian approvals. Optional TRANSPILERS=1 and CARGO_PROFILE=<64 lowercase
+hex> registry values alongside the existing IMAGE in
+HKCU\Software\BlackChpokIDE\RustMigration are now read by the worker; remove
+or update these when changing image. Explicit environment settings win.
