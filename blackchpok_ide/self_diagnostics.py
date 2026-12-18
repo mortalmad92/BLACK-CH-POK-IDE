@@ -80,11 +80,43 @@ def point_edit_smoke() -> tuple[str, list[str]]:
             f"({elapsed:.2f} ms; startup smoke only)", failed)
 
 
+def image_rust_smoke() -> tuple[str, list[str]]:
+    """Exercise the selected native image operations; no disk or model work."""
+    from . import point_edit as pe
+    from . import multiscale
+    try:
+        png, rgb = pe.native_png_backend(), pe.native_rgb_backend()
+        if png != "rust" and rgb != "rust":
+            return "Image kernels: Python (Rust not selected)", []
+        checks = []
+        if png == "rust":
+            row, prev = bytes([10,20,30,2,3,4]), bytes([1,2,3,4,5,6])
+            for kind, expected in enumerate(([10,20,30,12,23,34],
+                                             [11,22,33,6,8,10],
+                                             [10,21,31,9,16,22],
+                                             [11,22,33,13,25,37]), 1):
+                checks.append(pe.native_png_row(row, prev, 3, kind) == bytes(expected))
+        if rgb == "rust":
+            pixels = bytes([10,20,30,30,40,50,50,60,70,70,80,90])
+            checks.extend((
+                multiscale.crop_rgb(pixels, 2, 2, (1,0,2,2)) == (1,2,bytes([30,40,50,70,80,90])),
+                multiscale.resize_rgb(pixels, 2, 2, 1, 1) == (1,1,bytes([40,50,60])),
+            ))
+        passed = sum(checks)
+        errors = [] if passed == len(checks) else ["[IMAGE] Native image kernel mismatch."]
+        return (f"Image kernels [PNG={png}; RGB={rgb}]: "
+                f"{'FAIL' if errors else 'PASS'} {passed}/{len(checks)} (startup smoke only)", errors)
+    except Exception as exc:
+        return f"Image kernels: FAIL ({type(exc).__name__})", ["[IMAGE] Native image check failed."]
+
+
 def run_startup_diagnostics(log_path: Path | None = None, *, publish=None) -> list[str]:
     """Runs fast syntax, module import, and blockchain integrity checks at startup."""
     errors: list[str] = []
     point_status, point_errors = point_edit_smoke()
     errors.extend(point_errors)
+    image_status, image_errors = image_rust_smoke()
+    errors.extend(image_errors)
     pkg_dir = Path(__file__).resolve().parent
     from .config import app_data_dir, write_text_atomic
     report_file = log_path or (app_data_dir() / "diagnostic_report.log")
@@ -141,7 +173,7 @@ def run_startup_diagnostics(log_path: Path | None = None, *, publish=None) -> li
             benchmark_lines = (f"Point Edit benchmark: FAIL ({type(exc).__name__})",)
             errors.append("[POINT EDIT] Benchmark failed.")
 
-    summary = (point_status, *benchmark_lines,
+    summary = (point_status, image_status, *benchmark_lines,
                f"Source compilation: {source_status}; ledger audit: {ledger_status}",
                f"Startup diagnostics: {len(errors)} error(s); full suite NOT RUN")
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -153,7 +185,7 @@ def run_startup_diagnostics(log_path: Path | None = None, *, publish=None) -> li
         body = (f"[{ts}] 0 diagnostic errors; source compilation: {source_status}; "
                 f"ledger audit: {ledger_status}.\n{point_status}\n")
 
-    body += "\n".join(benchmark_lines) + "\n"
+    body += image_status + "\n" + "\n".join(benchmark_lines) + "\n"
     disk_body = body
     if benchmark_raw is not None:
         import json

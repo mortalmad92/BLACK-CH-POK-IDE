@@ -5,6 +5,8 @@ mod point_edit;
 pub use point_edit::*;
 #[path = "png_filter.rs"]
 mod png_filter;
+#[path = "rgb_transform.rs"]
+mod rgb_transform;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -93,6 +95,17 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
             r.done()?;
             out = png_filter::unfilter(base, previous, channels, filter)?;
         }
+        7 => {
+            let (w, h) = (r.number()?, r.number()?);
+            let (x0, y0, x1, y1) = (r.number()?, r.number()?, r.number()?, r.number()?);
+            r.done()?;
+            out = rgb_transform::crop(base, w, h, x0, y0, x1, y1)?;
+        }
+        8 => {
+            let (w, h, tw, th) = (r.number()?, r.number()?, r.number()?, r.number()?);
+            r.done()?;
+            out = rgb_transform::resize(base, w, h, tw, th)?;
+        }
         _ => return Err("Unknown Point Edit operation"),
     }
     if out.len() >= MAX_OUTPUT {
@@ -142,6 +155,9 @@ fn dispatch_into(op: u32, base: &[u8], payload: &[u8], capacity: usize, mut copy
 
 #[no_mangle]
 pub extern "C" fn chpok_png_filter_abi() -> u32 { 1 }
+
+#[no_mangle]
+pub extern "C" fn chpok_rgb_transform_abi() -> u32 { 1 }
 
 #[no_mangle]
 pub extern "C" fn chpok_point_edit_abi() -> u32 {

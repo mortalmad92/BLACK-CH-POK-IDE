@@ -467,3 +467,36 @@ def native_png_backend():
     version.argtypes = []
     version.restype = ctypes.c_uint32
     return "rust" if version() == 1 else "python"
+
+
+def native_rgb_backend():
+    candidate = _rust_candidate
+    if candidate is None:
+        return "python"
+    import ctypes
+    version = getattr(candidate[0], "chpok_rgb_transform_abi", None)
+    if version is None:
+        return "python"
+    version.argtypes = []
+    version.restype = ctypes.c_uint32
+    return "rust" if version() == 1 else "python"
+
+
+def native_rgb_transform(op, rgb, width, height, params, out_w, out_h):
+    """Bounded optional acceleration; retain Python behavior outside the ABI."""
+    candidate = _rust_candidate
+    if candidate is None or native_rgb_backend() != "rust":
+        return None
+    dims = (width, height, *params, out_w, out_h)
+    if (type(rgb) not in (bytes, bytearray)
+            or any(type(v) is not int or not 0 <= v <= MAX_FILE for v in dims)
+            or not width or not height or not out_w or not out_h
+            or width * height * 3 != len(rgb) or len(rgb) > MAX_FILE
+            or out_w * out_h * 3 > MAX_FILE):
+        return None
+    request = b"".join(_native_number(v) for v in (width, height, *params))
+    size = out_w * out_h * 3
+    response = _native_call(candidate, op, bytes(rgb), request, max(128, size + 1))
+    if len(response) != size:
+        raise RuntimeError("Invalid Rust RGB result length")
+    return response

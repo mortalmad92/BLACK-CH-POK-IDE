@@ -19,3 +19,14 @@ class MigrationEngineTests(unittest.TestCase):
         from blackchpok_ide import point_edit
         with patch.object(point_edit, "_rust_candidate", None):
             self.assertIsNone(point_edit.native_png_row(b"abc", b"abc", 3, 4))
+
+
+    def test_rgb_python_route_without_candidate(self):
+        from unittest.mock import patch
+        from blackchpok_ide import point_edit, multiscale
+        pixels = bytes([10,20,30,30,40,50,50,60,70,70,80,90])
+        with patch.object(point_edit, "_rust_candidate", None):
+            self.assertEqual(multiscale.crop_rgb(pixels, 2, 2, (1,0,2,2)),
+                             (1,2,bytes([30,40,50,70,80,90])))
+            self.assertEqual(multiscale.resize_rgb(pixels, 2, 2, 1, 1),
+                             (1,1,bytes([40,50,60])))

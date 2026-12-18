@@ -17,7 +17,7 @@ pub fn unfilter(row: &[u8], previous: &[u8], channels: usize, filter: u8) -> Res
             1 => left,
             2 => up,
             3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
-            4 => generated_paeth::py__paeth(i64::from(left), i64::from(up), i64::from(up_left)) as u8,
+            4 => generated_paeth::pypriv_paeth(i64::from(left), i64::from(up), i64::from(up_left)) as u8,
             _ => unreachable!(),
         };
         out[i] = out[i].wrapping_add(predictor);

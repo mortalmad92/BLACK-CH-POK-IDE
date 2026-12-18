@@ -230,6 +230,10 @@ def crop_rgb(rgb: bytes, width: int, height: int,
     w, h = max(0, x1 - x0), max(0, y1 - y0)
     if w <= 0 or h <= 0:
         return 0, 0, b""
+    from .point_edit import native_rgb_transform
+    native = native_rgb_transform(7, rgb, width, height, (x0, y0, x1, y1), w, h)
+    if native is not None:
+        return w, h, native
     stride = width * 3
     out = bytearray(w * h * 3)
     for row in range(h):
@@ -250,6 +254,10 @@ def resize_rgb(rgb: bytes, width: int, height: int,
     target_h = max(1, int(target_h))
     if target_w >= width and target_h >= height:
         return width, height, rgb
+    from .point_edit import native_rgb_transform
+    native = native_rgb_transform(8, rgb, width, height, (target_w, target_h), target_w, target_h)
+    if native is not None:
+        return target_w, target_h, native
     out = bytearray(target_w * target_h * 3)
     x_ratio = width / target_w
     y_ratio = height / target_h

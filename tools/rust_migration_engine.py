@@ -23,7 +23,7 @@ def ident(name):
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
         raise ValueError("unsupported identifier")
     # Prefix every name, including Rust keywords and Python builtins.
-    return "py_" + name
+    return ("pypriv" if name.startswith("_") else "py_") + name
 
 
 class Generator:
@@ -48,7 +48,7 @@ class Generator:
             op = " && " if isinstance(n.op, ast.And) else " || "
             return "(" + op.join(self.expr(x) for x in n.values) + ")"
         if isinstance(n, ast.IfExp):
-            return f"(if {self.expr(n.test)} {{ {self.expr(n.body)} }} else {{ {self.expr(n.orelse)} }})"
+            return f"(if {self.condition(n.test)} {{ {self.expr(n.body)} }} else {{ {self.expr(n.orelse)} }})"
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and not n.keywords:
             if n.func.id == "abs" and len(n.args) == 1 and "abs" not in self.names:
                 return f"({self.expr(n.args[0])}).checked_abs().expect(\"candidate integer overflow\")"
@@ -57,6 +57,12 @@ class Generator:
         if isinstance(n, ast.Tuple):
             return "(" + ", ".join(self.expr(x) for x in n.elts) + ("," if len(n.elts) == 1 else "") + ")"
         raise ValueError(f"unsupported expression: {type(n).__name__}")
+
+    def condition(self, n):
+        value = self.expr(n)
+        if isinstance(n, (ast.Compare, ast.BoolOp)):
+            return value[1:-1]
+        return value
 
     def pattern(self, n):
         if isinstance(n, ast.Name):
@@ -79,14 +85,17 @@ class Generator:
                 result.append(f"{pad}let {self.pattern(target)} = {self.expr(n.value)};")
                 seen.update(names)
             elif isinstance(n, ast.If):
-                result.append(f"{pad}if {self.expr(n.test)} {{")
+                result.append(f"{pad}if {self.condition(n.test)} {{")
                 result.extend(self.body(n.body, depth + 1, set(seen)))
                 if n.orelse:
                     result.append(f"{pad}}} else {{")
                     result.extend(self.body(n.orelse, depth + 1, set(seen)))
                 result.append(f"{pad}}}")
             elif isinstance(n, ast.Return) and n.value is not None:
-                result.append(f"{pad}return {self.expr(n.value)};")
+                value = self.expr(n.value)
+                if isinstance(n.value, (ast.IfExp, ast.Compare, ast.BoolOp)):
+                    value = value[1:-1]
+                result.append(f"{pad}return {value};")
             else:
                 raise ValueError(f"unsupported statement: {type(n).__name__}")
         return result
