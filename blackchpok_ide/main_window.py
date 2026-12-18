@@ -1370,10 +1370,28 @@ class BlackChpokIDE(tk.Tk):
             y = anchor.winfo_rooty() + anchor.winfo_height()
         except tk.TclError:
             return
+        def legacy_popup():
+            if getattr(self, "_closing", False) or widgets.active_modal() is not None:
+                return
+            try:
+                widgets.context_menu(self, rows, _Point(x, y))
+            except tk.TclError:
+                pass
+
+        # Explicit, hash-pinned cross-platform Rust menu candidate. All
+        # actions still execute through the existing Python UI callbacks.
+        from . import native_menu
         try:
-            widgets.context_menu(self, rows, _Point(x, y))
-        except tk.TclError:
+            title = str(anchor.cget("text") or "BLACK CH·POK IDE")
+        except (AttributeError, tk.TclError):
+            title = "BLACK CH·POK IDE"
+        if native_menu.open_menu(self, rows, title=title,
+                dark=theme.current_mode() != "light",
+                translate=i18n.translate_text, fallback=legacy_popup,
+                allowed=lambda: not getattr(self, "_closing", False)
+                    and widgets.active_modal() is None):
             return
+        legacy_popup()
 
     def _show_git_menu(self, anchor=None) -> None:
         rows = self._menu_items_for("git")

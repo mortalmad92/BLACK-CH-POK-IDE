@@ -1,0 +1,16 @@
+[package]
+name = "blackchpok-menu"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# Independent candidate: root offline Rust build/lock remain unchanged.
+[workspace]
+resolver = "2"
+
+[dependencies]
+eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit"] }
+
+[profile.release]
+strip = true

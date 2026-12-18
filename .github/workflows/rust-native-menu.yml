@@ -1,0 +1,86 @@
+name: Rust main menu candidate
+
+on:
+  push:
+    branches: [STABLE, main]
+    paths:
+      - rust/native_menu/**
+      - blackchpok_ide/native_menu.py
+      - blackchpok_ide/main_window.py
+      - tests/test_native_menu.py
+      - .github/workflows/rust-native-menu.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  menu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+      PYTHONUTF8: "1"
+      BLACKCHPOK_NO_SAVE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Host protocol tests
+        run: python -m unittest discover -s tests -p test_native_menu.py -v
+      - name: Verify host integration syntax
+        run: python -m py_compile blackchpok_ide/main_window.py blackchpok_ide/native_menu.py
+      - name: Linux graphics dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev xvfb xauth
+      - name: Pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Resolve isolated candidate lock (review artifact, not release)
+        shell: bash
+        run: |
+          if [ ! -f rust/native_menu/Cargo.lock ]; then
+            cargo +1.95.0 generate-lockfile --manifest-path rust/native_menu/Cargo.toml
+          fi
+          cargo +1.95.0 fetch --locked --manifest-path rust/native_menu/Cargo.toml
+      - name: Record dependency metadata
+        shell: bash
+        run: cargo +1.95.0 metadata --locked --offline --format-version 1 --manifest-path rust/native_menu/Cargo.toml > menu-dependencies.json
+      - name: Compile and test Rust UI and protocol
+        run: cargo +1.95.0 test --release --locked --offline --manifest-path rust/native_menu/Cargo.toml
+      - name: Build native menu
+        run: cargo +1.95.0 build --release --locked --offline --manifest-path rust/native_menu/Cargo.toml
+      - name: Native display smoke on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          python -c "from blackchpok_ide.native_menu import encode_menu; import pathlib; pathlib.Path('menu-smoke.bin').write_bytes(encode_menu('Файл',[('Відкрити',lambda:None),('',None),('Зберегти',lambda:None)],True))"
+          timeout 30s xvfb-run -a rust/native_menu/target/release/blackchpok-menu --smoke-window < menu-smoke.bin > menu-smoke.txt
+          grep -x CANCEL menu-smoke.txt
+      - name: Record binary SHA-256
+        shell: bash
+        run: python -c "import hashlib,pathlib,json; p=pathlib.Path('rust/native_menu/target/release'); f=next(x for x in p.iterdir() if x.name in ('blackchpok-menu','blackchpok-menu.exe')); pathlib.Path('menu-binary-sha256.json').write_text(json.dumps({'filename':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()}))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-menu-candidate-${{ matrix.os }}
+          path: |
+            rust/native_menu/target/release/blackchpok-menu
+            rust/native_menu/target/release/blackchpok-menu.exe
+            menu-binary-sha256.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-menu-dependency-review-${{ matrix.os }}
+          path: |
+            rust/native_menu/Cargo.lock
+            menu-dependencies.json
+          if-no-files-found: warn
