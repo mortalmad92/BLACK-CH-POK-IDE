@@ -964,15 +964,7 @@ class CloudMigrationMesh:
         scores = store.scores(api_endpoint(route, self.rows), kind="metadata" if repair else None) if store is not None else {}
         with self.health_lock:
             health = self.model_health.get(route, {})
-            choices = [model for model in dict.fromkeys(models)
-                       if now >= health.get(model, {}).get("retry", 0)]
-            # Do not mistake an automatic router for an independent model
-            # if its explicit alternatives are available.
-            explicit = [model for model in choices if model != "kilo-auto/free"]
-            choices = explicit or choices
-            # Only text-capable candidates are appropriate for this workload.
-            choices = [model for model in choices if not re.search(
-                r"(?:^|[-/])(?:vl|vision|tts|audio|image|omni)(?:[-/:]|$)", model, re.I)]
+            choices = web_ai.eligible_text_models(models, health, now)
             random.shuffle(choices)
             dispatch = getattr(self, "last_dispatch", {})
             choices.sort(key=lambda model: (not bool(health.get(model, {}).get("retry", 0)),

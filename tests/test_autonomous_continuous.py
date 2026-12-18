@@ -1213,20 +1213,66 @@ class SharedAgentConsultationTests(unittest.TestCase):
         self.assertEqual(states[-1]["successful"], 2)
         self.assertEqual(states[-1]["attempted"], 3)
 
-    def test_each_host_rotates_models_independently(self):
-        seen = {}
+    def test_all_models_start_independently_and_catalog_is_read_once(self):
+        seen = []
+        catalogs = []
+        barrier = threading.Barrier(12, timeout=5)
         def send(host, path, payload=None, *, should_stop):
             if path.endswith("/models"):
-                return {"data": [{"id": "a:free"}, {"id": "b:free"}]}
-            seen.setdefault(host, []).append(payload["model"])
+                catalogs.append(host)
+                return {"data": [{"id": f"coder-{i}:free"} for i in range(6)] +
+                        [{"id": "image:free"}, {"id": "paid"}]}
+            seen.append((host, payload["model"]))
+            barrier.wait()
             return {"model": payload["model"], "choices": [
-                {"message": {"content": "Compare unit test results."}}]}
+                {"message": {"content": "Compare unit test results."}, "finish_reason": "stop"}]}
         pool = self.make_pool(send)
         pool.providers.pop("failed")
-        pool.consult_all("general", "planning")
-        pool.consult_all("general", "planning")
-        self.assertEqual(seen, {"first.example.org": ["a:free", "b:free"],
-                                "second.example.org": ["a:free", "b:free"]})
+        answers = pool.consult_all("general", "planning")
+        self.assertEqual(len(answers), 12)
+        self.assertCountEqual(catalogs, ["first.example.org", "second.example.org"])
+        self.assertEqual(len(set(seen)), 12)
+        self.assertEqual(pool.consult_metrics["first"]["count"], 6)
+
+    def test_quota_fences_late_success_and_sibling_model_failure_is_local(self):
+        from blackchpok_ide.web_ai import DreamApiError
+        clock = [10]
+        barrier = threading.Barrier(4, timeout=5)
+        quota = threading.Event()
+        requests = []
+        def send(host, path, payload=None, *, should_stop):
+            if path.endswith("/models"):
+                return {"data": [{"id": m+":free"} for m in ("a","b","c","d")]}
+            model = payload["model"]
+            requests.append(model)
+            if clock[0] == 10:
+                barrier.wait()
+                if model == "a:free":
+                    raise DreamApiError("HTTP 429", retry_after=90)
+                if model == "b:free":
+                    raise DreamApiError("HTTP 400")
+                self.assertTrue(quota.wait(5))
+            return {"model": model, "choices": [{"message": {"content": "Compare unit tests."}}]}
+        pool = self.make_pool(send)
+        pool.clock = lambda: clock[0]
+        pool.providers = {"first": pool.providers["first"]}
+        original = pool._failed
+        def failed(key, exc):
+            original(key, exc)
+            quota.set()
+        pool._failed = failed
+        self.assertEqual(len(pool.consult_all("general", "planning")), 2)
+        self.assertGreaterEqual(pool.health["first"]["retry"], 130)
+        self.assertEqual(pool.consult_host_capacity["first.example.org"], 2)
+        row = pool.providers["first"]
+        self.assertGreater(pool.consult_model_health[row]["b:free"]["retry"], 10)
+        self.assertEqual(pool.consult_model_health[row]["c:free"]["successes"], 1)
+        with self.assertRaises(DreamApiError):
+            pool.consult_all("general", "planning")
+        self.assertEqual(len(requests), 4)
+        clock[0] = 1000
+        self.assertEqual(len(pool.consult_all("general", "planning")), 2)
+        self.assertEqual(pool.consult_host_capacity["first.example.org"], 3)
 
     def test_agent_tool_uses_shared_pool_and_preserves_host_authority(self):
         from types import SimpleNamespace

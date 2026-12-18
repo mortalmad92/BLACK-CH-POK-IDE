@@ -921,6 +921,16 @@ def keyless_response(data, model, tools=()):
     return data
 
 
+def eligible_text_models(models, health, now):
+    """Shared migration/agent catalog policy: independent free text models."""
+    choices = [model for model in dict.fromkeys(models)
+               if now >= health.get(model, {}).get("retry", 0)]
+    explicit = [model for model in choices if model != "kilo-auto/free"]
+    return [model for model in explicit or choices if not re.search(
+        r"(?:^|[-/])(?:vl|vision|tts|audio|image|omni|embedding|embeddings|rerank)(?:[-/:]|$)",
+        model, re.I)]
+
+
 def parallel_peer_results(routes, run, cancelled, *, thread_name="ai-peer"):
     """Independent slots for eligible routes; no success short-circuit.
 
@@ -964,6 +974,9 @@ class DreamApiPool:
         self.consult_cursor = 0
         self._consult_cursor_lock = threading.Lock()
         self._consult_model_cursor = {}
+        self.consult_model_health = {}
+        self.consult_host_capacity = {}
+        self.consult_last_dispatch = {}
         self.keyless_config = {}
         self.keyless_catalog = {}
         self.keyless_cursor = 0
@@ -2085,11 +2098,69 @@ class DreamApiPool:
                 self._failed(key, exc)
         raise DreamApiError("No usable free API")
 
+    @staticmethod
+    def _consult_question(language, task):
+        if task == "rust_review":
+            return CONSULT_TASKS[task]
+        return ("Language: " + language + ". " + CONSULT_TASKS[task] +
+                " Give concise generic advice and optional small example. "
+                "No external commands, credentials, network access or tool calls.")
+
+    def _consult_reply(self, row, model, models, messages, should_stop, *, strict=False):
+        """Single shared last-hop request and response validation."""
+        from .skill_security import external_reference_findings
+        key, host, base, _ = row
+        sent = self.clock()
+        data = self._get(host, base + "/chat/completions", {
+            "model": model, "messages": messages,
+            "max_tokens": 128 if key == "aihorde" else 1024, "stream": False},
+            should_stop=should_stop)
+        elapsed = max(0.0, self.clock() - sent)
+        if should_stop():
+            raise DreamApiError("Paused")
+        try:
+            choice = data["choices"][0]
+            message = choice["message"]
+            answer = message["content"]
+            actual = data.get("model", model)
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
+            if strict:
+                raise ValueError("Incomplete peer draft") from exc
+            raise
+        if (not self.model_matches(row, model, actual, models)
+                or message.get("tool_calls") or message.get("function_call")):
+            raise DreamApiError("Guardian rejected consultation")
+        if type(answer) is not str or not answer.strip():
+            if strict:
+                raise ValueError("Empty peer text")
+            raise DreamApiError("Guardian rejected consultation")
+        if len(answer) > 12000 or external_reference_findings(answer):
+            raise DreamApiError("Guardian rejected consultation")
+        if strict and (model != "kilo-auto/free" and actual != model
+                       or choice.get("finish_reason") not in (None, "stop")):
+            raise ValueError("Incomplete or unexpected peer draft")
+        return data, answer, actual, elapsed
+
+    def _record_consult_success(self, key, models, data, elapsed, total):
+        import math
+        old = self.consult_metrics.get(key, {})
+        count = min(1000000, old.get("count", 0) + 1)
+        mean = total if not old else 0.75 * old["mean_seconds"] + 0.25 * total
+        usage = data.get("usage")
+        tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        rate = (tokens / elapsed if type(tokens) is int and 0 < tokens <= 100000
+                and elapsed > 0 and math.isfinite(tokens / elapsed) else None)
+        self.consult_metrics[key] = {"count": count, "mean_seconds": mean,
+                                     "last_seconds": total, "tokens_per_second": rate}
+        # A late success must not clear a sibling's endpoint-wide quota fence.
+        if self.clock() >= self.health.get(key, {}).get("retry", 0):
+            self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": len(models)}
+        return rate
+
     def consult(self, language, task, *, should_stop=lambda: False, progress=lambda state: None,
                 file_mode=False, provider=None):
         """Screen public advice or complete restricted source before admission."""
-        from .skill_security import external_reference_findings, external_file_findings
-        import math
+        from .skill_security import external_file_findings
         if (type(language) is not str or language not in CONSULT_LANGUAGES
                 or type(task) is not str or should_stop()):
             raise DreamApiError("Public consultation not admitted")
@@ -2104,12 +2175,7 @@ class DreamApiPool:
             if task == "rust_review":
                 if language != "rust":
                     raise DreamApiError("Invalid review language")
-                question = CONSULT_TASKS[task]
-            else:
-                question = ("Language: " + language + ". " + CONSULT_TASKS[task] +
-                            " Give concise generic advice and optional small example. "
-                            "No external commands, credentials, network access or tool calls.")
-            messages = [{"role": "user", "content": question}]
+            messages = [{"role": "user", "content": self._consult_question(language, task)}]
         available = self.review_providers if task == "rust_review" and not file_mode else self.providers
         if provider is not None:
             # Ordinary explicit routing is restricted to the regular admitted
@@ -2179,18 +2245,8 @@ class DreamApiPool:
                         state["attempts"] = state.get("attempts", 0) + 1
                     try:
                         progress({"phase": "active", "endpoint": endpoint, "model": model})
-                        sent = self.clock()
-                        data = self._get(host, base + "/chat/completions", {
-                            "model": model, "messages": messages,
-                            "max_tokens": 128 if key == "aihorde" else 1024, "stream": False}, should_stop=should_stop)
-                        elapsed = max(0.0, self.clock() - sent)
-                        message = data["choices"][0]["message"]
-                        answer = message["content"]
-                        actual = data.get("model", model)
-                        if (should_stop() or not self.model_matches(row, model, actual, models) or message.get("tool_calls")
-                                or message.get("function_call") or type(answer) is not str
-                                or not answer.strip() or len(answer) > 12000 or external_reference_findings(answer)):
-                            raise DreamApiError("Guardian rejected consultation")
+                        data, answer, actual, elapsed = self._consult_reply(
+                            row, model, models, messages, should_stop)
                         if review:
                             from .autonomous_migration import review_order
                             finish = data["choices"][0].get("finish_reason")
@@ -2229,16 +2285,8 @@ class DreamApiPool:
                     if not verified:
                         raise DreamApiError("Guardian functional fixtures rejected source")
                 total = max(0.0, self.clock() - start)
-                old = self.consult_metrics.get(key, {})
-                count = min(1000000, old.get("count", 0) + 1)
-                mean = total if not old else 0.75 * old["mean_seconds"] + 0.25 * total
-                usage = data.get("usage")
-                tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
-                rate = (tokens / elapsed if type(tokens) is int and 0 < tokens <= 100000
-                        and elapsed > 0 and math.isfinite(tokens / elapsed) else None)
-                self.consult_metrics[key] = {"count": count, "mean_seconds": mean,
-                                             "last_seconds": total, "tokens_per_second": rate}
-                self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": len(models)}
+                with self._consult_cursor_lock:
+                    rate = self._record_consult_success(key, models, data, elapsed, total)
                 result = {"phase": "done", "endpoint": endpoint, "model": actual,
                           "seconds": total, "tokens_per_second": rate}
                 progress(result)
@@ -2260,45 +2308,153 @@ class DreamApiPool:
 
     def consult_all(self, language, task, *, should_stop=lambda: False,
                     progress=lambda state: None):
-        """Parallel public advice from every distinct eligible admitted host.
+        """All eligible independent text models, one catalog per admitted host.
 
-        Only the fixed public consultation vocabulary crosses the boundary.
-        File generation and synthetic-only migration reviews keep their
-        specialized paths. The caller holds the existing Dream pool lock.
+        Uses the existing pool reservation, public-only prompts, last-hop
+        validator and shared migration model selection. Real quota feedback
+        reduces subsequent concurrency; no static model-count ceiling.
         """
         if (type(language) is not str or language not in CONSULT_LANGUAGES
                 or type(task) is not str or task not in CONSULT_TASKS
                 or task == "rust_review" or should_stop()):
             raise DreamApiError("Public consultation not admitted")
         now = self.clock()
-        routes = []
-        hosts = set()
+        routes = {}
+        hosts = {row[1] for key, row in self.providers.items()
+                 if now < self.health.get(key, {}).get("retry", 0)}
         for key, row in tuple(self.providers.items()):
-            if now < self.health.get(key, {}).get("retry", 0) or row[1] in hosts:
+            if row[1] in hosts:
                 continue
             hosts.add(row[1])
-            routes.append(key)
+            routes[key] = row
         if not routes:
             progress({"phase": "unavailable"})
             raise DreamApiError("No eligible free providers")
-        states = {key: {"phase": "queued"} for key in routes}
-        state_lock = threading.Lock()
+        messages = [{"role": "user", "content": self._consult_question(language, task)}]
+        states = {key: {"phase": "queued", "models": {}} for key in routes}
+        state_lock = threading.RLock()
         started = self.clock()
 
-        def update(key, state):
+        def snapshot():
+            return {key: {**state, "models": {m: dict(s) for m, s in state["models"].items()}}
+                    for key, state in states.items()}
+
+        def update(key, state, model=None):
             with state_lock:
-                states[key] = dict(state)
-                progress({**state, "phase": "active",
-                          "peers": {k: dict(v) for k, v in states.items()}})
+                if model is None:
+                    states[key].update(state)
+                else:
+                    states[key]["models"][model] = dict(state)
+                progress({**state, "phase": "active", "peers": snapshot()})
 
-        def run(key):
-            return self.consult(language, task, provider=key,
-                                should_stop=should_stop,
-                                progress=lambda state: update(key, state))
+        def run_route(key):
+            row = routes[key]
+            _, host, base, _ = row
+            endpoint = "https://" + host + base
+            def stopped():
+                return should_stop() or self.providers.get(key) != row
+            if stopped():
+                return []
+            update(key, {"phase": "catalog", "endpoint": endpoint})
+            try:
+                catalog = self._models(row, stopped)
+                if not catalog:
+                    raise DreamApiError("No free text models")
+            except Exception as exc:
+                if not stopped():
+                    with self._consult_cursor_lock:
+                        self._failed(key, exc)
+                update(key, {"phase": "unavailable", "endpoint": endpoint})
+                return []
+            with self._consult_cursor_lock:
+                health = self.consult_model_health.setdefault(row, {})
+                for name in tuple(health):
+                    if name not in catalog:
+                        health.pop(name, None)
+                        self.consult_last_dispatch.pop((row, name), None)
+                eligible = eligible_text_models(catalog, health, self.clock())
+                eligible.sort(key=lambda model: (
+                    not bool(health.get(model, {}).get("retry", 0)),
+                    self.consult_last_dispatch.get((row, model), float("-inf"))))
+                capacity = self.consult_host_capacity.get(host, len(eligible))
+                selected = eligible[:capacity]
+            update(key, {"phase": "active", "endpoint": endpoint, "eligible": len(eligible),
+                         "scheduled": len(selected), "models": {m: {"phase": "queued"} for m in selected}})
+            results = {}
+            quota_seen = False
+            def run_model(model):
+                nonlocal quota_seen
+                with self._consult_cursor_lock:
+                    if stopped() or self.clock() < self.health.get(key, {}).get("retry", 0):
+                        return None
+                    self.consult_last_dispatch[(row, model)] = self.clock()
+                update(key, {"phase": "active", "endpoint": endpoint, "model": model}, model)
+                before = self.clock()
+                try:
+                    data, answer, actual, elapsed = self._consult_reply(
+                        row, model, catalog, messages, stopped, strict=True)
+                    if stopped():
+                        return None
+                    total = max(0.0, self.clock() - before)
+                    with self._consult_cursor_lock:
+                        rate = self._record_consult_success(key, catalog, data, elapsed, total)
+                        model_state = health.setdefault(model, {})
+                        model_state.update(streak=0, retry=0, successes=model_state.get("successes", 0)+1)
+                    result = {"phase": "done", "endpoint": endpoint, "model": actual,
+                              "requested_model": model, "seconds": total, "tokens_per_second": rate}
+                    update(key, result, model)
+                    return answer, result
+                except Exception as exc:
+                    if stopped():
+                        return None
+                    reason = connection_reason(exc)
+                    action, delay, scope = connection_recovery(reason)
+                    # Malformed or incomplete responses are model-specific;
+                    # network, authorization, security and quota are not.
+                    if isinstance(exc, ValueError) and not isinstance(exc, DreamApiError):
+                        scope = "model"
+                    with self._consult_cursor_lock:
+                        if scope == "endpoint" or getattr(exc, "retry_after", 0):
+                            old_retry = self.health.get(key, {}).get("retry", 0)
+                            if self.clock() >= old_retry:
+                                self._failed(key, exc)
+                            else:
+                                self.health[key]["retry"] = max(old_retry, self.clock()+delay,
+                                                                 self.clock()+getattr(exc, "retry_after", 0))
+                            if action == "quota" and not quota_seen:
+                                quota_seen = True
+                                self.consult_host_capacity[host] = max(1, len(selected)//2)
+                        else:
+                            state = health.setdefault(model, {})
+                            streak = min(16, state.get("streak", 0)+1)
+                            state.update(streak=streak, retry=self.clock()+min(1800, 60*2**(streak-1)),
+                                         failures=state.get("failures", 0)+1)
+                    update(key, {"phase": "unavailable", "endpoint": endpoint,
+                                 "model": model, "reason": reason}, model)
+                    return None
 
+            for model, result, error in parallel_peer_results(selected, run_model, stopped,
+                                                              thread_name="agent-model"):
+                if error is None and result is not None:
+                    results[model] = result
+                else:
+                    with state_lock:
+                        if states[key]["models"][model]["phase"] in ("queued", "active"):
+                            update(key, {"phase": "skipped", "model": model}, model)
+            with self._consult_cursor_lock:
+                if (not stopped() and not quota_seen and len(results) == len(selected)
+                        and selected and host in self.consult_host_capacity
+                        and self.clock() >= self.health.get(key, {}).get("retry", 0)):
+                    self.consult_host_capacity[host] += 1
+            update(key, {"phase": "done" if results else "unavailable",
+                         "successful": len(results), "attempted": sum(
+                             state["phase"] in ("done", "unavailable")
+                             for state in states[key]["models"].values())})
+            return [results[m] for m in selected if m in results]
+
+        progress({"phase": "active", "peers": snapshot()})
         results = {}
-        progress({"phase": "active", "peers": {k: dict(v) for k, v in states.items()}})
-        for key, result, error in parallel_peer_results(routes, run, should_stop,
+        for key, result, error in parallel_peer_results(routes, run_route, should_stop,
                                                         thread_name="agent-consult"):
             if error is None:
                 results[key] = result
@@ -2307,14 +2463,19 @@ class DreamApiPool:
         if should_stop():
             progress({"phase": "cancelled"})
             raise DreamApiError("Paused")
-        # Deterministic result order, independent of which peer was fastest.
-        answers = [results[key] for key in routes if key in results]
+        # Round-robin across providers so context truncation cannot favor the
+        # first provider's large catalog over every other successful provider.
+        from itertools import zip_longest
+        answers = [item for group in zip_longest(*(results.get(key, []) for key in routes))
+                   for item in group if item is not None]
         if not answers:
-            progress({"phase": "unavailable", "peers": states})
+            progress({"phase": "unavailable", "peers": snapshot()})
             raise DreamApiError("No usable free consultation")
         progress({**answers[0][1], "phase": "done",
                   "seconds": max(0.0, self.clock() - started),
-                  "peers": states, "successful": len(answers), "attempted": len(routes)})
+                  "peers": snapshot(), "successful": len(answers),
+                  "attempted": sum(state.get("attempted", 0) for state in states.values()),
+                  "providers_attempted": len(routes)})
         return answers
 
     def status(self):

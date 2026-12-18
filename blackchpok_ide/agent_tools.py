@@ -2255,15 +2255,23 @@ class ToolRegistry:
                 return ToolResult(False, "Free AI cancelled.")
             # Keep the aggregate bounded for the local model context; do not
             # copy every full response into the active turn.
-            budget = 12000 // len(answers)
             outputs, peers = [], []
+            # All responses pass validation, but only a bounded, fair sample
+            # of advice enters the local context. Keep full per-peer telemetry.
+            remaining = 11500
+            share = max(256, remaining // len(answers))
             for text, result in answers:
                 checked = self._external_reference(text)
                 header = "External subagent " + result["endpoint"] + " / " + result["model"]
-                room = max(0, budget - len(header) - 2)
-                outputs.append(header + "\n" + (checked if len(checked) <= room
-                               else checked[:max(0, room-14)] + "\n[truncated]"))
+                room = min(share, remaining) - len(header) - 3
+                if room > 20:
+                    block = header + "\n" + (checked if len(checked) <= room
+                            else checked[:room-14] + "\n[truncated]")
+                    outputs.append(block)
+                    remaining -= len(block)+2
                 peers.append({k: result[k] for k in ("endpoint", "model", "seconds")})
+            if len(outputs) < len(peers):
+                outputs.append(f"{len(peers)-len(outputs)} additional validated peer replies omitted from the bounded context.")
             if stop():
                 progress({"phase": "cancelled"})
                 return ToolResult(False, "Free AI cancelled.")
