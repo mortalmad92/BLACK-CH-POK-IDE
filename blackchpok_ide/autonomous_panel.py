@@ -89,10 +89,15 @@ class MigrationProgress(tk.Frame):
         self.percent.configure(text=f"{fraction:.1%}" if known else "—")
         self.fill.place(x=0, y=0, relheight=1, relwidth=fraction)
         waiting = known and data["done"] == data["total"]
-        idle_key = "rust.repair_wait" if waiting and data.get("failed") else ("rust.wait" if waiting else "rust.prepare")
+        pending = known and data.get("metadata_remaining", 0) > 0
+        idle_key = ("rust.repair_wait" if waiting and (data.get("failed") or pending)
+                    else ("rust.stage_wait" if waiting and "sweep_round" in data
+                          else ("rust.wait" if waiting else "rust.prepare")))
         self.current.configure(text=(data or {}).get("current") or i18n.tr(idle_key))
         summary = i18n.tr("rust.stats", **data) if known else ""
         if known and "ai_compiled" in data:
+            if "sweep_round" in data:
+                summary += "\n" + i18n.tr("rust.sweep_stats", **data)
             summary += "\n" + i18n.tr("rust.compile_stats", **data)
             summary += "\n" + i18n.tr("rust.point_stats", count=data.get("point_repairs", 0),
                                          blocked=data.get("isolation_blocked", 0))

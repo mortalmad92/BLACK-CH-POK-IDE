@@ -834,3 +834,85 @@ class MigrationPriorQualityTests(unittest.TestCase):
             self.assertIn("Required missing symbols: g", prompt)
             self.assertIn(base, prompt)
             self.assertEqual(item["ai_status"], "review_only")
+
+
+class RepeatedMigrationSweepTests(unittest.TestCase):
+    def test_draft_without_metadata_never_drains_continuous_queue(self):
+        report = {"state": "finished", "discovered": 1, "items": [
+            {"ai_status": "review_only", "compile_receipt": {"state": "failed"}}]}
+        self.assertTrue(nightly.queue_has_unfinished_work(report))
+        report["items"][0]["compile_receipt"]["state"] = "blocked"
+        self.assertTrue(nightly.queue_has_unfinished_work(report))
+        report["items"][0]["compile_receipt"]["state"] = "compiled"
+        self.assertFalse(nightly.queue_has_unfinished_work(report))
+        report["discovered"] = 2
+        self.assertTrue(nightly.queue_has_unfinished_work(report))
+
+    def test_compiler_failure_archives_evidence_and_seeds_repair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve() / "digest"
+            folder.mkdir()
+            (folder / "part-0001").mkdir()
+            (folder / "part-0001" / "ai-draft.rs.txt").write_text("fn f() {}")
+            (folder / "module.rs.txt").write_text("fn f() {}")
+            item = {"parts": 1, "ai_status": "review_only",
+                    "compile_receipt": {"state": "failed", "codes": ["E0308"]}}
+            with patch.object(nightly, "stage_module"):
+                self.assertTrue(nightly.recover_mismatched_module(item, folder, b"x", compiler_repair=True))
+            archived = folder.parent / item["recovery_archives"][0]
+            self.assertEqual((archived / "module.rs.txt").read_text(), "fn f() {}")
+            self.assertEqual((folder / "part-0001" / "best-draft.rs.txt").read_text(), "fn f() {}")
+            self.assertEqual(item["compiler_feedback"], ["E0308"])
+            self.assertEqual(item["ai_status"], "retrying")
+            self.assertNotIn("compile_receipt", item)
+            self.assertFalse(item["accepted"])
+
+    def test_blocked_isolation_does_not_archive_valid_draft(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            (folder / "module.rs.txt").write_text("fn f() {}")
+            item = {"ai_status": "review_only", "compile_receipt": {"state": "blocked"}}
+            self.assertFalse(nightly.recover_mismatched_module(item, folder, b"x", compiler_repair=True))
+            self.assertEqual((folder / "module.rs.txt").read_text(), "fn f() {}")
+
+
+    def test_second_sweep_repairs_compiler_failure_without_regenerating_good_file(self):
+        import hashlib
+        tasks = [("good.py", b"def f(): return 1", "def f(): return 1"),
+                 ("bad.py", b"def g(): return 2", "def g(): return 2")]
+        def compile_fixture(source, *, stop):
+            state = "failed" if '"wrong"' in source else "compiled"
+            return {"state": state, "compiler": "1.85.1", "target": "linux-container",
+                    "sha256": hashlib.sha256(source.encode()).hexdigest(),
+                    "codes": ["E0308"] if state == "failed" else []}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(nightly.os.environ, {"LOCALAPPDATA": tmp}), \
+                patch.object(nightly, "ROOT", Path(tmp).resolve()), \
+                patch.object(nightly, "discover", return_value=tasks), \
+                patch.object(nightly, "stage_module"), \
+                patch.object(nightly, "WatchedDrafts") as factory, \
+                patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot", side_effect=compile_fixture):
+            args = SimpleNamespace(continuous=True, no_ai=False, model="local", stop_file=None)
+            rev = "a" * 40
+            worker = factory.return_value
+            worker.draft.side_effect = [
+                ("fn f() -> i32 { 1 }", "stop"),
+                ('fn g() -> i32 { "wrong" }', "stop"),
+                ("fn g() -> i32 { 2 }", "stop")]
+            report_path = nightly.progress_root(args) / rev / "report.json"
+            self.assertEqual(nightly.run_pass(args, rev, float("inf")), 0)
+            first = json.loads(report_path.read_text(encoding="utf8"))
+            self.assertEqual(first["sweep_round"], 1)
+            self.assertTrue(nightly.queue_has_unfinished_work(first))
+            first["retry_not_before"] = 0
+            nightly.atomic_json(report_path, first)
+            self.assertEqual(nightly.run_pass(args, rev, float("inf")), 0)
+            second = json.loads(report_path.read_text(encoding="utf8"))
+            self.assertEqual(second["sweep_round"], 2)
+            self.assertEqual([call.args[0] for call in worker.draft.call_args_list],
+                             ["good.py", "bad.py", "bad.py"])
+            self.assertIn("E0308", worker.draft.call_args.args[1])
+            self.assertEqual([i["compile_receipt"]["state"] for i in second["items"]],
+                             ["compiled", "compiled"])
+            self.assertFalse(nightly.queue_has_unfinished_work(second))
+            self.assertFalse(second["accepted"])
+            self.assertTrue(second["items"][1]["recovery_archives"])

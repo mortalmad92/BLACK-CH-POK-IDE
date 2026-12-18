@@ -445,3 +445,25 @@ class MigrationPeerReliabilityTests(unittest.TestCase):
             self.assertTrue(ticket.finished.wait(10))
             self.assertEqual({d["provider"] for d in receive_peers(ticket, lambda: False, seconds=0)},
                              {"Gemini", "kilo", "blockrun"})
+
+
+class SweepProgressTests(unittest.TestCase):
+    def test_new_sweep_resets_progress_not_compiled_count(self):
+        from blackchpok_ide.autonomous_migration import queue_progress
+        items = [
+            {"status": "manual_review", "ai_status": "review_only",
+             "compile_receipt": {"state": "compiled"}, "sweep_seen": 2},
+            {"status": "manual_review", "ai_status": "review_only",
+             "compile_receipt": {"state": "blocked"}, "sweep_seen": 1},
+        ]
+        report = {"unit": "file", "discovered": 2, "items": items, "sweep_round": 2}
+        data = queue_progress(report)
+        self.assertEqual(data["done"], 1)
+        self.assertEqual(data["percent"], 50)
+        self.assertEqual(data["ai_compiled"], 1)
+        self.assertEqual(data["metadata_remaining"], 1)
+        items[1]["sweep_seen"] = 2
+        self.assertEqual(queue_progress(report)["done"], 2)
+        report["sweep_round"] = 3
+        self.assertEqual(queue_progress(report)["done"], 0)
+        self.assertEqual(queue_progress(report)["ai_compiled"], 1)

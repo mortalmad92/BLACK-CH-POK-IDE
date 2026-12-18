@@ -342,13 +342,19 @@ def restore_reviewed_module(item, folder, source, deadline):
     return True
 
 
-def recover_mismatched_module(item, folder, raw):
+def recover_mismatched_module(item, folder, raw, *, compiler_repair=False):
     """Move invalid staging evidence aside before scheduling a fresh attempt.
 
     Never compile or overwrite a mismatched artifact. The queue lock serializes
     writers; the archive stays beside the original source-digest directory.
     """
-    if item.get("reason") not in ("saved-draft-mismatch", "saved-draft-missing"):
+    if compiler_repair:
+        receipt = item.get("compile_receipt", {})
+        if receipt.get("state") != "failed":
+            return False
+        feedback = [code for code in receipt.get("codes", []) if
+                    isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code)][:32]
+    elif item.get("reason") not in ("saved-draft-mismatch", "saved-draft-missing"):
         return False
     if stopped():
         return False
@@ -368,10 +374,24 @@ def recover_mismatched_module(item, folder, raw):
             raise
         folder.mkdir()
         item.setdefault("recovery_archives", []).append(archive.name + "/original")
+        if compiler_repair:
+            # Keep the verified old bytes in the archive, and use them only
+            # as untrusted repair input. Never reuse the failed receipt.
+            for index in range(1, item.get("parts", 0) + 1):
+                name = f"part-{index:04d}"
+                try:
+                    prior = read_staged_text(archive / "original" / name / "ai-draft.rs.txt", MAX_DRAFT * 4)
+                    target = folder / name
+                    target.mkdir(exist_ok=True)
+                    (target / "best-draft.rs.txt").write_text(prior, encoding="utf8")
+                except (OSError, ValueError):
+                    continue
     for key in ("compile_receipt", "compile_retry_after", "restored", "findings",
                 "best_findings_count", "attempt", "parts", "part", "reason", "point_repairs_by_part"):
         item.pop(key, None)
     item.update(ai_status="retrying", status="manual_review", accepted=False)
+    if compiler_repair:
+        item["compiler_feedback"] = feedback
     stage_module(item, folder, raw)
     return True
 
@@ -414,6 +434,8 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
             print(f"[Migration] Reopened saved failure: {item['path']} part {index}", flush=True)
         part["repair_revision"] = item.get("revision", "")
         part["retry_round"] = round_id
+        if "compiler_feedback" in item:
+            part["compiler_feedback"] = item["compiler_feedback"]
         item["part"] = index
         item["ai_status"] = "running"
 
@@ -916,6 +938,13 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
             checkpoint()
             try:
                 name = item["function"]
+                if "compiler_feedback" in item:
+                    codes = [code for code in item["compiler_feedback"] if
+                             isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code)][:32]
+                    name += ("\nPrevious assembled Rust module failed isolated metadata compilation. "
+                             "Preserve the original behavior and fix type/import/signature errors. "
+                             "Compiler error codes (module-wide, not necessarily this part): "
+                             + (", ".join(codes) or "not reported"))
                 if item.get("findings"):
                     name += "\nCorrect these defects in priority order: " + " ".join(
                         REPAIRS[k] for k in item["findings"] if k in REPAIRS)
@@ -1092,6 +1121,16 @@ def run_pass(args, rev, deadline):
         return 1
 
 
+def queue_has_unfinished_work(report):
+    """Metadata success is only the currently available staging gate."""
+    items = report.get("items", [])
+    if len(items) != report.get("discovered") or report.get("state") != "finished":
+        return True
+    return any(item.get("ai_status") != "review_only"
+               or item.get("compile_receipt", {}).get("state") != "compiled"
+               for item in items)
+
+
 def _run_pass(args, rev, deadline):
     # Each pass uses one immutable Git revision.
     
@@ -1106,7 +1145,8 @@ def _run_pass(args, rev, deadline):
         out = Path(tempfile.mkdtemp(prefix=f"{stamp}-{rev[:8]}-", dir=base))
     report = {"revision": rev, "model": None if args.no_ai else args.model,
               "interactive": False, "max_attempts": MAX_ATTEMPTS, "watchdog_seconds": DRAFT_TIMEOUT,
-              "state": "running", "accepted": False, "items": [], "model_error": None}
+              "state": "running", "accepted": False, "items": [], "model_error": None,
+              "sweep_round": 1}
     report_path = out / "report.json"
     def publish_progress():
         if args.continuous and args.stop_file and getattr(args, "heartbeat_file", None):
@@ -1126,25 +1166,31 @@ def _run_pass(args, rev, deadline):
                 or not isinstance(saved.get("items"), list)):
             raise ValueError("migration resume identity mismatch")
         report = saved
-        if saved.get("state") == "finished":
-            # Older reports may predate the compiler; reconcile staged drafts
-            # on restart instead of treating them as already compiled.
-            print(f"[Migration] Rechecking saved queue: {report_path}", flush=True)
-        if saved.get("state") == "completed_with_errors":
-            if not args.continuous or args.no_ai or time.time() < saved.get("retry_not_before", 0):
+        report.setdefault("sweep_round", 1)
+        terminal = saved.get("state") in ("finished", "completed_with_errors")
+        if terminal:
+            if saved.get("state") == "completed_with_errors" and (not args.continuous or args.no_ai):
                 publish_progress()
                 return 0
-            round_id = int(report.get("retry_round", 0)) + 1
-            report["retry_round"] = round_id
-            for item in report["items"]:
-                if item.get("ai_status") == "failed":
-                    item["retry_round"] = round_id
-                    item["ai_status"] = "retrying"
-            print(f"[Migration] Repair round {round_id}: failed files only", flush=True)
+            if args.continuous and not args.no_ai and queue_has_unfinished_work(saved):
+                if time.time() < saved.get("retry_not_before", 0):
+                    publish_progress()
+                    return 0
+                report["sweep_round"] += 1
+                round_id = int(report.get("retry_round", 0)) + 1
+                report["retry_round"] = round_id
+                for item in report["items"]:
+                    if item.get("ai_status") == "failed":
+                        item["retry_round"] = round_id
+                        item["ai_status"] = "retrying"
+                print(f"[Migration] Sweep {report['sweep_round']}: recheck unfinished files", flush=True)
+            else:
+                print(f"[Migration] Rechecking saved queue: {report_path}", flush=True)
         report["state"] = "running"
         for item in report["items"]:
             if item.get("ai_status") == "running":
                 item["ai_status"] = "retrying"
+    sweep = report["sweep_round"]
     existing = {(x["path"], x["function"]): x for x in report["items"]}
     checkpoint()
     print(f"[Migration] Results: {out}", flush=True)
@@ -1189,6 +1235,16 @@ def _run_pass(args, rev, deadline):
             if not args.no_ai:
                 restored = restore_reviewed_module(item, folder, snippet, deadline)
                 if restored and item.get("ai_status") == "review_only":
+                    receipt = item.get("compile_receipt", {})
+                    if (args.continuous and sweep > 1 and receipt.get("state") == "failed"
+                            and item.get("sweep_seen", 0) < sweep):
+                        if recover_mismatched_module(item, folder, raw, compiler_repair=True):
+                            item["retry_round"] = report.get("retry_round", 0)
+                            print(f"[Migration] Archived compiler-failed draft; queued repair: {path}", flush=True)
+                            pending.append((item, folder, snippet))
+                            checkpoint()
+                            continue
+                    item["sweep_seen"] = sweep
                     print(f"[Migration] Reused staged draft: {path}", flush=True)
                     checkpoint()
                     continue
@@ -1209,6 +1265,8 @@ def _run_pass(args, rev, deadline):
                     checkpoint()
             if item.get("ai_status") not in ("review_only", "failed"):
                 pending.append((item, folder, snippet))
+            else:
+                item["sweep_seen"] = sweep
         checkpoint()
         # Second pass: supervised local model, no interaction or execution of its output.
         if pending and not args.no_ai and time.monotonic() < deadline:
@@ -1239,6 +1297,9 @@ def _run_pass(args, rev, deadline):
                     item["ai_status"] = "failed"
                     item["reason"] = type(exc).__name__
                     checkpoint()
+                if item.get("ai_status") in ("review_only", "failed"):
+                    item["sweep_seen"] = sweep
+                    checkpoint()
                 print(f"[Migration] AI {item['path']} -> {item.get('ai_status', 'interrupted')}", flush=True)
         report["state"] = "interrupted" if stopped() else ("time_budget_reached" if time.monotonic() >= deadline else "finished")
         if report["state"] == "finished" and any(
@@ -1247,6 +1308,9 @@ def _run_pass(args, rev, deadline):
                 for item in report["items"]):
             report["state"] = "completed_with_errors"
             report["retry_not_before"] = time.time() + min(1800, 60 * 2 ** min(5, report.get("retry_round", 0)))
+        if args.continuous and not args.no_ai and report["state"] == "finished" and queue_has_unfinished_work(report):
+            # Retry unavailable isolation without regenerating valid drafts.
+            report["retry_not_before"] = time.time() + 60
     except KeyboardInterrupt:
         report["state"] = "interrupted"
     except Exception as exc:
@@ -1371,16 +1435,9 @@ def main(argv=None):
                     break
                 if result == 0:
                     saved = json.loads((progress_root(args) / rev / "report.json").read_text(encoding="utf8"))
-                    compile_pending = any(
-                        item.get("compile_receipt", {}).get("state") in ("blocked", "cancelled")
-                        and item.get("ai_status") == "review_only"
-                        and item.get("compile_receipt", {}).get("reason") in (
-                            "isolation-unavailable", "sandbox-unavailable", "invalid-sandbox-receipt",
-                            "cancelled", "compiler-blocked")
-                        for item in saved.get("items", []))
-                    if (saved.get("state") == "finished" and not compile_pending) or args.no_ai:
+                    if not queue_has_unfinished_work(saved) or args.no_ai:
                         previous = rev
-                        print("[Migration] Queue drained; waiting for a new local revision (24/7).", flush=True)
+                        print("[Migration] Staging checks complete; functional acceptance remains separate.", flush=True)
                     else:
                         print("[Migration] Repair queue retained; retry after backoff.", flush=True)
                 else:

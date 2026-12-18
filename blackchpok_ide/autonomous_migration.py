@@ -58,6 +58,14 @@ def queue_progress(report):
                   failed=failed, current=current, percent=100 * done // total if total else 0)
     if report.get("unit") == "file":
         checks = [x.get("compile_receipt", {}).get("state") for x in items]
+        if "sweep_round" in report:
+            sweep = report["sweep_round"]
+            seen = sum(x.get("sweep_seen") == sweep for x in items)
+            # Legacy first-pass progress remains readable; subsequent rounds
+            # count only visits in the current sweep.
+            if sweep > 1:
+                result.update(done=seen, percent=100 * seen // total if total else 0)
+            result.update(sweep_round=sweep, metadata_remaining=total-checks.count("compiled"))
         result.update(ai_compiled=checks.count("compiled"), ai_compile_failed=checks.count("failed"),
                       ai_compile_blocked=checks.count("blocked"),
                       ai_restored=sum(x.get("restored") is True and x.get("ai_status") == "review_only" for x in items),
