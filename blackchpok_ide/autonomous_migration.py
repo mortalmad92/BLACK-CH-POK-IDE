@@ -485,7 +485,7 @@ class MigrationSession:
         # A separate pool cannot be starved by the Dream memory lock.
         from .web_ai import DreamApiPool, gemini_migration_review
         from .migration_telemetry import safe_label
-        pool = DreamApiPool(discovery_store=self.folder.parent / "discovery.sqlite3")
+        pool = DreamApiPool(discovery_store=self.folder.parent / "discovery.sqlite3", migration_reviews=True)
         gemini_attempts = {}
 
         def gemini_order(models):

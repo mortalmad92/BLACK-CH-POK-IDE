@@ -57,4 +57,4 @@ def audit(pool):
 
 
 if __name__ == "__main__":
-    print(json.dumps(audit(DreamApiPool()), ensure_ascii=True, indent=2))
+    print(json.dumps(audit(DreamApiPool(migration_reviews=True)), ensure_ascii=True, indent=2))

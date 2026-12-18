@@ -653,12 +653,22 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
             raise DreamApiError("Paused")
         headers = {"Accept": "text/html" if web_search else ("text/plain" if public_readme else "application/json"), "Content-Type": "application/json",
                    "User-Agent": "BlackChpokIDE-Dream"}
+        if host == "oai.aihorde.net" and path == "/v1/chat/completions":
+            # https://haidra-org.github.io/AI-Horde/tutorial/first_chat_completion/
+            # Public anonymous identifier. Never forward a user prompt to volunteer workers.
+            if (not isinstance(payload, dict) or set(payload) != {"messages", "model", "stream", "max_tokens"}
+                    or payload["messages"] != [{"role": "user", "content": CONSULT_TASKS["rust_review"]}]
+                    or type(payload["model"]) is not str or not _DREAM_MODEL_ID.fullmatch(payload["model"])
+                    or payload["stream"] is not False or type(payload["max_tokens"]) is not int
+                    or not 1 <= payload["max_tokens"] <= 1024):
+                raise DreamApiError("Public consultation not admitted")
+            headers["Authorization"] = "Bearer 0000000000"
         if gemini_key:
             headers["x-goog-api-key"] = gemini_key
         from .migration_telemetry import stream_observer
         observer = stream_observer.get()
         stream_route = (host, path, payload.get("model") if payload else None)
-        streaming = (observer and payload and (gemini_generation or path.endswith("/chat/completions"))
+        streaming = (observer and payload and host != "oai.aihorde.net" and (gemini_generation or path.endswith("/chat/completions"))
                      and time.monotonic() >= _json_only_until.get(stream_route, 0))
         if streaming:
             headers["Accept"] = "text/event-stream, application/json"
@@ -701,7 +711,8 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
 class DreamApiPool:
     """Data-driven, bounded provider pool; no arbitrary user/agent URLs or keys."""
 
-    def __init__(self, *, transport=None, clock=time.monotonic, discovery_store=None):
+    def __init__(self, *, transport=None, clock=time.monotonic, discovery_store=None, migration_reviews=False):
+        self.migration_reviews = migration_reviews
         self.transport = transport or _dream_http
         self.clock = clock
         self.providers = {row[0]: row for row in DREAM_API_SEEDS}
@@ -774,6 +785,7 @@ class DreamApiPool:
                     or not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", key)
                     or not _DREAM_HOST.fullmatch(host)
                     or not re.fullmatch(r"(?:/[A-Za-z0-9_-]+){1,5}", base)
+                    or host == "oai.aihorde.net" or key == "aihorde"
                     or rule not in ("suffix", "billing") or key in result
                     or (host, base) in seen):
                 raise DreamApiError("Invalid provider declaration")
@@ -807,6 +819,13 @@ class DreamApiPool:
     def review_providers(self):
         return {**self.protected_providers, **self.providers}
 
+    @staticmethod
+    def _protected_key(endpoint):
+        import hashlib
+        if endpoint == "oai.aihorde.net/v1":
+            return "aihorde"
+        return "discovered-" + hashlib.sha256(endpoint.encode()).hexdigest()[:16]
+
     def _sync_candidates(self, restore=False):
         """Persist only public URLs, next model positions and quota deadlines.
 
@@ -831,7 +850,7 @@ class DreamApiPool:
                                 or type(due) not in (int, float) or not 0 <= due < float("inf")):
                             continue
                         found.add(candidate)
-                        key = "discovered-" + hashlib.sha256(candidate[9:].encode()).hexdigest()[:16]
+                        key = self._protected_key(candidate[9:])
                         self.protected_cursor[key] = position
                         if due > wall:
                             self.protected_retry[key] = now + due - wall
@@ -844,7 +863,7 @@ class DreamApiPool:
                         url = "https://" + candidate[9:]
                         if self._endpoint_candidate(url) != candidate:
                             continue
-                        key = "discovered-" + hashlib.sha256(candidate[9:].encode()).hexdigest()[:16]
+                        key = self._protected_key(candidate[9:])
                         due = max(self.protected_retry.get(key, 0), self.health.get(key, {}).get("retry", 0))
                         db.execute("INSERT OR REPLACE INTO probes VALUES (?,?,?)",
                                    (url, self.protected_cursor.get(key, 0), wall + max(0, due-now)))
@@ -873,7 +892,7 @@ class DreamApiPool:
             base = "/" + tail
             if (host, base) in known:
                 continue
-            key = "discovered-" + hashlib.sha256(endpoint.encode()).hexdigest()[:16]
+            key = self._protected_key(endpoint)
             row = (key, host, base, "anonymous")
             if key not in self.protected_providers and now >= self.protected_retry.get(key, 0):
                 jobs.append(row)
@@ -1152,7 +1171,7 @@ class DreamApiPool:
                 # Keep endpoints awaiting a quota retry across rotating searches.
                 found.update(c for c in self.candidates if c.startswith("endpoint:") and
                              (self.discovery_store is not None or
-                              self.protected_retry.get("discovered-" + hashlib.sha256(c[9:].encode()).hexdigest()[:16], 0) > self.clock()))
+                              self.protected_retry.get(self._protected_key(c[9:]), 0) > self.clock()))
                 self.candidates = tuple(sorted(found))
                 self.discovery_scans += 1
 
@@ -1256,6 +1275,8 @@ class DreamApiPool:
                                             "Connection unavailable") or re.fullmatch(r"HTTP [1-5][0-9]{2}", reason))
                                 else type(exc).__name__)
         if self.probe_unknown and not should_stop():
+            if self.migration_reviews:
+                self.candidates = tuple(dict.fromkeys(("endpoint:oai.aihorde.net/v1", *self.candidates)))
             if not self._restored_queue:
                 self._sync_candidates(restore=True)
             self._sync_candidates()
@@ -1300,6 +1321,9 @@ class DreamApiPool:
                 if re.search(r"(?:^|[-/])(?:audio|image|embedding|embeddings|rerank)(?:[-/:]|$)", model, re.I):
                     continue
                 models.add(model)
+        if host == "oai.aihorde.net":
+            return sorted(models, key=lambda name: (name != "koboldcpp/Llama-3.2-3B-Instruct",
+                          not re.search("instruct|coder|flash|gemma-4", name, re.I), name))
         return sorted(models)
 
     @staticmethod
@@ -1460,9 +1484,10 @@ class DreamApiPool:
                     if not eligible:
                         continue
                     verified = self.admission_proofs.get(key, {}).get("requested")
+                    rank = {m:i for i,m in enumerate(models)}
                     choices = sorted(eligible, key=lambda name: (
                         health.get(name, {}).get("attempts", 0),
-                        name == "kilo-auto/free", name != verified, name))
+                        name == "kilo-auto/free", name != verified, rank[name]))
                 else:
                     choices = [models[self.consult_cursor % len(models)]]
                 for model in choices:
@@ -1476,7 +1501,7 @@ class DreamApiPool:
                         sent = self.clock()
                         data = self._get(host, base + "/chat/completions", {
                             "model": model, "messages": messages,
-                            "max_tokens": 1024, "stream": False}, should_stop=should_stop)
+                            "max_tokens": 128 if key == "aihorde" else 1024, "stream": False}, should_stop=should_stop)
                         elapsed = max(0.0, self.clock() - sent)
                         message = data["choices"][0]["message"]
                         answer = message["content"]

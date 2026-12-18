@@ -953,6 +953,23 @@ class ProtectedDiscoveryAdmissionTests(unittest.TestCase):
         self.assertEqual(send("probe_pass")[2], ("newapi",))
         self.assertEqual(monitor.snapshot()["rows"]["newapi"]["failures"], 1)
 
+    def test_horde_requires_real_probe_and_remains_review_only(self):
+        from blackchpok_ide.web_ai import DreamApiPool, CONSULT_TASKS
+        def send(host, path, payload=None, *, should_stop):
+            self.assertEqual(host, "oai.aihorde.net")
+            if payload is None:
+                return {"data": [{"id": "koboldcpp/example"}]}
+            self.assertEqual(payload["messages"], [{"role": "user", "content": CONSULT_TASKS["rust_review"]}])
+            return {"choices": [{"finish_reason": "stop", "message": {"content": "panic,stub,missing,unsafe,platform"}}]}
+        pool = DreamApiPool(transport=send, migration_reviews=True)
+        pool.next_catalog = pool.next_discovery = float("inf")
+        self.assertNotIn("aihorde", pool.review_providers)
+        pool.maintain()
+        self.assertIn("aihorde", pool.protected_providers)
+        self.assertNotIn("aihorde", pool.providers)
+        pool.consult("rust", "rust_review", provider="aihorde")
+        self.assertEqual(pool.consult_metrics["aihorde"]["count"], 1)
+
     def test_unknown_endpoint_earns_review_only_after_anonymous_response(self):
         from blackchpok_ide.web_ai import DreamApiPool, CONSULT_TASKS
         calls = []
