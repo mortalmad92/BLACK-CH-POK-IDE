@@ -31,7 +31,8 @@ def diagnostic_reason(exc):
             return msg
         if msg in {"Gemini not configured", "No free peer models", "Network request not admitted",
                    "Non-public network target", "Connection unavailable", "Paused",
-                   "Response unavailable", "Credential destination refused", "Invalid model catalog"}:
+                   "Response unavailable", "Credential destination refused", "Invalid model catalog",
+                   "Gemini Free Tier confirmation required", "No approved Gemini Free Tier text models"}:
             return msg
     if isinstance(exc, ValueError) and str(exc) in {
             "Incomplete peer draft", "Incomplete or unexpected peer draft",
@@ -72,6 +73,7 @@ class CloudMigrationMesh:
         self.settings = settings
         self.enabled = enabled
         self.transport = transport or web_ai._dream_http
+        self.gemini_transport = transport
         self.pool = pool or web_ai.DreamApiPool(
             transport=lambda host, path, payload=None, *, should_stop: self.transport(
                 host, path, payload, should_stop=should_stop, timeout=75 if payload else 15))
@@ -90,16 +92,13 @@ class CloudMigrationMesh:
         if route == "Gemini":
             cfg = self.settings
             key = str(getattr(cfg, "api_key", "") or "").strip()
-            model = str(getattr(cfg, "model", "") or "").strip().removeprefix("models/")
-            if (getattr(cfg, "provider", "") != "gemini" or not key
-                    or not re.fullmatch(r"gemini-[A-Za-z0-9._-]{1,100}", model)):
+            if getattr(cfg, "provider", "") != "gemini" or not key:
                 raise web_ai.DreamApiError("Gemini not configured")
-            event(route, "model_selected", purpose=purpose, model=safe_label(model))
-            data = self.transport("generativelanguage.googleapis.com",
-                "/v1beta/models/" + model + ":generateContent",
+            data, model = web_ai.gemini_free_generate(cfg,
                 {"contents": [{"parts": [{"text": prompt}]}],
                  "generationConfig": {"maxOutputTokens": 128 if probe else 4096, "temperature": 0}},
-                should_stop=stop, gemini_key=key, timeout=75)
+                should_stop=stop, transport=self.gemini_transport, timeout=75,
+                on_model=lambda model: event(route, "model_selected", purpose=purpose, model=safe_label(model)))
             candidate = data["candidates"][0]
             finish = safe_label(candidate.get("finishReason"))
             parts = candidate.get("content", {}).get("parts", [])

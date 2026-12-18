@@ -532,7 +532,11 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
 
     if should_stop() or not _DREAM_HOST.fullmatch(host) or not path.startswith("/"):
         raise DreamApiError("Network request not admitted")
-    if gemini_key and (host != "generativelanguage.googleapis.com" or not re.fullmatch(r"/v1beta/models/gemini-[A-Za-z0-9._-]{1,100}:generateContent", path)):
+    gemini_catalog = payload is None and bool(re.fullmatch(
+        r"/v1beta/models\?pageSize=100(?:&pageToken=[A-Za-z0-9._%~-]{1,512})?", path))
+    gemini_generation = payload is not None and bool(re.fullmatch(
+        r"/v1beta/models/gemini-[A-Za-z0-9._-]{1,100}:generateContent", path))
+    if gemini_key and (host != "generativelanguage.googleapis.com" or not (gemini_catalog or gemini_generation)):
         raise DreamApiError("Credential destination refused")
     addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     def public(row):
@@ -877,18 +881,82 @@ def dream_api_answer(topic: str, *, should_stop=lambda: False) -> tuple[str, str
     return model, lesson
 
 
+_GEMINI_CATALOG_CACHE = ("", 0.0, ())
+
+
+def gemini_free_catalog(key, *, should_stop=lambda: False, transport=None):
+    """Intersect the reviewed Free Tier allowlist with actual text API capabilities.
+    Catalog admission never implies actual quota, billing state or inference health.
+    """
+    from urllib.parse import quote
+    from .cloud_agents import GEMINI_FREE_TEXT_MODELS, gemini_free_key_fingerprint
+    global _GEMINI_CATALOG_CACHE
+    if not key or should_stop():
+        raise DreamApiError("Gemini not configured")
+    fingerprint = gemini_free_key_fingerprint(key)
+    cached_key, expiry, cached_models = _GEMINI_CATALOG_CACHE
+    if transport is None and fingerprint == cached_key and time.monotonic() < expiry:
+        return cached_models
+    call = transport or _dream_http
+    found = set()
+    token = ""
+    for _ in range(5):
+        if should_stop():
+            raise DreamApiError("Paused")
+        path = "/v1beta/models?pageSize=100" + ("&pageToken=" + quote(token, safe="") if token else "")
+        data = call("generativelanguage.googleapis.com", path, should_stop=should_stop, gemini_key=key)
+        if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+            raise DreamApiError("Invalid model catalog")
+        for item in data["models"]:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            methods = item.get("supportedGenerationMethods")
+            if isinstance(name, str) and name.startswith("models/") and isinstance(methods, list) and "generateContent" in methods:
+                found.add(name.removeprefix("models/"))
+        token = data.get("nextPageToken", "")
+        if not token:
+            break
+        if not isinstance(token, str) or len(quote(token, safe="")) > 512:
+            raise DreamApiError("Invalid model catalog")
+    models = tuple(model for model in GEMINI_FREE_TEXT_MODELS if model in found)
+    if transport is None:
+        _GEMINI_CATALOG_CACHE = (fingerprint, time.monotonic() + 300, models)
+    return models
+
+
+def gemini_free_generate(settings, payload, *, should_stop=lambda: False, transport=None,
+                         on_model=lambda model: None, timeout=75):
+    """Autonomous Gemini is always free-only. Never retry quota or auth failures."""
+    from .cloud_agents import gemini_free_confirmed
+    if not gemini_free_confirmed(settings):
+        raise DreamApiError("Gemini Free Tier confirmation required")
+    key = settings.api_key.strip()
+    models = gemini_free_catalog(key, should_stop=should_stop, transport=transport)
+    if not models:
+        raise DreamApiError("No approved Gemini Free Tier text models")
+    call = transport or _dream_http
+    for model in models:
+        if should_stop():
+            raise DreamApiError("Paused")
+        on_model(model)
+        try:
+            data = call("generativelanguage.googleapis.com", "/v1beta/models/" + model + ":generateContent",
+                        payload, should_stop=should_stop, gemini_key=key, timeout=timeout)
+            return data, model
+        except DreamApiError as exc:
+            # A removed model may be replaced by another admitted model. A 429
+            # may be project-wide, so honor caller backoff instead of retrying.
+            if str(exc) != "HTTP 404" or model == models[-1]:
+                raise
+
+
 def gemini_migration_review(settings, *, should_stop=lambda: False, transport=None):
     """Use the configured Gemini key only for a fixed synthetic migration question."""
-    key = str(getattr(settings, "api_key", "") or "").strip()
-    model = str(getattr(settings, "model", "") or "").strip().removeprefix("models/")
-    if (getattr(settings, "provider", "") != "gemini" or not key or should_stop()
-            or not re.fullmatch(r"gemini-[A-Za-z0-9._-]{1,100}", model)):
-        raise DreamApiError("Gemini migration reviewer not configured")
-    call = transport or _dream_http
-    data = call("generativelanguage.googleapis.com", "/v1beta/models/" + model + ":generateContent",
+    data, model = gemini_free_generate(settings,
                 {"contents": [{"parts": [{"text": CONSULT_TASKS["rust_review"]}]}],
                  "generationConfig": {"maxOutputTokens": 1024, "temperature": 0}},
-                should_stop=should_stop, gemini_key=key)
+                should_stop=should_stop, transport=transport, timeout=12)
     if should_stop():
         raise DreamApiError("Paused")
     candidate = data["candidates"][0]

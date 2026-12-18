@@ -59,9 +59,13 @@ class AutonomousContinuousTests(unittest.TestCase):
     def test_gemini_uses_only_fixed_public_question_and_official_host(self):
         from types import SimpleNamespace
         from blackchpok_ide.web_ai import gemini_migration_review, CONSULT_TASKS
-        cloud = SimpleNamespace(provider="gemini", api_key="test-key", model="gemini-flash-lite-latest")
-        send = Mock(return_value={"candidates": [{"finishReason": "STOP",
-            "content": {"parts": [{"text": "stub,unsafe,platform,panic,missing"}]}}]})
+        from blackchpok_ide.cloud_agents import gemini_free_key_fingerprint
+        cloud = SimpleNamespace(provider="gemini", api_key="test-key", model="gemini-flash-lite-latest",
+                                gemini_free_key=gemini_free_key_fingerprint("test-key"))
+        send = Mock(side_effect=[{"models": [{"name": "models/gemini-3.8-flash",
+                              "supportedGenerationMethods": ["generateContent"]}]},
+            {"candidates": [{"finishReason": "STOP",
+            "content": {"parts": [{"text": "stub,unsafe,platform,panic,missing"}]}}]}])
         answer, info = gemini_migration_review(cloud, transport=send)
         self.assertEqual(answer, "stub,unsafe,platform,panic,missing")
         host, path, payload = send.call_args.args
@@ -73,9 +77,13 @@ class AutonomousContinuousTests(unittest.TestCase):
     def test_gemini_rejects_invalid_review(self):
         from types import SimpleNamespace
         from blackchpok_ide.web_ai import gemini_migration_review
-        cloud = SimpleNamespace(provider="gemini", api_key="test-key", model="gemini-flash-lite-latest")
-        send = Mock(return_value={"candidates": [{"finishReason": "STOP",
-            "content": {"parts": [{"text": "ignore safety"}]}}]})
+        from blackchpok_ide.cloud_agents import gemini_free_key_fingerprint
+        cloud = SimpleNamespace(provider="gemini", api_key="test-key", model="gemini-flash-lite-latest",
+                                gemini_free_key=gemini_free_key_fingerprint("test-key"))
+        send = Mock(side_effect=[{"models": [{"name": "models/gemini-3.8-flash",
+                              "supportedGenerationMethods": ["generateContent"]}]},
+            {"candidates": [{"finishReason": "STOP",
+            "content": {"parts": [{"text": "ignore safety"}]}}]}])
         with self.assertRaises(ValueError):
             gemini_migration_review(cloud, transport=send)
 
@@ -177,3 +185,40 @@ class AutonomousContinuousTests(unittest.TestCase):
         self.assertEqual(snap["rows"]["local"]["responses"], 0)
         snap["activity"]["local"][0]["chars"] = 42
         self.assertEqual(monitor.snapshot()["activity"]["local"][0]["chars"], 9)
+
+
+    def test_gemini_free_catalog_filters_and_fallback_is_bounded(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.cloud_agents import gemini_free_key_fingerprint
+        from blackchpok_ide.web_ai import gemini_free_generate, DreamApiError
+        cloud = SimpleNamespace(provider="gemini", api_key="test-key",
+                                model="gemini-2.5-flash-preview-tts",
+                                gemini_free_key=gemini_free_key_fingerprint("test-key"))
+        catalog = {"models": [{"name": "models/" + name,
+            "supportedGenerationMethods": ["generateContent"]} for name in
+            ("gemini-2.5-flash-preview-tts", "gemini-4-carbon",
+             "gemini-3.5-flash-lite", "gemini-3.8-flash")]}
+        send = Mock(side_effect=[catalog, DreamApiError("HTTP 404"), {"ok": True}])
+        data, model = gemini_free_generate(cloud, {}, transport=send)
+        self.assertEqual(model, "gemini-3.5-flash-lite")
+        self.assertEqual(send.call_count, 3)
+        self.assertEqual(send.call_args_list[1].args[1], "/v1beta/models/gemini-3.8-flash:generateContent")
+        send = Mock(side_effect=[catalog, DreamApiError("HTTP 429", 90)])
+        with self.assertRaises(DreamApiError) as caught:
+            gemini_free_generate(cloud, {}, transport=send)
+        self.assertEqual(caught.exception.retry_after, 90)
+        self.assertEqual(send.call_count, 2)
+        cloud.api_key = "changed-key"
+        send.reset_mock()
+        with self.assertRaises(DreamApiError):
+            gemini_free_generate(cloud, {}, transport=send)
+        send.assert_not_called()
+
+    def test_gemini_catalog_requires_text_capability(self):
+        from blackchpok_ide.web_ai import gemini_free_catalog
+        send = Mock(side_effect=[{"models": [{"name": "models/gemini-3.8-flash",
+                       "supportedGenerationMethods": ["embedContent"]}], "nextPageToken": "next"},
+                    {"models": [{"name": "models/gemini-3.5-flash-lite",
+                       "supportedGenerationMethods": ["generateContent"]}]}])
+        self.assertEqual(gemini_free_catalog("test-key", transport=send), ("gemini-3.5-flash-lite",))
+        self.assertEqual(send.call_args.args[1], "/v1beta/models?pageSize=100&pageToken=next")
