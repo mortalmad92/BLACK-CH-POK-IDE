@@ -458,20 +458,33 @@ class CloudMigrationMesh:
         publish_inventory(event, "translation", inventory, self.pool)
         proofs = getattr(self.pool, "admission_proofs", {})
         proofs = proofs if isinstance(proofs, dict) else {}
-        event("discovery", "catalog_received", eligible_models=len(current),
-              verified_admissions=len(proofs),
-              endpoint_candidates=sum(isinstance(x, str) and x.startswith("endpoint:") for x in self.pool.candidates),
-              protected_admitted=len(protected),
-              protected_backoff=sum(self.pool.clock() < until for until in protected_retry.values()),
-              candidates=len(self.pool.candidates), scans=scans,
-              search_queries=queries if type(queries) is int else 0,
-              search_successes=successes if type(successes) is int else 0,
-              admission_pending=len(pending),
-              admission_backoff=sum(self.pool.clock() < self.pool.admission_retry.get(row, 0)
-                                    for row in pending.values()))
-        for key, reason in reasons.items():
-            if key in pending:
-                event("discovery", "discovery_candidate", model=safe_label(key), reason=safe_label(reason))
+        # This worker consumes the supervisor's public routes. A local
+        # registry refresh is NOT a new internet search or a new failed probe.
+        delegated = getattr(self, "public_peer_file", None) is not None
+        fields = dict(eligible_models=len(current), admission_pending=len(pending),
+                      admission_backoff=sum(self.pool.clock() < self.pool.admission_retry.get(row, 0)
+                                            for row in pending.values()))
+        if delegated:
+            fields["purpose"] = "worker-registry"
+        else:
+            fields.update(verified_admissions=len(proofs),
+                          endpoint_candidates=sum(isinstance(x, str) and x.startswith("endpoint:") for x in self.pool.candidates),
+                          protected_admitted=len(protected),
+                          protected_backoff=sum(self.pool.clock() < until for until in protected_retry.values()),
+                          candidates=len(self.pool.candidates), scans=scans,
+                          search_queries=queries if type(queries) is int else 0,
+                          search_successes=successes if type(successes) is int else 0)
+        signature = tuple(fields.items())
+        if signature != getattr(self, "discovery_event_signature", None):
+            event("discovery", "catalog_received", **fields)
+            self.discovery_event_signature = signature
+        failures = {key: reason for key, reason in reasons.items() if key in pending}
+        previous_failures = getattr(self, "discovery_failure_signature", {})
+        for key, reason in failures.items():
+            if previous_failures.get(key) != reason:
+                event("discovery", "discovery_candidate", purpose="worker-admission",
+                      model=safe_label(key), reason=safe_label(reason))
+        self.discovery_failure_signature = failures
         for key, row in protected.items():
             event("discovery", "discovery_candidate", model=safe_label(row[1]),
                   reason="admitted-protected-review-only")

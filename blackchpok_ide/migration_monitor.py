@@ -359,7 +359,8 @@ class MigrationMonitor:
             row.pop("awaiting_recovery", None)
             row.pop("reason", None)
             row["last_verified"] = stamp
-        if route == "discovery" and phase == "catalog_received":
+        worker_registry = route == "discovery" and phase == "catalog_received" and data.get("purpose") == "worker-registry"
+        if route == "discovery" and phase == "catalog_received" and not worker_registry:
             count = number(data, "scans")
             previous = row.get("catalog_scans", 0)
             row["catalog_scans"] = int(count) if count is not None else previous + 1
@@ -417,6 +418,9 @@ class MigrationMonitor:
                     "context", "eligible_models", "elapsed_seconds", "candidates",
                     "search_queries", "search_successes", "admission_pending", "admission_backoff",
                     "protected_admitted", "protected_backoff", "endpoint_candidates", "verified_admissions"):
+            if worker_registry and key in ("eligible_models", "candidates", "search_queries", "search_successes",
+                                            "endpoint_candidates", "verified_admissions", "protected_admitted", "protected_backoff"):
+                continue
             value = number(data, key)
             if value is not None:
                 row[key] = value

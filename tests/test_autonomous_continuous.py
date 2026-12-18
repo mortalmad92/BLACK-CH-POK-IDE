@@ -1867,3 +1867,41 @@ class DiscoverySummaryTests(unittest.TestCase):
         now[0] += 1.1
         pool._notify_discovery(coalesce=True)
         self.assertEqual(pool.on_discovery.call_count, 3)
+
+
+class DiscoveryOwnerTelemetryTests(unittest.TestCase):
+    def test_worker_registry_cannot_erase_supervisor_search_metrics(self):
+        import datetime
+        from blackchpok_ide.migration_monitor import MigrationMonitor
+        monitor = MigrationMonitor(Path("unused"))
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S%z")
+        monitor.ingest(dict(provider="discovery", phase="catalog_received", time=stamp,
+                            purpose="supervisor-search", scans=3, candidates=477,
+                            endpoint_candidates=477, search_queries=24, search_successes=15,
+                            eligible_models=4, verified_admissions=4))
+        monitor.ingest(dict(provider="discovery", phase="catalog_received", time=stamp,
+                            purpose="worker-registry", scans=0, candidates=0,
+                            search_queries=0, eligible_models=2, admission_pending=1))
+        row = monitor.snapshot()["rows"]["discovery"]
+        self.assertEqual((row["catalog_scans"], row["candidates"], row["search_queries"],
+                          row["eligible_models"], row["verified_admissions"]), (3, 477, 24, 4, 4))
+        self.assertEqual(row["admission_pending"], 1)
+
+    def test_repeated_admission_timeout_backs_off_without_losing_route(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        now = [100.0]
+        transport = Mock(side_effect=TimeoutError())
+        pool = DreamApiPool(transport=transport, clock=lambda: now[0])
+        pool.next_catalog = pool.next_discovery = float("inf")
+        pool.probe_unknown = False
+        row = ("fixture", "example.org", "/v1", "suffix")
+        pool.pending_providers = {"fixture": row}
+        pool.providers = {}
+        pool.maintain()
+        self.assertEqual(pool.admission_retry[row], 160)
+        pool.maintain()
+        self.assertEqual(transport.call_count, 1)
+        now[0] = 160
+        pool.maintain()
+        self.assertEqual(pool.admission_retry[row], 280)
+        self.assertIn("fixture", pool.pending_providers)

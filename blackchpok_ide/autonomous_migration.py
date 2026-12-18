@@ -520,6 +520,23 @@ class MigrationSession:
         from .migration_telemetry import safe_label
         pool = DreamApiPool(discovery_store=self.folder.parent / "discovery.sqlite3", migration_reviews=True)
 
+        discovery_signature = None
+
+        def publish_search_status():
+            nonlocal discovery_signature
+            fields = dict(purpose="supervisor-search", scans=pool.discovery_scans,
+                          candidates=len(pool.candidates), search_queries=pool.discovery_queries,
+                          search_successes=pool.discovery_successes,
+                          eligible_models=len(pool.review_providers),
+                          endpoint_candidates=sum(v.startswith("endpoint:") for v in pool.candidates),
+                          verified_admissions=len(pool.admission_proofs),
+                          protected_admitted=len(pool.protected_providers),
+                          protected_backoff=sum(pool.clock() < due for due in pool.protected_retry.values()))
+            signature = tuple(fields.items())
+            if signature != discovery_signature:
+                self._write_review_event("discovery", "catalog_received", **fields)
+                discovery_signature = signature
+
         def publish_discovery():
             from .migration_mesh import publish_public_peer_routes
             from .migration_telemetry import publish_inventory
@@ -531,6 +548,7 @@ class MigrationSession:
                           "access": "protected" if key in pool.protected_providers else "review"}
                          for key, row in pool.review_providers.items()]
             publish_inventory(self._write_review_event, "review", inventory, pool)
+            publish_search_status()
             self._write_review_event("discovery", "directory_catalog",
                 directory_sources=sum(row["status"] == "ok" for row in pool.directory_results.values()),
                 directory_endpoints=sum(row["endpoints"] for row in pool.directory_results.values()),
@@ -582,6 +600,7 @@ class MigrationSession:
                                       "access": "review"})
                 from .migration_telemetry import publish_inventory
                 publish_inventory(self._write_review_event, "review", inventory, pool)
+                publish_search_status()
                 self._write_review_event("discovery", "directory_catalog",
                     directory_sources=sum(row["status"] == "ok" for row in pool.directory_results.values()),
                     directory_endpoints=sum(row["endpoints"] for row in pool.directory_results.values()),

@@ -811,6 +811,7 @@ class DreamApiPool:
         self._restored_queue = False
         self.admission_retry = {}
         self.admission_reasons = {}
+        self.admission_failure_streak = {}
         self.admission_proofs = {}
         self.recheck_enabled = migration_reviews
         self.recheck_at = {}
@@ -1459,7 +1460,8 @@ class DreamApiPool:
                 self.candidates = tuple(sorted(found))
                 self.discovery_scans += 1
                 self._sync_candidates()
-                self._notify_discovery()
+            # Even a completely failed index search has real attempt counters.
+            self._notify_discovery()
 
     def maintain(self, *, should_stop=lambda: False):
         """Refresh reviewed registry and find public integration candidates.
@@ -1560,6 +1562,7 @@ class DreamApiPool:
                             self.pending_providers.pop(key, None)
                             self.admission_retry.pop(row, None)
                             self.admission_reasons.pop(key, None)
+                            self.admission_failure_streak.pop(row, None)
                             self.recheck_at[key] = self.clock() + 240
                             self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": count}
                             self._notify_discovery()
@@ -1573,7 +1576,10 @@ class DreamApiPool:
                                 self.model_catalogs.pop(key, None)
                             reason = connection_reason(exc)
                             _, delay, _ = connection_recovery(reason, catalog=True)
-                            self.admission_retry[row] = self.clock() + max(60, delay, getattr(exc, "retry_after", 0))
+                            streak = min(7, self.admission_failure_streak.get(row, 0) + 1)
+                            self.admission_failure_streak[row] = streak
+                            self.admission_retry[row] = self.clock() + max(
+                                min(3600, 60 * 2 ** (streak - 1)), delay, getattr(exc, "retry_after", 0))
                             self.admission_reasons[key] = reason
                             self._notify_discovery()
         if self.probe_unknown and not should_stop():
