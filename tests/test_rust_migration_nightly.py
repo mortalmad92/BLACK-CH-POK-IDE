@@ -364,3 +364,58 @@ class IsolatedRustCompilerTests(unittest.TestCase):
             {"status": "manual_review", "ai_status": "review_only",
              "compile_receipt": {"state": "blocked"}}]})
         self.assertEqual((result["ai_compiled"], result["ai_compile_blocked"], result["drafts"]), (1, 1, 2))
+
+
+class SavedRustDraftTests(unittest.TestCase):
+    def _stage(self, root):
+        local = Mock()
+        local.draft.return_value = ("fn f() -> i32 { 1 }", "stop")
+        item = {"path": "fixture.py", "function": "module"}
+        with patch.object(nightly, "check_module_metadata"):
+            nightly.translate_module(local, item, root, "def f(): return 1",
+                                     float("inf"), lambda: None)
+        return item
+
+    def test_restore_without_model_or_previous_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            self._stage(root)
+            new = {"path": "fixture.py", "function": "module", "accepted": False}
+            with patch.object(nightly, "check_module_metadata") as compile_check:
+                self.assertTrue(nightly.restore_reviewed_module(
+                    new, root, "def f(): return 1", float("inf")))
+            self.assertTrue(new["restored"])
+            self.assertEqual(new["ai_status"], "review_only")
+            self.assertFalse(new["accepted"])
+            compile_check.assert_called_once_with(new, root, "fn f() -> i32 { 1 }", float("inf"))
+
+    def test_changed_saved_module_is_not_compiled_or_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            item = self._stage(root)
+            file = root / "module.rs.txt"
+            file.write_text("changed", encoding="utf8")
+            with patch.object(nightly, "check_module_metadata") as compile_check:
+                self.assertTrue(nightly.restore_reviewed_module(
+                    item, root, "def f(): return 1", float("inf")))
+            self.assertEqual(item["ai_status"], "failed")
+            self.assertEqual(item["compile_receipt"]["reason"], "saved-draft-mismatch")
+            self.assertEqual(file.read_text(encoding="utf8"), "changed")
+            compile_check.assert_not_called()
+
+    def test_existing_receipt_only_reused_for_exact_candidate(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            item = self._stage(root)
+            item["compile_receipt"] = {"state": "compiled", "compiler": "1.85.1",
+                "target": "linux-container",
+                "sha256": hashlib.sha256(b"fn f() -> i32 { 1 }").hexdigest()}
+            with patch.object(nightly, "check_module_metadata") as compile_check:
+                self.assertTrue(nightly.restore_reviewed_module(
+                    item, root, "def f(): return 1", float("inf")))
+                compile_check.assert_not_called()
+                item["compile_receipt"]["sha256"] = "0" * 64
+                self.assertTrue(nightly.restore_reviewed_module(
+                    item, root, "def f(): return 1", float("inf")))
+                compile_check.assert_called_once()

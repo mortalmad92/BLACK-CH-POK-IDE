@@ -51,7 +51,8 @@ def queue_progress(report):
     if report.get("unit") == "file":
         checks = [x.get("compile_receipt", {}).get("state") for x in items]
         result.update(ai_compiled=checks.count("compiled"), ai_compile_failed=checks.count("failed"),
-                      ai_compile_blocked=checks.count("blocked"))
+                      ai_compile_blocked=checks.count("blocked"),
+                      ai_restored=sum(x.get("restored") is True and x.get("ai_status") == "review_only" for x in items))
     return result
 
 

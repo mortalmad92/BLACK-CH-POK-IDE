@@ -251,6 +251,84 @@ def reopen_failed_part(part, folder, revision, round_id):
     return True
 
 
+def read_staged_text(path, limit):
+    """Bounded read of an existing, nonredirected staging artifact."""
+    if path.is_symlink() or path.resolve() != path or not path.is_file():
+        raise ValueError("Invalid saved staging artifact")
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Saved staging artifact too large")
+    # Existing Windows staging files may use CRLF. Match read_text semantics.
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def restore_reviewed_module(item, folder, source, deadline):
+    """Revalidate complete staged parts against this source; never regenerate them.
+    
+    A cache hit is draft evidence only, not a compiled, tested or accepted puzzle.
+    The caller must have checked the full source digest and staging path.
+    """
+    module = folder / "module.rs.txt"
+    if not module.exists() and not module.is_symlink():
+        return False
+    limit = 1024 * 1024
+    try:
+        parts = list(module_parts(source)) or ["# Empty module"]
+        combined = read_staged_text(module, limit)
+        outputs = []
+        size = 0
+        for index, snippet in enumerate(parts, 1):
+            if stopped() or time.monotonic() >= deadline:
+                return False
+            directory = folder / f"part-{index:04d}"
+            state = json.loads(read_staged_text(directory / "state.json", limit))
+            if (type(state) is not dict or state.get("ai_status") != "review_only"
+                    or state.get("path") != item["path"]
+                    or state.get("function") != f"module part {index}/{len(parts)}"):
+                raise ValueError("Saved part identity mismatch")
+            original = read_staged_text(directory / "ai-draft.rs.txt", MAX_DRAFT * 4)
+            reviewed = read_staged_text(directory / "reviewed.rs.txt", MAX_DRAFT * 4)
+            cleaned, findings, _ = draft_review(snippet, original)
+            if findings or cleaned != reviewed:
+                raise ValueError("Saved part review mismatch")
+            size += len(reviewed.encode("utf8")) + 2
+            if size > limit:
+                raise ValueError("Saved module too large")
+            outputs.append(reviewed)
+        if "\n\n".join(outputs) != combined:
+            raise ValueError("Saved module mismatch")
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
+        # Do not overwrite inconsistent evidence or run a compiler on it.
+        item.update(ai_status="failed", reason="saved-draft-mismatch",
+                    compile_receipt={"state": "blocked", "reason": "saved-draft-mismatch"})
+        return True
+    item.update(ai_status="review_only", restored=True, parts=len(parts), part=len(parts),
+                findings=[])
+    item.pop("reason", None)
+    digest = hashlib.sha256(combined.encode("utf8")).hexdigest()
+    receipt = item.get("compile_receipt")
+    if (type(receipt) is dict and receipt.get("sha256") == digest
+            and receipt.get("state") in ("compiled", "failed")
+            and receipt.get("compiler") == "1.85.1"
+            and receipt.get("target") == "linux-container"):
+        return True
+    if (type(receipt) is dict and receipt.get("sha256") == digest
+            and receipt.get("state") == "blocked"
+            and time.time() < item.get("compile_retry_after", 0)):
+        return True
+    check_module_metadata(item, folder, combined, deadline)
+    return True
+
+
+def check_module_metadata(item, folder, combined, deadline):
+    from blackchpok_ide.guardian_sandbox import compile_rust_snapshot
+    receipt = compile_rust_snapshot(combined, stop=lambda: stopped() or time.monotonic() >= deadline)
+    item["compile_receipt"] = receipt
+    item["compile_retry_after"] = time.time() + 300 if receipt.get("state") == "blocked" else 0
+    atomic_json(folder / "compile-receipt.json", receipt)
+
+
 def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=None, raw=None):
     parts = list(module_parts(source)) or ["# Empty module"]
     item["parts"] = len(parts)
@@ -307,10 +385,7 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
         # Never include this directory in Cargo. No model output is executed.
         combined = "\n\n".join(outputs)
         (folder / "module.rs.txt").write_text(combined, encoding="utf8")
-        from blackchpok_ide.guardian_sandbox import compile_rust_snapshot
-        receipt = compile_rust_snapshot(combined, stop=lambda: stopped() or time.monotonic() >= deadline)
-        item["compile_receipt"] = receipt
-        atomic_json(folder / "compile-receipt.json", receipt)
+        check_module_metadata(item, folder, combined, deadline)
         item["ai_status"] = "review_only"
     else:
         item["ai_status"] = "failed"
@@ -708,9 +783,9 @@ def _run_pass(args, rev, deadline):
             raise ValueError("migration resume identity mismatch")
         report = saved
         if saved.get("state") == "finished":
-            publish_progress()
-            print(f"[Migration] Previously completed: {report_path}", flush=True)
-            return 0
+            # Older reports may predate the compiler; reconcile staged drafts
+            # on restart instead of treating them as already compiled.
+            print(f"[Migration] Rechecking saved queue: {report_path}", flush=True)
         if saved.get("state") == "completed_with_errors":
             if not args.continuous or args.no_ai or time.time() < saved.get("retry_not_before", 0):
                 publish_progress()
@@ -764,6 +839,17 @@ def _run_pass(args, rev, deadline):
             elif item.get("source_sha256") != digest or item.get("folder") != str(folder.relative_to(out)):
                 raise ValueError("migration resume candidate identity mismatch")
             item["revision"] = rev
+            if not args.no_ai:
+                restored = restore_reviewed_module(item, folder, snippet, deadline)
+                if restored:
+                    if item.get("restored"):
+                        print(f"[Migration] Reused staged draft: {path}", flush=True)
+                    checkpoint()
+                    continue
+                if item.get("ai_status") == "review_only" and not stopped():
+                    # A report alone cannot prove the candidate still exists.
+                    item.update(ai_status="failed", reason="saved-draft-missing",
+                                compile_receipt={"state": "blocked", "reason": "saved-draft-missing"})
             if item.get("ai_status") not in ("review_only", "failed"):
                 pending.append((item, folder, snippet))
         checkpoint()
