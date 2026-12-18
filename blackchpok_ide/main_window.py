@@ -1294,7 +1294,7 @@ class BlackChpokIDE(tk.Tk):
                     ("", None),
                     ("\u221e  \u0410\u0432\u0442\u043e\u043d\u043e\u043c\u043d\u0438\u0439 \u0440\u0435\u0436\u0438\u043c (\u0441\u0442\u0430\u0440\u0442 / \u0441\u0442\u043e\u043f)", self.show_autonomous),
                     ("\u2261  \u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0437\u0430\u0446\u0456\u0457 \u0442\u0430 \u0447\u0435\u0440\u0433\u0430 \u0437\u0430\u0434\u0430\u0447", lambda: self.show_side("queue")),
-                    ("☽  Автономна зміна 24/7", self.start_night_shift),
+                    ("☽  " + i18n.tr("autonomy.queue_24_7"), self.start_night_shift),
                     ("Rust migration 24/7 (local)", self.start_rust_migration),
                     ("", None),
                     ("\u2726  \u0421\u043a\u0456\u043b\u0438 \u0430\u0433\u0435\u043d\u0442\u0430", lambda: self.show_side("skills")),
@@ -1387,7 +1387,7 @@ class BlackChpokIDE(tk.Tk):
             title = "BLACK CH·POK IDE"
         if native_menu.open_menu(self, rows, title=title,
                 dark=theme.current_mode() != "light",
-                translate=i18n.translate_text, fallback=legacy_popup,
+                translate=i18n.translate_text, fallback=legacy_popup, language=i18n.get_lang(),
                 allowed=lambda: not getattr(self, "_closing", False)
                     and widgets.active_modal() is None):
             return
@@ -5534,8 +5534,8 @@ class BlackChpokIDE(tk.Tk):
         self.set_status(f"Автономний режим: обрано {target}")
 
     def start_night_shift(self) -> None:
-        """Explicit menu action starts ordinary autonomous mode without a time limit."""
-        self.start_autonomous()
+        """Execute authorized queued goals continuously, without inventing new work."""
+        self.start_autonomous(queue_only=True)
 
     def _autonomous_power(self, enabled: bool) -> None:
         try:
@@ -5614,7 +5614,7 @@ class BlackChpokIDE(tk.Tk):
             self.autonomous_panel.refresh()
             self.set_status(focus)
 
-    def start_autonomous(self) -> None:
+    def start_autonomous(self, *, queue_only: bool = False) -> None:
         """Увімкнути безперервний режим покращення проєкту.
 
         Режим прив'язаний до КОНКРЕТНОГО чату й теки: задачі, які він
@@ -5641,7 +5641,7 @@ class BlackChpokIDE(tk.Tk):
         if not owner or not self._chat_folder_ready():
             return
         project = Path(self.settings.workspace).resolve()
-        ok, message = self.autonomous_engine.start(project)
+        ok, message = self.autonomous_engine.start(project, queue_only=queue_only)
         if not ok:
             self.set_status(message)
             messagebox.showinfo("Автономний режим", message, parent=self)
@@ -5657,7 +5657,7 @@ class BlackChpokIDE(tk.Tk):
         self.autonomous_panel.refresh()
         self._autonomous_tick()
         self._update_queue_badge()
-        self.set_status(f"Автономний режим увімкнено: {project.name}")
+        self.set_status(f"{'Черга 24/7' if queue_only else 'Автономний режим'}: {project.name}")
 
     def _agent_working(self) -> bool:
         """Чи агент справді ще виконує хід.

@@ -15,6 +15,8 @@ from .config import app_data_dir
 
 LOG = logging.getLogger(__name__)
 LANGUAGE_CHANGED = "<<UILanguageChanged>>"
+DEFAULT_LANGUAGE = "en"
+SUPPORTED_LANGUAGES = ("en", "uk")
 _CURRENT_LANG: str | None = None
 _FLAG_CACHE: dict[tuple, tk.PhotoImage] = {}
 _OPEN_WINDOWS = WeakSet()
@@ -33,11 +35,11 @@ def _read_language() -> str:
             value = path.read_text(encoding="utf-8").strip().lower()
         except (OSError, UnicodeError):
             continue
-        if value in ("uk", "en"):
+        if value in SUPPORTED_LANGUAGES:
             if path != canonical:
                 _persist_language(value)
             return value
-    return "uk"
+    return DEFAULT_LANGUAGE
 
 
 def get_lang() -> str:
@@ -69,7 +71,8 @@ def _persist_language(language: str) -> None:
 
 def set_lang(lang: str) -> str:
     global _CURRENT_LANG
-    language = "en" if str(lang).strip().lower().startswith("en") else "uk"
+    code = str(lang).strip().lower().replace("_", "-").split("-", 1)[0]
+    language = code if code in SUPPORTED_LANGUAGES else DEFAULT_LANGUAGE
     _CURRENT_LANG = language
     _persist_language(language)
     notify_all_windows(language)
@@ -543,6 +546,12 @@ _PAIRS: list[tuple[str, str]] = [
     ("\u041f\u0440\u0430\u0446\u044e\u0454\u2026", "Working\u2026"),
     ("\u0423 \u0447\u0435\u0440\u0437\u0456", "Queued"),
 ]
+
+_STRINGS.update({
+    "autonomy.queue_24_7": {"en": "Universal task queue 24/7", "uk": "Універсальна черга завдань 24/7"},
+    "autonomy.queue_short": {"en": "24/7 queue", "uk": "черга 24/7"},
+    "autonomy.queue_idle": {"en": "Waiting for queued tasks…", "uk": "Очікую завдання черги…"},
+})
 
 _UK_TO_EN = dict(_PAIRS)
 try:

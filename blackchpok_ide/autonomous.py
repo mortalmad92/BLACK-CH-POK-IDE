@@ -457,6 +457,8 @@ class AutonomousEngine:
         self._seen: dict[str, int] = {}
         self._stop_requested = False
         self._next_scan_at = 0.0
+        self.queue_only = False
+        self.started_monotonic = None
 
     def matches_scope(self, chat_id: str, workspace: Path | str) -> bool:
         """An autonomous run never follows the currently selected chat."""
@@ -496,6 +498,9 @@ class AutonomousEngine:
         return {
             "state": self.state,
             "profile": self.profile,
+            "queue_only": self.queue_only,
+            "session_seconds": (int(max(0, time.monotonic() - self.started_monotonic))
+                                if self.started_monotonic is not None else 0),
             "project": self.project_text,
             "focus": self.focus.text,
             "focus_file": self.focus.file,
@@ -616,7 +621,7 @@ class AutonomousEngine:
                            f"Спершу зупини його — одночасно може працювати лише один проєкт.")
         return True, ""
 
-    def start(self, project: Path) -> tuple[bool, str]:
+    def start(self, project: Path, *, queue_only: bool = False) -> tuple[bool, str]:
         """Увімкнути режим. Повертає (успіх, повідомлення)."""
         ok, reason = self.can_start(project)
         if not ok:
@@ -632,6 +637,8 @@ class AutonomousEngine:
         if self.queue.storage_fault or self.queue.paused:
             return False, "Автономний режим: черга заблокована."
         self.profile = "project"
+        self.queue_only = bool(queue_only)
+        self.started_monotonic = time.monotonic()
         self.project = target
         self.state = STATE_RUNNING
         self._stop_requested = False
@@ -651,6 +658,8 @@ class AutonomousEngine:
         if not ok:
             return False, reason
         self.profile = "rust"
+        self.queue_only = False
+        self.started_monotonic = time.monotonic()
         self.project = Path(checkout).resolve(strict=True)
         self.chat_id = ""
         self.state = STATE_RUNNING
@@ -690,6 +699,8 @@ class AutonomousEngine:
             LOG.warning("Не вдалось зняти задачі агента", exc_info=True)
         self.state = STATE_OFF
         self.profile = "project"
+        self.queue_only = False
+        self.started_monotonic = None
         self._stop_requested = False
         for item in self.plan:
             if item.state == "зараз":
@@ -738,7 +749,7 @@ class AutonomousEngine:
            маркер; без цієї перевірки така сама задача йшла по колу.
         """
         if (self.project is None or self.state != STATE_RUNNING or not self.chat_id
-                or self.queue.paused or self.queue.storage_fault
+                or self.profile == "rust" or self.queue_only or self.queue.paused or self.queue.storage_fault
                 or self.recovery_blocked()):
             return 0
         owner, project = self.chat_id, self.project
@@ -833,19 +844,14 @@ class AutonomousEngine:
         * ``"run"`` — є задача в черзі, її треба запустити;
         * ``"seed"`` — черга порожня, треба знайти нові покращення.
         """
-        if self.state == STATE_OFF:
-            return "off"
-        if self.state == STATE_STOPPING:
-            return "stop_wait" if busy else "stop_finish"
-        if busy:
-            return "wait"
-        if self.recovery_blocked():
-            return "run" if has_recovery else "recovery"
-        if has_pending:
-            return "run"
-        if time.monotonic() < self._next_scan_at:
-            return "wait"
-        return "seed"
+        # Avoid touching recovery storage while off, stopping or busy.
+        phase = 0 if self.state == STATE_OFF else 2 if self.state == STATE_STOPPING else 1
+        blocked = self.recovery_blocked() if phase == 1 and not busy else False
+        flags = bytes((phase, bool(busy), bool(blocked), bool(has_recovery),
+                       bool(has_pending), bool(self.queue_only or time.monotonic() < self._next_scan_at)))
+        from .point_edit import native_autonomous_decision
+        native = native_autonomous_decision(flags)
+        return native if native is not None else autonomous_decision(flags)
 
     def stop_requested(self) -> bool:
         return self._stop_requested
@@ -865,6 +871,22 @@ class AutonomousEngine:
 
     def recent_log(self, *, limit: int = 60) -> list[LogEntry]:
         return self.log_entries[-limit:]
+
+
+def autonomous_decision(flags: bytes) -> str:
+    """Reference scheduler; Rust implements the same side-effect-free contract."""
+    phase, busy, blocked, recovery, pending, idle = flags
+    if phase == 0:
+        return "off"
+    if phase == 2:
+        return "stop_wait" if busy else "stop_finish"
+    if busy:
+        return "wait"
+    if blocked:
+        return "run" if recovery else "recovery"
+    if pending:
+        return "run"
+    return "wait" if idle else "seed"
 
 
 def _short(text: str, limit: int = 70) -> str:

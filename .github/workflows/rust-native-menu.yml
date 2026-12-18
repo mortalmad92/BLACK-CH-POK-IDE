@@ -35,11 +35,13 @@ jobs:
           python-version: "3.12"
       - name: Host protocol tests
         run: python -m unittest discover -s tests -p test_native_menu.py -v
+      - name: Bilingual catalog contract
+        run: python -m unittest discover -s tests -p test_i18n_catalog_contract.py -v
       - name: Verify host integration syntax
         run: python -m py_compile blackchpok_ide/main_window.py blackchpok_ide/native_menu.py
       - name: Linux graphics dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev xvfb xauth
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev xvfb xauth
       - name: Pinned Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal
       - name: Resolve isolated candidate lock (review artifact, not release)

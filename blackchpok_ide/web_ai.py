@@ -491,6 +491,8 @@ CONSULT_TASKS = {
     "parsing": "Suggest a robust parser and input validation with synthetic examples.",
     "concurrency": "Suggest bounded concurrency and cancellation patterns.",
     "security": "Suggest defensive input validation and least-privilege patterns.",
+    "planning": "Suggest generic dependency-aware task decomposition, acceptance criteria, and priority scheduling using synthetic examples.",
+    "recovery": "Suggest generic durable checkpoint, retry, and idempotent recovery patterns for interrupted autonomous tasks using synthetic examples.",
 }
 # Fixed public specifications: no project text or destination leaves the host.
 FREE_FILE_TASKS = {

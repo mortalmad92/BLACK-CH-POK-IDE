@@ -1048,7 +1048,11 @@ class AutonomousPanel(tk.Frame):
         state = str(snap.get("state") or STATE_OFF)
         colour = STATE_COLOURS.get(state, theme.FG_FAINT)
         try:
-            self.state_label.configure(text=f"● {state}", fg=colour)
+            seconds = int(snap.get("session_seconds", 0))
+            clock = f"{seconds//3600:02}:{seconds//60%60:02}:{seconds%60:02}"
+            suffix = (" · " + i18n.tr("autonomy.queue_short") if snap.get("queue_only") else "")
+            self.state_label.configure(text=f"● {state}{suffix}" + (
+                f" · {clock}" if state != STATE_OFF else ""), fg=colour)
             project = str(snap.get("project") or "")
             self.project_label.configure(
                 text=project or "проєкт не обрано",
@@ -1076,7 +1080,8 @@ class AutonomousPanel(tk.Frame):
                 focus = "Зупиняю після поточного кроку: " + (focus or "чекаю агента")
             elif not focus:
                 focus = ("Режим вимкнено — натисни «Старт»."
-                         if state == STATE_OFF else "Шукаю, що покращити…")
+                         if state == STATE_OFF else i18n.tr("autonomy.queue_idle")
+                         if snap.get("queue_only") else "Шукаю, що покращити…")
             elapsed = self.engine.focus.elapsed_text if state == STATE_RUNNING and not rust_mode else ""
             self.focus_label.configure(
                 text=f"Зараз: {focus}" + (f" · {elapsed}" if elapsed else ""),

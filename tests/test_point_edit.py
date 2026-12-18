@@ -406,6 +406,22 @@ def check_rag_pipeline(reference=None):
     return result
 
 
+def check_native_scheduler():
+    import itertools
+    from blackchpok_ide.autonomous import autonomous_decision
+    for phase in range(3):
+        for flags in itertools.product((0,1), repeat=5):
+            wire = bytes((phase, *flags))
+            assert pe.native_autonomous_decision(wire) == autonomous_decision(wire), wire
+    for repairs in range(10):
+        for pending in range(10):
+            expected = bytes(kind for i in range(max(repairs,pending))
+                             for kind, count in ((0,repairs),(1,pending)) if i < count)
+            assert pe.native_migration_order(repairs,pending) == expected
+    assert pe.native_migration_order(65536,1) is None
+    print("Native scheduler: 96 state combinations and 100 migration orders matched")
+
+
 def run_rust_adapter_checks(*, benchmark=False):
     """Run the same public API tests through the explicitly selected native ABI."""
     import contextlib
@@ -446,6 +462,7 @@ def run_rust_adapter_checks(*, benchmark=False):
         check_image_pipeline(directory, image_reference)
         check_screenshot_pipeline(screenshot_reference)
         check_rag_pipeline(rag_reference)
+        check_native_scheduler()
         print(f"PNG Paeth public decoder differential cases via Rust frame ABI: {len(png_reference)}")
         print("Point Edit public API backend: Rust (explicit test process)")
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(PointEditTests)
@@ -599,6 +616,7 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
         check_image_pipeline(directory, image_reference)
         check_screenshot_pipeline(screenshot_reference)
         check_rag_pipeline(rag_reference)
+        check_native_scheduler()
         # Reject excessive image bounds without allocating the requested buffer.
         with unittest.TestCase().assertRaises(ValueError):
             pe._pyo3_module.dispatch(10, b"abc", b"", pe.MAX_IMAGE + 2)
@@ -643,6 +661,7 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
             check_image_pipeline(directory, image_reference)
             check_screenshot_pipeline(screenshot_reference)
             check_rag_pipeline(rag_reference)
+            check_native_scheduler()
 
 
 def compare_pyo3_benchmarks(baseline, native):

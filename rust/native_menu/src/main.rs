@@ -6,7 +6,7 @@ use eframe::egui;
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
 
-const MAGIC: &[u8] = b"BCMENU1\0";
+const MAGIC: &[u8] = b"BCMENU2\0";
 const MAX_WIRE: usize = 256 * 1024;
 const MAX_ROWS: usize = 512;
 const MAX_TEXT: usize = 4096;
@@ -20,6 +20,7 @@ struct Row {
 #[derive(Debug)]
 struct Menu {
     dark: bool,
+    ukrainian: bool,
     title: String,
     rows: Vec<Row>,
 }
@@ -48,6 +49,7 @@ fn parse(data: &[u8]) -> Result<Menu, &'static str> {
     let mut r = Reader(data);
     if r.take(MAGIC.len())? != MAGIC { return Err("invalid menu version"); }
     let dark = match r.byte()? { 0 => false, 1 => true, _ => return Err("invalid theme") };
+    let ukrainian = match r.byte()? { 0 => false, 1 => true, _ => return Err("invalid language") };
     let title = r.text()?;
     let count = r.count()?;
     if !(1..=MAX_ROWS).contains(&count) { return Err("invalid menu count"); }
@@ -61,7 +63,7 @@ fn parse(data: &[u8]) -> Result<Menu, &'static str> {
         rows.push(Row { kind, label });
     }
     if !r.0.is_empty() { return Err("trailing menu data"); }
-    Ok(Menu { dark, title, rows })
+    Ok(Menu { dark, ukrainian, title, rows })
 }
 
 struct App {
@@ -119,7 +121,7 @@ impl App {
             ui.separator();
             ui.heading(&self.menu.title);
             let search = ui.add(egui::TextEdit::singleline(&mut self.search)
-                .hint_text("Search / Пошук").desired_width(f32::INFINITY));
+                .hint_text(if self.menu.ukrainian { "Пошук" } else { "Search" }).desired_width(f32::INFINITY));
             if self.first { search.request_focus(); self.first = false; }
             if search.changed() { self.selection = None; }
             let actions = self.actions();
@@ -158,7 +160,7 @@ impl App {
                         _ => {}
                     }
                 }
-                if actions.is_empty() { ui.label("No results / Нічого не знайдено"); }
+                if actions.is_empty() { ui.label(if self.menu.ukrainian { "Нічого не знайдено" } else { "No results" }); }
             });
             if let Some(index) = picked { self.choose(ctx, index); }
         });
@@ -218,7 +220,7 @@ mod tests {
 
     fn fixture() -> Vec<u8> {
         let mut data = MAGIC.to_vec();
-        data.push(1);
+        data.extend_from_slice(&[1, 1]);
         fn field(data: &mut Vec<u8>, text: &str) {
             data.extend_from_slice(&(text.len() as u16).to_le_bytes());
             data.extend_from_slice(text.as_bytes());
@@ -237,6 +239,12 @@ mod tests {
         let data = fixture();
         let menu = parse(&data).unwrap();
         assert_eq!(menu.title, "Файл");
+        assert!(menu.ukrainian);
+        let mut english = data.clone();
+        english[MAGIC.len()+1] = 0;
+        assert!(!parse(&english).unwrap().ukrainian);
+        english[MAGIC.len()+1] = 2;
+        assert!(parse(&english).is_err());
         for n in 0..data.len() { assert!(parse(&data[..n]).is_err()); }
         let mut trailing = data.clone();
         trailing.push(0);

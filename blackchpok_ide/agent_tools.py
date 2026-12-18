@@ -3520,13 +3520,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "consult_free_ai",
-            "description": ("Optional external free AI subagent for public generic coding advice. "
+            "description": ("Optional external free AI subagent for public generic coding, planning and recovery advice. "
                             "The local agent remains responsible for design, edits and tests. "
                             "Never sends project source, chat, paths or arbitrary prompts. "
                             "Use when a second opinion helps; continue locally if unavailable."),
             "parameters": {"type": "object", "properties": {
                 "language": {"type": "string", "enum": ["python", "javascript", "typescript", "rust", "go", "sql", "general"]},
-                "task": {"type": "string", "enum": ["algorithm", "architecture", "testing", "debugging", "performance", "ui", "database", "parsing", "concurrency", "security"]}},
+                "task": {"type": "string", "enum": ["algorithm", "architecture", "testing", "debugging", "performance", "ui", "database", "parsing", "concurrency", "security", "planning", "recovery"]}},
                 "required": ["language", "task"], "additionalProperties": False},
         },
     },

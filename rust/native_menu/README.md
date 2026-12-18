@@ -30,3 +30,5 @@ To try a locally reviewed, built binary, set both environment variables:
 On Windows the filename is blackchpok-menu.exe. Start the existing IDE
 normally with these variables. Unset both to restore the default Tk menu.
 Do not run a candidate that has not passed dependency/security review.
+
+English is the primary/default UI language; Ukrainian is a full secondary locale. BCMENU2 carries the selected locale explicitly. Older candidate binaries reject this version and the host falls back to the existing menu. Linux X11 smoke includes libxkbcommon-x11-dev.

@@ -247,6 +247,7 @@ def enable_rust_candidate(path, expected_sha256):
     _smoke_native_candidate(candidate)
     _smoke_native_images(candidate)
     _smoke_native_rag(candidate)
+    _smoke_native_autonomy(candidate)
     global local_formulas, local_retention
     retention = getattr(library, "chpok_retention_v1", None)
     if retention is not None:
@@ -331,6 +332,7 @@ def enable_pyo3_candidate(path, expected_sha256):
         _smoke_native_candidate(candidate)
         _smoke_native_images(candidate)
         _smoke_native_rag(candidate)
+        _smoke_native_autonomy(candidate)
         direct = getattr(module, "apply_exact", None)
         if direct is not None:
             request = _native_number(1) + _native_number(0) + _native_number(1) + _native_blob(b"yz")
@@ -826,3 +828,41 @@ def native_rag_scores(query, rows):
         raise RuntimeError("Invalid Rust RAG score length")
     return [score if math.isfinite(score) else None
             for score in struct.unpack(f"<{len(rows)}d", raw)]
+
+_AUTONOMOUS_ACTIONS = ("off", "stop_wait", "stop_finish", "wait", "run", "recovery", "seed")
+
+
+def _smoke_native_autonomy(candidate):
+    if _image_capability(candidate, "chpok_autonomous_abi") != 1:
+        return
+    if (_native_call(candidate, 15, b"\x01\x00\x01\x00\x01\x00", b"", 2) != b"\x05"
+            or _native_call(candidate, 16, b"", _native_number(2)+_native_number(1), 4) != b"\x00\x01\x00"):
+        raise RuntimeError("Native autonomous scheduler ABI mismatch")
+
+
+def native_autonomous_decision(flags):
+    candidate = _rust_candidate
+    if _image_capability(candidate, "chpok_autonomous_abi") != 1:
+        return None
+    try:
+        result = _native_call(candidate, 15, flags, b"", 2)
+        if len(result) == 1 and result[0] < len(_AUTONOMOUS_ACTIONS):
+            return _AUTONOMOUS_ACTIONS[result[0]]
+    except (ValueError, RuntimeError, OverflowError):
+        pass
+    return None
+
+
+def native_migration_order(repairs, pending):
+    candidate = _rust_candidate
+    if (_image_capability(candidate, "chpok_autonomous_abi") != 1
+            or min(repairs, pending) < 0 or repairs + pending > 65536):
+        return None
+    try:
+        order = _native_call(candidate, 16, b"", _native_number(repairs)+_native_number(pending),
+                             repairs+pending+1)
+        if len(order) == repairs+pending and order.count(0) == repairs and order.count(1) == pending:
+            return order
+    except (ValueError, RuntimeError, OverflowError):
+        pass
+    return None

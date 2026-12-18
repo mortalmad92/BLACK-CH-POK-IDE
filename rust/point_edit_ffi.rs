@@ -9,6 +9,8 @@ mod png_filter;
 mod rgb_transform;
 #[path = "vector_rank.rs"]
 mod vector_rank;
+#[path = "autonomous_policy.rs"]
+mod autonomous_policy;
 #[cfg(feature = "local-formulas")]
 #[allow(unused_parens)]
 #[path = "generated_local.rs"]
@@ -156,6 +158,16 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
             let matrix = r.rest;
             out = vector_rank::cosine_batch(base, matrix, count)?;
         }
+        15 => {
+            r.done()?;
+            out = vec![autonomous_policy::decision(base)?];
+        }
+        16 => {
+            if !base.is_empty() { return Err("Invalid migration order base"); }
+            let (repairs, pending) = (r.number()?, r.number()?);
+            r.done()?;
+            out = autonomous_policy::migration_order(repairs, pending)?;
+        }
         _ => return Err("Unknown Point Edit operation"),
     }
     let output_limit = if image_operation(op) { MAX_IMAGE + 1 } else { MAX_OUTPUT };
@@ -245,6 +257,9 @@ pub extern "C" fn chpok_screenshot_abi() -> u32 { 1 }
 pub extern "C" fn chpok_rag_cosine_abi() -> u32 { 1 }
 
 #[no_mangle]
+pub extern "C" fn chpok_autonomous_abi() -> u32 { 1 }
+
+#[no_mangle]
 pub extern "C" fn chpok_point_edit_abi() -> u32 {
     1
 }
@@ -272,6 +287,10 @@ pub unsafe extern "C" fn chpok_point_edit_v1(
     } else if op == 14 {
         (vector_rank::MAX_DIM * 8, 4 + vector_rank::MAX_DIM * vector_rank::MAX_ROWS * 8,
          vector_rank::MAX_ROWS * 8 + 1)
+    } else if op == 15 {
+        (6, 0, 2)
+    } else if op == 16 {
+        (0, 8, autonomous_policy::MAX_ORDER + 1)
     } else {
         (MAX_FILE, MAX_WIRE, MAX_OUTPUT)
     };

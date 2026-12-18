@@ -3015,6 +3015,16 @@ class ProgressAudit:
 def interleave_migration_work(repairs, pending):
     """Prioritize repair without starving new modules in a long error queue."""
     from itertools import zip_longest
+    from blackchpok_ide.point_edit import native_migration_order
+    # The worker already admits explicitly pinned PyO3 artifacts. Only
+    # bounded concrete lists use the native scheduling kernel.
+    if type(repairs) is list and type(pending) is list and None not in repairs and None not in pending:
+        order = native_migration_order(len(repairs), len(pending))
+        if order is not None:
+            repair_iter, pending_iter = iter(repairs), iter(pending)
+            for kind in order:
+                yield ("repair", next(repair_iter)) if kind == 0 else ("translate", next(pending_iter))
+            return
     for repair, new in zip_longest(repairs, pending):
         if repair is not None:
             yield "repair", repair

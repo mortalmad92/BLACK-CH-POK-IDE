@@ -13,7 +13,10 @@ class NativeMenuTests(unittest.TestCase):
         rows = [("Відкрити", lambda: calls.append(0)), ("", None),
                 ("Недоступно", None), ("Зберегти", lambda: calls.append(3))]
         wire = menu.encode_menu("Файл", rows, True)
-        self.assertTrue(wire.startswith(menu.MAGIC + b"\x01"))
+        self.assertTrue(wire.startswith(menu.MAGIC + b"\x01\x00"))
+        self.assertTrue(menu.encode_menu("Файл", rows, True, "uk").startswith(menu.MAGIC + b"\x01\x01"))
+        with self.assertRaises(ValueError):
+            menu.encode_menu("Menu", rows, True, "invalid")
         self.assertIn("Відкрити".encode(), wire)
         self.assertEqual(menu.selected_index(b"SELECT 3\n", rows), 3)
         self.assertEqual(calls, [])  # parsing never runs commands

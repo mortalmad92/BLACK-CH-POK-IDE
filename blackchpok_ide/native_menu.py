@@ -12,7 +12,7 @@ import subprocess
 import threading
 
 LOG = logging.getLogger("blackchpok.native_menu")
-MAGIC = b"BCMENU1\0"
+MAGIC = b"BCMENU2\0"
 MAX_ROWS = 512
 MAX_TEXT = 4096
 MAX_WIRE = 256 * 1024
@@ -24,7 +24,7 @@ _ENV = frozenset({
 })
 
 
-def encode_menu(title, rows, dark):
+def encode_menu(title, rows, dark, language="en"):
     """Length-prefixed UTF-8; the child never receives code or command names."""
     def field(value):
         if type(value) is not str:
@@ -36,7 +36,9 @@ def encode_menu(title, rows, dark):
 
     if not 0 < len(rows) <= MAX_ROWS:
         raise ValueError("Invalid menu size")
-    data = bytearray(MAGIC + bytes([bool(dark)]) + field(title) + struct.pack("<H", len(rows)))
+    if language not in ("en", "uk"):
+        raise ValueError("Unsupported menu language")
+    data = bytearray(MAGIC + bytes([bool(dark), language == "uk"]) + field(title) + struct.pack("<H", len(rows)))
     for label, callback in rows:
         kind = 1 if callable(callback) and label else 2 if label else 0
         data.extend(bytes([kind]) + field(label))
@@ -174,7 +176,7 @@ class _Session:
         self.rows[index][1]()
 
 
-def open_menu(owner, rows, *, title, dark, translate, fallback, allowed):
+def open_menu(owner, rows, *, title, dark, translate, fallback, allowed, language="en"):
     """Return False when the existing Tk menu should render normally."""
     previous = getattr(owner, "_rust_menu_session", None)
     if previous is not None:
@@ -185,7 +187,7 @@ def open_menu(owner, rows, *, title, dark, translate, fallback, allowed):
         if path is None or not allowed():
             return False
         display = [(translate(label) if label else "", callback) for label, callback in rows]
-        payload = encode_menu(title, display, dark)
+        payload = encode_menu(title, display, dark, language)
         env = {k: v for k, v in os.environ.items() if k.upper() in _ENV}
         proc = subprocess.Popen([str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, env=env, shell=False,

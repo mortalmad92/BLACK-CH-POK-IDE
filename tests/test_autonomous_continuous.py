@@ -12,6 +12,40 @@ from blackchpok_ide.native.api import NativeRuntime, RuntimeBusy
 
 
 class AutonomousContinuousTests(unittest.TestCase):
+    def test_universal_queue_mode_never_invents_project_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            queue = TaskQueue(root / "queue.json")
+            scan = Mock(side_effect=AssertionError("queue-only must not scan"))
+            engine = AutonomousEngine(queue=queue, scan=scan)
+            self.assertTrue(engine.start(root, queue_only=True)[0])
+            engine.chat_id = "owner"
+            self.assertEqual(engine.tick(busy=False, has_pending=False), "wait")
+            self.assertEqual(engine.seed(), 0)
+            scan.assert_not_called()
+            self.assertTrue(engine.add_user_task("Research and summarize", chat_id="owner")[0])
+            self.assertEqual(engine.tick(busy=False, has_pending=True), "run")
+            self.assertTrue(engine.snapshot()["queue_only"])
+            self.assertGreaterEqual(engine.snapshot()["session_seconds"], 0)
+            self.assertFalse(engine.add_user_task("other", chat_id="another")[0])
+            engine.request_stop()
+            self.assertEqual(engine.tick(busy=True, has_pending=True), "stop_wait")
+            self.assertTrue(engine.confirm_stop())
+            self.assertFalse(engine.queue_only)
+            self.assertTrue(engine.start(root)[0])
+            self.assertEqual(engine.tick(busy=False, has_pending=False), "seed")
+
+    def test_scheduler_fallback_and_public_planning_topics(self):
+        from blackchpok_ide.autonomous import autonomous_decision
+        from blackchpok_ide.web_ai import CONSULT_TASKS
+        from tools.rust_migration_nightly import interleave_migration_work
+        self.assertEqual(autonomous_decision(bytes((1,0,1,0,1,0))), "recovery")
+        self.assertEqual(autonomous_decision(bytes((1,0,1,1,0,0))), "run")
+        self.assertEqual(list(interleave_migration_work(["a","b"], ["c"])),
+                         [("repair","a"), ("translate","c"), ("repair","b")])
+        self.assertIn("planning", CONSULT_TASKS)
+        self.assertIn("recovery", CONSULT_TASKS)
+
     def test_migration_session_clock_survives_progress_updates(self):
         from blackchpok_ide.autonomous_migration import MigrationSession
         session = object.__new__(MigrationSession)

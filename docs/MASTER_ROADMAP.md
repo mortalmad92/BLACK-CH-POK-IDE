@@ -4,6 +4,10 @@
 
 **Актуалізація 2026-12-15:** консолідований контракт NeuralMesh / CodeMesh / CHPOK — §§4.12–4.16, 7.1, 8.2. Для суперечливих ранніх вимог діють ці нові правила; історичні докази та незавершені Stable release gates збережено.
 
+### Owner requirements — permanent migration, shared autonomy and localization (2026-12-18)
+
+Keep Rust Migration as an integrated product feature and incrementally port its own implementation to Rust. Reuse its verified autonomy, public API admission, scheduling, checkpoints, recovery and telemetry in the ordinary agent and durable queue. Support continuous execution of authorized user goals without fixed session duration, alongside project improvement and dedicated migration. Empty goal queues remain idle. English (en) is the primary source and default interface language for new installations; Ukrainian (uk) is a fully supported secondary localization. Preserve saved choices, use English fallback, and apply this to cross-platform Rust/Python UI. Chat and voice language are independent. Incremental generalization is authorized now; security and acceptance gates remain.
+
 ### Обов'язкова зміна порядку STABLE — локальний агент першим (рішення власника 2026-12-16)
 
 Власник зупинив паралельне розширення підсистем через інтеграційні регресії. Зберегти всі опубліковані напрацювання та незавершені вимоги; не відкочувати їх і не створювати нових гілок. До завершення поточної фази заборонено реалізовувати наступну, крім мінімального виправлення, без якого поточна фаза не працює, або критичного захисту даних. Наявні автоматизації залишаються вимкненими. Цей порядок має пріоритет над ранніми паралельними планами §8.1–8.3; незмінними залишаються security, P0–P4 та всі критерії приймання.
