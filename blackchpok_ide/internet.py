@@ -883,6 +883,48 @@ def search(query: str, *, timeout: int = DEFAULT_TIMEOUT,
     return result
 
 
+def rust_error_reference(code: str) -> str:
+    """Targeted live lookup of official pinned Rust docs; only a typed code leaves the PC.
+
+    Unlike generic page browsing this path requires verified TLS, uses a fixed
+    origin and never follows redirects or accepts arbitrary user/model URLs.
+    Return a bounded explanatory paragraph, not code, commands or page HTML.
+    """
+    import http.client
+    if type(code) is not str or not re.fullmatch(r"E[0-9]{4}", code):
+        return ""
+    path = "/1.85.1/error_codes/" + code + ".html"
+    conn = http.client.HTTPSConnection("doc.rust-lang.org", timeout=4,
+                                       context=ssl.create_default_context())
+    try:
+        conn.request("GET", path, headers={"User-Agent": "BlackChpokIDE", "Accept": "text/html"})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                return ""
+            raw = response.read(192*1024+1)
+        if len(raw) > 192*1024:
+            return ""
+        html = raw.decode("utf8", errors="strict")
+        main = re.search(r"(?is)<main\b[^>]*>(.*?)</main>", html)
+        if main is None:
+            return ""
+        body = main.group(1)
+        heading = re.search(r"(?is)<h1\b[^>]*>(.*?)</h1>", body)
+        if heading is None or code not in _strip_html(heading.group(1)):
+            return ""
+        paragraph = re.search(r"(?is)<p\b[^>]*>(.*?)</p>", body[heading.end():])
+        if paragraph is None:
+            return ""
+        text = " ".join(_strip_html(paragraph.group(1)).split())
+        if not 8 <= len(text) <= 600:
+            return ""
+        return text
+    except (OSError, UnicodeError, http.client.HTTPException, ValueError):
+        return ""
+    finally:
+        conn.close()
+
+
 def connectivity() -> tuple[bool, str]:
     """Швидка перевірка, чи є інтернет (для панелі стану)."""
     checks = (

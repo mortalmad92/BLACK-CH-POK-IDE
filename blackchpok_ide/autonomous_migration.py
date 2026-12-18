@@ -343,7 +343,8 @@ def queue_progress(report, *, audit=None):
             result["cargo_profile_available"] = report["cargo_profile_available"]
         result.update(context_rag_hits=sum(x.get("context_rag_hits", 0) for x in items),
                       context_memory_hits=sum(x.get("context_memory_hits", 0) for x in items),
-                      context_dependency_hits=sum(x.get("context_dependency_hits", 0) for x in items))
+                      context_dependency_hits=sum(x.get("context_dependency_hits", 0) for x in items),
+                      context_web_hits=sum(x.get("context_web_hits", 0) for x in items))
         checks = [x.get("compile_receipt", {}).get("state") for x in items]
         if "sweep_round" in report:
             sweep = report["sweep_round"]

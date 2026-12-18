@@ -1220,6 +1220,35 @@ class DuplicateMigrationCandidateTests(unittest.TestCase):
 
 
 class MigrationContextTests(unittest.TestCase):
+    def test_online_reference_obeys_gate_and_uses_only_typed_codes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            context = nightly.MigrationContext({"a.py": "def f(): pass"}, root, root)
+            with patch("blackchpok_ide.internet.rust_error_reference", return_value="Mismatched types.") as fetch:
+                self.assertEqual(context.online_reference(["E0308"]), "")
+                fetch.assert_not_called()
+                (root / "mesh.enabled").touch()
+                for _ in range(2):
+                    self.assertIn("Mismatched types.", context.online_reference(["private.py", "E0308"]))
+                fetch.assert_called_once_with("E0308")
+                (root / "mesh.enabled").unlink()
+                self.assertEqual(context.online_reference(["E0308"]), "")
+
+    def test_rust_reference_uses_fixed_tls_origin_and_rejects_redirects(self):
+        from blackchpok_ide.internet import rust_error_reference
+        with patch("http.client.HTTPSConnection") as factory:
+            conn = factory.return_value
+            response = conn.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b"<main><h1>E0308</h1><p>Mismatched types.</p></main>"
+            self.assertEqual(rust_error_reference("private.py"), "")
+            factory.assert_not_called()
+            self.assertEqual(rust_error_reference("E0308"), "Mismatched types.")
+            self.assertEqual(factory.call_args.args, ("doc.rust-lang.org",))
+            self.assertEqual(conn.request.call_args.args, ("GET", "/1.85.1/error_codes/E0308.html"))
+            response.status = 302
+            self.assertEqual(rust_error_reference("E0308"), "")
+
     def test_dependency_order_prefers_provider_and_preserves_cycles(self):
         sources = {"blackchpok_ide/client.py": "from .helper import load",
                    "blackchpok_ide/helper.py": "def load():\n    return 1\n" + "# comment\n"*50,
