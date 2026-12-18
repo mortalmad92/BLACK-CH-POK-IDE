@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T00:54:20Z",
-  "last_code_sha": "aa9629042e0b96b93af688029d5dd69468aa551b",
+  "updated_at": "2026-12-18T01:05:00Z",
+  "last_code_sha": "75882d4eaae5f4762d7153feed0acbc501e63911",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5272,6 +5272,29 @@
       "summary": "Nightly runner enumerates eligible functions from nine selected modules, compiles only deterministic AST output to metadata, saves native local model proposals as inert review-only text with per-item report. No automatic product edits, dependency installation or push. Actual local execution unverified. External Converter-Python-to-Rust still not integrated or audited.",
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/aa9629042e0b96b93af688029d5dd69468aa551b"
+    },
+    {
+      "id": "autonomous-rust-24h-75882d4",
+      "kind": "implementation",
+      "subject_sha": "75882d4eaae5f4762d7153feed0acbc501e63911",
+      "subject_tree_sha": "bdd38c956acdb1e46171b2d82b6b7477ee640b25",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Owner-directed continuous IDE mode, local native model, supervised process.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T01:05:00Z",
+      "summary": "Remove four-hour stop, use explicit Rust profile in existing AutonomousEngine, selected embedded model, reserve/release native runtime, no unattended approval bypass, supervised local process and revision-aware waiting. Physical and CI acceptance pending; AI output remains inert.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/75882d4eaae5f4762d7153feed0acbc501e63911"
     }
   ],
   "requirements": [
@@ -7228,8 +7251,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Run local unattended migration staging overnight on owner PC; review report and candidates, integrate reviewed pure kernels progressively. Verify RGB and PNG selected routes at next IDE startup. Keep Point Edit performance debt separate and review external converter before any unattended use.",
-      "blocker": "Point Edit and Paeth generator compiled on owner PC. RGB kernels and nightly runner not yet executed; AI drafts remain review-only and are not compiled by the runner. No production acceptance or automatic external tool integration.",
+      "next_action": "Launch source IDE, select local 14B model and Mode > Rust migration 24/7. Verify supervisor log, exclusive model ownership, resume, manual stop, and candidate reports. Continue independent Rust puzzle integration from reviewed results.",
+      "blocker": "New 24/7 IDE integration, watchdog, resume, and GPU reservation not physically verified; CI exact revision not confirmed. Model drafts are review-only and external converter not adopted. Critical security/recovery fences remain enforced.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -7257,7 +7280,8 @@
         "rust-generator-png-2a99f18",
         "owner-generator-build-4cd39d9",
         "rgb-rust-2b91d15",
-        "rust-nightly-aa96290"
+        "rust-nightly-aa96290",
+        "autonomous-rust-24h-75882d4"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7295,7 +7319,12 @@
         "rust/rgb_transform.rs",
         "tools/rust_migration_nightly.py",
         "run_rust_nightly.bat",
-        "tests/test_rust_migration_nightly.py"
+        "tests/test_rust_migration_nightly.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/autonomous.py",
+        "blackchpok_ide/autonomous_migration.py",
+        "blackchpok_ide/native/api.py",
+        "tests/test_autonomous_continuous.py"
       ]
     }
   ],
@@ -7644,7 +7673,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "aa9629042e0b96b93af688029d5dd69468aa551b",
+    "expected_ref": "75882d4eaae5f4762d7153feed0acbc501e63911",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

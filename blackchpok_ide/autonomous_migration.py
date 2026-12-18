@@ -30,6 +30,7 @@ class MigrationSession:
         base.mkdir(parents=True, exist_ok=True)
         self.folder = Path(tempfile.mkdtemp(prefix="control-", dir=base))
         self.stop_file = self.folder / "stop"
+        self.heartbeat_file = self.folder / "heartbeat"
         self.log_path = self.folder / "supervisor.log"
         self._stop = threading.Event()
         self.status = "preparing"
@@ -44,7 +45,11 @@ class MigrationSession:
 
     def request_stop(self):
         self._stop.set()
-        self.stop_file.touch(exist_ok=True)
+        try:
+            self.stop_file.touch(exist_ok=True)
+        except OSError:
+            # Stopping heartbeat still makes the worker terminate cooperatively.
+            self.status = "stop requested; waiting for heartbeat expiry"
 
     def _run(self):
         reserved = False
@@ -58,13 +63,24 @@ class MigrationSession:
                         break
                     command = [sys.executable, "-X", "utf8", "-m",
                                "tools.rust_migration_nightly", "--continuous",
-                               "--model", self.model, "--stop-file", str(self.stop_file)]
+                               "--model", self.model, "--stop-file", str(self.stop_file),
+                               "--heartbeat-file", str(self.heartbeat_file)]
                     with self.log_path.open("ab", buffering=0) as log:
+                        self.heartbeat_file.touch(exist_ok=True)
                         self.status = "running"
                         child = subprocess.Popen(command, cwd=self.checkout, stdin=subprocess.DEVNULL,
                                                  stdout=log, stderr=subprocess.STDOUT,
                                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                        code = child.wait()
+                        while True:
+                            try:
+                                code = child.wait(timeout=5)
+                                break
+                            except subprocess.TimeoutExpired:
+                                if not self._stop.is_set():
+                                    try:
+                                        self.heartbeat_file.touch(exist_ok=True)
+                                    except OSError:
+                                        self.status = "heartbeat unavailable; waiting for worker exit"
                     if not self._stop.is_set():
                         self.status = f"worker exited ({code}); retrying in 30s"
                 except Exception as exc:

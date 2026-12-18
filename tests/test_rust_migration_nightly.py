@@ -45,3 +45,31 @@ class NightlyMigrationTests(unittest.TestCase):
             nightly.draft_with_retry(local, item, Path(tmp), "source", time.monotonic() + 30, lambda: None)
         self.assertEqual(item["ai_status"], "failed")
         self.assertEqual(len(item["ai_attempts"]), nightly.MAX_ATTEMPTS)
+
+
+    def test_resumed_attempts_do_not_reuse_completed_attempt_numbers(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from unittest.mock import Mock
+        local = Mock()
+        local.draft.return_value = ("fn candidate() {}", "stop")
+        item = {"path": "fixture.py", "function": "f",
+                "ai_attempts": [{"number": 1, "state": "running"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            nightly.draft_with_retry(local, item, Path(tmp), "source", time.monotonic() + 30, lambda: None)
+        self.assertEqual([x["number"] for x in item["ai_attempts"]], [1, 2])
+        self.assertEqual(item["ai_attempts"][0]["state"], "interrupted")
+
+    def test_owner_heartbeat_expiry_requests_stop(self):
+        import tempfile
+        import os
+        import time
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            beat = Path(tmp) / "heartbeat"
+            beat.touch()
+            with patch.object(nightly, "_STOP_FILE", None), patch.object(nightly, "_HEARTBEAT_FILE", beat):
+                self.assertFalse(nightly.stopped())
+                os.utime(beat, (time.time() - 60, time.time() - 60))
+                self.assertTrue(nightly.stopped())

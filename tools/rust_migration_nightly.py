@@ -37,16 +37,29 @@ MODULES = (
     "blackchpok_ide/tool_lazy.py",
     "blackchpok_ide/model_profile.py",
     "blackchpok_ide/pcmm/budget.py",
+    "blackchpok_ide/pcmm/retrieval.py",
+    "blackchpok_ide/workspace_geometry.py",
+    "blackchpok_ide/context_policy.py",
+    "blackchpok_ide/language.py",
+    "blackchpok_ide/layout_profiles.py",
 )
 MAX_SNIPPET = 12000
 MAX_DRAFT = 100000
 DEFAULT_MODEL = "qwen2.5-coder-14b-instruct-q4_k_m"
 MAX_ATTEMPTS = 3
 _STOP_FILE = None
+_HEARTBEAT_FILE = None
 
 
 def stopped():
-    return _STOP_FILE is not None and _STOP_FILE.exists()
+    if _STOP_FILE is not None and _STOP_FILE.exists():
+        return True
+    if _HEARTBEAT_FILE is not None:
+        try:
+            return time.time() - _HEARTBEAT_FILE.stat().st_mtime > 45
+        except OSError:
+            return True
+    return False
 LOAD_TIMEOUT = 240
 DRAFT_TIMEOUT = 660
 
@@ -257,7 +270,10 @@ class WatchedDrafts:
 def draft_with_retry(local, item, folder, snippet, deadline, checkpoint):
     """Save each attempt, recover automatically and skip exhausted tasks."""
     attempts = item.setdefault("ai_attempts", [])
-    for number in range(1, MAX_ATTEMPTS + 1):
+    for attempt in attempts:
+        if attempt.get("state") == "running":
+            attempt["state"] = "interrupted"
+    for number in range(len(attempts) + 1, MAX_ATTEMPTS + 1):
         if stopped() or time.monotonic() >= deadline:
             break
         item["ai_status"] = "running"
@@ -309,11 +325,26 @@ def run_pass(args, rev, deadline):
     base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "BlackChpokMigration"
     base.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    out = Path(tempfile.mkdtemp(prefix=f"{stamp}-{rev[:8]}-", dir=base))
+    if args.stop_file and args.continuous:
+        out = args.stop_file.resolve().parent / "revisions" / rev
+        out.mkdir(parents=True, exist_ok=True)
+    else:
+        out = Path(tempfile.mkdtemp(prefix=f"{stamp}-{rev[:8]}-", dir=base))
     report = {"revision": rev, "model": None if args.no_ai else args.model,
               "interactive": False, "max_attempts": MAX_ATTEMPTS, "watchdog_seconds": DRAFT_TIMEOUT,
               "state": "running", "accepted": False, "items": [], "model_error": None}
     report_path = out / "report.json"
+    if report_path.is_file():
+        saved = json.loads(report_path.read_text(encoding="utf-8"))
+        if (saved.get("revision") != rev or saved.get("model") != report["model"]
+                or not isinstance(saved.get("items"), list)):
+            raise ValueError("migration resume identity mismatch")
+        if saved.get("state") in ("finished", "completed_with_errors"):
+            print(f"[Migration] Previously completed: {report_path}", flush=True)
+            return 0
+        report = saved
+        report["state"] = "running"
+    existing = {(x["path"], x["function"]): x for x in report["items"]}
     atomic_json(report_path, report)
     print(f"[Migration] Results: {out}", flush=True)
     local = None
@@ -329,7 +360,14 @@ def run_pass(args, rev, deadline):
                 break
             key = hashlib.sha256((path + ":" + name).encode()).hexdigest()[:12]
             folder = out / (key + "-" + name)
-            folder.mkdir()
+            folder.mkdir(exist_ok=True)
+            old = existing.get((path, name))
+            if old is not None:
+                if old.get("source_sha256") != hashlib.sha256(raw).hexdigest() or old.get("folder") != folder.name:
+                    raise ValueError("migration resume candidate identity mismatch")
+                if old.get("status") != "compiled_candidate" and old.get("ai_status") not in ("review_only", "failed"):
+                    pending.append((old, folder, snippet))
+                continue
             (folder / "source.py.txt").write_text(snippet, encoding="utf-8")
             item = {"path": path, "function": name, "folder": folder.name,
                     "source_sha256": hashlib.sha256(raw).hexdigest(),
@@ -358,6 +396,11 @@ def run_pass(args, rev, deadline):
                                  lambda: atomic_json(report_path, report))
                 print(f"[Migration] AI {item['function']} -> {item['ai_status']}", flush=True)
         report["state"] = "interrupted" if stopped() else ("time_budget_reached" if time.monotonic() >= deadline else "finished")
+        if report["state"] == "finished" and any(
+                item.get("ai_status") == "failed" or
+                (item["status"] != "compiled_candidate" and item.get("ai_status") != "review_only")
+                for item in report["items"]):
+            report["state"] = "completed_with_errors"
     except KeyboardInterrupt:
         report["state"] = "interrupted"
     except Exception as exc:
@@ -374,21 +417,23 @@ def run_pass(args, rev, deadline):
           f"{sum(x['status'] == 'compiled_candidate' for x in report['items'])}; "
           f"AI drafts: {sum(x.get('ai_status') == 'review_only' for x in report['items'])}; "
           f"report: {report_path}", flush=True)
-    return 0 if report["state"] in ("finished", "time_budget_reached", "interrupted") else 1
+    return 0 if report["state"] in ("finished", "completed_with_errors", "time_budget_reached", "interrupted") else 1
 
 
 def main(argv=None):
-    global _STOP_FILE
+    global _STOP_FILE, _HEARTBEAT_FILE
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hours", type=float, default=8)
     parser.add_argument("--continuous", action="store_true", help="no time limit; wait for new local revisions")
     parser.add_argument("--stop-file", type=Path)
+    parser.add_argument("--heartbeat-file", type=Path)
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--no-ai", action="store_true")
     args = parser.parse_args(argv)
     if not args.continuous and not 0 < args.hours <= 24:
         parser.error("hours must be in (0, 24]")
     _STOP_FILE = args.stop_file.resolve() if args.stop_file else None
+    _HEARTBEAT_FILE = args.heartbeat_file.resolve() if args.heartbeat_file else None
     os.chdir(ROOT)
     keep_awake()
     deadline = float("inf") if args.continuous else time.monotonic() + args.hours * 3600
