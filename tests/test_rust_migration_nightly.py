@@ -10,6 +10,37 @@ from tools import rust_migration_nightly as nightly
 
 
 class NightlyMigrationTests(unittest.TestCase):
+    def test_small_gpu_context_recovers_before_drafting(self):
+        from blackchpok_ide.native import bridge
+        worker = nightly.LocalDrafts("local")
+        with patch.object(bridge, "runtime") as runtime, patch.object(bridge, "load") as load, \
+                patch.object(bridge, "unload") as unload, patch.object(nightly.time, "sleep") as sleep:
+            runtime.return_value.engine.lib.supports_gpu_offload = True
+            load.side_effect = [{"context_actual": size, "gpu_layers": -1} for size in (512, 8192)]
+            worker.start()
+            unload.assert_called_once()
+            sleep.assert_called_once_with(5)
+            load.assert_called_with("local", ctx=8192, gpu_layers=-1)
+            runtime.return_value.engine.lib.supports_gpu_offload = False
+            with self.assertRaisesRegex(RuntimeError, "GPU offload"):
+                worker.start()
+            self.assertEqual(load.call_count, 2)
+
+    def test_exhausted_draft_does_not_block_next_function(self):
+        tasks = [("fixture.py", b"x", name, "source") for name in ("bad", "good")]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(nightly.os.environ, {"LOCALAPPDATA": tmp}), \
+                patch.object(nightly, "discover", return_value=tasks), \
+                patch.object(nightly, "generate", side_effect=ValueError), \
+                patch.object(nightly, "WatchedDrafts") as factory:
+            args = SimpleNamespace(continuous=True, no_ai=False, model="local", stop_file=None)
+            factory.return_value.draft.side_effect = [TimeoutError()] * 3 + [("draft", "stop")]
+            rev = "a" * 40
+            self.assertEqual(nightly.run_pass(args, rev, float("inf")), 0)
+            path = nightly.progress_root(args) / rev / "report.json"
+            report = json.loads(path.read_text(encoding="utf8"))
+            self.assertEqual([i["ai_status"] for i in report["items"]], ["failed", "review_only"])
+            self.assertEqual(report["state"], "completed_with_errors")
+
     def test_cli_fallback_never_substitutes_explicit_model(self):
         fallback = "Qwen2.5-14B-Instruct-Q4_K_M"
         entry = SimpleNamespace(complete=True, error="", is_projector=False, is_embedding=False)

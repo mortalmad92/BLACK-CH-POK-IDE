@@ -2831,6 +2831,11 @@ class BlackChpokIDE(tk.Tk):
         #
         # Якщо автозапуск вимкнено або моделі немає, ``_after_auto_setup``
         # усе одно викличе ``_load_mcp_async``: MCP не має чекати вічно.
+        if getattr(self, "_overnight_migration", False):
+            # The supervisor alone owns the GPU. Do not start chat setup,
+            # MCP, unrelated queued tasks or onboarding dialogs in this run.
+            self.after(500, self.start_rust_migration)
+            return
         self.after(400, self._auto_setup_in_background)
         self.after(2600, self._load_mcp_if_not_started)
         self._queue_pump()
@@ -12442,9 +12447,10 @@ class BlackChpokIDE(tk.Tk):
             LOG.debug("Вікно вже знищене до destroy()")
 
 
-def launch(settings: Settings) -> int:
+def launch(settings: Settings, *, overnight_migration: bool = False) -> int:
     """Запустити застосунок і повернути код виходу."""
     app = BlackChpokIDE(settings)
+    app._overnight_migration = overnight_migration
     import os as _os_aud
     if _os_aud.environ.get("BLACKCHPOK_AUDIT_LIMIT") is not None:
         from . import in_app_audit as _ia
@@ -12452,7 +12458,7 @@ def launch(settings: Settings) -> int:
     from .chain_supervisor import ChainSupervisor
     disabled=(_os_aud.environ.get("BLACKCHPOK_NO_SAVE","").strip().lower() in {"1","true","yes"}
               or _os_aud.environ.get("BLACKCHPOK_AUDIT_LIMIT") is not None)
-    supervisor=None if disabled else ChainSupervisor()
+    supervisor=None if disabled or overnight_migration else ChainSupervisor()
     app._chain_supervisor=supervisor
     if supervisor is not None:
         supervisor.start()

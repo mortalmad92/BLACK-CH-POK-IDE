@@ -15,7 +15,7 @@ from .config import APP_NAME, APP_VERSION, Settings, setup_logging
 __all__ = ["APP_NAME", "APP_VERSION", "Settings", "setup_logging", "run"]
 
 
-def run(workspace: str = "") -> int:
+def run(workspace: str = "", *, overnight_migration: bool = False) -> int:
     """Запустити IDE. Використовується з main.py і з .exe.
 
     Другий запуск не піднімає другий рушій: файл-замок
@@ -73,6 +73,8 @@ def run(workspace: str = "") -> int:
             from .self_diagnostics import start_background_diagnostics
             diagnostics = start_background_diagnostics(lock.profile_directory / "diagnostic_report.log")
             resources.callback(diagnostics.cancel_publication)
+        if overnight_migration:
+            return launch(settings, overnight_migration=True)
         return launch(settings)
     finally:
         try:

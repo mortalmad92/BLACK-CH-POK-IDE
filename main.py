@@ -288,7 +288,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="store_true", help="Показати версію")
     parser.add_argument("--rust-point-edit", metavar="SHA256",
                         help="Developer opt-in: use the trusted local Rust Point Edit release build")
+    parser.add_argument("--overnight-migration", action="store_true",
+                        help="Start supervised local GPU Rust staging after IDE startup")
     args = parser.parse_args(argv)
+    if args.overnight_migration and (not args.rust_point_edit or args.workspace):
+        parser.error("Overnight migration requires a trusted developer build without a workspace argument")
     if args.rust_point_edit is not None and (args.version or args.selftest or args.audit_tools is not None):
         parser.error("--rust-point-edit is only for a normal developer IDE session")
 
@@ -349,6 +353,8 @@ def main(argv: list[str] | None = None) -> int:
         if folder == _ide_dir or _ide_dir in folder.parents:
             parser.error("Choose a project outside the IDE installation directory.")
         _ws_arg = str(folder)
+    if args.overnight_migration:
+        return run(_ws_arg, overnight_migration=True)
     return run(_ws_arg)
 
 

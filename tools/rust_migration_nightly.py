@@ -153,14 +153,21 @@ class LocalDrafts:
     def start(self):
         from blackchpok_ide.native import bridge
         self.bridge = bridge
-        if getattr(self, "formula_mode", False):
-            if not bridge.runtime().engine.lib.supports_gpu_offload:
-                raise RuntimeError("GPU offload required for self-migration")
-            info = bridge.load(self.model, ctx=2048, gpu_layers=-1)
+        if not bridge.runtime().engine.lib.supports_gpu_offload:
+            raise RuntimeError("GPU offload required for self-migration")
+        ctx = 2048 if getattr(self, "formula_mode", False) else 8192
+        # VRAM can still be returning from the previous owner. A successful
+        # load with a 512-token fallback is not a usable migration context.
+        for delay in (0, 5, 10):
+            if delay:
+                time.sleep(delay)
+            info = bridge.load(self.model, ctx=ctx, gpu_layers=-1)
             if not info.get("gpu_layers"):
                 raise RuntimeError("GPU layers unavailable for self-migration")
-        else:
-            bridge.load(self.model, ctx=8192)
+            if info.get("context_actual", 0) >= ctx:
+                return
+            bridge.unload()
+        raise RuntimeError("GPU context too small for migration")
 
     def draft(self, path, name, snippet, deadline):
         prompt = (
@@ -558,7 +565,12 @@ def main(argv=None):
     keep_awake()
     deadline = float("inf") if args.continuous else time.monotonic() + args.hours * 3600
     if args.self_migrate:
-        return migrate_formulas(args.model, deadline)
+        from blackchpok_ide.lockfile import Lock
+        with Lock() as held:
+            if not held:
+                print("[Migration] IDE is already running or unavailable.", flush=True)
+                return 2
+            return migrate_formulas(args.model, deadline)
     previous = ""
     try:
         while not stopped() and time.monotonic() < deadline:
