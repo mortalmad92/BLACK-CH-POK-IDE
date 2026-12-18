@@ -8,8 +8,9 @@ unchanged. No package download or extension import occurs at normal startup.
 Pinned direct build dependencies: PyO3 0.30.1 and Maturin 1.16.0.
 Upstream licenses: PyO3 and Maturin are MIT/Apache-2.0 dual-licensed; verify
 the exact versions and all transitive dependencies and retain required notices.
-The optional workspace's transitive Cargo.lock still needs to be generated and
-reviewed; do not distribute or enable a wheel before that and real tests.
+The optional workspace now has a Cargo-generated candidate Cargo.lock captured
+from the successful Linux build in Actions run 50296146538. Independent
+license/security review and real tests are still required before distribution.
 
 With the reviewed dependencies and lock available, in an isolated development
 environment at the repo root, build with a trusted Maturin installation:
@@ -32,9 +33,9 @@ formula extensions. It is a candidate, not evidence of integrated migration.
 ## Native CI candidate
 
 The separate Rust PyO3 bridge candidate workflow builds wheels on Windows, Linux
-and macOS. While the lock is absent it resolves a candidate lock in the disposable
-CI runner, prints it and retains it as a review artifact. A checked-in lock is
-used unchanged when available. The build itself uses locked offline Cargo after
+and macOS. The checked-in Cargo.lock is required and used unchanged; the lock is retained
+as a review artifact. The test locates the actual installed extension from wheel
+metadata, not the generated Python package's __init__.py. The build itself uses locked offline Cargo after
 fetching dependencies. Maturin is version-pinned but the CI bootstrap is not yet
 a reviewed hash-pinned package bundle. CI installs only its own wheel locally
 and exercises the same explicit hash-bound Python adapter and differential
