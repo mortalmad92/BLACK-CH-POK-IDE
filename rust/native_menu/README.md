@@ -4,6 +4,10 @@ Build the isolated candidate with `cargo build --release --locked --manifest-pat
 
 The desktop uses dedicated stdin/stdout pipes. Frames have a one-byte type and little-endian u32 payload size capped at 256 KiB. Menus carry a revision and the existing BCMENU2 snapshot. Only the host maps selections to callbacks. Background threads transfer bytes and the UI loops own their widgets. This is a trusted local renderer with access to bounded private editor, terminal and chat data. Do not log or upload these frames. This developer mode still requires Tk.
 
+## Target architecture — Rust full-stack migration
+
+Owner decision (2026-12-18): the existing BCUI1 desktop is a compatibility renderer, not the final architecture. Future work migrates complete functional slices directly to Rust, including their UI, service logic, state/persistence and tests. Do not extend Python IPC solely to port a panel's appearance. Reuse shared native services rather than duplicating functionality. The existing host and its tests remain available until each replacement has verified parity, authorization, recovery and standalone execution without Python/Tk. No unimplemented control or mock snapshot counts as migrated. English is primary/default; Ukrainian is secondary. Cross-platform and release acceptance remain mandatory.
+
 ## Python to Rust coverage
 
 The initial order follows the Python activity rail, file pane, conversation and editor. Drag a heading onto another panel to swap them or right-click its grip to choose a destination. Drag splitters and the composer handle to resize. Toolbar icons restore hidden panels. Layout restores the default arrangement. Panel order, visibility and dimensions are stored in the existing profile. Tab order lasts for the session. The UA and EN flags use the host language preference.
