@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T09:38:54Z",
-  "last_code_sha": "a72b3abaabda80f595b6e5bedf631883f1c03dd0",
+  "updated_at": "2026-12-18T18:41:59Z",
+  "last_code_sha": "d13a7a66ae84fd097924935fdf0b34ddfc44bc65",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5645,6 +5645,48 @@
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a72b3abaabda80f595b6e5bedf631883f1c03dd0",
       "summary": "Shared DreamApiPool opt-in anonymous AI Horde reviewer for migration and audit only. 246 local tests passed. Direct fixed synthetic review passed once, subsequent pool admission timed out. No confirmed new active route, no source sharing. Exact CI pending."
+    },
+    {
+      "id": "native-desktop-491fb1a",
+      "kind": "implementation",
+      "subject_sha": "491fb1a5569169dc00bcfa8c2bfc943a5a7e63d9",
+      "subject_tree_sha": "2f7983e8656e5fa498aae1750c8d27556ad18e7a",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows, eframe 0.33.3 Glow, Python 3.12",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-18T18:40:20Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/491fb1a5569169dc00bcfa8c2bfc943a5a7e63d9",
+      "summary": "Opt-in Rust desktop and host adapter on STABLE. 5 Rust, 5 native menu Python and 22 config tests passed locally. Windows shell and model startup, palette, Black theme and persistence observed. Launch to window 3356 ms, Rust initial state 228 ms, 2 s forced egui updates 180.3/s, idle process working set 88170496 bytes and dedicated GPU allocation 23572480 bytes. No CPU time increment observed in 3313 ms. Single observations only. CI 50362896626 failed in Python tests due to a GUI image dependency. Host dialogs, full functionality, platform parity and distribution review pending."
+    },
+    {
+      "id": "native-ui-tests-ab40949",
+      "kind": "implementation",
+      "subject_sha": "ab409490ec4bfeafaa5899fb84c02a16fb547f5e",
+      "subject_tree_sha": "0f0f15e8176a1184a5ee735259c5d70928e5c766",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows, eframe 0.33.3 Glow, Python 3.12",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-18T18:41:59Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50363181567",
+      "summary": "Protocol tests isolated from optional Pillow imports after Linux and Windows CI failure. 5 host and 6 catalog tests passed locally with python -S. Windows and Linux advanced past host tests on retry. Build and macOS pending. Observed automatic Black and Ukrainian selection on restart with local model online. Desktop code remains 491fb1a. Intervening non-UI d13a7a6 brought in via fast-forward without independent acceptance."
     }
   ],
   "requirements": [
@@ -7601,7 +7643,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify AI Horde admission and second independent synthetic review after timeout backoff. Show per-model completed work separately from provider totals. Verify fresh supervisor on current HEAD, sustained recovery across provider quotas, real local and cloud speed display, multi-module parity and caller acceptance. Validate shared pool and stream protections in ordinary agent and queue paths. Current implementation remains Rust Migration only: validate independent model reservations and reuse of idle models without waiting for slow siblings; no artificial fixed model-count ceilings. Preserve this design for the future shared subagent phase after migration acceptance.",
+      "next_action": "Native UI owner priority: verify real chat generation, stop and tool approval with a disposable local profile, reconcile editor recovery and finish host-backed panels listed in rust/native_menu/README.md. Keep Tk fallback, no default switch or migration credit. Verify AI Horde admission and second independent synthetic review after timeout backoff. Show per-model completed work separately from provider totals. Verify fresh supervisor on current HEAD, sustained recovery across provider quotas, real local and cloud speed display, multi-module parity and caller acceptance. Validate shared pool and stream protections in ordinary agent and queue paths. Current implementation remains Rust Migration only: validate independent model reservations and reuse of idle models without waiting for slow siblings; no artificial fixed model-count ceilings. Preserve this design for the future shared subagent phase after migration acceptance.",
       "blocker": "24h fault soak and full automatic integration remain open. Synthetic-only anonymous access. Guardian policy block on one restored draft, no isolation outage. No new migration credit.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
@@ -7645,7 +7687,9 @@
         "ci-guardian-1e4dbc8",
         "discovery-b0a3967",
         "migration-stream-22bbe41",
-        "horde-a72b3ab"
+        "horde-a72b3ab",
+        "native-desktop-491fb1a",
+        "native-ui-tests-ab40949"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -8043,7 +8087,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "a72b3abaabda80f595b6e5bedf631883f1c03dd0",
+    "expected_ref": "ab409490ec4bfeafaa5899fb84c02a16fb547f5e",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
