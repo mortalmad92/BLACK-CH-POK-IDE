@@ -263,6 +263,21 @@ class MigrationModels(tk.Frame):
                 bits.append(i18n.tr("rust.model." + row["probe"]))
             if "translation_responses" in row:
                 bits.append(i18n.tr("rust.model.translation_count", count=row["translation_responses"]))
+            if "health_known" in row:
+                bits.append(i18n.tr("rust.model.health_counts",
+                    known=row.get("health_known", 0), unreliable=row.get("health_unreliable", 0),
+                    quarantined=row.get("health_quarantined", 0),
+                    recoverable=row.get("health_recoverable", 0), recovered=row.get("health_recovered", 0)))
+                bits.append(i18n.tr("rust.model.health_failures",
+                    failed=row.get("health_failures", 0), empty=row.get("health_empty", 0),
+                    incomplete=row.get("health_incomplete", 0), unavailable=row.get("health_unavailable", 0)))
+                if row.get("health_model"):
+                    bits.append(i18n.tr("rust.model.health_model",
+                        model=row["health_model"], failed=row.get("health_model_failures", 0),
+                        successes=row.get("health_model_successes", 0), streak=row.get("health_streak", 0)))
+                retry = max(0, int(row.get("health_retry_seconds", 0) - max(0, now-row.get("health_time", now))))
+                if retry:
+                    bits.append(i18n.tr("rust.model.health_retry", model=row.get("health_model", ""), seconds=retry))
             if route == "discovery":
                 bits.append(i18n.tr("rust.model.discovery_counts", scans=row.get("catalog_scans", 0),
                                     apis=row.get("eligible_models", 0), candidates=row.get("candidates", 0)))

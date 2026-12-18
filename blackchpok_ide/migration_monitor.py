@@ -18,8 +18,13 @@ PHASES = frozenset({
     "worker_terminate", "worker_exited", "candidate_triaged", "review_response",
     "review_failed", "discovery_candidate", "point_repair_applied",
     "point_repair_requested", "point_repair_skipped", "point_repair_rejected",
-    "request_cancelled", "peer_skipped",
+    "request_cancelled", "peer_skipped", "model_health",
 })
+HEALTH_FIELDS = ("health_known", "health_unreliable", "health_quarantined", "health_recoverable",
+                 "health_failures", "health_empty", "health_incomplete",
+                 "health_unavailable", "health_successes", "health_recovered",
+                 "health_streak", "health_model_failures", "health_model_successes",
+                 "health_retry_seconds")
 MAX_READ = 128 * 1024
 MAX_LINE = 16 * 1024
 MAX_ACTIVITY = 40
@@ -46,6 +51,10 @@ def activity_text(events, empty="No events yet"):
         for key in ("chars", "fragments", "completion_tokens", "tokens_per_second", "seconds", "elapsed_seconds", "attempt", "eligible_models", "candidates"):
             if key in event:
                 bits.append(f"{key}: {event[key]}")
+        if event["phase"] == "model_health":
+            for key in HEALTH_FIELDS:
+                if key in event:
+                    bits.append(f"{key}: {event[key]}")
         if event.get("findings"):
             bits.append("findings: " + ", ".join(event["findings"]))
         if "selected" in event:
@@ -95,7 +104,14 @@ class MigrationMonitor:
             row["catalog_scans"] = int(count) if count is not None else previous + 1
             if row["catalog_scans"] > previous:
                 row["last_catalog"] = stamp
-        if phase == "candidate_triaged":
+        if phase == "model_health":
+            row["health_model"] = safe_label(data.get("health_model"))
+            row["health_time"] = stamp
+            for key in HEALTH_FIELDS:
+                value = number(data, key)
+                if value is not None:
+                    row[key] = value
+        elif phase == "candidate_triaged":
             if data.get("selected") is True:
                 row["selected"] += 1
             defects = data.get("findings")
@@ -142,6 +158,11 @@ class MigrationMonitor:
             value = number(data, key)
             if value is not None:
                 activity[key] = value
+        if phase == "model_health":
+            activity["model"] = row["health_model"]
+            for key in HEALTH_FIELDS:
+                if key in row:
+                    activity[key] = row[key]
         if phase == "candidate_triaged":
             activity["findings"] = tuple(row.get("findings", []))
             activity["selected"] = data.get("selected") is True
@@ -157,7 +178,7 @@ class MigrationMonitor:
             history[-1] = activity
         else:
             history.append(activity)
-        if phase not in ("generation_progress", "watchdog_wait", "catalog_received", "model_selected"):
+        if phase not in ("generation_progress", "watchdog_wait", "catalog_received", "model_selected", "model_health"):
             self.recent.append({"route": route, "phase": phase, "time": stamp,
                                 "reason": safe_label(data.get("reason", "")) if data.get("reason") else "",
                                 "findings": list(row.get("findings", [])) if phase == "candidate_triaged" else []})

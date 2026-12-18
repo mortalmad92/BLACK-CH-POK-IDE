@@ -1404,7 +1404,11 @@ def _run_pass(args, rev, deadline):
                             return not stopped() and time.time() - gate.stat().st_mtime < 20
                         except OSError:
                             return False
-                    mesh = CloudMigrationMesh(ROOT, Settings.load().cloud, enabled)
+                    if not hasattr(args, "_mesh_health_state"):
+                        from threading import RLock
+                        args._mesh_health_state = ({}, {}, RLock())
+                    mesh = CloudMigrationMesh(ROOT, Settings.load().cloud, enabled,
+                                              health_state=args._mesh_health_state)
                     if not getattr(args, "_mesh_probed", False):
                         mesh.probe_all(lambda: stopped() or time.monotonic() >= deadline)
                         args._mesh_probed = True

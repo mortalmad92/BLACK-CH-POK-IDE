@@ -593,3 +593,89 @@ class AutomaticFreeProviderAdmissionTests(unittest.TestCase):
         self.assertNotIn(row[0], pool.providers)
         self.assertIn(row[0], pool.pending_providers)
         self.assertGreater(pool.admission_retry[row], 10)
+
+
+class AdaptiveCloudHealthTests(unittest.TestCase):
+    def mesh(self):
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh
+        mesh = CloudMigrationMesh.__new__(CloudMigrationMesh)
+        mesh.model_health = {}
+        mesh.cooldown = {}
+        mesh.health_lock = threading.RLock()
+        return mesh
+
+    def test_quarantine_backoff_recovery_and_retained_counts(self):
+        from unittest.mock import patch
+        mesh = self.mesh()
+        with patch("blackchpok_ide.migration_mesh.time.monotonic", return_value=100):
+            mesh._peer_failure("kilo", "bad:free", ValueError("Empty peer text"))
+            self.assertEqual(mesh._choose_model("kilo", ["bad:free", "good:free"]), "good:free")
+            self.assertEqual(mesh.model_health["kilo"]["bad:free"]["retry"], 160)
+        with patch("blackchpok_ide.migration_mesh.time.monotonic", return_value=160):
+            self.assertEqual(mesh._choose_model("kilo", ["bad:free", "good:free"]), "bad:free")
+            mesh._peer_failure("kilo", "bad:free", ValueError("Incomplete peer draft"))
+            self.assertEqual(mesh.model_health["kilo"]["bad:free"]["retry"], 280)
+        with patch("blackchpok_ide.migration_mesh.time.monotonic", return_value=280):
+            mesh._peer_success("kilo", "bad:free", 3)
+            state = mesh.model_health["kilo"]["bad:free"]
+            self.assertEqual((state["empty"], state["incomplete"], state["failures"]), (1, 1, 2))
+            self.assertEqual((state["retry"], state["streak"], state["recovered"]), (0, 0, 1))
+
+    def test_quota_applies_to_provider_not_model(self):
+        from blackchpok_ide.web_ai import DreamApiError
+        from unittest.mock import patch
+        mesh = self.mesh()
+        with patch("blackchpok_ide.migration_mesh.time.monotonic", return_value=100):
+            error = DreamApiError("HTTP 429", 120)
+            mesh._peer_failure("kilo", "model:free", error)
+            mesh._provider_failure("kilo", error)
+            self.assertEqual(mesh.model_health, {})
+            self.assertEqual(mesh.cooldown["kilo"], 220)
+            mesh._provider_failure("blockrun", ValueError("Empty peer text"))
+            self.assertEqual(mesh.cooldown["blockrun"], 100)
+
+    def test_weighted_rotation_preserves_exploration(self):
+        from unittest.mock import patch
+        mesh = self.mesh()
+        mesh.model_health["kilo"] = {"good:free": {"successes": 8, "seconds": 1},
+                                     "other:free": {"failures": 3, "seconds": 20}}
+        with patch("blackchpok_ide.migration_mesh.random.choices", return_value=["other:free"]) as pick:
+            self.assertEqual(mesh._choose_model("kilo", ["good:free", "other:free"]), "other:free")
+            weights = pick.call_args.kwargs["weights"]
+            self.assertGreater(weights[0], weights[1])
+            self.assertGreater(weights[1], 0)
+
+    def test_health_event_does_not_replace_active_request_state(self):
+        import datetime
+        from blackchpok_ide.migration_monitor import MigrationMonitor
+        monitor = MigrationMonitor(Path("unused"))
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S%z")
+        monitor.ingest(dict(time=stamp, provider="kilo", phase="request_started"))
+        monitor.ingest(dict(time=stamp, provider="kilo", phase="model_health",
+                            health_model="bad:free", health_quarantined=1, health_empty=3,
+                            health_unreliable=1, health_model_failures=3))
+        row = monitor.rows["kilo"]
+        self.assertEqual(row["phase"], "request_started")
+        self.assertEqual(row["health_empty"], 3)
+        self.assertEqual(row["health_quarantined"], 1)
+        self.assertEqual(row["health_unreliable"], 1)
+        self.assertEqual(row["health_model_failures"], 3)
+
+
+class RandomReviewerRotationTests(unittest.TestCase):
+    def test_unavailable_reviewer_is_excluded_then_eligible_again(self):
+        from blackchpok_ide.autonomous_migration import MigrationSession
+        health = {"Gemini": {"failures": 2, "retry": 120}}
+        self.assertEqual(MigrationSession._review_routes(health, None, 100), ["Free AI"])
+        self.assertEqual(set(MigrationSession._review_routes(health, "Free AI", 120)),
+                         {"Free AI", "Gemini"})
+
+    def test_previous_reviewer_has_lower_weight(self):
+        from unittest.mock import patch
+        from blackchpok_ide.autonomous_migration import MigrationSession
+        with patch("blackchpok_ide.autonomous_migration.random.choices",
+                   side_effect=[["Gemini"], ["Free AI"]]) as pick:
+            self.assertEqual(MigrationSession._review_routes({}, "Free AI", 100),
+                             ["Gemini", "Free AI"])
+            weights = pick.call_args_list[0].kwargs["weights"]
+            self.assertLess(weights[0], weights[1])

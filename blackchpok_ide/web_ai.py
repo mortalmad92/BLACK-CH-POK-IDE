@@ -605,6 +605,7 @@ class DreamApiPool:
         self.providers = {row[0]: row for row in DREAM_API_SEEDS}
         self.health = {}
         self.consult_metrics = {}
+        self.review_model_health = {}
         self.consult_cursor = 0
         self.candidates = ()
         self.discovery_scans = 0
@@ -861,8 +862,13 @@ class DreamApiPool:
             messages = [{"role": "user", "content": question}]
         rows = list(self.providers.values())
         self.consult_cursor += 1
+        # Reviewer calls are independent consultations; randomize only the
+        # admitted free routes, never the credential destination.
+        if task == "rust_review" and not file_mode:
+            import random
+            random.shuffle(rows)
         # Explore occasionally, otherwise prefer measured end-to-end speed.
-        if self.consult_cursor % 4 == 1 and rows:
+        elif self.consult_cursor % 4 == 1 and rows:
             offset = (self.consult_cursor // 4) % len(rows)
             rows = rows[offset:] + rows[:offset]
         else:
@@ -876,11 +882,29 @@ class DreamApiPool:
             endpoint = "https://" + host + base
             start = self.clock()
             progress({"phase": "active", "endpoint": endpoint, "model": ""})
+            model = None
+            review = task == "rust_review" and not file_mode
             try:
                 models = self._models(row, should_stop)
                 if not models:
                     raise DreamApiError("No free models")
-                model = models[self.consult_cursor % len(models)]
+                if review:
+                    health = self.review_model_health.setdefault(key, {})
+                    # Keep the history bounded by the current catalog.
+                    for name in tuple(health):
+                        if name not in models:
+                            health.pop(name, None)
+                    eligible = [name for name in models if self.clock() >= health.get(name, {}).get("retry", 0)]
+                    if not eligible:
+                        continue
+                    recovered = [name for name in eligible if health.get(name, {}).get("retry", 0)]
+                    model = (min(recovered, key=lambda name: health[name]["retry"]) if recovered
+                             else random.choices(eligible, weights=[
+                                 (health.get(name, {}).get("successes", 0)+1) /
+                                 (health.get(name, {}).get("failures", 0)+health.get(name, {}).get("successes", 0)+2)
+                                 for name in eligible], k=1)[0])
+                else:
+                    model = models[self.consult_cursor % len(models)]
                 progress({"phase": "active", "endpoint": endpoint, "model": model})
                 sent = self.clock()
                 data = self._get(host, base + "/chat/completions", {
@@ -894,6 +918,13 @@ class DreamApiPool:
                         or message.get("function_call") or type(answer) is not str
                         or len(answer) > 12000 or external_reference_findings(answer)):
                     raise DreamApiError("Guardian rejected consultation")
+                if review:
+                    from .autonomous_migration import review_order
+                    if data["choices"][0].get("finish_reason") != "stop":
+                        raise ValueError("Incomplete peer draft")
+                    review_order(answer)
+                    state = health.setdefault(model, {})
+                    state.update(streak=0, retry=0, successes=state.get("successes", 0)+1)
                 if file_mode and (data["choices"][0].get("finish_reason") in ("length", "content_filter")
                                   or external_file_findings(answer)):
                     raise DreamApiError("Guardian rejected generated source")
@@ -920,6 +951,14 @@ class DreamApiPool:
             except Exception as exc:
                 if should_stop():
                     break
+                if review and model is not None and str(exc) not in ("HTTP 401", "HTTP 403", "HTTP 429"):
+                    state = self.review_model_health.setdefault(key, {}).setdefault(model, {})
+                    streak = state.get("streak", 0)+1
+                    state.update(streak=streak, failures=state.get("failures", 0)+1,
+                                 retry=self.clock()+max(min(1800, 60*2**min(5, streak-1)),
+                                                        getattr(exc, "retry_after", 0)))
+                    if isinstance(exc, ValueError) and not isinstance(exc, DreamApiError):
+                        continue
                 self._failed(key, exc)
         progress({"phase": "cancelled" if should_stop() else "unavailable"})
         raise DreamApiError("No usable free consultation")
@@ -986,7 +1025,7 @@ def gemini_free_catalog(key, *, should_stop=lambda: False, transport=None):
 
 def gemini_free_generate(settings, payload, *, should_stop=lambda: False, transport=None,
                          on_model=lambda model: None, timeout=75, prefer_lite=False,
-                         on_timeout=lambda model: None):
+                         on_timeout=lambda model: None, model_order=None):
     """Autonomous Gemini is always free-only. Never retry quota or auth failures."""
     from .cloud_agents import gemini_free_confirmed
     if not gemini_free_confirmed(settings):
@@ -997,6 +1036,11 @@ def gemini_free_generate(settings, payload, *, should_stop=lambda: False, transp
         raise DreamApiError("No approved Gemini Free Tier text models")
     if prefer_lite:
         models = tuple(sorted(models, key=lambda model: not model.endswith("-lite")))
+    if model_order is not None:
+        ordered = tuple(model_order(models))
+        if not ordered or len(set(ordered)) != len(ordered) or any(m not in models for m in ordered):
+            raise DreamApiError("No approved Gemini Free Tier text models")
+        models = ordered
     call = transport or _dream_http
     for model in models:
         if should_stop():

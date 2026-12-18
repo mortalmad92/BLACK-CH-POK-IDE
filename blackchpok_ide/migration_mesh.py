@@ -5,7 +5,9 @@ import hashlib
 import json
 from pathlib import Path
 import queue
+import random
 import re
+from contextlib import nullcontext
 import threading
 import time
 
@@ -79,7 +81,7 @@ class CloudMigrationMesh:
     Public-source provenance is checked before dispatch. No user files, tools,
     local runtime state, or unverified local source is sent to any provider.
     """
-    def __init__(self, root, settings, enabled, *, pool=None, transport=None):
+    def __init__(self, root, settings, enabled, *, pool=None, transport=None, health_state=None):
         manifest = json.loads((Path(root) / "docs" / "rust_public_sources.json").read_text(encoding="utf8"))
         self.manifest = manifest["blobs"]
         self.settings = settings
@@ -93,8 +95,8 @@ class CloudMigrationMesh:
         self.routes = ("Gemini", "kilo", "blockrun")
         self.rows = {row[0]: row for row in web_ai.DREAM_API_SEEDS}
         self.cursor = 0
-        self.cooldown = {}
-        self.model_health = {}
+        self.model_health, self.cooldown, self.health_lock = (
+            health_state if health_state is not None else ({}, {}, threading.RLock()))
         self.worker = None
         self.probe_threads = []
         self.last_discovery_scan = 0
@@ -109,8 +111,10 @@ class CloudMigrationMesh:
                    if key not in ("local", "discovery", "Gemini")}
         for key, row in current.items():
             if self.rows.get(key) != row:
-                self.model_health.pop(key, None)
-                self.cooldown.pop(key, None)
+                if key in self.rows:
+                    with getattr(self, "health_lock", nullcontext()):
+                        self.model_health.pop(key, None)
+                        self.cooldown.pop(key, None)
                 self.route_locks.setdefault(key, threading.Lock())
         self.rows = current
         self.routes = ("Gemini", *current)
@@ -124,35 +128,123 @@ class CloudMigrationMesh:
             for name in self.pool.candidates[:20]:
                 event("discovery", "discovery_candidate", model=safe_label(name))
 
-    def _choose_model(self, route, models, probe=False):
+    def _health_event(self, route, model):
+        health = self.model_health.get(route, {})
         now = time.monotonic()
+        state = health.get(model, {})
+        event(route, "model_health", health_model=safe_label(model),
+              health_known=len(health),
+              health_unreliable=sum(s.get("streak", 0) >= 2 for s in health.values()),
+              health_quarantined=sum(s.get("retry", 0) > now for s in health.values()),
+              health_recoverable=sum(0 < s.get("retry", 0) <= now for s in health.values()),
+              health_failures=sum(s.get("failures", 0) for s in health.values()),
+              health_empty=sum(s.get("empty", 0) for s in health.values()),
+              health_incomplete=sum(s.get("incomplete", 0) for s in health.values()),
+              health_unavailable=sum(s.get("unavailable", 0) for s in health.values()),
+              health_successes=sum(s.get("successes", 0) for s in health.values()),
+              health_recovered=sum(s.get("recovered", 0) for s in health.values()),
+              health_streak=state.get("streak", 0),
+              health_model_failures=state.get("failures", 0),
+              health_model_successes=state.get("successes", 0),
+              health_retry_seconds=max(0, int(state.get("retry", 0) - now + 0.999)))
+
+    def _choose_model(self, route, models, probe=False):
+        """Weighted exploration among free, non-quarantined catalog entries."""
+        now = time.monotonic()
+        with getattr(self, "health_lock", nullcontext()):
+            health = self.model_health.setdefault(route, {})
+            choices = [model for model in models if now >= health.get(model, {}).get("retry", 0)]
+            if not choices:
+                retry = min((health[m]["retry"] - now for m in models), default=60)
+                raise web_ai.DreamApiError("No healthy free peer models", max(1, retry))
+            # Expired quarantines get a real recovery attempt, not permanent exclusion.
+            recovering = [m for m in choices if health.get(m, {}).get("retry", 0) > 0]
+            if recovering:
+                chosen = min(recovering, key=lambda m: health[m]["retry"])
+                self._health_event(route, chosen)
+                return chosen
+            if not probe:
+                explicit = [m for m in choices if m != "kilo-auto/free"]
+                choices = explicit or choices
+                text_models = [m for m in choices if not re.search(
+                    r"(?:^|[-/])(?:vl|vision|tts|audio|image|omni)(?:[-/:]|$)", m, re.I)]
+                choices = text_models or choices
+            def weight(model):
+                state = health.get(model, {})
+                # A prior success has value, but every eligible model has a
+                # positive chance. Do not equate a short probe with code quality.
+                reliability = (state.get("successes", 0) + 1) / (
+                    state.get("successes", 0) + state.get("failures", 0) + 2)
+                speed = 1 / (1 + state.get("seconds", 15) / 30)
+                suitability = 1.0
+                if not probe:
+                    if re.search(r"(?:coder|code|devstral)", model, re.I):
+                        suitability *= 2
+                    if re.search(r"(?:^|[-/])(?:reasoning|thinking|think)(?:[-/:]|$)", model, re.I):
+                        suitability *= 0.25
+                if route == "Gemini" and getattr(self, "gemini_prefer_lite", False) and model.endswith("-lite"):
+                    suitability *= 2
+                return max(0.01, reliability * speed * suitability)
+            chosen = random.choices(choices, weights=[weight(m) for m in choices], k=1)[0]
+            self._health_event(route, chosen)
+            return chosen
+
+    def _health_entry(self, route, model):
         health = self.model_health.setdefault(route, {})
-        for model in tuple(health):
-            if model not in models:
-                del health[model]
-        choices = [m for m in models if now >= health.get(m, {}).get("retry", 0)]
-        if not choices:
-            raise web_ai.DreamApiError("No healthy free peer models")
-        if not probe:
-            explicit = [m for m in choices if m != "kilo-auto/free"]
-            choices = explicit or choices
-            text_models = [m for m in choices if not re.search(
-                r"(?:^|[-/])(?:vl|vision|tts|audio|image|omni)(?:[-/:]|$)", m, re.I)]
-            choices = text_models or choices
-            non_reasoning = [m for m in choices if not re.search(
-                r"(?:^|[-/])(?:reasoning|thinking|think)(?:[-/:]|$)", m, re.I)]
-            choices = non_reasoning or choices
-            coding = [m for m in choices if re.search(r"(?:coder|code|devstral)", m, re.I)]
-            choices = coding or choices
-        untested = [m for m in choices if not health.get(m, {}).get("ok")]
-        if (probe or self.cursor % 4 == 1) and untested:
-            return "kilo-auto/free" if "kilo-auto/free" in untested else untested[self.cursor % len(untested)]
-        return min(choices, key=lambda m: (not health.get(m, {}).get("ok", False),
-                   health.get(m, {}).get("seconds", float("inf")), m))
+        if model not in health and len(health) >= 256:
+            # Bound history even when a provider changes its catalog frequently.
+            # Prefer evicting old entries that are no longer quarantined.
+            victim = min(health, key=lambda m: (health[m].get("retry", 0) > time.monotonic(),
+                                                health[m].get("updated", 0)))
+            del health[victim]
+        return health.setdefault(model, {})
 
     def _peer_failure(self, route, model, exc):
-        self.model_health.setdefault(route, {})[model] = {
-            "ok": False, "retry": time.monotonic() + max(60, getattr(exc, "retry_after", 0))}
+        # Credentials and shared provider quotas are not a model-quality defect.
+        if isinstance(exc, web_ai.DreamApiError) and str(exc) in ("HTTP 401", "HTTP 403", "HTTP 429"):
+            return
+        reason = diagnostic_reason(exc)
+        kind = ("empty" if reason == "Empty peer text" else
+                "incomplete" if reason.startswith("Incomplete") else
+                "unavailable" if isinstance(exc, (TimeoutError, OSError, web_ai.DreamApiError)) else "invalid")
+        now = time.monotonic()
+        with getattr(self, "health_lock", nullcontext()):
+            state = self._health_entry(route, model)
+            streak = min(32, state.get("streak", 0) + 1)
+            delay = max(min(1800, 60 * 2 ** min(5, streak - 1)),
+                        getattr(exc, "retry_after", 0))
+            state.update(ok=False, streak=streak, retry=now + delay, updated=now)
+            for key in ("failures", kind):
+                state[key] = min(10000000, state.get(key, 0) + 1)
+            self._health_event(route, model)
+
+    def _peer_success(self, route, model, seconds, *, probe=False):
+        now = time.monotonic()
+        with getattr(self, "health_lock", nullcontext()):
+            state = self._health_entry(route, model)
+            if state.get("retry", 0):
+                state["recovered"] = min(10000000, state.get("recovered", 0) + 1)
+            state.update(ok=True, streak=0, retry=0, updated=now)
+            if not probe:
+                state["successes"] = min(10000000, state.get("successes", 0) + 1)
+                state["seconds"] = 0.75 * state.get("seconds", seconds) + 0.25 * seconds
+            self._health_event(route, model)
+
+    def _provider_failure(self, route, exc):
+        # A bad completion does not block other healthy models at this API.
+        # Rate-limit, authentication, and server errors apply to the route.
+        reason = diagnostic_reason(exc)
+        if reason in ("Empty peer text", "Incomplete peer draft",
+                      "Incomplete or unexpected peer draft", "Peer draft not admitted",
+                      "Peer attempted tool dispatch", "HTTP 404"):
+            delay = 0
+        elif reason == "network timeout":
+            delay = 15
+        else:
+            delay = 60
+        delay = max(delay, getattr(exc, "retry_after", 0))
+        with getattr(self, "health_lock", nullcontext()):
+            self.cooldown[route] = max(self.cooldown.get(route, 0), time.monotonic() + delay)
 
     def _gemini_timeout(self, model):
         # Called under the Gemini route lock. Rotate on the next normal job,
@@ -163,44 +255,52 @@ class CloudMigrationMesh:
         started = time.monotonic()
         purpose = "probe" if probe else "translation"
         event(route, "request_started", purpose=purpose)
-        if route == "Gemini":
-            cfg = self.settings
-            key = str(getattr(cfg, "api_key", "") or "").strip()
-            if getattr(cfg, "provider", "") != "gemini" or not key:
-                raise web_ai.DreamApiError("Gemini not configured")
-            data, model = web_ai.gemini_free_generate(cfg,
-                {"contents": [{"parts": [{"text": prompt}]}],
-                 "generationConfig": {"maxOutputTokens": 128 if probe else 4096, "temperature": 0}},
-                should_stop=stop, transport=self.gemini_transport, timeout=75,
-                prefer_lite=self.gemini_prefer_lite, on_timeout=self._gemini_timeout,
-                on_model=lambda model: event(route, "model_selected", purpose=purpose, model=safe_label(model)))
-            candidate = data["candidates"][0]
-            finish = safe_label(candidate.get("finishReason"))
-            parts = candidate.get("content", {}).get("parts", [])
-            if any(not isinstance(x, dict) or "functionCall" in x or "executableCode" in x for x in parts):
-                raise ValueError("Peer attempted tool dispatch")
-            answer = "".join(x.get("text", "") for x in parts if not x.get("thought"))
-            raw_usage = data.get("usageMetadata", {})
-            usage = {"prompt_tokens": raw_usage.get("promptTokenCount"),
-                     "completion_tokens": raw_usage.get("candidatesTokenCount"),
-                     "total_tokens": raw_usage.get("totalTokenCount")} if isinstance(raw_usage, dict) else {}
-            event(route, "response_received", purpose=purpose, model=safe_label(model),
-                  finish=finish, seconds=round(time.monotonic()-started, 2),
-                  **usage_fields(usage), **response_fields(answer, key=key))
-            if not answer.strip():
-                raise ValueError("Empty peer text")
-            if finish != "STOP":
-                raise ValueError("Incomplete peer draft")
-        else:
-            key = ""
-            row = self.rows[route]
-            models = self.pool._models(row, stop)
-            event(route, "catalog_received", purpose=purpose, eligible_models=len(models))
-            if not models:
-                raise web_ai.DreamApiError("No free peer models")
-            model = self._choose_model(route, models, probe)
-            event(route, "model_selected", purpose=purpose, model=safe_label(model))
-            try:
+        model = None
+        key = ""
+        try:
+            if route == "Gemini":
+                cfg = self.settings
+                key = str(getattr(cfg, "api_key", "") or "").strip()
+                if getattr(cfg, "provider", "") != "gemini" or not key:
+                    raise web_ai.DreamApiError("Gemini not configured")
+
+                def selected(value):
+                    nonlocal model
+                    model = value
+                    event(route, "model_selected", purpose=purpose, model=safe_label(value))
+
+                data, actual = web_ai.gemini_free_generate(cfg,
+                    {"contents": [{"parts": [{"text": prompt}]}],
+                     "generationConfig": {"maxOutputTokens": 128 if probe else 4096, "temperature": 0}},
+                    should_stop=stop, transport=self.gemini_transport, timeout=75,
+                    prefer_lite=self.gemini_prefer_lite, on_timeout=self._gemini_timeout,
+                    on_model=selected,
+                    model_order=lambda models: (self._choose_model(route, models, probe),))
+                candidate = data["candidates"][0]
+                finish = safe_label(candidate.get("finishReason"))
+                parts = candidate.get("content", {}).get("parts", [])
+                if any(not isinstance(x, dict) or "functionCall" in x or "executableCode" in x for x in parts):
+                    raise ValueError("Peer attempted tool dispatch")
+                answer = "".join(x.get("text", "") for x in parts if not x.get("thought"))
+                raw_usage = data.get("usageMetadata", {})
+                usage = {"prompt_tokens": raw_usage.get("promptTokenCount"),
+                         "completion_tokens": raw_usage.get("candidatesTokenCount"),
+                         "total_tokens": raw_usage.get("totalTokenCount")} if isinstance(raw_usage, dict) else {}
+                event(route, "response_received", purpose=purpose, model=safe_label(actual),
+                      finish=finish, seconds=round(time.monotonic()-started, 2),
+                      **usage_fields(usage), **response_fields(answer, key=key))
+                if not answer.strip():
+                    raise ValueError("Empty peer text")
+                if finish != "STOP":
+                    raise ValueError("Incomplete peer draft")
+            else:
+                row = self.rows[route]
+                models = self.pool._models(row, stop)
+                event(route, "catalog_received", purpose=purpose, eligible_models=len(models))
+                if not models:
+                    raise web_ai.DreamApiError("No free peer models")
+                model = self._choose_model(route, models, probe)
+                event(route, "model_selected", purpose=purpose, model=safe_label(model))
                 data = self.pool._get(row[1], row[2] + "/chat/completions",
                     {"model": model, "messages": [{"role": "user", "content": prompt}],
                      "max_tokens": 128 if probe else 4096, "stream": False}, should_stop=stop)
@@ -215,21 +315,17 @@ class CloudMigrationMesh:
                 if (choice.get("finish_reason") != "stop" or msg.get("tool_calls")
                         or msg.get("function_call") or not self.pool.model_matches(row, model, actual, models)):
                     raise ValueError("Incomplete or unexpected peer draft")
-                answer = msg.get("content")
-                if not safe_text(answer) or (probe and answer.strip() != "CHPOK_OK"):
-                    raise ValueError("Peer draft not admitted")
-                if stop():
-                    raise web_ai.DreamApiError("Paused")
-                self.model_health[route][model] = {"ok": True, "retry": 0,
-                                                   "seconds": time.monotonic()-started}
-                model = actual
-            except Exception as exc:
-                if not stop():
-                    self._peer_failure(route, model, exc)
-                raise
-        if stop() or not safe_text(answer, key):
-            raise ValueError("Peer draft not admitted")
-        return answer, model
+                answer = msg["content"]
+            if stop():
+                raise web_ai.DreamApiError("Paused")
+            if not safe_text(answer, key) or (probe and answer.strip() != "CHPOK_OK"):
+                raise ValueError("Peer draft not admitted")
+            self._peer_success(route, model, time.monotonic() - started, probe=probe)
+            return answer, actual
+        except Exception as exc:
+            if model is not None and not stop():
+                self._peer_failure(route, model, exc)
+            raise
 
     def probe_all(self, should_stop):
         """One small, real completion per provider, independent of project source."""
@@ -246,9 +342,9 @@ class CloudMigrationMesh:
                     event(route, "probe_pass" if answer.strip() == "CHPOK_OK" else "probe_unexpected",
                           model=safe_label(model))
                 except Exception as exc:
-                    self.cooldown[route] = time.monotonic() + max(
-                        60, min(86400, getattr(exc, "retry_after", 0)))
-                    event(route, "probe_failed", reason=diagnostic_reason(exc))
+                    if not stop():
+                        self._provider_failure(route, exc)
+                        event(route, "probe_failed", reason=diagnostic_reason(exc))
         for route in self.routes:
             thread = threading.Thread(target=probe, args=(route,), name="migration-probe-"+route, daemon=True)
             self.probe_threads.append(thread)
@@ -285,8 +381,13 @@ class CloudMigrationMesh:
                 return result.cancelled.is_set() or should_stop() or not self.enabled()
             if not any(thread.is_alive() for thread in self.probe_threads):
                 self._refresh_routes(stop)
-            offset = self.cursor % len(self.routes)
-            routes = self.routes[offset:] + self.routes[:offset]
+            # Shuffle only eligible providers before applying the concurrency
+            # bound, so a cooling-down route cannot consume another route's slot.
+            now = time.monotonic()
+            routes = [route for route in self.routes
+                      if now >= self.cooldown.get(route, 0)
+                      and not self.route_locks[route].locked()]
+            random.shuffle(routes)
             prompt = (
                 "Translate the following public Python segment into idiomatic Rust. "
                 "Preserve every function, class, error path, return value and side effect. "
@@ -324,8 +425,7 @@ class CloudMigrationMesh:
                             event(route, "request_cancelled", purpose="translation",
                                   reason="part-finished-or-paused")
                             return
-                        self.cooldown[route] = time.monotonic() + max(
-                            60, min(86400, getattr(exc, "retry_after", 0)))
+                        self._provider_failure(route, exc)
                         print(f"[Mesh] {route}: {diagnostic_reason(exc)}; local work continues", flush=True)
                         event(route, "request_failed", purpose="translation", reason=diagnostic_reason(exc))
                 finally:

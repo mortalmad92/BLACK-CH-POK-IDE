@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import random
 from pathlib import Path
 import subprocess
 import sys
@@ -231,6 +232,22 @@ class MigrationSession:
         from .migration_mesh import diagnostic_reason
         self._write_review_event(provider, "review_failed", reason=diagnostic_reason(exc))
 
+    @staticmethod
+    def _review_routes(health, previous, now):
+        """Weighted random order of eligible reviewers, with a rotation preference."""
+        routes = [route for route in ("Free AI", "Gemini")
+                  if now >= health.get(route, {}).get("retry", 0)]
+        ordered = []
+        while routes:
+            weights = [max(0.05, (health.get(route, {}).get("successes", 0) + 1) /
+                       (health.get(route, {}).get("failures", 0) +
+                        health.get(route, {}).get("successes", 0) + 2) *
+                       (0.25 if route == previous else 1)) for route in routes]
+            route = random.choices(routes, weights=weights, k=1)[0]
+            ordered.append(route)
+            routes.remove(route)
+        return ordered
+
     def _review(self):
         def cancelled():
             if self._stop.is_set() or not self.active:
@@ -243,14 +260,16 @@ class MigrationSession:
         lock = getattr(self.memory, "_dream_api_lock", None)
         pool = getattr(self.memory, "_dream_api_pool", None)
         target = self.folder / "review.json"
-        gemini_after = 0.0
-        preferred = "Free AI"
+        health = {}
+        previous = None
+        last_progress = None
+        last_review = 0.0
         while self.active and not self._stop.is_set():
             selected = None
             if not cancelled():
-                # Alternate successful review turns. On failure try the other
-                # route, honoring provider backoff. Neither controls execution.
-                routes = ("Free AI", "Gemini") if preferred == "Free AI" else ("Gemini", "Free AI")
+                # Review independently of the worker. A failed reviewer never
+                # owns the local execution slot or stops local validation.
+                routes = self._review_routes(health, previous, time.monotonic())
                 for route in routes:
                     if cancelled():
                         break
@@ -262,20 +281,35 @@ class MigrationSession:
                             selected = (review_order(answer), info, route)
                             self._review_event(route, answer, info)
                         except Exception as exc:
-                            self._review_failure(route, exc)
+                            if not cancelled():
+                                self._review_failure(route, exc)
+                                state = health.setdefault(route, {})
+                                state["failures"] = state.get("failures", 0) + 1
+                                state["streak"] = state.get("streak", 0) + 1
+                                state["retry"] = time.monotonic() + max(
+                                    min(1800, 60 * 2 ** min(5, state["streak"]-1)),
+                                    getattr(exc, "retry_after", 0))
                         finally:
                             lock.release()
-                    elif self.cloud is not None and time.monotonic() >= gemini_after:
+                    elif self.cloud is not None:
                         try:
                             from .web_ai import gemini_migration_review
                             answer, info = gemini_migration_review(self.cloud(), should_stop=cancelled)
                             selected = (review_order(answer), info, route)
                             self._review_event(route, answer, info)
                         except Exception as exc:
-                            self._review_failure(route, exc)
-                            gemini_after = time.monotonic() + max(60, min(86400, getattr(exc, "retry_after", 0)))
+                            if not cancelled():
+                                self._review_failure(route, exc)
+                                state = health.setdefault(route, {})
+                                state["failures"] = state.get("failures", 0) + 1
+                                state["streak"] = state.get("streak", 0) + 1
+                                state["retry"] = time.monotonic() + max(
+                                    min(1800, 60 * 2 ** min(5, state["streak"]-1)),
+                                    getattr(exc, "retry_after", 0))
                     if selected is not None:
-                        preferred = "Gemini" if route == "Free AI" else "Free AI"
+                        state = health.setdefault(route, {})
+                        state.update(streak=0, retry=0, successes=state.get("successes", 0)+1)
+                        previous = route
                         break
                 if selected is not None and not cancelled():
                     order, info, provider = selected
@@ -294,7 +328,23 @@ class MigrationSession:
                     target.unlink(missing_ok=True)
                 except OSError:
                     pass
-            if self._stop.wait(900 if selected is not None else 60):
+            # Refresh after meaningful progress, or periodically even if the
+            # active file is struggling. No extra inference while offline.
+            if selected is not None:
+                last_review = time.monotonic()
+                progress = self.progress or {}
+                last_progress = (progress.get("done"), progress.get("ai_compiled"),
+                                 progress.get("ai_compile_failed"), progress.get("failed"))
+                while not self._stop.wait(15) and self.active:
+                    if cancelled():
+                        break
+                    elapsed = time.monotonic() - last_review
+                    progress = self.progress or {}
+                    current = (progress.get("done"), progress.get("ai_compiled"),
+                               progress.get("ai_compile_failed"), progress.get("failed"))
+                    if elapsed >= 300 or (elapsed >= 60 and current != last_progress):
+                        break
+            elif self._stop.wait(60):
                 break
 
     def _refresh_mesh_gate(self):

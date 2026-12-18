@@ -977,6 +977,10 @@ _STRINGS.update({
     "uk": "остання відповідь",
     "en": "last response"
   },
+  "rust.model.health_counts": {"uk": "Відомо моделей: {known} · проблемні (2+ поспіль): {unreliable} · карантин: {quarantined} · готові до повтору: {recoverable} · відновлень: {recovered}", "en": "Known models: {known} · repeated failures (2+): {unreliable} · quarantined: {quarantined} · retry eligible: {recoverable} · recoveries: {recovered}"},
+  "rust.model.health_failures": {"uk": "Невдалих запитів: {failed} · порожніх: {empty} · неповних: {incomplete} · недоступність: {unavailable}", "en": "Failed requests: {failed} · empty: {empty} · incomplete: {incomplete} · unavailable: {unavailable}"},
+  "rust.model.health_model": {"uk": "Оцінка {model}: невдалих {failed} · повних відповідей {successes} · поспіль {streak}", "en": "Health {model}: failed {failed} · complete replies {successes} · streak {streak}"},
+  "rust.model.health_retry": {"uk": "Повтор {model} через {seconds} с", "en": "Retry {model} in {seconds}s"},
   "rust.model.catalog_ready": {"uk": "каталог оновлено", "en": "catalog refreshed"},
   "rust.model.discovery_counts": {"uk": "Сканувань: {scans} · допущено API: {apis} · знайдено кандидатів: {candidates}", "en": "Scans: {scans} · admitted APIs: {apis} · candidates: {candidates}"},
   "rust.model.discovery_last": {"uk": "Останнє сканування: {seconds} с тому", "en": "Last scan: {seconds}s ago"},
