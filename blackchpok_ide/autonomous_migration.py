@@ -77,6 +77,9 @@ class MigrationSession:
         self._stop = threading.Event()
         self.status = "preparing"
         self.progress = None
+        from .migration_monitor import MigrationMonitor
+        self.monitor = MigrationMonitor(self.log_path)
+        self.model_activity = self.monitor.snapshot()
         self.memory = memory
         self.online = online
         self.cloud = cloud
@@ -216,6 +219,8 @@ class MigrationSession:
                                 code = child.wait(timeout=5)
                                 break
                             except subprocess.TimeoutExpired:
+                                self.monitor.poll()
+                                self.model_activity = self.monitor.snapshot()
                                 try:
                                     with self.heartbeat_file.with_suffix(".progress.json").open(encoding="utf8") as stream:
                                         self.progress = json.loads(stream.read(4096))
@@ -227,6 +232,8 @@ class MigrationSession:
                                         self._refresh_mesh_gate()
                                     except OSError:
                                         self.status = "heartbeat unavailable; waiting for worker exit"
+                    self.monitor.poll()
+                    self.model_activity = self.monitor.snapshot()
                     if not self._stop.is_set():
                         self.status = f"worker exited ({code}); retrying in 30s"
                 except Exception as exc:

@@ -120,7 +120,7 @@ def get_flag_icon(lang: str, master=None) -> tk.PhotoImage | None:
 
 
 _STRINGS: dict[str, dict[str, str]] = {
-    "rust.queue": {"uk": "Файли   {done} / {total}", "en": "Files   {done} / {total}"},
+    "rust.queue": {"uk": "Оброблено файлів {done} / {total}", "en": "Processed files {done} / {total}"},
     "rust.stats": {"uk": "Скомпільовано функцій {compiled}\nЧернеток {drafts} · Помилок {failed}", "en": "Compiled functions {compiled}\nDrafts {drafts} · Failed {failed}"},
     "rust.wait": {"uk": "Очікування нової ревізії", "en": "Waiting for a new revision"},
     "rust.prepare": {"uk": "Підготовка черги…", "en": "Preparing queue…"},
@@ -916,3 +916,78 @@ _STRINGS.update({
 _STRINGS.update({"setup.existing_runtime": {"uk": "Модель уже підключено. Для зміни використовуйте Хаб моделей; майстер не запускатиме другий рушій.", "en": "A model is already connected. Use Models Hub to change it; setup will not start a second engine."}})
 
 _STRINGS.update({"setup.checking_environment": {"uk": "Ще перевіряю бібліотеки та програми. Можна продовжити до IDE без моделі.", "en": "Still checking libraries and programs. You can continue to the IDE without a model."}})
+
+_STRINGS.update({
+  "rust.models": {
+    "uk": "AI-МОДЕЛІ · ЖИВА ТЕЛЕМЕТРІЯ",
+    "en": "AI MODELS · LIVE TELEMETRY"
+  },
+  "rust.repair_wait": {
+    "uk": "Черга оброблена; очікування повторного виправлення",
+    "en": "Queue processed; awaiting repair round"
+  },
+  "rust.model.unknown": {
+    "uk": "не підтверджено",
+    "en": "unverified"
+  },
+  "rust.model.disabled": {
+    "uk": "мережу вимкнено",
+    "en": "network disabled"
+  },
+  "rust.model.waiting": {
+    "uk": "очікування / watchdog",
+    "en": "waiting / watchdog"
+  },
+  "rust.model.generating": {
+    "uk": "генерує",
+    "en": "generating"
+  },
+  "rust.model.working": {
+    "uk": "запит / завантаження",
+    "en": "request / loading"
+  },
+  "rust.model.error": {
+    "uk": "помилка",
+    "en": "error"
+  },
+  "rust.model.stopped": {
+    "uk": "процес зупинено",
+    "en": "process stopped"
+  },
+  "rust.model.incomplete": {
+    "uk": "неповна відповідь",
+    "en": "incomplete response"
+  },
+  "rust.model.responded": {
+    "uk": "відповідь отримано",
+    "en": "response received"
+  },
+  "rust.model.last_reply": {
+    "uk": "остання відповідь",
+    "en": "last response"
+  },
+  "rust.model.loaded": {
+    "uk": "модель завантажено",
+    "en": "model loaded"
+  },
+  "rust.model.counts": {
+    "uk": "Відповіді {responses} · помилки {failed} · обрано {selected}",
+    "en": "Responses {responses} · errors {failed} · selected {selected}"
+  },
+  "rust.model.translation_count": {
+    "uk": "Відповідей на міграцію: {count}",
+    "en": "Translation responses: {count}"
+  },
+  "rust.model.last": {
+    "uk": "Остання відповідь {seconds} с тому",
+    "en": "Last response {seconds}s ago"
+  },
+  "rust.model.no_data": {
+    "uk": "Очікування фактичних даних",
+    "en": "Waiting for actual telemetry"
+  },
+  "rust.model.events": {
+    "uk": "ОСТАННІ ПОДІЇ МОДЕЛЕЙ",
+    "en": "RECENT MODEL EVENTS"
+  }
+})

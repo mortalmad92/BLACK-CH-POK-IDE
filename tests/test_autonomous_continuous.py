@@ -88,3 +88,43 @@ class AutonomousContinuousTests(unittest.TestCase):
         progress = queue_progress(report)
         self.assertEqual(progress["done"], 0)
         self.assertIn("fixture.py", progress["current"])
+
+
+    def test_monitor_reads_complete_events_without_double_counting(self):
+        import json
+        import time
+        from blackchpok_ide.migration_monitor import MigrationMonitor, display_state
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "supervisor.log"
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            def line(**data):
+                return ("[Model] " + json.dumps(dict(time=stamp, provider="Gemini", **data)) + "\n").encode()
+            entry = line(phase="response_received", purpose="translation", chars=42, finish="STOP")
+            path.write_bytes(b"ordinary log\n" + entry[:-1])
+            monitor = MigrationMonitor(path)
+            monitor.poll()
+            self.assertFalse(monitor.snapshot()["rows"]["Gemini"])
+            with path.open("ab") as stream:
+                stream.write(b"\n" + line(phase="candidate_triaged", selected=True, findings=["stub"]))
+            monitor.poll()
+            monitor.poll()
+            row = monitor.snapshot()["rows"]["Gemini"]
+            self.assertEqual(row["responses"], 1)
+            self.assertEqual(row["translation_responses"], 1)
+            self.assertEqual(row["selected"], 1)
+            self.assertEqual(display_state(row, time.time(), True, "Gemini")[0], "responded")
+            self.assertEqual(display_state(row, time.time()+180, True, "Gemini")[0], "last_reply")
+            self.assertEqual(display_state(row, time.time(), False, "Gemini")[0], "disabled")
+
+    def test_monitor_never_counts_catalog_as_model_response(self):
+        import time
+        from blackchpok_ide.migration_monitor import MigrationMonitor, display_state
+        monitor = MigrationMonitor(Path("unused"))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        monitor.ingest(dict(time=stamp, provider="kilo", phase="catalog_received", eligible_models=2))
+        row = monitor.snapshot()["rows"]["kilo"]
+        self.assertEqual(row["responses"], 0)
+        self.assertEqual(display_state(row, time.time(), True, "kilo")[0], "working")
+        monitor.ingest(dict(time=stamp, provider="Gemini", phase="review_response", chars=12))
+        self.assertFalse(monitor.snapshot()["rows"]["Gemini"])
+        self.assertEqual(monitor.snapshot()["rows"]["Gemini review"]["responses"], 1)

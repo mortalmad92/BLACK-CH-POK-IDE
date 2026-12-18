@@ -26,6 +26,8 @@
 from __future__ import annotations
 
 import tkinter as tk
+import time
+import datetime
 from typing import Callable, Optional
 
 from . import theme, widgets, i18n
@@ -87,9 +89,86 @@ class MigrationProgress(tk.Frame):
         self.percent.configure(text=f"{fraction:.1%}" if known else "—")
         self.fill.place(x=0, y=0, relheight=1, relwidth=fraction)
         waiting = known and data["done"] == data["total"]
-        self.current.configure(text=(data or {}).get("current") or
-                               i18n.tr("rust.wait" if waiting else "rust.prepare"))
+        idle_key = "rust.repair_wait" if waiting and data.get("failed") else ("rust.wait" if waiting else "rust.prepare")
+        self.current.configure(text=(data or {}).get("current") or i18n.tr(idle_key))
         self.stats.configure(text=i18n.tr("rust.stats", **data) if known else "")
+
+
+class MigrationModels(tk.Frame):
+    """Fixed set of live rows, plus a bounded event history; no UI-thread file reads."""
+    def __init__(self, master):
+        super().__init__(master, bg=theme.BG_ALT)
+        from .migration_monitor import ROUTES
+        self.columnconfigure(0, weight=1)
+        tk.Label(self, text=i18n.tr("rust.models"), bg=theme.BG_ALT, fg=theme.FG_FAINT,
+                 font=theme.font(8, "bold"), anchor="w").grid(row=0, column=0, sticky="ew", pady=(4, 3))
+        self.rows = {}
+        for idx, route in enumerate(ROUTES, 1):
+            box = tk.Frame(self, bg=theme.BG_CARD)
+            box.grid(row=idx, column=0, sticky="ew", pady=(0, 3))
+            box.columnconfigure(0, weight=1)
+            name = tk.Label(box, text=route, bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+                            font=theme.font(9), anchor="w")
+            name.grid(row=0, column=0, sticky="ew", padx=6, pady=(3, 0))
+            detail = tk.Label(box, bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8),
+                              anchor="w", justify="left", wraplength=240)
+            detail.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 4))
+            self.rows[route] = (name, detail)
+        self.history = tk.Label(self, bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(8),
+                                anchor="w", justify="left", wraplength=240)
+        self.history.grid(row=len(ROUTES)+1, column=0, sticky="ew", pady=(4, 2))
+        self.bind("<Configure>", self._resize)
+
+    def _resize(self, event):
+        width = max(100, event.width - 16)
+        for _, detail in self.rows.values():
+            detail.configure(wraplength=width)
+        self.history.configure(wraplength=width)
+
+    def display(self, snapshot, online=True):
+        from .migration_monitor import display_state
+        snapshot = snapshot or {}
+        rows = snapshot.get("rows", {})
+        now = time.time()
+        colors = {"ok": theme.SUCCESS, "accent": theme.ACCENT, "warn": theme.WARN,
+                  "error": theme.ERROR, "dim": theme.FG_FAINT}
+        for route, (name, detail) in self.rows.items():
+            row = rows.get(route, {})
+            state, color = display_state(row, now, online, route)
+            name.configure(text=f"● {route} · {i18n.tr('rust.model.' + state)}", fg=colors[color])
+            bits = []
+            if row.get("model"):
+                bits.append(row["model"])
+            if row:
+                bits.append(i18n.tr("rust.model.counts", responses=row.get("responses", 0),
+                                    failed=row.get("failures", 0), selected=row.get("selected", 0)))
+            if "translation_responses" in row:
+                bits.append(i18n.tr("rust.model.translation_count", count=row["translation_responses"]))
+            if "context" in row:
+                bits.append(f"ctx {row['context']} · GPU {row.get('gpu_layers', '—')}")
+            if "chars" in row:
+                bits.append(f"{row['chars']} chars")
+            if "completion_tokens" in row:
+                bits.append(f"{row['completion_tokens']} tok")
+            if "tokens_per_second" in row:
+                bits.append(f"{row['tokens_per_second']:.2f} tok/s")
+            if "seconds" in row:
+                bits.append(f"{row['seconds']:.1f} s")
+            if row.get("reason") and state == "error":
+                bits.append(row["reason"])
+            if "last_response" in row:
+                bits.append(i18n.tr("rust.model.last", seconds=int(max(0, now-row["last_response"]))))
+            detail.configure(text="\n".join(bits) if bits else i18n.tr("rust.model.no_data"))
+        lines = [i18n.tr("rust.model.events")]
+        for event in reversed(snapshot.get("recent", [])[-6:]):
+            clock = datetime.datetime.fromtimestamp(event["time"]).strftime("%H:%M:%S")
+            line = f"{clock} · {event['route']} · {event['phase']}"
+            if event.get("reason"):
+                line += " · " + event["reason"]
+            if event.get("findings"):
+                line += " · " + ", ".join(event["findings"])
+            lines.append(line)
+        self.history.configure(text="\n".join(lines))
 
 
 class AutonomousPanel(tk.Frame):
@@ -187,8 +266,12 @@ class AutonomousPanel(tk.Frame):
         host = self.body_scroll.inner
         host.columnconfigure(0, weight=1)
 
+        self.migration_models = MigrationModels(host)
+        self.migration_models.grid(row=6, column=0, columnspan=2, sticky="ew", padx=8, pady=4)
+        self.migration_models.grid_remove()
+
         # План
-        self._section_head(host, 0, "ПЛАН")
+        self.plan_head = self._section_head(host, 0, "ПЛАН")
         self.plan_count = tk.Label(host, text="", bg=theme.BG_ALT, fg=theme.FG_FAINT,
                                    font=theme.font(7), anchor="e")
         self.plan_count.grid(row=0, column=1, sticky="e", padx=(0, 8))
@@ -196,7 +279,7 @@ class AutonomousPanel(tk.Frame):
         self.plan_host.grid(row=1, column=0, columnspan=2, sticky="ew", padx=(4, 4), pady=(0, 6))
 
         # Черга задач
-        self._section_head(host, 2, "ЧЕРГА ЗАВДАЧ")
+        self.queue_head = self._section_head(host, 2, "ЧЕРГА ЗАВДАЧ")
         self.queue_count = tk.Label(host, text="", bg=theme.BG_ALT, fg=theme.FG_FAINT,
                                     font=theme.font(7), anchor="e")
         self.queue_count.grid(row=2, column=1, sticky="e", padx=(0, 8))
@@ -214,6 +297,7 @@ class AutonomousPanel(tk.Frame):
 
         # ── поле додавання задачі: завжди внизу, не прокручується
         add_row = tk.Frame(self, bg=theme.BG_ALT)
+        self.add_row = add_row
         add_row.grid(row=3, column=0, sticky="ew", padx=(8, 6), pady=(6, 6))
         add_row.columnconfigure(0, weight=1)
         self.task_entry = tk.Entry(
@@ -310,11 +394,21 @@ class AutonomousPanel(tk.Frame):
                 text=project or "проєкт не обрано",
                 fg=theme.FG_BRIGHT if project else theme.FG_DIM)
             running = state != STATE_OFF
-            if running and self.engine.profile == "rust":
+            rust_mode = running and self.engine.profile == "rust"
+            ordinary = (self.plan_head, self.plan_count, self.plan_host, self.queue_head, self.queue_count, self.queue_host, self.add_row)
+            for widget in ordinary:
+                if rust_mode:
+                    widget.grid_remove()
+                else:
+                    widget.grid()
+            if rust_mode:
+                self.migration_models.grid()
                 self.migration.grid(row=2, column=0, sticky="ew", padx=8, pady=(0, 8))
             else:
                 self.migration.grid_remove()
                 self.migration.display(None)
+                self.migration_models.grid_remove()
+                self.migration_models.display(None)
             self.start_btn.configure(fg=theme.FG_FAINT if running else theme.FG)
             self.stop_btn.configure(fg=theme.FG if state == STATE_RUNNING else theme.FG_FAINT)
             focus = str(snap.get("focus") or "")
@@ -330,8 +424,9 @@ class AutonomousPanel(tk.Frame):
         except tk.TclError:
             return
 
-        self._draw_plan(self._signature(self.engine.plan_rows()))
-        self._draw_queue(snap, self._signature(self._queue_rows()))
+        if not rust_mode:
+            self._draw_plan(self._signature(self.engine.plan_rows()))
+            self._draw_queue(snap, self._signature(self._queue_rows()))
         self._draw_log(self._signature([(e.clock, e.text, e.kind) for e in
                                         self.engine.recent_log(limit=80)]))
 
