@@ -323,3 +323,27 @@ class MigrationSupervisorRecoveryTests(unittest.TestCase):
             session.heartbeat_file.with_suffix(".progress.json").write_text("{}", encoding="utf8")
             session._poll_telemetry()
             self.assertEqual(session.progress, old)
+
+
+class MigrationCurrentFileTests(unittest.TestCase):
+    def test_running_file_takes_priority_over_later_queued_retries(self):
+        from blackchpok_ide.autonomous_migration import queue_progress
+        result = queue_progress({"unit": "file", "discovered": 3, "items": [
+            {"path": "active.py", "function": "module", "status": "manual_review",
+             "ai_status": "running", "part": 2, "parts": 4},
+            {"path": "queued.py", "function": "module", "status": "manual_review",
+             "ai_status": "retrying"},
+            {"path": "done.py", "function": "module", "status": "manual_review",
+             "ai_status": "review_only"}]})
+        self.assertIn("active.py", result["current"])
+        self.assertIn("2/4", result["current"])
+        self.assertNotIn("queued.py", result["current"])
+        self.assertEqual(result["done"], 1)
+
+    def test_queued_file_does_not_display_phantom_zero_parts(self):
+        from blackchpok_ide.autonomous_migration import queue_progress
+        result = queue_progress({"unit": "file", "discovered": 1, "items": [
+            {"path": "queued.py", "function": "module", "status": "manual_review",
+             "ai_status": "retrying"}]})
+        self.assertEqual(result["current"], "queued.py")
+        self.assertEqual(result["done"], 0)

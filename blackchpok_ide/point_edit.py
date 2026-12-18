@@ -189,6 +189,12 @@ _python_exact_changes = exact_changes
 _python_append_text = append_text
 _python_apply_changes = apply_changes
 _rust_candidate = None
+_local_development_digest = None
+
+
+def local_development_digest():
+    """Only explicit trusted checkout activation may propagate to a worker."""
+    return _local_development_digest if _rust_candidate is not None else None
 
 
 def runtime_backend():
@@ -300,6 +306,8 @@ def enable_local_rust_candidate(expected_sha256):
     if build.resolve() != build:
         raise ValueError("Native development build directory must not redirect outside its checkout")
     enable_rust_candidate(build / name, expected_sha256.lower())
+    global _local_development_digest
+    _local_development_digest = expected_sha256.lower()
 
 
 def _native_call(candidate, op, base, payload, capacity):

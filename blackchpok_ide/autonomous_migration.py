@@ -27,6 +27,7 @@ def queue_progress(report):
     total = report.get("discovered", 0)
     compiled = drafts = failed = 0
     current = ""
+    current_priority = 0
     for item in items:
         status = item.get("ai_status")
         if item["status"] == "compiled_candidate":
@@ -36,11 +37,18 @@ def queue_progress(report):
         elif status == "failed":
             failed += 1
         elif status in ("running", "retrying"):
+            priority = 2 if status == "running" else 1
+            if priority <= current_priority:
+                continue
+            current_priority = priority
             current = item["function"]
             if report.get("unit") == "file":
-                current = f"{item['path']}  ·  {item.get('part', 0)}/{item.get('parts', 0)}"
-                if item.get("findings"):
-                    current += f"  ·  ↻ {item.get('attempt', 1)} · " + ", ".join(item["findings"])
+                current = item["path"]
+                part, parts = item.get("part", 0), item.get("parts", 0)
+                if priority == 2 and 1 <= part <= parts:
+                    current += f"  ·  {part}/{parts}"
+                    if item.get("findings"):
+                        current += f"  ·  ↻ {item.get('attempt', 1)} · " + ", ".join(item["findings"])
     done = compiled + drafts + failed
     if not 0 <= done <= len(items) <= total:
         raise ValueError("inconsistent queue counts")
@@ -52,7 +60,10 @@ def queue_progress(report):
         checks = [x.get("compile_receipt", {}).get("state") for x in items]
         result.update(ai_compiled=checks.count("compiled"), ai_compile_failed=checks.count("failed"),
                       ai_compile_blocked=checks.count("blocked"),
-                      ai_restored=sum(x.get("restored") is True and x.get("ai_status") == "review_only" for x in items))
+                      ai_restored=sum(x.get("restored") is True and x.get("ai_status") == "review_only" for x in items),
+                      point_repairs=sum(v for x in items for v in x.get("point_repairs_by_part", {}).values()
+                                        if type(v) is int and v >= 0),
+                      isolation_blocked=sum(x.get("compile_receipt", {}).get("reason") == "isolation-unavailable" for x in items))
     return result
 
 
@@ -262,6 +273,10 @@ class MigrationSession:
                                "tools.rust_migration_nightly", "--continuous",
                                "--model", self.model, "--stop-file", str(self.stop_file),
                                "--heartbeat-file", str(self.heartbeat_file), "--cloud-mesh"]
+                    from .point_edit import local_development_digest
+                    trusted_digest = local_development_digest()
+                    if trusted_digest:
+                        command.extend(["--rust-point-edit", trusted_digest])
                     with self.log_path.open("ab", buffering=0) as log:
                         self.heartbeat_file.touch(exist_ok=True)
                         self._refresh_mesh_gate()

@@ -94,6 +94,8 @@ class MigrationProgress(tk.Frame):
         summary = i18n.tr("rust.stats", **data) if known else ""
         if known and "ai_compiled" in data:
             summary += "\n" + i18n.tr("rust.compile_stats", **data)
+            summary += "\n" + i18n.tr("rust.point_stats", count=data.get("point_repairs", 0),
+                                         blocked=data.get("isolation_blocked", 0))
         self.stats.configure(text=summary)
 
 

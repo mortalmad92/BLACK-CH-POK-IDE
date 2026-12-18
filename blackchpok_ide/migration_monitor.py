@@ -16,7 +16,7 @@ PHASES = frozenset({
     "loading", "loaded", "generation_started", "generation_progress",
     "watchdog_wait", "watchdog_stop", "watchdog_timeout", "worker_started",
     "worker_terminate", "worker_exited", "candidate_triaged", "review_response",
-    "review_failed", "discovery_candidate",
+    "review_failed", "discovery_candidate", "point_repair_applied",
 })
 MAX_READ = 128 * 1024
 MAX_LINE = 16 * 1024
@@ -92,6 +92,8 @@ class MigrationMonitor:
                 row["selected"] += 1
             defects = data.get("findings")
             row["findings"] = [x for x in defects if x in ("stub", "unsafe", "platform", "panic", "missing")] if isinstance(defects, list) else []
+        elif phase == "point_repair_applied":
+            row["point_repairs"] = row.get("point_repairs", 0) + 1
         else:
             row["phase"] = phase
             row["phase_time"] = stamp

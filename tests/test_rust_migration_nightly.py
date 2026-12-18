@@ -516,3 +516,85 @@ class MismatchedModuleRecoveryTests(unittest.TestCase):
                 self.assertFalse(nightly.recover_mismatched_module(item, folder, b"source"))
                 stage.assert_not_called()
             self.assertEqual(item["ai_status"], "review_only")
+
+
+class MigrationPointRepairTests(unittest.TestCase):
+    def test_point_repair_preserves_untouched_lines_and_records_hashes(self):
+        from blackchpok_ide import point_edit
+        base = "fn f() -> i32 {\n    todo!()\n}"
+        expected = "fn f() -> i32 {\n    42\n}"
+        local = Mock()
+        local.draft.return_value = (json.dumps({"sha256": point_edit.digest(base.encode()),
+                                              "replacement": "    42"}), "stop")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            previous = folder / "best-draft.rs.txt"
+            previous.write_text(base, encoding="utf8")
+            item = {"path": "fixture.py"}
+            with patch("blackchpok_ide.endpoint_security.scan_findings", return_value=()):
+                result = nightly.try_point_repair(local, item, folder, "def f(): return 42", float("inf"), 2)
+            self.assertEqual(result, expected)
+            self.assertEqual(previous.read_text(encoding="utf8"), base)
+            receipt = json.loads((folder / "point-repair-2.json").read_text())
+            self.assertEqual(receipt["after_sha256"], point_edit.digest(expected.encode()))
+            self.assertEqual((receipt["start"], receipt["end"]), (2, 2))
+            self.assertEqual(item["point_repairs"], 1)
+            self.assertEqual(local.draft.call_args.args[1], "migration-point-repair-v1")
+
+    def test_stale_or_nonimproving_patch_never_publishes(self):
+        from blackchpok_ide import point_edit
+        base = "fn f() -> i32 {\n    todo!()\n}"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            previous = folder / "best-draft.rs.txt"
+            previous.write_text(base, encoding="utf8")
+            for sha, replacement in (("0"*64, "    42"), (point_edit.digest(base.encode()), "    panic!()")):
+                local = Mock()
+                local.draft.return_value = (json.dumps({"sha256": sha, "replacement": replacement}), "stop")
+                self.assertIsNone(nightly.try_point_repair(local, {"path": "fixture.py"}, folder,
+                                    "def f(): return 42", float("inf"), 1))
+                self.assertEqual(previous.read_text(encoding="utf8"), base)
+                self.assertFalse((folder / "point-repair-1.json").exists())
+
+    def test_retry_uses_point_repair_before_full_regeneration(self):
+        from blackchpok_ide import point_edit
+        base = "fn f() -> i32 {\n    todo!()\n}"
+        local = Mock()
+        local.draft.side_effect = [(base, "stop"),
+            (json.dumps({"sha256": point_edit.digest(base.encode()), "replacement": "    42"}), "stop")]
+        item = {"path": "fixture.py", "function": "f"}
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "blackchpok_ide.endpoint_security.scan_findings", return_value=()):
+            folder = Path(tmp).resolve()
+            nightly.draft_with_retry(local, item, folder, "def f(): return 42", float("inf"), lambda: None)
+            self.assertEqual((folder / "reviewed.rs.txt").read_text(), "fn f() -> i32 {\n    42\n}")
+            self.assertEqual(item["ai_status"], "review_only")
+            self.assertTrue(item["ai_attempts"][1]["point_repair"])
+            self.assertEqual(local.draft.call_count, 2)
+
+
+    def test_point_repair_progress_distinguishes_isolation_block(self):
+        from blackchpok_ide.autonomous_migration import queue_progress
+        data = queue_progress({"unit": "file", "discovered": 1, "items": [
+            {"path": "fixture.py", "status": "manual_review", "ai_status": "review_only",
+             "point_repairs_by_part": {"1": 2, "2": 1},
+             "compile_receipt": {"state": "blocked", "reason": "isolation-unavailable"}}]})
+        self.assertEqual(data["point_repairs"], 3)
+        self.assertEqual(data["isolation_blocked"], 1)
+        self.assertEqual(data["ai_compiled"], 0)
+
+
+    def test_timed_out_point_request_reaches_worker_recovery_before_full_retry(self):
+        base = "fn f() -> i32 {\n    todo!()\n}"
+        local = Mock()
+        local.draft.side_effect = [(base, "stop"), TimeoutError("point request"),
+                                   ("fn f() -> i32 { 42 }", "stop")]
+        item = {"path": "fixture.py", "function": "f"}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            nightly.draft_with_retry(local, item, folder, "def f(): return 42", float("inf"), lambda: None)
+            self.assertEqual(item["ai_status"], "review_only")
+            self.assertEqual(local.draft.call_count, 3)
+            self.assertEqual(local.draft.call_args_list[1].args[1], "migration-point-repair-v1")
+            self.assertEqual(local.close.call_count, 1)
+            self.assertIn("close", [call[0] for call in local.mock_calls])
