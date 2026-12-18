@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T01:53:23Z",
-  "last_code_sha": "ccd3fc274fc4636de4d7f406c16efb3420ff99a2",
+  "updated_at": "2026-12-18T02:03:06Z",
+  "last_code_sha": "cc2e5e7ba54bc485f21331ab37b244ed0817cae2",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5433,6 +5433,29 @@
       "summary": "ccd3fc2: run_rust_nightly.bat without arguments verifies the two approved scalar formulas on local GPU then opens the developer IDE and starts supervised staging without menu interaction. Windows live run on 252e755 with launcher changes passed 738 checks, activated both formulas, compiled one candidate and saved one review-only draft of 99 tasks, then began tile_boxes. Two 512-token loads recovered to 8192 automatically. Subsequent pre-draft context guard tested with mocks. 29 targeted tests passed. CI 50204824314 queued. No full overnight soak, unrestricted model code execution or migration credit.",
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/ccd3fc274fc4636de4d7f406c16efb3420ff99a2"
+    },
+    {
+      "id": "rust-files-cc2e5e7",
+      "kind": "implementation",
+      "subject_sha": "cc2e5e7ba54bc485f21331ab37b244ed0817cae2",
+      "subject_tree_sha": "30c3c70393095262f70e1f64a2eea29524a088ac",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows RTX 3060, Qwen2.5-14B-Instruct Q4_K_M",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T02:03:06Z",
+      "summary": "a42c3ff replaced the fixed module list with 361 regular non-test Python files in the pinned Git tree. Inert drafts and deterministic candidates staged under ignored rust/staging by model, path and source digest. Three module drafts observed. cc2e5e7 integrates manually reviewed retention logic from the local context_policy draft and shared clamp for adaptive layout. Windows developer IDE banner confirms Rust selection. 6144 policy and 24609 adaptive comparisons, 54 targeted Python tests and 12 Rust tests passed. CI 50206049769 queued at check. No arbitrary draft activation, full file migration credit, performance or soak acceptance. Architecture exception: rust/context_policy.rs isolates pure agent policy with forbid(unsafe_code) from FFI exports. Existing point_edit, png_filter and rgb_transform are unrelated and generated_local must match generator. Reused existing ABI, tests and feature, no new dependency.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/cc2e5e7ba54bc485f21331ab37b244ed0817cae2"
     }
   ],
   "requirements": [
@@ -7389,7 +7412,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Check overnight completion and errors, resume and idle revision wake. Verify final GPU context guard physically. Keep scalar integrations experimental. Reconcile CI and moved main.",
+      "next_action": "Inspect staged module completeness and dependency contracts, extend verified adapter coverage only with parity and measurements. Monitor overnight completion and CI. Reconcile moved main.",
       "blocker": "Exact GitHub CI unavailable at check. Full desktop soak and cross-platform acceptance pending. Drafts remain inert and review-only.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
@@ -7425,7 +7448,8 @@
         "rust-progress-30f090f",
         "rust-png-frame-a988bd6",
         "rust-local-gpu-dcb4724",
-        "rust-overnight-ccd3fc2"
+        "rust-overnight-ccd3fc2",
+        "rust-files-cc2e5e7"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7817,7 +7841,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "ccd3fc274fc4636de4d7f406c16efb3420ff99a2",
+    "expected_ref": "cc2e5e7ba54bc485f21331ab37b244ed0817cae2",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
