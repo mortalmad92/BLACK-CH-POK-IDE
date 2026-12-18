@@ -137,12 +137,27 @@ class NightlyMigrationTests(unittest.TestCase):
 
     def test_manual_stop_does_not_exhaust_retries(self):
         local = Mock()
-        local.draft.side_effect = TimeoutError()
+        import threading
+        stop = threading.Event()
+        def interrupted(*args):
+            stop.set()
+            raise TimeoutError()
+        local.draft.side_effect = interrupted
         item = {"path": "fixture.py", "function": "f"}
-        with patch.object(nightly, "stopped", side_effect=[False, True]):
-            nightly.draft_with_retry(local, item, Path("."), "x", float("inf"), lambda: None)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(nightly, "stopped", side_effect=stop.is_set):
+            nightly.draft_with_retry(local, item, Path(tmp), "x", float("inf"), lambda: None)
         self.assertEqual(item["ai_attempts"], [])
         self.assertEqual(item["ai_status"], "interrupted")
+        local.draft.assert_called_once()
+
+    def test_stop_before_first_attempt_preserves_queue(self):
+        local = Mock()
+        item = {"path": "fixture.py", "function": "f"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(nightly, "stopped", return_value=True):
+            nightly.draft_with_retry(local, item, Path(tmp), "x", float("inf"), lambda: None)
+        self.assertEqual(item["ai_status"], "interrupted")
+        self.assertEqual(item["ai_attempts"], [])
+        local.draft.assert_not_called()
 
     def test_no_interactive_tool_dispatch_even_if_model_requests_it(self):
         local = nightly.LocalDrafts("local")
@@ -1210,3 +1225,42 @@ class LocalPriorityRecoveryTests(unittest.TestCase):
         with patch.object(nightly.time, "monotonic", side_effect=lambda: clock[0]), \
              patch.object(nightly, "stopped", return_value=False), patch.object(nightly, "event"):
             self.assertEqual(local._receive(660, generation=True), ("ok", ("code", "stop")))
+
+
+class PersistentMigrationLessonsTests(unittest.TestCase):
+    def test_same_source_evidence_precedes_old_errors_and_is_not_acceptance(self):
+        import hashlib
+        source = "def f(): return 1"
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        def row(src, metadata, functional, codes):
+            return ("Rust migration evidence v1 a.py source=" + src + " rust=" + "b"*64
+                    + " metadata=" + metadata + " functional=" + functional + " codes=" + codes)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            nightly.atomic_json(root / "migration-memory.json", [
+                row("a"*64, "failed", "unknown", "E0432"),
+                row("c"*64, "failed", "unknown", "E0583"),
+                row(digest, "failed", "unknown", "E0308"),
+                row(digest, "compiled", "passed", "-"),
+            ])
+            context = nightly.MigrationContext({"a.py": source}, root, root)
+            item = {"path": "a.py"}
+            text, stats = context.collect(item, source)
+            self.assertIn("same source): E0308", text)
+            self.assertIn("revalidate current candidate", text)
+            self.assertNotIn("E0583", text)
+            self.assertEqual(stats["context_memory_hits"], 3)
+            self.assertNotIn("quality_locked", item)
+
+    def test_old_rejected_attempt_is_used_after_new_sweep(self):
+        local = Mock()
+        local.draft.return_value = ("fn f() -> i32 { 1 }", "stop")
+        item = {"path": "a.py", "function": "f", "prior_attempts": [
+            {"number": 1, "state": "rejected", "findings": ["unsafe", "external instruction"]}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+                                     float("inf"), lambda: None)
+            prompt = local.draft.call_args.args[1]
+            self.assertIn("Earlier rejected attempts", prompt)
+            self.assertIn("Remove unsafe code", prompt)
+            self.assertNotIn("external instruction", prompt)

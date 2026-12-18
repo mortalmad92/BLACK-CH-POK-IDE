@@ -10,6 +10,11 @@ These instructions apply to every human or AI contributor, regardless of provide
 
 The machine-readable operational record is `docs/project_state.json`; `docs/PROJECT_STATUS.md` is its generated view. The roadmap remains the requirements authority. Do not maintain a competing status in provider-specific memory files. [Coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) is a fallback pointer when a checkout or status link is stale; verify its referenced branch and revision too.
 
+### Owner interaction and agent continuity
+
+- Provide all user-facing PowerShell commands as a single physical line ready to paste and run with one Enter. Do not split a command into multiple lines.
+- Local agent memory is part of autonomous operation, not an optional chat convenience. Retrieve relevant NEUROMESH observations and pinned RAG source/dependency context before generation and repair; persist verified outcomes and typed failures. Historical evidence must never substitute for present compilation, tests, or Guardian checks. Memory outages must not stop independent safe local work.
+
 ### Before implementation
 
 - Run `python tools/project_state.py --resume` for the recorded task and `python tools/project_state.py --check` for local consistency. Both commands are read-only and offline; they do not establish live GitHub state.

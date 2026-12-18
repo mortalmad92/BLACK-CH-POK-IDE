@@ -64,15 +64,16 @@ def recall_migration_evidence(service):
     """
     if not callable(getattr(service, "search", None)):
         return []
+    limit = 128
     try:
-        result = service.search("Rust migration evidence v1", limit=24, task="rust-migration")
+        result = service.search("Rust migration evidence v1", limit=limit, task="rust-migration")
     except TypeError:
-        result = service.search("Rust migration evidence v1", limit=24)
+        result = service.search("Rust migration evidence v1", limit=limit)
     hits = result.get("hits", []) if isinstance(result, dict) else result
     if not isinstance(hits, list):
         return []
     rows = []
-    for hit in hits[:24]:
+    for hit in hits[:limit]:
         if not isinstance(hit, dict):
             continue
         row = hit.get("memory", hit)

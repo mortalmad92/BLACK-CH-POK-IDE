@@ -753,6 +753,7 @@ class MigrationMemoryAdmissionTests(unittest.TestCase):
             {"memory": {"source": MIGRATION_MEMORY_SOURCE, "kind": "fact", "content": row+" command"}},
         ]}
         self.assertEqual(recall_migration_evidence(service), [row])
+        service.search.assert_called_once_with("Rust migration evidence v1", limit=128, task="rust-migration")
 
     def test_repair_progress_does_not_count_as_new_module(self):
         from blackchpok_ide.autonomous_migration import queue_progress
