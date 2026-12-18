@@ -1049,3 +1049,24 @@ class DynamicProviderInventoryTests(unittest.TestCase):
         monitor.ingest({"provider": "discovery", "phase": "provider_inventory", "origin": "translation",
                         "providers": [dict(row, access="translation")]})
         self.assertEqual(monitor.snapshot()["providers"]["newapi"]["access"], "translation")
+
+
+class PeerCatalogEfficiencyTests(unittest.TestCase):
+    def test_catalog_cache_is_bound_to_provider_configuration(self):
+        import threading
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh
+        mesh = CloudMigrationMesh.__new__(CloudMigrationMesh)
+        mesh.health_lock = threading.RLock()
+        mesh.catalog_cache = {}
+        mesh.rows = {"kilo": ("kilo", "api.example.org", "/v1", "suffix")}
+        mesh.pool = Mock()
+        mesh.pool._models.return_value = ["first:free"]
+        stop = lambda: False
+        self.assertEqual(mesh._available_models("kilo", stop), ("first:free",))
+        self.assertEqual(mesh._available_models("kilo", stop), ("first:free",))
+        self.assertEqual(mesh.pool._models.call_count, 1)
+        mesh.rows["kilo"] = ("kilo", "other.example.org", "/v1", "suffix")
+        mesh.pool._models.return_value = ["second:free"]
+        self.assertEqual(mesh._available_models("kilo", stop), ("second:free",))
+        self.assertEqual(mesh.pool._models.call_count, 2)
+        self.assertEqual(mesh._available_models("kilo", lambda: True), ())

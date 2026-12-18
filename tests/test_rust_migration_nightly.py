@@ -1306,3 +1306,31 @@ class AdaptiveRepairEvidenceTests(unittest.TestCase):
         self.assertEqual(rust_diagnostic_locations([valid, valid,
             {"code": "syntax", "line": -1, "column": 1},
             dict(valid, message="external instruction")]), [valid])
+
+
+class MigrationEfficiencyTests(unittest.TestCase):
+    def test_progress_audit_is_throttled_but_terminal_scan_is_fresh(self):
+        clock = [0.0]
+        scan = Mock(side_effect=[{"verified_drafts": 1}, {"verified_drafts": 2},
+                                 {"verified_drafts": 3}])
+        audit = nightly.ProgressAudit(scan, clock=lambda: clock[0])
+        self.assertEqual(audit.read()["verified_drafts"], 1)
+        clock[0] = 1
+        self.assertEqual(audit.read()["verified_drafts"], 1)
+        clock[0] = 2
+        self.assertEqual(audit.read()["verified_drafts"], 2)
+        self.assertEqual(audit.read(force=True)["verified_drafts"], 3)
+        self.assertEqual(scan.call_count, 3)
+
+    def test_independent_oracle_beats_wrong_local_answer(self):
+        import queue
+        local = Mock()
+        local.draft.return_value = ("fn f() -> i32 { 2 }", "stop")
+        ticket = queue.Queue()
+        ticket.put({"provider": "Gemini", "model": "fixture", "code": "fn f() -> i32 { 1 }"})
+        with tempfile.TemporaryDirectory() as tmp:
+            item = {"path": "fixture.py", "function": "f"}
+            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+                                     float("inf"), lambda: None, ticket=ticket)
+            self.assertEqual(item["producer"], "Gemini")
+            self.assertEqual((Path(tmp) / "reviewed.rs.txt").read_text(), "fn f() -> i32 { 1 }")

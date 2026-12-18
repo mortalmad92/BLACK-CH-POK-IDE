@@ -563,6 +563,15 @@ def bounded_expression_comparison(source, rust):
     return dict(result, state="passed")
 
 
+def prefer_functional_candidates(source, scored):
+    """Use independent bounded parity before local preference, when available."""
+    if len(scored) < 2:
+        return scored
+    passed = [row for row in scored if not row[4]
+              and bounded_expression_comparison(source, row[3])["state"] == "passed"]
+    return passed or scored
+
+
 def quality_lock(item, folder, source, code):
     """Freeze a verified metadata candidate; never replace a golden snapshot.
 
@@ -650,14 +659,18 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
                          compiler_locations=receipt.get("locations", []))
         # Only the original proven-public Python part may go to peers;
         # the failed Rust draft and compiler feedback remain local.
+        context_keys = ("context_rag_hits", "context_memory_hits", "context_dependency_hits")
+        baseline = {key: item.get(key, 0) for key in context_keys}
         def trial_progress():
             item["repair_part"] = candidate.get("part", 0)
             item["repair_attempt"] = candidate.get("attempt", 0)
+            for key in context_keys:
+                item[key] = baseline[key] + candidate.get(key, 0)
             checkpoint()
         translate_module(local, candidate, trial, source, deadline, trial_progress,
                          mesh=mesh, raw=raw)
-        for key in ("context_rag_hits", "context_memory_hits", "context_dependency_hits"):
-            item[key] = item.get(key, 0) + candidate.get(key, 0)
+        for key in context_keys:
+            item[key] = baseline[key] + candidate.get(key, 0)
         atomic_json(archive / "trial-report.json", candidate)
         new_receipt = candidate.get("compile_receipt", {})
         functional_state = candidate.get("functional_receipt", {}).get("state")
@@ -1644,6 +1657,7 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                     alternatives = [row for row in scored if not row[4] and row[3] != failed_code]
                     if alternatives:
                         eligible = alternatives
+                eligible = prefer_functional_candidates(snippet, eligible)
                 local_row = next((row for row in eligible if row[1] == "local"), None)
                 winner = (local_row if local_row is not None and not local_row[4]
                           else min(eligible, key=lambda row: (row[0], row[1] != "local")))
@@ -1703,7 +1717,10 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                 # Equal-ranked clean alternatives may enter a separate
                 # compiler/functional trial, but not replace the retained best.
                 if old_rank == rank and not item.get("compiler_feedback") and not item.get("functional_feedback"):
-                    body, code = old_body, old_code
+                    old_state = bounded_expression_comparison(snippet, old_code)["state"]
+                    new_state = bounded_expression_comparison(snippet, code)["state"]
+                    if not (new_state == "passed" and old_state != "passed"):
+                        body, code = old_body, old_code
                 write_verified_rust((folder / "ai-draft.rs.txt").absolute(), body)
                 write_verified_rust((folder / "reviewed.rs.txt").absolute(), code)
                 item["review_version"] = 1
@@ -1782,6 +1799,22 @@ def queue_has_unfinished_work(report):
                or item.get("compile_receipt", {}).get("state") != "compiled"
                or item.get("functional_receipt", {}).get("state") == "failed"
                for item in items)
+
+
+class ProgressAudit:
+    """Throttle display-only full scans, never the actual acceptance gates."""
+    def __init__(self, scan, interval=2.0, clock=time.monotonic):
+        self.scan = scan
+        self.interval = interval
+        self.clock = clock
+        self.last = None
+        self.checked = float("-inf")
+
+    def read(self, *, force=False):
+        if force or self.last is None or self.clock() - self.checked >= self.interval:
+            self.last = self.scan()
+            self.checked = self.clock()
+        return self.last
 
 
 def interleave_migration_work(repairs, pending):
@@ -1863,8 +1896,10 @@ def _run_pass(args, rev, deadline):
             except (OSError, ValueError, TypeError, KeyError):
                 pass  # Display updates must never interrupt staging.
 
-    def checkpoint():
-        audit = output_audit()
+    progress_audit = ProgressAudit(output_audit)
+
+    def checkpoint(*, force_audit=False):
+        audit = progress_audit.read(force=force_audit)
         if audit is not None:
             report["artifact_audit"] = audit
         atomic_json(report_path, report)
@@ -2068,7 +2103,7 @@ def _run_pass(args, rev, deadline):
         try:
             if mesh is not None:
                 mesh.stop_lookahead()
-            checkpoint()
+            checkpoint(force_audit=True)
         finally:
             if local is not None:
                 # Release even if storage is full or checkpoint publication failed.

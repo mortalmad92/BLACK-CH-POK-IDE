@@ -141,6 +141,7 @@ class CloudMigrationMesh:
         # Provider-specific rate limits and backoff remain authoritative.
         self.global_slots = threading.BoundedSemaphore(66)
         self.probe_threads = []
+        self.catalog_cache = {}
         self.last_discovery_scan = 0
         self.route_locks = {route: threading.Lock() for route in self.routes}
         self.lookahead_lock = threading.Lock()
@@ -167,6 +168,9 @@ class CloudMigrationMesh:
                 while not halt.wait(1) and not stop():
                     if not self.enabled():
                         continue
+                    # Discovery keeps progressing even when all source parts
+                    # are private, prefetched, or waiting on local compilation.
+                    self._schedule_discovery(stop)
                     with self.lookahead_lock:
                         batch = self.lookahead
                         # Bound bookkeeping to the current lookahead window.
@@ -426,7 +430,7 @@ class CloudMigrationMesh:
                     raise ValueError("Incomplete peer draft")
             else:
                 row = self.rows[route]
-                models = catalog if catalog is not None else self.pool._models(row, stop)
+                models = catalog if catalog is not None else self._available_models(route, stop)
                 if catalog is None:
                     event(route, "catalog_received", purpose=purpose, eligible_models=len(models))
                 if not models:
@@ -457,6 +461,9 @@ class CloudMigrationMesh:
             self._peer_success(route, model, time.monotonic() - started, probe=probe)
             return answer, actual
         except Exception as exc:
+            if not stop() and diagnostic_reason(exc) in ("HTTP 404", "HTTP 401", "HTTP 403", "Invalid model catalog"):
+                with getattr(self, "health_lock", nullcontext()):
+                    getattr(self, "catalog_cache", {}).pop(route, None)
             if model is not None and not stop():
                 self._peer_failure(route, model, exc)
             raise
@@ -526,13 +533,31 @@ class CloudMigrationMesh:
         self.discovery_worker.start()
 
     def _available_models(self, route, stop):
+        if stop():
+            return ()
         if route == "Gemini":
             from .cloud_agents import gemini_free_confirmed
             if not gemini_free_confirmed(self.settings):
                 return ()
-            return web_ai.gemini_free_catalog(self.settings.api_key.strip(),
+            # Bind cached catalogs to the confirmed configuration, not the key.
+            identity = ("Gemini", self.settings.gemini_free_key)
+        else:
+            identity = tuple(self.rows[route])
+        now = time.monotonic()
+        with self.health_lock:
+            cached = self.catalog_cache.get(route)
+            if cached and cached[0] == identity and now < cached[1]:
+                return cached[2]
+        if route == "Gemini":
+            models = web_ai.gemini_free_catalog(self.settings.api_key.strip(),
                 should_stop=stop, transport=self.gemini_transport)
-        return self.pool._models(self.rows[route], stop)
+        else:
+            models = self.pool._models(self.rows[route], stop)
+        models = tuple(models)
+        if models and not stop():
+            with self.health_lock:
+                self.catalog_cache[route] = (identity, time.monotonic()+60, models)
+        return models
 
     def _all_eligible(self, route, models):
         """Every usable free text model once, with recovery and exploration first."""
