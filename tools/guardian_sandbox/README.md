@@ -154,3 +154,11 @@ The build uses the trusted local daemon; build-step network isolation is not
 a guarantee that the daemon itself cannot access a network. The reviewed base
 must already be present. Physical acceptance, licensing and explicit image
 approval remain separate.
+
+
+The bundle preflight additionally checks every vendored crate's name/version
+against Cargo.lock, the registry package checksum in .cargo-checksum.json,
+and the exact vendored file inventory and per-file checksums. Extra, missing,
+modified or duplicate crates/files are rejected before building. These
+consistency checks do not replace independent review of the original crate
+archives and the manifest SHA-256.

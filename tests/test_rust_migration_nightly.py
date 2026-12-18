@@ -1733,3 +1733,33 @@ class ProvisionImageSmokeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 provision.build_prepared_image("docker", context, {"manifest_sha256": provision.digest(raw)})
             run.assert_called_once()
+
+
+class CargoVendorInventoryTests(unittest.TestCase):
+    def test_exact_vendor_inventory_rejects_missing_extra_and_modified_files(self):
+        from tools.rust_migration_provision import digest, verify_vendor
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            crate = root / "rust-deps/vendor/demo"
+            crate.mkdir(parents=True)
+            manifest = b'[package]\nname="demo"\nversion="1.0.0"\n'
+            source = b"pub fn demo() {}"
+            (crate / "Cargo.toml").write_bytes(manifest)
+            (crate / "lib.rs").write_bytes(source)
+            package = {"name": "demo", "version": "1.0.0",
+                       "source": "registry+https://github.com/rust-lang/crates.io-index",
+                       "checksum": "a"*64}
+            checks = {"package": package["checksum"],
+                      "files": {"Cargo.toml": digest(manifest), "lib.rs": digest(source)}}
+            (crate / ".cargo-checksum.json").write_text(json.dumps(checks), encoding="utf8")
+            verify_vendor(root, [package])
+            (crate / "extra.rs").write_text("unexpected", encoding="utf8")
+            with self.assertRaises(ValueError):
+                verify_vendor(root, [package])
+            (crate / "extra.rs").unlink()
+            (crate / "lib.rs").write_bytes(b"modified")
+            with self.assertRaises(ValueError):
+                verify_vendor(root, [package])
+            (crate / "lib.rs").unlink()
+            with self.assertRaises(ValueError):
+                verify_vendor(root, [package])

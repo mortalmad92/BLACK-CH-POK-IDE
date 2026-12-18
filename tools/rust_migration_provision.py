@@ -64,6 +64,56 @@ def valid_name(name):
     return len(parts) >= 4 and parts[:2] == ["rust-deps", "vendor"]
 
 
+def verify_vendor(root, locked):
+    """Match every vendored crate and file to the reviewed lock inventory.
+
+    This verifies consistency, not provenance of a maliciously repackaged
+    crate. The independent bundle manifest pin remains mandatory.
+    """
+    vendor = root / "rust-deps/vendor"
+    expected = {}
+    for package in locked:
+        if "source" not in package:
+            continue
+        key = (package.get("name"), package.get("version"))
+        if not all(isinstance(v, str) and v for v in key) or key in expected:
+            raise ValueError("Ambiguous locked registry package")
+        expected[key] = package["checksum"]
+    seen = set()
+    if vendor.resolve(strict=True) != vendor or not vendor.is_dir():
+        raise ValueError("Invalid vendor directory")
+    for crate in vendor.iterdir():
+        if crate.resolve(strict=True) != crate or not crate.is_dir():
+            raise ValueError("Unexpected vendor entry")
+        manifest = tomllib.loads(read_file(crate / "Cargo.toml", root, 512*1024).decode("utf8"))
+        package = manifest.get("package", {})
+        key = (package.get("name"), package.get("version"))
+        if not all(isinstance(v, str) for v in key) or key not in expected or key in seen:
+            raise ValueError("Unexpected or duplicate vendored crate")
+        checksum = json.loads(read_file(crate / ".cargo-checksum.json", root, 8*1024*1024))
+        if (not isinstance(checksum, dict) or checksum.get("package") != expected[key]
+                or not isinstance(checksum.get("files"), dict)):
+            raise ValueError("Vendor package checksum mismatch")
+        listed = checksum["files"]
+        actual = {}
+        for path in crate.rglob("*"):
+            if path.resolve(strict=True) != path:
+                raise ValueError("Redirected vendor entry")
+            if path.is_dir():
+                continue
+            name = path.relative_to(crate).as_posix()
+            if name != ".cargo-checksum.json":
+                actual[name] = path
+        if actual.keys() != listed.keys():
+            raise ValueError("Vendor file inventory mismatch")
+        for name, path in actual.items():
+            if not isinstance(listed[name], str) or digest(read_file(path, root, LIMIT)) != listed[name]:
+                raise ValueError("Vendor file checksum mismatch")
+        seen.add(key)
+    if seen != expected.keys():
+        raise ValueError("Missing locked registry crate")
+
+
 def cargo_digest(root):
     manifest = read_file(root / "rust-deps/Cargo.toml", root, 64*1024)
     lock = read_file(root / "rust-deps/Cargo.lock", root, 512*1024)
@@ -92,6 +142,7 @@ def cargo_digest(root):
         if "source" in dep and (dep["source"] != "registry+https://github.com/rust-lang/crates.io-index"
                 or not HEX.fullmatch(str(dep.get("checksum", "")))):
             raise ValueError("Non-registry or unpinned Cargo dependency")
+    verify_vendor(root, locked)
     return digest(len(manifest).to_bytes(8, "big") + manifest + lock)
 
 
