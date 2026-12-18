@@ -521,7 +521,7 @@ class DreamApiError(ValueError):
         self.retry_after = retry_after
 
 
-def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_key=""):
+def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_key="", timeout=12):
     """Public HTTPS only; resolve once, connect to the vetted address with SNI."""
     import http.client
     import ipaddress
@@ -560,7 +560,7 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
                     last = exc
             raise DreamApiError("Connection unavailable") from last
 
-    conn = PublicConnection(host, timeout=12, context=context)
+    conn = PublicConnection(host, timeout=max(1, min(90, timeout)), context=context)
     try:
         if should_stop():
             raise DreamApiError("Paused")

@@ -20,6 +20,25 @@ SECRET_PATTERN = re.compile(
 SENSITIVE_PATH = re.compile(r"(?:secret|credential|wallet|keyring|guardian|keystore|auth)", re.I)
 
 
+def diagnostic_reason(exc):
+    """Allowlisted diagnostics only: no response body, credentials or URLs."""
+    if isinstance(exc, TimeoutError):
+        return "network timeout"
+    if isinstance(exc, web_ai.DreamApiError):
+        msg = str(exc)
+        if re.fullmatch(r"HTTP [1-5][0-9]{2}", msg):
+            return msg
+        if msg in {"Gemini not configured", "No free peer models", "Network request not admitted",
+                   "Non-public network target", "Connection unavailable", "Paused",
+                   "Response unavailable", "Credential destination refused", "Invalid model catalog"}:
+            return msg
+    if isinstance(exc, ValueError) and str(exc) in {
+            "Incomplete peer draft", "Incomplete or unexpected peer draft",
+            "Peer attempted tool dispatch", "Peer draft not admitted"}:
+        return str(exc)
+    return type(exc).__name__
+
+
 def safe_text(text, key=""):
     return (isinstance(text, str) and bool(text.strip()) and len(text) <= MAX_PEER_TEXT
             and secrets.redact(text) == text and not SECRET_PATTERN.search(text)
@@ -51,8 +70,10 @@ class CloudMigrationMesh:
         self.manifest = manifest["blobs"]
         self.settings = settings
         self.enabled = enabled
-        self.pool = pool or web_ai.DreamApiPool()
         self.transport = transport or web_ai._dream_http
+        self.pool = pool or web_ai.DreamApiPool(
+            transport=lambda host, path, payload=None, *, should_stop: self.transport(
+                host, path, payload, should_stop=should_stop, timeout=75 if payload else 15))
         self.routes = ("Gemini", "kilo", "blockrun")
         self.rows = {row[0]: row for row in web_ai.DREAM_API_SEEDS}
         self.cursor = 0
@@ -66,12 +87,12 @@ class CloudMigrationMesh:
             model = str(getattr(cfg, "model", "") or "").strip().removeprefix("models/")
             if (getattr(cfg, "provider", "") != "gemini" or not key
                     or not re.fullmatch(r"gemini-[A-Za-z0-9._-]{1,100}", model)):
-                raise ValueError("Gemini not configured")
+                raise web_ai.DreamApiError("Gemini not configured")
             data = self.transport("generativelanguage.googleapis.com",
                 "/v1beta/models/" + model + ":generateContent",
                 {"contents": [{"parts": [{"text": prompt}]}],
                  "generationConfig": {"maxOutputTokens": 4096, "temperature": 0}},
-                should_stop=stop, gemini_key=key)
+                should_stop=stop, gemini_key=key, timeout=75)
             candidate = data["candidates"][0]
             if candidate.get("finishReason") != "STOP":
                 raise ValueError("Incomplete peer draft")
@@ -84,7 +105,7 @@ class CloudMigrationMesh:
             row = self.rows[route]
             models = self.pool._models(row, stop)
             if not models:
-                raise ValueError("No free peer models")
+                raise web_ai.DreamApiError("No free peer models")
             model = models[self.cursor % len(models)]
             data = self.pool._get(row[1], row[2] + "/chat/completions",
                 {"model": model, "messages": [{"role": "user", "content": prompt}],
@@ -145,7 +166,7 @@ class CloudMigrationMesh:
                 except Exception as exc:
                     self.cooldown[route] = time.monotonic() + max(
                         60, min(86400, getattr(exc, "retry_after", 0)))
-                    print(f"[Mesh] {route}: {type(exc).__name__}; local work continues", flush=True)
+                    print(f"[Mesh] {route}: {diagnostic_reason(exc)}; local work continues", flush=True)
             result.put(None)
 
         self.worker = threading.Thread(target=run, name="cloud-migration-peer", daemon=True)

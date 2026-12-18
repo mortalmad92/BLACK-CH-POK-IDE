@@ -270,3 +270,25 @@ class NightlyMigrationTests(unittest.TestCase):
         draft = {"provider": "Gemini", "model": "fixture", "code": "fn f() {}"}
         ticket.put(draft)
         self.assertEqual(receive_peers(ticket, lambda: False, seconds=0.05), [draft])
+
+
+    def test_new_revision_reopens_saved_failure_and_preserves_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "rejected-1.rs.txt").write_text("fn f() { todo!() }", encoding="utf8")
+            part = {"ai_status": "failed", "ai_attempts": [
+                {"number": 1, "state": "rejected", "findings": ["stub"]}]}
+            self.assertTrue(nightly.reopen_failed_part(part, folder, "new-revision", 0))
+            self.assertEqual(part["ai_status"], "retrying")
+            self.assertEqual(len(part["prior_attempts"]), 1)
+            self.assertEqual((folder / "best-draft.rs.txt").read_text(), "fn f() { todo!() }")
+            part["ai_status"] = "failed"
+            self.assertFalse(nightly.reopen_failed_part(part, folder, "new-revision", 0))
+            self.assertTrue(nightly.reopen_failed_part(part, folder, "new-revision", 1))
+
+    def test_cloud_diagnostics_do_not_leak_response_body(self):
+        from blackchpok_ide.migration_mesh import diagnostic_reason
+        from blackchpok_ide.web_ai import DreamApiError
+        self.assertEqual(diagnostic_reason(DreamApiError("HTTP 429")), "HTTP 429")
+        self.assertEqual(diagnostic_reason(TimeoutError("private response")), "network timeout")
+        self.assertEqual(diagnostic_reason(DreamApiError("private response")), "DreamApiError")
