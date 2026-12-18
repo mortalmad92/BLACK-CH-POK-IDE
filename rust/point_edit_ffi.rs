@@ -171,6 +171,25 @@ fn dispatch_into(op: u32, base: &[u8], payload: &[u8], capacity: usize, mut copy
     }
 }
 
+/// Safe exact-size output for language bindings which own their allocation.
+/// The same wire parser, limits, UTF-8 and preimage checks as operation 5 apply.
+/// On error the caller must discard the output; no bytes are returned as valid.
+pub fn point_edit_apply_exact(base: &[u8], payload: &[u8], output: &mut [u8])
+    -> Result<(), &'static str>
+{
+    if base.len() > MAX_FILE || payload.len() > MAX_WIRE || output.len() > MAX_FILE {
+        return Err("Invalid bounded Point Edit request");
+    }
+    let size = output.len();
+    let result = dispatch_into(5, base, payload, size, |offset, bytes| {
+        output[offset..offset + bytes.len()].copy_from_slice(bytes);
+    })?;
+    if result != Some(size) {
+        return Err("Native edit size mismatch");
+    }
+    Ok(())
+}
+
 #[no_mangle]
 pub extern "C" fn chpok_png_filter_abi() -> u32 { 1 }
 
@@ -307,6 +326,25 @@ mod abi_tests {
         assert_eq!(short, [0xa5; 2]);
         request.push(0);
         assert!(dispatch_slice(5, base, &request, &mut result).is_err());
+    }
+
+    #[test]
+    fn exact_binding_output_checks_size_and_wire_errors() {
+        let mut request = Vec::new();
+        number(&mut request, 1);
+        change(&mut request, &Change { start: 0, end: 1, replacement: b"yz".to_vec() });
+        let mut exact = [0; 2];
+        assert_eq!(point_edit_apply_exact(b"x", &request, &mut exact), Ok(()));
+        assert_eq!(&exact, b"yz");
+        assert!(point_edit_apply_exact(b"x", &request, &mut [0; 1]).is_err());
+        assert!(point_edit_apply_exact(b"x", &request, &mut [0; 3]).is_err());
+        assert!(point_edit_apply_exact(b"\xff", &request, &mut exact).is_err());
+        request.push(0);
+        assert!(point_edit_apply_exact(b"x", &request, &mut exact).is_err());
+        let mut delete = Vec::new();
+        number(&mut delete, 1);
+        change(&mut delete, &Change { start: 0, end: 1, replacement: vec![] });
+        assert_eq!(point_edit_apply_exact(b"x", &delete, &mut []), Ok(()));
     }
 
     #[test]

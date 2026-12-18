@@ -322,6 +322,18 @@ def enable_pyo3_candidate(path, expected_sha256):
     candidate = (module, module.dispatch)
     try:
         _smoke_native_candidate(candidate)
+        direct = getattr(module, "apply_exact", None)
+        if direct is not None:
+            request = _native_number(1) + _native_number(0) + _native_number(1) + _native_blob(b"yz")
+            if not callable(direct) or direct(b"x", request, 2) != b"yz":
+                raise RuntimeError("PyO3 exact output smoke mismatch")
+            for size in (1, 3):
+                try:
+                    direct(b"x", request, size)
+                except ValueError:
+                    pass
+                else:
+                    raise RuntimeError("PyO3 exact output accepted wrong size")
     except BaseException:
         _pyo3_module = None
         raise
@@ -529,7 +541,13 @@ def apply_changes(base, changes):
     request = _native_number(len(validated)) + b"".join(
         _native_number(a) + _native_number(b) + _native_blob(raw)
         for a, b, raw in validated)
-    response = _native_call(candidate, 5, base, request, max(128, size + 1))
+    direct = getattr(_pyo3_module, "apply_exact", None) if candidate[0] is _pyo3_module else None
+    if direct is not None:
+        response = direct(base, request, size)
+        if type(response) is not bytes:
+            raise RuntimeError("Native edit response type mismatch")
+    else:
+        response = _native_call(candidate, 5, base, request, max(128, size + 1))
     if len(response) != size:
         raise RuntimeError("Native edit size mismatch")
     return text_bytes(response)

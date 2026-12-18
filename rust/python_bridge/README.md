@@ -54,3 +54,10 @@ artifacts are not released or automatically activated. Cargo metadata records
 licenses declared by dependencies, not a legal or security audit. The CI
 bootstrap remains version-pinned, not hash-pinned. On the owner's PC, real
 measurements may differ; native memory/VRAM are not measured by this benchmark.
+
+The current bridge adds a safe exact-size apply output path: Rust fills the
+final Python bytes allocation using the same validated wire parser instead of
+allocating a Rust output Vec and then slicing a tagged Python response. Legacy
+wheels retain the tagged ABI; ctypes is unchanged. All output length and UTF-8
+checks remain. The new CI benchmark measures this change; no improvement is
+assumed in advance.

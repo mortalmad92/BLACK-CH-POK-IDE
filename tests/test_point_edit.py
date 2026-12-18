@@ -359,6 +359,27 @@ class PyO3BindingTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     pe._native_call((module, lambda *args: raw), 1, b"x", b"", 16)
 
+    def test_exact_output_binding_uses_validated_size_and_preserves_older_bridge(self):
+        from unittest.mock import patch, Mock
+        from types import SimpleNamespace
+        direct = Mock(return_value=b"yz")
+        module = SimpleNamespace(apply_exact=direct)
+        candidate = (module, Mock())
+        with patch.object(pe, "_pyo3_module", module), patch.object(pe, "_rust_candidate", candidate):
+            self.assertEqual(pe.apply_changes(b"x", [(0, 1, b"yz")]), b"yz")
+            self.assertEqual(direct.call_args.args[2], 2)
+            candidate[1].assert_not_called()
+            with self.assertRaises(ValueError):
+                pe.apply_changes(b"x", [(0, 2, b"yz")])
+            direct.assert_called_once()
+            for invalid in (b"z", bytearray(b"yz")):
+                direct.return_value = invalid
+                with self.assertRaises(RuntimeError):
+                    pe.apply_changes(b"x", [(0, 1, b"yz")])
+        legacy = SimpleNamespace()
+        with patch.object(pe, "_pyo3_module", legacy), patch.object(pe, "_rust_candidate", (legacy, lambda *a: b"\0yz")):
+            self.assertEqual(pe.apply_changes(b"x", [(0, 1, b"yz")]), b"yz")
+
     def test_no_implicit_extension_loading(self):
         from unittest.mock import patch
         with patch.dict("os.environ", {}, clear=True):
@@ -378,6 +399,7 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
             baseline = point_edit_benchmark(samples=7, trace_allocations=False)
         assert pe.enable_configured_pyo3(), "explicit extension pin required"
         assert pe.native_binding() == "pyo3"
+        assert callable(pe._pyo3_module.apply_exact), "current wheel must expose direct output"
         result = unittest.TextTestRunner(verbosity=2).run(
             unittest.defaultTestLoader.loadTestsFromTestCase(PointEditTests))
         if not result.wasSuccessful() or result.skipped:

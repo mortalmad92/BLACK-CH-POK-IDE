@@ -3,7 +3,7 @@
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyBytesMethods};
-use blackchpok_point_edit::{chpok_point_edit_abi, chpok_point_edit_v1, MAX_FILE};
+use blackchpok_point_edit::{chpok_point_edit_abi, chpok_point_edit_v1, point_edit_apply_exact, MAX_FILE};
 
 const MAX_WIRE: usize = MAX_FILE + 256 * 12 + 16;
 
@@ -37,9 +37,27 @@ fn dispatch<'py>(
     Ok(PyBytes::new(py, &output[..size as usize]))
 }
 
+/// Fill the final Python bytes allocation directly. No intermediate Vec,
+/// tagged response or Python slice of the full edited file is needed.
+#[pyfunction]
+fn apply_exact<'py>(
+    py: Python<'py>, base: &Bound<'py, PyBytes>,
+    payload: &Bound<'py, PyBytes>, size: usize,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let base = base.as_bytes();
+    let payload = payload.as_bytes();
+    if base.len() > MAX_FILE || payload.len() > MAX_WIRE || size > MAX_FILE {
+        return Err(PyValueError::new_err("Invalid bounded Point Edit request"));
+    }
+    PyBytes::new_with(py, size, |output| {
+        point_edit_apply_exact(base, payload, output).map_err(PyValueError::new_err)
+    })
+}
+
 #[pymodule]
 fn _blackchpok_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(abi_version, m)?)?;
     m.add_function(wrap_pyfunction!(dispatch, m)?)?;
+    m.add_function(wrap_pyfunction!(apply_exact, m)?)?;
     Ok(())
 }
