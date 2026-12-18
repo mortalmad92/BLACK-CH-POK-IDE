@@ -72,6 +72,7 @@ class MigrationSession:
         self.folder = Path(tempfile.mkdtemp(prefix="control-", dir=base))
         self.stop_file = self.folder / "stop"
         self.heartbeat_file = self.folder / "heartbeat"
+        self.mesh_file = self.folder / "mesh.enabled"
         self.log_path = self.folder / "supervisor.log"
         self._stop = threading.Event()
         self.status = "preparing"
@@ -149,8 +150,18 @@ class MigrationSession:
             if self._stop.wait(900 if selected is not None else 60):
                 break
 
+    def _refresh_mesh_gate(self):
+        try:
+            if self.online is not None and self.online() and not self._stop.is_set():
+                self.mesh_file.touch(exist_ok=True)
+            else:
+                self.mesh_file.unlink(missing_ok=True)
+        except (OSError, RuntimeError):
+            pass
+
     def request_stop(self):
         self._stop.set()
+        self._refresh_mesh_gate()
         try:
             self.stop_file.touch(exist_ok=True)
         except OSError:
@@ -170,9 +181,10 @@ class MigrationSession:
                     command = [sys.executable, "-X", "utf8", "-m",
                                "tools.rust_migration_nightly", "--continuous",
                                "--model", self.model, "--stop-file", str(self.stop_file),
-                               "--heartbeat-file", str(self.heartbeat_file)]
+                               "--heartbeat-file", str(self.heartbeat_file), "--cloud-mesh"]
                     with self.log_path.open("ab", buffering=0) as log:
                         self.heartbeat_file.touch(exist_ok=True)
+                        self._refresh_mesh_gate()
                         self.status = "running"
                         child = subprocess.Popen(command, cwd=self.checkout, stdin=subprocess.DEVNULL,
                                                  stdout=log, stderr=subprocess.STDOUT,
@@ -190,6 +202,7 @@ class MigrationSession:
                                 if not self._stop.is_set():
                                     try:
                                         self.heartbeat_file.touch(exist_ok=True)
+                                        self._refresh_mesh_gate()
                                     except OSError:
                                         self.status = "heartbeat unavailable; waiting for worker exit"
                     if not self._stop.is_set():

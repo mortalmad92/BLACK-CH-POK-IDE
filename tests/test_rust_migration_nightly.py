@@ -17,7 +17,8 @@ class NightlyMigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             (folder / "review.json").write_text(json.dumps({
-                "order": ["unsafe", "platform", "panic", "stub", "missing"]}))
+                "order": ["unsafe", "platform", "panic", "stub", "missing"],
+                "provider": "Free AI", "expires_at": time.time() + 1200}))
             beat = folder / "heartbeat"
             beat.touch()
             local = Mock()
@@ -219,3 +220,15 @@ class NightlyMigrationTests(unittest.TestCase):
                 self.assertFalse(nightly.stopped())
                 os.utime(beat, (time.time() - 60, time.time() - 60))
                 self.assertTrue(nightly.stopped())
+
+
+    def test_cloud_public_provenance_and_secret_filter(self):
+        import hashlib
+        from blackchpok_ide.migration_mesh import public_part
+        raw = b"def f(): return 42\n"
+        blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+        manifest = {"public.py": blob, "secrets.py": blob}
+        self.assertTrue(public_part(manifest, "public.py", raw, "def f(): return 42"))
+        self.assertFalse(public_part(manifest, "public.py", raw + b"# changed", "def f(): return 42"))
+        self.assertFalse(public_part(manifest, "public.py", raw, "private extra context"))
+        self.assertFalse(public_part(manifest, "secrets.py", raw, "def f(): return 42"))
