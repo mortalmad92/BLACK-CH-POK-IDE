@@ -25,9 +25,13 @@ def queue_progress(report):
             failed += 1
         elif status in ("running", "retrying"):
             current = item["function"]
+            if report.get("unit") == "file":
+                current = f"{item['path']}  ·  {item['part']}/{item['parts']}"
     done = compiled + drafts + failed
     if not 0 <= done <= len(items) <= total:
         raise ValueError("inconsistent queue counts")
+    if report.get("unit") == "file":
+        compiled = sum(len(x.get("compiled_functions", [])) for x in items)
     return dict(total=total, done=done, compiled=compiled, drafts=drafts,
                 failed=failed, current=current, percent=100 * done // total if total else 0)
 

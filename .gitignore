@@ -129,3 +129,4 @@ diagnostic_report.log
 *.conflict_*
 .agents/
 .cursor/
+/rust/staging/

@@ -10,6 +10,20 @@ from tools import rust_migration_nightly as nightly
 
 
 class NightlyMigrationTests(unittest.TestCase):
+    def test_whole_tree_non_test_modules_and_lossless_splitting(self):
+        paths = ["main.py", "tools/new.py", "nested/view.py", "tests/fixture.py",
+                 "pkg/tests/helper.py", "pkg/test_something.py", "a_test.py", "run_tests.py",
+                 "scripts/conftest.py", "a.txt"]
+        listing = b"".join(b"100644 blob hash\t" + p.encode() + b"\0" for p in paths)
+        listing += b"120000 blob hash\tlink.py\0"
+        raw = ("class Example:\n    async def go(self):\n        pass\n" + "#🙂" * 6000).encode()
+        with patch.object(nightly, "git", return_value=listing):
+            tasks = nightly.discover(lambda _: raw, "a"*40)
+        self.assertEqual({p for p, _, _ in tasks}, set(paths[:3]))
+        parts = list(nightly.module_parts(tasks[0][2]))
+        self.assertTrue(all(0 < len(p.encode()) <= 3600 for p in parts))
+        self.assertEqual("".join(parts).encode(), raw)
+
     def test_small_gpu_context_recovers_before_drafting(self):
         from blackchpok_ide.native import bridge
         worker = nightly.LocalDrafts("local")
@@ -27,11 +41,12 @@ class NightlyMigrationTests(unittest.TestCase):
             self.assertEqual(load.call_count, 2)
 
     def test_exhausted_draft_does_not_block_next_function(self):
-        tasks = [("fixture.py", b"x", name, "source") for name in ("bad", "good")]
+        tasks = [(name+".py", b"x", "source") for name in ("bad", "good")]
         with tempfile.TemporaryDirectory() as tmp, patch.dict(nightly.os.environ, {"LOCALAPPDATA": tmp}), \
                 patch.object(nightly, "discover", return_value=tasks), \
                 patch.object(nightly, "generate", side_effect=ValueError), \
                 patch.object(nightly, "WatchedDrafts") as factory:
+            self.enterContext(patch.object(nightly, "ROOT", Path(tmp).resolve()))
             args = SimpleNamespace(continuous=True, no_ai=False, model="local", stop_file=None)
             factory.return_value.draft.side_effect = [TimeoutError()] * 3 + [("draft", "stop")]
             rev = "a" * 40
@@ -55,6 +70,7 @@ class NightlyMigrationTests(unittest.TestCase):
     def test_session_restart_reuses_work_and_excludes_second_writer(self):
         from blackchpok_ide.wallet_process_lock import wallet_process_lock
         with tempfile.TemporaryDirectory() as tmp, patch.dict(nightly.os.environ, {"LOCALAPPDATA": tmp}):
+            self.enterContext(patch.object(nightly, "ROOT", Path(tmp).resolve()))
             args = SimpleNamespace(continuous=True, no_ai=False, model="local", stop_file=Path(tmp)/"first")
             args.heartbeat_file = Path(tmp) / "heartbeat"
             root = nightly.progress_root(args)
@@ -62,7 +78,7 @@ class NightlyMigrationTests(unittest.TestCase):
             rev = "1" * 40
             with wallet_process_lock(root / "worker.lock"):
                 self.assertEqual(nightly.run_pass(args, rev, float("inf")), 1)
-            tasks = [("fixture.py", b"x", "one", "x"), ("fixture.py", b"y", "two", "y")]
+            tasks = [("one.py", b"x", "x"), ("two.py", b"y", "y")]
             with patch.object(nightly, "discover", return_value=tasks), patch.object(
                     nightly, "generate", side_effect=ValueError), patch.object(
                     nightly, "WatchedDrafts") as factory, patch("builtins.input", side_effect=AssertionError):
@@ -72,7 +88,7 @@ class NightlyMigrationTests(unittest.TestCase):
                 args.stop_file = Path(tmp)/"second"
                 self.assertEqual(nightly.run_pass(args, rev, float("inf")), 0)
                 self.assertEqual(nightly.run_pass(args, rev, float("inf")), 0)
-                self.assertEqual([c.args[1] for c in worker.draft.call_args_list], ["one", "two", "two"])
+                self.assertEqual([c.args[0] for c in worker.draft.call_args_list], ["one.py", "two.py", "two.py"])
                 report = json.loads((root / rev / "report.json").read_text(encoding="utf8"))
                 self.assertEqual(report["state"], "finished")
                 progress = json.loads((Path(tmp) / "heartbeat.progress.json").read_text(encoding="utf8"))
@@ -102,14 +118,12 @@ class NightlyMigrationTests(unittest.TestCase):
 
     def test_discovery_does_not_import_or_execute_source(self):
         raw = b"raise RuntimeError('never execute')\n\ndef arithmetic(x: int) -> int:\n    # a deliberately long enough source fragment for the discovery filter to retain it\n    return x + 1\n\ndef bad(x: str) -> str:\n    return open(x).read() # forbidden filesystem access even in a candidate\n"
-        with patch.object(nightly, "MODULES", ("fixture.py",)):
-            tasks = nightly.discover(lambda _: raw)
+        tasks = nightly.integer_candidates(lambda _: raw, ["fixture.py"])
         self.assertEqual([x[2] for x in tasks], ["arithmetic"])
 
     def test_duplicate_functions_are_not_candidates(self):
         raw = b"def twice(x: int) -> int:\n    # a deliberately long enough source fragment for the discovery filter to retain it\n    return x + 1\n\ndef twice(x: int) -> int:\n    # another deliberately long enough source fragment for the discovery filter to retain it\n    return x + 2\n"
-        with patch.object(nightly, "MODULES", ("fixture.py",)):
-            self.assertEqual(nightly.discover(lambda _: raw), [])
+        self.assertEqual(nightly.integer_candidates(lambda _: raw, ["fixture.py"]), [])
 
 
     def test_retry_recovers_without_input(self):

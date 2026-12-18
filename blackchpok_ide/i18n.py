@@ -120,8 +120,8 @@ def get_flag_icon(lang: str, master=None) -> tk.PhotoImage | None:
 
 
 _STRINGS: dict[str, dict[str, str]] = {
-    "rust.queue": {"uk": "Черга Rust   {done} / {total}", "en": "Rust queue   {done} / {total}"},
-    "rust.stats": {"uk": "Скомпільовано {compiled} · Чернеток {drafts}\nПомилок {failed}", "en": "Compiled {compiled} · Drafts {drafts}\nFailed {failed}"},
+    "rust.queue": {"uk": "Файли   {done} / {total}", "en": "Files   {done} / {total}"},
+    "rust.stats": {"uk": "Скомпільовано функцій {compiled}\nЧернеток {drafts} · Помилок {failed}", "en": "Compiled functions {compiled}\nDrafts {drafts} · Failed {failed}"},
     "rust.wait": {"uk": "Очікування нової ревізії", "en": "Waiting for a new revision"},
     "rust.prepare": {"uk": "Підготовка черги…", "en": "Preparing queue…"},
     "tool.numbered_listing": {

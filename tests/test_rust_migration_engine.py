@@ -50,9 +50,9 @@ class MigrationEngineTests(unittest.TestCase):
                 pe.native_png_frame(raw, 1, 1, 4)
 
     def test_layout_clamp_is_staged_with_reversed_bounds_handled(self):
-        from tools.rust_migration_nightly import discover
+        from tools.rust_migration_nightly import integer_candidates
         root = Path(__file__).resolve().parents[1]
-        tasks = discover(lambda path: (root / path).read_bytes())
+        tasks = integer_candidates(lambda path: (root / path).read_bytes(), ["blackchpok_ide/layout.py"])
         raw, = [data for path, data, name, _ in tasks
                 if path == "blackchpok_ide/layout.py" and name == "_python_clamp"]
         rust, manifest = generate(raw, ["_python_clamp"])
