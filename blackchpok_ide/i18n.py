@@ -122,6 +122,7 @@ def get_flag_icon(lang: str, master=None) -> tk.PhotoImage | None:
 _STRINGS: dict[str, dict[str, str]] = {
     "rust.queue": {"uk": "Оброблено файлів {done} / {total}", "en": "Processed files {done} / {total}"},
     "rust.stats": {"uk": "Скомпільовано функцій {compiled}\nЧернеток {drafts} · Помилок {failed}", "en": "Compiled functions {compiled}\nDrafts {drafts} · Failed {failed}"},
+    "rust.quality_stats": {"uk": "Quality Lock: {quality_locked} · обмежені тести: {quality_functional_passed} · невідповідність: {quality_functional_failed}\nБез функціонального покриття: {quality_not_covered} · конфлікти захисту: {quality_conflicts}", "en": "Quality Lock: {quality_locked} · bounded checks passed: {quality_functional_passed} · mismatches: {quality_functional_failed}\nNo functional coverage: {quality_not_covered} · lock conflicts: {quality_conflicts}"},
     "rust.compile_stats": {"uk": "AI Rust (metadata): {ai_compiled} · помилок {ai_compile_failed} · заблоковано {ai_compile_blocked}\nВідновлено чернеток: {ai_restored}", "en": "AI Rust (metadata): {ai_compiled} · failed {ai_compile_failed} · blocked {ai_compile_blocked}\nRestored drafts: {ai_restored}"},
     "rust.point_stats": {"uk": "Точкових правок: {count} · Без ізоляції: {blocked}", "en": "Point repairs: {count} · Isolation unavailable: {blocked}"},
     "rust.point_diagnostics": {"uk": "Point Edit: запитів {requested} · успішно {applied} · пропущено {skipped} · відхилено {rejected}", "en": "Point Edit: requests {requested} · applied {applied} · skipped {skipped} · rejected {rejected}"},

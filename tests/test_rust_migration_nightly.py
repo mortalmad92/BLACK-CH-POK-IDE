@@ -967,3 +967,101 @@ class DurableRustArtifactTests(unittest.TestCase):
             self.assertEqual((folder / "module.rs.txt").read_text(), old)
             self.assertEqual(item["compile_receipt"]["state"], "failed")
             self.assertEqual(item["compiler_repair_result"], "failed")
+
+
+class CodeQualityLockTests(unittest.TestCase):
+    def test_pure_expression_comparison_detects_wrong_result(self):
+        source = "def f(x: int) -> int: return x + 1"
+        good = nightly.bounded_expression_comparison(source, "fn f(x: i64) -> i64 { x + 1 }")
+        bad = nightly.bounded_expression_comparison(source, "fn f(x: i64) -> i64 { x - 1 }")
+        self.assertEqual((good["state"], good["cases"]), ("passed", 7))
+        self.assertEqual(bad["state"], "failed")
+        self.assertEqual(nightly.bounded_expression_comparison(source,
+            "fn f(x: i64) -> i64 { read_file(x) }")["state"], "not-covered")
+
+    def test_golden_snapshot_cannot_be_replaced_by_another_compiled_candidate(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = "def f(): return 1"
+            old = "fn f() -> i64 { 1 }"
+            item = {"path": "fixture.py", "compile_receipt": {
+                "state": "compiled", "compiler": "1.85.1", "target": "linux-container",
+                "sha256": hashlib.sha256(old.encode()).hexdigest()}}
+            nightly.quality_lock(item, root, source, old)
+            self.assertTrue(item["quality_locked"])
+            self.assertEqual(item["functional_receipt"]["state"], "passed")
+            with self.assertRaises(ValueError):
+                nightly.quality_lock(item, root, source, "fn f() -> i64 { 2 }")
+            self.assertEqual((root / "golden.rs.txt").read_text(), old)
+            item["reason"] = "saved-draft-mismatch"
+            self.assertFalse(nightly.recover_mismatched_module(item, root, source.encode()))
+
+    def test_compiled_wrong_expression_is_not_locked(self):
+        import hashlib
+        source = "def f(): return 1"
+        code = "fn f() -> i32 { 2 }"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            item = {"path": "fixture.py", "compile_receipt": {
+                "state": "compiled", "compiler": "1.85.1", "target": "linux-container",
+                "sha256": hashlib.sha256(code.encode()).hexdigest()}}
+            nightly.quality_lock(item, root, source, code)
+            self.assertFalse((root / "golden.rs.txt").exists())
+            self.assertTrue(nightly.repair_needed(item))
+
+    def test_equal_rank_does_not_overwrite_best(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            first = "fn f() { todo!() }"
+            (root / "best-draft.rs.txt").write_text(first, encoding="utf8")
+            local = Mock()
+            local.draft.return_value = ("fn f() { unimplemented!() }", "stop")
+            item = {"path": "fixture.py", "function": "f", "findings": ["stub"]}
+            with patch.object(nightly, "try_point_repair", return_value=None):
+                nightly.draft_with_retry(local, item, root, "def f(): return 1",
+                                         float("inf"), lambda: None)
+            self.assertEqual((root / "best-draft.rs.txt").read_text(), first)
+
+
+    def test_tampered_functional_evidence_cannot_be_reused(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = "def f(): return 1"
+            code = "fn f() -> i64 { 1 }"
+            item = {"path": "fixture.py", "compile_receipt": {
+                "state": "compiled", "compiler": "1.85.1", "target": "linux-container",
+                "sha256": hashlib.sha256(code.encode()).hexdigest()}}
+            nightly.quality_lock(item, root, source, code)
+            path = root / "quality-lock.json"
+            record = json.loads(path.read_text())
+            record["functional"]["cases"] = 999
+            nightly.atomic_json(path, record)
+            with self.assertRaises(ValueError):
+                nightly.quality_lock(item, root, source, code)
+
+    def test_compiler_success_but_wrong_result_is_repaired_before_lock(self):
+        import hashlib
+        source = "def f(x: int) -> int: return x+1"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "digest"
+            root.mkdir()
+            item = {"path": "fixture.py", "function": "module"}
+            local = Mock()
+            local.draft.side_effect = [
+                ("fn f(x: i64) -> i64 { x-1 }", "stop"),
+                ("fn f(x: i64) -> i64 { x+1 }", "stop")]
+            def compile_fixture(code, *, stop):
+                return {"state": "compiled", "sha256": hashlib.sha256(code.encode()).hexdigest(),
+                        "compiler": "1.85.1", "target": "linux-container"}
+            with patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot",
+                       side_effect=compile_fixture):
+                nightly.translate_module(local, item, root, source, float("inf"), lambda: None)
+                self.assertTrue(nightly.repair_needed(item))
+                self.assertFalse(item.get("quality_locked", False))
+                self.assertTrue(nightly.repair_compiler_failure(local, item, root, source,
+                                float("inf"), lambda: None, 1))
+            self.assertTrue(item["quality_locked"])
+            self.assertEqual(item["functional_receipt"]["state"], "passed")
+            self.assertEqual((root / "module.rs.txt").read_text(), "fn f(x: i64) -> i64 { x+1 }")

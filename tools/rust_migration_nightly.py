@@ -310,7 +310,12 @@ def restore_reviewed_module(item, folder, source, deadline):
     The caller must have checked the full source digest and staging path.
     """
     module = folder / "module.rs.txt"
+    locked = item.get("quality_locked") or (folder / "quality-lock.json").exists() or (folder / "golden.rs.txt").exists()
     if not module.exists() and not module.is_symlink():
+        if locked:
+            item.update(ai_status="failed", reason="quality-lock-mismatch",
+                        compile_receipt={"state": "blocked", "reason": "quality-lock-mismatch"})
+            return True
         return False
     limit = 1024 * 1024
     try:
@@ -344,8 +349,9 @@ def restore_reviewed_module(item, folder, source, deadline):
             raise ValueError("Saved module mismatch")
     except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
         # Do not overwrite inconsistent evidence or run a compiler on it.
-        item.update(ai_status="failed", reason="saved-draft-mismatch",
-                    compile_receipt={"state": "blocked", "reason": "saved-draft-mismatch"})
+        reason = "quality-lock-mismatch" if locked else "saved-draft-mismatch"
+        item.update(ai_status="failed", reason=reason,
+                    compile_receipt={"state": "blocked", "reason": reason})
         return True
     item.update(ai_status="review_only", restored=True, parts=len(parts), part=len(parts),
                 findings=[])
@@ -354,16 +360,25 @@ def restore_reviewed_module(item, folder, source, deadline):
     digest = hashlib.sha256(combined.encode("utf8")).hexdigest()
     item["module_sha256"] = digest
     receipt = item.get("compile_receipt")
+    if locked:
+        try:
+            quality_lock(item, folder, source, combined)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            item.update(ai_status="failed", reason="quality-lock-mismatch",
+                        compile_receipt={"state": "blocked", "reason": "quality-lock-mismatch"})
+            return True
     if (type(receipt) is dict and receipt.get("sha256") == digest
             and receipt.get("state") in ("compiled", "failed")
             and receipt.get("compiler") == "1.85.1"
             and receipt.get("target") == "linux-container"):
+        quality_lock(item, folder, source, combined)
         return True
     if (type(receipt) is dict and receipt.get("sha256") == digest
             and receipt.get("state") in ("blocked", "cancelled")
             and time.time() < item.get("compile_retry_after", 0)):
         return True
     check_module_metadata(item, folder, combined, deadline)
+    quality_lock(item, folder, source, combined)
     return True
 
 
@@ -381,7 +396,7 @@ def recover_mismatched_module(item, folder, raw, *, compiler_repair=False):
                     isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code)][:32]
     elif item.get("reason") not in ("saved-draft-mismatch", "saved-draft-missing"):
         return False
-    if stopped():
+    if stopped() or item.get("quality_locked") or (folder / "quality-lock.json").exists() or (folder / "golden.rs.txt").exists():
         return False
     if folder.is_symlink() or folder.resolve() != folder or not folder.is_dir():
         raise ValueError("Unsafe staging recovery directory")
@@ -430,10 +445,178 @@ def check_module_metadata(item, folder, combined, deadline):
     atomic_json(folder / "compile-receipt.json", receipt)
 
 
+def bounded_expression_comparison(source, rust):
+    """Independent, non-executing oracle for ONE pure integer return expression.
+
+    No imports, eval, Rust execution, user callbacks or LLM-generated tests.
+    Finite input samples are evidence only for the supported expression subset.
+    """
+    import itertools
+
+    def parse_expr(text, names):
+        if len(text) > 512:
+            raise ValueError("expression size")
+        node = ast.parse(text.strip(), mode="eval").body
+        nodes = list(ast.walk(node))
+        if len(nodes) > 64:
+            raise ValueError("expression complexity")
+        for child in nodes:
+            if isinstance(child, ast.Name):
+                if child.id not in names:
+                    raise ValueError("unknown variable")
+            elif isinstance(child, ast.Constant):
+                if type(child.value) is not int or abs(child.value) > 2**31:
+                    raise ValueError("unsupported literal")
+            elif not isinstance(child, (ast.Load, ast.BinOp, ast.UnaryOp, ast.Add,
+                                        ast.Sub, ast.Mult, ast.USub, ast.UAdd)):
+                raise ValueError("unsupported expression")
+        return node
+
+    def interpret(node, env, bounds=None):
+        if isinstance(node, ast.Name):
+            value = env[node.id]
+        elif isinstance(node, ast.Constant):
+            value = node.value
+        elif isinstance(node, ast.UnaryOp):
+            value = interpret(node.operand, env, bounds)
+            if isinstance(node.op, ast.USub):
+                value = -value
+        elif isinstance(node, ast.BinOp):
+            left = interpret(node.left, env, bounds)
+            right = interpret(node.right, env, bounds)
+            if isinstance(node.op, ast.Add):
+                value = left + right
+            elif isinstance(node.op, ast.Sub):
+                value = left - right
+            else:
+                value = left * right
+        else:
+            raise ValueError("unsupported node")
+        if bounds is not None and not bounds[0] <= value <= bounds[1]:
+            raise OverflowError("bounded integer overflow")
+        if abs(value).bit_length() > 256:
+            raise OverflowError("oracle bound")
+        return value
+
+    result = {"state": "not-covered", "cases": 0, "contract": "integer-expression-v1"}
+    try:
+        if len(source) > 4096 or len(rust) > 4096:
+            return result
+        tree = ast.parse(source)
+        if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
+            return result
+        fn = tree.body[0]
+        args = fn.args
+        if (fn.decorator_list or args.posonlyargs or args.kwonlyargs or args.vararg
+                or args.kwarg or args.defaults or len(args.args) > 2
+                or len(fn.body) != 1 or not isinstance(fn.body[0], ast.Return)
+                or fn.body[0].value is None):
+            return result
+        if fn.returns is not None and not (isinstance(fn.returns, ast.Name) and fn.returns.id == "int"):
+            return result
+        if any(a.annotation is not None and not (isinstance(a.annotation, ast.Name)
+               and a.annotation.id == "int") for a in args.args):
+            return result
+        match = re.fullmatch(r"\s*(?:pub\s+)?fn\s+([A-Za-z_]\w*)\s*\(([^()]*)\)\s*->\s*(i32|i64)\s*\{\s*(.*?)\s*\}\s*", rust, re.S)
+        if not match or match[1] != fn.name:
+            return result
+        params = [part.strip() for part in match[2].split(",")] if match[2].strip() else []
+        rust_args = []
+        for param in params:
+            arg = re.fullmatch(r"([A-Za-z_]\w*)\s*:\s*" + match[3], param)
+            if not arg:
+                return result
+            rust_args.append(arg[1])
+        if len(rust_args) != len(args.args) or len(set(rust_args)) != len(rust_args):
+            return result
+        py_args = [arg.arg for arg in args.args]
+        expression = match[4].strip()
+        if expression.startswith("return "):
+            expression = expression[7:].rstrip()
+            if not expression.endswith(";"):
+                return result
+            expression = expression[:-1]
+        # Restrict the actual Rust syntax before borrowing Python's parser.
+        if not re.fullmatch(r"[A-Za-z0-9_+*() \t\r\n-]+", expression):
+            return result
+        if any(token in expression for token in ("**", "++", "--", "//", "/*")):
+            return result
+        expression = re.sub(r"\b([0-9]+)" + match[3] + r"\b", r"\1", expression)
+        py_expr = parse_expr(ast.unparse(fn.body[0].value), py_args)
+        rs_expr = parse_expr(expression, rust_args)
+    except (SyntaxError, ValueError, RecursionError, TypeError):
+        return result
+    bits = int(match[3][1:])
+    bounds = (-(2**(bits-1)), 2**(bits-1)-1)
+    for vector in itertools.product((-1000, -17, -1, 0, 1, 17, 1000), repeat=len(py_args)):
+        try:
+            expected = interpret(py_expr, dict(zip(py_args, vector)))
+            actual = interpret(rs_expr, dict(zip(rust_args, vector)), bounds)
+        except OverflowError:
+            return dict(result, state="failed", reason="integer-overflow")
+        result["cases"] += 1
+        if expected != actual:
+            return dict(result, state="failed", reason="different-result")
+    return dict(result, state="passed")
+
+
+def quality_lock(item, folder, source, code):
+    """Freeze a verified metadata candidate; never replace a golden snapshot.
+
+    The snapshot protects against accidental writes, not a malicious host.
+    Functional evidence is scoped to the bounded interpreter, not runtime parity.
+    """
+    digest = hashlib.sha256(code.encode("utf8")).hexdigest()
+    source_digest = hashlib.sha256(source.encode("utf8")).hexdigest()
+    record_path = folder / "quality-lock.json"
+    golden_path = folder / "golden.rs.txt"
+    if record_path.exists() or record_path.is_symlink() or item.get("quality_locked"):
+        record = json.loads(read_staged_text(record_path, 16384))
+        metadata = record.get("metadata", {})
+        functional = bounded_expression_comparison(source, code)
+        if (record.get("version") != 1 or record.get("source_sha256") != source_digest
+                or record.get("rust_sha256") != digest
+                or read_staged_text(golden_path, 1024*1024) != code
+                or metadata.get("state") != "compiled" or metadata.get("sha256") != digest
+                or metadata.get("compiler") != "1.85.1" or metadata.get("target") != "linux-container"
+                or record.get("functional") != functional or functional["state"] == "failed"
+                or record.get("level") != ("bounded-expression" if functional["state"] == "passed" else "metadata")):
+            raise ValueError("Quality lock mismatch")
+        item.update(quality_locked=True, functional_receipt=functional)
+        return
+    receipt = item.get("compile_receipt", {})
+    if (receipt.get("state") != "compiled" or receipt.get("sha256") != digest
+            or receipt.get("target") != "linux-container" or receipt.get("compiler") != "1.85.1"):
+        item.pop("functional_receipt", None)
+        return
+    functional = bounded_expression_comparison(source, code)
+    item["functional_receipt"] = functional
+    if functional["state"] == "failed":
+        return
+    if golden_path.exists() or golden_path.is_symlink():
+        if read_staged_text(golden_path, 1024*1024) != code:
+            raise ValueError("Existing golden snapshot differs")
+    else:
+        write_verified_rust(golden_path.absolute(), code)
+    atomic_json(record_path, {"version": 1, "source_sha256": source_digest,
+                              "rust_sha256": digest, "metadata": receipt,
+                              "functional": functional,
+                              "level": "bounded-expression" if functional["state"] == "passed" else "metadata"})
+    item["quality_locked"] = True
+    print(f"[Migration] Quality lock: {item['path']} ({functional['state']}, {functional['cases']} cases)", flush=True)
+
+
+def repair_needed(item):
+    return (item.get("compile_receipt", {}).get("state") == "failed"
+            or item.get("functional_receipt", {}).get("state") == "failed")
+
+
 def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, sweep):
     """Bounded compiler-guided trial. Keep the previous draft on any failed trial."""
     receipt = item.get("compile_receipt", {})
-    if (item.get("ai_status") != "review_only" or receipt.get("state") != "failed"
+    functional_failed = item.get("functional_receipt", {}).get("state") == "failed"
+    if (item.get("ai_status") != "review_only" or not repair_needed(item)
+            or item.get("quality_locked") or (folder / "quality-lock.json").exists()
             or item.get("compiler_repair_sweep") == sweep
             or stopped() or time.monotonic() >= deadline):
         return False
@@ -460,12 +643,15 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
             write_verified_rust(directory / "best-draft.rs.txt", prior)
         candidate = {key: item[key] for key in ("path", "function", "folder",
                      "source_sha256", "revision", "retry_round", "status") if key in item}
-        candidate.update(accepted=False, compiler_feedback=codes)
+        candidate.update(accepted=False, compiler_feedback=codes, functional_feedback=functional_failed)
         # Prior source and compiler evidence remain local.
         translate_module(local, candidate, trial, source, deadline, lambda: None)
         atomic_json(archive / "trial-report.json", candidate)
         new_receipt = candidate.get("compile_receipt", {})
-        item["compiler_repair_result"] = new_receipt.get("state", candidate.get("ai_status", "interrupted"))
+        functional_state = candidate.get("functional_receipt", {}).get("state")
+        item["compiler_repair_result"] = ("functional-failed" if functional_state == "failed"
+            else "functional-not-covered" if functional_failed and functional_state != "passed"
+            else new_receipt.get("state", candidate.get("ai_status", "interrupted")))
         if (stopped() or time.monotonic() >= deadline
                 or candidate.get("ai_status") != "review_only"
                 or new_receipt.get("state") != "compiled"
@@ -474,7 +660,9 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
         if not restore_reviewed_module(candidate, trial, source, deadline):
             return False
         if (candidate.get("ai_status") != "review_only"
-                or candidate.get("compile_receipt", {}).get("state") != "compiled"):
+                or candidate.get("compile_receipt", {}).get("state") != "compiled"
+                or candidate.get("functional_receipt", {}).get("state") == "failed"
+                or (functional_failed and candidate.get("functional_receipt", {}).get("state") != "passed")):
             return False
         for name, expected in item.get("compiled_function_hashes", {}).items():
             if not name.isidentifier():
@@ -495,7 +683,7 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
             raise
         for key in ("compile_receipt", "compile_retry_after", "module_sha256", "parts",
                     "part", "findings", "producer", "reviewer", "attempt", "ai_status",
-                    "point_repairs_by_part", "mesh_peers"):
+                    "point_repairs_by_part", "mesh_peers", "quality_locked", "functional_receipt"):
             if key in candidate:
                 item[key] = candidate[key]
             else:
@@ -513,6 +701,8 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
 
 
 def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=None, raw=None):
+    if item.get("quality_locked") or (folder / "quality-lock.json").exists() or (folder / "golden.rs.txt").exists():
+        raise ValueError("Quality-locked module must be restored, not regenerated")
     parts = list(module_parts(source)) or ["# Empty module"]
     item["parts"] = len(parts)
     outputs = []
@@ -544,6 +734,8 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
         part["retry_round"] = round_id
         if "compiler_feedback" in item:
             part["compiler_feedback"] = item["compiler_feedback"]
+        if item.get("functional_feedback"):
+            part["functional_feedback"] = True
         item["part"] = index
         item["ai_status"] = "running"
 
@@ -576,6 +768,7 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
         print(f"[Migration] Saved Rust draft: {folder / 'module.rs.txt'} "
               f"sha256={item['module_sha256']}", flush=True)
         check_module_metadata(item, folder, combined, deadline)
+        quality_lock(item, folder, source, combined)
         item["ai_status"] = "review_only"
     else:
         item["ai_status"] = "failed"
@@ -1055,6 +1248,8 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                              "Preserve the original behavior and fix type/import/signature errors. "
                              "Compiler error codes (module-wide, not necessarily this part): "
                              + (", ".join(codes) or "not reported"))
+                if item.get("functional_feedback"):
+                    name += "\nBounded arithmetic comparison failed. Preserve the Python result on every tested input; do not substitute constants or ignore arguments."
                 if item.get("findings"):
                     name += "\nCorrect these defects in priority order: " + " ".join(
                         REPAIRS[k] for k in item["findings"] if k in REPAIRS)
@@ -1148,8 +1343,9 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                     old_code, old_findings, old_reviewer = draft_review(snippet, old_body)
                     old_rank = point_candidate_rank(snippet, old_code, old_findings)
                 rank = point_candidate_rank(snippet, code, findings)
-                if old_rank is None or rank <= old_rank:
-                    previous.write_text(body, encoding="utf8")
+                # Equal static scores are not evidence of improvement.
+                if old_rank is None or rank < old_rank:
+                    write_verified_rust(previous.absolute(), body)
                     item["best_findings_count"] = len(findings)
                     item.update(findings=findings, reviewer=reviewer)
                 else:
@@ -1164,8 +1360,12 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                           f"review rejected attempt {number}/{MAX_ATTEMPTS}", flush=True)
                     checkpoint()
                     continue
-                (folder / "ai-draft.rs.txt").write_text(body, encoding="utf-8")
-                (folder / "reviewed.rs.txt").write_text(code, encoding="utf8")
+                # Equal-ranked clean alternatives may enter a separate
+                # compiler/functional trial, but not replace the retained best.
+                if old_rank == rank and not item.get("compiler_feedback") and not item.get("functional_feedback"):
+                    body, code = old_body, old_code
+                write_verified_rust((folder / "ai-draft.rs.txt").absolute(), body)
+                write_verified_rust((folder / "reviewed.rs.txt").absolute(), code)
                 item["review_version"] = 1
                 item["ai_status"] = "review_only"
                 item["finish_reason"] = finish
@@ -1239,6 +1439,7 @@ def queue_has_unfinished_work(report):
         return True
     return any(item.get("ai_status") != "review_only"
                or item.get("compile_receipt", {}).get("state") != "compiled"
+               or item.get("functional_receipt", {}).get("state") == "failed"
                for item in items)
 
 
@@ -1302,7 +1503,7 @@ def _run_pass(args, rev, deadline):
                 round_id = int(report.get("retry_round", 0)) + 1
                 report["retry_round"] = round_id
                 for item in report["items"]:
-                    if item.get("ai_status") == "failed":
+                    if item.get("ai_status") == "failed" and item.get("reason") != "quality-lock-mismatch":
                         item["retry_round"] = round_id
                         item["ai_status"] = "retrying"
                 print(f"[Migration] Sweep {report['sweep_round']}: recheck unfinished files", flush=True)
@@ -1364,7 +1565,7 @@ def _run_pass(args, rev, deadline):
                 restored = restore_reviewed_module(item, folder, snippet, deadline)
                 if restored and item.get("ai_status") == "review_only":
                     receipt = item.get("compile_receipt", {})
-                    if (args.continuous and receipt.get("state") == "failed"
+                    if (args.continuous and repair_needed(item)
                             and item.get("compiler_repair_sweep") != sweep):
                         compiler_pending.append((item, folder, snippet))
                     item["sweep_seen"] = sweep

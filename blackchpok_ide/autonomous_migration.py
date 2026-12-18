@@ -36,7 +36,10 @@ def audit_staged_outputs(report, staging):
               "verified_functions": 0, "verified_restored": 0,
               "verified_compile_failed": 0, "verified_compile_blocked": 0,
               "verified_isolation_blocked": 0,
-              "artifact_missing": 0, "artifact_files": 0, "artifact_bytes": 0}
+              "artifact_missing": 0, "artifact_files": 0, "artifact_bytes": 0,
+              "quality_locked": 0, "quality_functional_passed": 0,
+              "quality_functional_failed": 0, "quality_not_covered": 0,
+              "quality_conflicts": 0}
     def verify(path, expected):
         if (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)
                 or not path.is_relative_to(staging)
@@ -56,6 +59,8 @@ def audit_staged_outputs(report, staging):
 
     for item in report.get("items", []):
         reviewed = item.get("ai_status") == "review_only"
+        if item.get("reason") == "quality-lock-mismatch":
+            counts["quality_conflicts"] += 1
         names = item.get("compiled_functions", [])
         if not reviewed and not names:
             continue
@@ -78,6 +83,34 @@ def audit_staged_outputs(report, staging):
                 valid = False
             if valid:
                 counts["verified_drafts"] += 1
+                if item.get("quality_locked"):
+                    try:
+                        lock_path = folder / "quality-lock.json"
+                        if lock_path.resolve() != lock_path or not lock_path.is_file():
+                            raise ValueError("Invalid quality record")
+                        with lock_path.open("rb") as stream:
+                            record = json.loads(stream.read(16385))
+                        golden = folder / "golden.rs.txt"
+                        metadata = record.get("metadata", {})
+                        functional = record.get("functional", {})
+                        if (record.get("version") != 1 or record.get("rust_sha256") != digest
+                                or metadata.get("sha256") != digest or metadata.get("state") != "compiled"
+                                or metadata.get("compiler") != "1.85.1" or metadata.get("target") != "linux-container"
+                                or functional.get("state") not in ("passed", "not-covered")
+                                or golden.resolve() != golden or not golden.is_file()
+                                or golden.stat().st_size > 1024*1024
+                                or hashlib.sha256(golden.read_bytes()).hexdigest() != digest):
+                            raise ValueError("Quality record mismatch")
+                        counts["quality_locked"] += 1
+                        state = record.get("functional", {}).get("state")
+                        if state == "passed":
+                            counts["quality_functional_passed"] += 1
+                        elif state == "not-covered":
+                            counts["quality_not_covered"] += 1
+                    except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
+                        counts["quality_conflicts"] += 1
+                elif item.get("functional_receipt", {}).get("state") == "failed":
+                    counts["quality_functional_failed"] += 1
                 counts["verified_restored"] += int(item.get("restored") is True)
                 if receipt.get("sha256") == digest:
                     if receipt.get("state") == "compiled":

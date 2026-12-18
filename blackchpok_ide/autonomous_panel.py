@@ -109,6 +109,8 @@ class MigrationProgress(tk.Frame):
             if "sweep_round" in data:
                 summary += "\n" + i18n.tr("rust.sweep_stats", **data)
             summary += "\n" + i18n.tr("rust.compile_stats", **data)
+            if "quality_locked" in data:
+                summary += "\n" + i18n.tr("rust.quality_stats", **data)
             summary += "\n" + i18n.tr("rust.point_stats", count=data.get("point_repairs", 0),
                                          blocked=data.get("isolation_blocked", 0))
         self.staging_path = (data or {}).get("staging_path", "")
