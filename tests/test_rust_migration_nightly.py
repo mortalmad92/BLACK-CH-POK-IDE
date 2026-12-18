@@ -1670,6 +1670,18 @@ class NativeExpressionFastPathTests(unittest.TestCase):
 
 
 class OfflineProvisionTests(unittest.TestCase):
+    def test_cargo_toolchain_normalizes_fixed_real_binaries(self):
+        from tools.rust_migration_provision import cargo_toolchain_steps
+        steps = cargo_toolchain_steps()
+        self.assertEqual(len(steps), 4)
+        self.assertIn("ln -s /usr/bin/python3 /usr/local/bin/python3", steps[0])
+        for name, step in zip(("rustc", "cargo"), steps[1:3]):
+            self.assertIn("/usr/local/rustup/toolchains/1.85.1-x86_64-unknown-linux-gnu/bin/" + name, step)
+            self.assertIn("test -x /usr/local/bin/" + name, step)
+            self.assertNotIn("/usr/local/cargo/bin/", step)
+        self.assertIn("rustc 1[.]85[.]1", steps[-1])
+        self.assertIn("cargo 1[.]85[.]1", steps[-1])
+
     def test_precompiled_metadata_index_is_profile_bound_and_data_only(self):
         from tools.guardian_sandbox.guardian_harness import precompiled_cargo_args
         with tempfile.TemporaryDirectory() as tmp:

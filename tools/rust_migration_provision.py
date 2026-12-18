@@ -439,6 +439,26 @@ def verify_prepared_context(root, preparation):
         raise ValueError("Prepared context changed")
 
 
+def cargo_toolchain_steps():
+    """Normalize only fixed paths inside the reviewed immutable Linux base.
+
+    Use the real pinned toolchain binaries, not rustup proxies that depend on
+    mutable HOME/CARGO_HOME or could try to install a toolchain.
+    """
+    toolchain = "/usr/local/rustup/toolchains/1.85.1-x86_64-unknown-linux-gnu/bin"
+    steps = []
+    for name, source in (("python3", "/usr/bin/python3"),
+                         ("rustc", toolchain + "/rustc"),
+                         ("cargo", toolchain + "/cargo")):
+        target = "/usr/local/bin/" + name
+        steps.append(f"RUN set -eu; if ! test -x {target}; then "
+                     f"test -x {source}; ln -s {source} {target}; fi")
+    steps.append("RUN /usr/local/bin/python3 -I --version "
+                 "&& /usr/local/bin/rustc --version | grep -E '^rustc 1[.]85[.]1 ' "
+                 "&& /usr/local/bin/cargo --version | grep -E '^cargo 1[.]85[.]1 '")
+    return steps
+
+
 def prepare_context(bundle, manifest_sha256, output, *, precompile_cargo=False, progress=None):
     def notify(message):
         if progress is not None:
@@ -513,6 +533,8 @@ def prepare_context(bundle, manifest_sha256, output, *, precompile_cargo=False, 
                   "COPY notices/ /opt/blackchpok/dependency-notices/",
                   "COPY bundle.json /opt/blackchpok/dependency-bundle.json",
                   "RUN chmod 0555 /opt/blackchpok/guardian_harness.py"]
+        if has_cargo:
+            docker.extend(cargo_toolchain_steps())
         if wheel_names:
             lock = "\n".join("/opt/blackchpok/wheels/" + PurePosixPath(name).name
                              + " --hash=sha256:" + files[name] for name in wheel_names) + "\n"
@@ -684,7 +706,7 @@ def build_prepared_image(executable, context, preparation):
         verify_prepared_context(context, preparation)
         subprocess.run(prefix + ["build", "--network=none", "--pull=false", "--force-rm",
                                  "--iidfile", str(iid), str(context)], env=env, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900, check=True)
+                       timeout=900, check=True)
         image = iid.read_text(encoding="ascii").strip()
     verify_prepared_context(context, preparation)
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", image) or inspect(image).get("Id") != image:
