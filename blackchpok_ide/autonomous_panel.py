@@ -74,14 +74,41 @@ class MigrationProgress(tk.Frame):
         track.grid(row=1, column=0, columnspan=2, sticky="ew", pady=6)
         self.fill = tk.Frame(track, bg=theme.SUCCESS)
         self.current = label(2, 0, theme.FG, 9)
-        self.stats = label(3, 0, theme.FG_DIM, 8)
+        self.title.configure(font=theme.font(10, "bold"))
+        self.percent.configure(font=theme.font(12, "bold"))
+        self.current.configure(fg=theme.ACCENT)
+        self.band = tk.Frame(self, bg=theme.BG_CARD)
+        self.band.grid(row=3, column=0, columnspan=2, sticky="ew", pady=5)
+        self.metrics = {}
+        for key, colour in (("drafts", theme.ACCENT), ("ai_compiled", theme.SUCCESS),
+                            ("ai_compile_failed", theme.ERROR), ("ai_compile_blocked", theme.WARN),
+                            ("quality_functional_passed", theme.PURPLE), ("integrated_modules", theme.SUCCESS)):
+            tile = tk.Frame(self.band, bg=theme.BG_ALT, pady=3)
+            value = tk.Label(tile, bg=theme.BG_ALT, fg=colour, font=theme.font(12, "bold"))
+            value.pack()
+            tk.Label(tile, text=i18n.tr("rust.metric." + key), bg=theme.BG_ALT,
+                     fg=theme.FG_DIM, font=theme.font(8)).pack()
+            self.metrics[key] = value
+        self.columns = 0
+        self.more = tk.Button(self, command=self._toggle, bg=theme.BG_CARD, fg=theme.ACCENT,
+                              text="▸ " + i18n.tr("rust.more"), relief="flat", font=theme.font(8))
+        self.more.grid(row=4, column=0, sticky="w")
+        self.stats = label(5, 0, theme.FG_DIM, 8)
+        self.stats.grid_remove()
         self.staging_path = ""
         self.copy_staging = tk.Button(self, text=i18n.tr("rust.copy_staging"),
                                       command=self._copy_staging, bg=theme.BG_CARD,
                                       fg=theme.FG, relief="flat", font=theme.font(8))
-        self.copy_staging.grid(row=4, column=0, columnspan=2, sticky="ew")
+        self.copy_staging.grid(row=6, column=0, columnspan=2, sticky="ew")
+        self.copy_staging.grid_remove()
         self.bind("<Configure>", self._resize)
         self.display(None)
+
+    def _toggle(self):
+        opened = not self.stats.winfo_manager()
+        for widget in (self.stats, self.copy_staging):
+            widget.grid() if opened else widget.grid_remove()
+        self.more.configure(text=("▾ " if opened else "▸ ") + i18n.tr("rust.more"))
 
     def _copy_staging(self):
         if self.staging_path:
@@ -89,11 +116,20 @@ class MigrationProgress(tk.Frame):
             self.clipboard_append(self.staging_path)
 
     def _resize(self, event):
+        minimum = max(v.master.winfo_reqwidth() for v in self.metrics.values()) + 6
+        columns = next(n for n in (6, 3, 2, 1) if n == 1 or event.width >= n * minimum)
+        if columns != self.columns:
+            self.columns = columns
+            for i, value in enumerate(self.metrics.values()):
+                self.band.columnconfigure(i, weight=int(i < columns), uniform="metrics" if i < columns else "")
+                value.master.grid(row=i//columns, column=i%columns, sticky="ew", padx=2, pady=2)
         for widget in (self.current, self.stats):
             widget.configure(wraplength=max(100, event.width - 6))
 
     def display(self, data):
         known = bool(data and data["total"])
+        for key, value in self.metrics.items():
+            value.configure(text=str((data or {}).get(key, "—")))
         self.title.configure(text=i18n.tr("rust.queue", **data) if known else "Rust")
         fraction = data["done"] / data["total"] if known else 0
         self.percent.configure(text=f"{fraction:.1%}" if known else "—")
@@ -137,6 +173,11 @@ class MigrationModels(tk.Frame):
         tk.Label(self, text=i18n.tr("rust.models"), bg=theme.BG_ALT, fg=theme.FG_FAINT,
                  font=theme.font(8, "bold"), anchor="w").grid(row=0, column=0, sticky="ew", pady=(4, 3))
         self.rows = {}
+        self.briefs = {}
+        self.pulses = {}
+        self.timer = None
+        self.bind("<Unmap>", self._pause)
+        self.bind("<Map>", self._animate)
         self.group_headers = [tk.Label(self, bg=theme.BG_ALT, fg=theme.FG_FAINT,
                                      font=theme.font(8, "bold"), anchor="w")
                               for _ in range(4)]
@@ -155,6 +196,20 @@ class MigrationModels(tk.Frame):
         self.bind("<Configure>", self._resize)
         self._arrange({})
 
+    def _pause(self, event=None):
+        if self.timer is not None:
+            self.after_cancel(self.timer)
+            self.timer = None
+
+    def _animate(self, event=None):
+        self._pause()
+        if not self.pulses or not self.winfo_ismapped():
+            return
+        radius = (2, 3, 4, 5, 4, 3)[int(time.monotonic()*6) % 6]
+        for dot in self.pulses.values():
+            dot.coords("pulse", 7-radius, 7-radius, 7+radius, 7+radius)
+        self.timer = self.after(165, self._animate)
+
     def _arrange(self, snapshot):
         from .migration_monitor import model_groups
         groups = model_groups(snapshot)
@@ -164,6 +219,8 @@ class MigrationModels(tk.Frame):
         wanted = {route for group in groups for route in group}
         for route in list(self.rows):
             if route not in wanted:
+                self.briefs.pop(route, None)
+                self.pulses.pop(route, None)
                 self.rows.pop(route)[0].master.destroy()
         index = 1
         for group_no, group in enumerate(groups):
@@ -178,14 +235,28 @@ class MigrationModels(tk.Frame):
             for route in group:
                 if route not in self.rows:
                     box = tk.Frame(self, bg=theme.BG_CARD)
-                    box.columnconfigure(0, weight=1)
+                    box.columnconfigure(1, weight=1)
+                    dot = tk.Canvas(box, width=14, height=14, bg=theme.BG_CARD, highlightthickness=0)
+                    dot.create_oval(4, 4, 10, 10, tags="pulse", outline="")
+                    dot.grid(row=0, column=0, padx=(5, 1))
                     name = tk.Label(box, text=route, bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
-                                    font=theme.font(9), anchor="w", cursor="hand2")
-                    name.grid(row=0, column=0, sticky="ew", padx=6, pady=(3, 0))
+                                    font=theme.font(9, "bold"), anchor="w", justify="left",
+                                    wraplength=max(100, self.winfo_width()-66), cursor="hand2")
+                    name.grid(row=0, column=1, sticky="ew", pady=(3, 0))
                     name.bind("<Button-1>", lambda event, route=route: self._open_activity(route))
                     detail = tk.Label(box, bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8),
                                       anchor="w", justify="left", wraplength=max(100, self.winfo_width()-16))
-                    detail.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 4))
+                    brief = tk.Label(box, bg=theme.BG_CARD, fg=theme.FG, font=theme.font(8),
+                                     anchor="w", justify="left", wraplength=max(100, self.winfo_width()-44))
+                    brief.grid(row=1, column=1, sticky="ew", pady=(0, 4))
+                    detail.grid(row=2, column=0, columnspan=3, sticky="ew", padx=6, pady=(0, 5))
+                    detail.grid_remove()
+                    toggle = tk.Button(box, text="▸", bg=theme.BG_CARD, fg=theme.ACCENT,
+                                       relief="flat", cursor="hand2", font=theme.font(10))
+                    toggle.configure(command=lambda d=detail, b=toggle: self._expand(d, b))
+                    toggle.grid(row=0, column=2, rowspan=2, padx=3)
+                    brief.bind("<Button-1>", lambda event, b=toggle: b.invoke())
+                    self.briefs[route] = (brief, dot)
                     self.rows[route] = (name, detail)
                 self.rows[route][0].master.grid(row=index, column=0, sticky="ew", pady=(0, 3))
                 index += 1
@@ -200,6 +271,12 @@ class MigrationModels(tk.Frame):
                                                                           self._refresh_activity()))
             if self.activity_route.get() not in self.rows:
                 self.activity_route.set("discovery")
+
+    @staticmethod
+    def _expand(detail, button):
+        opened = not detail.winfo_manager()
+        detail.grid() if opened else detail.grid_remove()
+        button.configure(text="▾" if opened else "▸")
 
     def _open_activity(self, route=None):
         routes = tuple(self.rows)
@@ -269,8 +346,11 @@ class MigrationModels(tk.Frame):
 
     def _resize(self, event):
         width = max(100, event.width - 16)
-        for _, detail in self.rows.values():
+        for name, detail in self.rows.values():
+            name.configure(wraplength=max(100, width-50))
             detail.configure(wraplength=width)
+        for brief, _ in self.briefs.values():
+            brief.configure(wraplength=max(100, width-50))
         self.history.configure(wraplength=width)
 
     def _copy_log(self):
@@ -290,13 +370,32 @@ class MigrationModels(tk.Frame):
         now = time.time()
         colors = {"ok": theme.SUCCESS, "accent": theme.ACCENT, "warn": theme.WARN,
                   "error": theme.ERROR, "dim": theme.FG_FAINT}
+        self.pulses.clear()
         for route, (name, detail) in self.rows.items():
             provider = snapshot.get("providers", {}).get(route.removesuffix(" review"), {})
             row = rows.get(route, {})
             if provider.get("access") in ("protected", "review") and not route.endswith(" review"):
                 row = rows.get(route + " review", {})
             state, color = display_state(row, now, online, route)
-            name.configure(text=f"● {route} · {i18n.tr('rust.model.' + state)}", fg=colors[color])
+            brief, dot = self.briefs[route]
+            dot.itemconfigure("pulse", fill=colors[color])
+            dot.coords("pulse", 4, 4, 10, 10)
+            if state in ("generating", "working") and now-row.get("last_event", 0) < 25:
+                self.pulses[route] = dot
+            name.configure(text=f"{route}   ·   {i18n.tr('rust.model.' + state)}", fg=colors[color])
+            if route == "discovery":
+                short = [i18n.tr("rust.brief.discovery", hits=row.get("candidates", "—"),
+                                 urls=row.get("endpoint_candidates", "—"), apis=row.get("eligible_models", "—"))]
+            else:
+                short = [row["model"]] if row.get("model") else []
+                if row:
+                    short.append(i18n.tr("rust.brief.review" if route.endswith(" review") else "rust.brief.work",
+                                         count=row.get("responses", 0), used=row.get("selected", 0)))
+                if "tokens_per_second" in row:
+                    short.append(f"{row['tokens_per_second']:.1f} tok/s")
+                elif "chars" in row:
+                    short.append(f"{row['chars']} chars")
+            brief.configure(text="    ·    ".join(short) or i18n.tr("rust.model.no_data"))
             bits = []
             if provider and route != "discovery":
                 bits.append(provider["endpoint"])
@@ -372,6 +471,10 @@ class MigrationModels(tk.Frame):
             if "last_response" in row:
                 bits.append(i18n.tr("rust.model.last", seconds=int(max(0, now-row["last_response"]))))
             detail.configure(text="\n".join(bits) if bits else i18n.tr("rust.model.no_data"))
+        if not self.pulses:
+            self._pause()
+        elif self.timer is None:
+            self._animate()
         lines = [i18n.tr("rust.model.events")]
         for event in reversed(snapshot.get("recent", [])[-6:]):
             clock = datetime.datetime.fromtimestamp(event["time"]).strftime("%H:%M:%S")

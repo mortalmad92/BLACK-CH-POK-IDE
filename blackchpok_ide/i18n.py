@@ -120,6 +120,16 @@ def get_flag_icon(lang: str, master=None) -> tk.PhotoImage | None:
 
 
 _STRINGS: dict[str, dict[str, str]] = {
+    "rust.metric.drafts": {"uk": "Чернетки", "en": "Drafts"},
+    "rust.metric.ai_compiled": {"uk": "Збірки (meta)", "en": "Built (meta)"},
+    "rust.metric.ai_compile_failed": {"uk": "Збої збірки", "en": "Build errors"},
+    "rust.metric.ai_compile_blocked": {"uk": "Заблоковано", "en": "Blocked"},
+    "rust.metric.quality_functional_passed": {"uk": "Тести виразів", "en": "Expr. checks"},
+    "rust.metric.integrated_modules": {"uk": "Інтегровано", "en": "Integrated"},
+    "rust.more": {"uk": "Деталі", "en": "Details"},
+    "rust.brief.discovery": {"uk": "Кандидати {hits}    ·    Адреси API {urls}    ·    Допущено {apis}", "en": "Candidates {hits}    ·    API endpoints {urls}    ·    Admitted {apis}"},
+    "rust.brief.work": {"uk": "Відповіді {count}    ·    Обрано {used}", "en": "Replies {count}    ·    Selected {used}"},
+    "rust.brief.review": {"uk": "Відповіді {count}", "en": "Replies {count}"},
     "rust.queue": {"uk": "Оброблено файлів {done} / {total}", "en": "Processed files {done} / {total}"},
     "rust.stats": {"uk": "Скомпільовано функцій {compiled}\nЧернеток {drafts} · Помилок {failed}", "en": "Compiled functions {compiled}\nDrafts {drafts} · Failed {failed}"},
     "rust.integrated_modules": {"uk": "Інтегровано модулів: {count} / {total}", "en": "Integrated modules: {count} / {total}"},
