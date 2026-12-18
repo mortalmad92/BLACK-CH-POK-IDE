@@ -1761,3 +1761,40 @@ class ConnectionRecoveryPolicyTests(unittest.TestCase):
         self.assertIn("b", mesh.catalog_cache)
         mesh._provider_failure("b", DreamApiError("HTTP 429", retry_after=300))
         self.assertGreaterEqual(mesh.cooldown["b"], time.monotonic() + 299)
+
+
+class BackgroundModelHealthTests(IndependentCloudModelSlotsTests):
+    def test_every_idle_model_is_probed_without_duplicate_reservation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mesh = self._mesh(Path(tmp), {})
+            models = tuple("model-" + str(i) for i in range(300))
+            mesh._available_models = Mock(return_value=models)
+            def call(route, prompt, stop, *, probe=False, requested=None, catalog=None):
+                self.assertTrue(probe)
+                mesh._peer_success(route, requested, 0.01, probe=True)
+                return "CHPOK_OK", requested
+            mesh._call = Mock(side_effect=call)
+            mesh.model_slots[("kilo", models[0])] = object()
+            mesh._schedule_model_checks(lambda: False)
+            mesh.probe_worker.join(10)
+            self.assertFalse(mesh.probe_worker.is_alive())
+            self.assertEqual({c.kwargs["requested"] for c in mesh._call.call_args_list}, set(models[1:]))
+            self.assertEqual(set(mesh.model_slots), {("kilo", models[0])})
+            self.assertEqual(len(mesh.model_health["kilo"]), 299)
+
+    def test_only_real_quota_feedback_reduces_concurrency(self):
+        from blackchpok_ide.web_ai import DreamApiError
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            mesh = self._mesh(Path(tmp), {})
+            self.assertEqual(mesh.route_capacity, {})
+            mesh.model_slots = {("kilo", str(i)): object() for i in range(70)}
+            with patch("blackchpok_ide.migration_mesh.time.monotonic", return_value=100):
+                mesh._provider_failure("kilo", DreamApiError("HTTP 429", 120))
+                self.assertEqual(mesh.route_capacity["kilo"], 35)
+                mesh._provider_failure("kilo", DreamApiError("HTTP 429", 120))
+                self.assertEqual(mesh.route_capacity["kilo"], 35)
+            with patch("blackchpok_ide.migration_mesh.time.monotonic", return_value=221):
+                for i in range(35):
+                    mesh._peer_success("kilo", str(i), 1)
+                self.assertEqual(mesh.route_capacity["kilo"], 36)

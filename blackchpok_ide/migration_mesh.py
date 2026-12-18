@@ -262,6 +262,13 @@ class CloudMigrationMesh:
         self.lookahead_worker = None
         self.lookahead_stop = None
         self.prefetched = {}
+        self.probe_worker = None
+        self.probe_due = {}
+        self.next_model_sweep = 0
+        self.route_capacity = {}
+        self.capacity_successes = {}
+        self.capacity_fence = {}
+        self.last_dispatch = {}
 
     def route_allowed(self, route):
         return api_allowed(getattr(self, "permission_base", None), api_endpoint(route, self.rows))
@@ -287,6 +294,7 @@ class CloudMigrationMesh:
                     # Discovery keeps progressing even when all source parts
                     # are private, prefetched, or waiting on local compilation.
                     self._schedule_discovery(stop)
+                    self._schedule_model_checks(stop)
                     with self.lookahead_lock:
                         batch = self.lookahead
                         # Bound bookkeeping to the current lookahead window.
@@ -465,20 +473,13 @@ class CloudMigrationMesh:
             return chosen
 
     def _health_entry(self, route, model):
-        health = self.model_health.setdefault(route, {})
-        if model not in health and len(health) >= 256:
-            # Bound history even when a provider changes its catalog frequently.
-            # Prefer evicting old entries that are no longer quarantined.
-            victim = min(health, key=lambda m: (health[m].get("retry", 0) > time.monotonic(),
-                                                health[m].get("updated", 0)))
-            del health[victim]
-        return health.setdefault(model, {})
+        return self.model_health.setdefault(route, {}).setdefault(model, {})
 
     def _peer_failure(self, route, model, exc):
         # Credentials and shared provider quotas are not a model-quality defect.
-        if isinstance(exc, web_ai.DreamApiError) and str(exc) in ("HTTP 401", "HTTP 403", "HTTP 429"):
-            return
         reason = diagnostic_reason(exc)
+        if web_ai.connection_recovery(reason)[0] in ("authorization", "free_access", "quota", "dns", "tls", "security"):
+            return
         kind = ("empty" if reason == "Empty peer text" else
                 "incomplete" if reason.startswith("Incomplete") else
                 "unavailable" if isinstance(exc, (TimeoutError, OSError, web_ai.DreamApiError)) else "invalid")
@@ -500,7 +501,16 @@ class CloudMigrationMesh:
             if state.get("retry", 0):
                 state["recovered"] = min(10000000, state.get("recovered", 0) + 1)
             state.update(ok=True, streak=0, retry=0, updated=now)
+            if hasattr(self, "probe_due"):
+                self.probe_due[(route, model)] = now + 240
             if not probe:
+                capacity = getattr(self, "route_capacity", {})
+                if route in capacity and now >= self.cooldown.get(route, 0):
+                    successes = self.capacity_successes.get(route, 0) + 1
+                    if successes >= capacity[route]:
+                        capacity[route] += 1
+                        successes = 0
+                    self.capacity_successes[route] = successes
                 state["successes"] = min(10000000, state.get("successes", 0) + 1)
                 state["seconds"] = 0.75 * state.get("seconds", seconds) + 0.25 * seconds
             self._health_event(route, model)
@@ -512,7 +522,15 @@ class CloudMigrationMesh:
         with getattr(self, "health_lock", nullcontext()):
             if action in ("catalog", "format", "authorization", "free_access", "security", "tls"):
                 getattr(self, "catalog_cache", {}).pop(route, None)
-            self.cooldown[route] = max(self.cooldown.get(route, 0), time.monotonic() + delay)
+            now = time.monotonic()
+            self.cooldown[route] = max(self.cooldown.get(route, 0), now + delay)
+            if reason == "HTTP 429" and hasattr(self, "route_capacity"):
+                active = sum(key[0] == route for key in self.model_slots)
+                previous = self.route_capacity.get(route, max(1, active))
+                if now >= self.capacity_fence.get(route, 0):
+                    self.route_capacity[route] = max(1, previous // 2)
+                    self.capacity_successes[route] = 0
+                self.capacity_fence[route] = self.cooldown[route]
 
     def _gemini_timeout(self, model):
         # Called under the Gemini route lock. Rotate on the next normal job,
@@ -645,6 +663,105 @@ class CloudMigrationMesh:
                 self._peer_failure(route, model, exc)
             raise
 
+    def _schedule_model_checks(self, should_stop):
+        """Probe idle models independently of source generation and each other.
+
+        Model reservations are shared with real work. A healthy generation also
+        refreshes liveness; a catalog listing alone never does.
+        """
+        if self.probe_worker is not None and self.probe_worker.is_alive():
+            return
+        now = time.monotonic()
+        if now < self.next_model_sweep or should_stop() or not self.enabled():
+            return
+        self.next_model_sweep = now + 15
+        self._sync_public_routes()
+
+        def check_route(route):
+            def stop():
+                return should_stop() or not self.enabled() or not self.route_allowed(route)
+            if stop() or time.monotonic() < self.cooldown.get(route, 0):
+                return
+            lock = self.route_locks.get(route)
+            if lock is None or not lock.acquire(blocking=False):
+                return
+            try:
+                catalog = tuple(self._available_models(route, stop))
+            except Exception as exc:
+                if not stop():
+                    self._provider_failure(route, exc, catalog=True)
+                    event(route, "request_failed", purpose="catalog", reason=diagnostic_reason(exc))
+                return
+            finally:
+                lock.release()
+            for model in self._all_eligible(route, catalog):
+                key = (route, model)
+                owner = object()
+                now = time.monotonic()
+                with self.health_lock:
+                    if (stop() or now < self.cooldown.get(route, 0)
+                            or key in self.model_slots or now < self.probe_due.get(key, 0)):
+                        continue
+                    capacity = self.route_capacity.get(route)
+                    if capacity is not None and sum(k[0] == route for k in self.model_slots) >= capacity:
+                        continue
+                    self.model_slots[key] = owner
+                    self.probe_due[key] = now + 240
+                try:
+                    if route in self.public_rows:
+                        from .autonomous_migration import review_order
+                        row = read_public_peer_routes(self.public_peer_file).get(route)
+                        if row is None or row != self.rows.get(route) or stop():
+                            continue
+                        started = time.monotonic()
+                        data = self.pool._get(row[1], row[2] + "/chat/completions",
+                            {"model": model, "messages": [{"role": "user", "content":
+                                web_ai.CONSULT_TASKS["rust_review"]}], "max_tokens": 128, "stream": False},
+                            should_stop=stop)
+                        choice = data["choices"][0]
+                        message = choice["message"]
+                        if (choice.get("finish_reason") not in ("stop", None)
+                                or message.get("tool_calls") or message.get("function_call")
+                                or data.get("model", model) != model or stop()):
+                            raise ValueError("Peer draft not admitted")
+                        review_order(message.get("content"))
+                        self._peer_success(route, model, time.monotonic()-started, probe=True)
+                    else:
+                        self._call(route, "Reply with exactly CHPOK_OK and nothing else.",
+                                   stop, probe=True, requested=model, catalog=catalog)
+                    if not stop():
+                        event(route, "probe_pass", model=safe_label(model), purpose="model-health")
+                except Exception as exc:
+                    if not stop():
+                        if route in self.public_rows:
+                            self._peer_failure(route, model, exc)
+                        reason = diagnostic_reason(exc)
+                        action, _, scope = web_ai.connection_recovery(reason)
+                        if scope == "endpoint" or action in ("catalog", "format"):
+                            self._provider_failure(route, exc)
+                        # A single model failure is not evidence the entire API
+                        # is offline. The per-model health event owns its state.
+                        if scope == "endpoint":
+                            event(route, "probe_failed", model=safe_label(model),
+                                  purpose="model-health", reason=reason)
+                finally:
+                    with self.health_lock:
+                        if self.model_slots.get(key) is owner:
+                            self.model_slots.pop(key, None)
+
+        def work():
+            from concurrent.futures import ThreadPoolExecutor
+            routes = tuple(self.routes)
+            if routes:
+                with ThreadPoolExecutor(thread_name_prefix="migration-model-check") as executor:
+                    list(executor.map(check_route, routes))
+
+        self.probe_worker = threading.Thread(target=work, name="migration-model-checks", daemon=True)
+        try:
+            self.probe_worker.start()
+        except RuntimeError:
+            self.probe_worker = None
+
     def probe_all(self, should_stop):
         """One small, real completion per provider, independent of project source."""
         def probe(route):
@@ -685,6 +802,8 @@ class CloudMigrationMesh:
                 thread.start()
             for thread in self.probe_threads:
                 thread.join()
+            if getattr(self, "permission_base", None) is not None:
+                self._schedule_model_checks(should_stop)
 
         if self.discovery_worker is None or not self.discovery_worker.is_alive():
             self.discovery_worker = threading.Thread(target=startup, name="migration-discovery-startup", daemon=True)
@@ -757,7 +876,9 @@ class CloudMigrationMesh:
             choices = [model for model in choices if not re.search(
                 r"(?:^|[-/])(?:vl|vision|tts|audio|image|omni)(?:[-/:]|$)", model, re.I)]
             random.shuffle(choices)
+            dispatch = getattr(self, "last_dispatch", {})
             choices.sort(key=lambda model: (not bool(health.get(model, {}).get("retry", 0)),
+                                           dispatch.get((route, model), 0),
                                            health.get(model, {}).get("streak", 0)))
             return choices
 
@@ -831,7 +952,12 @@ class CloudMigrationMesh:
                     event(route, "catalog_received", purpose="translation", eligible_models=len(eligible),
                           models=[safe_label(model) for model in eligible[:128]])
                     with self.health_lock:
+                        capacity = self.route_capacity.get(route)
+                        remaining = None if capacity is None else max(0, capacity -
+                            sum(key[0] == route for key in self.model_slots))
                         for model in eligible:
+                            if remaining is not None and len(models) >= remaining:
+                                break
                             key = (route, model)
                             if key not in self.model_slots:
                                 self.model_slots[key] = owner
@@ -855,6 +981,8 @@ class CloudMigrationMesh:
                                    if route == "Gemini" else self.rows.get(route))
                         if identity != current or not public_part(self.manifest, path, raw, snippet):
                             return
+                        with self.health_lock:
+                            self.last_dispatch[(route, model)] = time.monotonic()
                         focus = ("Check boundary values and overflow.", "Check types and ownership.",
                                  "Check error propagation.", "Check imports and signatures.")
                         role = int(hashlib.sha256((route + "/" + model).encode()).hexdigest()[:8], 16)
