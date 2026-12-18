@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import deque
 import datetime
 import json
+import re
 import time
 import unicodedata
 
@@ -19,6 +20,7 @@ PHASES = frozenset({
     "review_failed", "discovery_candidate", "point_repair_applied",
     "point_repair_requested", "point_repair_skipped", "point_repair_rejected",
     "request_cancelled", "peer_skipped", "model_health", "duplicate_candidate",
+    "provider_inventory", "peer_prefetch", "review_started",
 })
 HEALTH_FIELDS = ("health_known", "health_unreliable", "health_quarantined", "health_recoverable",
                  "health_failures", "health_empty", "health_incomplete",
@@ -28,6 +30,48 @@ HEALTH_FIELDS = ("health_known", "health_unreliable", "health_quarantined", "hea
 MAX_READ = 128 * 1024
 MAX_LINE = 16 * 1024
 MAX_ACTIVITY = 40
+
+
+def validated_inventory(value):
+    """Accept bounded host-authored provider declarations, never URL credentials."""
+    from urllib.parse import urlsplit
+    result = {}
+    if not isinstance(value, list):
+        return result
+    for entry in value[:65]:
+        if not isinstance(entry, dict):
+            continue
+        name, endpoint, access = (entry.get(k) for k in ("name", "endpoint", "access"))
+        if (not isinstance(name, str) or not re.fullmatch(r"(?:Gemini|[a-z][a-z0-9_-]{0,39})", name)
+                or name in ("local", "discovery") or access not in ("translation", "protected", "pending")
+                or not isinstance(endpoint, str) or len(endpoint) > 180):
+            continue
+        try:
+            u = urlsplit(endpoint)
+            if (u.scheme != "https" or not u.hostname or u.username or u.password
+                    or u.port is not None or u.query or u.fragment
+                    or not re.fullmatch(r"[a-z0-9.-]+", u.hostname)
+                    or not re.fullmatch(r"(?:/[A-Za-z0-9_-]+){1,5}", u.path)
+                    or safe_label(endpoint) != endpoint):
+                continue
+        except ValueError:
+            continue
+        result[name] = {"endpoint": endpoint, "access": access}
+    return result
+
+
+def model_groups(snapshot):
+    """The UI shows actual providers, not fabricated static model rows."""
+    inventory = snapshot.get("providers", {})
+    rows = snapshot.get("rows", {})
+    approved = sorted(k for k, v in inventory.items() if v["access"] != "pending")
+    # Before the first inventory, preserve actual legacy activity only.
+    if not snapshot.get("inventory_received"):
+        approved = sorted(k for k in ("Gemini", "kilo", "blockrun", "grexlabs") if rows.get(k))
+    reviews = [k + " review" for k in approved if rows.get(k + " review") or k in inventory]
+    if rows.get("Free AI review"):
+        reviews.append("Free AI review")
+    return (("discovery",), ("local",), tuple(approved), tuple(reviews))
 
 
 def display_preview(value):
@@ -77,6 +121,8 @@ class MigrationMonitor:
         self.partial = b""
         self.discard = False
         self.rows = {}
+        self.inventories = {}
+        self.providers = {}
         self.recent = deque(maxlen=12)
         self.activity = {route: deque(maxlen=MAX_ACTIVITY) for route in ROUTES}
 
@@ -86,9 +132,25 @@ class MigrationMonitor:
         provider, phase = data.get("provider"), data.get("phase")
         if not isinstance(provider, str) or not isinstance(phase, str) or phase not in PHASES:
             return
-        route = provider + " review" if phase.startswith("review_") else provider
-        if route not in ROUTES:
+        if phase == "provider_inventory":
+            origin = data.get("origin")
+            if provider != "discovery" or origin not in ("translation", "review"):
+                return
+            self.inventories[origin] = validated_inventory(data.get("providers"))
+            self.providers = {}
+            for source in ("review", "translation"):
+                for name, entry in self.inventories.get(source, {}).items():
+                    old = self.providers.get(name)
+                    if old is None or entry["access"] == "translation" or old["access"] == "pending":
+                        self.providers[name] = entry
             return
+        route = provider + " review" if phase.startswith("review_") else provider
+        if route not in ROUTES and provider not in self.providers:
+            return
+        if route not in self.activity:
+            if len(self.activity) >= 160:
+                return
+            self.activity[route] = deque(maxlen=MAX_ACTIVITY)
         row = self.rows.setdefault(route, {"phase": "unknown", "responses": 0, "failures": 0,
                                           "probe": "unknown", "selected": 0})
         now = time.time()
@@ -104,6 +166,9 @@ class MigrationMonitor:
             row["catalog_scans"] = int(count) if count is not None else previous + 1
             if row["catalog_scans"] > previous:
                 row["last_catalog"] = stamp
+        if phase == "catalog_received" and isinstance(data.get("models"), list):
+            row["models"] = list(dict.fromkeys(safe_label(v) for v in data["models"][:128]
+                                                if isinstance(v, str) and safe_label(v) != "unknown"))
         if phase == "model_health":
             row["health_model"] = safe_label(data.get("health_model"))
             row["health_time"] = stamp
@@ -118,6 +183,8 @@ class MigrationMonitor:
             row["findings"] = [x for x in defects if x in ("stub", "unsafe", "platform", "panic", "missing")] if isinstance(defects, list) else []
         elif phase == "duplicate_candidate":
             row["duplicate_candidates"] = row.get("duplicate_candidates", 0) + 1
+        elif phase == "peer_prefetch":
+            row["peer_prefetches"] = row.get("peer_prefetches", 0) + 1
         elif phase == "peer_skipped":
             row["peer_skips"] = row.get("peer_skips", 0) + 1
         elif phase.startswith("point_repair_"):
@@ -196,6 +263,8 @@ class MigrationMonitor:
                     self.partial = b""
                     self.discard = False
                     self.rows.clear()
+                    self.inventories.clear()
+                    self.providers.clear()
                     self.recent.clear()
                     for history in self.activity.values():
                         history.clear()
@@ -225,7 +294,9 @@ class MigrationMonitor:
                 continue
 
     def snapshot(self):
-        return {"rows": {route: dict(self.rows.get(route, {})) for route in ROUTES},
+        return {"rows": {route: dict(self.rows.get(route, {})) for route in dict.fromkeys((*ROUTES, *self.rows))},
+                "providers": {key: dict(value) for key, value in self.providers.items()},
+                "inventory_received": bool(self.inventories),
                 "recent": list(self.recent),
                 "activity": {route: [dict(event) for event in history] for route, history in self.activity.items()}}
 
@@ -245,7 +316,7 @@ def display_state(row, now, online=True, route="local"):
         return "working", "accent"
     if route == "discovery" and phase in ("catalog_received", "discovery_candidate"):
         return "catalog_ready", "accent"
-    if phase in ("loading", "worker_started", "request_started", "model_selected", "catalog_received"):
+    if phase in ("loading", "worker_started", "request_started", "review_started", "model_selected", "catalog_received"):
         return ("working", "accent") if age <= 100 else ("waiting", "warn")
     if phase in ("probe_failed", "request_failed", "review_failed", "watchdog_timeout", "probe_unexpected"):
         return "error", "error"

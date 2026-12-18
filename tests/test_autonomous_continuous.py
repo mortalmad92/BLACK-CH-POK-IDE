@@ -1010,3 +1010,28 @@ class MigrationLookaheadTests(unittest.TestCase):
                 for route in mesh.routes:
                     mesh.route_locks[route].release()
             self.assertFalse(mesh.late_cache.contains(key))
+
+
+class DynamicProviderInventoryTests(unittest.TestCase):
+    def test_inventory_groups_and_dynamic_review_events(self):
+        from blackchpok_ide.migration_monitor import MigrationMonitor, model_groups
+        import time
+        monitor = MigrationMonitor(Path("unused"))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        monitor.ingest({"provider": "discovery", "phase": "provider_inventory", "origin": "translation",
+                        "providers": [
+                            {"name": "newapi", "endpoint": "https://api.example.org/v1", "access": "translation"},
+                            {"name": "pending", "endpoint": "https://other.example.org/v1", "access": "pending"},
+                            {"name": "bad", "endpoint": "https://user:secret@api.example.org/v1", "access": "translation"}]})
+        monitor.ingest({"provider": "newapi", "phase": "review_started", "time": stamp})
+        monitor.ingest({"provider": "newapi", "phase": "catalog_received", "time": stamp,
+                        "models": ["coder:free"]})
+        snapshot = monitor.snapshot()
+        self.assertEqual(model_groups(snapshot), (("discovery",), ("local",), ("newapi",), ("newapi review",)))
+        self.assertEqual(snapshot["providers"]["newapi"]["endpoint"], "https://api.example.org/v1")
+        self.assertEqual(snapshot["rows"]["newapi"]["models"], ["coder:free"])
+        self.assertEqual(snapshot["rows"]["newapi review"]["phase"], "review_started")
+        self.assertNotIn("bad", snapshot["providers"])
+        monitor.ingest({"provider": "discovery", "phase": "provider_inventory", "origin": "translation",
+                        "providers": []})
+        self.assertEqual(model_groups(monitor.snapshot())[2], ())

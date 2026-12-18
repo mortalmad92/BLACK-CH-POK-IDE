@@ -133,49 +133,75 @@ class MigrationModels(tk.Frame):
     """Fixed set of live rows, plus a bounded event history; no UI-thread file reads."""
     def __init__(self, master):
         super().__init__(master, bg=theme.BG_ALT)
-        from .migration_monitor import ROUTES
         self.columnconfigure(0, weight=1)
         tk.Label(self, text=i18n.tr("rust.models"), bg=theme.BG_ALT, fg=theme.FG_FAINT,
                  font=theme.font(8, "bold"), anchor="w").grid(row=0, column=0, sticky="ew", pady=(4, 3))
         self.rows = {}
-        for idx, route in enumerate(ROUTES, 1):
-            box = tk.Frame(self, bg=theme.BG_CARD)
-            box.grid(row=idx, column=0, sticky="ew", pady=(0, 3))
-            box.columnconfigure(0, weight=1)
-            name = tk.Label(box, text=route, bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
-                            font=theme.font(9), anchor="w")
-            name.grid(row=0, column=0, sticky="ew", padx=6, pady=(3, 0))
-            detail = tk.Label(box, bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8),
-                              anchor="w", justify="left", wraplength=240)
-            detail.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 4))
-            self.rows[route] = (name, detail)
+        self.group_headers = [tk.Label(self, bg=theme.BG_ALT, fg=theme.FG_FAINT,
+                                     font=theme.font(8, "bold"), anchor="w")
+                              for _ in range(4)]
         self.history = tk.Label(self, bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(8),
                                 anchor="w", justify="left", wraplength=240)
-        self.history.grid(row=len(ROUTES)+1, column=0, sticky="ew", pady=(4, 2))
         self.log_path = ""
         self.copy_log = tk.Button(self, text=i18n.tr("rust.model.copy_log"), command=self._copy_log,
                                   bg=theme.BG_CARD, fg=theme.FG, relief="flat", font=theme.font(8))
-        self.copy_log.grid(row=len(ROUTES)+2, column=0, sticky="ew", pady=(3, 2))
         self.activity_window = None
         self.activity_snapshot = {}
         self.activity_signature = None
         self.activity_button = tk.Button(self, text=i18n.tr("rust.activity.open"),
                                         command=self._open_activity, bg=theme.BG_CARD,
                                         fg=theme.FG, relief="flat", font=theme.font(9))
-        self.history.grid_configure(row=len(ROUTES)+2)
-        self.copy_log.grid_configure(row=len(ROUTES)+3)
-        for idx, route in enumerate(ROUTES, 2):
-            self.rows[route][0].master.grid_configure(row=idx)
-        self.activity_button.grid(row=1, column=0, sticky="ew", pady=(3, 4))
-        for route, (name, detail) in self.rows.items():
-            name.configure(cursor="hand2")
-            name.bind("<Button-1>", lambda event, route=route: self._open_activity(route))
+        self.group_signature = None
         self.bind("<Configure>", self._resize)
+        self._arrange({})
+
+    def _arrange(self, snapshot):
+        from .migration_monitor import model_groups
+        groups = model_groups(snapshot)
+        if groups == self.group_signature:
+            return
+        self.group_signature = groups
+        wanted = {route for group in groups for route in group}
+        for route in list(self.rows):
+            if route not in wanted:
+                self.rows.pop(route)[0].master.destroy()
+        index = 1
+        for group_no, group in enumerate(groups):
+            header = self.group_headers[group_no]
+            header.configure(text=i18n.tr(("rust.group.discovery", "rust.group.local",
+                                          "rust.group.cloud", "rust.group.review")[group_no]))
+            header.grid(row=index, column=0, sticky="ew", pady=(7, 3))
+            index += 1
+            for route in group:
+                if route not in self.rows:
+                    box = tk.Frame(self, bg=theme.BG_CARD)
+                    box.columnconfigure(0, weight=1)
+                    name = tk.Label(box, text=route, bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+                                    font=theme.font(9), anchor="w", cursor="hand2")
+                    name.grid(row=0, column=0, sticky="ew", padx=6, pady=(3, 0))
+                    name.bind("<Button-1>", lambda event, route=route: self._open_activity(route))
+                    detail = tk.Label(box, bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8),
+                                      anchor="w", justify="left", wraplength=max(100, self.winfo_width()-16))
+                    detail.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 4))
+                    self.rows[route] = (name, detail)
+                self.rows[route][0].master.grid(row=index, column=0, sticky="ew", pady=(0, 3))
+                index += 1
+        self.activity_button.grid(row=index, column=0, sticky="ew", pady=(3, 4))
+        self.history.grid(row=index+1, column=0, sticky="ew", pady=(4, 2))
+        self.copy_log.grid(row=index+2, column=0, sticky="ew", pady=(3, 2))
+        if self.activity_window is not None and self.activity_window.winfo_exists():
+            menu = self.activity_menu["menu"]
+            menu.delete(0, "end")
+            for route in self.rows:
+                menu.add_command(label=route, command=lambda value=route: (self.activity_route.set(value),
+                                                                          self._refresh_activity()))
+            if self.activity_route.get() not in self.rows:
+                self.activity_route.set("discovery")
 
     def _open_activity(self, route=None):
-        from .migration_monitor import ROUTES
+        routes = tuple(self.rows)
         if self.activity_window is not None and self.activity_window.winfo_exists():
-            if route in ROUTES:
+            if route in routes:
                 self.activity_route.set(route)
             self.activity_window.deiconify()
             self.activity_window.lift()
@@ -190,8 +216,10 @@ class MigrationModels(tk.Frame):
         window.rowconfigure(2, weight=1)
         header = tk.Frame(window, bg=theme.BG_ALT)
         header.grid(row=0, column=0, columnspan=2, sticky="ew", padx=8, pady=8)
-        self.activity_route = tk.StringVar(master=window, value=route if route in ROUTES else ROUTES[0])
-        tk.OptionMenu(header, self.activity_route, *ROUTES, command=lambda _: self._refresh_activity()).pack(side="left")
+        self.activity_route = tk.StringVar(master=window, value=route if route in routes else "discovery")
+        self.activity_menu = tk.OptionMenu(header, self.activity_route, *routes,
+                                          command=lambda _: self._refresh_activity())
+        self.activity_menu.pack(side="left")
         self.activity_follow = tk.BooleanVar(master=window, value=True)
         tk.Checkbutton(header, text=i18n.tr("rust.activity.follow"), variable=self.activity_follow,
                        bg=theme.BG_ALT, fg=theme.FG, selectcolor=theme.BG_CARD,
@@ -253,6 +281,7 @@ class MigrationModels(tk.Frame):
         from .migration_monitor import display_state
         snapshot = snapshot or {}
         self.activity_snapshot = snapshot.get("activity", {})
+        self._arrange(snapshot)
         self._refresh_activity()
         rows = snapshot.get("rows", {})
         now = time.time()
@@ -263,6 +292,10 @@ class MigrationModels(tk.Frame):
             state, color = display_state(row, now, online, route)
             name.configure(text=f"● {route} · {i18n.tr('rust.model.' + state)}", fg=colors[color])
             bits = []
+            provider = snapshot.get("providers", {}).get(route.removesuffix(" review"), {})
+            if provider and route != "discovery":
+                bits.append(provider["endpoint"])
+                bits.append(i18n.tr("rust.access." + provider["access"]))
             if row.get("model") and route != "discovery":
                 bits.append(row["model"])
             if row and route != "discovery":
@@ -287,7 +320,13 @@ class MigrationModels(tk.Frame):
                 retry = max(0, int(row.get("health_retry_seconds", 0) - max(0, now-row.get("health_time", now))))
                 if retry:
                     bits.append(i18n.tr("rust.model.health_retry", model=row.get("health_model", ""), seconds=retry))
+            if row.get("models") and not route.endswith(" review"):
+                bits.append(i18n.tr("rust.model.catalog_names", count=len(row["models"])))
+                bits.extend(row["models"])
             if route == "discovery":
+                for key, entry in snapshot.get("providers", {}).items():
+                    if entry["access"] == "pending":
+                        bits.append(i18n.tr("rust.model.pending_name", name=key, endpoint=entry["endpoint"]))
                 bits.append(i18n.tr("rust.model.discovery_counts", scans=row.get("catalog_scans", 0),
                                     apis=row.get("eligible_models", 0), candidates=row.get("candidates", 0)))
                 if "search_queries" in row:

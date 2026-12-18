@@ -499,8 +499,20 @@ class MigrationSession:
                 except Exception as exc:
                     if not cancelled():
                         self._review_failure("Free AI", exc)
+                inventory = [{"name": key, "endpoint": "https://" + row[1] + row[2],
+                              "access": "protected" if key in pool.protected_providers else "translation"}
+                             for key, row in pool.review_providers.items()]
+                from .cloud_agents import gemini_free_confirmed
+                try:
+                    gemini_ready = self.cloud is not None and gemini_free_confirmed(self.cloud())
+                except Exception:
+                    gemini_ready = False
+                if gemini_ready:
+                    inventory.append({"name": "Gemini", "endpoint": "https://generativelanguage.googleapis.com/v1beta",
+                                      "access": "translation"})
+                self._write_review_event("discovery", "provider_inventory", origin="review", providers=inventory[:65])
                 routes = self._review_routes(health, previous, time.monotonic(),
-                                             (*pool.review_providers, *(("Gemini",) if self.cloud is not None else ())))
+                                             (*pool.review_providers, *(("Gemini",) if gemini_ready else ())))
                 def run_review(route):
                     if cancelled():
                         raise RuntimeError("Review cancelled")
@@ -518,6 +530,7 @@ class MigrationSession:
                 for route in routes:
                     state = health.setdefault(route, {})
                     state["attempts"] = state.get("attempts", 0) + 1
+                    self._write_review_event(route, "review_started")
                 successes = {}
                 def publish(result):
                     order, info, provider = result
@@ -537,7 +550,7 @@ class MigrationSession:
 
                 for route, result, exc in self._parallel_reviews(routes, run_review, cancelled):
                     state = health[route]
-                    display_route = route if route in ("Gemini", "kilo", "blockrun", "grexlabs") else "Free AI"
+                    display_route = route
                     if exc is None:
                         order, answer, info = result
                         shown = dict(info)

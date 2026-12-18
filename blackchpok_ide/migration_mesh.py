@@ -230,6 +230,14 @@ class CloudMigrationMesh:
         protected = protected if isinstance(protected, dict) else {}
         protected_retry = getattr(self.pool, "protected_retry", {})
         protected_retry = protected_retry if isinstance(protected_retry, dict) else {}
+        inventory = [{"name": key, "endpoint": "https://" + row[1] + row[2], "access": access}
+                     for access, entries in (("translation", current), ("protected", protected), ("pending", pending))
+                     for key, row in entries.items() if isinstance(row, (tuple, list)) and len(row) == 4]
+        from .cloud_agents import gemini_free_confirmed
+        if gemini_free_confirmed(self.settings):
+            inventory.append({"name": "Gemini", "endpoint": "https://generativelanguage.googleapis.com/v1beta",
+                              "access": "translation"})
+        event("discovery", "provider_inventory", origin="translation", providers=inventory[:65])
         event("discovery", "catalog_received", eligible_models=len(current),
               protected_admitted=len(protected),
               protected_backoff=sum(self.pool.clock() < until for until in protected_retry.values()),
@@ -612,7 +620,8 @@ class CloudMigrationMesh:
                             event(route, "request_failed", purpose="catalog", reason=diagnostic_reason(exc))
                         return
                     models = self._all_eligible(route, catalog)
-                    event(route, "catalog_received", purpose="translation", eligible_models=len(models))
+                    event(route, "catalog_received", purpose="translation", eligible_models=len(models),
+                          models=[safe_label(model) for model in models[:128]])
                     def run_model(model):
                         if stop() or time.monotonic() < self.cooldown.get(route, 0):
                             return
