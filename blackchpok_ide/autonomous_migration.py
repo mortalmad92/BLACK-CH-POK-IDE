@@ -57,6 +57,16 @@ def read_migration_exchange(path):
     return list(dict.fromkeys(row for row in data[:512] if parse_migration_evidence(row)))
 
 
+def merge_migration_evidence(previous, current, limit=512):
+    """Retain bounded typed history across successful repairs and restarts."""
+    rows = {}
+    for row in list(previous) + list(current):
+        if parse_migration_evidence(row):
+            rows.pop(row, None)
+            rows[row] = None
+    return list(rows)[-limit:]
+
+
 def recall_migration_evidence(service):
     """Only typed migration observations from the same memory namespace.
 

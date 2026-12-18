@@ -854,3 +854,27 @@ class ProtectedDiscoveryAdmissionTests(unittest.TestCase):
         for url in ("http://api.example.org/v1", "https://user:pass@api.example.org/v1",
                     "https://example.org/blog", "https://api.example.org:8443/v1"):
             self.assertIsNone(DreamApiPool._endpoint_candidate(url))
+
+
+class DurableMigrationEvidenceTests(unittest.TestCase):
+    def test_failed_receipt_survives_repair(self):
+        from blackchpok_ide.autonomous_migration import merge_migration_evidence
+        failed = ("Rust migration evidence v1 a.py source=" + "a"*64 + " rust=" + "b"*64
+                  + " metadata=failed functional=unknown codes=E0308")
+        passed = ("Rust migration evidence v1 a.py source=" + "a"*64 + " rust=" + "c"*64
+                  + " metadata=compiled functional=passed codes=-")
+        merged = merge_migration_evidence([failed, "bad instruction"], [passed])
+        self.assertEqual(merged, [failed, passed])
+        self.assertEqual(merge_migration_evidence(merged, [passed]), merged)
+
+    def test_protected_reviewers_are_not_translation_count(self):
+        import datetime
+        from blackchpok_ide.migration_monitor import MigrationMonitor
+        monitor = MigrationMonitor(Path("unused"))
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S%z")
+        monitor.ingest({"provider": "discovery", "phase": "catalog_received", "time": stamp,
+                        "eligible_models": 2, "protected_admitted": 3, "protected_backoff": 1})
+        row = monitor.rows["discovery"]
+        self.assertEqual(row["eligible_models"], 2)
+        self.assertEqual(row["protected_admitted"], 3)
+        self.assertEqual(row["responses"], 0)

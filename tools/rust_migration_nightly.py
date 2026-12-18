@@ -1785,11 +1785,18 @@ def _run_pass(args, rev, deadline):
 
     evidence_cache = {}
     last_evidence = None
+    evidence_history = []
+    if getattr(args, "heartbeat_file", None):
+        from blackchpok_ide.autonomous_migration import read_migration_exchange
+        try:
+            evidence_history = read_migration_exchange(args.heartbeat_file.parent / "migration-evidence.json")
+        except (OSError, ValueError, TypeError):
+            pass
 
     def publish_progress(audit=None):
-        nonlocal last_evidence
+        nonlocal last_evidence, evidence_history
         if args.continuous and args.stop_file and getattr(args, "heartbeat_file", None):
-            from blackchpok_ide.autonomous_migration import queue_progress
+            from blackchpok_ide.autonomous_migration import queue_progress, merge_migration_evidence
             try:
                 atomic_json(args.heartbeat_file.with_suffix(".progress.json"),
                             queue_progress(report, audit=audit if audit is not None else output_audit()))
@@ -1813,7 +1820,8 @@ def _run_pass(args, rev, deadline):
                         rows.append(evidence_cache[key])
                 if len(evidence_cache) > 2048:
                     evidence_cache.clear()
-                rows = sorted(set(rows))[:512]
+                evidence_history = merge_migration_evidence(evidence_history, rows)
+                rows = evidence_history
                 if rows != last_evidence:
                     atomic_json(args.heartbeat_file.parent / "migration-evidence.json", rows)
                     last_evidence = rows

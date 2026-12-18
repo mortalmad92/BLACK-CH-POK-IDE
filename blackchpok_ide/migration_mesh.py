@@ -162,7 +162,13 @@ class CloudMigrationMesh:
         pending = pending if isinstance(pending, dict) else {}
         reasons = getattr(self.pool, "admission_reasons", {})
         reasons = reasons if isinstance(reasons, dict) else {}
+        protected = getattr(self.pool, "protected_providers", {})
+        protected = protected if isinstance(protected, dict) else {}
+        protected_retry = getattr(self.pool, "protected_retry", {})
+        protected_retry = protected_retry if isinstance(protected_retry, dict) else {}
         event("discovery", "catalog_received", eligible_models=len(current),
+              protected_admitted=len(protected),
+              protected_backoff=sum(self.pool.clock() < until for until in protected_retry.values()),
               candidates=len(self.pool.candidates), scans=scans,
               search_queries=queries if type(queries) is int else 0,
               search_successes=successes if type(successes) is int else 0,
@@ -172,11 +178,9 @@ class CloudMigrationMesh:
         for key, reason in reasons.items():
             if key in pending:
                 event("discovery", "discovery_candidate", model=safe_label(key), reason=safe_label(reason))
-        protected = getattr(self.pool, "protected_providers", {})
-        if isinstance(protected, dict):
-            for key, row in protected.items():
-                event("discovery", "discovery_candidate", model=safe_label(row[1]),
-                      reason="admitted-protected-review-only")
+        for key, row in protected.items():
+            event("discovery", "discovery_candidate", model=safe_label(row[1]),
+                  reason="admitted-protected-review-only")
         if scans > getattr(self, "last_discovery_scan", 0):
             self.last_discovery_scan = scans
             for name in self.pool.candidates[:100]:
