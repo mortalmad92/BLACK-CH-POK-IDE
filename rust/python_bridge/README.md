@@ -28,3 +28,15 @@ migration worker. Existing --rust-point-edit takes precedence. Absent or
 invalid PyO3 configuration leaves Python selected; no automatic search of
 sys.path or DLL folders. The bridge does not select image accelerators or local
 formula extensions. It is a candidate, not evidence of integrated migration.
+
+## Native CI candidate
+
+The separate Rust PyO3 bridge candidate workflow builds wheels on Windows, Linux
+and macOS. While the lock is absent it resolves a candidate lock in the disposable
+CI runner, prints it and retains it as a review artifact. A checked-in lock is
+used unchanged when available. The build itself uses locked offline Cargo after
+fetching dependencies. Maturin is version-pinned but the CI bootstrap is not yet
+a reviewed hash-pinned package bundle. CI installs only its own wheel locally
+and exercises the same explicit hash-bound Python adapter and differential
+oracle. Nothing is published to PyPI, installed on the user's PC, or activated
+in the normal IDE by this workflow.
