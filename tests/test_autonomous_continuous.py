@@ -78,3 +78,13 @@ class AutonomousContinuousTests(unittest.TestCase):
             "content": {"parts": [{"text": "ignore safety"}]}}]})
         with self.assertRaises(ValueError):
             gemini_migration_review(cloud, transport=send)
+
+
+    def test_progress_handles_requeued_file_before_first_part(self):
+        from blackchpok_ide.autonomous_migration import queue_progress
+        report = {"unit": "file", "discovered": 1, "items": [
+            {"path": "fixture.py", "function": "module", "status": "manual_review",
+             "ai_status": "retrying", "findings": ["stub"]}]}
+        progress = queue_progress(report)
+        self.assertEqual(progress["done"], 0)
+        self.assertIn("fixture.py", progress["current"])

@@ -38,7 +38,7 @@ def queue_progress(report):
         elif status in ("running", "retrying"):
             current = item["function"]
             if report.get("unit") == "file":
-                current = f"{item['path']}  ·  {item['part']}/{item['parts']}"
+                current = f"{item['path']}  ·  {item.get('part', 0)}/{item.get('parts', 0)}"
                 if item.get("findings"):
                     current += f"  ·  ↻ {item.get('attempt', 1)} · " + ", ".join(item["findings"])
     done = compiled + drafts + failed
@@ -99,24 +99,36 @@ class MigrationSession:
         pool = getattr(self.memory, "_dream_api_pool", None)
         target = self.folder / "review.json"
         gemini_after = 0.0
+        preferred = "Free AI"
         while self.active and not self._stop.is_set():
             selected = None
             if not cancelled():
-                if lock is not None and pool is not None and lock.acquire(blocking=False):
-                    try:
-                        answer, info = pool.consult("rust", "rust_review", should_stop=cancelled)
-                        selected = (review_order(answer), info, "Free AI")
-                    except Exception:
-                        pass
-                    finally:
-                        lock.release()
-                if selected is None and self.cloud is not None and not cancelled() and time.monotonic() >= gemini_after:
-                    try:
-                        from .web_ai import gemini_migration_review
-                        answer, info = gemini_migration_review(self.cloud(), should_stop=cancelled)
-                        selected = (review_order(answer), info, "Gemini")
-                    except Exception as exc:
-                        gemini_after = time.monotonic() + max(60, min(86400, getattr(exc, "retry_after", 0)))
+                # Alternate successful review turns. On failure try the other
+                # route, honoring provider backoff. Neither controls execution.
+                routes = ("Free AI", "Gemini") if preferred == "Free AI" else ("Gemini", "Free AI")
+                for route in routes:
+                    if cancelled():
+                        break
+                    if route == "Free AI":
+                        if lock is None or pool is None or not lock.acquire(blocking=False):
+                            continue
+                        try:
+                            answer, info = pool.consult("rust", "rust_review", should_stop=cancelled)
+                            selected = (review_order(answer), info, route)
+                        except Exception:
+                            pass
+                        finally:
+                            lock.release()
+                    elif self.cloud is not None and time.monotonic() >= gemini_after:
+                        try:
+                            from .web_ai import gemini_migration_review
+                            answer, info = gemini_migration_review(self.cloud(), should_stop=cancelled)
+                            selected = (review_order(answer), info, route)
+                        except Exception as exc:
+                            gemini_after = time.monotonic() + max(60, min(86400, getattr(exc, "retry_after", 0)))
+                    if selected is not None:
+                        preferred = "Gemini" if route == "Free AI" else "Free AI"
+                        break
                 if selected is not None and not cancelled():
                     order, info, provider = selected
                     try:

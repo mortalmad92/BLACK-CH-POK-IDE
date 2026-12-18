@@ -5,6 +5,7 @@ set "PY=%~dp0.venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=python.exe"
 set "FORMULAS="
 set "OVERNIGHT="
+if /i "%~1"=="--overnight" set "OVERNIGHT=--overnight-migration"
 if /i "%~1"=="--self-migrate" (
     set "OVERNIGHT=--overnight-migration"
     "%PY%" -X utf8 -m tools.rust_migration_nightly --self-migrate
