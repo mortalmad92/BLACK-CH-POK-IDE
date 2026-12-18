@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T23:59:18Z",
+  "updated_at": "2026-12-18T00:00:28Z",
   "last_code_sha": "7af9ebec81fd0795a28c0b186c8aaeaa61d04679",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
@@ -4674,6 +4674,96 @@
       "rust_puzzles": [
         "point-edit"
       ]
+    },
+    {
+      "id": "point-abi-ci-a337356",
+      "kind": "ci",
+      "subject_sha": "a337356a1d7f3cc23cecb777be30432914b524ea",
+      "subject_tree_sha": "958428e6a06855f702a92a2832d4a4ccc7f081d5",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50188155051",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows hosted CI",
+        "Linux hosted CI"
+      ],
+      "environment": "Exact equal-tree PR merge candidate 7af9ebe; verified both job logs and core/ABI/Python/test blob hashes.",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-18T00:00:28Z",
+      "summary": "Both platforms passed 16 Python tests, 6 Rust tests including 7489 core differential cases, and 16 public API tests plus 7489 public API differential cases through selected native backend. macOS queued. No adapter benchmark or production activation.",
+      "checks": [
+        {
+          "name": "Python baseline",
+          "platform": "windows",
+          "tests": 16,
+          "skips": 0
+        },
+        {
+          "name": "Rust core and ABI",
+          "platform": "windows",
+          "tests": 6,
+          "skips": 0
+        },
+        {
+          "name": "Native public API",
+          "platform": "windows",
+          "tests": 16,
+          "skips": 0
+        },
+        {
+          "name": "Python baseline",
+          "platform": "linux",
+          "tests": 16,
+          "skips": 0
+        },
+        {
+          "name": "Rust core and ABI",
+          "platform": "linux",
+          "tests": 6,
+          "skips": 0
+        },
+        {
+          "name": "Native public API",
+          "platform": "linux",
+          "tests": 16,
+          "skips": 0
+        }
+      ],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-main-source-presence-476ff48",
+      "kind": "integration",
+      "subject_sha": "476ff48880dab6dccf06c46ef39486f88e2a5ddc",
+      "subject_tree_sha": "958428e6a06855f702a92a2832d4a4ccc7f081d5",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/476ff48880dab6dccf06c46ef39486f88e2a5ddc",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "GitHub main"
+      ],
+      "environment": "Observed concurrent full PR #51 merge; not performed by this development pass. Main tree equals 7af9ebe and CI tree a337356.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:00:28Z",
+      "summary": "Main now contains exact Rust core, ABI wrapper, Python adapter, Cargo and tests. Python remains default, no full acceptance or migration credit. Existing workspace rolling recipe base is stale after the broad merge; preserve historical recipe until reconciliation. No automatic production activation.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ]
     }
   ],
   "requirements": [
@@ -6614,8 +6704,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Point Edit only: compile exact candidate 7af9ebe and run core plus public-API differential checks on Windows/Linux/macOS, including owner Windows trusted local build. Compare actual adapter benchmark p50/p95 CPU and process RSS on same machine; investigate error precedence, FFI overhead and regression. Review bounded C ABI/ctypes experimental alternative against PyO3/Maturin and IPC; choose one after evidence. Verify trusted artifact packaging, local/scoped callers, rollback and isolated main candidate; publish immediately after acceptance. Do not start next puzzle.",
-      "blocker": "Prior isolated core passed physical Windows and hosted Windows/Linux; macOS queued. New explicit native adapter and tests written, not yet compiled/tested on exact revision. No measured Rust speedup, production activation, verified package or main acceptance. Existing workspace rolling recipe preserved; migration credit remains zero.",
+      "next_action": "Point Edit only: verify owner Windows native adapter and same-machine benchmark, complete macOS and actual caller integration, review FFI/security and trusted packaging/rollback; choose one adapter from evidence. Main already contains the candidate after concurrent PR51 full merge, so reconcile live base and stale workspace rolling recipe before any isolated acceptance update. Push-scoped Rust CI added in STABLE to continue checks after PR closure; verify exact workflow. No next puzzle until accepted active replacement and verified credit.",
+      "blocker": "Exact hosted Windows/Linux core and native public API tests passed; macOS queued, physical adapter benchmark/RSS, error precedence, trusted artifact packaging and default activation unverified. Main 476ff48 contains candidate source via concurrent full PR51 merge, not full acceptance. Existing rolling recipe base 12f4659 stale; do not reuse it or blindly merge. Migration credit zero.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -6627,7 +6717,9 @@
         "point-rust-physical-windows-f0c265c",
         "point-rust-ci-3af6032",
         "point-runtime-banner-5a7dbbe",
-        "point-native-abi-7af9ebe"
+        "point-native-abi-7af9ebe",
+        "point-abi-ci-a337356",
+        "point-main-source-presence-476ff48"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -6998,7 +7090,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "7af9ebec81fd0795a28c0b186c8aaeaa61d04679",
+    "expected_ref": "176203f7848f77dd2ec1cf8590ba8671b56d43f4",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

@@ -11,6 +11,16 @@ on:
       - blackchpok_ide/point_edit.py
       - tests/test_point_edit.py
       - .github/workflows/rust-point-edit.yml
+  push:
+    branches: [STABLE, main]
+    paths:
+      - rust/point_edit.rs
+      - rust/point_edit_ffi.rs
+      - Cargo.toml
+      - Cargo.lock
+      - blackchpok_ide/point_edit.py
+      - tests/test_point_edit.py
+      - .github/workflows/rust-point-edit.yml
   workflow_dispatch:
 
 permissions:

@@ -14,7 +14,7 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-17T23:59:18Z`.
+- Оновлено: `2026-12-18T00:00:28Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
 - Остання база коду продукту: `7af9ebec81fd0795a28c0b186c8aaeaa61d04679`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `0acd9ef6eac499012846d8e4b2d25705362420ec`.
@@ -107,7 +107,7 @@ CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Obse
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
 | LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. | Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. |
-| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Point Edit only: compile exact candidate 7af9ebe and run core plus public-API differential checks on Windows/Linux/macOS, including owner Windows trusted local build. Compare actual adapter benchmark p50/p95 CPU and process RSS on same machine; investigate error precedence, FFI overhead and regression. Review bounded C ABI/ctypes experimental alternative against PyO3/Maturin and IPC; choose one after evidence. Verify trusted artifact packaging, local/scoped callers, rollback and isolated main candidate; publish immediately after acceptance. Do not start next puzzle. | Prior isolated core passed physical Windows and hosted Windows/Linux; macOS queued. New explicit native adapter and tests written, not yet compiled/tested on exact revision. No measured Rust speedup, production activation, verified package or main acceptance. Existing workspace rolling recipe preserved; migration credit remains zero. |
+| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Point Edit only: verify owner Windows native adapter and same-machine benchmark, complete macOS and actual caller integration, review FFI/security and trusted packaging/rollback; choose one adapter from evidence. Main already contains the candidate after concurrent PR51 full merge, so reconcile live base and stale workspace rolling recipe before any isolated acceptance update. Push-scoped Rust CI added in STABLE to continue checks after PR closure; verify exact workflow. No next puzzle until accepted active replacement and verified credit. | Exact hosted Windows/Linux core and native public API tests passed; macOS queued, physical adapter benchmark/RSS, error precedence, trusted artifact packaging and default activation unverified. Main 476ff48 contains candidate source via concurrent full PR51 merge, not full acceptance. Existing rolling recipe base 12f4659 stale; do not reuse it or blindly merge. Migration credit zero. |
 
 ### Rolling main candidate (not accepted)
 
@@ -479,13 +479,21 @@ CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Obse
 | ↳ Rust core | | linux | tests=4; skips=0 | |
 | [point-runtime-banner-5a7dbbe](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/5a7dbbefb13eef0a225f7101b51a4608c0bd26a2) | `5a7dbbefb13eef0a225f7101b51a4608c0bd26a2` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; source | recorded; skips=unknown | Startup banner reports Point Edit Python or validated adapter-selected Rust, with unknown on reporting failure. Added two regression methods for active, inactive and unknown states; CI not verified. No Rust activation or main publication. |
 | [point-native-abi-7af9ebe](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7af9ebec81fd0795a28c0b186c8aaeaa61d04679) | `7af9ebec81fd0795a28c0b186c8aaeaa61d04679` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; source | recorded; skips=unknown | Implemented ABI v1 with bounded binary requests/responses, separate documented unsafe pointer boundary (pure Rust core still forbids unsafe), digest/ABI/smoke checks, Python default and explicit process-lifetime selection. Added malformed ABI cases, public types/bounds tests, oracle comparison through actual API and optional same-machine benchmark; optimized output capacity. CI run 50188155051 queued; no compilation or parity/performance claim for this new revision. PyO3/Maturin not installed; benchmark dependency-free alternative before deciding. |
+| [point-abi-ci-a337356](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50188155051) | `a337356a1d7f3cc23cecb777be30432914b524ea` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; Windows hosted CI, Linux hosted CI | passed; skips=0 | Both platforms passed 16 Python tests, 6 Rust tests including 7489 core differential cases, and 16 public API tests plus 7489 public API differential cases through selected native backend. macOS queued. No adapter benchmark or production activation. |
+| ↳ Python baseline | | windows | tests=16; skips=0 | |
+| ↳ Rust core and ABI | | windows | tests=6; skips=0 | |
+| ↳ Native public API | | windows | tests=16; skips=0 | |
+| ↳ Python baseline | | linux | tests=16; skips=0 | |
+| ↳ Rust core and ABI | | linux | tests=6; skips=0 | |
+| ↳ Native public API | | linux | tests=16; skips=0 | |
+| [point-main-source-presence-476ff48](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/476ff48880dab6dccf06c46ef39486f88e2a5ddc) | `476ff48880dab6dccf06c46ef39486f88e2a5ddc` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; GitHub main | recorded; skips=unknown | Main now contains exact Rust core, ABI wrapper, Python adapter, Cargo and tests. Python remains default, no full acceptance or migration credit. Existing workspace rolling recipe base is stale after the broad merge; preserve historical recipe until reconciliation. No automatic production activation. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `7af9ebec81fd0795a28c0b186c8aaeaa61d04679`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `176203f7848f77dd2ec1cf8590ba8671b56d43f4`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
