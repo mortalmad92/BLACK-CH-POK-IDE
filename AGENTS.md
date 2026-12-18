@@ -34,6 +34,16 @@ The Python-to-Rust migration pipeline is the proving ground for the **shared age
 
 See MASTER_ROADMAP “Спільне ядро автономії — успадкування напрацювань міграції”. Track in LOCAL-TOOL-RELIABILITY, NEXT-MODEL-CONTEXT-EVIDENCE and RUST-RUNTIME-MIGRATION.
 
+### Reuse existing capabilities first — mandatory owner decision 2026-12-18
+
+Build the program on existing tools, modules, algorithms, services and shared interfaces whenever they can perform the required task. This applies to all contributors, ordinary agents, autonomous profiles, migration and subagents.
+
+- Before implementing a capability, inspect the existing tool registry/LazyToolRouter, relevant modules, Git history, tests, NEUROMESH/RAG and shared service interfaces. Identify a suitable existing implementation or a concrete capability gap.
+- Prefer reuse of the verified implementation through its existing public contract. If it only partly meets the requirement, extend or compose it rather than introduce a competing implementation. Keep a single authoritative implementation, shared state and existing permission boundaries; load only the necessary tool schemas.
+- If no suitable existing capability exists, or extending one would be demonstrably incompatible or unsafe, the owner explicitly permits creating the minimum necessary new tool/module/service within the active development scope. Record the gap and reason, integrate it with the shared registry/lifecycle where applicable, and add focused regression tests. No separate approval is required merely because the missing capability needs new code.
+- This permission does not authorize new branches, unrelated expansion, automatic installation of unreviewed dependencies, weakening Guardian, private-data disclosure, or bypassing existing security, acceptance and release gates.
+- Never remove working features simply to reduce file count. Reuse independently verified improvements in other applicable paths; avoid duplicate engines, duplicate tools, needless wrappers and unnecessary new files.
+
 ### Before implementation
 
 - Run `python tools/project_state.py --resume` for the recorded task and `python tools/project_state.py --check` for local consistency. Both commands are read-only and offline; they do not establish live GitHub state.
