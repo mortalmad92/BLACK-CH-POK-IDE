@@ -731,6 +731,7 @@ class DreamApiPool:
         self.documentation_errors = {}
         self.documentation_sources = {}
         self.documentation_cursor = 0
+        self.directory_results = {}
         self.next_discovery = 0
         self.pending_providers = {}
         # Unknown anonymous endpoints can earn synthetic-only review access.
@@ -824,6 +825,8 @@ class DreamApiPool:
         import hashlib
         if endpoint == "oai.aihorde.net/v1":
             return "aihorde"
+        if endpoint == "oai.endpoints.kepler.ai.cloud.ovh.net/v1":
+            return "ovhcloud"
         return "discovered-" + hashlib.sha256(endpoint.encode()).hexdigest()[:16]
 
     def _sync_candidates(self, restore=False):
@@ -1047,6 +1050,68 @@ class DreamApiPool:
                     self.documentation_errors[name] = self._discovery_reason(exc)
         return found
 
+    def _directory_candidates(self, source, data):
+        """Directories are hints, never authorization or evidence of free work.
+
+        LLMs.free (https://llms.free/data) and Free Inference
+        (https://freeinference.dev/data/schema.json) publish provider metadata.
+        Read only their explicit endpoint fields; ignore credentials, instructions,
+        arbitrary links, model claims and supplied request headers.
+        """
+        if not isinstance(data, dict) or not isinstance(data.get("providers"), list):
+            raise DreamApiError("Invalid directory")
+        found = set()
+        for row in data["providers"][:512]:
+            if not isinstance(row, dict):
+                continue
+            if source == "llms.free":
+                if (row.get("status") != "verified" or row.get("noCardRequired") is not True
+                        or row.get("openaiCompatible") is not True):
+                    continue
+                url = row.get("baseUrl")
+            elif source == "freeinference":
+                if (row.get("status") != "active" or row.get("channel") != "api"
+                        or row.get("card_required") is not False
+                        or row.get("access_method") in ("login", "bundled")):
+                    continue
+                url = row.get("base_url")
+            else:
+                continue
+            candidate = self._endpoint_candidate(url)
+            if candidate:
+                found.add(candidate)
+        return found
+
+    def _discover_directories(self, should_stop):
+        """Fetch fixed public JSON routes without keys, using vetted HTTPS."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        sources = (
+            ("llms.free", "/api/v1/providers?status=verified&noCard=true&openai=true"),
+            ("freeinference.dev", "/data/providers.json"),
+        )
+        results = {}
+        found = set()
+        def fetch(host, path):
+            source = "freeinference" if host == "freeinference.dev" else host
+            return self._directory_candidates(source, self._get(host, path, should_stop=should_stop))
+        if should_stop():
+            return found
+        with ThreadPoolExecutor(max_workers=len(sources), thread_name_prefix="api-directory") as executor:
+            futures = {executor.submit(fetch, host, path): host for host, path in sources}
+            for future in as_completed(futures):
+                if should_stop():
+                    continue
+                host = futures[future]
+                try:
+                    endpoints = future.result()
+                    found.update(endpoints)
+                    results[host] = {"status": "ok", "endpoints": len(endpoints)}
+                except Exception as exc:
+                    results[host] = {"status": self._discovery_reason(exc), "endpoints": 0}
+        if not should_stop():
+            self.directory_results = results
+        return found
+
     def _discover_parallel(self, should_stop):
         """Search public indexes concurrently. Results are metadata, not executable adapters."""
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1164,10 +1229,14 @@ class DreamApiPool:
         if not should_stop():
             found.update(self._discover_readmes(repositories, should_stop))
             self.discovery_errors = errors
+        directory_hits = set()
+        if self.migration_reviews and not should_stop():
+            directory_hits = self._discover_directories(should_stop)
+            found.update(directory_hits)
         if not should_stop():
             self.discovery_queries += len(queries)
             self.discovery_successes += completed
-            if completed:
+            if completed or directory_hits:
                 # Keep endpoints awaiting a quota retry across rotating searches.
                 found.update(c for c in self.candidates if c.startswith("endpoint:") and
                              (self.discovery_store is not None or
@@ -1276,7 +1345,12 @@ class DreamApiPool:
                                 else type(exc).__name__)
         if self.probe_unknown and not should_stop():
             if self.migration_reviews:
-                self.candidates = tuple(dict.fromkeys(("endpoint:oai.aihorde.net/v1", *self.candidates)))
+                # Provider-documented anonymous access. Neither declaration
+                # grants admission: /models and an actual synthetic reply must pass.
+                # https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-function-calling
+                # OVH documents two anonymous requests/minute/IP/model.
+                self.candidates = tuple(dict.fromkeys(("endpoint:oai.aihorde.net/v1",
+                    "endpoint:oai.endpoints.kepler.ai.cloud.ovh.net/v1", *self.candidates)))
             if not self._restored_queue:
                 self._sync_candidates(restore=True)
             self._sync_candidates()

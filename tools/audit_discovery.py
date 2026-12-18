@@ -45,6 +45,7 @@ def audit(pool):
             "documentation_successes": pool.documentation_successes,
             "documentation_errors": pool.documentation_errors,
             "documentation_sources": pool.documentation_sources,
+            "directories": pool.directory_results,
             "endpoint_candidates": [v[len("endpoint:"):] for v in pool.candidates if v.startswith("endpoint:")],
             "pending": [{"name": key, "endpoint": "https://" + row[1] + row[2],
                          "reason": pool.admission_reasons.get(key, "not-probed")}

@@ -474,6 +474,10 @@ class MigrationModels(tk.Frame):
                 if "endpoint_candidates" in row:
                     bits.append(i18n.tr("rust.model.discovery_evidence", endpoints=row["endpoint_candidates"],
                         verified=row.get("verified_admissions", 0)))
+                if "directory_sources" in row:
+                    bits.append(i18n.tr("rust.model.discovery_directories",
+                        sources=row["directory_sources"], endpoints=row.get("directory_endpoints", 0),
+                        reviews=row.get("review_endpoints", 0), admitted=row.get("review_admissions", 0)))
                 if "admission_pending" in row:
                     bits.append(i18n.tr("rust.model.discovery_admission",
                         pending=row["admission_pending"], backoff=row.get("admission_backoff", 0)))

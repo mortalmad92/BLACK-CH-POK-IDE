@@ -521,6 +521,11 @@ class MigrationSession:
                                       "access": "review"})
                 from .migration_telemetry import publish_inventory
                 publish_inventory(self._write_review_event, "review", inventory, pool)
+                self._write_review_event("discovery", "directory_catalog",
+                    directory_sources=sum(row["status"] == "ok" for row in pool.directory_results.values()),
+                    directory_endpoints=sum(row["endpoints"] for row in pool.directory_results.values()),
+                    review_endpoints=sum(v.startswith("endpoint:") for v in pool.candidates),
+                    review_admissions=len(pool.admission_proofs))
                 routes = self._review_routes(health, previous, time.monotonic(),
                                              (*pool.review_providers, *(("Gemini",) if gemini_ready else ())))
                 def run_review(route):

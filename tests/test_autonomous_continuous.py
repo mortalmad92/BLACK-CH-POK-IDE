@@ -962,6 +962,7 @@ class ProtectedDiscoveryAdmissionTests(unittest.TestCase):
             self.assertEqual(payload["messages"], [{"role": "user", "content": CONSULT_TASKS["rust_review"]}])
             return {"choices": [{"finish_reason": "stop", "message": {"content": "panic,stub,missing,unsafe,platform"}}]}
         pool = DreamApiPool(transport=send, migration_reviews=True)
+        pool.protected_retry["ovhcloud"] = float("inf")
         pool.next_catalog = pool.next_discovery = float("inf")
         self.assertNotIn("aihorde", pool.review_providers)
         pool.maintain()
@@ -1354,3 +1355,58 @@ class PublicReadmeFallbackTests(unittest.TestCase):
         pool = DreamApiPool(transport=transport)
         pool.consult("rust", "rust_review", provider="kilo")
         self.assertEqual(models, ["vendor/coder:free"])
+
+
+class PublicDirectoryDiscoveryTests(unittest.TestCase):
+    def test_directory_hints_are_not_credentials_or_admission(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        pool = DreamApiPool()
+        row = {"status": "verified", "noCardRequired": True, "openaiCompatible": True,
+               "baseUrl": "https://api.example.org/v1", "apiKey": "ignored-fixture"}
+        data = {"providers": [row, dict(row, baseUrl="https://api.example.org/v1?key=ignored"),
+                              dict(row, baseUrl="https://127.0.0.1/v1"),
+                              dict(row, baseUrl="https://user:secret@api.example.org/v1"),
+                              dict(row, baseUrl="https://paid.example.org/v1", noCardRequired=False)]}
+        self.assertEqual(pool._directory_candidates("llms.free", data), {"endpoint:api.example.org/v1"})
+        self.assertFalse(pool.protected_providers)
+        self.assertFalse(pool.admission_proofs)
+
+    def test_catalog_candidate_requires_separate_probe_and_work(self):
+        from blackchpok_ide.web_ai import DreamApiPool, CONSULT_TASKS
+        calls = []
+        def transport(host, path, payload=None, *, should_stop):
+            calls.append((host, path, payload))
+            if host == "llms.free":
+                return {"providers": [{"status": "verified", "noCardRequired": True,
+                    "openaiCompatible": True, "baseUrl": "https://api.example.org/v1"}]}
+            if host == "freeinference.dev":
+                return {"providers": [{"status": "active", "channel": "api", "card_required": False,
+                    "access_method": "api_key", "base_url": "https://api.example.org/v1"}]}
+            self.assertEqual(host, "api.example.org")
+            if path.endswith("/models"):
+                return {"data": [{"id": "coder"}]}
+            self.assertEqual(payload["messages"], [{"role": "user", "content": CONSULT_TASKS["rust_review"]}])
+            return {"model": "coder", "choices": [{"finish_reason": "stop",
+                "message": {"content": "unsafe,stub,platform,panic,missing"}}]}
+        pool = DreamApiPool(transport=transport)
+        pool.candidates = tuple(pool._discover_directories(lambda: False))
+        self.assertEqual(pool.candidates, ("endpoint:api.example.org/v1",))
+        self.assertFalse(pool.protected_providers)
+        pool._admit_protected(lambda: False)
+        key = next(iter(pool.protected_providers))
+        self.assertNotIn(key, pool.providers)
+        pool.consult("rust", "rust_review", provider=key)
+        self.assertEqual(pool.consult_metrics[key]["count"], 1)
+        self.assertEqual(sum(path.endswith("/chat/completions") for _, path, _ in calls), 2)
+
+    def test_directory_failure_does_not_hide_other_source(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        def transport(host, path, payload=None, *, should_stop):
+            if host == "llms.free":
+                raise DreamApiError("HTTP 429", 300)
+            return {"providers": [{"status": "active", "channel": "api", "card_required": False,
+                "access_method": "api_key", "base_url": "https://api.example.org/v1"}]}
+        pool = DreamApiPool(transport=transport)
+        self.assertEqual(pool._discover_directories(lambda: False), {"endpoint:api.example.org/v1"})
+        self.assertEqual(pool.directory_results["llms.free"]["status"], "HTTP 429")
+        self.assertEqual(pool.directory_results["freeinference.dev"]["endpoints"], 1)

@@ -21,7 +21,7 @@ PHASES = frozenset({
     "review_failed", "discovery_candidate", "point_repair_applied",
     "point_repair_requested", "point_repair_skipped", "point_repair_rejected",
     "request_cancelled", "peer_skipped", "model_health", "duplicate_candidate",
-    "provider_inventory", "peer_prefetch", "review_started",
+    "provider_inventory", "peer_prefetch", "review_started", "directory_catalog",
 })
 HEALTH_FIELDS = ("health_known", "health_unreliable", "health_quarantined", "health_recoverable",
                  "health_failures", "health_empty", "health_incomplete",
@@ -147,6 +147,14 @@ class MigrationMonitor:
             return
         provider, phase = data.get("provider"), data.get("phase")
         if not isinstance(provider, str) or not isinstance(phase, str) or phase not in PHASES:
+            return
+        if phase == "directory_catalog":
+            if provider == "discovery":
+                row = self.rows.setdefault("discovery", {"phase": "unknown", "responses": 0, "failures": 0})
+                for key in ("directory_sources", "directory_endpoints", "review_endpoints", "review_admissions"):
+                    value = number(data, key)
+                    if value is not None:
+                        row[key] = value
             return
         if phase == "provider_inventory":
             origin = data.get("origin")
