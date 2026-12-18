@@ -139,3 +139,5 @@ These requirements apply to human contributors and all AI coding agents.
 - Keep this deferred phase out of the first release's 47-requirement denominator and unfinished-work gate; track as future scope, not current acceptance evidence. No feature or platform readiness is claimed by its roadmap entry.
 
 **Owner overnight migration update.** Close the IDE and use `run_rust_nightly.bat --hours 8` for offline native-model candidate staging. Compile only deterministic generated candidates on the host; model proposals are inert review-only text. Keep all output separate from product source and do not automatically commit or publish. Review the result and continue independent puzzle integration.
+
+**Unattended migration recovery.** Nightly defaults to Qwen2.5-Coder-14B, with `--model` override. The model runs in a supervised child process; no user questions or confirmation prompts, bounded load/generation watchdog, three attempts per candidate, persist incomplete/failed results and move on. No unchecked AI output is executed or integrated.
