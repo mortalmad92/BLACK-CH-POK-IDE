@@ -1055,6 +1055,8 @@ _STRINGS.update({
   "rust.api_col_provider": {"uk": "Провайдер", "en": "Provider"},
   "rust.api_col_permission": {"uk": "Дозвіл", "en": "Permission"},
   "rust.api_col_status": {"uk": "Стан", "en": "Status"},
+  "rust.api_show_all": {"uk": "Усі збережені API", "en": "All stored APIs"},
+  "rust.api_col_models": {"uk": "Моделі", "en": "Models"},
   "rust.api_col_reason": {"uk": "Причина / перевірка", "en": "Reason / check"},
   "rust.api_permission": {"uk": "Автоматично використовувати після перевірки", "en": "Automatically use after verification"},
   "rust.api_permission_hint": {"uk": "Дозвіл збережено. До успішної перевірки робочі запити не надсилаються.", "en": "Permission saved. Work requires successful admission."},

@@ -480,13 +480,16 @@ class MigrationModels(tk.Frame):
         ttk.Entry(toolbar, textvariable=self.api_filter).pack(side="left", fill="x", expand=True, padx=8)
         self.api_count = ttk.Label(toolbar)
         self.api_count.pack(side="right")
+        self.api_show_all = tk.BooleanVar(master=window, value=False)
+        ttk.Checkbutton(toolbar, text=i18n.tr("rust.api_show_all"), variable=self.api_show_all,
+                        command=self._refresh_api_switches).pack(side="right", padx=8)
         area = ttk.Frame(window)
         area.pack(fill="both", expand=True, padx=8)
         area.columnconfigure(0, weight=1)
         area.rowconfigure(0, weight=1)
-        columns = ("endpoint", "provider", "permission", "status", "reason")
+        columns = ("endpoint", "provider", "permission", "status", "models", "reason")
         self.api_table = ttk.Treeview(area, columns=columns, show="headings", selectmode="browse")
-        for column, width in zip(columns, (370, 180, 90, 150, 250)):
+        for column, width in zip(columns, (350, 150, 80, 150, 80, 240)):
             self.api_table.heading(column, text=i18n.tr("rust.api_col_" + column))
             self.api_table.column(column, width=width, minwidth=70, stretch=column in ("endpoint", "reason"))
         vertical = ttk.Scrollbar(area, orient="vertical", command=self.api_table.yview)
@@ -576,8 +579,13 @@ class MigrationModels(tk.Frame):
             endpoint = entry["endpoint"]
             allowed = base is not None and api_allowed(base, endpoint)
             status, reason = api_permission_status(snapshot, name, getattr(self, "_api_online", False), allowed)
+            if not self.api_show_all.get() and status != "ready":
+                continue
+            count = entry.get("model_count")
+            if count is None:
+                count = snapshot.get("rows", {}).get(name, {}).get("eligible_models", "—")
             row = (endpoint, name, i18n.tr("rust.api_on" if allowed else "rust.api_off"),
-                   i18n.tr("rust.api_status_" + status), reason)
+                   i18n.tr("rust.api_status_" + status), str(count), reason)
             if not query or query in " ".join(row).casefold():
                 values[name] = row
         signature = tuple(values.items())

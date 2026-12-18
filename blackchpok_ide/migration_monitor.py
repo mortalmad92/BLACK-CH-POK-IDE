@@ -74,6 +74,9 @@ def validated_inventory(value):
         except ValueError:
             continue
         result[name] = {"endpoint": endpoint, "access": access}
+        count = entry.get("model_count")
+        if type(count) is int and count >= 0:
+            result[name]["model_count"] = count
         verified = entry.get("verified_at")
         if type(verified) in (int, float) and 0 < verified <= time.time() + 5:
             result[name]["verified_at"] = verified
@@ -265,8 +268,11 @@ class MigrationMonitor:
                     old = self.providers.get(name)
                     if old is None or entry["access"] == "translation" or old["access"] == "pending":
                         merged = dict(entry)
-                        if old and old["endpoint"] == entry["endpoint"] and old.get("verified_at"):
-                            merged["verified_at"] = max(old["verified_at"], entry.get("verified_at", 0))
+                        if old and old["endpoint"] == entry["endpoint"] and entry["access"] != "pending":
+                            if old.get("verified_at"):
+                                merged["verified_at"] = max(old["verified_at"], entry.get("verified_at", 0))
+                            if old.get("model_count") and not merged.get("model_count"):
+                                merged["model_count"] = old["model_count"]
                         self.providers[name] = merged
             # Across the two producers, the same URL can have a reviewed alias
             # and a discovery hash. Prefer an admitted route over a pending alias.

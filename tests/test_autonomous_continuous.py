@@ -1671,3 +1671,47 @@ class MigrationLogRetentionTests(unittest.TestCase):
         snapshot["providers"]["p"] = {"access": "protected", "verified_at": 990}
         self.assertEqual(api_permission_status(snapshot, "p", True, True, 1000)[0], "ready")
         self.assertEqual(api_permission_status(snapshot, "p", False, True, 1000)[0], "offline")
+
+
+class DiscoveryRecoveryCycleTests(unittest.TestCase):
+    def test_admitted_endpoint_is_retested_quarantined_and_recovers(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        from blackchpok_ide.autonomous_migration import REVIEW_ORDER
+        from blackchpok_ide.migration_mesh import publish_public_peer_routes, read_public_peer_routes
+        now = [1000.0]
+        online = [True]
+        endpoint = "endpoint:recover.example.org/v1"
+        requests = []
+        def transport(host, path, payload=None, **kwargs):
+            requests.append((host, path))
+            if not online[0]:
+                raise DreamApiError("HTTP 429", retry_after=180)
+            if payload is None:
+                return {"data": [{"id": "coder-a"}, {"id": "coder-b"}]}
+            return {"model": payload["model"], "choices": [{"finish_reason": "stop",
+                "message": {"content": ",".join(REVIEW_ORDER)}}]}
+        pool = DreamApiPool(transport=transport, clock=lambda: now[0], migration_reviews=True)
+        pool.candidates = (endpoint, endpoint)
+        key = pool._protected_key(endpoint[9:])
+        # Use the actual synthetic review parser and transport.
+        pool._admit_protected(lambda: False)
+        self.assertIn(key, pool.protected_providers)
+        self.assertEqual(set(pool.model_catalogs[key]), {"coder-a", "coder-b"})
+        with tempfile.TemporaryDirectory() as tmp:
+            handoff = Path(tmp) / "public-peer-routes.json"
+            pool.on_discovery = lambda: publish_public_peer_routes(handoff, pool)
+            online[0] = False
+            now[0] += 241
+            pool._admit_protected(lambda: False)
+            self.assertNotIn(key, pool.protected_providers)
+            self.assertIn(endpoint, pool.candidates)
+            self.assertNotIn(key, read_public_peer_routes(handoff))
+            count = len(requests)
+            now[0] += 179
+            pool._admit_protected(lambda: False)
+            self.assertEqual(len(requests), count)
+            now[0] += 2
+            online[0] = True
+            pool._admit_protected(lambda: False)
+            self.assertIn(key, read_public_peer_routes(handoff))
+            self.assertIn(key, pool.admission_proofs)

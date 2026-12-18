@@ -748,6 +748,9 @@ class DreamApiPool:
         self.admission_retry = {}
         self.admission_reasons = {}
         self.admission_proofs = {}
+        self.recheck_enabled = migration_reviews
+        self.recheck_at = {}
+        self.model_catalogs = {}
         self.next_catalog = 0
         self.next_probe = 0
         self.probe_cursor = 0
@@ -1019,7 +1022,9 @@ class DreamApiPool:
                 continue
             key = self._protected_key(endpoint)
             row = (key, host, base, "anonymous")
-            if key not in self.protected_providers and now >= self.protected_retry.get(key, 0):
+            due = max(self.protected_retry.get(key, 0), self.health.get(key, {}).get("retry", 0))
+            if now >= due and (key not in self.protected_providers or
+                    (self.recheck_enabled and now >= self.recheck_at.get(key, 0))):
                 jobs.append(row)
         # Fresh endpoints must not be starved by repeatedly failing routes.
         jobs.sort(key=lambda row: (row[0] in self.protected_retry,
@@ -1033,6 +1038,7 @@ class DreamApiPool:
             check = self.protected_checks[row[0]]
             models = self._models(row, should_stop)
             check.update(catalog_ok=True, eligible=len(models))
+            self.model_catalogs[row[0]] = tuple(models)
             if not models:
                 raise DreamApiError("No anonymous text models")
             offset = self.protected_cursor.get(row[0], 0) % len(models)
@@ -1077,17 +1083,25 @@ class DreamApiPool:
                     self.protected_retry.pop(key, None)
                     self.protected_cursor.pop(key, None)
                     self.protected_reasons.pop(key, None)
+                    self.recheck_at[key] = self.clock() + 240
                     self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": count}
                     # Do not hide a successful admission behind the slowest
                     # remaining endpoint in a large discovery batch.
                     self._notify_discovery()
                 except Exception as exc:
+                    # Keep the address forever, but revoke its working lane
+                    # until another real synthetic completion succeeds.
+                    self.protected_providers.pop(key, None)
+                    self.admission_proofs.pop(key, None)
+                    self.recheck_at.pop(key, None)
+                    self.model_catalogs.pop(key, None)
                     self.protected_retry[key] = self.clock() + max(120, getattr(exc, "retry_after", 0))
                     reason = str(exc)
                     self.protected_reasons[key] = reason if reason in (
                         "No anonymous text models", "Synthetic review probe refused", "Invalid model catalog", "Response unavailable",
                         "Non-public network target", "Connection unavailable") or re.fullmatch(
                             r"HTTP [1-5][0-9]{2}", reason) else type(exc).__name__
+                    self._notify_discovery()
         # Never evict live Retry-After fences to make room for new endpoints.
         for key, until in list(self.protected_retry.items()):
             if until <= now:
@@ -1417,13 +1431,19 @@ class DreamApiPool:
         # Test reviewed endpoints concurrently. Unknown explicit API endpoints
         # can earn a separate anonymous, fixed-question review capability.
         from concurrent.futures import ThreadPoolExecutor, as_completed
-        jobs = [(key, row) for key, row in self.pending_providers.items()
-                if now >= self.admission_retry.get(row, 0)]
+        check_rows = dict(self.pending_providers)
+        if self.recheck_enabled:
+            check_rows.update((key, row) for key, row in self.providers.items()
+                              if now >= self.recheck_at.get(key, 0))
+        jobs = [(key, row) for key, row in check_rows.items()
+                if now >= max(self.admission_retry.get(row, 0),
+                              self.health.get(key, {}).get("retry", 0))]
         def probe(job):
             key, row = job
             if should_stop():
                 raise DreamApiError("Paused")
             models = self._models(row, should_stop)
+            self.model_catalogs[key] = tuple(models)
             if not models:
                 raise DreamApiError("No free text models")
             candidates = [model for model in models if not re.search(
@@ -1470,9 +1490,17 @@ class DreamApiPool:
                             self.pending_providers.pop(key, None)
                             self.admission_retry.pop(row, None)
                             self.admission_reasons.pop(key, None)
+                            self.recheck_at[key] = self.clock() + 240
                             self.health[key] = {"failures": 0, "retry": 0, "last": "online", "models": count}
+                            self._notify_discovery()
                     except Exception as exc:
                         if not should_stop():
+                            if self.recheck_enabled:
+                                self.providers.pop(key, None)
+                                self.pending_providers[key] = row
+                                self.admission_proofs.pop(key, None)
+                                self.recheck_at.pop(key, None)
+                                self.model_catalogs.pop(key, None)
                             self.admission_retry[row] = self.clock() + max(60, getattr(exc, "retry_after", 0))
                             reason = str(exc)
                             self.admission_reasons[key] = (reason if isinstance(exc, DreamApiError) and
@@ -1480,6 +1508,7 @@ class DreamApiPool:
                                             "Invalid model catalog", "Non-public network target",
                                             "Connection unavailable") or re.fullmatch(r"HTTP [1-5][0-9]{2}", reason))
                                 else type(exc).__name__)
+                            self._notify_discovery()
         if self.probe_unknown and not should_stop():
             if self.migration_reviews:
                 # Provider-documented anonymous access. Neither declaration

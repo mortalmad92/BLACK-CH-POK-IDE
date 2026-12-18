@@ -68,6 +68,12 @@ def publish_inventory(emit, origin, inventory, pool):
             if name in failures:
                 rows.append({"name": name, "endpoint": check["endpoint"], "access": "pending",
                              "reason": safe_label(failures[name]), "catalog_ok": check["catalog_ok"]})
+    pending = getattr(pool, "pending_providers", {})
+    pending_reasons = getattr(pool, "admission_reasons", {})
+    if isinstance(pending, dict) and isinstance(pending_reasons, dict):
+        rows.extend({"name": name, "endpoint": "https://" + row[1] + row[2],
+                     "access": "pending", "reason": safe_label(pending_reasons.get(name, ""))}
+                    for name, row in pending.items())
     # Surface every explicit discovered endpoint, even before a probe has run.
     # Search-result hosts and repository names are not API addresses.
     from .web_ai import DreamApiPool
@@ -92,6 +98,19 @@ def publish_inventory(emit, origin, inventory, pool):
                     and row["endpoint"] == "https://" + source[1] + source[2]
                     and proof.get("probe") in ("synthetic-review", "CHPOK_OK")):
                 row["verified_at"] = proof.get("time", 0)
+    # Merge repeated declarations before transport. Catalog count is metadata,
+    # not proof that every advertised model can return a completion.
+    catalogs = getattr(pool, "model_catalogs", {})
+    unique = {}
+    ranks = {"translation": 3, "protected": 2, "review": 2, "pending": 1}
+    for row in rows:
+        models = catalogs.get(row["name"], ()) if isinstance(catalogs, dict) else ()
+        if isinstance(models, (tuple, list)) and models:
+            row["model_count"] = len(models)
+        old = unique.get(row["endpoint"])
+        if old is None or ranks[row["access"]] >= ranks[old["access"]]:
+            unique[row["endpoint"]] = row
+    rows = list(unique.values())
     for start in range(0, max(1, len(rows)), 48):
         emit("discovery", "provider_inventory", origin=origin, providers=rows[start:start+48],
              batch=batch, page=start//48, final=start+48 >= len(rows))

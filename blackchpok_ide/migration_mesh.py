@@ -240,6 +240,8 @@ class CloudMigrationMesh:
         self.pool = pool or web_ai.DreamApiPool(
             transport=lambda host, path, payload=None, *, should_stop: self.transport(
                 host, path, payload, should_stop=should_stop, timeout=75 if payload else 15))
+        if pool is None:
+            self.pool.recheck_enabled = True
         self.routes = ("Gemini", "kilo", "blockrun")
         self.rows = {row[0]: row for row in web_ai.DREAM_API_SEEDS}
         self.cursor = 0
@@ -637,7 +639,8 @@ class CloudMigrationMesh:
             event(route, "response_received", purpose="translation", model=safe_label(actual),
                   finish=safe_label(choice.get("finish_reason")), seconds=round(time.monotonic()-started, 2),
                   **usage_fields(data.get("usage")), **response_fields(answer, preview=False))
-            if (stop() or not self.route_allowed(route) or actual != model or
+            if (stop() or not self.route_allowed(route) or
+                    read_public_peer_routes(self.public_peer_file).get(route) != row or actual != model or
                     choice.get("finish_reason") != "stop" or msg.get("tool_calls") or msg.get("function_call")
                     or not safe_text(answer)):
                 raise ValueError("Incomplete or unexpected peer draft")
@@ -699,6 +702,10 @@ class CloudMigrationMesh:
         if self.discovery_worker is not None and self.discovery_worker.is_alive():
             return
         if (self.pool.clock() < min(self.pool.next_catalog, self.pool.next_discovery)
+                and not (getattr(self.pool, "recheck_enabled", False) is True and any(
+                    self.pool.clock() >= max(self.pool.recheck_at.get(key, 0),
+                        self.pool.admission_retry.get(row, 0), self.pool.health.get(key, {}).get("retry", 0))
+                    for key, row in tuple(self.pool.providers.items())))
                 and not any(self.pool.clock() >= self.pool.admission_retry.get(row, 0)
                             for row in tuple(self.pool.pending_providers.values()))
                 and not any(self.pool.clock() >= until for until in tuple(
