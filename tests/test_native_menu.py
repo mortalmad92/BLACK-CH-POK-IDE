@@ -13,7 +13,8 @@ class NativeMenuTests(unittest.TestCase):
         desktop = object.__new__(menu._Desktop)
         desktop.app = Mock(_closing=False)
         desktop.app.settings.ui.theme = "light"
-        with patch("blackchpok_ide.widgets.active_modal", return_value=None):
+        import blackchpok_ide
+        with patch.object(blackchpok_ide, "widgets", Mock(active_modal=lambda: None), create=True):
             desktop.dispatch(b"U", "black")
             desktop.dispatch(b"U", "unrecognized")
         self.assertEqual(desktop.app.settings.ui.native_theme, "black")
@@ -34,7 +35,6 @@ class NativeMenuTests(unittest.TestCase):
         from unittest.mock import Mock
         import tkinter as tk
         from blackchpok_ide import workspace
-        from blackchpok_ide.file_tree import FileTree
         try:
             root = tk.Tk()
         except tk.TclError:
@@ -50,8 +50,12 @@ class NativeMenuTests(unittest.TestCase):
             def save():
                 workspace.write_text_file(path, editor.get_text())
                 editor.modified = False
-            tree = SimpleNamespace(root_dir=path.parent)
-            tree._checked = lambda p: FileTree._checked(tree, p)
+            # FileTree pulls the optional GUI image stack into the protocol job.
+            # Retain the actual disk oracle and enforce the fixture boundary.
+            def checked(candidate):
+                self.assertEqual(candidate.resolve(strict=True), path)
+                return candidate
+            tree = SimpleNamespace(_checked=checked)
             app = SimpleNamespace(tabs=Mock(), save_file=save, file_tree=tree)
             base = editor, path, "old"
             self.assertFalse(menu._commit_buffer(app, base, "wrong tab"))
