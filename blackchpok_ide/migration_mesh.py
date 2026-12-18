@@ -62,6 +62,17 @@ def public_part(manifest, path, raw, snippet):
             and safe_text(snippet) and snippet in text)
 
 
+class PeerTicket(queue.Queue):
+    """A bounded, part-specific result channel. Cancellation never waits on HTTP."""
+    def __init__(self):
+        super().__init__(maxsize=4)
+        self.finished = threading.Event()
+        self.cancelled = threading.Event()
+
+    def cancel(self):
+        self.cancelled.set()
+
+
 class CloudMigrationMesh:
     """At most one concurrent cloud job, rotating independent admitted providers.
 
@@ -232,13 +243,13 @@ class CloudMigrationMesh:
         if self.worker is not None and self.worker.is_alive():
             print(f"[Mesh] {path}: previous peer job still active", flush=True)
             return None
-        result = queue.Queue(maxsize=4)
+        result = PeerTicket()
         self.cursor += 1
 
         def run():
             drafts = []
             def stop():
-                return should_stop() or not self.enabled()
+                return result.cancelled.is_set() or should_stop() or not self.enabled()
             if not any(thread.is_alive() for thread in self.probe_threads):
                 self._refresh_routes(stop)
             offset = self.cursor % len(self.routes)
@@ -272,15 +283,22 @@ class CloudMigrationMesh:
                     result.put(draft)
                     print(f"[Mesh] {route}: draft received ({len(code)} characters)", flush=True)
                 except Exception as exc:
+                    if stop():
+                        break
                     self.cooldown[route] = time.monotonic() + max(
                         60, min(86400, getattr(exc, "retry_after", 0)))
                     print(f"[Mesh] {route}: {diagnostic_reason(exc)}; local work continues", flush=True)
                     event(route, "request_failed", purpose="translation", reason=diagnostic_reason(exc))
                 finally:
                     self.route_locks[route].release()
-            result.put(None)
+        def guarded_run():
+            try:
+                run()
+            finally:
+                result.put_nowait(None)
+                result.finished.set()
 
-        self.worker = threading.Thread(target=run, name="cloud-migration-peer", daemon=True)
+        self.worker = threading.Thread(target=guarded_run, name="cloud-migration-peer", daemon=True)
         self.worker.start()
         return result
 
@@ -290,6 +308,19 @@ def receive_peers(ticket, stop, seconds=12):
         return []
     deadline = time.monotonic() + seconds
     drafts = []
+    if seconds <= 0:
+        # Only take already-published results; never block the local generator.
+        for _ in range(4):
+            if stop():
+                return []
+            try:
+                draft = ticket.get_nowait()
+            except queue.Empty:
+                break
+            if draft is None:
+                break
+            drafts.append(draft)
+        return [] if stop() else drafts
     while not stop() and time.monotonic() < deadline:
         try:
             draft = ticket.get(timeout=min(0.25, max(0.001, deadline - time.monotonic())))

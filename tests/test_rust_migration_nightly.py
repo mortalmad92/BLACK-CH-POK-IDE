@@ -691,3 +691,58 @@ class PointDiagnosticsTests(unittest.TestCase):
             worker.start()
             load.assert_called_once_with("local", ctx=8192, gpu_layers=32)
             self.assertEqual(worker.preferred_gpu_layers, 32)
+
+
+class LocalFirstSchedulingTests(unittest.TestCase):
+    def test_nonblocking_peer_poll_never_calls_blocking_get(self):
+        import queue
+        from blackchpok_ide.migration_mesh import receive_peers
+        ticket = queue.Queue()
+        draft = {"provider": "Gemini", "model": "fixture", "code": "fn f() {}"}
+        ticket.put(draft)
+        with patch.object(ticket, "get", wraps=ticket.get) as get:
+            self.assertEqual(receive_peers(ticket, lambda: False, seconds=0), [draft])
+            self.assertTrue(all(call.kwargs.get("block") is False
+                                or call.args == (False,) for call in get.call_args_list))
+
+    def test_local_success_does_not_wait_for_unfinished_cloud(self):
+        from blackchpok_ide.migration_mesh import PeerTicket
+        ticket = PeerTicket()
+        local = Mock()
+        local.draft.return_value = ("fn f() -> i32 { 1 }", "stop")
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "blackchpok_ide.migration_mesh.receive_peers", return_value=[]) as collect:
+            item = {"path": "fixture.py", "function": "f"}
+            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+                                     float("inf"), lambda: None, ticket=ticket)
+            self.assertEqual(item["ai_status"], "review_only")
+            self.assertEqual(collect.call_args.kwargs["seconds"], 0)
+            self.assertTrue(ticket.cancelled.is_set())
+            self.assertFalse(ticket.finished.is_set())
+            local.close.assert_not_called()
+
+    def test_late_peer_can_help_next_attempt_of_same_part(self):
+        from blackchpok_ide.migration_mesh import PeerTicket
+        ticket = PeerTicket()
+        local = Mock()
+        count = 0
+        def draft(*args):
+            nonlocal count
+            count += 1
+            if count == 1:
+                return "fn f() { todo!() }", "stop"
+            ticket.put_nowait({"provider": "Gemini", "model": "fixture",
+                               "code": "fn f() -> i32 { 1 }"})
+            return "fn f() { todo!() }", "stop"
+        local.draft.side_effect = draft
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                nightly, "try_point_repair", return_value=None):
+            item = {"path": "fixture.py", "function": "f"}
+            factory = Mock(return_value=ticket)
+            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+                                     float("inf"), lambda: None, peer_factory=factory)
+            self.assertEqual(item["ai_status"], "review_only")
+            self.assertEqual(item["producer"], "Gemini")
+            self.assertEqual(local.draft.call_count, 2)
+            factory.assert_called_once()
+            self.assertTrue(ticket.cancelled.is_set())
