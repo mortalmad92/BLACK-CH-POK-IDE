@@ -290,7 +290,21 @@ def main(argv: list[str] | None = None) -> int:
                         help="Developer opt-in: use the trusted local Rust Point Edit release build")
     parser.add_argument("--overnight-migration", action="store_true",
                         help="Start supervised local GPU Rust staging after IDE startup")
+    parser.add_argument("--rust-ui", metavar="SHA256", help="Open the verified local Rust desktop")
     args = parser.parse_args(argv)
+    if args.rust_ui is not None:
+        if args.overnight_migration or args.version or args.selftest or args.audit_tools is not None:
+            parser.error("--rust-ui requires an interactive session")
+        from blackchpok_ide import native_menu
+        binary = Path(__file__).resolve().parent / "rust/native_menu/target/release" / (
+            "blackchpok-menu.exe" if _os_u8.name == "nt" else "blackchpok-menu")
+        _os_u8.environ["BLACKCHPOK_RUST_MENU"] = str(binary)
+        _os_u8.environ["BLACKCHPOK_RUST_MENU_SHA256"] = args.rust_ui
+        try:
+            native_menu.configured_binary()
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        native_menu.desktop_requested = True
     if args.overnight_migration and args.workspace:
         parser.error("Overnight migration requires a trusted developer build without a workspace argument")
     if args.rust_point_edit is not None and (args.version or args.selftest or args.audit_tools is not None):

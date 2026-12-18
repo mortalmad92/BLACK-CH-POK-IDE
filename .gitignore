@@ -130,3 +130,4 @@ diagnostic_report.log
 .agents/
 .cursor/
 /rust/staging/
+/rust/native_menu/target/

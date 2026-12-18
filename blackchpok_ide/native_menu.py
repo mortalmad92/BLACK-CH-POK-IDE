@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import suppress
 import logging
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import re
 import struct
 import subprocess
 import threading
+import time
 
 LOG = logging.getLogger("blackchpok.native_menu")
 MAGIC = b"BCMENU2\0"
@@ -203,3 +205,278 @@ def open_menu(owner, rows, *, title, dark, translate, fallback, allowed, languag
                 pass
         LOG.warning("Rust menu unavailable; using existing Tk menu")
         return False
+
+
+# Persistent BCUI1 session. Only the Tk event loop accesses host widgets.
+def _packet(tag, data):
+    if len(data) > MAX_WIRE:
+        raise ValueError("Oversized UI frame")
+    return tag + struct.pack("<I", len(data)) + data
+
+
+def _read_request(stream):
+    head = stream.read(5)
+    if len(head) != 5:
+        raise EOFError
+    size = struct.unpack("<I", head[1:])[0]
+    if size > MAX_WIRE or head[:1] not in (b"A", b"S", b"C", b"X", b"R", b"P", b"D", b"U"):
+        raise ValueError("Invalid UI request")
+    raw = stream.read(size)
+    if len(raw) != size or b"\0" in raw:
+        raise ValueError("Invalid UI payload")
+    return head[:1], raw.decode("utf8")
+
+
+def _commit_buffer(app, base, content):
+    editor = app.tabs.current()
+    if (editor is None or editor is not base[0] or editor.path != base[1]
+            or editor.text.cget("state") != "normal" or editor.get_text() != base[2]):
+        return False
+    if editor.path is not None:
+        from . import workspace
+        path = app.file_tree._checked(Path(editor.path))
+        if workspace.read_text_file(path)[0] != base[2]:
+            return False
+    else:
+        app.deiconify()
+    editor.text.edit_separator()
+    editor.text.replace("1.0", "end-1c", content)
+    editor.text.edit_separator()
+    editor.modified = True
+    app.save_file()
+    return editor.get_text() == content and not editor.modified
+
+
+class _Desktop:
+    def __init__(self, app, path):
+        self.app = app
+        self.inbox = queue.Queue(16)
+        self.out = queue.Queue(32)
+        self.rows = {}
+        self.revision = 0
+        self.base = None
+        self.last = {}
+        self.refresh_at = 0
+        self.layout = getattr(app.settings.ui, "native_panel_sizes", "")
+        self.proc = subprocess.Popen(
+            [str(path), "--desktop"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k.upper() in _ENV},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        app.bind("<Destroy>", lambda e: self.detach() if e.widget is app else None, add="+")
+        for job in (self.read, self.write):
+            threading.Thread(target=job, daemon=True).start()
+        self.tick()
+
+    def detach(self):
+        # EOF lets Rust preserve a dirty draft for copying if the host exits.
+        try:
+            self.out.put_nowait(None)
+        except queue.Full:
+            self.proc.stdin.close()
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+        try:
+            self.out.put_nowait(None)
+        except queue.Full:
+            pass
+
+    def read(self):
+        try:
+            while True:
+                self.inbox.put_nowait(_read_request(self.proc.stdout))
+        except (EOFError, OSError, ValueError, queue.Full):
+            self.close()
+
+    def write(self):
+        try:
+            while (frame := self.out.get()) is not None:
+                self.proc.stdin.write(frame)
+                self.proc.stdin.flush()
+        except OSError:
+            self.close()
+        finally:
+            with suppress(OSError):
+                self.proc.stdin.close()
+
+    def emit(self, tag, text):
+        if self.last.get(tag) != text:
+            self.out.put_nowait(_packet(tag, text.encode("utf8")))
+            self.last[tag] = text
+
+    def menu(self, tag, title, rows, keys):
+        from . import i18n, theme
+        identity = (keys, title, i18n.get_lang(), theme.current_mode())
+        if tag in self.rows and self.rows[tag][0] == identity:
+            return
+        self.revision += 1
+        data = encode_menu(title, rows, theme.current_mode() != "light", i18n.get_lang())
+        self.out.put_nowait(_packet(tag, struct.pack("<I", self.revision) + data))
+        self.rows[tag] = identity, self.revision, rows
+
+    def snapshot(self):
+        from . import commands, i18n
+        a = self.app
+        uk = i18n.get_lang() == "uk"
+        if b"M" not in self.rows:
+            preference = a.settings.ui.native_theme
+            if preference in ("dark", "light", "black"):
+                self.emit(b"U", preference)
+            self.emit(b"P", self.layout if isinstance(self.layout, str) and len(self.layout) < 48 else "")
+            rows = [("Tk", a.deiconify),
+                    ("Файл   /   Новий файл" if uk else "File   /   New file", a.new_file),
+                    ("Файл   /   Відкрити папку…" if uk else "File   /   Open folder…", a.open_folder_dialog),
+                    ("Агент   /   Rust Migration" if uk else "Agent   /   Rust Migration", a.show_autonomous),
+                    ("Агент   /   NEUROMESH" if uk else "Agent   /   NEUROMESH", lambda: a.show_side("neuromesh")),
+                    ("Агент   /   MCP" if uk else "Agent   /   MCP", lambda: a.show_side("mcp")),
+                    ("Агент   /   Локальний рушій" if uk else "Agent   /   Local runtime", lambda: a.show_side("runtime"))]
+            self.native_actions = {1}
+            for c in commands.all_commands():
+                if c.key in ("file.new", "file.open_folder"):
+                    continue
+                if c.key in ("git.status", "git.diff", "git.log", "agent.stop"):
+                    self.native_actions.add(len(rows))
+                label = i18n.translate_text(c.category) + "   /   " + i18n.translate_text(c.label)
+                rows.append((label, lambda c=c: c.is_enabled() and a.run_command(c.key)))
+            self.menu(b"M", "BLACK CH·POK", rows, ())
+        ft = a.file_tree
+        files, keys = [], []
+        def walk(parent="", level=0):
+            for item in ft.tree.get_children(parent):
+                if len(files) >= 256 or level > 32:
+                    break
+                if item not in ft._nodes:
+                    continue
+                path = ft._nodes[item]
+                expanded = bool(ft.tree.item(item, "open"))
+                folder = ft.tree.tag_has("dir", item)
+                prefix = ("▾  " if expanded else "▸  ") if folder else "    "
+                def choose(i=item, p=path):
+                    if ft._nodes.get(i) == p:
+                        ft._checked(p)
+                        ft.tree.focus(i)
+                        ft._on_double_click()
+                files.append(("  " * level + prefix + path.name, choose))
+                keys.append((path, item, expanded))
+                if expanded:
+                    walk(item, level + 1)
+        walk()
+        self.menu(b"F", Path(a.settings.workspace).name or "/", files or [("—", None)], keys)
+        tabs = list(a.tabs.editors.items())[:128]
+        ed = a.tabs.current()
+        labels = [(("●  " if e is ed else "") + str(e.filename), lambda k=k: a.tabs.select(k))
+                  for k, e in tabs]
+        self.menu(b"T", "", labels or [("—", None)], [(k, e is ed, e.filename) for k, e in tabs])
+        if ed is not None and int(ed.text.index("end-1c").split(".")[0]) <= 10000 and not ed.text.compare("1.0 + 60001 chars", "<", "end-1c"):
+            base = (ed, ed.path, ed.get_text())
+        else:
+            base = None
+        if base != self.base or b"E" not in self.last:
+            self.base = base
+            self.revision += 1
+            self.buffer_id = self.revision
+            self.emit(b"E", f"{self.buffer_id}\n" + ("+" + base[2] if base else "-"))
+        chat = a.chat
+        tail = "".join(x[-8192:] for x in chat.transcript._chunks[-16:])[-8192:]
+        preview = getattr(chat, "_desktop_preview", "") if chat._stream_parts else ""
+        self.emit(b"C", tail + ("\nАГЕНТ\n" + preview if preview else ""))
+        models = tuple((getattr(chat, "_available_models", None) or [])[:128])
+        self.menu(b"H", getattr(chat, "chat_model", "") or a.settings.llm.model or ("Модель" if uk else "Model"),
+                  [(name, lambda n=name: self.pick_model(n)) for name in models] or [("—", None)], models)
+        self.emit(b"L", a.terminal.output.get("end-12000c", "end-1c"))
+        self.emit(b"G", "1" if chat.streaming else "0")
+        branch, count = a._git_badge_state()
+        self.emit(b"B", f"Git   {branch or '—'}   ·   {count}    |    " + str(a.status_label.cget("text"))[:180])
+        tasks = a.task_queue.tasks
+        summary = [("Черга" if uk else "Queue") + f"   ·   {len(tasks)}"]
+        session = getattr(a, "_rust_migration", None)
+        if session and session.active:
+            p = session.display_progress()
+            summary.append(f"Rust Migration   {p.get('done', 0)} / {p.get('total', 0)}   ·   {p.get('session_seconds', 0)} s")
+        summary.extend(f"{task.mark}  {task.status_label if uk else task.status}    {task.title[:160]}" for task in tasks[:60])
+        self.emit(b"Q", "\n".join(summary))
+
+    def pick_model(self, name):
+        chat = self.app.chat
+        if chat._busy or name not in chat._available_models:
+            return False
+        chat._on_model_picked(name)
+
+    def dispatch(self, tag, value):
+        from . import widgets
+        a = self.app
+        if tag == b"R":
+            if widgets.active_modal() is None:
+                a.withdraw()
+            return
+        if widgets.active_modal() is not None or getattr(a, "_closing", False):
+            self.out.put_nowait(_packet(b"!", b""))
+            return
+        if tag == b"U" and value in ("dark", "light", "black"):
+            a.settings.ui.native_theme = value
+            a.settings.save()
+        elif tag == b"P":
+            if re.fullmatch(r"[0-9]{2,4},[0-9]{2,4},[0-9]{2,4}", value):
+                a.settings.ui.native_panel_sizes = value
+                a.settings.save()
+        elif tag == b"D":
+            # Only stage a single line. Execution requires explicit Return in the host terminal.
+            if value.isprintable() and len(value) <= 2048 and not a.terminal.entry.get():
+                a.deiconify()
+                a.show_bottom("terminal")
+                a.terminal.entry.insert(0, value)
+                a.terminal.entry.focus_set()
+            else:
+                self.out.put_nowait(_packet(b"!", b""))
+        elif tag == b"A":
+            group, rev, index = value.split(":")
+            _, current, rows = self.rows[group.encode()]
+            if int(rev) != current:
+                self.out.put_nowait(_packet(b"!", b""))
+                return
+            i = selected_index(b"SELECT " + index.encode() + b"\n", rows)
+            if group == "M" and i not in self.native_actions:
+                a.deiconify()
+                a.lift()
+            if rows[i][1]() is False:
+                self.out.put_nowait(_packet(b"!", b""))
+        elif tag == b"S":
+            rev, content = value.split("\n", 1)
+            ok = self.base and str(self.buffer_id) == rev and _commit_buffer(a, self.base, content)
+            self.out.put_nowait(_packet(b"K" if ok else b"!", b""))
+        elif tag == b"C" and value.strip() and len(value) <= 16000:
+            a.send_to_agent(value)
+        elif tag == b"X":
+            a.stop_agent()
+
+    def tick(self):
+        if self.proc.poll() is not None:
+            self.app.deiconify()
+            return
+        try:
+            if self.inbox.empty() and time.monotonic() < self.refresh_at:
+                self.app.after(50, self.tick)
+                return
+            for _ in range(self.inbox.qsize()):
+                try:
+                    self.dispatch(*self.inbox.get_nowait())
+                except Exception:
+                    LOG.exception("Desktop action failed")
+                    self.out.put_nowait(_packet(b"!", b""))
+            self.snapshot()
+            self.refresh_at = time.monotonic() + (0.12 if self.app.chat.streaming or self.app.chat._busy else 1)
+            self.app.after(50, self.tick)
+        except Exception as exc:
+            LOG.exception("Desktop session stopped (%s)", type(exc).__name__)
+            self.close()
+            self.app.deiconify()
+
+
+def launch_desktop(app):
+    try:
+        path = configured_binary()
+        if path is not None:
+            app._native_desktop = _Desktop(app, path)
+    except (OSError, ValueError, RuntimeError):
+        LOG.exception("Native desktop unavailable")

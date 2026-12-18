@@ -538,6 +538,8 @@ def _write_residence_country(value: Any) -> str:
 
 @dataclass
 class UISettings:
+    native_panel_sizes: str = ""
+    native_theme: str = ""
     show_mature_catalog: bool = False
     residence_country: str = field(default="", repr=False)  # self-declared; not authorization
     font_family: str = ""

@@ -1,4 +1,26 @@
-# Cross-platform Rust main menu — experimental
+# Native desktop and menu
+
+Build the isolated candidate with `cargo build --release --locked --manifest-path rust/native_menu/Cargo.toml`. Check the provenance and SHA-256 of the local release executable. Run `python main.py --rust-ui SHA256` with that trusted digest. Omit the flag for the ordinary IDE. Closing the Rust window returns to the existing host. A binary mismatch refuses the explicit launch.
+
+The desktop uses dedicated stdin/stdout pipes. Frames have a one-byte type and little-endian u32 payload size capped at 256 KiB. Menus carry a revision and the existing BCMENU2 snapshot. Only the host maps selections to callbacks. Background threads transfer bytes and the UI loops own their widgets. This is a trusted local renderer with access to bounded private editor, terminal and chat data. Do not log or upload these frames. This developer mode still requires Tk.
+
+## Python to Rust coverage
+
+| Existing UI | Rust desktop | Remaining host work |
+| --- | --- | --- |
+| main_window, commands, command_registry | Main window, grouped menu, toolbar, Ctrl+P palette, resizable panels, Light, Dark and Black, animation, status | Startup, lifecycle, full keyboard and accessibility parity, translation audit |
+| file_tree | Open and expand checked entries, copy name, up to 256 visible entries | Mutations, paging, file dialogs |
+| tabs, editor | 128 tabs, active buffer, basic keyword and numeric colors, Ctrl+N/S, dirty and conflict guards | Large files over about 60k characters or 10k lines, full syntax, search, undo parity, external change reconciliation, Save As and recovery |
+| chat_panel | Recent transcript, filtered preview, model selector, send and stop, elapsed stream time | Long history, cards, attachments, voice, tool confirmations and live generation acceptance |
+| terminal, Git | Output tail, single-line draft for host review, branch and change count, registry commands | Shell submission, interactive terminal, diffs, staging and publish dialogs |
+| queue_panel, autonomous, Rust Migration | Up to 60 task summaries, active migration counts and session clock | Detailed controls, recovery, progress and model telemetry |
+| Model Hub, NEUROMESH Dream, RAG, settings, Live Studio | Existing host commands and Tk fallback | Dedicated native views |
+| Cabinet, Light Node, Blockchain, subagents, free APIs, Guardian | Tk fallback, existing permissions and approvals | Dedicated native views and security acceptance |
+| dialogs and notifications | Discard confirmation, file context actions, status line | Host modals and notification center |
+
+The FPS button measures egui update frequency for two seconds. Startup milliseconds cover Rust process initialization through the initial state, excluding Python startup and model loading. The developer build is not accepted for distribution. Keep the reviewed dependency and font license gates, cross-platform smoke, real-workload tests and rollback checks before activation.
+
+## Standalone popup mode
 
 Rust/egui (eframe 0.33.3, OpenGL) renders the header's standard dropdown
 menus in a separate native window. Windows, Linux (X11/Wayland) and macOS
@@ -18,7 +40,7 @@ This independent workspace does not change root Cargo.lock or the offline
 Point Edit build. eframe is pinned (MIT OR Apache-2.0); review its exact
 transitive lock, bundled font notices, dependency metadata and licenses
 before distributing. CI generates a candidate lock only when absent and
-builds offline after fetching it. Commit the reviewed lock before release.
+builds offline after fetching it. The committed candidate lock still needs distribution review.
 The initial CI compiles and tests all three OSes; Linux also opens a real
 window under Xvfb. Physical Windows/macOS/Wayland testing remains required.
 

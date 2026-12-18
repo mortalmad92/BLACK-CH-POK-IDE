@@ -8,6 +8,62 @@ from blackchpok_ide import native_menu as menu
 
 
 class NativeMenuTests(unittest.TestCase):
+    def test_black_theme_is_scoped_to_desktop(self):
+        from unittest.mock import Mock
+        desktop = object.__new__(menu._Desktop)
+        desktop.app = Mock(_closing=False)
+        desktop.app.settings.ui.theme = "light"
+        with patch("blackchpok_ide.widgets.active_modal", return_value=None):
+            desktop.dispatch(b"U", "black")
+            desktop.dispatch(b"U", "unrecognized")
+        self.assertEqual(desktop.app.settings.ui.native_theme, "black")
+        self.assertEqual(desktop.app.settings.ui.theme, "light")
+        desktop.app.settings.save.assert_called_once()
+
+    def test_desktop_frames_are_bounded_and_typed(self):
+        import io
+        data = menu._packet(b"C", "привіт".encode())
+        self.assertEqual(menu._read_request(io.BytesIO(data)), (b"C", "привіт"))
+        for wire in (data[:-1], menu._packet(b"?", b""), menu._packet(b"C", b"\0"),
+                     b"S\xff\xff\xff\xff"):
+            with self.assertRaises(ValueError):
+                menu._read_request(io.BytesIO(wire))
+
+    def test_desktop_save_rechecks_host_file_and_tab(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import tkinter as tk
+        from blackchpok_ide import workspace
+        from blackchpok_ide.file_tree import FileTree
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("No display")
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "sample.py"
+            path.write_text("old", encoding="utf8")
+            text = tk.Text(root, undo=True)
+            text.insert("1.0", "old")
+            editor = SimpleNamespace(text=text, path=path, get_text=lambda: text.get("1.0", "end-1c"))
+            def save():
+                workspace.write_text_file(path, editor.get_text())
+                editor.modified = False
+            tree = SimpleNamespace(root_dir=path.parent)
+            tree._checked = lambda p: FileTree._checked(tree, p)
+            app = SimpleNamespace(tabs=Mock(), save_file=save, file_tree=tree)
+            base = editor, path, "old"
+            self.assertFalse(menu._commit_buffer(app, base, "wrong tab"))
+            app.tabs.current.return_value = editor
+            path.write_text("external", encoding="utf8")
+            self.assertFalse(menu._commit_buffer(app, base, "wrong revision"))
+            self.assertEqual(editor.get_text(), "old")
+            path.write_text("old", encoding="utf8")
+            self.assertTrue(menu._commit_buffer(app, base, "нове\n"))
+            self.assertEqual(path.read_text(encoding="utf8"), "нове\n")
+            self.assertFalse(menu._commit_buffer(app, base, "replay"))
+
     def test_protocol_unicode_and_exact_callback_index(self):
         calls = []
         rows = [("Відкрити", lambda: calls.append(0)), ("", None),

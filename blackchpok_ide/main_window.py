@@ -12494,6 +12494,9 @@ def launch(settings: Settings, *, overnight_migration: bool = False) -> int:
     if supervisor is not None:
         supervisor.start()
     try:
+        from . import native_menu
+        if getattr(native_menu, "desktop_requested", False):
+            app.after_idle(lambda: native_menu.launch_desktop(app))
         app.mainloop()
     finally:
         if supervisor is not None:
