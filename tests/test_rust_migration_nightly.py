@@ -232,3 +232,41 @@ class NightlyMigrationTests(unittest.TestCase):
         self.assertFalse(public_part(manifest, "public.py", raw + b"# changed", "def f(): return 42"))
         self.assertFalse(public_part(manifest, "public.py", raw, "private extra context"))
         self.assertFalse(public_part(manifest, "secrets.py", raw, "def f(): return 42"))
+
+
+    def test_peer_candidate_survives_local_timeout(self):
+        import queue
+        ticket = queue.Queue()
+        ticket.put({"provider": "Gemini", "model": "fixture", "code": "fn f() -> i32 { 42 }"})
+        ticket.put(None)
+        local = Mock()
+        local.draft.side_effect = TimeoutError("stalled")
+        item = {"path": "sample.py", "function": "f"}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            nightly.draft_with_retry(local, item, folder, "def f(): return 42",
+                                     float("inf"), lambda: None, ticket=ticket)
+            self.assertEqual(item["ai_status"], "review_only")
+            self.assertEqual(item["producer"], "Gemini")
+            self.assertTrue((folder / "peer-1-1.rs.txt").is_file())
+        local.close.assert_called_once()
+
+    def test_repair_receives_previous_actual_candidate(self):
+        local = Mock()
+        local.draft.side_effect = [
+            ("fn f() { todo!() }", "stop"),
+            ("fn f() -> i32 { 42 }", "stop")]
+        item = {"path": "sample.py", "function": "f"}
+        with tempfile.TemporaryDirectory() as tmp:
+            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 42",
+                                     float("inf"), lambda: None)
+        self.assertIn("fn f() { todo!() }", local.draft.call_args.args[1])
+        self.assertEqual(item["ai_status"], "review_only")
+
+    def test_cloud_first_result_not_lost_when_second_peer_is_slow(self):
+        import queue
+        from blackchpok_ide.migration_mesh import receive_peers
+        ticket = queue.Queue()
+        draft = {"provider": "Gemini", "model": "fixture", "code": "fn f() {}"}
+        ticket.put(draft)
+        self.assertEqual(receive_peers(ticket, lambda: False, seconds=0.05), [draft])

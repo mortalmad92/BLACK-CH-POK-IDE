@@ -101,11 +101,15 @@ class CloudMigrationMesh:
 
     def submit(self, path, raw, snippet, should_stop):
         """Start one independent translation+revision chain alongside local work."""
-        if (not self.enabled() or should_stop() or
-                not public_part(self.manifest, path, raw, snippet) or
-                (self.worker is not None and self.worker.is_alive())):
+        if not self.enabled() or should_stop():
             return None
-        result = queue.Queue(maxsize=1)
+        if not public_part(self.manifest, path, raw, snippet):
+            print(f"[Mesh] {path}: local-only (source policy)", flush=True)
+            return None
+        if self.worker is not None and self.worker.is_alive():
+            print(f"[Mesh] {path}: previous peer job still active", flush=True)
+            return None
+        result = queue.Queue(maxsize=4)
         routes = self.routes[self.cursor % len(self.routes):] + self.routes[:self.cursor % len(self.routes)]
         self.cursor += 1
 
@@ -130,12 +134,19 @@ class CloudMigrationMesh:
                                "and return a complete improved candidate.\n<peer-draft>\n"
                                + drafts[-1]["code"] + "\n</peer-draft>")
                 try:
+                    print(f"[Mesh] {route}: translating {path}", flush=True)
                     code, model = self._call(route, prompt, stop)
-                    drafts.append({"provider": route, "model": model, "code": code})
+                    if stop():
+                        break
+                    draft = {"provider": route, "model": model, "code": code}
+                    drafts.append(draft)
+                    result.put(draft)
+                    print(f"[Mesh] {route}: draft received ({len(code)} characters)", flush=True)
                 except Exception as exc:
                     self.cooldown[route] = time.monotonic() + max(
                         60, min(86400, getattr(exc, "retry_after", 0)))
-            result.put(drafts if not stop() else [])
+                    print(f"[Mesh] {route}: {type(exc).__name__}; local work continues", flush=True)
+            result.put(None)
 
         self.worker = threading.Thread(target=run, name="cloud-migration-peer", daemon=True)
         self.worker.start()
@@ -146,9 +157,13 @@ def receive_peers(ticket, stop, seconds=12):
     if ticket is None:
         return []
     deadline = time.monotonic() + seconds
+    drafts = []
     while not stop() and time.monotonic() < deadline:
         try:
-            return ticket.get(timeout=min(0.25, max(0.001, deadline - time.monotonic())))
+            draft = ticket.get(timeout=min(0.25, max(0.001, deadline - time.monotonic())))
         except queue.Empty:
             continue
-    return []
+        if draft is None:
+            break
+        drafts.append(draft)
+    return [] if stop() else drafts
