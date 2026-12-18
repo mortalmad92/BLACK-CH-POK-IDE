@@ -615,6 +615,10 @@ class DreamApiPool:
         self.discovery_scans = 0
         self.discovery_queries = 0
         self.discovery_successes = 0
+        self.discovery_errors = {}
+        self.documentation_checked = 0
+        self.documentation_successes = 0
+        self.documentation_cursor = 0
         self.next_discovery = 0
         self.pending_providers = {}
         # Unknown anonymous endpoints can earn synthetic-only review access.
@@ -667,13 +671,12 @@ class DreamApiPool:
             url = urlsplit(value)
             host = url.hostname or ""
             if (url.scheme != "https" or not _DREAM_HOST.fullmatch(host)
-                    or url.username or url.password or url.port not in (None, 443)):
+                    or url.username or url.password or url.query or url.fragment
+                    or url.port not in (None, 443)):
                 return None
             match = re.fullmatch(r"(/(?:api/)?v1)(?:/(?:models|chat/completions))?/?", url.path)
             if match:
                 base = match[1]
-            elif host.startswith("api.") and url.path in ("", "/"):
-                base = "/v1"
             else:
                 return None
             return "endpoint:" + host + base
@@ -776,11 +779,49 @@ class DreamApiPool:
         if not isinstance(text, str):
             return set()
         result = set()
-        for url in re.findall(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_./-]*", text[:16000])[:32]:
-            endpoint = cls._endpoint_candidate(url.rstrip("."))
+        for url in re.findall(r"https://[^\s<>\"'`\]\)]+", text[:131072])[:256]:
+            endpoint = cls._endpoint_candidate(url.rstrip(".,;"))
             if endpoint:
                 result.add(endpoint)
         return result
+
+    def _discover_readmes(self, repositories, should_stop):
+        """Read public GitHub README metadata only. Never run code or follow links."""
+        import base64
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from urllib.parse import quote
+        names = sorted(set(repositories))
+        if not names or should_stop():
+            return set()
+        start = self.documentation_cursor % len(names)
+        batch = (names[start:] + names[:start])[:8]
+        self.documentation_cursor += len(batch)
+        def read(name):
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}/[A-Za-z0-9_.-]{1,100}", name):
+                return None
+            data = self._get("api.github.com", "/repos/" + quote(name, safe="/") + "/readme",
+                             should_stop=should_stop)
+            if (not isinstance(data, dict) or data.get("encoding") != "base64"
+                    or not isinstance(data.get("content"), str)
+                    or len(data["content"]) > 200000):
+                return None
+            body = base64.b64decode("".join(data["content"].split()), validate=True)
+            if len(body) > 131072:
+                return None
+            return self._explicit_api_mentions(body.decode("utf8", errors="replace"))
+        found = set()
+        with ThreadPoolExecutor(max_workers=min(4, len(batch)), thread_name_prefix="api-readme") as executor:
+            futures = {executor.submit(read, name): name for name in batch}
+            for future in as_completed(futures):
+                self.documentation_checked += 1
+                try:
+                    endpoints = future.result()
+                    if endpoints is not None:
+                        self.documentation_successes += 1
+                        found.update(endpoints)
+                except Exception:
+                    continue
+        return found
 
     def _discover_parallel(self, should_stop):
         """Search public indexes concurrently. Results are metadata, not executable adapters."""
@@ -798,6 +839,7 @@ class DreamApiPool:
             ("web", "html.duckduckgo.com", "/html/?" + urlencode({
                 "q": "free AI inference API chat completions free models developer documentation"})),
         )
+        repositories = set()
         def search(job):
             kind, host, path = job
             data = self._get(host, path, should_stop=should_stop)
@@ -822,6 +864,8 @@ class DreamApiPool:
                 for href in parser.links[:20]:
                     try:
                         url = urlsplit(href)
+                        if not url.hostname and url.path == "/l/":
+                            url = urlsplit("https://html.duckduckgo.com" + href)
                         if url.hostname in ("duckduckgo.com", "html.duckduckgo.com"):
                             url = urlsplit(parse_qs(url.query).get("uddg", [""])[0])
                         host = url.hostname or ""
@@ -856,6 +900,11 @@ class DreamApiPool:
                     continue
                 if kind == "github":
                     homepage = row.get("homepage")
+                    name = row.get("full_name")
+                    if (isinstance(name, str) and re.fullmatch(pattern, name)
+                            and isinstance(row.get("default_branch"), str)
+                            and row.get("private") is not True):
+                        repositories.add(name)
                 elif kind == "npm":
                     package = row.get("package")
                     links = package.get("links", {}) if isinstance(package, dict) else {}
@@ -866,18 +915,28 @@ class DreamApiPool:
                 if endpoint:
                     found.add(endpoint)
                 found.update(self._explicit_api_mentions(row.get("description")))
-                if kind == "npm" and isinstance(package, dict):
-                    found.update(self._explicit_api_mentions(package.get("description")))
+                if kind == "npm":
+                    package = row.get("package")
+                    if isinstance(package, dict):
+                        found.update(self._explicit_api_mentions(package.get("description")))
             return found
         found = set()
         completed = 0
         with ThreadPoolExecutor(max_workers=len(queries), thread_name_prefix="api-discovery") as executor:
-            for future in as_completed([executor.submit(search, job) for job in queries]):
+            futures = {executor.submit(search, job): index for index, job in enumerate(queries)}
+            errors = {}
+            for future in as_completed(futures):
                 try:
                     found.update(future.result())
                     completed += 1
-                except Exception:
-                    continue
+                except Exception as exc:
+                    index = futures[future]
+                    reason = str(exc)
+                    errors[queries[index][0] + ":" + str(index+1)] = (
+                        reason if re.fullmatch(r"HTTP [1-5][0-9]{2}", reason) else type(exc).__name__)
+        if not should_stop():
+            found.update(self._discover_readmes(repositories, should_stop))
+            self.discovery_errors = errors
         if not should_stop():
             self.discovery_queries += len(queries)
             self.discovery_successes += completed

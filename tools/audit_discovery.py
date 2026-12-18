@@ -38,6 +38,9 @@ def audit(pool):
     return {"time_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "search_queries": pool.discovery_queries, "search_successes": pool.discovery_successes,
             "search_hits": len(pool.candidates),
+            "search_errors": pool.discovery_errors,
+            "documentation_checked": pool.documentation_checked,
+            "documentation_successes": pool.documentation_successes,
             "endpoint_candidates": [v[len("endpoint:"):] for v in pool.candidates if v.startswith("endpoint:")],
             "pending": [{"name": key, "endpoint": "https://" + row[1] + row[2],
                          "reason": pool.admission_reasons.get(key, "not-probed")}

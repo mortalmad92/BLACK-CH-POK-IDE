@@ -1075,3 +1075,50 @@ class PeerCatalogEfficiencyTests(unittest.TestCase):
         self.assertEqual(mesh._available_models("kilo", stop), ("second:free",))
         self.assertEqual(mesh.pool._models.call_count, 2)
         self.assertEqual(mesh._available_models("kilo", lambda: True), ())
+
+
+class DocumentationDiscoveryTests(unittest.TestCase):
+    def test_readme_endpoint_is_admitted_and_used_only_for_synthetic_work(self):
+        import base64
+        from blackchpok_ide.web_ai import DreamApiPool, CONSULT_TASKS
+        calls = []
+        def transport(host, path, payload=None, *, should_stop):
+            calls.append((host, path, payload))
+            if host == "api.github.com" and path.startswith("/search/"):
+                return {"items": [{"full_name": "org/free-api", "default_branch": "main"}]}
+            if host == "api.github.com" and path == "/repos/org/free-api/readme":
+                text = "API base: https://api.example.org/v1\nDocs https://example.org/blog"
+                return {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+            if host == "gitlab.com":
+                return []
+            if host == "registry.npmjs.org":
+                return {"objects": []}
+            if host == "html.duckduckgo.com":
+                return ""
+            if host == "api.example.org" and path == "/v1/models":
+                return {"data": [{"id": "coder"}]}
+            if host == "api.example.org" and path == "/v1/chat/completions":
+                self.assertEqual(payload["messages"], [{"role": "user", "content": CONSULT_TASKS["rust_review"]}])
+                return {"model": "coder", "choices": [{"finish_reason": "stop",
+                         "message": {"content": "unsafe,stub,platform,panic,missing"}}]}
+            raise AssertionError((host, path))
+        pool = DreamApiPool(transport=transport, clock=lambda: 10)
+        pool.next_catalog = 100
+        pool.maintain()
+        self.assertEqual(pool.documentation_successes, 1)
+        self.assertIn("endpoint:api.example.org/v1", pool.candidates)
+        self.assertEqual(len(pool.protected_providers), 1)
+        name = next(iter(pool.protected_providers))
+        self.assertNotIn(name, pool.providers)
+        self.assertEqual(pool.admission_proofs[name]["model"], "coder")
+        pool.consult("rust", "rust_review", provider=name)
+        self.assertEqual(sum(path == "/v1/chat/completions" for _, path, _ in calls), 2)
+
+    def test_only_explicit_clean_api_paths_are_extracted(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        self.assertEqual(DreamApiPool._explicit_api_mentions(
+            "https://api.example.org/v1/models https://api.example.org/ "
+            "https://api.example.org/v1?token=secret "
+            "https://user:pass@api.example.org/v1 "
+            "https://api.example.org/v1/chat/completions#fragment"),
+            {"endpoint:api.example.org/v1"})
