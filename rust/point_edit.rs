@@ -133,6 +133,18 @@ fn append_parts<'a>(base: &'a [u8], value: &str) -> EditResult<(&'a [u8], Vec<u8
     Ok((separator, raw, tail, size))
 }
 
+/// Produce only the appended suffix after checking the complete file and
+/// projected length. Bindings can allocate the final object once and copy
+/// the unchanged prefix directly, without a full-sized intermediate Vec.
+pub fn append_suffix(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
+    let (separator, raw, tail, size) = append_parts(base, value)?;
+    let mut suffix = Vec::with_capacity(size - base.len());
+    suffix.extend_from_slice(separator);
+    suffix.extend_from_slice(&raw);
+    suffix.extend_from_slice(tail);
+    Ok(suffix)
+}
+
 pub fn append_text(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
     let (separator, raw, tail, size) = append_parts(base, value)?;
     let mut result = Vec::with_capacity(size);
@@ -317,6 +329,22 @@ pub(crate) fn apply_into(base: &[u8], changes: &[Change], capacity: usize, mut c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_suffix_matches_full_append_and_validates_entire_base() {
+        for base in [b"".as_slice(), BOM, b"x\r\n", b"x\r", b"x\nlast", "ї\r\nx".as_bytes()] {
+            for value in ["x", "ї\nlast", "x\r\n"] {
+                let suffix = append_suffix(base, value).unwrap();
+                let mut result = base.to_vec();
+                result.extend_from_slice(&suffix);
+                assert_eq!(result, append_text(base, value).unwrap());
+            }
+        }
+        assert!(append_suffix(b"\xff", "x").is_err());
+        assert!(append_suffix(b"x\0", "x").is_err());
+        assert!(append_suffix(b"x", " \t").is_err());
+        assert!(append_suffix(&vec![b'x'; MAX_FILE], "x").is_err());
+    }
 
     #[test]
     fn mixed_eol_bom_and_unicode() {

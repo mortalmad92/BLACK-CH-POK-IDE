@@ -3,7 +3,7 @@
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyBytesMethods};
-use blackchpok_point_edit::{chpok_point_edit_abi, chpok_point_edit_v1, point_edit_apply_exact, MAX_FILE};
+use blackchpok_point_edit::{chpok_point_edit_abi, chpok_point_edit_v1, point_edit_apply_exact, append_suffix, MAX_FILE};
 
 const MAX_WIRE: usize = MAX_FILE + 256 * 12 + 16;
 
@@ -54,10 +54,30 @@ fn apply_exact<'py>(
     })
 }
 
+/// The core validates all bytes and computes only the bounded suffix.
+/// Python owns the final allocation; neither a full Rust result nor a
+/// tagged response is needed for this operation.
+#[pyfunction]
+fn append_direct<'py>(
+    py: Python<'py>, base: &Bound<'py, PyBytes>, value: &Bound<'py, PyBytes>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let base = base.as_bytes();
+    let value = std::str::from_utf8(value.as_bytes())
+        .map_err(|_| PyValueError::new_err("Invalid bounded text bytes"))?;
+    let suffix = append_suffix(base, value).map_err(PyValueError::new_err)?;
+    PyBytes::new_with(py, base.len() + suffix.len(), |output| {
+        let (prefix, tail) = output.split_at_mut(base.len());
+        prefix.copy_from_slice(base);
+        tail.copy_from_slice(&suffix);
+        Ok(())
+    })
+}
+
 #[pymodule]
 fn _blackchpok_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(abi_version, m)?)?;
     m.add_function(wrap_pyfunction!(dispatch, m)?)?;
     m.add_function(wrap_pyfunction!(apply_exact, m)?)?;
+    m.add_function(wrap_pyfunction!(append_direct, m)?)?;
     Ok(())
 }

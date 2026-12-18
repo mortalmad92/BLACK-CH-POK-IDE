@@ -61,3 +61,10 @@ allocating a Rust output Vec and then slicing a tagged Python response. Legacy
 wheels retain the tagged ABI; ctypes is unchanged. All output length and UTF-8
 checks remain. The new CI benchmark measures this change; no improvement is
 assumed in advance.
+
+The direct append lane now computes only the validated Rust suffix and fills
+one final Python bytes allocation. The original full file is still checked
+for UTF-8, NUL, size and unchanged prefix. Python's bounded text validator
+also avoids allocating a decoded Unicode copy for ASCII-only files; non-ASCII
+inputs retain strict UTF-8 decoding. Existing tagged and ctypes paths remain
+compatible. Benchmark evidence is required before claiming a speedup.

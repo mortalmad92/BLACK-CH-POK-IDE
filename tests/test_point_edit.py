@@ -380,6 +380,35 @@ class PyO3BindingTests(unittest.TestCase):
         with patch.object(pe, "_pyo3_module", legacy), patch.object(pe, "_rust_candidate", (legacy, lambda *a: b"\0yz")):
             self.assertEqual(pe.apply_changes(b"x", [(0, 1, b"yz")]), b"yz")
 
+    def test_direct_append_checks_prefix_type_and_keeps_legacy_route(self):
+        from unittest.mock import patch, Mock
+        from types import SimpleNamespace
+        direct = Mock(return_value=b"x\r\ny\r\n")
+        module = SimpleNamespace(append_direct=direct)
+        candidate = (module, Mock())
+        with patch.object(pe, "_pyo3_module", module), patch.object(pe, "_rust_candidate", candidate):
+            self.assertEqual(pe.append_text(b"x\r\n", "y"), b"x\r\ny\r\n")
+            direct.assert_called_once_with(b"x\r\n", b"y")
+            candidate[1].assert_not_called()
+            for invalid in (b"z", bytearray(b"x\r\ny\r\n")):
+                direct.return_value = invalid
+                with self.assertRaises(RuntimeError):
+                    pe.append_text(b"x\r\n", "y")
+            with self.assertRaises(ValueError):
+                pe.append_text(b"x\0", "y")
+        legacy = SimpleNamespace()
+        with patch.object(pe, "_pyo3_module", legacy), patch.object(pe, "_rust_candidate", (legacy, lambda *a: b"\0x\ny\n")):
+            self.assertEqual(pe.append_text(b"x", "y"), b"x\ny\n")
+
+    def test_ascii_validation_keeps_utf8_and_bound_contract(self):
+        for raw in (b"", b"ascii\r\n", "ї".encode(), pe.BOM):
+            self.assertIs(pe.text_bytes(raw), raw)
+        for raw in (b"\0", b"\xff", b"\xc0\x80", bytearray(b"x")):
+            with self.assertRaises(ValueError):
+                pe.text_bytes(raw)
+        with self.assertRaises(ValueError):
+            pe.text_bytes(b"xx", limit=1)
+
     def test_no_implicit_extension_loading(self):
         from unittest.mock import patch
         with patch.dict("os.environ", {}, clear=True):
@@ -400,6 +429,7 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
         assert pe.enable_configured_pyo3(), "explicit extension pin required"
         assert pe.native_binding() == "pyo3"
         assert callable(pe._pyo3_module.apply_exact), "current wheel must expose direct output"
+        assert callable(pe._pyo3_module.append_direct), "current wheel must expose direct append"
         result = unittest.TextTestRunner(verbosity=2).run(
             unittest.defaultTestLoader.loadTestsFromTestCase(PointEditTests))
         if not result.wasSuccessful() or result.skipped:

@@ -24,7 +24,10 @@ def digest(data: bytes) -> str:
 def text_bytes(data: bytes, *, limit=MAX_FILE) -> bytes:
     if type(data) is not bytes or len(data) > limit or b"\0" in data:
         raise ValueError("Invalid bounded text bytes")
-    data.decode("utf-8", errors="strict")
+    # ASCII is already valid UTF-8. Avoid allocating a full Unicode copy
+    # for the common source-file case; non-ASCII still uses strict decoding.
+    if not data.isascii():
+        data.decode("utf-8", errors="strict")
     return data
 
 
@@ -334,6 +337,16 @@ def enable_pyo3_candidate(path, expected_sha256):
                     pass
                 else:
                     raise RuntimeError("PyO3 exact output accepted wrong size")
+        append = getattr(module, "append_direct", None)
+        if append is not None:
+            if not callable(append) or append(b"x\r\n", b"y") != b"x\r\ny\r\n":
+                raise RuntimeError("PyO3 direct append smoke mismatch")
+            try:
+                append(b"x", b" \t")
+            except ValueError:
+                pass
+            else:
+                raise RuntimeError("PyO3 direct append accepted empty text")
     except BaseException:
         _pyo3_module = None
         raise
@@ -503,9 +516,15 @@ def append_text(base, value):
         return _python_append_text(base, value)
     text_bytes(base)
     raw = _replacement(value)
-    request = _native_blob(raw)
-    capacity = max(128, min(MAX_FILE, len(base) + 2 * len(raw) + 4) + 1)
-    response = _native_call(candidate, 4, base, request, capacity)
+    direct = getattr(_pyo3_module, "append_direct", None) if candidate[0] is _pyo3_module else None
+    if direct is not None:
+        response = direct(base, raw)
+        if type(response) is not bytes:
+            raise RuntimeError("Native append response type mismatch")
+    else:
+        request = _native_blob(raw)
+        capacity = max(128, min(MAX_FILE, len(base) + 2 * len(raw) + 4) + 1)
+        response = _native_call(candidate, 4, base, request, capacity)
     if not response.startswith(base):
         raise RuntimeError("Native append changed original bytes")
     return text_bytes(response)
