@@ -1051,12 +1051,12 @@ class DurableRustArtifactTests(unittest.TestCase):
                             "codes": ["E0308"], "locations": [{"line": 4, "column": 5, "code": "E0308"}]}}
                 local = Mock()
                 local.draft.return_value = (json.dumps({"sha256": digest(second), "replacement": "    2"}), "stop")
-                parts = ["def f(): return 1", "def g(): return 2"]
+                parts = ["def f(): return 1\n", "def g(): return 2"]
                 with patch.object(nightly, "module_parts", return_value=parts), patch(
                         "blackchpok_ide.guardian_sandbox.compile_rust_snapshot", return_value={
                             "state": "compiled" if passed else "failed", "sha256": digest(fixed),
                             "compiler": "1.85.1", "target": "linux-container"}) as compile_check:
-                    result = nightly.repair_compiler_failure(local, item, folder, "\n".join(parts),
+                    result = nightly.repair_compiler_failure(local, item, folder, "".join(parts),
                                                              float("inf"), lambda: None, 1)
                 self.assertEqual(local.draft.call_count, 1)
                 request = json.loads(local.draft.call_args.args[2])
@@ -1095,6 +1095,80 @@ class DurableRustArtifactTests(unittest.TestCase):
 
 
 class CodeQualityLockTests(unittest.TestCase):
+    def test_known_bad_candidate_does_not_outrank_uncovered_clean_candidate(self):
+        source = "def f(): return 1"
+        wrong = ((0, 0), "local", "", "fn f() -> i64 { 2 }", [], "local")
+        unknown = ((0, 0), "peer", "", "fn f() -> i64 { helper() }", [], "local")
+        good = ((0, 0), "peer", "", "fn f() -> i64 { 1 }", [], "local")
+        self.assertEqual(nightly.prefer_functional_candidates(source, [wrong, unknown]), [unknown])
+        self.assertEqual(nightly.prefer_functional_candidates(source, [wrong, unknown, good]), [good])
+        self.assertEqual(nightly.prefer_functional_candidates(source, [wrong]), [wrong])
+
+    def test_known_correct_part_cannot_be_replaced_by_uncovered_code(self):
+        source = "def f(): return 1"
+        good = "fn f() -> i64 { 1 }"
+        unknown = "fn f() -> i64 { helper() }"
+        wrong = "fn f() -> i64 { 2 }"
+        self.assertTrue(nightly.part_functional_regression(source, good, unknown))
+        self.assertTrue(nightly.part_functional_regression(source, good, wrong))
+        self.assertFalse(nightly.part_functional_regression(source, good, good))
+        self.assertFalse(nightly.part_functional_regression(source, unknown, good))
+
+    def test_multipart_known_failure_blocks_quality_lock(self):
+        import hashlib
+        parts = ["def f(): return 1\n", "def g(): return 2"]
+        outputs = ["fn f() -> i64 { 1 }", "fn g() -> i64 { 3 }"]
+        source = "".join(parts)
+        code = "\n\n".join(outputs)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            item = {"path": "fixture.py", "compile_receipt": {
+                "state": "compiled", "compiler": "1.85.1", "target": "linux-container",
+                "sha256": hashlib.sha256(code.encode()).hexdigest()}}
+            nightly.quality_lock(item, root, source, code, part_pairs=zip(parts, outputs))
+            self.assertEqual(item["functional_receipt"]["state"], "failed")
+            self.assertEqual(item["functional_receipt"]["part"], 2)
+            self.assertTrue(nightly.repair_needed(item))
+            self.assertFalse((root / "quality-lock.json").exists())
+            with self.assertRaises(ValueError):
+                nightly.quality_lock(item, root, source, code, part_pairs=zip(parts, reversed(outputs)))
+
+    def test_multipart_functional_repair_keeps_good_part_without_regeneration(self):
+        import hashlib
+        parts = ["def f(): return 1\n", "def g(): return 2"]
+        source = "".join(parts)
+        good = "fn f() -> i64 { 1 }"
+        wrong = "fn g() -> i64 { 3 }"
+        fixed = "fn g() -> i64 { 2 }"
+        local = Mock()
+        local.draft.side_effect = [(good, "stop"), (wrong, "stop"), (fixed, "stop")]
+        def compile_fixture(code, *, stop):
+            return {"state": "compiled", "sha256": hashlib.sha256(code.encode()).hexdigest(),
+                    "compiler": "1.85.1", "target": "linux-container"}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(nightly, "module_parts", return_value=parts), \
+             patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot", side_effect=compile_fixture):
+            folder = Path(tmp).resolve() / "module"
+            folder.mkdir()
+            item = {"path": "fixture.py", "function": "module"}
+            nightly.translate_module(local, item, folder, source, float("inf"), lambda: None)
+            self.assertTrue(nightly.repair_needed(item))
+            self.assertFalse(item.get("quality_locked", False))
+            self.assertTrue(nightly.repair_compiler_failure(local, item, folder, source,
+                            float("inf"), lambda: None, 1))
+            self.assertEqual(local.draft.call_count, 3)
+            self.assertEqual((folder / "module.rs.txt").read_text(), good + "\n\n" + fixed)
+            self.assertTrue(item["quality_locked"])
+            self.assertEqual(item["functional_receipt"]["state"], "not-covered")
+            self.assertFalse(nightly.repair_needed(item))
+
+    def test_multipart_success_does_not_claim_full_functional_parity(self):
+        parts = ["def f(): return 1\n", "def g(): return 2"]
+        outputs = ["fn f() -> i64 { 1 }", "fn g() -> i64 { 2 }"]
+        result = nightly.module_functional_comparison("".join(parts), "\n\n".join(outputs),
+                                                     part_pairs=zip(parts, outputs))
+        self.assertEqual(result["state"], "not-covered")
+
     def test_dependency_success_does_not_hide_known_wrong_expression(self):
         import hashlib
         from blackchpok_ide import guardian_sandbox as sandbox

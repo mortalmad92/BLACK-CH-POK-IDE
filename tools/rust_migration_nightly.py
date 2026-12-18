@@ -434,6 +434,7 @@ def restore_reviewed_module(item, folder, source, deadline):
                 restored_points[str(index)] = count
         if "\n\n".join(outputs) != combined:
             raise ValueError("Saved module mismatch")
+        part_pairs = tuple(zip(parts, outputs)) if len(parts) > 1 else ()
     except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
         # Do not overwrite inconsistent evidence or run a compiler on it.
         reason = "quality-lock-mismatch" if locked else "saved-draft-mismatch"
@@ -449,7 +450,7 @@ def restore_reviewed_module(item, folder, source, deadline):
     receipt = item.get("compile_receipt")
     if locked:
         try:
-            quality_lock(item, folder, source, combined)
+            quality_lock(item, folder, source, combined, part_pairs=part_pairs)
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             item.update(ai_status="failed", reason="quality-lock-mismatch",
                         compile_receipt={"state": "blocked", "reason": "quality-lock-mismatch"})
@@ -465,14 +466,14 @@ def restore_reviewed_module(item, folder, source, deadline):
             and receipt.get("compiler") == "1.85.1"
             and receipt.get("target") == "linux-container"):
         check_dependency_candidate(item, folder, combined, deadline)
-        quality_lock(item, folder, source, combined)
+        quality_lock(item, folder, source, combined, part_pairs=part_pairs)
         return True
     if (type(receipt) is dict and receipt.get("sha256") == digest
             and receipt.get("state") in ("blocked", "cancelled")
             and time.time() < item.get("compile_retry_after", 0)):
         return True
     check_module_metadata(item, folder, combined, deadline)
-    quality_lock(item, folder, source, combined)
+    quality_lock(item, folder, source, combined, part_pairs=part_pairs)
     return True
 
 
@@ -764,9 +765,33 @@ def prefer_functional_candidates(source, scored):
     """Use independent bounded parity before local preference, when available."""
     if len(scored) < 2:
         return scored
-    passed = [row for row in scored if not row[4]
-              and bounded_expression_comparison(source, row[3])["state"] == "passed"]
-    return passed or scored
+    checked = [(row, bounded_expression_comparison(source, row[3])["state"])
+               for row in scored if not row[4]]
+    passed = [row for row, state in checked if state == "passed"]
+    unknown = [row for row, state in checked if state == "not-covered"]
+    return passed or unknown or scored
+
+
+def part_functional_regression(source, before, after):
+    """Do not trade independently checked behavior for compilation alone."""
+    if before == after:
+        return False
+    state = bounded_expression_comparison(source, after)["state"]
+    return state == "failed" or (state != "passed"
+        and bounded_expression_comparison(source, before)["state"] == "passed")
+
+
+def module_functional_comparison(source, code, *, part_pairs=(), legacy=False):
+    """Retain whole-module evidence, but never hide a known part failure."""
+    result = bounded_expression_comparison(source, code, legacy=legacy)
+    if result["state"] == "failed":
+        return result
+    for index, (snippet, body) in enumerate(part_pairs, 1):
+        part = bounded_expression_comparison(snippet, body)
+        if part["state"] == "failed":
+            return dict(part, part=index)
+    # Passing fragments do not imply parity for the assembled module.
+    return result
 
 
 def select_compiler_alternative(source, scored, preferred, deadline, *, receipts):
@@ -835,7 +860,7 @@ def select_assembly_alternative(source, parts, outputs, alternatives, receipt, d
             body = candidate["body"]
             code, findings, reviewer = draft_review(parts[index], body)
             if (findings or code != candidate["code"] or code in seen
-                    or bounded_expression_comparison(parts[index], code)["state"] == "failed"):
+                    or part_functional_regression(parts[index], outputs[index], code)):
                 continue
             seen.add(code)
             choices.setdefault(index, []).append(dict(candidate, reviewer=reviewer))
@@ -914,7 +939,7 @@ def apply_assembly_alternative(item, folder, parts, outputs, result, *, cargo_re
         if index in changes:
             candidate = changes[index]
             clean, findings, reviewer = draft_review(snippet, candidate["body"])
-            if findings or clean != variant[index] or bounded_expression_comparison(snippet, clean)["state"] == "failed":
+            if findings or clean != variant[index] or part_functional_regression(snippet, old, clean):
                 raise ValueError("Assembly alternative review mismatch")
             state.update(producer=candidate["producer"], reviewer=reviewer, findings=[])
             state.pop("reviewed_peer", None)
@@ -937,12 +962,18 @@ def apply_assembly_alternative(item, folder, parts, outputs, result, *, cargo_re
     return combined
 
 
-def quality_lock(item, folder, source, code):
+def quality_lock(item, folder, source, code, *, part_pairs=()):
     """Freeze a verified metadata candidate; never replace a golden snapshot.
 
     The snapshot protects against accidental writes, not a malicious host.
     Functional evidence is scoped to the bounded interpreter, not runtime parity.
     """
+    part_pairs = tuple(part_pairs)
+    if part_pairs and ("".join(snippet for snippet, _ in part_pairs) != source
+            or "\n\n".join(body for _, body in part_pairs) != code):
+        # module_parts preserves source bytes; the empty-module sentinel is
+        # handled by callers without supplying part evidence.
+        raise ValueError("Functional part evidence mismatch")
     digest = hashlib.sha256(code.encode("utf8")).hexdigest()
     source_digest = hashlib.sha256(source.encode("utf8")).hexdigest()
     record_path = folder / "quality-lock.json"
@@ -950,7 +981,7 @@ def quality_lock(item, folder, source, code):
     if record_path.exists() or record_path.is_symlink() or item.get("quality_locked"):
         record = json.loads(read_staged_text(record_path, 16384))
         metadata = record.get("metadata", {})
-        functional = bounded_expression_comparison(source, code,
+        functional = module_functional_comparison(source, code, part_pairs=part_pairs,
             legacy=record.get("functional", {}).get("contract") == "integer-expression-v1")
         if (record.get("version") != 1 or record.get("source_sha256") != source_digest
                 or record.get("rust_sha256") != digest
@@ -969,11 +1000,11 @@ def quality_lock(item, folder, source, code):
         # non-executing oracle. Never create a META quality lock for Cargo.
         if (item.get("module_sha256") == digest and receipt.get("sha256") == digest
                 and receipt.get("state") == "failed" and dependency_candidate_ready(item)):
-            item["functional_receipt"] = bounded_expression_comparison(source, code)
+            item["functional_receipt"] = module_functional_comparison(source, code, part_pairs=part_pairs)
         else:
             item.pop("functional_receipt", None)
         return
-    functional = bounded_expression_comparison(source, code)
+    functional = module_functional_comparison(source, code, part_pairs=part_pairs)
     item["functional_receipt"] = functional
     if functional["state"] == "failed":
         return
@@ -1203,7 +1234,7 @@ def compiler_machine_trial(item, source, snippets, parts, deadline):
             continue
         # The module-wide oracle may not cover a multipart assembly. Do
         # not accept a changed part with a known arithmetic regression.
-        if any(before != after and bounded_expression_comparison(snippet, after)["state"] == "failed"
+        if any(part_functional_regression(snippet, before, after)
                for snippet, before, after in zip(snippets, parts, patched)):
             continue
         combined = "\n\n".join(patched)
@@ -1283,8 +1314,15 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
         parts = list(module_parts(source)) or ["# Empty module"]
         prior_parts = [read_staged_text(folder / f"part-{index:04d}" / "reviewed.rs.txt", MAX_DRAFT * 4)
                        for index in range(1, len(parts) + 1)]
+        original_parts = tuple(prior_parts)
         focus = set()
-        if (not functional_failed
+        if (functional_failed and item.get("functional_receipt", {}).get("part")
+                and "\n\n".join(prior_parts) == old):
+            # Fix only independently identified bad fragments; revalidate
+            # the remaining parts through the normal preservation gate.
+            focus = {index for index, (snippet, body) in enumerate(zip(parts, prior_parts), 1)
+                     if bounded_expression_comparison(snippet, body)["state"] == "failed"}
+        elif (not functional_failed
                 and item.get("focused_repair_sha256") != receipt.get("sha256")
                 and "\n\n".join(prior_parts) == old):
             focus = compiler_repair_focus(location_evidence, prior_parts)
@@ -1366,7 +1404,8 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
             candidate["module_sha256"] = write_verified_rust(trial / "module.rs.txt", combined)
             check_module_metadata(candidate, trial, combined, deadline, trial_receipt=machine_receipt,
                                   cargo_trial_receipt=machine_cargo_receipt)
-            quality_lock(candidate, trial, source, combined)
+            quality_lock(candidate, trial, source, combined,
+                         part_pairs=zip(parts, prior_parts) if len(parts) > 1 else ())
         for key in context_keys:
             item[key] = baseline[key] + candidate.get(key, 0)
         atomic_json(archive / "trial-report.json", candidate)
@@ -1395,9 +1434,24 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
         partial = not functional_failed and partial_repair_improves(item, candidate)
         if (candidate.get("ai_status") != "review_only"
                 or not (complete or partial)
-                or candidate.get("functional_receipt", {}).get("state") == "failed"
-                or (functional_failed and candidate.get("functional_receipt", {}).get("state") != "passed")):
+                or candidate.get("functional_receipt", {}).get("state") == "failed"):
             return False
+        new_parts = [read_staged_text(trial / f"part-{index:04d}" / "reviewed.rs.txt", MAX_DRAFT * 4)
+                     for index in range(1, len(parts) + 1)]
+        if any(part_functional_regression(snippet, before, after)
+               for snippet, before, after in zip(parts, original_parts, new_parts)):
+            item["compiler_repair_result"] = "functional-not-covered"
+            return False
+        if functional_failed and candidate.get("functional_receipt", {}).get("state") != "passed":
+            # A multi-part module can fix a proven bad fragment without the
+            # bounded oracle covering every other function in the module.
+            failed_parts = [(snippet, after) for snippet, before, after
+                            in zip(parts, original_parts, new_parts)
+                            if bounded_expression_comparison(snippet, before)["state"] == "failed"]
+            if (not item.get("functional_receipt", {}).get("part") or not failed_parts
+                    or any(bounded_expression_comparison(snippet, after)["state"] != "passed"
+                           for snippet, after in failed_parts)):
+                return False
         for name, expected in item.get("compiled_function_hashes", {}).items():
             if not name.isidentifier():
                 raise ValueError("Invalid deterministic candidate name")
@@ -1681,6 +1735,7 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
                 cargo_receipt = cargo_trials.get(("cargo", alternative[1]["sha256"]))
                 combined = apply_assembly_alternative(item, folder, parts, outputs, alternative,
                                                       cargo_receipt=cargo_receipt)
+                outputs = alternative[0]
                 check_module_metadata(item, folder, combined, deadline, trial_receipt=alternative[1],
                                       cargo_trial_receipt=cargo_receipt)
                 receipt = item["compile_receipt"]
@@ -1695,7 +1750,8 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
                                     "metadata", receipt["state"] == "compiled", endpoint=single_peer.get("endpoint"))
             except Exception:
                 pass
-        quality_lock(item, folder, source, combined)
+        quality_lock(item, folder, source, combined,
+                     part_pairs=zip(parts, outputs) if len(parts) > 1 else ())
         item["ai_status"] = "review_only"
     else:
         item["ai_status"] = "failed"
@@ -2709,7 +2765,8 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                 if old_rank == rank and not item.get("compiler_feedback") and not item.get("functional_feedback"):
                     old_state = bounded_expression_comparison(snippet, old_code)["state"]
                     new_state = bounded_expression_comparison(snippet, code)["state"]
-                    if not (new_state == "passed" and old_state != "passed"):
+                    if not (new_state == "passed" and old_state != "passed"
+                            or old_state == "failed" and new_state == "not-covered"):
                         body, code = old_body, old_code
                 write_verified_rust((folder / "ai-draft.rs.txt").absolute(), body)
                 write_verified_rust((folder / "reviewed.rs.txt").absolute(), code)
