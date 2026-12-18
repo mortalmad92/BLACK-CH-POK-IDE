@@ -1897,9 +1897,14 @@ class MigrationContext:
                         imports.append(("/".join(module)+"/__init__.py", alias.name))
                     if not node.module:
                         imports.append(("/".join(module+[alias.name])+".py", ""))
+                        imports.append(("/".join(module+[alias.name])+"/__init__.py", ""))
+                    elif alias.name.isidentifier():
+                        imports.append(("/".join(module+[alias.name])+".py", ""))
+                        imports.append(("/".join(module+[alias.name])+"/__init__.py", ""))
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     imports.append((alias.name.replace(".", "/")+".py", ""))
+                    imports.append((alias.name.replace(".", "/")+"/__init__.py", ""))
         from blackchpok_ide import secrets
         for dep, name in dict.fromkeys(imports):
             if dep == path or SENSITIVE_PATH.search(dep) or dep not in self.sources:
@@ -2572,6 +2577,9 @@ def _run_pass(args, rev, deadline):
                 item["compiler_repair_result"] = "interrupted"
                 item.pop("compiler_repair_sweep", None)
     sweep = report["sweep_round"]
+    # These are current worker-pass observations, not lifetime counters.
+    report.pop("work_started_monotonic", None)
+    report.update(work_completed=0, work_total_seconds=0.0, work_last_seconds=0.0)
     existing = {(x["path"], x["function"]): x for x in report["items"]}
     checkpoint()
     print(f"[Migration] Results: {out}", flush=True)
@@ -2701,6 +2709,9 @@ def _run_pass(args, rev, deadline):
             for index, (kind, (item, folder, snippet)) in enumerate(work):
                 if stopped() or time.monotonic() >= deadline:
                     break
+                work_started = time.monotonic()
+                report["work_started_monotonic"] = work_started
+                checkpoint()
                 try:
                     raw = source_bytes.get(item["path"]) if mesh is not None else None
                     if mesh is not None:
@@ -2724,9 +2735,15 @@ def _run_pass(args, rev, deadline):
                         item["ai_status"] = "failed"
                         item["reason"] = type(exc).__name__
                     checkpoint()
+                finally:
+                    duration = max(0.0, time.monotonic() - work_started)
+                    report.pop("work_started_monotonic", None)
+                    report["work_completed"] += 1
+                    report["work_total_seconds"] += duration
+                    report["work_last_seconds"] = duration
                 if item.get("ai_status") in ("review_only", "failed"):
                     item["sweep_seen"] = sweep
-                    checkpoint()
+                checkpoint()
                 print(f"[Migration] {kind} {item['path']} -> {item.get('ai_status', 'interrupted')}", flush=True)
         report["state"] = "interrupted" if stopped() else ("time_budget_reached" if time.monotonic() >= deadline else "finished")
         if report["state"] == "finished" and any(

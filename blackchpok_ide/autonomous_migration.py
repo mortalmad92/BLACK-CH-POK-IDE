@@ -335,6 +335,10 @@ def queue_progress(report, *, audit=None):
                   failed=failed, current=current, percent=100 * done // total if total else 0)
     if report.get("unit") == "file":
         result["integrated_modules"] = len(set(report.get("integrated_files", [])))
+        for key in ("work_started_monotonic", "work_completed", "work_total_seconds", "work_last_seconds"):
+            value = report.get(key)
+            if type(value) in (int, float) and 0 <= value < 10**12:
+                result[key] = value
         if type(report.get("cargo_profile_available")) is bool:
             result["cargo_profile_available"] = report["cargo_profile_available"]
         result.update(context_rag_hits=sum(x.get("context_rag_hits", 0) for x in items),
@@ -397,6 +401,7 @@ class MigrationSession:
         self._stop = threading.Event()
         self.status = "preparing"
         self.progress = None
+        self.started_monotonic = None
         from .migration_monitor import MigrationMonitor
         self.monitor = MigrationMonitor(self.log_path)
         self.model_activity = self.monitor.snapshot()
@@ -413,11 +418,25 @@ class MigrationSession:
         return self.thread.is_alive()
 
     def start(self):
+        self.started_monotonic = time.monotonic()
         self.thread.start()
         if self.memory is not None:
             threading.Thread(target=self._migration_memory_loop, name="migration-memory", daemon=True).start()
         if self.online is not None:
             threading.Thread(target=self._review, name="migration-review", daemon=True).start()
+
+    def display_progress(self, *, now=None):
+        """Session clock is independent of worker checkpoints and reviewer changes."""
+        data = dict(self.progress or {"total": 0, "done": 0})
+        now = time.monotonic() if now is None else now
+        if self.started_monotonic is not None:
+            data["session_seconds"] = max(0, int(now - self.started_monotonic))
+        active_since = data.get("work_started_monotonic")
+        if (type(active_since) in (int, float) and self.started_monotonic is not None
+                and self.started_monotonic <= active_since <= now
+                and self.status == "running"):
+            data["work_seconds"] = int(now - active_since)
+        return data
 
     def _migration_memory_loop(self):
         """The IDE remains the sole owner of its existing memory service."""

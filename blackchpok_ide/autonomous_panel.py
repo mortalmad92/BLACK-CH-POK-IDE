@@ -59,6 +59,13 @@ STATE_COLOURS = {
 }
 
 
+def migration_duration(seconds):
+    seconds = max(0, int(seconds))
+    hours, seconds = divmod(seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
 class MigrationProgress(tk.Frame):
     def __init__(self, master):
         super().__init__(master, bg=theme.BG_CARD)
@@ -93,14 +100,15 @@ class MigrationProgress(tk.Frame):
         self.more = tk.Button(self, command=self._toggle, bg=theme.BG_CARD, fg=theme.ACCENT,
                               text="▸ " + i18n.tr("rust.more"), relief="flat", font=theme.font(8))
         self.integration = label(4, 0, theme.FG_DIM, 9)
-        self.more.grid(row=5, column=0, sticky="w")
-        self.stats = label(6, 0, theme.FG_DIM, 8)
+        self.clock = label(5, 0, theme.ACCENT, 9)
+        self.more.grid(row=6, column=0, sticky="w")
+        self.stats = label(7, 0, theme.FG_DIM, 8)
         self.stats.grid_remove()
         self.staging_path = ""
         self.copy_staging = tk.Button(self, text=i18n.tr("rust.copy_staging"),
                                       command=self._copy_staging, bg=theme.BG_CARD,
                                       fg=theme.FG, relief="flat", font=theme.font(8))
-        self.copy_staging.grid(row=7, column=0, columnspan=2, sticky="ew")
+        self.copy_staging.grid(row=8, column=0, columnspan=2, sticky="ew")
         self.copy_staging.grid_remove()
         self.bind("<Configure>", self._resize)
         self.display(None)
@@ -124,11 +132,18 @@ class MigrationProgress(tk.Frame):
             for i, value in enumerate(self.metrics.values()):
                 self.band.columnconfigure(i, weight=int(i < columns), uniform="metrics" if i < columns else "")
                 value.master.grid(row=i//columns, column=i%columns, sticky="ew", padx=2, pady=2)
-        for widget in (self.current, self.stats, self.integration):
+        for widget in (self.current, self.stats, self.integration, self.clock):
             widget.configure(wraplength=max(100, event.width - 6))
 
     def display(self, data):
         known = bool(data and data["total"])
+        timing = data or {}
+        clock = ""
+        if "session_seconds" in timing:
+            clock = i18n.tr("rust.session_clock", elapsed=migration_duration(timing["session_seconds"]))
+            if "work_seconds" in timing:
+                clock += " · " + i18n.tr("rust.work_clock", elapsed=migration_duration(timing["work_seconds"]))
+        self.clock.configure(text=clock)
         for key, value in self.metrics.items():
             value.configure(text=str((data or {}).get(key, "—")))
         self.title.configure(text=i18n.tr("rust.queue", **data) if known else "Rust")
@@ -151,6 +166,11 @@ class MigrationProgress(tk.Frame):
         if known and "ai_compiled" in data:
             if "sweep_round" in data:
                 summary += "\n" + i18n.tr("rust.sweep_stats", **data)
+            count = data.get("work_completed", 0)
+            if type(count) is int and count > 0:
+                summary += "\n" + i18n.tr("rust.work_stats", count=count,
+                    last=migration_duration(data.get("work_last_seconds", 0)),
+                    average=migration_duration(data.get("work_total_seconds", 0) / count))
             summary += "\n" + i18n.tr("rust.compile_stats", **data)
             if "cargo_profile_available" in data:
                 summary += "\n" + i18n.tr("rust.cargo_ready" if data["cargo_profile_available"] else "rust.cargo_missing")
@@ -1052,7 +1072,7 @@ class AutonomousPanel(tk.Frame):
             elif not focus:
                 focus = ("Режим вимкнено — натисни «Старт»."
                          if state == STATE_OFF else "Шукаю, що покращити…")
-            elapsed = self.engine.focus.elapsed_text if state == STATE_RUNNING else ""
+            elapsed = self.engine.focus.elapsed_text if state == STATE_RUNNING and not rust_mode else ""
             self.focus_label.configure(
                 text=f"Зараз: {focus}" + (f" · {elapsed}" if elapsed else ""),
                 fg=theme.FG if state != STATE_OFF else theme.FG_FAINT)

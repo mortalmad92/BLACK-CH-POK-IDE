@@ -1,3 +1,4 @@
+import json
 import tempfile
 import threading
 import time
@@ -11,6 +12,20 @@ from blackchpok_ide.native.api import NativeRuntime, RuntimeBusy
 
 
 class AutonomousContinuousTests(unittest.TestCase):
+    def test_migration_session_clock_survives_progress_updates(self):
+        from blackchpok_ide.autonomous_migration import MigrationSession
+        session = object.__new__(MigrationSession)
+        session.started_monotonic = 100.0
+        session.status = "running"
+        session.progress = None
+        self.assertEqual(session.display_progress(now=160)["session_seconds"], 60)
+        session.progress = {"total": 10, "done": 2, "work_started_monotonic": 150.0}
+        self.assertEqual(session.display_progress(now=170)["work_seconds"], 20)
+        self.assertEqual(session.display_progress(now=170)["session_seconds"], 70)
+        session.status = "worker exited"
+        self.assertNotIn("work_seconds", session.display_progress(now=180))
+        self.assertNotIn("session_seconds", session.progress)
+
     def test_progress_counts_terminal_items_only(self):
         from blackchpok_ide.autonomous_migration import queue_progress
         self.assertEqual(queue_progress({"items": []})["percent"], 0)

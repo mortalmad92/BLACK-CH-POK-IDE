@@ -1220,6 +1220,17 @@ class DuplicateMigrationCandidateTests(unittest.TestCase):
 
 
 class MigrationContextTests(unittest.TestCase):
+    def test_package_submodule_imports_resolve_to_pinned_signatures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            sources = {"pkg/client.py": "from . import helper\nfrom pkg import service\nimport pkg.extra\n",
+                       "pkg/helper/__init__.py": "def load():\n    pass",
+                       "pkg/service.py": "def send():\n    pass",
+                       "pkg/extra/__init__.py": "def decode():\n    pass"}
+            context = nightly.MigrationContext(sources, root)
+            found = {path for path, _ in context.dependencies("pkg/client.py")}
+            self.assertEqual(found, {"pkg/helper/__init__.py", "pkg/service.py", "pkg/extra/__init__.py"})
+
     def test_dependency_context_uses_pinned_sources_and_not_sensitive_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

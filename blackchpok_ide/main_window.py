@@ -5586,7 +5586,7 @@ class BlackChpokIDE(tk.Tk):
                 self._migration_close_pending = False
                 self.after(0, self.on_close)
             return
-        self.autonomous_panel.migration.display(session.progress)
+        self.autonomous_panel.migration.display(session.display_progress())
         self.autonomous_panel.migration_models.display(session.model_activity, online=session.mesh_file.exists(),
                                                        log_path=session.log_path)
         focus = ("Зупиняю після поточної операції" if engine.stopping else
