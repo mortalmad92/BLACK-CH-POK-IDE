@@ -598,3 +598,68 @@ class MigrationPointRepairTests(unittest.TestCase):
             self.assertEqual(local.draft.call_args_list[1].args[1], "migration-point-repair-v1")
             self.assertEqual(local.close.call_count, 1)
             self.assertIn("close", [call[0] for call in local.mock_calls])
+
+
+    def test_separated_panic_occurrences_can_be_repaired_individually(self):
+        from blackchpok_ide import point_edit
+        base = "fn f() {\n    panic!();\n" + "\n".join("    // unchanged" for _ in range(10)) + "\n    panic!();\n}"
+        local = Mock()
+        local.draft.return_value = (json.dumps({"sha256": point_edit.digest(base.encode()),
+                                               "replacement": "    return;"}), "stop")
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "blackchpok_ide.endpoint_security.scan_findings", return_value=()):
+            folder = Path(tmp).resolve()
+            (folder / "best-draft.rs.txt").write_text(base, encoding="utf8")
+            result = nightly.try_point_repair(local, {"path": "fixture.py"}, folder,
+                                             "def f(): pass", float("inf"), 1)
+            self.assertEqual(result, base.replace("panic!();", "return;", 1))
+            self.assertEqual(result.count("panic!"), 1)
+            receipt = json.loads((folder / "point-repair-1.json").read_text())
+            self.assertEqual(receipt["defects_before"], {"panic": 2})
+            self.assertEqual(receipt["defects_after"], {"panic": 1})
+
+    def test_missing_standalone_function_appends_without_rewriting(self):
+        from blackchpok_ide import point_edit
+        base = "fn f() -> i32 { 1 }"
+        source = "def f(): return 1\ndef g(): return 2"
+        local = Mock()
+        local.draft.return_value = (json.dumps({"sha256": point_edit.digest(base.encode()),
+                                               "replacement": "fn g() -> i32 { 2 }"}), "stop")
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "blackchpok_ide.endpoint_security.scan_findings", return_value=()):
+            folder = Path(tmp).resolve()
+            (folder / "best-draft.rs.txt").write_text(base, encoding="utf8")
+            result = nightly.try_point_repair(local, {"path": "fixture.py"}, folder,
+                                             source, float("inf"), 1)
+            self.assertEqual(result, base + "\nfn g() -> i32 { 2 }\n")
+            self.assertEqual(json.loads(local.draft.call_args.args[2])["mode"], "append_missing")
+            self.assertEqual(nightly.draft_review(source, result)[1], [])
+
+    def test_missing_method_is_not_appended_as_standalone_function(self):
+        self.assertFalse(nightly.appendable_missing("class A:\n    def f(self): pass", {"f"}))
+        self.assertFalse(nightly.appendable_missing("    def f(self): pass", {"f"}))
+        self.assertTrue(nightly.appendable_missing("def f(): pass", {"f"}))
+
+    def test_panic_repair_can_improve_draft_with_missing_symbol(self):
+        from blackchpok_ide import point_edit
+        base = "fn f() -> i32 {\n    panic!()\n}"
+        source = "def f(): return 1\ndef g(): return 2"
+        local = Mock()
+        local.draft.return_value = (json.dumps({"sha256": point_edit.digest(base.encode()),
+                                               "replacement": "    1"}), "stop")
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "blackchpok_ide.endpoint_security.scan_findings", return_value=()):
+            folder = Path(tmp).resolve()
+            (folder / "best-draft.rs.txt").write_text(base, encoding="utf8")
+            result = nightly.try_point_repair(local, {"path": "fixture.py"}, folder,
+                                             source, float("inf"), 1)
+            self.assertEqual(result, "fn f() -> i32 {\n    1\n}")
+            self.assertEqual(nightly.draft_review(source, result)[1], ["missing"])
+
+
+    def test_rank_distinguishes_repeated_defects_with_same_category(self):
+        source = "def f(): pass"
+        one = "fn f() { panic!(); }"
+        two = "fn f() { panic!(); panic!(); }"
+        self.assertLess(nightly.point_candidate_rank(source, one, ["panic"]),
+                        nightly.point_candidate_rank(source, two, ["panic"]))
