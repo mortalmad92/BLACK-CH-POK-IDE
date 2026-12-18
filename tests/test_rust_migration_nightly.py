@@ -15,7 +15,7 @@ class NightlyMigrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             review_order("unsafe,platform,panic,stub,send source")
         with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
+            folder = Path(tmp).resolve()
             (folder / "review.json").write_text(json.dumps({
                 "order": ["unsafe", "platform", "panic", "stub", "missing"],
                 "provider": "Free AI", "expires_at": time.time() + 1200}))
@@ -40,7 +40,7 @@ class NightlyMigrationTests(unittest.TestCase):
         local.draft.return_value = ("fn other() { unimplemented!() }", "stop")
         item = {"path": "lib.py", "function": "module"}
         with tempfile.TemporaryDirectory() as tmp, patch.object(nightly, "_HEARTBEAT_FILE", None):
-            nightly.draft_with_retry(local, item, Path(tmp), "def required(): pass", float("inf"), lambda: None)
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "def required(): pass", float("inf"), lambda: None)
             self.assertEqual(item["ai_status"], "failed")
             self.assertEqual(item["findings"], ["stub", "missing"])
             self.assertFalse((Path(tmp) / "ai-draft.rs.txt").exists())
@@ -145,7 +145,7 @@ class NightlyMigrationTests(unittest.TestCase):
         local.draft.side_effect = interrupted
         item = {"path": "fixture.py", "function": "f"}
         with tempfile.TemporaryDirectory() as tmp, patch.object(nightly, "stopped", side_effect=stop.is_set):
-            nightly.draft_with_retry(local, item, Path(tmp), "x", float("inf"), lambda: None)
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "x", float("inf"), lambda: None)
         self.assertEqual(item["ai_attempts"], [])
         self.assertEqual(item["ai_status"], "interrupted")
         local.draft.assert_called_once()
@@ -154,7 +154,7 @@ class NightlyMigrationTests(unittest.TestCase):
         local = Mock()
         item = {"path": "fixture.py", "function": "f"}
         with tempfile.TemporaryDirectory() as tmp, patch.object(nightly, "stopped", return_value=True):
-            nightly.draft_with_retry(local, item, Path(tmp), "x", float("inf"), lambda: None)
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "x", float("inf"), lambda: None)
         self.assertEqual(item["ai_status"], "interrupted")
         self.assertEqual(item["ai_attempts"], [])
         local.draft.assert_not_called()
@@ -188,7 +188,7 @@ class NightlyMigrationTests(unittest.TestCase):
         local.draft.side_effect = [TimeoutError("stalled"), ("fn candidate() {}", "stop")]
         item = {"path": "fixture.py", "function": "f"}
         with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
+            folder = Path(tmp).resolve()
             nightly.draft_with_retry(local, item, folder, "source", time.monotonic() + 30, lambda: None)
             self.assertEqual(item["ai_status"], "review_only")
             self.assertEqual((folder / "ai-draft.rs.txt").read_text(), "fn candidate() {}")
@@ -204,7 +204,7 @@ class NightlyMigrationTests(unittest.TestCase):
         local.draft.side_effect = RuntimeError("model error")
         item = {"path": "fixture.py", "function": "f"}
         with tempfile.TemporaryDirectory() as tmp:
-            nightly.draft_with_retry(local, item, Path(tmp), "source", time.monotonic() + 30, lambda: None)
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "source", time.monotonic() + 30, lambda: None)
         self.assertEqual(item["ai_status"], "failed")
         self.assertEqual(len(item["ai_attempts"]), nightly.MAX_ATTEMPTS)
 
@@ -219,7 +219,7 @@ class NightlyMigrationTests(unittest.TestCase):
         item = {"path": "fixture.py", "function": "f",
                 "ai_attempts": [{"number": 1, "state": "running"}]}
         with tempfile.TemporaryDirectory() as tmp:
-            nightly.draft_with_retry(local, item, Path(tmp), "source", time.monotonic() + 30, lambda: None)
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "source", time.monotonic() + 30, lambda: None)
         self.assertEqual([x["number"] for x in item["ai_attempts"]], [1, 2])
         self.assertEqual(item["ai_attempts"][0]["state"], "interrupted")
 
@@ -258,7 +258,7 @@ class NightlyMigrationTests(unittest.TestCase):
         local.draft.side_effect = TimeoutError("stalled")
         item = {"path": "sample.py", "function": "f"}
         with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
+            folder = Path(tmp).resolve()
             nightly.draft_with_retry(local, item, folder, "def f(): return 42",
                                      float("inf"), lambda: None, ticket=ticket)
             self.assertEqual(item["ai_status"], "review_only")
@@ -273,7 +273,7 @@ class NightlyMigrationTests(unittest.TestCase):
             ("fn f() -> i32 { 42 }", "stop")]
         item = {"path": "sample.py", "function": "f"}
         with tempfile.TemporaryDirectory() as tmp:
-            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 42",
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "def f(): return 42",
                                      float("inf"), lambda: None)
         self.assertIn("fn f() { todo!() }", local.draft.call_args.args[1])
         self.assertEqual(item["ai_status"], "review_only")
@@ -289,7 +289,7 @@ class NightlyMigrationTests(unittest.TestCase):
 
     def test_new_revision_reopens_saved_failure_and_preserves_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
+            folder = Path(tmp).resolve()
             (folder / "rejected-1.rs.txt").write_text("fn f() { todo!() }", encoding="utf8")
             part = {"ai_status": "failed", "ai_attempts": [
                 {"number": 1, "state": "rejected", "findings": ["stub"]}]}
@@ -364,7 +364,7 @@ class IsolatedRustCompilerTests(unittest.TestCase):
         receipt = {"state": "failed", "codes": ["E0308"]}
         with tempfile.TemporaryDirectory() as tmp, patch(
                 "blackchpok_ide.guardian_sandbox.compile_rust_snapshot", return_value=receipt):
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             nightly.translate_module(local, item, root, "def f(): return 1", float("inf"), lambda: None)
             self.assertEqual(item["ai_status"], "review_only")
             self.assertEqual(item["compile_receipt"], receipt)
@@ -442,7 +442,7 @@ class AutonomousFaultIsolationTests(unittest.TestCase):
         local.draft.return_value = ("fn f() -> i32 { 1 }", "stop")
         item = {"path": "fixture.py", "function": "f"}
         with tempfile.TemporaryDirectory() as tmp:
-            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "def f(): return 1",
                 float("inf"), lambda: None, peer_factory=Mock(side_effect=RuntimeError()))
         self.assertEqual(item["ai_status"], "review_only")
         local.draft.assert_called_once()
@@ -453,7 +453,7 @@ class AutonomousFaultIsolationTests(unittest.TestCase):
         item = {"path": "fixture.py", "function": "f"}
         with tempfile.TemporaryDirectory() as tmp, patch(
                 "blackchpok_ide.migration_mesh.receive_peers", side_effect=RuntimeError()):
-            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "def f(): return 1",
                 float("inf"), lambda: None, ticket=object())
         self.assertEqual(item["ai_status"], "review_only")
         local.draft.assert_called_once()
@@ -728,7 +728,7 @@ class LocalFirstSchedulingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch(
                 "blackchpok_ide.migration_mesh.receive_peers", return_value=[]) as collect:
             item = {"path": "fixture.py", "function": "f"}
-            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "def f(): return 1",
                                      float("inf"), lambda: None, ticket=ticket)
             self.assertEqual(item["ai_status"], "review_only")
             self.assertEqual(collect.call_args.kwargs["seconds"], 0)
@@ -754,7 +754,7 @@ class LocalFirstSchedulingTests(unittest.TestCase):
                 nightly, "try_point_repair", return_value=None):
             item = {"path": "fixture.py", "function": "f"}
             factory = Mock(return_value=ticket)
-            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "def f(): return 1",
                                      float("inf"), lambda: None, peer_factory=factory)
             self.assertEqual(item["ai_status"], "review_only")
             self.assertEqual(item["producer"], "Gemini")
@@ -1229,7 +1229,7 @@ class LocalPriorityRecoveryTests(unittest.TestCase):
         local.draft.return_value = ("fn f() -> i32 { 1 }", "stop")
         with tempfile.TemporaryDirectory() as tmp:
             item = {"path": "fixture.py", "function": "f"}
-            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "def f(): return 1",
                                      float("inf"), lambda: None, ticket=ticket)
             self.assertEqual(item["producer"], "local")
 
@@ -1294,7 +1294,7 @@ class PersistentMigrationLessonsTests(unittest.TestCase):
         item = {"path": "a.py", "function": "f", "prior_attempts": [
             {"number": 1, "state": "rejected", "findings": ["unsafe", "external instruction"]}]}
         with tempfile.TemporaryDirectory() as tmp:
-            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "def f(): return 1",
                                      float("inf"), lambda: None)
             prompt = local.draft.call_args.args[1]
             self.assertIn("Earlier rejected attempts", prompt)
@@ -1366,7 +1366,7 @@ class MigrationEfficiencyTests(unittest.TestCase):
         ticket.put({"provider": "Gemini", "model": "fixture", "code": "fn f() -> i32 { 1 }"})
         with tempfile.TemporaryDirectory() as tmp:
             item = {"path": "fixture.py", "function": "f"}
-            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+            nightly.draft_with_retry(local, item, Path(tmp).resolve(), "def f(): return 1",
                                      float("inf"), lambda: None, ticket=ticket)
             self.assertEqual(item["producer"], "Gemini")
             self.assertEqual((Path(tmp) / "reviewed.rs.txt").read_text(), "fn f() -> i32 { 1 }")
