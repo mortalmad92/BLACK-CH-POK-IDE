@@ -236,6 +236,7 @@ def queue_progress(report, *, audit=None):
     result = dict(total=total, done=done, compiled=compiled, drafts=drafts,
                   failed=failed, current=current, percent=100 * done // total if total else 0)
     if report.get("unit") == "file":
+        result["integrated_modules"] = len(set(report.get("integrated_files", [])))
         result.update(context_rag_hits=sum(x.get("context_rag_hits", 0) for x in items),
                       context_memory_hits=sum(x.get("context_memory_hits", 0) for x in items),
                       context_dependency_hits=sum(x.get("context_dependency_hits", 0) for x in items))
@@ -369,20 +370,12 @@ class MigrationSession:
         self._write_review_event(provider, "review_failed", reason=diagnostic_reason(exc))
 
     @staticmethod
-    def _review_routes(health, previous, now):
-        """Weighted random order of eligible reviewers, with a rotation preference."""
-        routes = [route for route in ("Free AI", "Gemini")
-                  if now >= health.get(route, {}).get("retry", 0)]
-        ordered = []
-        while routes:
-            weights = [max(0.05, (health.get(route, {}).get("successes", 0) + 1) /
-                       (health.get(route, {}).get("failures", 0) +
-                        health.get(route, {}).get("successes", 0) + 2) *
-                       (0.25 if route == previous else 1)) for route in routes]
-            route = random.choices(routes, weights=weights, k=1)[0]
-            ordered.append(route)
-            routes.remove(route)
-        return ordered
+    def _review_routes(health, previous, now, routes=("Free AI", "Gemini")):
+        """Least-attempted eligible route first; never starve a healthy peer."""
+        return sorted((route for route in dict.fromkeys(routes)
+                       if now >= health.get(route, {}).get("retry", 0)),
+                      key=lambda route: (health.get(route, {}).get("attempts", 0),
+                                         route == previous, route))
 
     def _review(self):
         def cancelled():
@@ -393,8 +386,17 @@ class MigrationSession:
             except Exception:
                 return True  # Cloud gate fails closed; local work is independent.
 
-        lock = getattr(self.memory, "_dream_api_lock", None)
-        pool = getattr(self.memory, "_dream_api_pool", None)
+        # A separate pool cannot be starved by the Dream memory lock.
+        from .web_ai import DreamApiPool, gemini_migration_review
+        from .migration_telemetry import safe_label
+        pool = DreamApiPool()
+        gemini_attempts = {}
+
+        def gemini_order(models):
+            return sorted(models, key=lambda model: (gemini_attempts.get(model, 0), model))
+
+        def gemini_started(model):
+            gemini_attempts[model] = gemini_attempts.get(model, 0) + 1
         target = self.folder / "review.json"
         health = {}
         previous = None
@@ -405,57 +407,54 @@ class MigrationSession:
             if not cancelled():
                 # Review independently of the worker. A failed reviewer never
                 # owns the local execution slot or stops local validation.
-                routes = self._review_routes(health, previous, time.monotonic())
+                try:
+                    pool.maintain(should_stop=cancelled)
+                except Exception as exc:
+                    if not cancelled():
+                        self._review_failure("Free AI", exc)
+                routes = self._review_routes(health, previous, time.monotonic(),
+                                             (*pool.providers, *(("Gemini",) if self.cloud is not None else ())))
                 for route in routes:
                     if cancelled():
                         break
-                    if route == "Free AI":
-                        if lock is None or pool is None or not lock.acquire(blocking=False):
-                            continue
-                        try:
-                            answer, info = pool.consult("rust", "rust_review", should_stop=cancelled)
-                            selected = (review_order(answer), info, route)
-                            self._review_event(route, answer, info)
-                        except Exception as exc:
-                            if not cancelled():
-                                self._review_failure(route, exc)
-                                state = health.setdefault(route, {})
-                                state["failures"] = state.get("failures", 0) + 1
-                                state["streak"] = state.get("streak", 0) + 1
-                                state["retry"] = time.monotonic() + max(
-                                    min(1800, 60 * 2 ** min(5, state["streak"]-1)),
-                                    getattr(exc, "retry_after", 0))
-                        finally:
-                            lock.release()
-                    elif self.cloud is not None:
-                        try:
-                            from .web_ai import gemini_migration_review
-                            answer, info = gemini_migration_review(self.cloud(), should_stop=cancelled)
-                            selected = (review_order(answer), info, route)
-                            self._review_event(route, answer, info)
-                        except Exception as exc:
-                            if not cancelled():
-                                self._review_failure(route, exc)
-                                state = health.setdefault(route, {})
-                                state["failures"] = state.get("failures", 0) + 1
-                                state["streak"] = state.get("streak", 0) + 1
-                                state["retry"] = time.monotonic() + max(
-                                    min(1800, 60 * 2 ** min(5, state["streak"]-1)),
-                                    getattr(exc, "retry_after", 0))
-                    if selected is not None:
-                        state = health.setdefault(route, {})
+                    state = health.setdefault(route, {})
+                    state["attempts"] = state.get("attempts", 0) + 1
+                    display_route = route if route in ("Gemini", "kilo", "blockrun", "grexlabs") else "Free AI"
+                    try:
+                        if route == "Gemini":
+                            answer, info = gemini_migration_review(
+                                self.cloud(), should_stop=cancelled,
+                                model_order=gemini_order, on_model=gemini_started)
+                        else:
+                            answer, info = pool.consult("rust", "rust_review",
+                                                        provider=route, should_stop=cancelled)
+                        selected = (review_order(answer), info, route)
+                        shown = dict(info)
+                        if display_route != route:
+                            shown["model"] = route + "/" + str(info.get("model", ""))
+                        self._review_event(display_route, answer, shown)
                         state.update(streak=0, retry=0, successes=state.get("successes", 0)+1)
                         previous = route
                         break
+                    except Exception as exc:
+                        if not cancelled():
+                            self._review_failure(display_route, exc)
+                            state["failures"] = state.get("failures", 0) + 1
+                            state["streak"] = state.get("streak", 0) + 1
+                            state["retry"] = time.monotonic() + max(
+                                min(1800, 60 * 2 ** min(5, state["streak"]-1)),
+                                getattr(exc, "retry_after", 0))
                 if selected is not None and not cancelled():
                     order, info, provider = selected
                     try:
                         tmp = target.with_suffix(".tmp")
                         tmp.write_text(json.dumps({"order": order, "model": info["model"],
-                                                   "endpoint": info["endpoint"], "provider": provider,
+                                                   "endpoint": info["endpoint"],
+                                                   "provider": "Gemini" if provider == "Gemini" else "Free AI",
+                                                   "review_route": safe_label(provider),
                                                    "expires_at": time.time() + 1200}), encoding="utf8")
                         tmp.replace(target)
-                        self.reviewer = provider
+                        self.reviewer = safe_label(provider) + " · " + safe_label(info["model"])
                     except (OSError, KeyError, ValueError):
                         selected = None
             if selected is None or cancelled():

@@ -244,7 +244,8 @@ def draft_review(source, body):
             if provider not in ("Free AI", "Gemini"):
                 raise ValueError("Unknown reviewer")
             order = review_order(",".join(data["order"]))
-            reviewer = provider
+            from blackchpok_ide.migration_telemetry import safe_label
+            reviewer = safe_label(data.get("review_route") or provider)
         except (ValueError, TypeError, OSError, KeyError):
             pass
     blocks = re.findall(r"```(?:rust|rs)?[ \t]*\n(.*?)```", body, re.S)
@@ -1252,6 +1253,7 @@ class MigrationContext:
         self.cached_path = None
         self.cached_dependencies = []
         self.rag = None
+        self.pinned_symbols = None
 
     def dependencies(self, path):
         if self.cached_path == path:
@@ -1311,6 +1313,42 @@ class MigrationContext:
                         return self.cached_dependencies
         return self.cached_dependencies
 
+    def pinned_passages(self, path, snippet):
+        """Lazy, immutable symbol index; no disk scan, embeddings or execution."""
+        from blackchpok_ide.migration_mesh import SENSITIVE_PATH, safe_text
+        if self.pinned_symbols is None:
+            index = {}
+            for dep, source in self.sources.items():
+                if SENSITIVE_PATH.search(dep) or len(source) > 512*1024:
+                    continue
+                try:
+                    tree = ast.parse(source)
+                except (SyntaxError, ValueError, RecursionError):
+                    continue
+                lines = source.splitlines()
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        line = lines[node.lineno-1].strip()
+                        if len(line) <= 240 and safe_text(line):
+                            entries = index.setdefault(node.name, [])
+                            if len(entries) < 16:
+                                entries.append((dep, line))
+            self.pinned_symbols = index
+        try:
+            tree = ast.parse(snippet)
+            names = sorted({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+                           | {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)})
+        except (SyntaxError, ValueError, RecursionError):
+            names = sorted(set(re.findall(r"\b[A-Za-z_]\w*\b", snippet)))
+        hits = []
+        for name in names[:128]:
+            for dep, line in self.pinned_symbols.get(name, ()):
+                if dep != path and (dep, line) not in hits:
+                    hits.append((dep, line))
+                    if len(hits) == 2:
+                        return hits
+        return hits
+
     def collect(self, item, snippet):
         from blackchpok_ide.autonomous_migration import read_migration_exchange, parse_migration_evidence
         from blackchpok_ide.migration_mesh import SENSITIVE_PATH
@@ -1321,7 +1359,8 @@ class MigrationContext:
         if self.exchange is not None:
             try:
                 recalled = read_migration_exchange(self.exchange / "migration-memory.json")
-                rows = [parse_migration_evidence(row) for row in recalled]
+                current = read_migration_exchange(self.exchange / "migration-evidence.json")
+                rows = [parse_migration_evidence(row) for row in dict.fromkeys(current + recalled)]
                 # Never turn a previous receipt into current acceptance.
                 for row in rows:
                     if row[0] == path and row[3] == "failed" and row[5] != "-":
@@ -1358,8 +1397,12 @@ class MigrationContext:
                                 stats["context_rag_hits"] += 1
                                 if stats["context_rag_hits"] == 2:
                                     break
-            except Exception:
-                pass
+            except Exception as exc:
+                print("[Migration] RAG retrieval unavailable: " + type(exc).__name__, flush=True)
+            if not stats["context_rag_hits"]:
+                for dep, signature in self.pinned_passages(path, snippet):
+                    blocks.append("Pinned RAG passage " + dep + ": " + signature)
+                    stats["context_rag_hits"] += 1
         # Keep the context small; count only passages actually admitted.
         admitted = []
         actual = {key: 0 for key in stats}

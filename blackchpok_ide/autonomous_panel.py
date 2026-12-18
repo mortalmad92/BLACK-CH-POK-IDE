@@ -109,6 +109,8 @@ class MigrationProgress(tk.Frame):
             if "sweep_round" in data:
                 summary += "\n" + i18n.tr("rust.sweep_stats", **data)
             summary += "\n" + i18n.tr("rust.compile_stats", **data)
+            if "integrated_modules" in data:
+                summary += "\n" + i18n.tr("rust.integrated_modules", count=data["integrated_modules"], total=data["total"])
             if "quality_locked" in data:
                 summary += "\n" + i18n.tr("rust.quality_stats", **data)
             if "context_rag_hits" in data:

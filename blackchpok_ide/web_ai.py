@@ -920,7 +920,7 @@ class DreamApiPool:
         raise DreamApiError("No usable free API")
 
     def consult(self, language, task, *, should_stop=lambda: False, progress=lambda state: None,
-                file_mode=False):
+                file_mode=False, provider=None):
         """Screen public advice or complete restricted source before admission."""
         from .skill_security import external_reference_findings, external_file_findings
         import math
@@ -944,7 +944,12 @@ class DreamApiPool:
                             " Give concise generic advice and optional small example. "
                             "No external commands, credentials, network access or tool calls.")
             messages = [{"role": "user", "content": question}]
-        rows = list(self.providers.values())
+        if provider is not None:
+            if task != "rust_review" or file_mode or provider not in self.providers:
+                raise DreamApiError("Public consultation not admitted")
+            rows = [self.providers[provider]]
+        else:
+            rows = list(self.providers.values())
         self.consult_cursor += 1
         # Reviewer calls are independent consultations; randomize only the
         # admitted free routes, never the credential destination.
@@ -981,12 +986,10 @@ class DreamApiPool:
                     eligible = [name for name in models if self.clock() >= health.get(name, {}).get("retry", 0)]
                     if not eligible:
                         continue
-                    recovered = [name for name in eligible if health.get(name, {}).get("retry", 0)]
-                    model = (min(recovered, key=lambda name: health[name]["retry"]) if recovered
-                             else random.choices(eligible, weights=[
-                                 (health.get(name, {}).get("successes", 0)+1) /
-                                 (health.get(name, {}).get("failures", 0)+health.get(name, {}).get("successes", 0)+2)
-                                 for name in eligible], k=1)[0])
+                    model = min(eligible, key=lambda name: (
+                        health.get(name, {}).get("attempts", 0), name))
+                    state = health.setdefault(model, {})
+                    state["attempts"] = state.get("attempts", 0) + 1
                 else:
                     model = models[self.consult_cursor % len(models)]
                 progress({"phase": "active", "endpoint": endpoint, "model": model})
@@ -1148,12 +1151,14 @@ def gemini_free_generate(settings, payload, *, should_stop=lambda: False, transp
                 raise
 
 
-def gemini_migration_review(settings, *, should_stop=lambda: False, transport=None):
+def gemini_migration_review(settings, *, should_stop=lambda: False, transport=None,
+                            model_order=None, on_model=lambda model: None):
     """Use the configured Gemini key only for a fixed synthetic migration question."""
     data, model = gemini_free_generate(settings,
                 {"contents": [{"parts": [{"text": CONSULT_TASKS["rust_review"]}]}],
                  "generationConfig": {"maxOutputTokens": 1024, "temperature": 0}},
-                should_stop=should_stop, transport=transport, timeout=30, prefer_lite=True)
+                should_stop=should_stop, transport=transport, timeout=30, prefer_lite=model_order is None,
+                model_order=model_order, on_model=on_model)
     if should_stop():
         raise DreamApiError("Paused")
     candidate = data["candidates"][0]

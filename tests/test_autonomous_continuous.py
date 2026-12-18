@@ -680,15 +680,20 @@ class RandomReviewerRotationTests(unittest.TestCase):
         self.assertEqual(set(MigrationSession._review_routes(health, "Free AI", 120)),
                          {"Free AI", "Gemini"})
 
-    def test_previous_reviewer_has_lower_weight(self):
-        from unittest.mock import patch
+    def test_all_available_review_routes_rotate_without_starvation(self):
         from blackchpok_ide.autonomous_migration import MigrationSession
-        with patch("blackchpok_ide.autonomous_migration.random.choices",
-                   side_effect=[["Gemini"], ["Free AI"]]) as pick:
-            self.assertEqual(MigrationSession._review_routes({}, "Free AI", 100),
-                             ["Gemini", "Free AI"])
-            weights = pick.call_args_list[0].kwargs["weights"]
-            self.assertLess(weights[0], weights[1])
+        routes = ("Gemini", "kilo", "blockrun", "grexlabs")
+        health = {}
+        previous = None
+        selected = []
+        for _ in range(8):
+            route = MigrationSession._review_routes(health, previous, 100, routes)[0]
+            state = health.setdefault(route, {})
+            state["attempts"] = state.get("attempts", 0) + 1
+            selected.append(route)
+            previous = route
+        self.assertEqual(set(selected[:4]), set(routes))
+        self.assertEqual(set(selected[4:]), set(routes))
 
 
 class StartupDiscoveryTests(unittest.TestCase):

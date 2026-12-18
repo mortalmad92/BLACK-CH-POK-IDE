@@ -9,7 +9,7 @@ import unicodedata
 
 from .migration_telemetry import safe_label, response_fields
 
-ROUTES = ("local", "Gemini", "kilo", "blockrun", "grexlabs", "Free AI review", "Gemini review", "discovery")
+ROUTES = ("local", "Gemini", "kilo", "blockrun", "grexlabs", "Free AI review", "Gemini review", "kilo review", "blockrun review", "grexlabs review", "discovery")
 PHASES = frozenset({
     "request_started", "model_selected", "catalog_received", "response_received",
     "probe_pass", "probe_unexpected", "probe_failed", "request_failed", "busy",

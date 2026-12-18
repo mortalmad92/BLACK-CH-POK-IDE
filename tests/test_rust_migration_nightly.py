@@ -1139,3 +1139,26 @@ class MigrationContextTests(unittest.TestCase):
             self.assertIn("metadata=compiled", nightly.migration_evidence(item, root))
             (root / "module.rs.txt").write_text("fn g() {}", encoding="utf8")
             self.assertIsNone(nightly.migration_evidence(item, root))
+
+    def test_pinned_rag_fallback_without_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            sources = {"a.py": "def f(): return useful()\n",
+                       "b.py": "def useful(): return 2\n",
+                       "wallet.py": "def useful(): return 3\n"}
+            context = nightly.MigrationContext(sources, root)
+            text, stats = context.collect({"path": "a.py"}, sources["a.py"])
+            self.assertIn("Pinned RAG passage b.py:", text)
+            self.assertNotIn("wallet", text)
+            self.assertEqual(stats["context_rag_hits"], 1)
+
+    def test_memory_uses_current_worker_evidence_without_waiting_for_dream(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            row = ("Rust migration evidence v1 a.py source=" + "a"*64 + " rust=" + "b"*64
+                   + " metadata=failed functional=unknown codes=E0308")
+            nightly.atomic_json(root / "migration-evidence.json", [row])
+            context = nightly.MigrationContext({"a.py": "def f(): return 1"}, root, root)
+            text, stats = context.collect({"path": "a.py"}, "def f(): return 1")
+            self.assertIn("E0308", text)
+            self.assertEqual(stats["context_memory_hits"], 1)
