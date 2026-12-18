@@ -131,3 +131,6 @@ diagnostic_report.log
 .cursor/
 /rust/staging/
 /rust/native_menu/target/
+
+# Private native workspace state, preimages and staging files
+.chpok-native-*

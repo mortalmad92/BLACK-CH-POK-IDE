@@ -14,6 +14,9 @@ const MAX_FILE: usize = 512 * 1024;
 const MAX_ENTRIES: usize = 512;
 const MAX_SCAN: usize = 8192;
 const MAX_MATCHES: usize = 400;
+const MAX_TABS: usize = 32;
+const MAX_SESSION: usize = 128 * 1024;
+const SESSION_NAME: &str = ".chpok-native-session";
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
 fn invalid(message: &'static str) -> io::Error {
@@ -242,27 +245,207 @@ impl Drop for Staged {
     }
 }
 
+struct Tab {
+    buffer: Buffer,
+    draft: String,
+    query: String,
+    backup: Option<PathBuf>,
+    id: u64,
+}
+impl Tab {
+    fn new(buffer: Buffer) -> Self {
+        Self { draft: buffer.text.clone(), buffer, query: String::new(), backup: None,
+               id: NONCE.fetch_add(1, Ordering::Relaxed) }
+    }
+    fn dirty(&self) -> bool { self.draft != self.buffer.text }
+}
+
+#[derive(Default)]
+struct Tabs { items: Vec<Tab>, active: usize }
+impl Tabs {
+    fn current(&self) -> Option<&Tab> { self.items.get(self.active) }
+    fn current_mut(&mut self) -> Option<&mut Tab> { self.items.get_mut(self.active) }
+    fn dirty(&self) -> bool { self.items.iter().any(Tab::dirty) }
+    fn select_path(&mut self, path: &Path) -> bool {
+        if let Some(i) = self.items.iter().position(|t| t.buffer.path == path) {
+            self.active = i; true
+        } else { false }
+    }
+    fn insert(&mut self, buffer: Buffer) {
+        if self.select_path(&buffer.path) || self.items.len() >= MAX_TABS { return; }
+        self.items.push(Tab::new(buffer));
+        self.active = self.items.len()-1;
+    }
+    fn remove(&mut self, index: usize) {
+        if index >= self.items.len() { return; }
+        self.items.remove(index);
+        if self.active > index { self.active -= 1; }
+        self.active = self.active.min(self.items.len().saturating_sub(1));
+    }
+    fn apply_saved(&mut self, saved: Saved) {
+        if let Some(tab) = self.items.iter_mut().find(|t| t.buffer.path == saved.buffer.path) {
+            tab.draft.clone_from(&saved.buffer.text);
+            tab.buffer = saved.buffer;
+            tab.backup = saved.backup;
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Session { paths: Vec<PathBuf>, active: usize, uk: bool, theme: String }
+impl Session {
+    fn encode(&self) -> io::Result<Vec<u8>> {
+        if self.paths.len() > MAX_TABS || self.active >= self.paths.len().max(1) {
+            return Err(invalid("Session bounds"));
+        }
+        let theme = match self.theme.as_str() {
+            "dark" => 0, "light" => 1, "black" => 2, _ => return Err(invalid("Session theme")),
+        };
+        let mut bytes = b"BCSESSION1\0".to_vec();
+        bytes.extend_from_slice(&[self.uk as u8, theme, self.active as u8, self.paths.len() as u8]);
+        let mut seen = std::collections::BTreeSet::new();
+        for path in &self.paths {
+            let name = path.to_str().ok_or_else(|| invalid("Non-Unicode session path"))?;
+            if !session_path(path) || !seen.insert(path) || name.len() > 4096 {
+                return Err(invalid("Invalid session path"));
+            }
+            bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            bytes.extend_from_slice(name.as_bytes());
+        }
+        if bytes.len() > MAX_SESSION { return Err(invalid("Session size")); }
+        Ok(bytes)
+    }
+    fn decode(raw: &[u8]) -> io::Result<Self> {
+        if raw.len() > MAX_SESSION { return Err(invalid("Session size")); }
+        let mut r = super::Reader(raw);
+        let parsed = (|| -> Result<Self, &'static str> {
+            if r.take(11)? != b"BCSESSION1\0" { return Err("Session version"); }
+            let uk = match r.byte()? { 0 => false, 1 => true, _ => return Err("Session language") };
+            let theme = match r.byte()? { 0 => "dark", 1 => "light", 2 => "black", _ => return Err("Session theme") };
+            let active = r.byte()? as usize;
+            let count = r.byte()? as usize;
+            if count > MAX_TABS || active >= count.max(1) { return Err("Session bounds"); }
+            let mut paths = Vec::new();
+            for _ in 0..count {
+                let path = PathBuf::from(r.text()?);
+                if !session_path(&path) || paths.contains(&path) { return Err("Session path"); }
+                paths.push(path);
+            }
+            if !r.0.is_empty() { return Err("Trailing session data"); }
+            Ok(Self { paths, active, uk, theme: theme.into() })
+        })();
+        parsed.map_err(invalid)
+    }
+}
+
+fn session_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && path.components().all(|c|
+        matches!(c, Component::Normal(name) if !private_entry(name)
+            && !name.to_string_lossy().contains('\0')))
+}
+
+impl Workspace {
+    fn session_file(&self) -> io::Result<PathBuf> {
+        self.checked(Path::new(""))?;
+        Ok(self.root.join(SESSION_NAME))
+    }
+    fn read_session_bytes(&self) -> io::Result<Option<Vec<u8>>> {
+        let path = self.session_file()?;
+        let before = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if !regular(&before) || before.len() > MAX_SESSION as u64 {
+            return Err(invalid("Invalid session file"));
+        }
+        let f = File::open(&path)?;
+        let opened = f.metadata()?;
+        if !regular(&opened) || !same_revision(&before, &opened) {
+            return Err(invalid("Session changed"));
+        }
+        let mut bytes = Vec::new();
+        (&f).take(MAX_SESSION as u64+1).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_SESSION || bytes.len() as u64 != opened.len()
+            || !same_revision(&opened, &f.metadata()?)
+            || !same_revision(&opened, &fs::symlink_metadata(self.session_file()?)?) {
+            return Err(invalid("Session changed"));
+        }
+        Ok(Some(bytes))
+    }
+    fn save_session(&self, session: &Session) -> io::Result<()> {
+        let bytes = session.encode()?;
+        let destination = self.session_file()?;
+        let previous = self.read_session_bytes()?;
+        // Refuse to overwrite a foreign or corrupted file.
+        if let Some(raw) = &previous { Session::decode(raw)?; }
+        let mut stage = Staged::create(&self.root, "session")?;
+        stage.file.as_mut().unwrap().write_all(&bytes)?;
+        stage.file.as_ref().unwrap().sync_all()?;
+        stage.close_file();
+        if self.read_session_bytes()? != previous { return Err(invalid("Session changed")); }
+        if previous.is_none() {
+            fs::hard_link(&stage.path, &destination)?;
+            fs::remove_file(&stage.path)?;
+        } else {
+            fs::rename(&stage.path, &destination)?;
+        }
+        stage.keep = true;
+        #[cfg(unix)]
+        File::open(&self.root)?.sync_all()?;
+        if self.read_session_bytes()?.as_deref() != Some(bytes.as_slice()) {
+            return Err(invalid("Session verification failed"));
+        }
+        Ok(())
+    }
+    fn restore_session(&self) -> io::Result<(Session, Vec<Buffer>, usize)> {
+        let raw = self.read_session_bytes()?.ok_or_else(|| invalid("No saved session"))?;
+        let session = Session::decode(&raw)?;
+        let mut buffers = Vec::new();
+        let mut missing = 0;
+        for path in &session.paths {
+            match self.open(path) {
+                Ok(buffer) => buffers.push(buffer),
+                Err(_) => missing += 1,
+            }
+        }
+        Ok((session, buffers, missing))
+    }
+}
+
+// Exact common prefix/suffix; the middle is a changed range, not a minimal diff.
+fn changed_range<'a>(old: &'a str, new: &'a str) -> (usize, Vec<&'a str>, Vec<&'a str>) {
+    let a: Vec<_> = old.split_inclusive('\n').collect();
+    let b: Vec<_> = new.split_inclusive('\n').collect();
+    let prefix = a.iter().zip(&b).take_while(|(x,y)| x == y).count();
+    let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev())
+        .take_while(|(x,y)| x == y).count();
+    (prefix+1, a[prefix..a.len()-suffix].to_vec(), b[prefix..b.len()-suffix].to_vec())
+}
+
 enum Reply {
     List(PathBuf, Listing),
     Open(Buffer),
     Save(Saved),
+    SessionSaved,
+    Restored(Session, Vec<Buffer>, usize),
 }
+
+#[derive(Clone, Copy)]
+enum Discard { Current, Tab(usize), Exit }
 
 struct NativeApp {
     workspace: Workspace,
     folder: PathBuf,
     entries: Vec<Entry>,
     limited: bool,
-    buffer: Option<Buffer>,
-    draft: String,
+    tabs: Tabs,
     pending: Option<Receiver<io::Result<Reply>>>,
     status: String,
-    backup: Option<PathBuf>,
-    query: String,
     uk: bool,
     theme: String,
-    discard: bool,
-    close_after_discard: bool,
+    discard: Option<Discard>,
+    show_diff: bool,
     smoke: bool,
     smoke_frames: usize,
     smoke_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -273,9 +456,9 @@ impl NativeApp {
            smoke_ok: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         let mut app = Self {
             workspace, folder: PathBuf::new(), entries: Vec::new(), limited: false,
-            buffer: None, draft: String::new(), pending: None, status: String::new(),
-            backup: None, query: String::new(), uk: false, theme: "dark".into(),
-            discard: false, close_after_discard: false, smoke, smoke_frames: 0, smoke_ok,
+            tabs: Tabs::default(), pending: None, status: String::new(),
+            uk: false, theme: "dark".into(),
+            discard: None, show_diff: false, smoke, smoke_frames: 0, smoke_ok,
         };
         app.paint(ctx);
         if smoke { app.open(PathBuf::from("smoke.txt"), ctx); }
@@ -293,7 +476,7 @@ impl NativeApp {
     }
 
     fn dirty(&self) -> bool {
-        self.buffer.as_ref().is_some_and(|b| b.text != self.draft)
+        self.tabs.dirty()
     }
 
     fn start(&mut self, ctx: &egui::Context,
@@ -315,19 +498,40 @@ impl NativeApp {
     }
 
     fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
-        if self.dirty() { return; }
+        if self.tabs.select_path(&path) { return; }
+        if self.tabs.items.len() >= MAX_TABS {
+            self.status = self.tr("Tab limit reached", "Досягнуто ліміту вкладок").into();
+            return;
+        }
         self.start(ctx, move |w| Ok(Reply::Open(w.open(&path)?)));
     }
 
     fn save(&mut self, ctx: &egui::Context) {
-        if !self.dirty() { return; }
-        if let Some(buffer) = self.buffer.clone() {
-            let text = self.draft.clone();
+        if let Some(tab) = self.tabs.current().filter(|t| t.dirty()) {
+            let buffer = tab.buffer.clone();
+            let text = tab.draft.clone();
             self.start(ctx, move |w| Ok(Reply::Save(w.save(&buffer, text)?)));
         }
     }
 
-    fn poll(&mut self) {
+    fn save_session(&mut self, ctx: &egui::Context) {
+        if self.dirty() { return; }
+        let session = Session {
+            paths: self.tabs.items.iter().map(|t| t.buffer.path.clone()).collect(),
+            active: self.tabs.active, uk: self.uk, theme: self.theme.clone(),
+        };
+        self.start(ctx, move |w| { w.save_session(&session)?; Ok(Reply::SessionSaved) });
+    }
+
+    fn restore_session(&mut self, ctx: &egui::Context) {
+        if self.dirty() { return; }
+        self.start(ctx, |w| {
+            let (session, buffers, missing) = w.restore_session()?;
+            Ok(Reply::Restored(session, buffers, missing))
+        });
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.pending else { return; };
         let result = match rx.try_recv() {
             Ok(value) => value,
@@ -341,34 +545,45 @@ impl NativeApp {
                 self.entries = listing.entries;
                 self.limited = listing.limited;
             }
-            Ok(Reply::Open(buffer)) => {
-                self.draft.clone_from(&buffer.text);
-                self.buffer = Some(buffer);
-                self.backup = None;
-                self.query.clear();
-            }
+            Ok(Reply::Open(buffer)) => self.tabs.insert(buffer),
             Ok(Reply::Save(saved)) => {
-                self.draft.clone_from(&saved.buffer.text);
-                self.buffer = Some(saved.buffer);
-                self.backup = saved.backup;
+                self.tabs.apply_saved(saved);
                 self.status = self.tr("Saved and verified", "Збережено й перевірено").into();
+            }
+            Ok(Reply::SessionSaved) => {
+                self.status = self.tr("Session saved (paths only)", "Сеанс збережено (лише шляхи)").into();
+            }
+            Ok(Reply::Restored(session, buffers, missing)) => {
+                self.tabs = Tabs::default();
+                for buffer in buffers { self.tabs.insert(buffer); }
+                if let Some(path) = session.paths.get(session.active) { self.tabs.select_path(path); }
+                self.uk = session.uk;
+                self.theme = session.theme;
+                self.paint(ctx);
+                self.status = format!("{}: {} · {}: {missing}",
+                    self.tr("Restored tabs", "Відновлені вкладки"), self.tabs.items.len(),
+                    self.tr("Unavailable", "Недоступні"));
             }
             Err(error) => self.status = format!("{}: {error}", self.tr("Operation refused", "Операцію відхилено")),
         }
     }
 
     fn draw(&mut self, ctx: &egui::Context) {
-        self.poll();
+        self.poll(ctx);
         let uk = self.uk;
         let tr = |en: &'static str, ua: &'static str| if uk { ua } else { en };
         let busy = self.pending.is_some();
         let dirty = self.dirty();
+        let active_dirty = self.tabs.current().is_some_and(Tab::dirty);
+        let locked = busy || self.discard.is_some();
         if ctx.input(|i| i.viewport().close_requested()) && (busy || dirty) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if !busy { self.discard = true; self.close_after_discard = true; }
+            if !busy { self.discard = Some(Discard::Exit); }
         }
         let mut save = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         let mut refresh = false;
+        let mut save_session = false;
+        let mut restore_session = false;
         egui::TopBottomPanel::top("native-workspace-header").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 super::emblem(ui, 32., 1.);
@@ -387,11 +602,13 @@ impl NativeApp {
                         }
                     });
                 if old != self.theme { self.paint(ctx); }
-                save |= ui.add_enabled(dirty && !busy, egui::Button::new(tr("Save", "Зберегти"))).clicked();
-                if ui.add_enabled(dirty && !busy, egui::Button::new(tr("Discard changes", "Відкинути зміни"))).clicked() {
-                    self.discard = true;
-                    self.close_after_discard = false;
+                save |= ui.add_enabled(active_dirty && !locked, egui::Button::new(tr("Save", "Зберегти"))).clicked();
+                if ui.add_enabled(active_dirty && !locked, egui::Button::new(tr("Discard changes", "Відкинути зміни"))).clicked() {
+                    self.discard = Some(Discard::Current);
                 }
+                save_session = ui.add_enabled(!dirty && !locked, egui::Button::new(tr("Save session", "Зберегти сеанс"))).clicked();
+                restore_session = ui.add_enabled(!dirty && !locked, egui::Button::new(tr("Restore session", "Відновити сеанс"))).clicked();
+                ui.toggle_value(&mut self.show_diff, tr("Changes", "Зміни"));
                 if busy { ui.spinner(); }
                 ui.weak(tr("Local Rust · no Python", "Локальний Rust · без Python"));
             });
@@ -399,10 +616,10 @@ impl NativeApp {
         egui::TopBottomPanel::bottom("native-workspace-status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(&self.status);
-                if let Some(path) = &self.backup {
+                if let Some(path) = self.tabs.current().and_then(|t| t.backup.as_ref()) {
                     ui.weak(format!("{}: {}", tr("Backup", "Резервна копія"), path.display()));
                 }
-                if dirty { ui.label(tr("Unsaved", "Незбережено")); }
+                if dirty { ui.label(format!("{}: {}", tr("Unsaved tabs", "Незбережені вкладки"), self.tabs.items.iter().filter(|t| t.dirty()).count())); }
             });
         });
         let mut folder = None;
@@ -412,37 +629,52 @@ impl NativeApp {
             ui.label(self.workspace.root.display().to_string());
             ui.label(self.folder.display().to_string());
             ui.horizontal(|ui| {
-                if ui.add_enabled(!busy && !self.folder.as_os_str().is_empty(), egui::Button::new("↑")).clicked() {
+                if ui.add_enabled(!locked && !self.folder.as_os_str().is_empty(), egui::Button::new("↑")).clicked() {
                     folder = Some(self.folder.parent().unwrap_or(Path::new("")).to_owned());
                 }
-                refresh = ui.add_enabled(!busy, egui::Button::new(tr("Refresh","Оновити"))).clicked();
+                refresh = ui.add_enabled(!locked, egui::Button::new(tr("Refresh","Оновити"))).clicked();
             });
             if self.limited { ui.weak(tr("Listing limited to 512 entries", "Список обмежено 512 записами")); }
-            if dirty { ui.weak(tr("Save or discard before opening another file.", "Збережіть або відкиньте зміни перед відкриттям іншого файла.")); }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for entry in &self.entries {
                     let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
                     let label = format!("{} {name}", if entry.directory { "▸" } else { "  " });
-                    if ui.add_enabled(!busy && (entry.directory || !dirty), egui::Button::new(label)).clicked() {
+                    if ui.add_enabled(!locked, egui::Button::new(label)).clicked() {
                         if entry.directory { folder = Some(entry.path.clone()); }
                         else { file = Some(entry.path.clone()); }
                     }
                 }
             });
         });
+        let mut select = None;
+        let mut close = None;
         egui::CentralPanel::default().show(ctx, |ui| {
-            if let Some(buffer) = &self.buffer {
-                ui.heading(buffer.path.display().to_string());
+            egui::ScrollArea::horizontal().id_salt("native-tabs").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, tab) in self.tabs.items.iter().enumerate() {
+                        let name = tab.buffer.path.file_name().unwrap_or_default().to_string_lossy();
+                        if ui.add_enabled(!locked, egui::Button::new(format!("{}{}", name, if tab.dirty() {" *"} else {""}))
+                            .selected(i == self.tabs.active)).on_hover_text(tab.buffer.path.display().to_string()).clicked() {
+                            select = Some(i);
+                        }
+                        if ui.add_enabled(!locked, egui::Button::new("×")).clicked() { close = Some(i); }
+                    }
+                });
+            });
+            ui.separator();
+            let show_diff = self.show_diff;
+            if let Some(tab) = self.tabs.current_mut() {
+                ui.heading(tab.buffer.path.display().to_string());
                 ui.horizontal(|ui| {
                     ui.label(tr("Find in file", "Пошук у файлі"));
-                    ui.add(egui::TextEdit::singleline(&mut self.query).char_limit(256));
-                    ui.weak(format!("{} B", self.draft.len()));
+                    ui.add(egui::TextEdit::singleline(&mut tab.query).char_limit(256));
+                    ui.weak(format!("{} B", tab.draft.len()));
                 });
-                if !self.query.is_empty() {
+                if !tab.query.is_empty() {
                     egui::ScrollArea::vertical().id_salt("native-find").max_height(120.).show(ui, |ui| {
                         let mut count = 0;
-                        for (i, line) in self.draft.lines().enumerate() {
-                            if line.contains(&self.query) {
+                        for (i, line) in tab.draft.lines().enumerate() {
+                            if line.contains(&tab.query) {
                                 count += 1;
                                 if count > MAX_MATCHES { ui.weak(tr("More matches", "Є інші збіги")); break; }
                                 ui.monospace(format!("{}: {}", i+1, line.chars().take(180).collect::<String>()));
@@ -451,9 +683,23 @@ impl NativeApp {
                         if count == 0 { ui.weak(tr("No matches", "Немає збігів")); }
                     });
                 }
-                egui::ScrollArea::both().id_salt("native-editor").show(ui, |ui| {
-                    ui.add_enabled(!busy, egui::TextEdit::multiline(&mut self.draft)
-                        .code_editor().id_salt(&buffer.path).char_limit(MAX_FILE).desired_width(f32::INFINITY)
+                if show_diff && tab.dirty() {
+                    let (line, removed, added) = changed_range(&tab.buffer.text, &tab.draft);
+                    ui.label(format!("{} {line} · -{} / +{}", tr("Changed range from line", "Змінений діапазон від рядка"), removed.len(), added.len()));
+                    ui.weak(tr("Range counts, not minimal diff", "Розмір діапазону, не мінімальний diff"));
+                    egui::ScrollArea::vertical().id_salt(("native-diff", tab.id)).max_height(180.).show(ui, |ui| {
+                        for text in removed.iter().take(100) {
+                            ui.colored_label(egui::Color32::from_rgb(225,95,95), format!("- {}", text.chars().take(240).collect::<String>()));
+                        }
+                        for text in added.iter().take(100) {
+                            ui.colored_label(egui::Color32::from_rgb(45,170,105), format!("+ {}", text.chars().take(240).collect::<String>()));
+                        }
+                        if removed.len() > 100 || added.len() > 100 { ui.weak(tr("Preview truncated", "Перегляд скорочено")); }
+                    });
+                }
+                egui::ScrollArea::both().id_salt(("native-editor", tab.id)).show(ui, |ui| {
+                    ui.add_enabled(!locked, egui::TextEdit::multiline(&mut tab.draft)
+                        .code_editor().id_salt(tab.id).char_limit(MAX_FILE).desired_width(f32::INFINITY)
                         .desired_rows(26).layouter(&mut super::highlight));
                 });
             } else {
@@ -468,30 +714,50 @@ impl NativeApp {
                 });
             }
         });
-        if !busy {
+        if !locked && self.discard.is_none() {
             if save { self.save(ctx); }
+            else if save_session { self.save_session(ctx); }
+            else if restore_session { self.restore_session(ctx); }
+            else if let Some(i) = close {
+                if self.tabs.items[i].dirty() { self.discard = Some(Discard::Tab(i)); }
+                else { self.tabs.remove(i); }
+            }
+            else if let Some(i) = select { self.tabs.active = i; }
             else if let Some(path) = file { self.open(path, ctx); }
             else if let Some(path) = folder { self.list(path, ctx); }
             else if refresh { self.list(self.folder.clone(), ctx); }
         }
-        if self.discard {
+        if self.discard.is_some() {
             let mut discard = false;
             let mut cancel = false;
             egui::Window::new(tr("Discard unsaved changes?", "Відкинути незбережені зміни?"))
                 .collapsible(false).show(ctx, |ui| {
+                    if matches!(self.discard, Some(Discard::Exit)) {
+                        ui.label(tr("All unsaved tabs will be discarded.", "Усі незбережені вкладки буде відкинуто."));
+                    }
                     discard = ui.button(tr("Discard", "Відкинути")).clicked();
                     cancel = ui.button(tr("Keep editing", "Продовжити")).clicked();
                 });
             if discard {
-                if let Some(buffer) = &self.buffer { self.draft.clone_from(&buffer.text); }
-                if self.close_after_discard { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+                match self.discard.take() {
+                    Some(Discard::Current) => if let Some(tab) = self.tabs.current_mut() {
+                        tab.draft.clone_from(&tab.buffer.text);
+                        tab.id = NONCE.fetch_add(1, Ordering::Relaxed);
+                    },
+                    Some(Discard::Tab(i)) => self.tabs.remove(i),
+                    Some(Discard::Exit) => {
+                        self.tabs = Tabs::default();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    None => {}
+                }
             }
-            if discard || cancel { self.discard = false; self.close_after_discard = false; }
+            if cancel { self.discard = None; }
         }
         if self.smoke && self.pending.is_none() {
             self.smoke_frames += 1;
             if self.smoke_frames >= 3 {
-                self.smoke_ok.store(self.buffer.as_ref().is_some_and(|b| b.text == "native smoke\n"),
+                self.smoke_ok.store(self.tabs.current().is_some_and(|t| t.buffer.text == "native smoke\n"),
                                     Ordering::Release);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else { ctx.request_repaint(); }
@@ -567,6 +833,70 @@ mod tests {
         }
         assert!(w.open(&f.0.join("binary")).is_err());
         assert_eq!(w.list(Path::new("")).unwrap().entries.len(), 2);
+    }
+
+    #[test]
+    fn tabs_keep_independent_drafts_and_route_save_by_path() {
+        let f = Fixture::new();
+        fs::write(f.0.join("a"), "a\n").unwrap();
+        fs::write(f.0.join("b"), "b\n").unwrap();
+        let w = Workspace::new(&f.0).unwrap();
+        let mut tabs = Tabs::default();
+        tabs.insert(w.open(Path::new("a")).unwrap());
+        tabs.current_mut().unwrap().draft.push_str("edited\n");
+        tabs.insert(w.open(Path::new("b")).unwrap());
+        tabs.current_mut().unwrap().draft.push_str("second\n");
+        assert!(tabs.dirty());
+        tabs.select_path(Path::new("a"));
+        let t = tabs.current().unwrap();
+        assert_eq!(t.draft, "a\nedited\n");
+        let saved = w.save(&t.buffer, t.draft.clone()).unwrap();
+        tabs.select_path(Path::new("b"));
+        tabs.apply_saved(saved);
+        assert_eq!(tabs.current().unwrap().draft, "b\nsecond\n");
+        assert!(tabs.current().unwrap().dirty());
+        assert!(!tabs.items[0].dirty());
+        tabs.insert(w.open(Path::new("b")).unwrap());
+        assert_eq!(tabs.items.len(), 2);
+        assert_eq!(tabs.current().unwrap().draft, "b\nsecond\n");
+        tabs.remove(0);
+        assert_eq!(tabs.active, 0);
+    }
+
+    #[test]
+    fn session_roundtrip_and_missing_files_and_foreign_data() {
+        let f = Fixture::new();
+        fs::write(f.0.join("a.rs"), "private source").unwrap();
+        fs::write(f.0.join("b.rs"), "second").unwrap();
+        let w = Workspace::new(&f.0).unwrap();
+        let state = Session { paths: vec!["a.rs".into(), "b.rs".into()], active: 1,
+                              uk: true, theme: "black".into() };
+        w.save_session(&state).unwrap();
+        let raw = fs::read(f.0.join(SESSION_NAME)).unwrap();
+        assert!(!raw.windows(14).any(|b| b == b"private source"));
+        assert_eq!(Session::decode(&raw).unwrap(), state);
+        for n in 0..raw.len() { assert!(Session::decode(&raw[..n]).is_err()); }
+        let mut bad = state.clone();
+        bad.paths[0] = "../outside".into();
+        assert!(bad.encode().is_err());
+        fs::remove_file(f.0.join("b.rs")).unwrap();
+        let (restored, buffers, missing) = w.restore_session().unwrap();
+        assert_eq!(restored, state);
+        assert_eq!(buffers.len(), 1);
+        assert_eq!(missing, 1);
+        w.save_session(&state).unwrap();
+        fs::write(f.0.join(SESSION_NAME), "foreign").unwrap();
+        assert!(w.save_session(&state).is_err());
+        assert_eq!(fs::read_to_string(f.0.join(SESSION_NAME)).unwrap(), "foreign");
+    }
+
+    #[test]
+    fn changed_range_handles_insert_delete_and_final_newline() {
+        assert_eq!(changed_range("a\nb\nc\n", "a\nx\nc\n"), (2, vec!["b\n"], vec!["x\n"]));
+        assert_eq!(changed_range("a\n", "a\nb"), (2, vec![], vec!["b"]));
+        assert_eq!(changed_range("a\n", "a"), (1, vec!["a\n"], vec!["a"]));
+        assert_eq!(changed_range("a\nb", "a\n"), (2, vec!["b"], vec![]));
+        assert_eq!(changed_range("same", "same"), (2, vec![], vec![]));
     }
 
     #[cfg(unix)]

@@ -36,6 +36,22 @@ candidate. Default is English. No legacy data format migration is claimed.
 CI adds a real Linux display smoke for this standalone mode, plus Rust
 filesystem tests on all three OS targets. No new dependencies or lock changes.
 
+### Standalone editor: tabs and explicit session restore
+
+Up to 32 tabs retain separate drafts, search terms, editor identities and
+save receipts. Switching tabs does not discard unsaved text. Closing a dirty
+tab or exiting with any dirty tab requires explicit discard confirmation.
+Save and Restore session are explicit, only available when all tabs are
+clean. The workspace-local .chpok-native-session stores relative paths,
+active tab, language and theme, never draft contents. It refuses corrupted
+or foreign files rather than overwriting them. Restoring reopens current
+disk revisions and reports missing/unreadable files. No automatic crash
+recovery of unsaved drafts is claimed. Do not publish session or backup
+files; exclude .chpok-native-* in any workspace's version control.
+The Changes toggle shows a bounded red/green changed range against the
+last opened/saved revision. It is not a minimal diff or agent operation
+history. Full IDE-08 live edit parity remains outstanding.
+
 ## Python to Rust coverage
 
 The initial order follows the Python activity rail, file pane, conversation and editor. Drag a heading onto another panel to swap them or right-click its grip to choose a destination. Drag splitters and the composer handle to resize. Toolbar icons restore hidden panels. Layout restores the default arrangement. Panel order, visibility and dimensions are stored in the existing profile. Tab order lasts for the session. The UA and EN flags use the host language preference.
