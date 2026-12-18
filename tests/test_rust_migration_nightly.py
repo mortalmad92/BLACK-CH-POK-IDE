@@ -1603,3 +1603,23 @@ class LockedDependencyCheckTests(unittest.TestCase):
             self.assertIsNotNone(nightly.external_transpiler_candidate(source, float("inf"), cache=cache))
             convert.assert_called_once()
             self.assertEqual(compiler.call_count, 2)
+
+
+class NativeExpressionFastPathTests(unittest.TestCase):
+    def test_native_candidate_requires_independent_receipt_and_parity(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        source = "def f(x: int, y: int) -> int:\n    return x * 2 - y"
+        def compile_fixture(code, *, stop):
+            return {"state": "compiled", "sha256": hashlib.sha256(code.encode()).hexdigest(),
+                    "compiler": "1.85.1", "target": "linux-container"}
+        with patch.object(sandbox, "compile_rust_snapshot", side_effect=compile_fixture) as compiler:
+            result = nightly.native_expression_candidate(source, float("inf"))
+            self.assertIsNotNone(result)
+            self.assertEqual(result[0], "native-ast")
+            self.assertEqual(nightly.bounded_expression_comparison(source, result[1])["state"], "passed")
+            self.assertIsNone(nightly.native_expression_candidate("def f(x: int) -> int: return x // 2", float("inf")))
+            self.assertIsNone(nightly.native_expression_candidate("def f(x): return x+1", float("inf")))
+            self.assertEqual(compiler.call_count, 1)
+        with patch.object(sandbox, "compile_rust_snapshot", return_value={"state": "blocked"}):
+            self.assertIsNone(nightly.native_expression_candidate(source, float("inf")))

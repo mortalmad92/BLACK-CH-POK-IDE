@@ -167,7 +167,7 @@ def audit_staged_outputs(report, staging):
               "artifact_missing": 0, "artifact_files": 0, "artifact_bytes": 0,
               "quality_locked": 0, "quality_functional_passed": 0,
               "quality_functional_failed": 0, "quality_not_covered": 0,
-              "quality_conflicts": 0}
+              "quality_conflicts": 0, "verified_cargo_checked": 0, "verified_transpiled": 0}
     def verify(path, expected):
         if (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)
                 or not path.is_relative_to(staging)
@@ -211,6 +211,24 @@ def audit_staged_outputs(report, staging):
                 valid = False
             if valid:
                 counts["verified_drafts"] += 1
+                if (item.get("producer") in ("native-ast", "py2many", "depyler")
+                        and receipt.get("sha256") == digest and receipt.get("state") == "compiled"):
+                    counts["verified_transpiled"] += 1
+                cargo = item.get("cargo_receipt", {})
+                if (isinstance(cargo, dict) and cargo.get("state") == "compiled"
+                        and cargo.get("target") == "linux-cargo-container"
+                        and cargo.get("compiler") == "1.85.1" and cargo.get("sha256") == digest
+                        and re.fullmatch(r"[a-f0-9]{64}", str(cargo.get("profile", "")))
+                        and re.fullmatch(r"sha256:[a-f0-9]{64}", str(cargo.get("image", "")))):
+                    try:
+                        cargo_path = folder / "cargo-receipt.json"
+                        if cargo_path.resolve() == cargo_path and cargo_path.is_file():
+                            with cargo_path.open("rb") as stream:
+                                persisted = json.loads(stream.read(16385))
+                            if persisted == cargo:
+                                counts["verified_cargo_checked"] += 1
+                    except (OSError, ValueError, TypeError, RecursionError):
+                        pass
                 if item.get("quality_locked"):
                     try:
                         lock_path = folder / "quality-lock.json"

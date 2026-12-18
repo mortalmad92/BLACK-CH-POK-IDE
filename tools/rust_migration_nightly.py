@@ -1057,6 +1057,24 @@ def migration_crate_hints(source):
     return [name + " -> " + CRATE_HINTS[name] for name in sorted(names & CRATE_HINTS.keys())]
 
 
+def native_expression_candidate(source, deadline):
+    from .rust_migration_engine import generate_expression_candidate
+    from blackchpok_ide.guardian_sandbox import compile_rust_snapshot
+    if stopped() or time.monotonic() >= deadline:
+        return None
+    body = generate_expression_candidate(source)
+    if body is None:
+        return None
+    code, findings, reviewer = draft_review(source, body)
+    if findings or bounded_expression_comparison(source, code)["state"] != "passed":
+        return None
+    stop = lambda: stopped() or time.monotonic() >= deadline
+    receipt = compile_rust_snapshot(code, stop=stop)
+    if exact_metadata_receipt(receipt, code) and receipt["state"] == "compiled" and not stop():
+        return "native-ast", code, reviewer, receipt
+    return None
+
+
 def external_transpiler_candidate(source, deadline, *, cache=None):
     """Fast path only for fresh, independently covered pure-function modules."""
     from blackchpok_ide.guardian_sandbox import (
@@ -1178,7 +1196,9 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
         if (len(parts) == 1 and not path.exists() and "compiler_feedback" not in item
                 and not item.get("functional_feedback")
                 and not any(part_dir.iterdir()) and part.get("ai_status") is None):
-            candidate = external_transpiler_candidate(snippet, deadline, cache=folder / "transpiler-cache.json")
+            candidate = native_expression_candidate(snippet, deadline)
+            if candidate is None:
+                candidate = external_transpiler_candidate(snippet, deadline, cache=folder / "transpiler-cache.json")
             if candidate is not None:
                 engine, code, reviewer, receipt = candidate
                 write_verified_rust(part_dir / "ai-draft.rs.txt", code)

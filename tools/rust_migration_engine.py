@@ -142,6 +142,55 @@ def generate(raw, names):
     return source, manifest
 
 
+def generate_expression_candidate(source):
+    """Emit a narrow typed expression candidate without invoking Python or AI.
+
+    This is not a general translator. The caller independently checks bounded
+    arithmetic parity and rustc metadata before accepting even a draft.
+    """
+    if not isinstance(source, str) or len(source) > 4096:
+        return None
+    try:
+        tree = ast.parse(source)
+        nodes = tree.body[1:] if ast.get_docstring(tree) is not None else tree.body
+        if len(nodes) != 1 or not isinstance(nodes[0], ast.FunctionDef):
+            return None
+        fn = nodes[0]
+        args = fn.args
+        body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+        if (fn.decorator_list or args.posonlyargs or args.kwonlyargs or args.vararg
+                or args.kwarg or args.defaults or len(args.args) > 3
+                or len(body) != 1 or not isinstance(body[0], ast.Return)
+                or not isinstance(fn.returns, ast.Name) or fn.returns.id != "int"
+                or any(not isinstance(a.annotation, ast.Name) or a.annotation.id != "int"
+                       for a in args.args)):
+            return None
+        names = {a.arg for a in args.args}
+        if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+                   for name in names | {fn.name}):
+            return None
+        expr = body[0].value
+        if expr is None:
+            return None
+        children = list(ast.walk(expr))
+        if len(children) > 64:
+            return None
+        for child in children:
+            if isinstance(child, ast.Name):
+                if child.id not in names:
+                    return None
+            elif isinstance(child, ast.Constant):
+                if type(child.value) is not int or abs(child.value) > 2**31:
+                    return None
+            elif not isinstance(child, (ast.Load, ast.BinOp, ast.UnaryOp, ast.Add,
+                                        ast.Sub, ast.Mult, ast.USub)):
+                return None
+        params = ", ".join(a.arg + ": i64" for a in args.args)
+        return "pub fn " + fn.name + "(" + params + ") -> i64 { " + ast.unparse(expr) + " }"
+    except (SyntaxError, ValueError, RecursionError, TypeError):
+        return None
+
+
 def formula_prompt(root):
     """Pin the actual Python oracles; never send unrelated source to inference."""
     import hashlib

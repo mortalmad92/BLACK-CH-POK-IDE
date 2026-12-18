@@ -61,7 +61,7 @@ _DEBUG_NUMBERS = ("attempt", "chars", "seconds", "eligible_models", "candidates"
                   "quality_samples", "gpu_layers", "context", "health_streak", "health_retry_seconds")
 _DEBUG_COUNTS = ("total", "done", "drafts", "ai_compiled", "ai_compile_failed", "ai_compile_blocked",
                  "integrated_modules", "compiled", "failed", "sweep_round", "point_repairs",
-                 "context_rag_hits", "context_memory_hits", "context_dependency_hits")
+                 "context_rag_hits", "context_memory_hits", "context_dependency_hits", "verified_cargo_checked", "verified_transpiled")
 _DEBUG_FINDINGS = frozenset({"stub", "unsafe", "platform", "panic", "missing"})
 
 
