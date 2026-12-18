@@ -2216,6 +2216,27 @@ def _run_pass(args, rev, deadline):
     return 0 if report["state"] in ("finished", "completed_with_errors", "time_budget_reached", "interrupted") else 1
 
 
+def load_migration_guardian():
+    """Read explicit per-user Windows approvals only in the migration worker."""
+    prefix = "BLACKCHPOK_GUARDIAN_"
+    keys = ("DOCKER", "IMAGE", "APPROVED", "RUST")
+    if sys.platform != "win32" or any(prefix + key in os.environ for key in keys):
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\BlackChpokIDE\RustMigration") as key:
+            values = {name: winreg.QueryValueEx(key, name)[0] for name in keys}
+    except OSError:
+        return False
+    if (not all(type(value) is str for value in values.values())
+            or values["APPROVED"] != "1" or values["RUST"] != "1"
+            or not re.fullmatch("sha256:[a-f0-9]{64}", values["IMAGE"])
+            or not Path(values["DOCKER"]).is_absolute()):
+        return False
+    os.environ.update({prefix + name: value for name, value in values.items()})
+    return True
+
+
 def resolve_model(requested):
     from blackchpok_ide.native.manager import ModelManager
     manager = ModelManager()
@@ -2283,6 +2304,8 @@ def main(argv=None):
     _STOP_FILE = args.stop_file.resolve() if args.stop_file else None
     _HEARTBEAT_FILE = args.heartbeat_file.resolve() if args.heartbeat_file else None
     os.chdir(ROOT)
+    if args.continuous and load_migration_guardian():
+        print("[Migration] Guardian Rust: using operator-pinned Windows configuration", flush=True)
     if args.rust_point_edit:
         from blackchpok_ide.point_edit import enable_local_rust_candidate, runtime_backend
         try:

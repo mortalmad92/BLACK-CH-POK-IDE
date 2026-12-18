@@ -10,6 +10,24 @@ from tools import rust_migration_nightly as nightly
 
 
 class NightlyMigrationTests(unittest.TestCase):
+    def test_guardian_worker_requires_full_pin_and_respects_environment(self):
+        from unittest.mock import MagicMock
+        registry = MagicMock()
+        values = dict(DOCKER=str(Path("docker.exe").resolve()), IMAGE="latest",
+                      RUST="1", APPROVED="1")
+        registry.QueryValueEx.side_effect = lambda key, name: (values[name], 1)
+        with patch.dict(nightly.sys.modules, winreg=registry), patch.object(nightly.sys, "platform", "win32"), patch.dict(nightly.os.environ, {}, clear=True):
+            self.assertFalse(nightly.load_migration_guardian())
+            values["IMAGE"] = "sha256:" + "a"*64
+            values["RUST"] = "0"
+            self.assertFalse(nightly.load_migration_guardian())
+            values["RUST"] = "1"
+            nightly.os.environ["BLACKCHPOK_GUARDIAN_APPROVED"] = "0"
+            self.assertFalse(nightly.load_migration_guardian())
+            del nightly.os.environ["BLACKCHPOK_GUARDIAN_APPROVED"]
+            self.assertTrue(nightly.load_migration_guardian())
+            self.assertEqual(nightly.os.environ["BLACKCHPOK_GUARDIAN_IMAGE"], values["IMAGE"])
+
     def test_review_repairs_without_forwarding_external_instructions(self):
         from blackchpok_ide.autonomous_migration import review_order
         with self.assertRaises(ValueError):
