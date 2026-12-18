@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T01:38:12Z",
-  "last_code_sha": "30f090f527dc734afffcc1c734523bcbf6855094",
+  "updated_at": "2026-12-18T01:41:00Z",
+  "last_code_sha": "a988bd62907a153b476aa35e8fe7ec88d4767f9e",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5364,6 +5364,29 @@
       "summary": "30f090f shows processed queue percentage, current function, compiled candidates, drafts and failures. 29 targeted tests passed. Windows Tk panel visibility tested and standalone widget observed against live 67e18d8 report. Full integrated session after restart and CI pending. No migration credit.",
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/30f090f527dc734afffcc1c734523bcbf6855094"
+    },
+    {
+      "id": "rust-png-frame-a988bd6",
+      "kind": "implementation",
+      "subject_sha": "a988bd62907a153b476aa35e8fe7ec88d4767f9e",
+      "subject_tree_sha": "8d85e9e03aadff2af85e6d4dfd09eefe8fa32c15",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows RTX 3060, Rust 1.85.1, DLL SHA256 70e43d1a93ecb56aa4e12d958e913d15c6acb326d9015f0ae14d4c1b6861a8f3",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T01:41:00Z",
+      "summary": "a988bd6 integrates bounded RGB/RGBA frame reconstruction in rust/png_filter.rs through multiscale.read_png. Windows IDE startup image 7/7, Point Edit 6/6, Rust 11 and Python 39 passed. All 16 docs/ui-redesign PNGs matched the prior row adapter. Workspace overview and two tiles identical across Python, prior row and new frame paths. Public read_png median ms (2 warmups, 11 samples) for first three files: 31.901/28.594, 4.433/2.805, 9.570/7.052. Local observation only. No CI/platform acceptance or migration credit.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a988bd62907a153b476aa35e8fe7ec88d4767f9e"
     }
   ],
   "requirements": [
@@ -7320,7 +7343,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify integrated queue indicator on next full IDE start. Monitor 67e18d8 queue drain, idle wake and soak. Updated generator applies on next worker start. Keep clamp staged pending measured need and complete acceptance. Reconcile moved main.",
+      "next_action": "Verify frame ABI on other platforms, exact CI and resource measurements. IDE reopened with frame ABI after prior staging session stopped at five drafts. Verify progress on next user-enabled migration. Reconcile moved main.",
       "blocker": "Exact GitHub CI unavailable at check. Full desktop soak and cross-platform acceptance pending. Drafts remain inert and review-only.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
@@ -7353,7 +7376,8 @@
         "autonomous-rust-24h-75882d4",
         "rust-unattended-43ffd09",
         "rust-layout-7762d33",
-        "rust-progress-30f090f"
+        "rust-progress-30f090f",
+        "rust-png-frame-a988bd6"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7745,7 +7769,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "30f090f527dc734afffcc1c734523bcbf6855094",
+    "expected_ref": "a988bd62907a153b476aa35e8fe7ec88d4767f9e",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

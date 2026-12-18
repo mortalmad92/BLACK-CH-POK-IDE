@@ -205,6 +205,8 @@ Write phase: branch creation/switch, explicit file changes with expected revisio
 
 ### 3.0.3. Universal autonomous runtime 24/7 (owner requirement 2026-12-17)
 
+a988bd6 integrates bounded RGB/RGBA frame reconstruction in rust/png_filter.rs through multiscale.read_png. Windows IDE startup image 7/7, Point Edit 6/6, Rust 11 and Python 39 passed. All 16 docs/ui-redesign PNGs matched the prior row adapter. Workspace overview and two tiles identical across Python, prior row and new frame paths. Public read_png median ms (2 warmups, 11 samples) for first three files: 31.901/28.594, 4.433/2.805, 9.570/7.052. Local observation only. No CI/platform acceptance or migration credit.
+
 30f090f shows processed queue percentage, current function, compiled candidates, drafts and failures. 29 targeted tests passed. Windows Tk panel visibility tested and standalone widget observed against live 67e18d8 report. Full integrated session after restart and CI pending. No migration credit.
 
 Windows 7762d33 launcher repair. Visible IDE Point Edit Rust smoke 6/6. Menu started local 14B staging on 67e18d8 with a saved draft. Separate 7762d33 deterministic pass compiled layout.clamp only (completed_with_errors), matching Python for 512 i64 cases. 23 targeted tests passed. No new activation or credit. Soak and CI pending.
