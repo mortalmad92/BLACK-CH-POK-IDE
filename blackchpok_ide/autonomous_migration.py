@@ -122,7 +122,12 @@ class MigrationSession:
 
     def _review(self):
         def cancelled():
-            return self._stop.is_set() or not self.active or not self.online()
+            if self._stop.is_set() or not self.active:
+                return True
+            try:
+                return not self.online()
+            except Exception:
+                return True  # Cloud gate fails closed; local work is independent.
 
         lock = getattr(self.memory, "_dream_api_lock", None)
         pool = getattr(self.memory, "_dream_api_pool", None)
@@ -187,8 +192,12 @@ class MigrationSession:
                 self.mesh_file.touch(exist_ok=True)
             else:
                 self.mesh_file.unlink(missing_ok=True)
-        except (OSError, RuntimeError):
-            pass
+        except Exception:
+            # A broken settings callback must not leave an old online grant.
+            try:
+                self.mesh_file.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def request_stop(self):
         self._stop.set()
@@ -198,6 +207,46 @@ class MigrationSession:
         except OSError:
             # Stopping heartbeat still makes the worker terminate cooperatively.
             self.status = "stop requested; waiting for heartbeat expiry"
+
+    def _poll_telemetry(self):
+        """Observability failures must not interrupt worker ownership."""
+        try:
+            self.monitor.poll()
+            self.model_activity = self.monitor.snapshot()
+        except Exception as exc:
+            self.status = "running; telemetry temporarily unavailable (" + type(exc).__name__ + ")"
+        try:
+            with self.heartbeat_file.with_suffix(".progress.json").open(encoding="utf8") as stream:
+                data = json.loads(stream.read(4096))
+            if (type(data) is dict and type(data.get("total")) is int
+                    and type(data.get("done")) is int
+                    and 0 <= data["done"] <= data["total"]
+                    and all(type(data.get(k)) is int and data[k] >= 0
+                            for k in ("compiled", "drafts", "failed"))):
+                self.progress = data
+        except Exception:
+            # Keep the last good progress snapshot during atomic replacement.
+            pass
+
+    def _wait_worker(self, child):
+        """Retain the model lease and child handle until actual process exit."""
+        while True:
+            try:
+                return child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            except OSError:
+                # An uncertain wait is not evidence of exit. No replacement
+                # worker may start while this process is still unconfirmed.
+                self.status = "worker exit unconfirmed; retaining model reservation"
+                time.sleep(1)
+            if not self._stop.is_set():
+                try:
+                    self.heartbeat_file.touch(exist_ok=True)
+                    self._refresh_mesh_gate()
+                except Exception:
+                    self.status = "heartbeat unavailable; waiting for worker exit"
+            self._poll_telemetry()
 
     def _run(self):
         reserved = False
@@ -220,26 +269,8 @@ class MigrationSession:
                         child = subprocess.Popen(command, cwd=self.checkout, stdin=subprocess.DEVNULL,
                                                  stdout=log, stderr=subprocess.STDOUT,
                                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                        while True:
-                            try:
-                                code = child.wait(timeout=5)
-                                break
-                            except subprocess.TimeoutExpired:
-                                self.monitor.poll()
-                                self.model_activity = self.monitor.snapshot()
-                                try:
-                                    with self.heartbeat_file.with_suffix(".progress.json").open(encoding="utf8") as stream:
-                                        self.progress = json.loads(stream.read(4096))
-                                except (OSError, ValueError):
-                                    self.progress = None
-                                if not self._stop.is_set():
-                                    try:
-                                        self.heartbeat_file.touch(exist_ok=True)
-                                        self._refresh_mesh_gate()
-                                    except OSError:
-                                        self.status = "heartbeat unavailable; waiting for worker exit"
-                    self.monitor.poll()
-                    self.model_activity = self.monitor.snapshot()
+                        code = self._wait_worker(child)
+                    self._poll_telemetry()
                     if not self._stop.is_set():
                         self.status = f"worker exited ({code}); retrying in 30s"
                 except Exception as exc:

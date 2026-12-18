@@ -419,3 +419,53 @@ class SavedRustDraftTests(unittest.TestCase):
                 self.assertTrue(nightly.restore_reviewed_module(
                     item, root, "def f(): return 1", float("inf")))
                 compile_check.assert_called_once()
+
+
+class AutonomousFaultIsolationTests(unittest.TestCase):
+    def test_peer_dispatch_exception_preserves_local_candidate(self):
+        local = Mock()
+        local.draft.return_value = ("fn f() -> i32 { 1 }", "stop")
+        item = {"path": "fixture.py", "function": "f"}
+        with tempfile.TemporaryDirectory() as tmp:
+            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+                float("inf"), lambda: None, peer_factory=Mock(side_effect=RuntimeError()))
+        self.assertEqual(item["ai_status"], "review_only")
+        local.draft.assert_called_once()
+
+    def test_peer_collection_exception_preserves_local_candidate(self):
+        local = Mock()
+        local.draft.return_value = ("fn f() -> i32 { 1 }", "stop")
+        item = {"path": "fixture.py", "function": "f"}
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "blackchpok_ide.migration_mesh.receive_peers", side_effect=RuntimeError()):
+            nightly.draft_with_retry(local, item, Path(tmp), "def f(): return 1",
+                float("inf"), lambda: None, ticket=object())
+        self.assertEqual(item["ai_status"], "review_only")
+        local.draft.assert_called_once()
+
+    def test_checkpoint_retries_transient_sharing_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.json"
+            target.write_text('{"old": true}', encoding="utf8")
+            replace = nightly.os.replace
+            calls = []
+            def flaky(src, dest):
+                calls.append(src)
+                if len(calls) == 1:
+                    raise PermissionError("sharing violation")
+                replace(src, dest)
+            with patch.object(nightly.os, "replace", side_effect=flaky), patch.object(nightly.time, "sleep"):
+                nightly.atomic_json(target, {"new": True})
+            self.assertEqual(json.loads(target.read_text()), {"new": True})
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(list(Path(tmp).iterdir()), [target])
+
+    def test_checkpoint_failure_preserves_committed_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.json"
+            target.write_text('{"old": true}', encoding="utf8")
+            with patch.object(nightly.os, "replace", side_effect=PermissionError()), patch.object(nightly.time, "sleep"):
+                with self.assertRaises(PermissionError):
+                    nightly.atomic_json(target, {"new": True})
+            self.assertEqual(json.loads(target.read_text()), {"old": True})
+            self.assertEqual(list(Path(tmp).iterdir()), [target])

@@ -283,3 +283,43 @@ class AutonomousContinuousTests(unittest.TestCase):
         mesh._refresh_routes(lambda: False)
         self.assertEqual(mesh.routes, ("Gemini", "kilo", "blockrun"))
         self.assertNotIn("unknown/free-api", mesh.rows)
+
+
+class MigrationSupervisorRecoveryTests(unittest.TestCase):
+    def test_telemetry_failure_does_not_abandon_live_child(self):
+        import subprocess
+        from unittest.mock import patch
+        from blackchpok_ide.autonomous_migration import MigrationSession
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"LOCALAPPDATA": tmp}):
+            runtime = Mock()
+            session = MigrationSession(Path(tmp), "local", runtime)
+            child = Mock()
+            child.wait.side_effect = [subprocess.TimeoutExpired("worker", 5), 0]
+            session.monitor.poll = Mock(side_effect=RuntimeError("bad telemetry"))
+            self.assertEqual(session._wait_worker(child), 0)
+            self.assertEqual(child.wait.call_count, 2)
+            self.assertTrue(session.heartbeat_file.is_file())
+            runtime.release_external_model.assert_not_called()
+
+    def test_stop_does_not_renew_worker_heartbeat(self):
+        import subprocess
+        from unittest.mock import patch
+        from blackchpok_ide.autonomous_migration import MigrationSession
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"LOCALAPPDATA": tmp}):
+            session = MigrationSession(Path(tmp), "local", Mock())
+            session.request_stop()
+            child = Mock()
+            child.wait.side_effect = [subprocess.TimeoutExpired("worker", 5), 0]
+            self.assertEqual(session._wait_worker(child), 0)
+            self.assertFalse(session.heartbeat_file.exists())
+
+    def test_progress_retained_during_malformed_snapshot(self):
+        from unittest.mock import patch
+        from blackchpok_ide.autonomous_migration import MigrationSession
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"LOCALAPPDATA": tmp}):
+            session = MigrationSession(Path(tmp), "local", Mock())
+            old = {"total": 10, "done": 2, "compiled": 1, "drafts": 1, "failed": 1}
+            session.progress = old
+            session.heartbeat_file.with_suffix(".progress.json").write_text("{}", encoding="utf8")
+            session._poll_telemetry()
+            self.assertEqual(session.progress, old)
