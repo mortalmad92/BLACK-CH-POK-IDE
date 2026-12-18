@@ -476,6 +476,22 @@ class SavedRustDraftTests(unittest.TestCase):
             self.assertEqual(file.read_text(encoding="utf8"), "changed")
             compile_check.assert_not_called()
 
+    def test_failed_receipt_is_refreshed_after_approved_image_change(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            item = self._stage(root)
+            item["compile_receipt"] = {"state": "failed", "compiler": "1.85.1",
+                "target": "linux-container", "image": "sha256:" + "a"*64,
+                "sha256": hashlib.sha256(b"fn f() -> i32 { 1 }").hexdigest()}
+            with patch.object(sandbox, "_RUST_APPROVED", True), \
+                 patch.object(sandbox, "_CONFIG", ("docker", "sha256:"+"b"*64, "1")), \
+                 patch.object(nightly, "check_module_metadata") as compile_check:
+                self.assertTrue(nightly.restore_reviewed_module(
+                    item, root, "def f(): return 1", float("inf")))
+                compile_check.assert_called_once()
+
     def test_existing_receipt_only_reused_for_exact_candidate(self):
         import hashlib
         with tempfile.TemporaryDirectory() as tmp:
@@ -1510,6 +1526,35 @@ class FocusedCompilerRepairTests(unittest.TestCase):
         self.assertEqual(rust_machine_suggestions([[dict(groups[0][0], start=1)]], source), [])
         diag["children"][0]["spans"].append(dict(span, suggestion_applicability="MaybeIncorrect"))
         self.assertEqual(machine_suggestions(diag, "candidate.rs", source), [])
+
+    def test_primary_location_parser_preserves_only_candidate_positions(self):
+        from tools.guardian_sandbox.guardian_harness import collect_primary_locations
+        span = {"file_name": "candidate.rs", "is_primary": True, "line_start": 3, "column_start": 8}
+        locations = []
+        collect_primary_locations({"level": "error", "code": {"code": "E0308"},
+            "spans": [span, dict(span, file_name="dependency.rs"), dict(span, is_primary=False)]},
+            "candidate.rs", locations)
+        self.assertEqual(locations, [{"code": "E0308", "line": 3, "column": 8}])
+
+    def test_machine_trial_combines_independent_groups(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        old = "fn f() -> i64 { 1i64 }"
+        fixed = "fn f() -> i32 { 1i32 }"
+        image = "sha256:" + "c"*64
+        starts = [old.index("i64"), old.rindex("i64")]
+        receipt = {"state": "failed", "sha256": hashlib.sha256(old.encode()).hexdigest(),
+                   "compiler": "1.85.1", "image": image, "target": "linux-container",
+                   "suggestions": [[{"start": pos, "end": pos+3, "replacement": "i32"}] for pos in starts]}
+        success = dict(receipt, state="compiled", sha256=hashlib.sha256(fixed.encode()).hexdigest())
+        with patch.object(sandbox, "_CONFIG", ("docker", image, "1")), \
+                patch.object(sandbox, "cargo_profile", return_value=None), \
+                patch.object(sandbox, "compile_rust_snapshot", return_value=success) as compiler:
+            result = nightly.compiler_machine_trial({"compile_receipt": receipt},
+                "def f(): return 1", ["def f(): return 1"], [old], float("inf"))
+            self.assertEqual(result[0], [fixed])
+            compiler.assert_called_once()
+            self.assertEqual(compiler.call_args.args[0], fixed)
 
     def test_machine_repair_never_edits_part_separator(self):
         self.assertEqual(nightly.machine_repair_parts(["é", "abc"],

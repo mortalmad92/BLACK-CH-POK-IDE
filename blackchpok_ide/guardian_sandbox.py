@@ -838,6 +838,8 @@ def check_cargo_snapshot(source, *, stop=None):
             return dict(receipt, reason="invalid-sandbox-receipt")
         verified = dict(receipt, state=data["state"], codes=data["codes"], compiler="1.85.1",
                         reason="cargo-"+data["state"])
+        if "locations" in data:
+            verified["locations"] = rust_diagnostic_locations(data["locations"])
         if verified["state"] == "failed" and "suggestions" in data:
             verified["suggestions"] = rust_machine_suggestions(data["suggestions"], raw)
         if verified["state"] == "failed" and verified["codes"]:

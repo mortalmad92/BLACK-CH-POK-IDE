@@ -100,6 +100,25 @@ def machine_suggestions(diagnostic, path, source):
     return result
 
 
+def collect_primary_locations(diagnostic, path, locations):
+    """Typed local primary spans, shared by std-only and dependency checks."""
+    if diagnostic.get("level") != "error":
+        return
+    code = (diagnostic.get("code") or {}).get("code")
+    typed = isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code)
+    for span in diagnostic.get("spans", []):
+        if len(locations) >= 16:
+            break
+        if (not isinstance(span, dict) or span.get("is_primary") is not True
+                or span.get("file_name") != str(path)):
+            continue
+        line_no, column = span.get("line_start"), span.get("column_start")
+        if (type(line_no) is int and 1 <= line_no <= 65536
+                and type(column) is int and 1 <= column <= 65536):
+            entry = {"code": code if typed else "syntax", "line": line_no, "column": column}
+            if entry not in locations:
+                locations.append(entry)
+
 def run_rust_metadata(data):
     """Fixed dependency-free compiler invocation; no linking or execution."""
     import hashlib
@@ -146,18 +165,7 @@ def run_rust_metadata(data):
                             for group in machine_suggestions(diagnostic, path, source):
                                 if group not in receipt["suggestions"] and len(receipt["suggestions"]) < 4:
                                     receipt["suggestions"].append(group)
-                        for span in diagnostic.get("spans", []):
-                            if len(receipt["locations"]) >= 16:
-                                break
-                            if (not isinstance(span, dict) or span.get("is_primary") is not True
-                                    or span.get("file_name") != str(path)):
-                                continue
-                            line_no, column = span.get("line_start"), span.get("column_start")
-                            if (type(line_no) is int and 1 <= line_no <= 65536
-                                    and type(column) is int and 1 <= column <= 65536):
-                                entry = {"code": code if typed else "syntax", "line": line_no, "column": column}
-                                if entry not in receipt["locations"]:
-                                    receipt["locations"].append(entry)
+                        collect_primary_locations(diagnostic, path, receipt["locations"])
                     except (ValueError, TypeError, AttributeError):
                         pass
                 receipt["codes"] = sorted(codes)[:32]
@@ -334,6 +342,7 @@ def run_precompiled_cargo(source, pin, directory, receipt):
                 code = (row.get("code") or {}).get("code")
                 if row.get("level") == "error" and isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code):
                     codes.add(code)
+                collect_primary_locations(row, candidate, receipt.setdefault("locations", []))
                 groups = receipt.setdefault("suggestions", [])
                 if len(groups) < 4:
                     for group in machine_suggestions(row, candidate, source):
