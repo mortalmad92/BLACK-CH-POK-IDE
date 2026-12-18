@@ -193,6 +193,7 @@ _python_append_text = append_text
 _python_apply_changes = apply_changes
 _rust_candidate = None
 _pyo3_module = None
+_hybrid_pyo3 = False
 _local_development_digest = None
 
 
@@ -360,13 +361,31 @@ def enable_configured_pyo3():
     pin = os.environ.get("BLACKCHPOK_PYO3_SHA256", "")
     if not path and not pin:
         return False
+    policy = os.environ.get("BLACKCHPOK_PYO3_POLICY", "native")
+    if policy not in ("native", "hybrid"):
+        raise ValueError("Invalid PyO3 execution policy")
     enable_pyo3_candidate(path, pin.lower())
+    global _hybrid_pyo3
+    _hybrid_pyo3 = policy == "hybrid"
     return True
 
 
 def native_binding():
     return "pyo3" if _pyo3_module is not None and _rust_candidate is not None else (
         "ctypes" if _rust_candidate is not None else "python")
+
+
+def operation_backend(operation):
+    """Explicit conservative hybrid profile, based on measured workloads."""
+    binding = native_binding()
+    if binding == "pyo3" and _hybrid_pyo3 and operation in (
+            "append_text", "exact_changes", "apply_changes"):
+        return "python"
+    return binding
+
+
+def native_policy():
+    return "hybrid" if native_binding() == "pyo3" and _hybrid_pyo3 else native_binding()
 
 
 def enable_local_rust_candidate(expected_sha256):
@@ -480,7 +499,7 @@ def line_change(base, start, end, new_string):
 
 def exact_changes(base, old_string, new_string, *, replace_all=False):
     candidate = _rust_candidate
-    if candidate is None:
+    if candidate is None or operation_backend("exact_changes") == "python":
         return _python_exact_changes(base, old_string, new_string, replace_all=replace_all)
     text_bytes(base)
     old, new = _replacement(old_string), _replacement(new_string)
@@ -512,7 +531,7 @@ def exact_changes(base, old_string, new_string, *, replace_all=False):
 
 def append_text(base, value):
     candidate = _rust_candidate
-    if candidate is None:
+    if candidate is None or operation_backend("append_text") == "python":
         return _python_append_text(base, value)
     text_bytes(base)
     raw = _replacement(value)
@@ -532,7 +551,7 @@ def append_text(base, value):
 
 def apply_changes(base, changes):
     candidate = _rust_candidate
-    if candidate is None:
+    if candidate is None or operation_backend("apply_changes") == "python":
         return _python_apply_changes(base, changes)
     text_bytes(base)
     if not changes or len(changes) > 256:

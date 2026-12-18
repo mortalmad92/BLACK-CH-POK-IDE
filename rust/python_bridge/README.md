@@ -87,3 +87,18 @@ is retained in a fresh temporary report directory and the extension is
 removed after the child exits. No installation into Python, no persistent
 environment changes, no automatic IDE or migration activation. If the artifact
 expires or implementation changes, the pin must be refreshed from verified CI.
+
+
+## Explicit hybrid developer session
+
+run_rust_migration.bat --pyo3 selects the hash-pinned Windows candidate
+already tested by the owner. It checks native build inputs and runs both
+the native and hybrid 7,489-case oracles in a separate process before
+launching the IDE. --pyo3 --overnight is the supervised staging variant.
+The session uses native line span/line change, Python append/exact search/
+apply, based on the owner's measured workload (not a universal speed claim).
+The original full-native mode remains available for benchmarking. The
+extension is temporary and no wheel or environment is installed persistently.
+Preflight failure uses the existing ctypes launcher; IDE failure is not
+silently retried. A verified native backend is still required for overnight
+migration. PyO3 does not activate the ctypes-only image/formula accelerators.

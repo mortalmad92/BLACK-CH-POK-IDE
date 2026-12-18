@@ -3,6 +3,8 @@ setlocal enableextensions disabledelayedexpansion
 cd /d "%~dp0" || exit /b 1
 set "PY=%~dp0.venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=python.exe"
+if /i "%~1"=="--pyo3" goto :pyo3
+:ctypes
 set "FORMULAS="
 set "OVERNIGHT="
 if /i "%~1"=="--overnight" set "OVERNIGHT=--overnight-migration"
@@ -24,4 +26,19 @@ cargo +1.85.1 build --locked --offline --release %FORMULAS%
 if errorlevel 1 exit /b 1
 echo [Migration] Launch IDE with explicitly hashed local native artifact
 powershell.exe -NoLogo -NoProfile -Command "$ErrorActionPreference='Stop'; $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes('.\target\release\blackchpok_point_edit.dll'))).Replace('-','').ToLowerInvariant(); & '.\run_ide.bat' --rust-point-edit $hash %OVERNIGHT%; exit $LASTEXITCODE"
+exit /b %ERRORLEVEL%
+
+
+:pyo3
+if not "%~3"=="" exit /b 2
+if not "%~2"=="" if /i not "%~2"=="--overnight" exit /b 2
+if /i "%~2"=="--overnight" goto :pyo3_overnight
+"%PY%" -X utf8 -c "import runpy; raise SystemExit(runpy.run_path('tests/test_point_edit.py')['launch_windows_pyo3_session']())"
+if "%ERRORLEVEL%"=="3" goto :ctypes
+exit /b %ERRORLEVEL%
+
+:pyo3_overnight
+"%PY%" -X utf8 -c "import runpy; raise SystemExit(runpy.run_path('tests/test_point_edit.py')['launch_windows_pyo3_session'](overnight=True))"
+if not "%ERRORLEVEL%"=="3" exit /b %ERRORLEVEL%
+call "%~f0" --overnight
 exit /b %ERRORLEVEL%

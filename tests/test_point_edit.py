@@ -453,6 +453,19 @@ def run_pyo3_adapter_checks(*, benchmark_path=None):
                 json.dump(report, stream, indent=2)
                 stream.write("\n")
             print(json.dumps({"binding": report["binding"], "comparisons": comparisons}, sort_keys=True))
+        # Verify the actual hybrid public entry points with the same native
+        # module and independent reference. Production selection is immutable.
+        from unittest.mock import patch
+        with patch.object(pe, "_hybrid_pyo3", True):
+            assert pe.native_policy() == "hybrid"
+            assert pe.operation_backend("line_change") == "pyo3"
+            assert pe.operation_backend("append_text") == "python"
+            assert pe.operation_backend("exact_changes") == "python"
+            assert pe.operation_backend("apply_changes") == "python"
+            write_rust_oracle(after)
+            if before.read_bytes() != after.read_bytes():
+                raise AssertionError("Hybrid public API oracle differs")
+            print("Hybrid Point Edit differential cases:", count)
 
 
 def compare_pyo3_benchmarks(baseline, native):
@@ -549,6 +562,56 @@ def extract_pinned_windows_candidate(archive, expected_sha256, directory):
     return target, pin
 
 
+def verify_candidate_native_source(root):
+    import subprocess
+    # The wheel must correspond to exact native code and build inputs.
+    # Python adapter revisions are separately tested by the full oracle.
+    subprocess.run(["git", "diff", "--quiet", WINDOWS_PYO3_CANDIDATE["revision"], "--",
+        "rust", "Cargo.toml", "Cargo.lock", ":(exclude)rust/python_bridge/README.md"],
+        cwd=root, check=True)
+
+
+def launch_windows_pyo3_session(*, overnight=False):
+    """Explicit developer launch, no installed wheel or permanent environment.
+
+    Return 3 only for preflight failure, allowing the batch to select its
+    existing ctypes path. Never launch a second IDE after a session failure.
+    """
+    import os
+    import platform
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    candidate = WINDOWS_PYO3_CANDIDATE
+    with tempfile.TemporaryDirectory(prefix="BlackChpok-PyO3-session-", ignore_cleanup_errors=True) as temp:
+        try:
+            if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64") or sys.version_info < (3, 12):
+                raise RuntimeError("Requires Windows x64 and Python 3.12+")
+            verify_candidate_native_source(root)
+            archive = subprocess.check_output(["gh", "api",
+                "repos/mortalmad92/BLACK-CH-POK-IDE/actions/artifacts/"
+                + str(candidate["artifact"]) + "/zip"], cwd=root, timeout=120)
+            extension, pin = extract_pinned_windows_candidate(archive, candidate["archive_sha256"], temp)
+            print("[Migration] Verified PyO3 candidate SHA-256:", pin, flush=True)
+            env = dict(os.environ, BLACKCHPOK_PYO3_POINT_EDIT=str(extension.resolve()),
+                       BLACKCHPOK_PYO3_SHA256=pin, BLACKCHPOK_PYO3_POLICY="native", PYTHONUTF8="1")
+            test_env = dict(env, BLACKCHPOK_NO_SAVE="1")
+            subprocess.run([sys.executable, "-c",
+                "import runpy; runpy.run_path('tests/test_point_edit.py')['run_pyo3_adapter_checks']()"],
+                cwd=root, env=test_env, check=True, timeout=120)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, KeyError):
+            print("[Migration] PyO3 preflight failed; existing ctypes launch remains available.", flush=True)
+            return 3
+        env["BLACKCHPOK_PYO3_POLICY"] = "hybrid"
+        command = [sys.executable, "-X", "utf8", str(root / "main.py")]
+        if overnight:
+            command.append("--overnight-migration")
+        print("[Migration] Launching verified PyO3 hybrid session.", flush=True)
+        return 0 if subprocess.run(command, cwd=root, env=env).returncode == 0 else 1
+
+
 def run_windows_pyo3_candidate():
     """Download a pinned CI artifact, run in a child, leave IDE unchanged."""
     import os
@@ -562,12 +625,7 @@ def run_windows_pyo3_candidate():
         raise RuntimeError("Requires Windows x64 and Python 3.12 or newer")
     root = Path(__file__).resolve().parents[1]
     candidate = WINDOWS_PYO3_CANDIDATE
-    # Test the exact native and Python implementation that produced the wheel.
-    # Test helper/README changes do not invalidate the binary.
-    subprocess.run(["git", "diff", "--quiet", candidate["revision"], "--",
-        "rust", "Cargo.toml", "Cargo.lock", "blackchpok_ide/point_edit.py",
-        "blackchpok_ide/bench.py", ":(exclude)rust/python_bridge/README.md"],
-        cwd=root, check=True)
+    verify_candidate_native_source(root)
     report_dir = Path(tempfile.mkdtemp(prefix="BlackChpok-PyO3-report-"))
     report = report_dir / "benchmark.json"
     with tempfile.TemporaryDirectory(prefix="BlackChpok-PyO3-wheel-") as temp:
@@ -578,7 +636,8 @@ def run_windows_pyo3_candidate():
         extension, pin = extract_pinned_windows_candidate(archive, candidate["archive_sha256"], temp)
         print("Verified native SHA-256:", pin, flush=True)
         env = dict(os.environ, BLACKCHPOK_PYO3_POINT_EDIT=str(extension.resolve()),
-                   BLACKCHPOK_PYO3_SHA256=pin, BLACKCHPOK_NO_SAVE="1", PYTHONUTF8="1")
+                   BLACKCHPOK_PYO3_SHA256=pin, BLACKCHPOK_PYO3_POLICY="native",
+                   BLACKCHPOK_NO_SAVE="1", PYTHONUTF8="1")
         subprocess.run([sys.executable, "-c",
             "import runpy,sys; runpy.run_path('tests/test_point_edit.py')['run_pyo3_adapter_checks'](benchmark_path=sys.argv[1])",
             str(report)], cwd=root, env=env, check=True)

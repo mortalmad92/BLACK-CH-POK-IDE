@@ -2780,10 +2780,10 @@ def main(argv=None):
             print("[Migration] Rust Point Edit unavailable; using Python adapter.", flush=True)
         print("[Migration] Point Edit backend: " + runtime_backend(), flush=True)
     else:
-        from blackchpok_ide.point_edit import enable_configured_pyo3
+        from blackchpok_ide.point_edit import enable_configured_pyo3, native_policy
         try:
             if enable_configured_pyo3():
-                print("[Migration] Point Edit backend: rust / pyo3", flush=True)
+                print("[Migration] Point Edit backend: rust / pyo3; policy=" + native_policy(), flush=True)
         except (OSError, ValueError, RuntimeError, AttributeError, ImportError):
             print("[Migration] PyO3 unavailable; using Python adapter.", flush=True)
     if not args.no_ai:

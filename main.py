@@ -291,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--overnight-migration", action="store_true",
                         help="Start supervised local GPU Rust staging after IDE startup")
     args = parser.parse_args(argv)
-    if args.overnight_migration and (not args.rust_point_edit or args.workspace):
+    if args.overnight_migration and args.workspace:
         parser.error("Overnight migration requires a trusted developer build without a workspace argument")
     if args.rust_point_edit is not None and (args.version or args.selftest or args.audit_tools is not None):
         parser.error("--rust-point-edit is only for a normal developer IDE session")
@@ -330,12 +330,17 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"Rust Point Edit activation failed: {exc}; restart without --rust-point-edit for Python")
 
     if args.rust_point_edit is None:
-        from blackchpok_ide.point_edit import enable_configured_pyo3
+        from blackchpok_ide.point_edit import enable_configured_pyo3, native_policy
         try:
             if enable_configured_pyo3():
-                print("Point Edit: Rust / PyO3 (active)", flush=True)
+                print("Point Edit: Rust / PyO3 (active), policy=" + native_policy(), flush=True)
         except (OSError, ValueError, RuntimeError, AttributeError, ImportError):
             print("Point Edit: PyO3 unavailable; using Python.", flush=True)
+
+    if args.overnight_migration:
+        from blackchpok_ide.point_edit import runtime_backend
+        if runtime_backend() != "rust":
+            parser.error("Overnight migration requires a successfully loaded trusted native developer build")
 
     try:
         from blackchpok_ide.cli_logger import setup_clean_terminal_logging, print_startup_banner

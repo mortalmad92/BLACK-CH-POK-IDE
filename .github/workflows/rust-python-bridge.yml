@@ -9,6 +9,8 @@ on:
       - Cargo.toml
       - blackchpok_ide/point_edit.py
       - blackchpok_ide/bench.py
+      - main.py
+      - run_rust_migration.bat
       - tests/test_point_edit.py
       - .github/workflows/rust-python-bridge.yml
   workflow_dispatch:
