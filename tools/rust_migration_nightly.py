@@ -992,8 +992,8 @@ class LocalDrafts:
             chars += len(piece)
             fragments += 1
             now = time.monotonic()
-            if not last_update or now - last_update >= 10:
-                event("local", "generation_progress", chars=chars, fragments=fragments,
+            if not last_update or now - last_update >= 1:
+                event("local", "generation_progress", chars=chars, fragments=fragments, sampled=time.time(),
                       seconds=round(now-started, 2))
                 sink = getattr(self, "progress_sink", None)
                 if sink is not None:

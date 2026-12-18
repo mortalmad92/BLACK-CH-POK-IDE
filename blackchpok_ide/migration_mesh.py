@@ -674,7 +674,9 @@ class CloudMigrationMesh:
                                 focus = ("Check boundary values and overflow.", "Check types and ownership.",
                                          "Check error propagation.", "Check imports and signatures.")
                                 role = int(hashlib.sha256((route + "/" + model).encode()).hexdigest()[:8], 16)
-                                code, actual = self._call(route, focus[role % len(focus)] + " " + prompt,
+                                from .migration_telemetry import observe_stream
+                                with observe_stream(event, route):
+                                    code, actual = self._call(route, focus[role % len(focus)] + " " + prompt,
                                                           stop, requested=model, catalog=catalog)
                                 if not stop():
                                     draft = {"provider": route, "model": actual, "code": code}

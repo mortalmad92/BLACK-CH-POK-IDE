@@ -12,6 +12,7 @@ from .migration_telemetry import safe_label, response_fields
 
 ROUTES = ("local", "Gemini", "kilo", "blockrun", "grexlabs", "Free AI review", "Gemini review", "kilo review", "blockrun review", "grexlabs review", "discovery")
 PHASES = frozenset({
+    "stream_speed", "review_speed",
     "request_started", "model_selected", "catalog_received", "response_received",
     "probe_pass", "probe_unexpected", "probe_failed", "request_failed", "busy",
     "loading", "loaded", "generation_started", "generation_progress",
@@ -61,6 +62,12 @@ def validated_inventory(value):
         if access == "pending" and "reason" in entry:
             result[name].update(reason=safe_label(entry["reason"]), catalog_ok=entry.get("catalog_ok") is True)
     return result
+
+
+def live_speeds(row, now):
+    """Rates are delivered characters per second, never token estimates."""
+    return [(model, rate) for model, rate, stamp in row.get("rates", {}).values()
+            if 0 <= now - stamp < 3]
 
 
 def model_groups(snapshot):
@@ -184,6 +191,32 @@ class MigrationMonitor:
         except (KeyError, ValueError, TypeError, OverflowError):
             return
         stamp = min(now, stamp)
+        if phase in ("stream_speed", "review_speed"):
+            request = data.get("request")
+            if type(request) is not str or not re.fullmatch("[0-9a-f]{32}", request):
+                return
+            rates = {k:v for k,v in row.get("rates", {}).items() if now-v[2] < 3}
+            rates.pop(request, None)
+            speed = number(data, "cps")
+            sampled = data.get("sampled")
+            if (not data.get("ended") and speed and type(sampled) in (int, float)
+                    and 0 <= now-sampled < 3 and len(rates) < 16):
+                rates[request] = (safe_label(data.get("model")), speed, sampled)
+            row["rates"] = rates
+            return
+        if route == "local" and phase == "generation_progress":
+            chars, seconds = number(data, "chars"), number(data, "seconds")
+            sampled = data.get("sampled", stamp)
+            previous = row.pop("sample", None)
+            row.pop("rates", None)
+            if chars and seconds is not None and type(sampled) in (int, float):
+                row["sample"] = (chars, seconds)
+                if previous and chars > previous[0] and 0.5 <= seconds-previous[1] <= 3:
+                    rate = (chars-previous[0])/(seconds-previous[1])
+                    row["rates"] = {"local": ("", rate, min(now, sampled))}
+        elif route == "local" and phase != "watchdog_wait":
+            row.pop("sample", None)
+            row.pop("rates", None)
         row["last_event"] = stamp
         if phase in ERROR_PHASES:
             row["awaiting_recovery"] = True

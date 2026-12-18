@@ -524,6 +524,11 @@ class MigrationSession:
                 routes = self._review_routes(health, previous, time.monotonic(),
                                              (*pool.review_providers, *(("Gemini",) if gemini_ready else ())))
                 def run_review(route):
+                    from .migration_telemetry import observe_stream
+                    with observe_stream(self._write_review_event, route, review=True):
+                        return request_review(route)
+
+                def request_review(route):
                     if cancelled():
                         raise RuntimeError("Review cancelled")
                     if route == "Gemini":
@@ -664,7 +669,7 @@ class MigrationSession:
         """Retain the model lease and child handle until actual process exit."""
         while True:
             try:
-                return child.wait(timeout=5)
+                return child.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 pass
             except OSError:

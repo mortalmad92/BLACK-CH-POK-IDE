@@ -9,8 +9,48 @@ import hashlib
 import json
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from . import secrets
+
+
+stream_observer = ContextVar("migration_stream_observer", default=None)
+
+
+@contextmanager
+def observe_stream(emit, provider, *, review=False):
+    """Opt in only the current inference request. Never log generated text."""
+    import uuid
+    def start(model):
+        request = uuid.uuid4().hex
+        phase = "review_speed" if review else "stream_speed"
+        seen = 0
+        previous = None
+        def sample(text):
+            nonlocal previous, seen
+            now = time.monotonic()
+            if text is None:
+                if previous is not None:
+                    emit(provider, phase, request=request, ended=True)
+                return
+            if not text:
+                return
+            if previous is None:
+                previous = now
+                return
+            seen += len(text)
+            elapsed = now - previous
+            if elapsed >= 1:
+                emit(provider, phase, request=request, model=safe_label(model),
+                     cps=round(seen/elapsed, 2), sampled=time.time())
+                previous, seen = now, 0
+        return sample
+    token = stream_observer.set(start)
+    try:
+        yield
+    finally:
+        stream_observer.reset(token)
 
 _PRIVATE = re.compile(r"AIza[0-9A-Za-z_-]{30,}|(?:ghp_|github_pat_|sk_live_|sk-proj-)[0-9A-Za-z_-]{12,}|"
                       r"-----BEGIN [A-Z ]*PRIVATE KEY-----|dpapi:v1:[A-Za-z0-9+/=]{16,}")

@@ -175,6 +175,7 @@ class MigrationModels(tk.Frame):
         self.rows = {}
         self.briefs = {}
         self.pulses = {}
+        self.speed_labels = {}
         self.timer = None
         self.bind("<Unmap>", self._pause)
         self.bind("<Map>", self._animate)
@@ -208,7 +209,25 @@ class MigrationModels(tk.Frame):
         radius = (2, 3, 4, 5, 4, 3)[int(time.monotonic()*6) % 6]
         for dot in self.pulses.values():
             dot.coords("pulse", 7-radius, 7-radius, 7+radius, 7+radius)
+        for label, row in self.speed_labels.values():
+            if row:
+                self._speed(label, row)
         self.timer = self.after(165, self._animate)
+
+    @staticmethod
+    def _speed(label, row):
+        from .migration_monitor import live_speeds
+        rates = live_speeds(row, time.time())
+        if not rates:
+            label.grid_remove()
+            return False
+        text = "\n".join((model + "  " if model and len(rates) > 1 else "") +
+                         i18n.tr("rust.live_speed", speed=f"{rate:.1f}") for model, rate in rates)
+        if label.cget("text") != text:
+            label.configure(text=text)
+        if not label.winfo_manager():
+            label.grid()
+        return True
 
     def _arrange(self, snapshot):
         from .migration_monitor import model_groups
@@ -221,6 +240,7 @@ class MigrationModels(tk.Frame):
             if route not in wanted:
                 self.briefs.pop(route, None)
                 self.pulses.pop(route, None)
+                self.speed_labels.pop(route, None)
                 self.rows.pop(route)[0].master.destroy()
         index = 1
         for group_no, group in enumerate(groups):
@@ -248,13 +268,18 @@ class MigrationModels(tk.Frame):
                                       anchor="w", justify="left", wraplength=max(100, self.winfo_width()-16))
                     brief = tk.Label(box, bg=theme.BG_CARD, fg=theme.FG, font=theme.font(8),
                                      anchor="w", justify="left", wraplength=max(100, self.winfo_width()-44))
-                    brief.grid(row=1, column=1, sticky="ew", pady=(0, 4))
-                    detail.grid(row=2, column=0, columnspan=3, sticky="ew", padx=6, pady=(0, 5))
+                    brief.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 4))
+                    speed = tk.Label(box, bg=theme.BG_CARD, fg=theme.SUCCESS, anchor="w",
+                                     justify="left", font=theme.font(9, "bold"))
+                    speed.grid(row=0, column=2, sticky="e", pady=(3, 0), padx=4)
+                    speed.grid_remove()
+                    self.speed_labels[route] = (speed, None)
+                    detail.grid(row=2, column=0, columnspan=4, sticky="ew", padx=6, pady=(0, 5))
                     detail.grid_remove()
                     toggle = tk.Button(box, text="▸", bg=theme.BG_CARD, fg=theme.ACCENT,
                                        relief="flat", cursor="hand2", font=theme.font(10))
                     toggle.configure(command=lambda d=detail, b=toggle: self._expand(d, b))
-                    toggle.grid(row=0, column=2, rowspan=2, padx=3)
+                    toggle.grid(row=0, column=3, rowspan=2, padx=3)
                     brief.bind("<Button-1>", lambda event, b=toggle: b.invoke())
                     self.briefs[route] = (brief, dot)
                     self.rows[route] = (name, detail)
@@ -380,21 +405,29 @@ class MigrationModels(tk.Frame):
             brief, dot = self.briefs[route]
             dot.itemconfigure("pulse", fill=colors[color])
             dot.coords("pulse", 4, 4, 10, 10)
-            if state in ("generating", "working") and now-row.get("last_event", 0) < 25:
+            speed = self.speed_labels[route][0]
+            speed.configure(wraplength=max(100, self.winfo_width()//2))
+            live = self._speed(speed, row if online or route == "local" else {})
+            self.speed_labels[route] = (speed, row if live else None)
+            name.configure(wraplength=max(90, self.winfo_width()-66-(speed.winfo_reqwidth()+8 if live else 0)))
+            if live or (state in ("generating", "working") and now-row.get("last_event", 0) < 25):
                 self.pulses[route] = dot
             name.configure(text=f"{route}   ·   {i18n.tr('rust.model.' + state)}", fg=colors[color])
             if route == "discovery":
                 short = [i18n.tr("rust.brief.discovery", hits=row.get("candidates", "—"),
                                  urls=row.get("endpoint_candidates", "—"), apis=row.get("eligible_models", "—"))]
             else:
-                short = [row["model"]] if row.get("model") else []
+                model = row.get("model")
+                if live and route != "local":
+                    from .migration_monitor import live_speeds
+                    active = live_speeds(row, now)
+                    model = active[0][0] if len(active) == 1 else None
+                short = [model] if model else []
                 if row:
                     short.append(i18n.tr("rust.brief.review" if route.endswith(" review") else "rust.brief.work",
                                          count=row.get("responses", 0), used=row.get("selected", 0)))
-                if "tokens_per_second" in row:
-                    short.append(f"{row['tokens_per_second']:.1f} tok/s")
-                elif "chars" in row:
-                    short.append(f"{row['chars']} chars")
+                if "chars" in row and state == "generating":
+                    short.append(i18n.tr("rust.characters", count=row["chars"]))
             brief.configure(text="    ·    ".join(short) or i18n.tr("rust.model.no_data"))
             bits = []
             if provider and route != "discovery":
@@ -459,11 +492,9 @@ class MigrationModels(tk.Frame):
                 setting = "all (-1)" if layers == -1 else layers if layers is not None else "—"
                 bits.append(f"ctx {row['context']} · GPU n_gpu_layers={setting}")
             if "chars" in row:
-                bits.append(f"{row['chars']} chars")
+                bits.append(i18n.tr("rust.characters", count=row["chars"]))
             if "completion_tokens" in row:
                 bits.append(f"{row['completion_tokens']} tok")
-            if "tokens_per_second" in row:
-                bits.append(f"{row['tokens_per_second']:.2f} tok/s")
             if "seconds" in row:
                 bits.append(f"{row['seconds']:.1f} s")
             if row.get("reason") and state == "error":

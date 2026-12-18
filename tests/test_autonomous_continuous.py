@@ -188,6 +188,48 @@ class AutonomousContinuousTests(unittest.TestCase):
         for invalid in (-2, True, 0.5, "all"):
             self.assertNotIn("gpu_layers", send("loaded", context=8192, gpu_layers=invalid))
 
+    def test_live_speed_delta_timeout_completion_and_independent_cloud_streams(self):
+        from blackchpok_ide.migration_monitor import MigrationMonitor, live_speeds
+        m = MigrationMonitor(Path("unused"))
+        now = time.time() - 0.1
+        def send(provider, phase, **fields):
+            m.ingest(dict(provider=provider, phase=phase, sampled=now,
+                          time=time.strftime("%Y-%m-%dT%H:%M:%S%z"), **fields))
+        send("local", "generation_progress", chars=10, seconds=5)
+        self.assertFalse(live_speeds(m.rows["local"], now))
+        send("local", "generation_progress", chars=100, seconds=6.5)
+        self.assertEqual(live_speeds(m.rows["local"], now), [("", 60.0)])
+        self.assertFalse(live_speeds(m.rows["local"], now+3))
+        send("local", "response_received", finish="stop", chars=100, tokens_per_second=7)
+        self.assertFalse(live_speeds(m.rows["local"], now))
+        for model in "ab":
+            send("kilo", "stream_speed", model=model, request=model*32, cps=20)
+        send("kilo", "stream_speed", request="a"*32, ended=True)
+        self.assertEqual(live_speeds(m.rows["kilo"], now), [("b", 20)])
+        send("kilo", "stream_speed", request="b"*32, ended=True)
+        self.assertFalse(live_speeds(m.rows["kilo"], now))
+
+    def test_stream_only_counts_text_and_rejects_incomplete_and_tool_frames(self):
+        from io import BytesIO
+        import json
+        from blackchpok_ide.web_ai import _migration_stream, DreamApiError
+        def decode(*frames, gemini=False):
+            body = b"".join(b"data: " + json.dumps(f).encode() + b"\n\n" for f in frames)
+            return _migration_stream(BytesIO(body), gemini, samples.append, lambda: False, float("inf"))
+        samples = []
+        first = {"choices": [{"delta": {"content": "тест", "reasoning": "hidden"}}]}
+        stop = {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+        result = decode(first, stop, dict(stop, usage={"completion_tokens": 1}))
+        self.assertEqual(samples, ["тест", None])
+        self.assertEqual(result["choices"][0]["message"]["content"], "тест")
+        for extra in ((), (stop, first), ({"choices": [{"delta": {"tool_calls": [1]}}]},)):
+            with self.assertRaises(DreamApiError):
+                decode(first, *extra)
+            self.assertIsNone(samples[-1])
+        result = decode({"candidates": [{"finishReason": "STOP", "content":{"parts":[
+            {"thought": True, "text": "hidden"}, {"text": "output"}]}}]}, gemini=True)
+        self.assertEqual(samples[-2:], ["output", None])
+
     def test_activity_coalesces_progress_without_double_counting(self):
         import time
         from blackchpok_ide.migration_monitor import MigrationMonitor

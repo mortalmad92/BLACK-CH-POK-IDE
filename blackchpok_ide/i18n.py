@@ -120,6 +120,8 @@ def get_flag_icon(lang: str, master=None) -> tk.PhotoImage | None:
 
 
 _STRINGS: dict[str, dict[str, str]] = {
+    "rust.live_speed": {"uk": "{speed} симв/с", "en": "{speed} chars/s"},
+    "rust.characters": {"uk": "{count} симв.", "en": "{count} chars"},
     "rust.metric.drafts": {"uk": "Чернетки", "en": "Drafts"},
     "rust.metric.ai_compiled": {"uk": "Збірки (meta)", "en": "Built (meta)"},
     "rust.metric.ai_compile_failed": {"uk": "Збої збірки", "en": "Build errors"},

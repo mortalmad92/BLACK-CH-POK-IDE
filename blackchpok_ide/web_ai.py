@@ -521,6 +521,82 @@ class DreamApiError(ValueError):
         self.retry_after = retry_after
 
 
+def _migration_stream(response, gemini, sample, should_stop, deadline):
+    """Reassemble bounded text-only SSE into the existing validated response shape."""
+    import json
+    remaining = 512 * 1024
+    parts, finish, model, usage = [], None, None, {}
+    try:
+        while True:
+            if should_stop() or time.monotonic() >= deadline:
+                raise DreamApiError("Paused")
+            line = response.readline(remaining + 1)
+            remaining -= len(line)
+            if remaining < 0:
+                raise DreamApiError("Response unavailable")
+            if not line:
+                break
+            if not line.startswith(b"data:"):
+                continue
+            raw = line[5:].strip()
+            if raw == b"[DONE]":
+                break
+            packet = json.loads(raw)
+            if not isinstance(packet, dict) or "error" in packet:
+                raise DreamApiError("Invalid stream")
+            if packet.get("model"):
+                if model is not None and model != packet["model"]:
+                    raise DreamApiError("Invalid stream")
+                model = packet["model"]
+            usage = packet.get("usageMetadata" if gemini else "usage") or usage
+            choices = packet.get("candidates" if gemini else "choices", [])
+            if not choices:
+                continue
+            if len(choices) != 1 or choices[0].get("index", 0) != 0:
+                raise DreamApiError("Invalid stream")
+            choice = choices[0]
+            if finish:
+                # Some routers repeat the terminal marker on a usage-only frame.
+                delta = choice.get("delta")
+                if (not gemini and packet.get("usage") and choice.get("finish_reason") == finish
+                        and isinstance(delta, dict) and not delta.get("content")
+                        and set(delta) <= {"role", "content"} and not choice.get("message")):
+                    continue
+                raise DreamApiError("Invalid stream")
+            if gemini:
+                chunks = choice.get("content", {}).get("parts", [])
+                if any(set(chunk) - {"text", "thought", "thoughtSignature"} for chunk in chunks):
+                    raise DreamApiError("Unexpected peer tool call")
+                text = "".join(chunk.get("text", "") for chunk in chunks if not chunk.get("thought"))
+                finish = choice.get("finishReason")
+            else:
+                delta = choice.get("delta", {})
+                if delta.get("tool_calls") or delta.get("function_call") or choice.get("message"):
+                    raise DreamApiError("Unexpected peer tool call")
+                text = delta.get("content") or ""
+                finish = choice.get("finish_reason")
+            if not isinstance(text, str):
+                raise DreamApiError("Invalid stream")
+            if text:
+                parts.append(text)
+                sample(text)
+        if not finish or not parts:
+            raise DreamApiError("Incomplete peer draft")
+        text = "".join(parts)
+        if gemini:
+            return {"candidates": [{"finishReason": finish, "content": {"parts": [{"text": text}]}}],
+                    "usageMetadata": usage}
+        result = {"choices": [{"finish_reason": finish, "message": {"content": text}}], "usage": usage}
+        if model:
+            result["model"] = model
+        return result
+    finally:
+        sample(None)
+
+
+_json_only_until = {}
+
+
 def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_key="", timeout=12):
     """Public HTTPS only; resolve once, connect to the vetted address with SNI."""
     import http.client
@@ -579,11 +655,27 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
                    "User-Agent": "BlackChpokIDE-Dream"}
         if gemini_key:
             headers["x-goog-api-key"] = gemini_key
+        from .migration_telemetry import stream_observer
+        observer = stream_observer.get()
+        stream_route = (host, path, payload.get("model") if payload else None)
+        streaming = (observer and payload and (gemini_generation or path.endswith("/chat/completions"))
+                     and time.monotonic() >= _json_only_until.get(stream_route, 0))
+        if streaming:
+            headers["Accept"] = "text/event-stream, application/json"
+            if gemini_generation:
+                model = path.split("/")[-1].split(":")[0]
+                path = path.removesuffix(":generateContent") + ":streamGenerateContent?alt=sse"
+            else:
+                model = payload["model"]
+                payload = dict(payload, stream=True)
         conn.request("POST" if payload is not None else "GET", path,
                      body=None if payload is None else json.dumps(payload).encode(),
                      headers=headers)
         with conn.getresponse() as response:
             if response.status != 200:
+                if streaming and response.status in (400, 404, 406, 415, 422, 501):
+                    # Revert on the next independent job. Never resend or bypass backoff.
+                    _json_only_until[stream_route] = time.monotonic() + 1800
                 retry = 0
                 header = response.getheader("Retry-After", "")
                 try:
@@ -592,6 +684,9 @@ def _dream_http(host, path, payload=None, *, should_stop=lambda: False, gemini_k
                 except (ValueError, TypeError, OverflowError):
                     pass
                 raise DreamApiError("HTTP " + str(response.status), retry)
+            if streaming and response.getheader("Content-Type", "").lower().startswith("text/event-stream"):
+                return _migration_stream(response, gemini_generation, observer(model), should_stop,
+                                         time.monotonic() + min(90, timeout))
             limit = (131072 if public_readme else 4 * 1024 * 1024 if payload is None and
                      path.endswith("/models")
                      else 512 * 1024)
