@@ -490,5 +490,135 @@ class PyO3BenchmarkTests(unittest.TestCase):
             compare_pyo3_benchmarks(baseline, {"results": []})
 
 
+# This candidate passed the Windows job in Actions run 50298137871.
+# The archive digest was read from the corresponding GitHub Actions artifact.
+WINDOWS_PYO3_CANDIDATE = {
+    "revision": "329cd3eef3ae17aeeae5689f91c9ea9c1730b18b",
+    "artifact": 17226738928,
+    "archive_sha256": "6db74ea932c22055da34f485aa825036f110991b11cc97e0f2d0dfdff01be478",
+}
+
+
+def extract_pinned_windows_candidate(archive, expected_sha256, directory):
+    """Read only the pinned wheel and extension, never execute archive paths."""
+    import hashlib
+    import io
+    import json
+    import re
+    import zipfile
+    from pathlib import Path
+
+    if len(archive) > 8 * 1024 * 1024 or hashlib.sha256(archive).hexdigest() != expected_sha256:
+        raise ValueError("Candidate artifact SHA-256 mismatch")
+    directory = Path(directory)
+    def read_member(z, name, limit):
+        matches = [info for info in z.infolist() if info.filename == name]
+        if len(matches) != 1 or matches[0].is_dir() or matches[0].file_size > limit:
+            raise ValueError("Invalid candidate archive member")
+        return z.read(matches[0])
+
+    with zipfile.ZipFile(io.BytesIO(archive)) as outer:
+        if len(outer.infolist()) > 20:
+            raise ValueError("Unexpected candidate archive inventory")
+        manifest_names = [n for n in outer.namelist() if n == "bridge-wheel-sha256.json"]
+        if len(manifest_names) != 1:
+            raise ValueError("Missing candidate wheel manifest")
+        manifest = json.loads(read_member(outer, manifest_names[0], 4096))
+        name = manifest["filename"]
+        if not isinstance(name, str) or not re.fullmatch(r"blackchpok_native-[A-Za-z0-9_.+-]+-cp312-abi3-win_amd64\.whl", name):
+            raise ValueError("Expected Windows x64 Python 3.12 ABI3 wheel")
+        matches = [n for n in outer.namelist() if n in (name, "bridge-wheels/" + name)]
+        if len(matches) != 1:
+            raise ValueError("Missing or duplicate candidate wheel")
+        wheel = read_member(outer, matches[0], 4 * 1024 * 1024)
+        if hashlib.sha256(wheel).hexdigest() != manifest["sha256"]:
+            raise ValueError("Wheel SHA-256 mismatch")
+        evidence = json.loads(read_member(outer, "bridge-benchmark.json", 128 * 1024))
+    with zipfile.ZipFile(io.BytesIO(wheel)) as inner:
+        names = [n for n in inner.namelist() if n in ("_blackchpok_native.pyd",
+                  "_blackchpok_native/_blackchpok_native.pyd")]
+        if len(names) != 1:
+            raise ValueError("Missing or duplicate native Windows extension")
+        extension = read_member(inner, names[0], 8 * 1024 * 1024)
+    pin = hashlib.sha256(extension).hexdigest()
+    if evidence.get("binding") != "pyo3" or evidence.get("oracle_cases") != 7489 or evidence.get("extension_sha256") != pin:
+        raise ValueError("Extension does not match successful CI benchmark")
+    target = directory / "_blackchpok_native.pyd"
+    with target.open("xb") as stream:
+        stream.write(extension)
+    return target, pin
+
+
+def run_windows_pyo3_candidate():
+    """Download a pinned CI artifact, run in a child, leave IDE unchanged."""
+    import os
+    import platform
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64") or sys.version_info < (3, 12):
+        raise RuntimeError("Requires Windows x64 and Python 3.12 or newer")
+    root = Path(__file__).resolve().parents[1]
+    candidate = WINDOWS_PYO3_CANDIDATE
+    # Test the exact native and Python implementation that produced the wheel.
+    # Test helper/README changes do not invalidate the binary.
+    subprocess.run(["git", "diff", "--quiet", candidate["revision"], "--",
+        "rust", "Cargo.toml", "Cargo.lock", "blackchpok_ide/point_edit.py",
+        "blackchpok_ide/bench.py", ":(exclude)rust/python_bridge/README.md"],
+        cwd=root, check=True)
+    report_dir = Path(tempfile.mkdtemp(prefix="BlackChpok-PyO3-report-"))
+    report = report_dir / "benchmark.json"
+    with tempfile.TemporaryDirectory(prefix="BlackChpok-PyO3-wheel-") as temp:
+        print("Downloading verified Windows candidate:", candidate["artifact"], flush=True)
+        archive = subprocess.check_output(["gh", "api",
+            "repos/mortalmad92/BLACK-CH-POK-IDE/actions/artifacts/"
+            + str(candidate["artifact"]) + "/zip"], cwd=root, timeout=120)
+        extension, pin = extract_pinned_windows_candidate(archive, candidate["archive_sha256"], temp)
+        print("Verified native SHA-256:", pin, flush=True)
+        env = dict(os.environ, BLACKCHPOK_PYO3_POINT_EDIT=str(extension.resolve()),
+                   BLACKCHPOK_PYO3_SHA256=pin, BLACKCHPOK_NO_SAVE="1", PYTHONUTF8="1")
+        subprocess.run([sys.executable, "-c",
+            "import runpy,sys; runpy.run_path('tests/test_point_edit.py')['run_pyo3_adapter_checks'](benchmark_path=sys.argv[1])",
+            str(report)], cwd=root, env=env, check=True)
+    print("LOCAL PYO3 TEST PASSED. Benchmark:", report, flush=True)
+    return report
+
+
+class WindowsCandidateArtifactTests(unittest.TestCase):
+    def test_only_verified_native_bytes_are_written(self):
+        import hashlib
+        import io
+        import json
+        import tempfile
+        import zipfile
+        from pathlib import Path
+
+        def zipped(files):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w") as z:
+                for name, data in files.items():
+                    z.writestr(name, data)
+            return stream.getvalue()
+
+        native = b"inert test fixture"
+        pin = hashlib.sha256(native).hexdigest()
+        wheel = zipped({"_blackchpok_native/_blackchpok_native.pyd": native})
+        name = "blackchpok_native-0.1.0-cp312-abi3-win_amd64.whl"
+        manifest = json.dumps({"filename": name, "sha256": hashlib.sha256(wheel).hexdigest()})
+        benchmark = json.dumps({"binding": "pyo3", "oracle_cases": 7489, "extension_sha256": pin})
+        archive = zipped({"bridge-wheels/" + name: wheel, "bridge-wheel-sha256.json": manifest,
+                          "bridge-benchmark.json": benchmark, "../../untrusted": b"ignored"})
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(ValueError):
+                extract_pinned_windows_candidate(archive, "0"*64, temp)
+            self.assertEqual(list(Path(temp).iterdir()), [])
+            path, actual = extract_pinned_windows_candidate(archive, hashlib.sha256(archive).hexdigest(), temp)
+            self.assertEqual(path.read_bytes(), native)
+            self.assertEqual(actual, pin)
+            self.assertEqual(list(Path(temp).iterdir()), [path])
+
+
 if __name__ == "__main__":
     unittest.main()

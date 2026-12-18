@@ -68,3 +68,22 @@ for UTF-8, NUL, size and unchanged prefix. Python's bounded text validator
 also avoids allocating a decoded Unicode copy for ASCII-only files; non-ASCII
 inputs retain strict UTF-8 decoding. Existing tagged and ctypes paths remain
 compatible. Benchmark evidence is required before claiming a speedup.
+
+
+## Windows owner hardware test (no installation)
+
+The tested Windows candidate from run 50298137871, revision 329cd3e,
+is pinned by its GitHub Actions archive digest. From the repository root
+on Windows x64 with Python 3.12+ and authenticated GitHub CLI, run:
+
+    python -c "import runpy; runpy.run_path('tests/test_point_edit.py')['run_windows_pyo3_candidate']()"
+
+The helper checks that the local implementation matches that candidate,
+downloads the exact Actions archive via gh, verifies the archive, wheel and
+extension hashes (including the successful benchmark's extension hash), and
+extracts only the native binary into a temporary directory. A separate child
+process runs all differential cases and local benchmarks. The JSON report
+is retained in a fresh temporary report directory and the extension is
+removed after the child exits. No installation into Python, no persistent
+environment changes, no automatic IDE or migration activation. If the artifact
+expires or implementation changes, the pin must be refreshed from verified CI.
