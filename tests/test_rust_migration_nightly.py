@@ -1131,7 +1131,11 @@ class CodeQualityLockTests(unittest.TestCase):
             def compile_fixture(code, *, stop):
                 return {"state": "compiled", "sha256": hashlib.sha256(code.encode()).hexdigest(),
                         "compiler": "1.85.1", "target": "linux-container"}
-            with patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot",
+            # This test specifically exercises wrong AI output and repair.
+            # A valid deterministic fast-path answer would skip that branch.
+            with patch.object(nightly, "native_expression_candidate", return_value=None), \
+                 patch.object(nightly, "external_transpiler_candidate", return_value=None), \
+                 patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot",
                        side_effect=compile_fixture):
                 nightly.translate_module(local, item, root, source, float("inf"), lambda: None)
                 self.assertTrue(nightly.repair_needed(item))
@@ -1666,3 +1670,23 @@ class OfflineProvisionTests(unittest.TestCase):
             item.pop("functional_receipt")
             item["cargo_receipt"]["sha256"] = "c"*64
             self.assertTrue(nightly.repair_needed(item))
+
+
+class NativeFastPathIntegrationTests(unittest.TestCase):
+    def test_verified_native_candidate_skips_local_model_and_reuses_compile_receipt(self):
+        import hashlib
+        source = "def f(x: int) -> int: return x+1"
+        local = Mock()
+        def compile_fixture(code, *, stop):
+            return {"state": "compiled", "sha256": hashlib.sha256(code.encode()).hexdigest(),
+                    "compiler": "1.85.1", "target": "linux-container"}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot", side_effect=compile_fixture) as compiler:
+            root = Path(tmp).resolve()
+            item = {"path": "fixture.py", "function": "module"}
+            nightly.translate_module(local, item, root, source, float("inf"), lambda: None)
+            local.draft.assert_not_called()
+            compiler.assert_called_once()
+            self.assertEqual(item["producer"], "native-ast")
+            self.assertTrue(item["quality_locked"])
+            self.assertEqual(item["functional_receipt"]["state"], "passed")
