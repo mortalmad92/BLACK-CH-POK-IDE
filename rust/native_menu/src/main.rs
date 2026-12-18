@@ -482,7 +482,9 @@ struct DeskState {
     ready: bool,
     palette: bool,
     query: String,
-    chat: String,
+    chat: Vec<ChatCard>,
+    snippet: Option<Snippet>,
+    copied: Option<(egui::Id, Instant)>,
     prompt: String,
     log: String,
     base: String,
@@ -648,6 +650,10 @@ impl DeskState {
             self.menus.insert(tag, (rev, menu));
             return Ok(());
         }
+        if tag == b'C' {
+            self.chat = parse_chat(&data)?;
+            return Ok(());
+        }
         let s = String::from_utf8(data).map_err(|_| "utf8")?;
         match tag {
             b'U' if matches!(s.as_str(), "light" | "dark" | "black") => {
@@ -672,7 +678,6 @@ impl DeskState {
             b'Q' => self.queue = s,
             b'E' => self.buffer(s),
             b'L' => self.log = s,
-            b'C' => self.chat = s,
             b'G' => {
                 if s == "1" {
                     self.generating.get_or_insert_with(Instant::now);
@@ -725,6 +730,14 @@ impl Desktop {
         if !s.ready && s.menus.len() >= 3 && !s.rev.is_empty() {
             s.startup = self.start.elapsed().as_millis();
             s.ready = request(&self.out, b'R', "");
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if let Some(snippet) = s.snippet.as_mut() {
+                if snippet.original != snippet.draft {
+                    snippet.confirm = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+            }
         }
         if ctx.input(|i| i.viewport().close_requested()) && s.dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1263,7 +1276,7 @@ impl Desktop {
                                     .show(ui, |ui| {
                                         ui.with_layout(
                                             egui::Layout::top_down(egui::Align::Min),
-                                            |ui| transcript(ui, &s.chat, uk, accent, violet),
+                                            |ui| transcript(ui, s, accent, violet),
                                         );
                                     });
                             });
@@ -1470,6 +1483,51 @@ impl Desktop {
             let layout = s.dock.encode();
             if layout != s.sent && request(&self.out, b'P', &layout) {
                 s.sent = layout;
+            }
+        }
+        if let Some(snippet) = s.snippet.as_mut() {
+            let mut close = false;
+            egui::Window::new(tr("Edit code copy", "Редагування копії коду"))
+                .default_size([620., 400.])
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(violet, &snippet.language);
+                        if code_action(ui, false, uk, &mut s.copied) {
+                            ui.ctx().copy_text(snippet.draft.clone());
+                        }
+                        if ui.button(tr("Reset", "Скинути")).clicked() {
+                            snippet.draft.clone_from(&snippet.original);
+                        }
+                        if ui.button(tr("Close", "Закрити")).clicked() {
+                            snippet.confirm = snippet.draft != snippet.original;
+                            close = !snippet.confirm;
+                        }
+                    });
+                    if snippet.confirm {
+                        ui.horizontal(|ui| {
+                            if ui.button(tr("Discard edits", "Відкинути правки")).clicked()
+                            {
+                                close = true;
+                            }
+                            if ui.button(tr("Keep editing", "Продовжити")).clicked() {
+                                snippet.confirm = false;
+                            }
+                        });
+                    }
+                    egui::ScrollArea::both().show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut snippet.draft)
+                                .code_editor()
+                                .id_salt(snippet.id)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(18)
+                                .layouter(&mut highlight),
+                        );
+                    });
+                });
+            if close {
+                s.snippet = None;
             }
         }
         if s.palette {
@@ -1715,45 +1773,202 @@ fn quick_action(ui: &mut egui::Ui, label: &str, key: &str, icon: u8, color: egui
     response.clicked()
 }
 
-fn transcript(ui: &mut egui::Ui, chat: &str, uk: bool, mint: egui::Color32, lilac: egui::Color32) {
-    let mut role = "";
-    let mut body = String::new();
-    for line in chat.lines().chain(std::iter::once("АГЕНТ")) {
-        if matches!(line, "ВИ" | "АГЕНТ") {
-            if !body.trim().is_empty() {
-                let mine = role == "ВИ";
-                let color = if mine { lilac } else { mint };
-                let bg = ui.visuals().widgets.inactive.bg_fill;
-                egui::Frame::new()
-                    .inner_margin(12)
-                    .corner_radius(12.)
-                    .fill(bg)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        if !role.is_empty() {
-                            let name = if uk {
-                                role
-                            } else if mine {
-                                "YOU"
-                            } else {
-                                "AGENT"
-                            };
-                            ui.colored_label(color, egui::RichText::new(name).strong().size(11.));
-                        }
+struct ChatCard {
+    role: u8,
+    blocks: Vec<ChatBlock>,
+}
+struct ChatBlock {
+    code: bool,
+    language: String,
+    body: String,
+}
+struct Snippet {
+    language: String,
+    original: String,
+    draft: String,
+    confirm: bool,
+    id: egui::Id,
+}
+
+fn parse_chat(data: &[u8]) -> Result<Vec<ChatCard>, &'static str> {
+    let mut r = Reader(data);
+    let mut cards = Vec::new();
+    while !r.0.is_empty() {
+        let role = r.byte()?;
+        let count = r.count()?;
+        if role > 2 || cards.len() >= 17 || count > 256 {
+            return Err("chat limits");
+        }
+        let mut blocks = Vec::with_capacity(count);
+        for _ in 0..count {
+            let code = match r.byte()? {
+                0 => false,
+                1 => true,
+                _ => return Err("block type"),
+            };
+            let len = r.byte()? as usize;
+            let size = u32::from_le_bytes(r.take(4)?.try_into().unwrap()) as usize;
+            let language = std::str::from_utf8(r.take(len)?)
+                .map_err(|_| "language")?
+                .to_owned();
+            let body = std::str::from_utf8(r.take(size)?)
+                .map_err(|_| "text")?
+                .to_owned();
+            blocks.push(ChatBlock {
+                code,
+                language,
+                body,
+            });
+        }
+        cards.push(ChatCard { role, blocks });
+    }
+    Ok(cards)
+}
+
+fn code_action(
+    ui: &mut egui::Ui,
+    edit: bool,
+    uk: bool,
+    copied: &mut Option<(egui::Id, Instant)>,
+) -> bool {
+    let title = match (edit, uk) {
+        (true, true) => "Редагувати копію",
+        (true, false) => "Edit copy",
+        (false, true) => "Копіювати код",
+        _ => "Copy code",
+    };
+    let r = ui
+        .add_sized([27., 25.], egui::Button::new(""))
+        .on_hover_text(title);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+    let p = ui.painter();
+    let xy = |x, y| r.rect.center() + egui::vec2(x, y);
+    let stroke = egui::Stroke::new(1.5_f32, ui.visuals().text_color());
+    if edit {
+        p.add(egui::Shape::closed_line(
+            vec![
+                xy(-7., 7.),
+                xy(-6., 3.),
+                xy(3., -6.),
+                xy(6., -3.),
+                xy(-3., 6.),
+            ],
+            stroke,
+        ));
+        p.line_segment([xy(1., -4.), xy(4., -1.)], stroke);
+    } else {
+        if r.clicked() {
+            *copied = Some((r.id, Instant::now()));
+        }
+        if copied.is_some_and(|(id, t)| id == r.id && t.elapsed() < Duration::from_millis(1200)) {
+            p.add(egui::Shape::line(
+                vec![xy(-6., 0.), xy(-2., 4.), xy(6., -5.)],
+                stroke,
+            ));
+            ui.ctx().request_repaint_after(Duration::from_millis(1200));
+        } else {
+            for offset in [-2., 2.] {
+                let rect = egui::Rect::from_center_size(xy(offset, offset), egui::vec2(10., 11.));
+                p.rect(
+                    rect,
+                    2.,
+                    ui.visuals().widgets.inactive.bg_fill,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+    }
+    r.clicked()
+}
+
+fn transcript(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lilac: egui::Color32) {
+    let uk = s.uk;
+    for (index, card) in s.chat.iter().enumerate() {
+        let bg = ui.visuals().widgets.inactive.bg_fill;
+        egui::Frame::new()
+            .inner_margin(10)
+            .corner_radius(10.)
+            .fill(bg)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if card.role != 0 {
+                    let mine = card.role == 1;
+                    let title = match (mine, uk) {
+                        (true, true) => "ВИ",
+                        (true, false) => "YOU",
+                        (false, true) => "АГЕНТ",
+                        _ => "AGENT",
+                    };
+                    ui.colored_label(
+                        if mine { lilac } else { mint },
+                        egui::RichText::new(title).strong().size(11.),
+                    );
+                }
+                for (part, block) in card.blocks.iter().enumerate() {
+                    if !block.code {
                         ui.add(
-                            egui::Label::new(egui::RichText::new(body.trim()).size(14.))
+                            egui::Label::new(egui::RichText::new(block.body.trim()).size(14.))
                                 .wrap()
                                 .selectable(true),
                         );
+                        continue;
+                    }
+                    ui.push_id((index, part), |ui| {
+                        egui::Frame::new()
+                            .fill(ui.visuals().extreme_bg_color)
+                            .inner_margin(8)
+                            .corner_radius(7.)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    if code_action(ui, false, uk, &mut s.copied) {
+                                        ui.ctx().copy_text(block.body.clone());
+                                    }
+                                    if ui
+                                        .add_enabled_ui(s.snippet.is_none(), |ui| {
+                                            code_action(ui, true, uk, &mut s.copied)
+                                        })
+                                        .inner
+                                    {
+                                        s.snippet = Some(Snippet {
+                                            language: block.language.clone(),
+                                            original: block.body.clone(),
+                                            draft: block.body.clone(),
+                                            confirm: false,
+                                            id: ui.id().with(&block.body),
+                                        });
+                                    }
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(if block.language.is_empty() {
+                                                if uk {
+                                                    "Код"
+                                                } else {
+                                                    "Code"
+                                                }
+                                            } else {
+                                                &block.language
+                                            })
+                                            .monospace()
+                                            .color(mint),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                                ui.separator();
+                                egui::ScrollArea::both()
+                                    .max_height(300.)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        let galley = highlight(ui, &block.body, f32::INFINITY);
+                                        ui.add(egui::Label::new(galley).selectable(true));
+                                    });
+                            });
                     });
-                ui.add_space(5.);
-            }
-            role = line;
-            body.clear();
-        } else {
-            body.push_str(line);
-            body.push('\n');
-        }
+                }
+            });
+        ui.add_space(5.);
     }
 }
 
@@ -2024,4 +2239,29 @@ fn language_button(ui: &mut egui::Ui, code: &str, name: &str, active: bool) -> e
         }
     }
     button
+}
+
+#[test]
+fn chat_block_roundtrip_and_truncation() {
+    let mut raw = vec![2, 1, 0, 1, 2, 5, 0, 0, 0];
+    raw.extend_from_slice(b"rs  x\n ");
+    for n in 1..raw.len() {
+        assert!(parse_chat(&raw[..n]).is_err());
+    }
+    let cards = parse_chat(&raw).unwrap();
+    let block = &cards[0].blocks[0];
+    assert!(block.code);
+    assert_eq!(block.body, "  x\n ");
+    assert_eq!(block.language, "rs");
+    let ctx = egui::Context::default();
+    let mut s = DeskState {
+        chat: cards,
+        ..Default::default()
+    };
+    let out = ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            transcript(ui, &mut s, egui::Color32::GREEN, egui::Color32::BLUE)
+        });
+    });
+    assert!(!out.shapes.is_empty());
 }

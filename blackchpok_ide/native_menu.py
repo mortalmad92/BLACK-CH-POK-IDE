@@ -247,6 +247,40 @@ def _commit_buffer(app, base, content):
     return editor.get_text() == content and not editor.modified
 
 
+def _chat_snapshot(chunks, preview, uk):
+    """Keep whole recent messages and the same fenced blocks as MarkdownView."""
+    from .markdown_view import parse_markdown
+    frames = []
+    remaining = MAX_WIRE
+    for chunk in reversed(chunks + (("\nАГЕНТ\n" + preview,) if preview else ())):
+        role = 0
+        for marker, code in (("\nВИ\n", 1), ("\nАГЕНТ\n", 2)):
+            if chunk.startswith(marker):
+                role, chunk = code, chunk[len(marker):]
+                break
+        if not chunk.strip():
+            continue
+        if len(chunk) > 60000:
+            chunk = "Довге повідомлення доступне в Tk" if uk else "Long message available in Tk"
+        segments = parse_markdown(chunk)
+        # Pass through original prose, including Markdown list markers.
+        if len(segments) > 256 or not any(seg.kind == "code" for seg in segments):
+            blocks = [(False, "", chunk)]
+        else:
+            blocks = [(seg.kind == "code", seg.language[:48], seg.text) for seg in segments]
+        frame = bytearray(struct.pack("<BH", role, len(blocks)))
+        for is_code, language, body in blocks:
+            lang, data = language.encode(), body.encode()
+            frame.extend(struct.pack("<BBI", is_code, len(lang), len(data)))
+            frame.extend(lang)
+            frame.extend(data)
+        if len(frame) > remaining:
+            break
+        frames.append(frame)
+        remaining -= len(frame)
+    return b"".join(reversed(frames))
+
+
 def _connection_states(app):
     """Three public state codes only. Never forward account data or probe a peer."""
     from .chain_supervisor import status_presentation
@@ -415,9 +449,11 @@ class _Desktop:
             self.buffer_id = self.revision
             self.emit(b"E", f"{self.buffer_id}\n" + ("+" + base[2] if base else "-"))
         chat = a.chat
-        tail = "".join(x[-8192:] for x in chat.transcript._chunks[-16:])[-8192:]
+        chunks = tuple(chat.transcript._chunks[-16:])
         preview = getattr(chat, "_desktop_preview", "") if chat._stream_parts else ""
-        self.emit(b"C", tail + ("\nАГЕНТ\n" + preview if preview else ""))
+        if self.last.get(b"C") != (chunks, preview, uk):
+            self.out.put_nowait(_packet(b"C", _chat_snapshot(chunks, preview, uk)))
+            self.last[b"C"] = (chunks, preview, uk)
         models = tuple((getattr(chat, "_available_models", None) or [])[:128])
         self.menu(b"H", getattr(chat, "chat_model", "") or a.settings.llm.model or ("Модель" if uk else "Model"),
                   [(name, lambda n=name: self.pick_model(n)) for name in models] or [("—", None)], models)

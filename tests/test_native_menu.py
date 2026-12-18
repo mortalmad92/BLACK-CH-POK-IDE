@@ -8,6 +8,16 @@ from blackchpok_ide import native_menu as menu
 
 
 class NativeMenuTests(unittest.TestCase):
+    def test_markdown_code_is_one_exact_copy_even_with_role_lines(self):
+        import struct
+        body = "    print('Привіт')  \nАГЕНТ\n\n    pass"
+        wire = menu._chat_snapshot(("\nАГЕНТ\n~~~python\n" + body + "\n~~~\n",), "", True)
+        self.assertEqual(wire, struct.pack("<BHBBI", 2, 1, 1, 6, len(body.encode()))
+                         + b"python" + body.encode())
+        large = menu._chat_snapshot(("\nАГЕНТ\n~~~\n" + "a" * 70000 + "\n~~~",), "", False)
+        self.assertIn(b"Long message available in Tk", large)
+        self.assertLess(len(large), menu.MAX_WIRE)
+
     def test_chain_and_chat_never_infer_public_connectivity(self):
         from unittest.mock import Mock
         app = Mock()
