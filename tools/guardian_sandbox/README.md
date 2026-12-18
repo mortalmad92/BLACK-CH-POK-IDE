@@ -59,3 +59,32 @@ review-only regardless of compile status. Linux metadata compilation is
 not Windows/macOS acceptance, behavior parity, or integration. Existing
 sandbox resource limits may block larger candidates. No sandbox approval is
 inferred from a successful host Rust build.
+
+
+## Optional deterministic Python-to-Rust tools
+
+The migration fast path can use py2many and Depyler as additional candidate
+producers. Upstream: https://github.com/py2many/py2many and
+https://github.com/paiml/depyler. Both projects advertise MIT licensing; review
+the exact release, all transitive dependencies, integrity hashes, required
+notices and compatibility before provisioning. No package or upstream code is
+bundled by this change. Do not use unpinned uvx/cargo install in the migration
+worker.
+
+Provision the reviewed immutable Guardian image with the updated harness,
+Rust 1.85.1, and one or both fixed entrypoints /usr/local/bin/py2many and
+/usr/local/bin/depyler. Set BLACKCHPOK_GUARDIAN_TRANSPILERS=1 in the trusted
+launch environment alongside the existing Guardian Rust approvals. An old
+image or absent tool falls back to the ordinary migration route. There is no
+automatic download, package execution on the host or dependency installation.
+The protocol passes only a bounded source snapshot and requests conversion;
+never uses the tool's compile/run mode or executes the generated Rust.
+
+The initial lane is restricted to fresh single-part, single-function source.
+A generated candidate must pass the existing static review, supported bounded
+expression parity, and separately approved exact-source rustc metadata check
+before staging. No automatic integration follows; the normal functional and
+acceptance gates remain. Unsupported code uses the usual local/cloud route.
+The current rustc metadata gate has no Cargo dependencies: import-to-crate
+hints are advisory only. A future offline locked Cargo profile needs independent
+supply-chain review, licensing and sandbox acceptance.

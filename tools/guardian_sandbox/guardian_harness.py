@@ -132,6 +132,46 @@ def run_rust_metadata(data):
     return 0
 
 
+def run_transpiler(data):
+    """Use only preinstalled, operator-reviewed conversion tools."""
+    import hashlib
+    if set(data) != {"protocol", "engine", "source"} or type(data["source"]) is not str:
+        return 2
+    commands = {"py2many": ["/usr/local/bin/py2many", "--rust", "candidate.py"],
+                "depyler": ["/usr/local/bin/depyler", "transpile", "candidate.py"]}
+    engine = data["engine"]
+    if type(engine) is not str or engine not in commands:
+        return 2
+    source = data["source"].encode("utf8")
+    if not source or len(source) > 16*1024:
+        return 2
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        (root / "candidate.py").write_bytes(source)
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": directory,
+               "LANG": "C.UTF-8", "RUSTUP_AUTO_INSTALL": "0",
+               "CARGO_NET_OFFLINE": "true", "PYTHONNOUSERSITE": "1"}
+        try:
+            with tempfile.TemporaryFile(dir="/tmp") as output:
+                process = subprocess.run(commands[engine], cwd=root, env=env,
+                    stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                    timeout=30, check=False)
+            target = root / "candidate.rs"
+            if process.returncode or target.is_symlink() or not target.is_file():
+                return 2
+            with target.open("rb") as stream:
+                code = stream.read(12*1024+1)
+            if not code or len(code) > 12*1024:
+                return 2
+            code.decode("utf8")
+            sys.stdout.write(json.dumps({"protocol": "python-rust-transpile-v1", "engine": engine,
+                "source_sha256": hashlib.sha256(source).hexdigest(),
+                "rust_b64": base64.b64encode(code).decode("ascii")}))
+            return 0
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 2
+
+
 def main():
     raw = sys.stdin.buffer.read(MAX_INPUT + 1)
     if len(raw) > MAX_INPUT:
@@ -144,6 +184,8 @@ def main():
             return run_snapshot(data)
         if data.get("protocol") == "rust-metadata-v1":
             return run_rust_metadata(data)
+        if data.get("protocol") == "python-rust-transpile-v1":
+            return run_transpiler(data)
         if set(data) != {"code", "arguments"}:
             return 2
         if type(data["code"]) is not str or type(data["arguments"]) is not dict:

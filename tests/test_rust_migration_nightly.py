@@ -1510,3 +1510,43 @@ class MultiPartAssemblyRepairTests(unittest.TestCase):
                                                                 baseline, float("inf"), budget=2))
             self.assertLessEqual(compiler.call_count, 2)
             self.assertIn('"bad"', old[0])
+
+
+class ExternalTranspilerCandidateTests(unittest.TestCase):
+    def test_transpiler_falls_through_to_second_only_on_verified_candidate(self):
+        import hashlib
+        source = "def f(x: int) -> int:\n    return x + 1"
+        rust = "fn f(x: i64) -> i64 { x + 1 }"
+        receipt = {"state": "compiled", "sha256": hashlib.sha256(rust.encode()).hexdigest(),
+                   "compiler": "1.85.1", "target": "linux-container"}
+        with patch("blackchpok_ide.guardian_sandbox.transpilers_available", return_value=True), \
+             patch("blackchpok_ide.guardian_sandbox.transpile_rust_snapshot", side_effect=[None, rust]) as transpile, \
+             patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot", return_value=receipt) as compiler, \
+             patch.object(nightly, "bounded_expression_comparison", return_value={"state": "passed"}):
+            self.assertEqual(nightly.external_transpiler_candidate(source, float("inf"))[0], "depyler")
+            self.assertEqual(transpile.call_count, 2)
+            compiler.assert_called_once()
+            self.assertIsNone(nightly.external_transpiler_candidate("import os\n" + source, float("inf")))
+
+    def test_transpiler_cannot_bypass_functional_gate(self):
+        with patch("blackchpok_ide.guardian_sandbox.transpilers_available", return_value=True), \
+             patch("blackchpok_ide.guardian_sandbox.transpile_rust_snapshot", return_value="fn f() -> i64 { 2 }"), \
+             patch("blackchpok_ide.guardian_sandbox.compile_rust_snapshot") as compiler, \
+             patch.object(nightly, "bounded_expression_comparison", return_value={"state": "failed"}):
+            self.assertIsNone(nightly.external_transpiler_candidate("def f(): return 1", float("inf")))
+            compiler.assert_not_called()
+
+    def test_dependency_hints_are_ast_based_and_advisory(self):
+        hints = nightly.migration_crate_hints("import json as j\nfrom sqlite3 import connect\nfrom .requests import foo\n# import pandas")
+        self.assertEqual(len(hints), 2)
+        self.assertIn("serde_json", hints[0])
+        self.assertIn("rusqlite", hints[1])
+
+    def test_transpiler_receipt_requires_exact_source_hash(self):
+        import base64
+        from blackchpok_ide import guardian_sandbox as sandbox
+        data = {"protocol": "python-rust-transpile-v1", "engine": "py2many",
+                "source_sha256": "0"*64, "rust_b64": base64.b64encode(b"fn f() {}").decode()}
+        with patch.object(sandbox, "transpilers_available", return_value=True), \
+             patch.object(sandbox, "run", return_value=(True, json.dumps(data))):
+            self.assertIsNone(sandbox.transpile_rust_snapshot("def f(): pass", "py2many"))

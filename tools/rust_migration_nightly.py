@@ -995,6 +995,74 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
         checkpoint()
 
 
+# Advisory mappings only: the current metadata backend has no Cargo dependencies.
+# Never interpret imports as installation requests or accept a generated manifest.
+CRATE_HINTS = {
+    "json": "serde_json (serialization contract; number precision)",
+    "requests": "reqwest (HTTP timeouts, redirects, TLS)",
+    "httpx": "reqwest (sync versus async contract)",
+    "aiohttp": "reqwest/tokio (cancellation and streaming)",
+    "sqlite3": "rusqlite (transactions and SQLite features)",
+    "re": "regex (verify unsupported lookaround/backreferences)",
+    "numpy": "ndarray (shape, dtype and overflow semantics)",
+    "pandas": "polars (nulls, schema and indexing semantics)",
+    "hashlib": "sha2 (algorithm and digest compatibility)",
+    "base64": "base64 (alphabet, padding and error behavior)",
+    "datetime": "chrono/time (timezone and precision behavior)",
+    "pathlib": "std::path (platform and symlink behavior)",
+    "tkinter": "retain Python UI boundary; no drop-in crate",
+    "ctypes": "retain reviewed FFI boundary; no automatic unsafe",
+    "threading": "std::thread/std::sync (locking and cancellation)",
+}
+
+
+def migration_crate_hints(source):
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            names.add(node.module.split(".")[0])
+    return [name + " -> " + CRATE_HINTS[name] for name in sorted(names & CRATE_HINTS.keys())]
+
+
+def external_transpiler_candidate(source, deadline):
+    """Fast path only for fresh, independently covered pure-function modules."""
+    from blackchpok_ide.guardian_sandbox import (
+        TRANSPILERS, transpilers_available, transpile_rust_snapshot, compile_rust_snapshot)
+    if not transpilers_available() or stopped() or time.monotonic() >= deadline:
+        return None
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    # No imports, top-level code, decorators or default expressions in this
+    # first fast lane. Larger/complex modules retain their existing AI path.
+    if (len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef)
+            or tree.body[0].decorator_list or tree.body[0].args.defaults
+            or any(x is not None for x in tree.body[0].args.kw_defaults)):
+        return None
+    stop = lambda: stopped() or time.monotonic() >= deadline
+    for engine in TRANSPILERS:
+        if stop():
+            return None
+        body = transpile_rust_snapshot(source, engine, stop=stop)
+        if body is None:
+            continue
+        code, findings, reviewer = draft_review(source, body)
+        code = code.replace("\r\n", "\n").replace("\r", "\n")
+        if findings or bounded_expression_comparison(source, code)["state"] != "passed":
+            continue
+        receipt = compile_rust_snapshot(code, stop=stop)
+        if exact_metadata_receipt(receipt, code) and receipt["state"] == "compiled" and not stop():
+            return engine, code, reviewer, receipt
+    return None
+
+
 def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=None, raw=None):
     if item.get("quality_locked") or (folder / "quality-lock.json").exists() or (folder / "golden.rs.txt").exists():
         raise ValueError("Quality-locked module must be restored, not regenerated")
@@ -1057,6 +1125,22 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
 
         if part.get("ai_status") == "review_only" and not (part_dir / "ai-draft.rs.txt").is_file():
             raise ValueError("Missing saved draft")
+        # Use an independently verified deterministic result before loading
+        # the local model. Never replace existing staged or quality-locked work.
+        if (len(parts) == 1 and not path.exists() and "compiler_feedback" not in item
+                and not item.get("functional_feedback")
+                and not any(part_dir.iterdir()) and part.get("ai_status") is None):
+            candidate = external_transpiler_candidate(snippet, deadline)
+            if candidate is not None:
+                engine, code, reviewer, receipt = candidate
+                write_verified_rust(part_dir / "ai-draft.rs.txt", code)
+                write_verified_rust(part_dir / "reviewed.rs.txt", code)
+                part.update(ai_status="review_only", producer=engine, reviewer=reviewer,
+                            findings=[], review_version=1, ai_attempts=[])
+                trial_receipts = {receipt["sha256"]: receipt}
+                save()
+                event("local", "transpiler_candidate", model=engine, file=safe_label(item["path"]),
+                      state="compiled")
         if part.get("ai_status") not in ("review_only", "failed"):
             def submit_peer():
                 if mesh is None:
@@ -1752,6 +1836,12 @@ class MigrationContext:
                             break
             except (OSError, ValueError, TypeError) as exc:
                 print("[Migration] Memory retrieval unavailable: " + type(exc).__name__, flush=True)
+        hints = migration_crate_hints(self.sources.get(path, snippet))
+        if hints:
+            blocks.append("Potential Rust library equivalents (advisory only; current isolated "
+                          "rustc gate is std-only; use explicit typed boundaries for unavailable crates): "
+                          + "; ".join(hints))
+            stats["context_dependency_hits"] += len(hints)
         # The shipped reference works even before any successful repair exists.
         from blackchpok_ide.knowledge_pack import public_knowledge_text
         codes = [code for code in item.get("compiler_feedback", [])

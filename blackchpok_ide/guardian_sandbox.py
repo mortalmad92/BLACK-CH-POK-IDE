@@ -674,3 +674,48 @@ def compile_rust_snapshot(source, *, stop=None):
                     reason="compiler-" + data["state"])
     except (ValueError, TypeError, KeyError):
         return dict(receipt, reason="invalid-sandbox-receipt")
+
+
+# Separate operator opt-in for tool-containing, reviewed immutable images.
+_TRANSPILERS_APPROVED = os.environ.get("BLACKCHPOK_GUARDIAN_TRANSPILERS", "") == "1"
+TRANSPILERS = ("py2many", "depyler")
+
+
+def transpilers_available():
+    return bool(_TRANSPILERS_APPROVED and _RUST_APPROVED and _CONFIG[2] == "1"
+                and all(_CONFIG[:2]) and not _UNCERTAIN)
+
+
+def transpile_rust_snapshot(source, engine, *, stop=None):
+    """Fixed offline conversion only. No arbitrary command or host fallback."""
+    import base64
+    import hashlib
+    import json
+    from . import secrets
+    if (not transpilers_available() or engine not in TRANSPILERS
+            or type(source) is not str or not source.strip()
+            or (stop is not None and not callable(stop))
+            or (callable(stop) and stop())):
+        return None
+    try:
+        raw = source.encode("utf8")
+        if len(raw) > 16 * 1024 or secrets.redact(source) != source or "\x00" in source:
+            return None
+        digest = hashlib.sha256(raw).hexdigest()
+        payload = json.dumps({"protocol": "python-rust-transpile-v1", "engine": engine,
+                              "source": source}, ensure_ascii=True).encode("ascii")
+        ok, body = run(payload, timeout=45, stop=stop)
+        if not ok or (callable(stop) and stop()):
+            return None
+        data = json.loads(body)
+        if (type(data) is not dict or set(data) != {"protocol", "engine", "source_sha256", "rust_b64"}
+                or data["protocol"] != "python-rust-transpile-v1" or data["engine"] != engine
+                or data["source_sha256"] != digest or type(data["rust_b64"]) is not str
+                or len(data["rust_b64"]) > 16000):
+            return None
+        code = base64.b64decode(data["rust_b64"], validate=True).decode("utf8")
+        if not code.strip() or "\x00" in code or len(code.encode("utf8")) > 12*1024:
+            return None
+        return code
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
+        return None
