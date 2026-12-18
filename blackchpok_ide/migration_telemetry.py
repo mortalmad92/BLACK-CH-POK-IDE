@@ -57,13 +57,20 @@ _PRIVATE = re.compile(r"AIza[0-9A-Za-z_-]{30,}|(?:ghp_|github_pat_|sk_live_|sk-p
                       r"-----BEGIN [A-Z ]*PRIVATE KEY-----|dpapi:v1:[A-Za-z0-9+/=]{16,}")
 
 
+_inventory_lock = threading.Lock()
+_INVENTORY_REFRESH_SECONDS = 30
+
+
 def publish_inventory(emit, origin, inventory, pool):
-    """Keep each JSON line below the monitor limit without truncating a catalog."""
+    """Publish changes immediately, with periodic full snapshots for recovery.
+
+    Only diagnostic transport is coalesced; discovery/admission is unchanged.
+    Each pool and origin has independent snapshot identity.
+    """
     import uuid
-    batch = uuid.uuid4().hex
     checks = getattr(pool, "protected_checks", {})
     failures = getattr(pool, "protected_reasons", {})
-    rows = list(inventory)
+    rows = [dict(row) for row in inventory]
     if isinstance(checks, dict) and isinstance(failures, dict):
         for name, check in list(checks.items()):
             if name in failures:
@@ -112,10 +119,23 @@ def publish_inventory(emit, origin, inventory, pool):
         old = unique.get(row["endpoint"])
         if old is None or ranks[row["access"]] >= ranks[old["access"]]:
             unique[row["endpoint"]] = row
-    rows = list(unique.values())
-    for start in range(0, max(1, len(rows)), 48):
-        emit("discovery", "provider_inventory", origin=origin, providers=rows[start:start+48],
-             batch=batch, page=start//48, final=start+48 >= len(rows))
+    rows = sorted(unique.values(), key=lambda row: row["endpoint"])
+    signature = hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=True,
+                                          separators=(",", ":")).encode("utf8")).hexdigest()
+    with _inventory_lock:
+        snapshots = getattr(pool, "_migration_inventory_published", None)
+        if not isinstance(snapshots, dict):
+            snapshots = {}
+            pool._migration_inventory_published = snapshots
+        now = time.monotonic()
+        prior = snapshots.get(origin)
+        if prior and prior[0] == signature and now - prior[1] < _INVENTORY_REFRESH_SECONDS:
+            return
+        batch = uuid.uuid4().hex
+        for start in range(0, max(1, len(rows)), 48):
+            emit("discovery", "provider_inventory", origin=origin, providers=rows[start:start+48],
+                 batch=batch, page=start//48, final=start+48 >= len(rows))
+        snapshots[origin] = (signature, now)
 
 
 _catalog_events = {}

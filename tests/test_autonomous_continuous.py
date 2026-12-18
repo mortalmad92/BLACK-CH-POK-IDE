@@ -1844,6 +1844,31 @@ class TargetedMigrationRecallTests(unittest.TestCase):
 
 
 class DiscoverySummaryTests(unittest.TestCase):
+    def test_inventory_coalesces_unchanged_snapshots_and_refreshes(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from blackchpok_ide import migration_telemetry as telemetry
+        pool = SimpleNamespace()
+        rows = [{"name": "p" + str(i), "endpoint": "https://p" + str(i) + ".example.org/v1",
+                 "access": "pending"} for i in range(100)]
+        emit = Mock()
+        with patch.object(telemetry.time, "monotonic", return_value=100) as clock:
+            telemetry.publish_inventory(emit, "review", rows, pool)
+            self.assertEqual(emit.call_count, 3)
+            self.assertTrue(emit.call_args.kwargs["final"])
+            telemetry.publish_inventory(emit, "review", list(reversed(rows)), pool)
+            self.assertEqual(emit.call_count, 3)
+            telemetry.publish_inventory(emit, "translation", rows, pool)
+            self.assertEqual(emit.call_count, 6)
+            rows[0]["access"] = "review"
+            telemetry.publish_inventory(emit, "review", rows, pool)
+            self.assertEqual(emit.call_count, 9)
+            clock.return_value = 131
+            telemetry.publish_inventory(emit, "review", rows, pool)
+            self.assertEqual(emit.call_count, 12)
+            telemetry.publish_inventory(emit, "review", rows, SimpleNamespace())
+            self.assertEqual(emit.call_count, 15)
+
     def test_summary_counts_large_inventory_without_dropping_addresses(self):
         from blackchpok_ide.migration_monitor import discovery_summary
         providers = {"p" + str(i): {"endpoint": "https://p" + str(i) + ".example.org/v1",
