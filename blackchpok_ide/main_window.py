@@ -5575,6 +5575,7 @@ class BlackChpokIDE(tk.Tk):
                 self._migration_close_pending = False
                 self.after(0, self.on_close)
             return
+        self.autonomous_panel.migration.display(session.progress)
         focus = ("Зупиняю після поточної операції" if engine.stopping else
                  f"Rust 24/7: {session.status} · {session.log_path}")
         if engine.focus.text != focus:

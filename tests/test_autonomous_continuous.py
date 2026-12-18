@@ -10,6 +10,16 @@ from blackchpok_ide.native.api import NativeRuntime, RuntimeBusy
 
 
 class AutonomousContinuousTests(unittest.TestCase):
+    def test_progress_counts_terminal_items_only(self):
+        from blackchpok_ide.autonomous_migration import queue_progress
+        self.assertEqual(queue_progress({"items": []})["percent"], 0)
+        items = [{"status": "compiled_candidate"}]
+        items.extend(dict(status="manual_review", ai_status=state, function="next_fn")
+                     for state in ("review_only", "failed", "running", None))
+        result = queue_progress({"items": items, "discovered": 7})
+        self.assertEqual(result, dict(total=7, done=3, compiled=1, drafts=1,
+                                     failed=1, current="next_fn", percent=42))
+
     def test_rust_profile_preserves_ordinary_queue(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

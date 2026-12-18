@@ -28,7 +28,7 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Callable, Optional
 
-from . import theme, widgets
+from . import theme, widgets, i18n
 from . import autonomous as auto
 from .autonomous import (
     KIND_ANALYSIS,
@@ -55,6 +55,40 @@ STATE_COLOURS = {
     STATE_STOPPING: theme.WARN,
     STATE_OFF: theme.FG_FAINT,
 }
+
+
+class MigrationProgress(tk.Frame):
+    def __init__(self, master):
+        super().__init__(master, bg=theme.BG_CARD)
+        self.columnconfigure(0, weight=1)
+        def label(row, col, colour, size):
+            widget = tk.Label(self, bg=theme.BG_CARD, fg=colour, font=theme.font(size),
+                              anchor="w", justify="left")
+            widget.grid(row=row, column=col, columnspan=2 if row else 1, sticky="ew")
+            return widget
+        self.title = label(0, 0, theme.FG_BRIGHT, 9)
+        self.percent = label(0, 1, theme.SUCCESS, 10)
+        track = tk.Frame(self, height=7, bg=theme.BORDER)
+        track.grid(row=1, column=0, columnspan=2, sticky="ew", pady=6)
+        self.fill = tk.Frame(track, bg=theme.SUCCESS)
+        self.current = label(2, 0, theme.FG, 9)
+        self.stats = label(3, 0, theme.FG_DIM, 8)
+        self.bind("<Configure>", self._resize)
+        self.display(None)
+
+    def _resize(self, event):
+        for widget in (self.current, self.stats):
+            widget.configure(wraplength=max(100, event.width - 6))
+
+    def display(self, data):
+        known = bool(data and data["total"])
+        self.title.configure(text=i18n.tr("rust.queue", **data) if known else "Rust")
+        self.percent.configure(text=f'{data["percent"]}%' if known else "—")
+        self.fill.place(x=0, y=0, relheight=1, relwidth=data["percent"]/100 if known else 0)
+        waiting = known and data["done"] == data["total"]
+        self.current.configure(text=(data or {}).get("current") or
+                               i18n.tr("rust.wait" if waiting else "rust.prepare"))
+        self.stats.configure(text=i18n.tr("rust.stats", **data) if known else "")
 
 
 class AutonomousPanel(tk.Frame):
@@ -139,7 +173,8 @@ class AutonomousPanel(tk.Frame):
         self.focus_label.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 4))
 
         buttons = tk.Frame(body, bg=theme.BG_CARD)
-        buttons.grid(row=2, column=0, sticky="ew", padx=8, pady=(0, 8))
+        self.migration = MigrationProgress(body)
+        buttons.grid(row=3, column=0, sticky="ew", padx=8, pady=(0, 8))
         self.start_btn = widgets.Chip(buttons, "▶ Старт", self._start, font=theme.font(9))
         self.start_btn.pack(side="left", padx=(0, 4))
         self.stop_btn = widgets.Chip(buttons, "■ Зупинити", self._stop, font=theme.font(9))
@@ -274,6 +309,11 @@ class AutonomousPanel(tk.Frame):
                 text=project or "проєкт не обрано",
                 fg=theme.FG_BRIGHT if project else theme.FG_DIM)
             running = state != STATE_OFF
+            if running and self.engine.profile == "rust":
+                self.migration.grid(row=2, column=0, sticky="ew", padx=8, pady=(0, 8))
+            else:
+                self.migration.grid_remove()
+                self.migration.display(None)
             self.start_btn.configure(fg=theme.FG_FAINT if running else theme.FG)
             self.stop_btn.configure(fg=theme.FG if state == STATE_RUNNING else theme.FG_FAINT)
             focus = str(snap.get("focus") or "")

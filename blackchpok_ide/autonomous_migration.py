@@ -1,12 +1,35 @@
 """Host-owned continuous Rust staging under the existing autonomous UI."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
+
+
+def queue_progress(report):
+    items = report["items"]
+    total = report.get("discovered", 0)
+    compiled = drafts = failed = 0
+    current = ""
+    for item in items:
+        status = item.get("ai_status")
+        if item["status"] == "compiled_candidate":
+            compiled += 1
+        elif status == "review_only":
+            drafts += 1
+        elif status == "failed":
+            failed += 1
+        elif status in ("running", "retrying"):
+            current = item["function"]
+    done = compiled + drafts + failed
+    if not 0 <= done <= len(items) <= total:
+        raise ValueError("inconsistent queue counts")
+    return dict(total=total, done=done, compiled=compiled, drafts=drafts,
+                failed=failed, current=current, percent=100 * done // total if total else 0)
 
 
 def prevent_sleep(enabled: bool) -> bool:
@@ -34,6 +57,7 @@ class MigrationSession:
         self.log_path = self.folder / "supervisor.log"
         self._stop = threading.Event()
         self.status = "preparing"
+        self.progress = None
         self.thread = threading.Thread(target=self._run, name="rust-migration-supervisor", daemon=True)
 
     @property
@@ -76,6 +100,11 @@ class MigrationSession:
                                 code = child.wait(timeout=5)
                                 break
                             except subprocess.TimeoutExpired:
+                                try:
+                                    with self.heartbeat_file.with_suffix(".progress.json").open(encoding="utf8") as stream:
+                                        self.progress = json.loads(stream.read(4096))
+                                except (OSError, ValueError):
+                                    self.progress = None
                                 if not self._stop.is_set():
                                     try:
                                         self.heartbeat_file.touch(exist_ok=True)

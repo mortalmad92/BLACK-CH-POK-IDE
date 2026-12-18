@@ -368,25 +368,39 @@ def _run_pass(args, rev, deadline):
               "interactive": False, "max_attempts": MAX_ATTEMPTS, "watchdog_seconds": DRAFT_TIMEOUT,
               "state": "running", "accepted": False, "items": [], "model_error": None}
     report_path = out / "report.json"
+    def publish_progress():
+        if args.continuous and args.stop_file and getattr(args, "heartbeat_file", None):
+            from blackchpok_ide.autonomous_migration import queue_progress
+            try:
+                atomic_json(args.heartbeat_file.with_suffix(".progress.json"), queue_progress(report))
+            except (OSError, ValueError):
+                pass  # Display updates must never interrupt staging.
+
+    def checkpoint():
+        atomic_json(report_path, report)
+        publish_progress()
+
     if report_path.is_file():
         saved = json.loads(report_path.read_text(encoding="utf-8"))
         if (saved.get("revision") != rev or saved.get("model") != report["model"]
                 or not isinstance(saved.get("items"), list)):
             raise ValueError("migration resume identity mismatch")
         if saved.get("state") in ("finished", "completed_with_errors"):
+            report = saved
+            publish_progress()
             print(f"[Migration] Previously completed: {report_path}", flush=True)
             return 0
         report = saved
         report["state"] = "running"
     existing = {(x["path"], x["function"]): x for x in report["items"]}
-    atomic_json(report_path, report)
+    checkpoint()
     print(f"[Migration] Results: {out}", flush=True)
     local = None
     pending = []
     try:
         tasks = discover(lambda path: git("show", f"{rev}:{path}"))
         report["discovered"] = len(tasks)
-        atomic_json(report_path, report)
+        checkpoint()
         # First pass: generate and compile all supported candidates; save
         # useful work immediately, without waiting for the local model.
         for path, raw, name, snippet in tasks:
@@ -418,7 +432,7 @@ def _run_pass(args, rev, deadline):
                 item["reason"] = f"{type(exc).__name__}: {str(exc)[:500]}"
                 pending.append((item, folder, snippet))
             report["items"].append(item)
-            atomic_json(report_path, report)
+            checkpoint()
             print(f"[Migration] {path}:{name} -> {item['status']}", flush=True)
         # Second pass: supervised local model, no interaction or execution of its output.
         if pending and not args.no_ai and time.monotonic() < deadline:
@@ -427,7 +441,7 @@ def _run_pass(args, rev, deadline):
                 if stopped() or time.monotonic() >= deadline:
                     break
                 draft_with_retry(local, item, folder, snippet, deadline,
-                                 lambda: atomic_json(report_path, report))
+                                 checkpoint)
                 print(f"[Migration] AI {item['function']} -> {item['ai_status']}", flush=True)
         report["state"] = "interrupted" if stopped() else ("time_budget_reached" if time.monotonic() >= deadline else "finished")
         if report["state"] == "finished" and any(
@@ -441,7 +455,7 @@ def _run_pass(args, rev, deadline):
         report["state"] = "failed"
         report["error"] = f"{type(exc).__name__}: {str(exc)[:500]}"
     finally:
-        atomic_json(report_path, report)
+        checkpoint()
         if local is not None:
             try:
                 local.close()

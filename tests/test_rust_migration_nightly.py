@@ -25,6 +25,7 @@ class NightlyMigrationTests(unittest.TestCase):
         from blackchpok_ide.wallet_process_lock import wallet_process_lock
         with tempfile.TemporaryDirectory() as tmp, patch.dict(nightly.os.environ, {"LOCALAPPDATA": tmp}):
             args = SimpleNamespace(continuous=True, no_ai=False, model="local", stop_file=Path(tmp)/"first")
+            args.heartbeat_file = Path(tmp) / "heartbeat"
             root = nightly.progress_root(args)
             root.mkdir(parents=True)
             rev = "1" * 40
@@ -43,6 +44,8 @@ class NightlyMigrationTests(unittest.TestCase):
                 self.assertEqual([c.args[1] for c in worker.draft.call_args_list], ["one", "two", "two"])
                 report = json.loads((root / rev / "report.json").read_text(encoding="utf8"))
                 self.assertEqual(report["state"], "finished")
+                progress = json.loads((Path(tmp) / "heartbeat.progress.json").read_text(encoding="utf8"))
+                self.assertEqual((progress["percent"], progress["drafts"]), (100, 2))
                 self.assertFalse(report["interactive"])
                 args.model = "other"
                 self.assertNotEqual(nightly.progress_root(args), root)
