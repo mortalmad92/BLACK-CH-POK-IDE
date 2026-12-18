@@ -746,3 +746,74 @@ class LocalFirstSchedulingTests(unittest.TestCase):
             self.assertEqual(local.draft.call_count, 2)
             factory.assert_called_once()
             self.assertTrue(ticket.cancelled.is_set())
+
+
+class BoundedPointRetryTests(unittest.TestCase):
+    def test_legacy_attempt_can_retry_with_focused_strategy(self):
+        from blackchpok_ide import point_edit
+        base = "fn f() -> i32 {\n    todo!()\n}"
+        sha = point_edit.digest(base.encode())
+        local = Mock()
+        local.draft.return_value = (json.dumps({"sha256": sha, "replacement": "    42"}), "stop")
+        item = {"path": "fixture.py", "point_attempted_sha256": sha,
+                "point_last_reason": "revision-already-attempted"}
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "blackchpok_ide.endpoint_security.scan_findings", return_value=()):
+            root = Path(tmp).resolve()
+            (root / "best-draft.rs.txt").write_text(base, encoding="utf8")
+            self.assertEqual(nightly.try_point_repair(local, item, root,
+                             "def f(): return 42", float("inf"), 1),
+                             "fn f() -> i32 {\n    42\n}")
+            request = json.loads(local.draft.call_args.args[2])
+            self.assertEqual(request["strategy"], "focused_retry")
+            self.assertEqual(request["previous_failure"], "legacy-attempt")
+            self.assertIsNone(nightly.try_point_repair(local, item, root,
+                              "def f(): return 42", float("inf"), 2))
+            local.draft.assert_called_once()
+
+    def test_two_bad_replies_are_bounded_and_reason_survives_skip(self):
+        base = "fn f() {\n    panic!();\n}"
+        local = Mock()
+        local.draft.return_value = ("not JSON", "stop")
+        item = {"path": "fixture.py"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "best-draft.rs.txt").write_text(base, encoding="utf8")
+            for sequence in (1, 2, 3):
+                self.assertIsNone(nightly.try_point_repair(local, item, root,
+                                  "def f(): pass", float("inf"), sequence))
+            self.assertEqual(local.draft.call_count, 2)
+            request = json.loads(local.draft.call_args.args[2])
+            self.assertEqual(request["previous_failure"], "invalid-json")
+            self.assertEqual(item["point_last_reason"], "revision-already-attempted")
+            record = next(iter(item["point_repair_history"]["attempts"].values()))
+            self.assertEqual(record, {"count": 2, "reason": "invalid-json"})
+            self.assertEqual(list(root.glob("point-repair-*.json")), [])
+
+    def test_guardian_rejection_is_not_retried_in_same_round(self):
+        from blackchpok_ide import point_edit
+        base = "fn f() {\n    panic!();\n}"
+        local = Mock()
+        local.draft.return_value = (json.dumps({"sha256": point_edit.digest(base.encode()),
+                                               "replacement": "    return;"}), "stop")
+        item = {"path": "fixture.py"}
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "blackchpok_ide.endpoint_security.scan_findings", return_value=("blocked",)):
+            root = Path(tmp).resolve()
+            (root / "best-draft.rs.txt").write_text(base, encoding="utf8")
+            self.assertIsNone(nightly.try_point_repair(local, item, root,
+                              "def f(): pass", float("inf"), 1))
+            self.assertEqual(item["point_last_reason"], "guardian-policy")
+            self.assertIsNone(nightly.try_point_repair(local, item, root,
+                              "def f(): pass", float("inf"), 2))
+            local.draft.assert_called_once()
+            self.assertEqual((root / "best-draft.rs.txt").read_text(), base)
+
+    def test_new_round_resets_bounded_history(self):
+        item = {"repair_revision": "a", "retry_round": 0}
+        digest = "a" * 64
+        first = nightly.point_repair_history(item, digest)
+        first[digest] = {"count": 2, "reason": "invalid-json"}
+        item["retry_round"] = 1
+        self.assertEqual(nightly.point_repair_history(item, digest), {})
+        self.assertEqual(first[digest]["count"], 2)
