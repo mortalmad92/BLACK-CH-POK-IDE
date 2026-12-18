@@ -582,12 +582,12 @@ class PyO3BenchmarkTests(unittest.TestCase):
             compare_pyo3_benchmarks(baseline, {"results": []})
 
 
-# This candidate passed the Windows job in Actions run 50298137871.
+# This candidate passed the Windows job and image differential tests in Actions run 50352407635.
 # The archive digest was read from the corresponding GitHub Actions artifact.
 WINDOWS_PYO3_CANDIDATE = {
-    "revision": "329cd3eef3ae17aeeae5689f91c9ea9c1730b18b",
-    "artifact": 17226738928,
-    "archive_sha256": "6db74ea932c22055da34f485aa825036f110991b11cc97e0f2d0dfdff01be478",
+    "revision": "b0ec7146ab8210ec7fd965632253012e859aae40",
+    "artifact": 17251596538,
+    "archive_sha256": "c9770f83f6c2d04823dcc03ec1a4a0c2b789a42021f5af61b29fd72da96ac624",
 }
 
 

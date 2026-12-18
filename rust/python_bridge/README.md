@@ -76,7 +76,7 @@ compatible. Benchmark evidence is required before claiming a speedup.
 
 ## Windows owner hardware test (no installation)
 
-The tested Windows candidate from run 50298137871, revision 329cd3e,
+The CI-tested Windows candidate from run 50352407635, revision b0ec714,
 is pinned by its GitHub Actions archive digest. From the repository root
 on Windows x64 with Python 3.12+ and authenticated GitHub CLI, run:
 
@@ -105,7 +105,7 @@ The original full-native mode remains available for benchmarking. The
 extension is temporary and no wheel or environment is installed persistently.
 Preflight failure uses the existing ctypes launcher; IDE failure is not
 silently retried. A verified native backend is still required for overnight
-migration. Current PyO3 wheels support image accelerators; the older pinned
-wheel does not. Formula accelerators still require the separate ctypes build.
+migration. The current pinned PyO3 wheel supports image accelerators.
+Formula accelerators still require the separate ctypes build.
 
-Current wheel CI runs the same public image differential tests as ctypes, including 3440x1440 RGB, exact PNG bytes, crop/resize hashes, actual native dispatch and hybrid-policy behavior. Startup checks each advertised image operation before backend selection. The previous pinned Windows wheel predates these capabilities; refresh its verified artifact pin before running the current owner-side test suite. No dependency or lockfile changes.
+Current wheel CI runs the same public image differential tests as ctypes, including 3440x1440 RGB, exact PNG bytes, crop/resize hashes, actual native dispatch and hybrid-policy behavior. Startup checks each advertised image operation before backend selection. The Windows pin now refers to the successful image-enabled CI wheel; owner-side hardware verification remains required. No dependency or lockfile changes.
