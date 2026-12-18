@@ -14,9 +14,9 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-18T00:00:28Z`.
+- Оновлено: `2026-12-18T00:07:03Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
-- Остання база коду продукту: `7af9ebec81fd0795a28c0b186c8aaeaa61d04679`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `d325e3efb936fd8b2ca6b1cd2ba2059209bdab32`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `0acd9ef6eac499012846d8e4b2d25705362420ec`.
 - Digest критеріїв §1–8.1: `86bc8ef3c62622b4adaf59c4b21d1a15971da9c5d8f3a8fd518971a51f619595`.
 - [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51): `open`.
@@ -107,7 +107,7 @@ CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Obse
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
 | LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. | Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. |
-| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Point Edit only: verify owner Windows native adapter and same-machine benchmark, complete macOS and actual caller integration, review FFI/security and trusted packaging/rollback; choose one adapter from evidence. Main already contains the candidate after concurrent PR51 full merge, so reconcile live base and stale workspace rolling recipe before any isolated acceptance update. Push-scoped Rust CI added in STABLE to continue checks after PR closure; verify exact workflow. No next puzzle until accepted active replacement and verified credit. | Exact hosted Windows/Linux core and native public API tests passed; macOS queued, physical adapter benchmark/RSS, error precedence, trusted artifact packaging and default activation unverified. Main 476ff48 contains candidate source via concurrent full PR51 merge, not full acceptance. Existing rolling recipe base 12f4659 stale; do not reuse it or blindly merge. Migration credit zero. |
+| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Run trusted local source IDE with --rust-point-edit SHA256, verify actual Point Edit callers and fallback. Reuse exact Windows/Linux native API evidence; batch macOS, comparable benchmarks/RSS, packaging and full acceptance separately while independent current-phase development proceeds. Assess Depyler and py2many on synthetic typed functions before any approved tool install; do not rewrite Point Edit. Reconcile stale rolling recipe against live main before isolated publication/credit. | Explicit development startup implemented; exact Windows/Linux core and public API CI passed. Physical real IDE activation, macOS, performance/RSS, artifact trust/packaging and default acceptance pending; no migration credit. Main contains earlier core/adapter source, not new startup flag. Existing workspace recipe stale after PR51 merge. Depyler and py2many research-only, not installed. |
 
 ### Rolling main candidate (not accepted)
 
@@ -487,13 +487,21 @@ CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Obse
 | ↳ Rust core and ABI | | linux | tests=6; skips=0 | |
 | ↳ Native public API | | linux | tests=16; skips=0 | |
 | [point-main-source-presence-476ff48](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/476ff48880dab6dccf06c46ef39486f88e2a5ddc) | `476ff48880dab6dccf06c46ef39486f88e2a5ddc` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; GitHub main | recorded; skips=unknown | Main now contains exact Rust core, ABI wrapper, Python adapter, Cargo and tests. Python remains default, no full acceptance or migration credit. Existing workspace rolling recipe base is stale after the broad merge; preserve historical recipe until reconciliation. No automatic production activation. |
+| [point-dev-launch-d325e3e](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d325e3efb936fd8b2ca6b1cd2ba2059209bdab32) | `d325e3efb936fd8b2ca6b1cd2ba2059209bdab32` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; source | recorded; skips=unknown | Implemented --rust-point-edit SHA256, five-operation ABI startup probes plus invalid boundary rejection, frozen-build guard and Python restart fallback; scoped push CI concurrency. Actual IDE launch and caller workloads unverified. |
+| [point-dev-ci-d325e3e](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50189233649) | `d325e3efb936fd8b2ca6b1cd2ba2059209bdab32` | S1, IDE-02, IDE-06, QA-01, RUST-RUNTIME-MIGRATION; Windows hosted CI, Linux hosted CI | passed; skips=0 | Both platforms passed 17 Python tests, 6 Rust tests including 7489 core cases, and 17 native public API tests plus 7489 differential cases. The new local loader and startup probes were exercised by native API tests; actual GUI launch not exercised. macOS queued. |
+| ↳ Python Point Edit | | windows | tests=17; skips=0 | |
+| ↳ Rust core and ABI | | windows | tests=6; skips=0 | |
+| ↳ Native public API | | windows | tests=17; skips=0 | |
+| ↳ Python Point Edit | | linux | tests=17; skips=0 | |
+| ↳ Rust core and ABI | | linux | tests=6; skips=0 | |
+| ↳ Native public API | | linux | tests=17; skips=0 | |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `176203f7848f77dd2ec1cf8590ba8671b56d43f4`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `d325e3efb936fd8b2ca6b1cd2ba2059209bdab32`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T00:00:28Z",
-  "last_code_sha": "7af9ebec81fd0795a28c0b186c8aaeaa61d04679",
+  "updated_at": "2026-12-18T00:07:03Z",
+  "last_code_sha": "d325e3efb936fd8b2ca6b1cd2ba2059209bdab32",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -4764,6 +4764,96 @@
       "rust_puzzles": [
         "point-edit"
       ]
+    },
+    {
+      "id": "point-dev-launch-d325e3e",
+      "kind": "implementation",
+      "subject_sha": "d325e3efb936fd8b2ca6b1cd2ba2059209bdab32",
+      "subject_tree_sha": "7759dd841155cdedd682d6ee00f461b4ef02e3a6",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d325e3efb936fd8b2ca6b1cd2ba2059209bdab32",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Explicit source IDE development flag and fixed trusted local build path; no production native installer.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:07:03Z",
+      "summary": "Implemented --rust-point-edit SHA256, five-operation ABI startup probes plus invalid boundary rejection, frozen-build guard and Python restart fallback; scoped push CI concurrency. Actual IDE launch and caller workloads unverified.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-dev-ci-d325e3e",
+      "kind": "ci",
+      "subject_sha": "d325e3efb936fd8b2ca6b1cd2ba2059209bdab32",
+      "subject_tree_sha": "7759dd841155cdedd682d6ee00f461b4ef02e3a6",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50189233649",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows hosted CI",
+        "Linux hosted CI"
+      ],
+      "environment": "Exact STABLE push d325e3e; hosted Python 3.12/Rust 1.85.1. Jobs 154781940103 and 154781939503.",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-18T00:07:03Z",
+      "summary": "Both platforms passed 17 Python tests, 6 Rust tests including 7489 core cases, and 17 native public API tests plus 7489 differential cases. The new local loader and startup probes were exercised by native API tests; actual GUI launch not exercised. macOS queued.",
+      "checks": [
+        {
+          "name": "Python Point Edit",
+          "platform": "windows",
+          "tests": 17,
+          "skips": 0
+        },
+        {
+          "name": "Rust core and ABI",
+          "platform": "windows",
+          "tests": 6,
+          "skips": 0
+        },
+        {
+          "name": "Native public API",
+          "platform": "windows",
+          "tests": 17,
+          "skips": 0
+        },
+        {
+          "name": "Python Point Edit",
+          "platform": "linux",
+          "tests": 17,
+          "skips": 0
+        },
+        {
+          "name": "Rust core and ABI",
+          "platform": "linux",
+          "tests": 6,
+          "skips": 0
+        },
+        {
+          "name": "Native public API",
+          "platform": "linux",
+          "tests": 17,
+          "skips": 0
+        }
+      ],
+      "rust_puzzles": [
+        "point-edit"
+      ]
     }
   ],
   "requirements": [
@@ -6704,8 +6794,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Point Edit only: verify owner Windows native adapter and same-machine benchmark, complete macOS and actual caller integration, review FFI/security and trusted packaging/rollback; choose one adapter from evidence. Main already contains the candidate after concurrent PR51 full merge, so reconcile live base and stale workspace rolling recipe before any isolated acceptance update. Push-scoped Rust CI added in STABLE to continue checks after PR closure; verify exact workflow. No next puzzle until accepted active replacement and verified credit.",
-      "blocker": "Exact hosted Windows/Linux core and native public API tests passed; macOS queued, physical adapter benchmark/RSS, error precedence, trusted artifact packaging and default activation unverified. Main 476ff48 contains candidate source via concurrent full PR51 merge, not full acceptance. Existing rolling recipe base 12f4659 stale; do not reuse it or blindly merge. Migration credit zero.",
+      "next_action": "Run trusted local source IDE with --rust-point-edit SHA256, verify actual Point Edit callers and fallback. Reuse exact Windows/Linux native API evidence; batch macOS, comparable benchmarks/RSS, packaging and full acceptance separately while independent current-phase development proceeds. Assess Depyler and py2many on synthetic typed functions before any approved tool install; do not rewrite Point Edit. Reconcile stale rolling recipe against live main before isolated publication/credit.",
+      "blocker": "Explicit development startup implemented; exact Windows/Linux core and public API CI passed. Physical real IDE activation, macOS, performance/RSS, artifact trust/packaging and default acceptance pending; no migration credit. Main contains earlier core/adapter source, not new startup flag. Existing workspace recipe stale after PR51 merge. Depyler and py2many research-only, not installed.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -6719,7 +6809,9 @@
         "point-runtime-banner-5a7dbbe",
         "point-native-abi-7af9ebe",
         "point-abi-ci-a337356",
-        "point-main-source-presence-476ff48"
+        "point-main-source-presence-476ff48",
+        "point-dev-launch-d325e3e",
+        "point-dev-ci-d325e3e"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -6741,7 +6833,8 @@
         ".github/workflows/rust-point-edit.yml",
         "blackchpok_ide/cli_logger.py",
         "tests/test_runtime_logging.py",
-        "rust/point_edit_ffi.rs"
+        "rust/point_edit_ffi.rs",
+        "main.py"
       ]
     }
   ],
@@ -7090,7 +7183,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "176203f7848f77dd2ec1cf8590ba8671b56d43f4",
+    "expected_ref": "d325e3efb936fd8b2ca6b1cd2ba2059209bdab32",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
