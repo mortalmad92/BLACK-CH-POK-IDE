@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T00:48:40Z",
-  "last_code_sha": "2a99f18ee254f96c30d15f65c61135f5282ae25e",
+  "updated_at": "2026-12-18T00:54:20Z",
+  "last_code_sha": "aa9629042e0b96b93af688029d5dd69468aa551b",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5203,6 +5203,75 @@
       "summary": "Restricted typed integer AST-to-Rust generator, local compile option and first PNG scanline candidate with four filters and generated Paeth function. Existing Python read_png calls native scanline ABI when available, otherwise Python. Compilation, real image use and benchmark not yet confirmed. No external converter installed.",
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2a99f18ee254f96c30d15f65c61135f5282ae25e"
+    },
+    {
+      "id": "owner-generator-build-4cd39d9",
+      "kind": "manual",
+      "subject_sha": "4cd39d9053d72e4e75dd13323aea01e2ae4e217c",
+      "subject_tree_sha": "1ee791868549127d2b4e2750310ba5c45adf270e",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows owner PC"
+      ],
+      "environment": "Owner console, local generator verification, Cargo release, RTX 3060.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:54:20Z",
+      "summary": "Generator reproduced checked-in Paeth Rust; release build 0.44s with four style warnings; IDE online and Point Edit 6/6. Point Edit line gains 9.95x/6.28x, six other workloads slower. PNG actual caller not yet verified. No production acceptance.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/4cd39d9053d72e4e75dd13323aea01e2ae4e217c"
+    },
+    {
+      "id": "rgb-rust-2b91d15",
+      "kind": "implementation",
+      "subject_sha": "2b91d1535e57fb6f08daaa98dcd214bed9adb95e",
+      "subject_tree_sha": "f547fa2be0cde5f18c3ce0149baa584ad243257d",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Existing native ABI, no new dependencies.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:54:20Z",
+      "summary": "Clean generated Paeth warnings, bounded Rust RGB crop and box resize with Python fallback, and six tiny native image startup observations. New compilation and use unverified.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2b91d1535e57fb6f08daaa98dcd214bed9adb95e"
+    },
+    {
+      "id": "rust-nightly-aa96290",
+      "kind": "implementation",
+      "subject_sha": "aa9629042e0b96b93af688029d5dd69468aa551b",
+      "subject_tree_sha": "0f4243ae0bdef2d71256b382c4c53d8018c4e629",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Owner requested unattended local PC migration; pinned Git source, no external model provider, stdlib and existing native engine.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:54:20Z",
+      "summary": "Nightly runner enumerates eligible functions from nine selected modules, compiles only deterministic AST output to metadata, saves native local model proposals as inert review-only text with per-item report. No automatic product edits, dependency installation or push. Actual local execution unverified. External Converter-Python-to-Rust still not integrated or audited.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/aa9629042e0b96b93af688029d5dd69468aa551b"
     }
   ],
   "requirements": [
@@ -7159,8 +7228,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Owner explicitly directs continuing migration without blocking on Point Edit tuning. Generate and compile PNG candidate via run_rust_migration.bat; continue extracting and migrating bounded pure functions, prioritizing substantial workloads, retaining Python fallback. Evaluate approved external converters and packaging incrementally. Track Point Edit and PNG acceptance separately; no migration credit until verified.",
-      "blocker": "Point Edit physical developer startup confirmed; six slower microbenchmarks and production packaging remain open but do not block next candidates per owner. PNG candidate and restricted generator require owner compilation and actual use. Third-party converter not yet connected.",
+      "next_action": "Run local unattended migration staging overnight on owner PC; review report and candidates, integrate reviewed pure kernels progressively. Verify RGB and PNG selected routes at next IDE startup. Keep Point Edit performance debt separate and review external converter before any unattended use.",
+      "blocker": "Point Edit and Paeth generator compiled on owner PC. RGB kernels and nightly runner not yet executed; AI drafts remain review-only and are not compiled by the runner. No production acceptance or automatic external tool integration.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -7185,7 +7254,10 @@
         "point-direct-output-74560f4",
         "rust-migration-preflight-3b46de0",
         "point-owner-direct-output-31a72a4",
-        "rust-generator-png-2a99f18"
+        "rust-generator-png-2a99f18",
+        "owner-generator-build-4cd39d9",
+        "rgb-rust-2b91d15",
+        "rust-nightly-aa96290"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7219,7 +7291,11 @@
         "rust/png_filter.rs",
         "blackchpok_ide/multiscale.py",
         "tests/test_rust_migration_engine.py",
-        "run_rust_migration.bat"
+        "run_rust_migration.bat",
+        "rust/rgb_transform.rs",
+        "tools/rust_migration_nightly.py",
+        "run_rust_nightly.bat",
+        "tests/test_rust_migration_nightly.py"
       ]
     }
   ],
@@ -7568,7 +7644,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "2a99f18ee254f96c30d15f65c61135f5282ae25e",
+    "expected_ref": "aa9629042e0b96b93af688029d5dd69468aa551b",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

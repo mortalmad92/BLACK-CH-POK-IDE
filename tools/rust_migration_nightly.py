@@ -7,6 +7,7 @@ executed by this runner. No external model endpoint or tool access.
 from __future__ import annotations
 
 import argparse
+import atexit
 import ast
 import datetime as dt
 import hashlib
@@ -150,6 +151,21 @@ class LocalDrafts:
             self.bridge.unload()
 
 
+def keep_awake():
+    """Temporary Windows execution request; no persistent power setting changes."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    request = ctypes.windll.kernel32.SetThreadExecutionState
+    request.argtypes = [ctypes.c_uint32]
+    request.restype = ctypes.c_uint32
+    if request(0x80000001):
+        atexit.register(lambda: request(0x80000000))
+        print("[Migration] Automatic system sleep inhibited until process exits.", flush=True)
+    else:
+        print("[Migration] Could not inhibit sleep; keep the PC awake manually.", flush=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hours", type=float, default=8)
@@ -159,6 +175,7 @@ def main(argv=None):
     if not 0 < args.hours <= 24:
         parser.error("hours must be in (0, 24]")
     os.chdir(ROOT)
+    keep_awake()
     rev = git("rev-parse", "HEAD").decode("ascii").strip()
     if not re.fullmatch(r"[0-9a-f]{40}", rev):
         parser.error("invalid Git revision")
@@ -174,12 +191,12 @@ def main(argv=None):
     report_path = out / "report.json"
     atomic_json(report_path, report)
     print(f"[Migration] Results: {out}", flush=True)
-    tasks = discover(lambda path: git("show", f"{rev}:{path}"))
-    report["discovered"] = len(tasks)
-    atomic_json(report_path, report)
     local = None
     pending = []
     try:
+        tasks = discover(lambda path: git("show", f"{rev}:{path}"))
+        report["discovered"] = len(tasks)
+        atomic_json(report_path, report)
         # First pass: generate and compile all supported candidates; save
         # useful work immediately, without waiting for the local model.
         for path, raw, name, snippet in tasks:
