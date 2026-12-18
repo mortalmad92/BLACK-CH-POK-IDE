@@ -59,9 +59,32 @@ def validated_inventory(value):
         except ValueError:
             continue
         result[name] = {"endpoint": endpoint, "access": access}
+        verified = entry.get("verified_at")
+        if type(verified) in (int, float) and 0 < verified <= time.time() + 5:
+            result[name]["verified_at"] = verified
         if access == "pending" and "reason" in entry:
             result[name].update(reason=safe_label(entry["reason"]), catalog_ok=entry.get("catalog_ok") is True)
     return result
+
+
+def api_toggle_ready(snapshot, name, online, now=None):
+    """An endpoint is not eligible for manual re-enable on catalog evidence alone."""
+    if not online:
+        return False
+    now = time.time() if now is None else now
+    entry = snapshot.get("providers", {}).get(name, {})
+    if entry.get("access") in (None, "pending"):
+        return False
+    rows = snapshot.get("rows", {})
+    states = (rows.get(name, {}), rows.get(name + " review", {}))
+    for row in states:
+        if row.get("awaiting_recovery"):
+            continue
+        stamp = row.get("last_verified", 0)
+        if 0 <= now - stamp <= 300:
+            return True
+    stamp = entry.get("verified_at", 0)
+    return not any(row.get("awaiting_recovery") for row in states) and 0 <= now - stamp <= 300
 
 
 def copy_api_inventory(snapshot, route="discovery", *, addresses_only=False):
@@ -262,6 +285,7 @@ class MigrationMonitor:
                and (phase == "review_response" or data.get("finish") in ("stop", "STOP")))):
             row.pop("awaiting_recovery", None)
             row.pop("reason", None)
+            row["last_verified"] = stamp
         if route == "discovery" and phase == "catalog_received":
             count = number(data, "scans")
             previous = row.get("catalog_scans", 0)

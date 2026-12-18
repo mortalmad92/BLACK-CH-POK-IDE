@@ -1503,3 +1503,31 @@ class DiscoveryClipboardTests(unittest.TestCase):
                          "https://p89.example.org/v1")
         self.assertIn("[pending]", copy_api_inventory(snapshot, name))
 
+
+
+class ApiManualPermissionTests(unittest.TestCase):
+    def test_permission_is_shared_by_endpoint_and_survives_reload(self):
+        from blackchpok_ide.migration_mesh import api_allowed, set_api_allowed
+        with tempfile.TemporaryDirectory() as tmp:
+            endpoint = "https://api.example.org/v1"
+            self.assertTrue(api_allowed(tmp, endpoint))
+            set_api_allowed(tmp, endpoint, False)
+            self.assertFalse(api_allowed(Path(tmp), endpoint))
+            self.assertTrue(api_allowed(tmp, "https://other.example.org/v1"))
+            set_api_allowed(tmp, endpoint, True)
+            self.assertTrue(api_allowed(tmp, endpoint))
+            with self.assertRaises(ValueError):
+                set_api_allowed(tmp, "https://user:secret@api.example.org/v1", False)
+
+    def test_enable_requires_recent_verified_reply(self):
+        from blackchpok_ide.migration_monitor import api_toggle_ready
+        snapshot = {"providers": {"p": {"access": "pending"}}, "rows": {}}
+        self.assertFalse(api_toggle_ready(snapshot, "p", True, 1000))
+        snapshot["providers"]["p"]["access"] = "protected"
+        self.assertFalse(api_toggle_ready(snapshot, "p", True, 1000))
+        snapshot["rows"]["p review"] = {"last_verified": 990}
+        self.assertTrue(api_toggle_ready(snapshot, "p", True, 1000))
+        self.assertFalse(api_toggle_ready(snapshot, "p", False, 1000))
+        self.assertFalse(api_toggle_ready(snapshot, "p", True, 1400))
+        snapshot["rows"]["p review"]["awaiting_recovery"] = True
+        self.assertFalse(api_toggle_ready(snapshot, "p", True, 1000))

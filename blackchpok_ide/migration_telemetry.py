@@ -83,6 +83,15 @@ def publish_inventory(emit, origin, inventory, pool):
             rows.append({"name": DreamApiPool._protected_key(candidate[9:]),
                          "endpoint": endpoint, "access": "pending"})
             known.add(endpoint)
+    proofs = getattr(pool, "admission_proofs", {})
+    if isinstance(proofs, dict):
+        for row in rows:
+            proof = proofs.get(row["name"], {})
+            source = proof.get("row")
+            if (isinstance(source, (tuple, list)) and len(source) == 4
+                    and row["endpoint"] == "https://" + source[1] + source[2]
+                    and proof.get("probe") in ("synthetic-review", "CHPOK_OK")):
+                row["verified_at"] = proof.get("time", 0)
     for start in range(0, max(1, len(rows)), 48):
         emit("discovery", "provider_inventory", origin=origin, providers=rows[start:start+48],
              batch=batch, page=start//48, final=start+48 >= len(rows))

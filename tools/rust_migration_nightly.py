@@ -2153,7 +2153,8 @@ def _run_pass(args, rev, deadline):
                     if not hasattr(args, "_migration_mesh"):
                         args._migration_mesh = CloudMigrationMesh(ROOT, Settings.load().cloud, enabled,
                                               health_state=args._mesh_health_state,
-                                              late_cache=args._mesh_late_state)
+                                              late_cache=args._mesh_late_state,
+                                              permission_base=args.heartbeat_file.parent.parent)
                         # The supervisor owns anonymous admission and dispatches its reviews.
                         args._migration_mesh.pool.probe_unknown = False
                     mesh = args._migration_mesh

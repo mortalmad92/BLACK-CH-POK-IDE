@@ -65,6 +65,55 @@ def public_part(manifest, path, raw, snippet):
             and safe_text(snippet) and snippet in text)
 
 
+GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta"
+
+
+def api_endpoint(route, rows):
+    if route == "Gemini":
+        return GEMINI_ENDPOINT
+    row = rows.get(route)
+    return "https://" + row[1] + row[2] if row else None
+
+
+def api_permission_path(base, endpoint):
+    """One local owner-controlled switch per canonical endpoint, not per alias."""
+    if endpoint != GEMINI_ENDPOINT and web_ai.DreamApiPool._endpoint_candidate(endpoint) != "endpoint:" + str(endpoint)[8:]:
+        # Reviewed registry can have an alternative path; validate its shape.
+        from urllib.parse import urlsplit
+        u = urlsplit(endpoint or "")
+        if (u.scheme != "https" or not u.hostname or u.netloc != u.hostname
+                or not web_ai._DREAM_HOST.fullmatch(u.hostname) or u.query or u.fragment
+                or not re.fullmatch(r"(?:/[A-Za-z0-9_-]+){1,5}", u.path)):
+            raise ValueError("Invalid API endpoint")
+    return Path(base) / "api-permissions" / (hashlib.sha256(endpoint.encode("utf8")).hexdigest() + ".disabled")
+
+
+def api_allowed(base, endpoint):
+    """Absent marker preserves automatic scheduling. Invalid/unreadable state denies."""
+    if base is None:
+        return True
+    if not endpoint:
+        return False
+    try:
+        marker = api_permission_path(base, endpoint)
+        try:
+            marker.lstat()
+        except FileNotFoundError:
+            return True
+        return False
+    except (OSError, ValueError):
+        return False
+
+
+def set_api_allowed(base, endpoint, allowed):
+    marker = api_permission_path(base, endpoint)
+    if allowed:
+        marker.unlink(missing_ok=True)
+    else:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch(exist_ok=True)
+
+
 class PeerTicket(queue.Queue):
     """A bounded, part-specific result channel. Cancellation never waits on HTTP."""
     def __init__(self, *, retain_late=False):
@@ -116,11 +165,12 @@ class CloudMigrationMesh:
     Public-source provenance is checked before dispatch. No user files, tools,
     local runtime state, or unverified local source is sent to any provider.
     """
-    def __init__(self, root, settings, enabled, *, pool=None, transport=None, health_state=None, late_cache=None):
+    def __init__(self, root, settings, enabled, *, pool=None, transport=None, health_state=None, late_cache=None, permission_base=None):
         manifest = json.loads((Path(root) / "docs" / "rust_public_sources.json").read_text(encoding="utf8"))
         self.manifest = manifest["blobs"]
         self.settings = settings
         self.enabled = enabled
+        self.permission_base = permission_base
         self.late_cache = late_cache if late_cache is not None else LatePeerCache()
         self.transport = transport or web_ai._dream_http
         self.gemini_transport = transport
@@ -147,6 +197,9 @@ class CloudMigrationMesh:
         self.lookahead_worker = None
         self.lookahead_stop = None
         self.prefetched = {}
+
+    def route_allowed(self, route):
+        return api_allowed(getattr(self, "permission_base", None), api_endpoint(route, self.rows))
 
     def update_lookahead(self, rows, should_stop):
         """Fill otherwise idle routes with near-future public module parts."""
@@ -391,6 +444,9 @@ class CloudMigrationMesh:
         self.gemini_prefer_lite = not model.endswith("-lite")
 
     def _call(self, route, prompt, stop, *, probe=False, requested=None, catalog=None):
+        if not probe:
+            original_stop = stop
+            stop = lambda: original_stop() or not self.route_allowed(route)
         if stop() or not self.enabled():
             raise web_ai.DreamApiError("Paused")
         if not safe_text(prompt, getattr(self.settings, "api_key", "") or ""):
@@ -602,7 +658,8 @@ class CloudMigrationMesh:
         result = PeerTicket(retain_late=True)
         if not prefetch:
             for draft in self.late_cache.take(cache_key):
-                result.put_nowait(draft)
+                if self.route_allowed(draft["provider"]):
+                    result.put_nowait(draft)
         elif self.late_cache.contains(cache_key):
             return None
         # Do not reject a new segment merely because unrelated old
@@ -611,7 +668,8 @@ class CloudMigrationMesh:
         routes = []
         for route in tuple(self.routes):
             lock = self.route_locks.get(route)
-            if lock is not None and now >= self.cooldown.get(route, 0) and lock.acquire(blocking=False):
+            if (lock is not None and self.route_allowed(route)
+                    and now >= self.cooldown.get(route, 0) and lock.acquire(blocking=False)):
                 routes.append(route)
         if not routes:
             if prefetch:
@@ -675,8 +733,10 @@ class CloudMigrationMesh:
                             self.model_slots.pop(key, None)
 
                 def run_model(model):
+                    def route_stop():
+                        return stop() or not self.route_allowed(route)
                     try:
-                        if stop() or time.monotonic() < self.cooldown.get(route, 0):
+                        if route_stop() or time.monotonic() < self.cooldown.get(route, 0):
                             return
                         current = (getattr(self.settings, "gemini_free_key", None)
                                    if route == "Gemini" else self.rows.get(route))
@@ -688,13 +748,13 @@ class CloudMigrationMesh:
                         from .migration_telemetry import observe_stream
                         with observe_stream(event, route):
                             code, actual = self._call(route, focus[role % len(focus)] + " " + prompt,
-                                                      stop, requested=model, catalog=catalog)
-                        if not stop():
+                                                      route_stop, requested=model, catalog=catalog)
+                        if not route_stop():
                             draft = {"provider": route, "model": actual, "code": code}
                             self.late_cache.remember(cache_key, draft)
                             result.put_nowait(draft)
                     except Exception as exc:
-                        if not stop():
+                        if not route_stop():
                             if diagnostic_reason(exc) in ("HTTP 401", "HTTP 403", "HTTP 429",
                                     "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"):
                                 self._provider_failure(route, exc)

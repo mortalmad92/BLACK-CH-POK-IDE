@@ -185,6 +185,9 @@ class MigrationModels(tk.Frame):
         self.history = tk.Label(self, bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(8),
                                 anchor="w", justify="left", wraplength=240)
         self.log_path = ""
+        self.api_switches = {}
+        self.api_list = None
+        self.api_list_open = False
         self.copy_log = tk.Button(self, text=i18n.tr("rust.model.copy_log"), command=self._copy_log,
                                   bg=theme.BG_CARD, fg=theme.FG, relief="flat", font=theme.font(8))
         self.activity_window = None
@@ -280,6 +283,15 @@ class MigrationModels(tk.Frame):
                                        relief="flat", cursor="hand2", font=theme.font(10))
                     toggle.configure(command=lambda d=detail, b=toggle: self._expand(d, b))
                     toggle.grid(row=0, column=3, rowspan=2, padx=3)
+                    if route == "discovery":
+                        self.api_list = tk.Frame(box, bg=theme.BG_CARD)
+                        self.api_list.columnconfigure(0, weight=1)
+                        self.api_list_button = tk.Button(box, text=i18n.tr("rust.api_controls"),
+                            bg=theme.BG_CARD, fg=theme.ACCENT, relief="flat", cursor="hand2",
+                            font=theme.font(8), command=self._toggle_api_list)
+                        self.api_list_button.grid(row=4, column=0, columnspan=4, sticky="ew")
+                        self.api_list.grid(row=5, column=0, columnspan=4, sticky="ew")
+                        self.api_list.grid_remove()
                     if route != "local":
                         copy_address = tk.Button(box, text=i18n.tr("rust.copy_api_addresses" if route == "discovery" else "rust.copy_api_address"),
                             bg=theme.BG_CARD, fg=theme.ACCENT, relief="flat", cursor="hand2", font=theme.font(8),
@@ -392,6 +404,66 @@ class MigrationModels(tk.Frame):
             self.clipboard_clear()
             self.clipboard_append(self.log_path)
 
+    def _toggle_api_list(self):
+        self.api_list_open = not self.api_list_open
+        if self.api_list_open:
+            self.api_list.grid()
+            self._refresh_api_switches()
+        else:
+            self.api_list.grid_remove()
+
+    def _api_base(self):
+        from pathlib import Path
+        return Path(self.log_path).parent.parent if self.log_path else None
+
+    def _set_api_switch(self, name, endpoint, variable):
+        from .migration_mesh import api_allowed, set_api_allowed
+        from .migration_monitor import api_toggle_ready
+        base = self._api_base()
+        if base is None:
+            return
+        if variable.get() and not api_toggle_ready(self._api_snapshot, name, self._api_online):
+            variable.set(api_allowed(base, endpoint))
+            return
+        try:
+            set_api_allowed(base, endpoint, bool(variable.get()))
+        except (OSError, ValueError):
+            variable.set(api_allowed(base, endpoint))
+        self._refresh_api_switches()
+
+    def _refresh_api_switches(self):
+        if self.api_list is None or not self.api_list_open:
+            return
+        from .migration_mesh import api_allowed
+        from .migration_monitor import api_toggle_ready
+        entries = getattr(self, "_api_snapshot", {}).get("providers", {})
+        base = self._api_base()
+        for name in list(self.api_switches):
+            if name not in entries or self.api_switches[name][3] != entries[name]["endpoint"]:
+                self.api_switches.pop(name)[0].destroy()
+        for index, (name, entry) in enumerate(sorted(entries.items())):
+            endpoint = entry["endpoint"]
+            if name not in self.api_switches:
+                row = tk.Frame(self.api_list, bg=theme.BG_CARD)
+                row.columnconfigure(0, weight=1)
+                label = tk.Label(row, text=name + "\n" + endpoint, bg=theme.BG_CARD,
+                    fg=theme.FG, font=theme.font(8), anchor="w", justify="left",
+                    wraplength=max(100, self.winfo_width()-90))
+                label.grid(row=0, column=0, sticky="ew")
+                variable = tk.BooleanVar(master=row)
+                switch = tk.Checkbutton(row, variable=variable, bg=theme.BG_CARD,
+                    activebackground=theme.BG_CARD, fg=theme.FG, selectcolor=theme.BG_ALT,
+                    command=lambda n=name, e=endpoint, v=variable: self._set_api_switch(n,e,v))
+                switch.grid(row=0, column=1, sticky="e")
+                self.api_switches[name] = (row, variable, switch, endpoint)
+            row, variable, switch, _ = self.api_switches[name]
+            enabled = base is not None and api_allowed(base, endpoint)
+            ready = api_toggle_ready(self._api_snapshot, name, self._api_online)
+            variable.set(enabled and entry["access"] != "pending")
+            switch.configure(text=i18n.tr("rust.api_on" if enabled and entry["access"] != "pending" else "rust.api_off"),
+                             state="normal" if base is not None and (ready or (enabled and entry["access"] != "pending")) else "disabled")
+            row.grid(row=index, column=0, sticky="ew", pady=1)
+
     def _copy_api(self, route, *, addresses_only=False):
         from .migration_monitor import copy_api_inventory
         value = copy_api_inventory(getattr(self, "_api_snapshot", {}), route, addresses_only=addresses_only)
@@ -405,8 +477,10 @@ class MigrationModels(tk.Frame):
         from .migration_monitor import display_state
         snapshot = snapshot or {}
         self._api_snapshot = snapshot
+        self._api_online = online
         self.activity_snapshot = snapshot.get("activity", {})
         self._arrange(snapshot)
+        self._refresh_api_switches()
         self._refresh_activity()
         rows = snapshot.get("rows", {})
         now = time.time()

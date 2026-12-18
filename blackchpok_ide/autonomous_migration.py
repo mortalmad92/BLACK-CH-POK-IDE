@@ -526,23 +526,31 @@ class MigrationSession:
                     directory_endpoints=sum(row["endpoints"] for row in pool.directory_results.values()),
                     review_endpoints=sum(v.startswith("endpoint:") for v in pool.candidates),
                     review_admissions=len(pool.admission_proofs))
+                from .migration_mesh import api_allowed, api_endpoint
+                def allowed(route):
+                    return api_allowed(self.folder.parent, api_endpoint(route, pool.review_providers))
                 routes = self._review_routes(health, previous, time.monotonic(),
-                                             (*pool.review_providers, *(("Gemini",) if gemini_ready else ())))
+                    tuple(route for route in (*pool.review_providers, *(("Gemini",) if gemini_ready else ()))
+                          if allowed(route)))
                 def run_review(route):
                     from .migration_telemetry import observe_stream
                     with observe_stream(self._write_review_event, route, review=True):
                         return request_review(route)
 
                 def request_review(route):
-                    if cancelled():
+                    def route_cancelled():
+                        return cancelled() or not allowed(route)
+                    if route_cancelled():
                         raise RuntimeError("Review cancelled")
                     if route == "Gemini":
                         answer, info = gemini_migration_review(
-                            self.cloud(), should_stop=cancelled,
+                            self.cloud(), should_stop=route_cancelled,
                             model_order=gemini_order, on_model=gemini_started)
                     else:
                         answer, info = pool.consult("rust", "rust_review",
-                                                    provider=route, should_stop=cancelled)
+                                                    provider=route, should_stop=route_cancelled)
+                    if route_cancelled():
+                        raise RuntimeError("Review cancelled")
                     return review_order(answer), answer, info
 
                 # Each healthy provider participates. Publish the first valid
@@ -571,6 +579,8 @@ class MigrationSession:
                 for route, result, exc in self._parallel_reviews(routes, run_review, cancelled):
                     state = health[route]
                     display_route = route
+                    if not allowed(route):
+                        continue
                     if exc is None:
                         order, answer, info = result
                         shown = dict(info)
@@ -591,6 +601,7 @@ class MigrationSession:
                             min(1800, 60 * 2 ** min(5, state["streak"]-1)),
                             getattr(exc, "retry_after", 0))
                 pool._sync_candidates()
+                successes = {route: result for route, result in successes.items() if allowed(route)}
                 if successes and not cancelled():
                     # All valid reviews contribute to ordering; none can
                     # remove a check. Rotate attribution independently of latency.
@@ -602,6 +613,8 @@ class MigrationSession:
                     previous = provider
                     if not publish(selected):
                         selected = None
+                elif selected is not None and not allowed(selected[2]):
+                    selected = None
             if selected is None or cancelled():
                 self.reviewer = "local"
                 try:
@@ -616,7 +629,8 @@ class MigrationSession:
                 last_progress = (progress.get("done"), progress.get("ai_compiled"),
                                  progress.get("ai_compile_failed"), progress.get("failed"))
                 while not self._stop.wait(15) and self.active:
-                    if cancelled():
+                    if cancelled() or not allowed(selected[2]):
+                        target.unlink(missing_ok=True)
                         break
                     elapsed = time.monotonic() - last_review
                     progress = self.progress or {}
