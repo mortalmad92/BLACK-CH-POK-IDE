@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T00:44:16Z",
-  "last_code_sha": "3b46de0a3208192b9eeb4707d9f1913fee33b6b4",
+  "updated_at": "2026-12-18T00:48:40Z",
+  "last_code_sha": "2a99f18ee254f96c30d15f65c61135f5282ae25e",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5154,6 +5154,55 @@
       "summary": "Read-only typed top-level function preflight, conservative dependency closure, SHA-256, blockers and optional local candidate source export; six unit test methods added. No converter installed or run; no Rust acceptance. Next evaluate pinned audited py2many on synthetic fixture and PyO3/Maturin packaging only after Point Edit evidence.",
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3b46de0a3208192b9eeb4707d9f1913fee33b6b4"
+    },
+    {
+      "id": "point-owner-direct-output-31a72a4",
+      "kind": "manual",
+      "subject_sha": "31a72a47f13d7b1f0cf91791849bcc8a257b12ee",
+      "subject_tree_sha": "4179c7afbdf7a737abfc720fdcf094c6896a8522",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows owner PC"
+      ],
+      "environment": "Owner console, Ryzen 5 3600, RTX 3060; Cargo release 0.67s, active Rust, startup benchmark.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:48:40Z",
+      "summary": "Owner build and startup succeeded, smoke 6/6, parity all eight workloads. p50 ratios 64K append 0.79, line 8.76, exact 0.65, apply256 0.80; 8MB 0.79, 6.27, 0.86, 0.90. Full suite not run. Owner explicitly directs continuing next puzzles without further blocking on performance tuning; no production acceptance.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/31a72a47f13d7b1f0cf91791849bcc8a257b12ee"
+    },
+    {
+      "id": "rust-generator-png-2a99f18",
+      "kind": "implementation",
+      "subject_sha": "2a99f18ee254f96c30d15f65c61135f5282ae25e",
+      "subject_tree_sha": "c5a207914b3a76240d28a178ff535cf2dff96370",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Local standard library generator and dependency-free Rust, existing explicitly selected DLL.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:48:40Z",
+      "summary": "Restricted typed integer AST-to-Rust generator, local compile option and first PNG scanline candidate with four filters and generated Paeth function. Existing Python read_png calls native scanline ABI when available, otherwise Python. Compilation, real image use and benchmark not yet confirmed. No external converter installed.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2a99f18ee254f96c30d15f65c61135f5282ae25e"
     }
   ],
   "requirements": [
@@ -7110,8 +7159,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Build and run exact candidate 74560f4 on Windows and CI, repeat all eight adapter benchmarks; preserve line-edit gain and optimize exact search separately. Verify actual caller, rollback, macOS, trusted packaging and RSS. Run migration preflight unit tests; evaluate pinned, audited py2many locally on a synthetic typed function, then compare PyO3/Maturin packaging against existing ABI without adding unapproved dependencies. No next puzzle until Point Edit accepted or explicitly blocked.",
-      "blocker": "New direct-buffer candidate uncompiled in current environment (no rustc/Cargo); CI queued. Six prior regressions, exact search optimization, physical caller and independent performance, RSS, macOS and packaging acceptance remain open. Preflight tests and converter evaluation unverified.",
+      "next_action": "Owner explicitly directs continuing migration without blocking on Point Edit tuning. Generate and compile PNG candidate via run_rust_migration.bat; continue extracting and migrating bounded pure functions, prioritizing substantial workloads, retaining Python fallback. Evaluate approved external converters and packaging incrementally. Track Point Edit and PNG acceptance separately; no migration credit until verified.",
+      "blocker": "Point Edit physical developer startup confirmed; six slower microbenchmarks and production packaging remain open but do not block next candidates per owner. PNG candidate and restricted generator require owner compilation and actual use. Third-party converter not yet connected.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -7134,7 +7183,9 @@
         "point-startup-smoke-terminal-794a18b",
         "point-owner-startup-bench-6f97821",
         "point-direct-output-74560f4",
-        "rust-migration-preflight-3b46de0"
+        "rust-migration-preflight-3b46de0",
+        "point-owner-direct-output-31a72a4",
+        "rust-generator-png-2a99f18"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7162,7 +7213,13 @@
         "blackchpok_ide/terminal.py",
         "blackchpok_ide/bench.py",
         "tools/rust_migration_preflight.py",
-        "tests/test_rust_migration_preflight.py"
+        "tests/test_rust_migration_preflight.py",
+        "tools/rust_migration_engine.py",
+        "rust/generated_paeth.rs",
+        "rust/png_filter.rs",
+        "blackchpok_ide/multiscale.py",
+        "tests/test_rust_migration_engine.py",
+        "run_rust_migration.bat"
       ]
     }
   ],
@@ -7511,7 +7568,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "3b46de0a3208192b9eeb4707d9f1913fee33b6b4",
+    "expected_ref": "2a99f18ee254f96c30d15f65c61135f5282ae25e",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

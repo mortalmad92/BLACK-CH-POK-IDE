@@ -120,6 +120,7 @@ def main(argv=None):
     parser.add_argument("file", type=Path)
     parser.add_argument("--function", action="append", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--verify", action="store_true", help="compare with existing output without modifying it")
     parser.add_argument("--check", action="store_true", help="compile candidate in temporary directory using installed Rust 1.85.1")
     args = parser.parse_args(argv)
     try:
@@ -132,12 +133,16 @@ def main(argv=None):
                 subprocess.run(["rustc", "+1.85.1", "--edition=2021", "--crate-type=lib",
                                 "--emit=metadata", "-o", str(Path(tmp) / "candidate.rmeta"), str(candidate)],
                                check=True, timeout=120)
-        with args.output.open("x", encoding="utf-8", newline="\n") as out:
-            out.write(source)
+        if args.verify:
+            if args.output.read_text(encoding="utf-8") != source:
+                raise ValueError("generated Rust differs from the checked-in candidate")
+        else:
+            with args.output.open("x", encoding="utf-8", newline="\n") as out:
+                out.write(source)
     except (OSError, ValueError, SyntaxError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"Migration candidate blocked: {exc}\n")
     print(json.dumps({"status": "candidate_generated", "source_sha256": manifest["source_sha256"],
-                      "output": str(args.output), "compiled": args.check, "accepted": False}))
+                      "output": str(args.output), "verified_existing": args.verify, "compiled": args.check, "accepted": False}))
     return 0
 
 

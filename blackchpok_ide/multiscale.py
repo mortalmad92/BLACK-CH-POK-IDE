@@ -159,6 +159,7 @@ def read_png(path: Path | str) -> tuple[int, int, bytearray]:
     out = bytearray(width * height * 3)
     previous = bytearray(stride)
     offset = 0
+    from .point_edit import native_png_row
     for row in range(height):
         if offset >= len(raw):
             break
@@ -167,7 +168,6 @@ def read_png(path: Path | str) -> tuple[int, int, bytearray]:
         line = bytearray(raw[offset:offset + stride])
         offset += stride
         # Batch one whole scanline across the already selected native ABI.
-        from .point_edit import native_png_row
         native_line = native_png_row(line, previous, channels, filter_type)
         if native_line is not None:
             line = native_line

@@ -446,16 +446,24 @@ def native_png_row(line, previous, channels, filter_type):
         return None
     if channels not in (3, 4) or filter_type not in (1, 2, 3, 4) or len(line) % channels:
         return None
-    import ctypes
-    version = getattr(candidate[0], "chpok_png_filter_abi", None)
-    if version is None:
-        return None
-    version.argtypes = []
-    version.restype = ctypes.c_uint32
-    if version() != 1:
+    if native_png_backend() != "rust":
         return None
     result = _native_call(candidate, 6, bytes(line), bytes([channels, filter_type]) + bytes(previous),
                           max(128, len(line) + 1))
     if len(result) != len(line):
         raise RuntimeError("Invalid Rust PNG scanline length")
     return bytearray(result)
+
+
+def native_png_backend():
+    """Report availability of the selected PNG ABI, not completed image work."""
+    candidate = _rust_candidate
+    if candidate is None:
+        return "python"
+    import ctypes
+    version = getattr(candidate[0], "chpok_png_filter_abi", None)
+    if version is None:
+        return "python"
+    version.argtypes = []
+    version.restype = ctypes.c_uint32
+    return "rust" if version() == 1 else "python"
