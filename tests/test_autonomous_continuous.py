@@ -932,3 +932,40 @@ class ParallelReviewerDispatchTests(unittest.TestCase):
         run = Mock()
         self.assertEqual(list(MigrationSession._parallel_reviews(["kilo"], run, lambda: True)), [])
         run.assert_not_called()
+
+
+class ReviewedAdmissionFailoverTests(unittest.TestCase):
+    def test_bad_model_does_not_hide_healthy_provider(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        attempted = []
+        def transport(host, path, payload=None, *, should_stop):
+            if path.endswith("/models"):
+                return {"data": [{"id": "a:free"}, {"id": "b:free"}]}
+            attempted.append(payload["model"])
+            if payload["model"] == "a:free":
+                raise DreamApiError("HTTP 400")
+            return {"model": "b:free", "choices": [
+                {"finish_reason": "stop", "message": {"content": "CHPOK_OK"}}]}
+        pool = DreamApiPool(transport=transport, clock=lambda: 10)
+        pool.next_catalog = pool.next_discovery = 100
+        pool.pending_providers["new"] = ("new", "api.example.org", "/v1", "suffix")
+        pool.maintain()
+        self.assertEqual(attempted, ["a:free", "b:free"])
+        self.assertIn("new", pool.providers)
+
+    def test_admission_honors_provider_rate_limit(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        attempted = []
+        def transport(host, path, payload=None, *, should_stop):
+            if path.endswith("/models"):
+                return {"data": [{"id": "a:free"}, {"id": "b:free"}]}
+            attempted.append(payload["model"])
+            raise DreamApiError("HTTP 429", 300)
+        pool = DreamApiPool(transport=transport, clock=lambda: 10)
+        pool.next_catalog = pool.next_discovery = 100
+        row = ("new", "api.example.org", "/v1", "suffix")
+        pool.pending_providers["new"] = row
+        pool.maintain()
+        self.assertEqual(attempted, ["a:free"])
+        self.assertNotIn("new", pool.providers)
+        self.assertEqual(pool.admission_retry[row], 310)

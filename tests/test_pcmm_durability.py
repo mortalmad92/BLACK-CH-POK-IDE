@@ -268,15 +268,33 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
     def test_dream_api_catalog_removes_obsolete_providers_and_rejects_bad_paths(self):
         from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
         row = {"key": "new", "host": "api.example.com", "base": "/v1", "rule": "suffix"}
+        ready = False
+        calls = []
         def transport(host, path, payload, **kwargs):
             if host == "raw.githubusercontent.com":
                 return {"version": 1, "providers": [row]}
+            if host == "api.example.com":
+                calls.append((path, payload))
+                if path == "/v1/models":
+                    return {"data": [{"id": "new:free"}, {"id": "paid"}]}
+                return {"model": "new:free", "choices": [
+                    {"finish_reason": "stop", "message": {"content": "CHPOK_OK" if ready else ""}}]}
             return {"items": []}
-        pool = DreamApiPool(transport=transport)
+        clock = [1000.0]
+        pool = DreamApiPool(transport=transport, clock=lambda: clock[0])
         pool.health["kilo"] = {"last": "offline"}
         pool.maintain()
-        self.assertEqual(set(pool.providers), {"new"})
+        self.assertEqual(set(pool.providers), set())
+        self.assertEqual(set(pool.pending_providers), {"new"})
         self.assertEqual(pool.health, {})
+        self.assertEqual(calls[-1][1]["model"], "new:free")
+        ready = True
+        clock[0] += 61
+        pool.maintain()
+        self.assertEqual(set(pool.providers), {"new"})
+        self.assertEqual(pool.pending_providers, {})
+        self.assertEqual(set(pool.health), {"new"})
+        self.assertEqual(pool.health["new"]["last"], "online")
         with self.assertRaises(DreamApiError):
             pool._manifest({"version": 1, "providers": [{**row, "base": "/../v1"}]})
         with self.assertRaises(DreamApiError):

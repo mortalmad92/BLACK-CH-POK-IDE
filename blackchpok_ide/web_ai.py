@@ -912,19 +912,28 @@ class DreamApiPool:
             for model in (candidates or models):
                 if should_stop():
                     raise DreamApiError("Paused")
-                data = self._get(row[1], row[2] + "/chat/completions",
-                                 {"model": model, "messages": [{"role": "user",
-                                    "content": "Reply with exactly CHPOK_OK and nothing else."}],
-                                  "max_tokens": 128, "stream": False}, should_stop=should_stop)
-                choice = data["choices"][0]
-                message = choice["message"]
-                if (choice.get("finish_reason") == "stop"
-                        and isinstance(message.get("content"), str)
-                        and message["content"].strip() == "CHPOK_OK"
-                        and not message.get("tool_calls")
-                        and not message.get("function_call")
-                        and self.model_matches(row, model, data.get("model", model), models)):
-                    return len(models)
+                try:
+                    data = self._get(row[1], row[2] + "/chat/completions",
+                                     {"model": model, "messages": [{"role": "user",
+                                        "content": "Reply with exactly CHPOK_OK and nothing else."}],
+                                      "max_tokens": 128, "stream": False}, should_stop=should_stop)
+                    choice = data["choices"][0]
+                    message = choice["message"]
+                    if (choice.get("finish_reason") == "stop"
+                            and isinstance(message.get("content"), str)
+                            and message["content"].strip() == "CHPOK_OK"
+                            and not message.get("tool_calls")
+                            and not message.get("function_call")
+                            and self.model_matches(row, model, data.get("model", model), models)):
+                        return len(models)
+                except Exception as exc:
+                    if should_stop() or getattr(exc, "retry_after", 0) or str(exc) in (
+                            "HTTP 401", "HTTP 403", "HTTP 429", "Non-public network target",
+                            "Credential destination refused", "Network request not admitted"):
+                        raise
+                    # One unsupported/broken model must not prevent admission
+                    # of another healthy free model in the same catalog.
+                    continue
             raise DreamApiError("Free completion probe refused")
         if jobs and not should_stop():
             with ThreadPoolExecutor(max_workers=min(4, len(jobs)), thread_name_prefix="api-admission") as executor:
