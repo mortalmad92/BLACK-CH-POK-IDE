@@ -860,6 +860,15 @@ class MigrationMemoryAdmissionTests(unittest.TestCase):
         self.assertEqual(recall_migration_evidence(service), [row])
         service.search.assert_called_once_with("Rust migration evidence v1", limit=128, task="rust-migration")
 
+    def test_repair_outcomes_are_not_migration_credit(self):
+        from blackchpok_ide.autonomous_migration import queue_progress
+        report = {"unit": "file", "discovered": 1, "items": [
+            {"path": "a.py", "function": "module", "status": "manual_review",
+             "ai_status": "review_only", "machine_repairs": 2, "partial_repairs": 1, "repair_stalls": 3}]}
+        data = queue_progress(report)
+        self.assertEqual((data["machine_repairs"], data["partial_repairs"], data["stalled_repairs"]), (2, 1, 1))
+        self.assertEqual(data["integrated_modules"], 0)
+
     def test_repair_progress_does_not_count_as_new_module(self):
         from blackchpok_ide.autonomous_migration import queue_progress
         report = {"unit": "file", "discovered": 1, "items": [

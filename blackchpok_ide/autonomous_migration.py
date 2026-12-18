@@ -345,6 +345,10 @@ def queue_progress(report, *, audit=None):
                       context_memory_hits=sum(x.get("context_memory_hits", 0) for x in items),
                       context_dependency_hits=sum(x.get("context_dependency_hits", 0) for x in items),
                       context_web_hits=sum(x.get("context_web_hits", 0) for x in items))
+        for key in ("machine_repairs", "partial_repairs"):
+            result[key] = sum(x[key] for x in items if type(x.get(key)) is int and x[key] >= 0)
+        result["stalled_repairs"] = sum(type(x.get("repair_stalls")) is int and x["repair_stalls"] > 0
+                                        for x in items)
         checks = [x.get("compile_receipt", {}).get("state") for x in items]
         if "sweep_round" in report:
             sweep = report["sweep_round"]

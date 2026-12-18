@@ -195,6 +195,10 @@ class MigrationProgress(tk.Frame):
                 summary += "\n" + i18n.tr("rust.web_reference_stats", count=data.get("context_web_hits", 0))
             summary += "\n" + i18n.tr("rust.point_stats", count=data.get("point_repairs", 0),
                                          blocked=data.get("isolation_blocked", 0))
+            if "machine_repairs" in data:
+                summary += "\n" + i18n.tr("rust.repair_outcomes",
+                    machine=data["machine_repairs"], partial=data.get("partial_repairs", 0),
+                    stalled=data.get("stalled_repairs", 0))
         self.staging_path = (data or {}).get("staging_path", "")
         self.copy_staging.configure(state="normal" if self.staging_path else "disabled")
         if known and self.staging_path:

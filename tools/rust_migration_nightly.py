@@ -537,7 +537,7 @@ def exact_metadata_receipt(receipt, code):
             and receipt.get("compiler") == "1.85.1" and receipt.get("target") == "linux-container")
 
 
-def check_dependency_candidate(item, folder, code, deadline):
+def check_dependency_candidate(item, folder, code, deadline, *, trial_receipt=None):
     from blackchpok_ide import guardian_sandbox as sandbox
     profile = sandbox.cargo_profile()
     digest = hashlib.sha256(code.encode("utf8")).hexdigest()
@@ -546,7 +546,17 @@ def check_dependency_candidate(item, folder, code, deadline):
     if not isinstance(old, dict) or old.get("sha256") != digest:
         item.pop("cargo_receipt", None)
         old = {}
-    if meta.get("state") != "failed" or not set(meta.get("codes", ())) & {"E0432", "E0433", "E0463", "E0583"}:
+    # Accept only an in-process Cargo trial for the exact bytes and active
+    # immutable environment. Persist it through the same normal receipt path.
+    verified_trial = (isinstance(trial_receipt, dict) and profile
+                      and trial_receipt.get("state") in ("compiled", "failed")
+                      and trial_receipt.get("sha256") == digest
+                      and trial_receipt.get("profile") == profile
+                      and trial_receipt.get("image") == sandbox._CONFIG[1]
+                      and trial_receipt.get("compiler") == "1.85.1"
+                      and trial_receipt.get("target") == "linux-cargo-container")
+    if meta.get("state") != "failed" or not (verified_trial or
+            set(meta.get("codes", ())) & {"E0432", "E0433", "E0463", "E0583"}):
         return
     if not profile:
         item["cargo_status"] = "profile-unavailable"
@@ -562,7 +572,8 @@ def check_dependency_candidate(item, folder, code, deadline):
         item.pop("cargo_receipt", None)
     if stopped() or time.monotonic() >= deadline:
         return
-    result = sandbox.check_cargo_snapshot(code, stop=lambda: stopped() or time.monotonic() >= deadline)
+    result = (trial_receipt if verified_trial else
+              sandbox.check_cargo_snapshot(code, stop=lambda: stopped() or time.monotonic() >= deadline))
     item["cargo_receipt"] = result
     item["cargo_retry_after"] = time.time() + 300
     atomic_json(folder / "cargo-receipt.json", result)
@@ -571,7 +582,7 @@ def check_dependency_candidate(item, folder, code, deadline):
           codes=result.get("codes", []))
 
 
-def check_module_metadata(item, folder, combined, deadline, *, trial_receipt=None):
+def check_module_metadata(item, folder, combined, deadline, *, trial_receipt=None, cargo_trial_receipt=None):
     from blackchpok_ide.guardian_sandbox import compile_rust_snapshot
     # Only in-process receipts from the approved compiler are supplied here.
     # Reuse requires the exact final bytes, never a model's reported success.
@@ -586,7 +597,10 @@ def check_module_metadata(item, folder, combined, deadline, *, trial_receipt=Non
           compiler=safe_label(receipt.get("compiler")), target=safe_label(receipt.get("target")),
           codes=[code for code in (receipt.get("codes") or []) if isinstance(code, str)
                  and re.fullmatch(r"E[0-9]{4}", code)][:32])
-    check_dependency_candidate(item, folder, combined, deadline)
+    if cargo_trial_receipt is None:
+        check_dependency_candidate(item, folder, combined, deadline)
+    else:
+        check_dependency_candidate(item, folder, combined, deadline, trial_receipt=cargo_trial_receipt)
 
 
 def bounded_expression_comparison(source, rust, *, legacy=False):
@@ -1112,6 +1126,8 @@ def compiler_machine_trial(item, source, snippets, parts, deadline):
             combined_group = merged[0]
     plans = ([combined_group] if combined_group and combined_group not in groups else []) + groups
     tried = set()
+    best_partial = None
+    best_rank = None
     for group in plans:
         if stopped() or time.monotonic() >= deadline:
             return None
@@ -1133,16 +1149,27 @@ def compiler_machine_trial(item, source, snippets, parts, deadline):
             return None
         if (exact_metadata_receipt(check, combined) and check.get("image") == sandbox._CONFIG[1]
                 and check["state"] == "compiled"):
-            return patched, reviewed, check
+            return patched, reviewed, check, None
         if check.get("state") in ("blocked", "cancelled"):
             return None
-        if (receipt.get("target") == "linux-cargo-container" and exact_metadata_receipt(check, combined)
-                and check.get("state") == "failed" and check.get("image") == sandbox._CONFIG[1]):
+        if not (exact_metadata_receipt(check, combined) and check.get("state") == "failed"
+                and check.get("image") == sandbox._CONFIG[1]):
+            continue
+        cargo = None
+        if receipt.get("target") == "linux-cargo-container":
             cargo = sandbox.check_cargo_snapshot(combined, stop=lambda: stopped() or time.monotonic() >= deadline)
-            candidate = dict(item, module_sha256=check["sha256"], compile_receipt=check, cargo_receipt=cargo)
-            if dependency_candidate_ready(candidate) and not stopped() and time.monotonic() < deadline:
-                return patched, reviewed, check
-    return None
+            if stopped() or time.monotonic() >= deadline or cargo.get("state") in ("blocked", "cancelled"):
+                return None
+        candidate = dict(item, module_sha256=check["sha256"], compile_receipt=check,
+                         cargo_receipt=cargo or {}, functional_receipt=bounded_expression_comparison(source, combined))
+        if dependency_candidate_ready(candidate):
+            return patched, reviewed, check, cargo
+        if partial_repair_improves(item, candidate):
+            rank = len(set((cargo or check)["codes"]))
+            if best_rank is None or rank < best_rank:
+                best_rank = rank
+                best_partial = patched, reviewed, check, cargo
+    return best_partial if not stopped() and time.monotonic() < deadline else None
 
 
 def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, sweep, *, mesh=None, raw=None):
@@ -1166,6 +1193,15 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
     location_evidence = (dependency_receipt if dependency_codes and "locations" in dependency_receipt
                          else repair_location_evidence(receipt, dependency_codes))
     allow_dependency = receipt.get("state") == "failed"
+    # Scope repeated-failure observations to the exact source, Rust bytes
+    # and compiler environment. New evidence starts a fresh strategy cycle.
+    epoch = [item.get("source_sha256"), receipt.get("sha256"),
+             receipt.get("image"), dependency_receipt.get("profile")]
+    if item.get("repair_stall_epoch") != epoch:
+        item["repair_stall_epoch"] = epoch
+        item["repair_stalls"] = 0
+    stalls = item.get("repair_stalls", 0)
+    stalls = stalls if type(stalls) is int and stalls >= 0 else 0
     archive = Path(tempfile.mkdtemp(prefix=folder.name + "-recovery-", dir=folder.parent))
     trial = archive / "trial"
     trial.mkdir()
@@ -1202,7 +1238,7 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
         machine = (compiler_machine_trial(item, source, parts, prior_parts, deadline)
                    if not functional_failed and "\n\n".join(prior_parts) == old else None)
         if machine is not None:
-            prior_parts, reviews, machine_receipt = machine
+            prior_parts, reviews, machine_receipt, machine_cargo_receipt = machine
             preserved = {index: (body, reviews[index-1][2]) for index, body in enumerate(prior_parts, 1)}
             focus.clear()
             event("local", "compiler_machine_repair", file=safe_label(item.get("path")), state="verified-trial")
@@ -1239,7 +1275,8 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
                         "sha256": hashlib.sha256(prior.encode()).hexdigest(), "errors": local_errors}
                 start = end + 2
         candidate.update(accepted=False, compiler_feedback=codes, functional_feedback=functional_failed,
-                         compiler_locations=location_evidence.get("locations", []))
+                         compiler_locations=location_evidence.get("locations", []),
+                         repair_strategy=stalls % 3 if stalls else 0)
         # Only the original proven-public Python part may go to peers;
         # the failed Rust draft and compiler feedback remain local.
         context_keys = ("context_rag_hits", "context_memory_hits", "context_dependency_hits", "context_web_hits")
@@ -1258,7 +1295,8 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
             candidate.update(ai_status="review_only", parts=len(parts), part=len(parts),
                              producer="rustc-machine", findings=[], accepted=False)
             candidate["module_sha256"] = write_verified_rust(trial / "module.rs.txt", combined)
-            check_module_metadata(candidate, trial, combined, deadline, trial_receipt=machine_receipt)
+            check_module_metadata(candidate, trial, combined, deadline, trial_receipt=machine_receipt,
+                                  cargo_trial_receipt=machine_cargo_receipt)
             quality_lock(candidate, trial, source, combined)
         for key in context_keys:
             item[key] = baseline[key] + candidate.get(key, 0)
@@ -1320,6 +1358,12 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
         result = ("compiled" if item.get("compile_receipt", {}).get("state") == "compiled"
                   else "dependency-compiled" if complete else "partial-improvement")
         item["compiler_repair_result"] = result
+        item["repair_stalls"] = 0
+        item["repair_stall_epoch"] = None
+        if machine is not None:
+            item["machine_repairs"] = item.get("machine_repairs", 0) + 1
+        if partial and not complete:
+            item["partial_repairs"] = item.get("partial_repairs", 0) + 1
         print(f"[Migration] Compiler repair retained ({result}): {item['path']}", flush=True)
         return True
     except (OSError, ValueError, KeyError) as exc:
@@ -1329,6 +1373,9 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
     finally:
         if item.get("compiler_repair_result") == "running":
             item["compiler_repair_result"] = "interrupted"
+        if (not stopped() and time.monotonic() < deadline
+                and item.get("compiler_repair_result") in ("failed", "functional-failed", "functional-not-covered")):
+            item["repair_stalls"] = stalls + 1
         item.pop("repair_part", None)
         item.pop("repair_attempt", None)
         checkpoint()
@@ -1479,6 +1526,7 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
         part["retry_round"] = round_id
         if "compiler_feedback" in item:
             part["compiler_feedback"] = item["compiler_feedback"]
+            part["repair_strategy"] = item.get("repair_strategy", 0)
             part["compiler_locations"] = item.get("compiler_locations", [])
             part["compiler_span"] = item.get("compiler_spans", {}).get(str(index), {})
         if item.get("functional_feedback"):
@@ -2379,6 +2427,11 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                     if locations:
                         name += "\nCompiler locations in the previous assembled Rust module (not Python lines): " + "; ".join(
                             f"{loc['code']} line {loc['line']} column {loc['column']}" for loc in locations[:8])
+                    strategy = item.get("repair_strategy", 0)
+                    if strategy == 1:
+                        name += "\nPrior repair did not improve the module. Resolve real import paths and caller signatures first; use pinned dependency evidence, not invented modules."
+                    elif strategy == 2:
+                        name += "\nPrior repair did not improve the module. Reconcile ownership, trait bounds and return types with existing definitions; preserve all original behavior."
                 if item.get("functional_feedback"):
                     name += "\nBounded arithmetic comparison failed. Preserve the Python result on every tested input; do not substitute constants or ignore arguments."
                 # The best retained draft can have zero static findings while

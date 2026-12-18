@@ -1556,6 +1556,30 @@ class FocusedCompilerRepairTests(unittest.TestCase):
             compiler.assert_called_once()
             self.assertEqual(compiler.call_args.args[0], fixed)
 
+    def test_machine_trial_retains_only_strict_partial_improvement(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        old = "fn f() -> i64 { 1 }"
+        fixed = old.replace("i64", "i32")
+        image = "sha256:" + "a"*64
+        digest = hashlib.sha256(old.encode()).hexdigest()
+        receipt = {"state": "failed", "sha256": digest,
+                   "compiler": "1.85.1", "image": image, "target": "linux-container",
+                   "codes": ["E0308", "E0432"],
+                   "suggestions": [[{"start": old.index("i64"), "end": old.index("i64")+3, "replacement": "i32"}]]}
+        failed = dict(receipt, sha256=hashlib.sha256(fixed.encode()).hexdigest(), codes=["E0308"])
+        item = {"source_sha256": "f"*64, "module_sha256": digest, "compile_receipt": receipt}
+        with patch.object(sandbox, "_CONFIG", ("docker", image, "1")), \
+                patch.object(sandbox, "cargo_profile", return_value=None), \
+                patch.object(sandbox, "compile_rust_snapshot", return_value=failed):
+            result = nightly.compiler_machine_trial(item,
+                "def f(): return 1", ["def f(): return 1"], [old], float("inf"))
+            self.assertEqual(result[0], [fixed])
+            self.assertEqual(result[2]["state"], "failed")
+            failed["codes"] = ["E0599"]
+            self.assertIsNone(nightly.compiler_machine_trial(item,
+                "def f(): return 1", ["def f(): return 1"], [old], float("inf")))
+
     def test_machine_repair_never_edits_part_separator(self):
         self.assertEqual(nightly.machine_repair_parts(["é", "abc"],
             [{"start": 4, "end": 5, "replacement": "z"}]), ["é", "zbc"])
@@ -1785,6 +1809,29 @@ class LockedDependencyCheckTests(unittest.TestCase):
             check.assert_called_once()
             self.assertEqual(item["compile_receipt"], original)
             self.assertEqual(item["cargo_receipt"], result)
+
+    def test_cargo_trial_receipt_reuse_checks_image_and_digest(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        code = "use serde_json::Value; pub fn f() {}"
+        digest = hashlib.sha256(code.encode()).hexdigest()
+        image = "sha256:" + "b"*64
+        cargo = {"state": "compiled", "sha256": digest, "profile": "a"*64,
+                 "image": image, "compiler": "1.85.1", "target": "linux-cargo-container", "codes": []}
+        meta = {"state": "failed", "sha256": digest, "codes": ["E0432"]}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(sandbox, "_CONFIG", ("docker", image, "1")), \
+             patch.object(sandbox, "cargo_profile", return_value="a"*64), \
+             patch.object(sandbox, "check_cargo_snapshot", return_value=cargo) as check:
+            root = Path(tmp).resolve()
+            item = {"path": "f.py", "compile_receipt": meta}
+            nightly.check_dependency_candidate(item, root, code, float("inf"), trial_receipt=cargo)
+            check.assert_not_called()
+            self.assertEqual(json.loads((root / "cargo-receipt.json").read_text()), cargo)
+            item.pop("cargo_receipt")
+            nightly.check_dependency_candidate(item, root, code, float("inf"),
+                                               trial_receipt=dict(cargo, image="other"))
+            check.assert_called_once()
 
     def test_cached_transpiler_text_repeats_validation(self):
         import hashlib
