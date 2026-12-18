@@ -51,7 +51,10 @@ a Python-only image will not suffice. Provision and verify the immutable
 image externally; no automated pull, install or fallback to host compilation
 is performed. This route sends a bounded candidate source only, invokes fixed
 rustc metadata flags without Cargo, linking, dependencies or execution, and
-returns the source SHA-256 and bounded error codes. The candidate remains
+returns the source SHA-256 and bounded error codes. Updated harnesses also
+return bounded primary line/column positions, without diagnostic text or paths.
+Older approved images remain compatible but do not supply positions. Rebuild
+and independently review the local image to enable the new diagnostic fields. The candidate remains
 review-only regardless of compile status. Linux metadata compilation is
 not Windows/macOS acceptance, behavior parity, or integration. Existing
 sandbox resource limits may block larger candidates. No sandbox approval is

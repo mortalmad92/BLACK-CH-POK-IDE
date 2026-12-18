@@ -2017,11 +2017,19 @@ def _run_pass(args, rev, deadline):
                         args._mesh_probed = True
                 except Exception:
                     print("[Migration] Cloud mesh unavailable; continuing locally.", flush=True)
-            for kind, (item, folder, snippet) in interleave_migration_work(compiler_pending, pending):
+            work = list(interleave_migration_work(compiler_pending, pending))
+            source_bytes = {path: raw for path, raw, _ in tasks} if mesh is not None else {}
+            for index, (kind, (item, folder, snippet)) in enumerate(work):
                 if stopped() or time.monotonic() >= deadline:
                     break
                 try:
-                    raw = git("show", f"{rev}:{item['path']}") if mesh is not None else None
+                    raw = source_bytes.get(item["path"]) if mesh is not None else None
+                    if mesh is not None:
+                        upcoming = []
+                        for _, (next_item, _, next_source) in work[index+1:index+5]:
+                            first = next(iter(module_parts(next_source)), "# Empty module")
+                            upcoming.append((next_item["path"], source_bytes[next_item["path"]], first))
+                        mesh.update_lookahead(upcoming, lambda: stopped() or time.monotonic() >= deadline)
                     if kind == "repair":
                         repair_compiler_failure(local, item, folder, snippet, deadline, checkpoint,
                                                 sweep, mesh=mesh, raw=raw)
@@ -2058,6 +2066,8 @@ def _run_pass(args, rev, deadline):
         report["error"] = f"{type(exc).__name__}: {str(exc)[:500]}"
     finally:
         try:
+            if mesh is not None:
+                mesh.stop_lookahead()
             checkpoint()
         finally:
             if local is not None:

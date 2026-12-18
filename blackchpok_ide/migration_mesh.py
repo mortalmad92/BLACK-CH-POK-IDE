@@ -106,6 +106,10 @@ class LatePeerCache:
         with self.lock:
             return self.entries.pop(key, [])
 
+    def contains(self, key):
+        with self.lock:
+            return bool(self.entries.get(key))
+
 
 class CloudMigrationMesh:
     """One part-specific cloud job across all eligible models, with bounded parallelism.
@@ -139,6 +143,63 @@ class CloudMigrationMesh:
         self.probe_threads = []
         self.last_discovery_scan = 0
         self.route_locks = {route: threading.Lock() for route in self.routes}
+        self.lookahead_lock = threading.Lock()
+        self.lookahead = ()
+        self.lookahead_worker = None
+        self.lookahead_stop = None
+        self.prefetched = set()
+
+    def update_lookahead(self, rows, should_stop):
+        """Fill otherwise idle routes with near-future public module parts."""
+        with self.lookahead_lock:
+            self.lookahead = tuple(rows[:4])
+            if self.lookahead_worker is not None and self.lookahead_worker.is_alive():
+                return
+            self.lookahead_stop = threading.Event()
+            self.prefetched = set()
+            halt = self.lookahead_stop
+
+            def stop():
+                return halt.is_set() or should_stop()
+
+            def work():
+                # Let the foreground reserve its routes first.
+                while not halt.wait(1) and not stop():
+                    if not self.enabled():
+                        continue
+                    with self.lookahead_lock:
+                        batch = self.lookahead
+                        # Bound bookkeeping to the current lookahead window.
+                        valid = {self.late_cache.key(*row) for row in batch
+                                 if public_part(self.manifest, *row)}
+                        self.prefetched.intersection_update(valid)
+                    for path, raw, snippet in batch:
+                        if stop():
+                            break
+                        if not public_part(self.manifest, path, raw, snippet):
+                            continue
+                        key = self.late_cache.key(path, raw, snippet)
+                        if key in self.prefetched or self.late_cache.contains(key):
+                            continue
+                        try:
+                            ticket = self.submit(path, raw, snippet, stop, prefetch=True)
+                        except Exception:
+                            continue
+                        if ticket is not None:
+                            self.prefetched.add(key)
+                            event("local", "peer_prefetch", file=safe_label(path),
+                                  reason="idle-provider-lookahead")
+            self.lookahead_worker = threading.Thread(target=work, name="migration-lookahead", daemon=True)
+            self.lookahead_worker.start()
+
+    def stop_lookahead(self):
+        with self.lookahead_lock:
+            self.lookahead = ()
+            worker = self.lookahead_worker
+            if self.lookahead_stop is not None:
+                self.lookahead_stop.set()
+        if worker is not None:
+            worker.join(timeout=2)
 
     def _refresh_routes(self, stop):
         """Refresh reviewed routes; never send project data to discovery hits."""
@@ -484,7 +545,7 @@ class CloudMigrationMesh:
                                            health.get(model, {}).get("streak", 0)))
             return choices
 
-    def submit(self, path, raw, snippet, should_stop):
+    def submit(self, path, raw, snippet, should_stop, *, prefetch=False):
         """Run independent peers on the same admitted public segment."""
         if not self.enabled() or should_stop():
             return None
@@ -497,8 +558,11 @@ class CloudMigrationMesh:
         self.peer_workers = [worker for worker in self.peer_workers if worker.is_alive()]
         cache_key = self.late_cache.key(path, raw, snippet)
         result = PeerTicket(retain_late=True)
-        for draft in self.late_cache.take(cache_key):
-            result.put_nowait(draft)
+        if not prefetch:
+            for draft in self.late_cache.take(cache_key):
+                result.put_nowait(draft)
+        elif self.late_cache.contains(cache_key):
+            return None
         # Do not reject a new segment merely because unrelated old
         # provider jobs are still finishing. Reserve each idle route once.
         now = time.monotonic()
@@ -508,6 +572,8 @@ class CloudMigrationMesh:
             if lock is not None and now >= self.cooldown.get(route, 0) and lock.acquire(blocking=False):
                 routes.append(route)
         if not routes:
+            if prefetch:
+                return None
             event("local", "peer_skipped", file=safe_label(path), reason="all-routes-busy-or-cooling")
             result.put_nowait(None)
             result.finished.set()
@@ -597,10 +663,11 @@ class CloudMigrationMesh:
                 result.put_nowait(None)
                 result.finished.set()
 
-        self.worker = threading.Thread(target=guarded_run, name="cloud-migration-peer", daemon=True)
-        self.peer_workers.append(self.worker)
+        worker = threading.Thread(target=guarded_run, name="cloud-migration-peer", daemon=True)
+        self.worker = worker
+        self.peer_workers.append(worker)
         try:
-            self.worker.start()
+            worker.start()
         except RuntimeError:
             for route in routes:
                 self.route_locks[route].release()

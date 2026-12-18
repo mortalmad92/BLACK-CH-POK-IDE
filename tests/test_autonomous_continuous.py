@@ -977,3 +977,36 @@ class DiscoveryMetadataExtractionTests(unittest.TestCase):
         self.assertEqual(DreamApiPool._explicit_api_mentions(
             "API: https://api.example.org/v1/chat/completions and https://example.org/docs"),
             {"endpoint:api.example.org/v1"})
+
+
+class MigrationLookaheadTests(unittest.TestCase):
+    def test_prefetch_leaves_cached_result_for_foreground(self):
+        import hashlib
+        import json
+        from types import SimpleNamespace
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh, receive_peers
+        raw = b"def f(): return 1"
+        digest = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "rust_public_sources.json").write_text(
+                json.dumps({"blobs": {"f.py": digest}}), encoding="utf8")
+            mesh = CloudMigrationMesh(root, SimpleNamespace(), lambda: True)
+            mesh._schedule_discovery = Mock()
+            mesh._available_models = Mock(return_value=("fixture",))
+            mesh._call = Mock(return_value=("fn f() -> i32 { 1 }", "fixture"))
+            ticket = mesh.submit("f.py", raw, raw.decode(), lambda: False, prefetch=True)
+            self.assertTrue(ticket.finished.wait(3))
+            key = mesh.late_cache.key("f.py", raw, raw.decode())
+            self.assertTrue(mesh.late_cache.contains(key))
+            self.assertIsNone(mesh.submit("f.py", raw, raw.decode(), lambda: False, prefetch=True))
+            for route in mesh.routes:
+                mesh.route_locks[route].acquire()
+            try:
+                foreground = mesh.submit("f.py", raw, raw.decode(), lambda: False)
+                self.assertTrue(receive_peers(foreground, lambda: False, seconds=0))
+            finally:
+                for route in mesh.routes:
+                    mesh.route_locks[route].release()
+            self.assertFalse(mesh.late_cache.contains(key))
