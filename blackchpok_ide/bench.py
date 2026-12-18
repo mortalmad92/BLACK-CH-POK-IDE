@@ -473,6 +473,11 @@ def point_edit_benchmark(api=None, *, samples=21, trace_allocations=True, cpu_cl
 
 
 
+def _cpu_ms(value):
+    # Windows thread CPU accounting can quantize sub-tick samples to zero.
+    return f"{value / 1e6:.3f}" if value > 0 else "below resolution"
+
+
 def active_point_edit_benchmark():
     """Compare retained Python reference and active Rust adapter without switching."""
     from types import SimpleNamespace
@@ -502,7 +507,7 @@ def active_point_edit_benchmark():
             f"Python p50/p95 {p / 1e6:.3f}/{left['wall_p95_ns'] / 1e6:.3f} ms | "
             f"Rust p50/p95 {r / 1e6:.3f}/{right['wall_p95_ns'] / 1e6:.3f} ms | "
             f"{p / r:.2f}x | CPU p50 Python/Rust "
-            f"{left['cpu_p50_ns'] / 1e6:.3f}/{right['cpu_p50_ns'] / 1e6:.3f} ms"
+            f"{_cpu_ms(left['cpu_p50_ns'])}/{_cpu_ms(right['cpu_p50_ns'])} ms"
         )
     if len(rows) != 8 or pe.runtime_backend() != "rust":
         raise RuntimeError("Benchmark scope or selected backend changed")

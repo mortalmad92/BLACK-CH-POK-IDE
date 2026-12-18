@@ -113,7 +113,7 @@ pub fn line_change(base: &[u8], start: usize, end: usize, value: &str) -> EditRe
     Ok(Change { start: left, end: right, replacement })
 }
 
-pub fn append_text(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
+fn append_parts<'a>(base: &'a [u8], value: &str) -> EditResult<(&'a [u8], Vec<u8>, &'a [u8], usize)> {
     validate(base, MAX_FILE)?;
     validate(value.as_bytes(), MAX_REPLACEMENT)?;
     if value.as_bytes().iter().all(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 11 | 12)) {
@@ -130,11 +130,30 @@ pub fn append_text(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
     let tail = if raw.ends_with(style) { b"" } else { style };
     let size = base.len() + separator.len() + raw.len() + tail.len();
     check_size(size)?;
+    Ok((separator, raw, tail, size))
+}
+
+pub fn append_text(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
+    let (separator, raw, tail, size) = append_parts(base, value)?;
     let mut result = Vec::with_capacity(size);
     for part in [base, separator, raw.as_slice(), tail] {
         result.extend_from_slice(part);
     }
     Ok(result)
+}
+
+/// Validate before touching caller storage. A short buffer is not an edit error.
+pub(crate) fn append_into(base: &[u8], value: &str, output: &mut [u8]) -> EditResult<Option<usize>> {
+    let (separator, raw, tail, size) = append_parts(base, value)?;
+    if output.len() < size {
+        return Ok(None);
+    }
+    let mut cursor = 0;
+    for part in [base, separator, raw.as_slice(), tail] {
+        output[cursor..cursor + part.len()].copy_from_slice(part);
+        cursor += part.len();
+    }
+    Ok(Some(size))
 }
 
 /// Streaming KMP on canonical newlines. The ring stores source byte offsets
@@ -231,7 +250,7 @@ pub fn exact_changes(base: &[u8], old: &str, new: &str, replace_all: bool) -> Ed
     Ok(changes)
 }
 
-pub fn apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
+fn apply_size(base: &[u8], changes: &[Change]) -> EditResult<usize> {
     validate(base, MAX_FILE)?;
     if changes.is_empty() || changes.len() > 256 {
         return Err("Invalid edit count");
@@ -259,6 +278,11 @@ pub fn apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
         cursor = end;
     }
     check_size(size)?;
+    Ok(size)
+}
+
+pub fn apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
+    let size = apply_size(base, changes)?;
     let mut result = Vec::with_capacity(size);
     cursor = 0;
     for change in changes {
@@ -269,6 +293,25 @@ pub fn apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
     result.extend_from_slice(&base[cursor..]);
     // A concatenation of valid UTF-8 boundary-aligned slices is valid UTF-8.
     Ok(result)
+}
+
+pub(crate) fn apply_into(base: &[u8], changes: &[Change], output: &mut [u8]) -> EditResult<Option<usize>> {
+    let size = apply_size(base, changes)?;
+    if output.len() < size {
+        return Ok(None);
+    }
+    let (mut src, mut dst) = (0, 0);
+    for change in changes {
+        let prefix = &base[src..change.start];
+        output[dst..dst + prefix.len()].copy_from_slice(prefix);
+        dst += prefix.len();
+        let replacement = &change.replacement;
+        output[dst..dst + replacement.len()].copy_from_slice(replacement);
+        dst += replacement.len();
+        src = change.end;
+    }
+    output[dst..size].copy_from_slice(&base[src..]);
+    Ok(Some(size))
 }
 
 #[cfg(test)]

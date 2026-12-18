@@ -84,10 +84,26 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
                 change(&mut out, c);
             }
         }
+        _ => return Err("Unknown Point Edit operation"),
+    }
+    if out.len() >= MAX_OUTPUT {
+        return Err("Point Edit response exceeds limit");
+    }
+    Ok(out)
+}
+
+/// Write large results directly into caller storage, avoiding a full Rust
+/// allocation and an additional complete file copy. Validate every request
+/// before writing; reserve byte zero for the status tag.
+fn dispatch_into(op: u32, base: &[u8], payload: &[u8], output: &mut [u8])
+    -> Result<Option<usize>, &'static str>
+{
+    let mut r = Reader { rest: payload };
+    match op {
         4 => {
             let value = r.text()?;
             r.done()?;
-            out = append_text(base, value)?;
+            append_into(base, value, output)
         }
         5 => {
             let count = r.number()?;
@@ -102,14 +118,17 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
                 changes.push(Change { start, end, replacement });
             }
             r.done()?;
-            out = apply_changes(base, &changes)?;
+            apply_into(base, &changes, output)
         }
-        _ => return Err("Unknown Point Edit operation"),
+        _ => {
+            let data = dispatch(op, base, payload)?;
+            if output.len() < data.len() {
+                return Ok(None);
+            }
+            output[..data.len()].copy_from_slice(&data);
+            Ok(Some(data.len()))
+        }
     }
-    if out.len() >= MAX_OUTPUT {
-        return Err("Point Edit response exceeds limit");
-    }
-    Ok(out)
 }
 
 #[no_mangle]
@@ -152,30 +171,30 @@ pub unsafe extern "C" fn chpok_point_edit_v1(
         let payload = if payload_len == 0 { &[] } else {
             unsafe { std::slice::from_raw_parts(payload, payload_len) }
         };
-        dispatch(op, base, payload)
-    }));
-    let result = match result {
-        Ok(value) => value,
-        Err(_) => return -2,
-    };
-    let (tag, payload): (u8, &[u8]) = match &result {
-        Ok(value) => (0, value.as_slice()),
-        Err(message) => (1, message.as_bytes()),
-    };
-    let size = payload.len() + 1;
-    if size > output_capacity {
-        return -3;
-    }
-    // SAFETY: the caller guarantees a writable non-overlapping output region.
-    // Capacity includes the tag; the payload is owned Rust data or static
-    // error text, not an alias into the output buffer.
-    unsafe {
-        output.write(tag);
-        if !payload.is_empty() {
-            std::ptr::copy_nonoverlapping(payload.as_ptr(), output.add(1), payload.len());
+        // SAFETY: the ABI requires non-overlapping readable inputs and a
+        // writable output region. Slice lifetime is limited to this call.
+        let output = unsafe { std::slice::from_raw_parts_mut(output, output_capacity) };
+        match dispatch_into(op, base, payload, &mut output[1..]) {
+            Ok(Some(n)) => {
+                output[0] = 0;
+                (n + 1) as isize
+            }
+            Ok(None) => -3,
+            Err(message) => {
+                let bytes = message.as_bytes();
+                if bytes.len() >= output.len() {
+                    return -3;
+                }
+                output[1..1 + bytes.len()].copy_from_slice(bytes);
+                output[0] = 1;
+                (bytes.len() + 1) as isize
+            }
         }
+    }));
+    match result {
+        Ok(value) => value,
+        Err(_) => -2,
     }
-    size as isize
 }
 
 #[cfg(test)]
@@ -185,7 +204,7 @@ mod abi_tests {
     #[test]
     fn rejects_malformed_frames() {
         for (op, payload) in [(0, vec![]), (1, vec![0]), (4, vec![255; 4]), (5, vec![0; 4])] {
-            assert!(dispatch(op, b"x", &payload).is_err());
+            assert!(dispatch_into(op, b"x", &payload, &mut [0; 32]).is_err());
         }
         assert!(dispatch(1, b"x", &[1, 0, 0, 0, 1, 0, 0, 0, 0]).is_err());
         let mut out = [0; 16];
@@ -193,6 +212,35 @@ mod abi_tests {
             chpok_point_edit_v1(1, std::ptr::null(), 1, std::ptr::null(), 0, out.as_mut_ptr(), out.len())
         };
         assert_eq!(result, -1);
+    }
+
+    #[test]
+    fn direct_large_output_matches_core_and_preserves_short_buffer() {
+        let base = "ї\r\nx\r\n".as_bytes();
+        let mut append_request = Vec::new();
+        number(&mut append_request, 3);
+        append_request.extend_from_slice(b"a\nb");
+        let expected = append_text(base, "a\nb").unwrap();
+        let mut result = vec![0xa5; expected.len()];
+        assert_eq!(dispatch_into(4, base, &append_request, &mut result), Ok(Some(expected.len())));
+        assert_eq!(result, expected);
+        let mut short = [0xa5; 2];
+        assert_eq!(dispatch_into(4, base, &append_request, &mut short), Ok(None));
+        assert_eq!(short, [0xa5; 2]);
+
+        let edits = vec![Change { start: 4, end: 5, replacement: b"hello".to_vec() }];
+        let mut request = Vec::new();
+        number(&mut request, edits.len());
+        change(&mut request, &edits[0]);
+        let expected = apply_changes(base, &edits).unwrap();
+        let mut result = vec![0xa5; expected.len() + 5];
+        assert_eq!(dispatch_into(5, base, &request, &mut result), Ok(Some(expected.len())));
+        assert_eq!(&result[..expected.len()], expected.as_slice());
+        assert_eq!(&result[expected.len()..], &[0xa5; 5]);
+        assert_eq!(dispatch_into(5, base, &request, &mut short), Ok(None));
+        assert_eq!(short, [0xa5; 2]);
+        request.push(0);
+        assert!(dispatch_into(5, base, &request, &mut result).is_err());
     }
 
     #[test]
