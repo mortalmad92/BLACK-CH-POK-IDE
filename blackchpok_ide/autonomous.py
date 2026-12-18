@@ -439,6 +439,7 @@ class AutonomousEngine:
         self.on_change = on_change
         self.on_status = on_status
         self.state: str = STATE_OFF
+        self.profile = "project"
         self.project: Optional[Path] = None
         #: Чат, якому належить режим. Задачі, які він ставить, дістають той
         #: самий ``chat_id``, тож зникають разом із чатом і не виснуть
@@ -494,6 +495,7 @@ class AutonomousEngine:
         counts = self.queue.counts_by_origin()
         return {
             "state": self.state,
+            "profile": self.profile,
             "project": self.project_text,
             "focus": self.focus.text,
             "focus_file": self.focus.file,
@@ -629,6 +631,7 @@ class AutonomousEngine:
             return False, "Автономний режим: сховище черги недоступне."
         if self.queue.storage_fault or self.queue.paused:
             return False, "Автономний режим: черга заблокована."
+        self.profile = "project"
         self.project = target
         self.state = STATE_RUNNING
         self._stop_requested = False
@@ -641,6 +644,22 @@ class AutonomousEngine:
         self._status(f"Автономний режим: {target.name}")
         self._changed()
         return True, f"Автономний режим увімкнено: {target}"
+
+    def start_migration(self, checkout: Path) -> tuple[bool, str]:
+        """Specialized host-owned Rust staging, never dispatch normal project tasks."""
+        ok, reason = self.can_start(checkout)
+        if not ok:
+            return False, reason
+        self.profile = "rust"
+        self.project = Path(checkout).resolve(strict=True)
+        self.chat_id = ""
+        self.state = STATE_RUNNING
+        self._stop_requested = False
+        self.last_error = ""
+        self.plan = []
+        self.focus = Focus(text="Rust migration: preparing candidates", kind=KIND_CODE)
+        self.log("Rust migration 24/7: source read-only, separate candidate output.", kind="ok")
+        return True, "Rust migration 24/7"
 
     def request_stop(self) -> str:
         """Попросити зупинку: поточний файл дописується до кінця.
@@ -663,13 +682,14 @@ class AutonomousEngine:
         removed = 0
         confirmed = True
         try:
-            if self.chat_id:
+            if self.profile == "project" and self.chat_id:
                 removed = self.queue.suspend_pending(origin=ORIGIN_AGENT, chat_id=self.chat_id)
         except Exception:  # noqa: BLE001 - черга може бути недоступна
             confirmed = False
             self.queue.set_paused(True)
             LOG.warning("Не вдалось зняти задачі агента", exc_info=True)
         self.state = STATE_OFF
+        self.profile = "project"
         self._stop_requested = False
         for item in self.plan:
             if item.state == "зараз":

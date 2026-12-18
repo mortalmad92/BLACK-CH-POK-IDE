@@ -42,6 +42,11 @@ MAX_SNIPPET = 12000
 MAX_DRAFT = 100000
 DEFAULT_MODEL = "qwen2.5-coder-14b-instruct-q4_k_m"
 MAX_ATTEMPTS = 3
+_STOP_FILE = None
+
+
+def stopped():
+    return _STOP_FILE is not None and _STOP_FILE.exists()
 LOAD_TIMEOUT = 240
 DRAFT_TIMEOUT = 660
 
@@ -98,7 +103,7 @@ def discover(read):
                                                      ast.ClassDef, ast.AsyncFunctionDef))
                                      for x in ast.walk(n)):
                 continue
-            if n.name == "_paeth":  # already integrated
+            if path.endswith("/multiscale.py") and n.name in {"_paeth", "crop_rgb", "resize_rgb"}:  # already integrated
                 continue
             tasks.append((path, raw, n.name, snippet))
     return tasks
@@ -192,8 +197,12 @@ class WatchedDrafts:
         self.connection = None
 
     def _receive(self, seconds):
-        if seconds <= 0 or not self.connection.poll(seconds):
-            raise TimeoutError("local model watchdog expired")
+        until = time.monotonic() + max(0, seconds)
+        while not stopped() and time.monotonic() < until:
+            if self.connection.poll(min(0.5, max(0, until - time.monotonic()))):
+                break
+        else:
+            raise TimeoutError("migration stopped or local model watchdog expired")
         status, payload = self.connection.recv()
         if status == "error":
             raise RuntimeError(payload)
@@ -249,7 +258,7 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint):
     """Save each attempt, recover automatically and skip exhausted tasks."""
     attempts = item.setdefault("ai_attempts", [])
     for number in range(1, MAX_ATTEMPTS + 1):
-        if time.monotonic() >= deadline:
+        if stopped() or time.monotonic() >= deadline:
             break
         item["ai_status"] = "running"
         attempt = {"number": number, "state": "running"}
@@ -292,26 +301,15 @@ def keep_awake():
         print("[Migration] Could not inhibit sleep; keep the PC awake manually.", flush=True)
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--hours", type=float, default=8)
-    parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--no-ai", action="store_true")
-    args = parser.parse_args(argv)
-    if not 0 < args.hours <= 24:
-        parser.error("hours must be in (0, 24]")
-    os.chdir(ROOT)
-    keep_awake()
-    rev = git("rev-parse", "HEAD").decode("ascii").strip()
-    if not re.fullmatch(r"[0-9a-f]{40}", rev):
-        parser.error("invalid Git revision")
+def run_pass(args, rev, deadline):
+    # Each pass uses one immutable Git revision.
+    
     # Each invocation gets its own output directory; no existing result
     # is overwritten, including after interruption.
     base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "BlackChpokMigration"
     base.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     out = Path(tempfile.mkdtemp(prefix=f"{stamp}-{rev[:8]}-", dir=base))
-    deadline = time.monotonic() + args.hours * 3600
     report = {"revision": rev, "model": None if args.no_ai else args.model,
               "interactive": False, "max_attempts": MAX_ATTEMPTS, "watchdog_seconds": DRAFT_TIMEOUT,
               "state": "running", "accepted": False, "items": [], "model_error": None}
@@ -327,7 +325,7 @@ def main(argv=None):
         # First pass: generate and compile all supported candidates; save
         # useful work immediately, without waiting for the local model.
         for path, raw, name, snippet in tasks:
-            if time.monotonic() >= deadline:
+            if stopped() or time.monotonic() >= deadline:
                 break
             key = hashlib.sha256((path + ":" + name).encode()).hexdigest()[:12]
             folder = out / (key + "-" + name)
@@ -354,12 +352,12 @@ def main(argv=None):
         if pending and not args.no_ai and time.monotonic() < deadline:
             local = WatchedDrafts(args.model)
             for item, folder, snippet in pending:
-                if time.monotonic() >= deadline:
+                if stopped() or time.monotonic() >= deadline:
                     break
                 draft_with_retry(local, item, folder, snippet, deadline,
                                  lambda: atomic_json(report_path, report))
                 print(f"[Migration] AI {item['function']} -> {item['ai_status']}", flush=True)
-        report["state"] = "time_budget_reached" if time.monotonic() >= deadline else "finished"
+        report["state"] = "interrupted" if stopped() else ("time_budget_reached" if time.monotonic() >= deadline else "finished")
     except KeyboardInterrupt:
         report["state"] = "interrupted"
     except Exception as exc:
@@ -377,6 +375,46 @@ def main(argv=None):
           f"AI drafts: {sum(x.get('ai_status') == 'review_only' for x in report['items'])}; "
           f"report: {report_path}", flush=True)
     return 0 if report["state"] in ("finished", "time_budget_reached", "interrupted") else 1
+
+
+def main(argv=None):
+    global _STOP_FILE
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hours", type=float, default=8)
+    parser.add_argument("--continuous", action="store_true", help="no time limit; wait for new local revisions")
+    parser.add_argument("--stop-file", type=Path)
+    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--no-ai", action="store_true")
+    args = parser.parse_args(argv)
+    if not args.continuous and not 0 < args.hours <= 24:
+        parser.error("hours must be in (0, 24]")
+    _STOP_FILE = args.stop_file.resolve() if args.stop_file else None
+    os.chdir(ROOT)
+    keep_awake()
+    deadline = float("inf") if args.continuous else time.monotonic() + args.hours * 3600
+    previous = ""
+    try:
+        while not stopped() and time.monotonic() < deadline:
+            rev = git("rev-parse", "HEAD").decode("ascii").strip()
+            if not re.fullmatch(r"[0-9a-f]{40}", rev):
+                raise ValueError("invalid Git revision")
+            if rev != previous:
+                result = run_pass(args, rev, deadline)
+                if not args.continuous:
+                    return result
+                if stopped():
+                    break
+                if result == 0:
+                    previous = rev
+                    print("[Migration] Queue drained; waiting for a new local revision (24/7).", flush=True)
+                else:
+                    print("[Migration] Pass failed; automatic retry after backoff.", flush=True)
+            until = time.monotonic() + 60
+            while not stopped() and time.monotonic() < min(until, deadline):
+                time.sleep(0.5)
+    except KeyboardInterrupt:
+        return 0
+    return 0
 
 
 if __name__ == "__main__":

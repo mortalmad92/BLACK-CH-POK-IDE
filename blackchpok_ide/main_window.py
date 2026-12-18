@@ -554,6 +554,8 @@ class BlackChpokIDE(tk.Tk):
         self._autonomous_after: Optional[str] = None
         #: True, поки чекаємо, щоб агент дописав файл перед вимкненням режиму.
         self._autonomous_stop_pending = False
+        self._rust_migration = None
+        self._migration_close_pending = False
 
         self._build_layout()
         self._build_menu()
@@ -600,6 +602,7 @@ class BlackChpokIDE(tk.Tk):
             pass
 
         self.agent = AgentRunner(self.registry, settings.llm, settings.agent, root)
+        self.agent.external_work_reserved = lambda: getattr(self.autonomous_engine, "profile", "project") == "rust" and self.autonomous_engine.active
         from .computer_use import DesktopSession
         from .computer_use_windows import WindowsBackend
         self._computer_session = DesktopSession(
@@ -1291,7 +1294,8 @@ class BlackChpokIDE(tk.Tk):
                     ("", None),
                     ("\u221e  \u0410\u0432\u0442\u043e\u043d\u043e\u043c\u043d\u0438\u0439 \u0440\u0435\u0436\u0438\u043c (\u0441\u0442\u0430\u0440\u0442 / \u0441\u0442\u043e\u043f)", self.show_autonomous),
                     ("\u2261  \u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0437\u0430\u0446\u0456\u0457 \u0442\u0430 \u0447\u0435\u0440\u0433\u0430 \u0437\u0430\u0434\u0430\u0447", lambda: self.show_side("queue")),
-                    ("\u263d  \u041d\u0456\u0447\u043d\u0430 \u0437\u043c\u0456\u043d\u0430 (4 \u0433\u043e\u0434 \u0441\u0430\u043c\u043e\u0432\u0434\u043e\u0441\u043a\u043e\u043d\u0430\u043b\u0435\u043d\u043d\u044f)", self.start_night_shift),
+                    ("☽  Автономна зміна 24/7", self.start_night_shift),
+                    ("Rust migration 24/7 (local)", self.start_rust_migration),
                     ("", None),
                     ("\u2726  \u0421\u043a\u0456\u043b\u0438 \u0430\u0433\u0435\u043d\u0442\u0430", lambda: self.show_side("skills")),
                     ("\u25eb  \u0411\u0430\u0437\u0430 \u0437\u043d\u0430\u043d\u044c (RAG)", lambda: self.show_side("rag")),
@@ -5380,6 +5384,8 @@ class BlackChpokIDE(tk.Tk):
 
     def _confirm_computer_action(self, description: str) -> bool:
         """Guardian UI review: one action, default deny, no model bypass."""
+        if getattr(getattr(self, "autonomous_engine", None), "active", False) is True:
+            return False
         done = threading.Event()
         approved = [False]
         def ask():
@@ -5402,6 +5408,8 @@ class BlackChpokIDE(tk.Tk):
 
     def _confirm_computer_image(self, raw: bytes) -> bool:
         """Review the exact capture in memory; close/timeout/stop mean denial."""
+        if getattr(getattr(self, "autonomous_engine", None), "active", False) is True:
+            return False
         done = threading.Event()
         approved = [False]
         def ask():
@@ -5503,18 +5511,76 @@ class BlackChpokIDE(tk.Tk):
         self.set_status(f"Автономний режим: обрано {target}")
 
     def start_night_shift(self) -> None:
-        """Start the existing autonomous engine with a four-hour time limit."""
-        if self.autonomous_engine.active:
-            self.set_status("Автономний режим уже працює — спершу зупини його.")
-            return
-        if not messagebox.askyesno("Нічна зміна",
-                                   "Дозволити агенту покращувати поточний проєкт до 4 годин? "
-                                   "Зупинити режим можна будь-коли.", parent=self):
-            return
+        """Explicit menu action starts ordinary autonomous mode without a time limit."""
         self.start_autonomous()
-        if self.autonomous_engine.active:
-            self._night_shift_deadline = time.monotonic() + 4 * 60 * 60
-            self.set_status("Нічна зміна запущена — автоматична зупинка через 4 години.")
+
+    def _autonomous_power(self, enabled: bool) -> None:
+        try:
+            from .autonomous_migration import prevent_sleep
+            if enabled and not prevent_sleep(True):
+                LOG.info("Automatic sleep inhibition unavailable on this platform")
+            elif not enabled:
+                prevent_sleep(False)
+        except Exception:
+            LOG.warning("Autonomous power request failed", exc_info=True)
+
+    def start_rust_migration(self) -> None:
+        """Start supervised migration of this trusted source checkout, not the open workspace."""
+        if (self.autonomous_engine.active or self._agent_working() or self.agent.busy
+                or self.executor.busy or getattr(self, "_planning", False)
+                or getattr(self, "_setup_busy", False) or getattr(self, "_model_restart_busy", False)
+                or getattr(self, "_idle_unload_busy", False)):
+            self.set_status("Rust: зупини поточну роботу перед запуском.")
+            return
+        root = Path(__file__).resolve().parents[1]
+        if (getattr(sys, "frozen", False) or not (root / ".git").exists()
+                or not (root / "tools" / "rust_migration_nightly.py").is_file()):
+            self.set_status("Rust: потрібна довірена локальна Git-копія вихідного коду.")
+            return
+        model = str(self.settings.llm.model or "").strip()
+        if not model or not runtime.embedded_url(self.settings.llm.base_url):
+            self.set_status("Rust: вибери локальну модель у вбудованому рушії.")
+            return
+        from .autonomous_migration import MigrationSession
+        try:
+            session = MigrationSession(root, model, self.native_runtime)
+            ok, message = self.autonomous_engine.start_migration(root)
+            if not ok:
+                self.set_status(message)
+                return
+            self._rust_migration = session
+            self._autonomous_stop_pending = False
+            session.start()
+        except Exception as exc:
+            self._rust_migration = None
+            if self.autonomous_engine.profile == "rust":
+                self.autonomous_engine.confirm_stop()
+            self.set_status(f"Rust: {exc}")
+            return
+        self._autonomous_power(True)
+        self.show_side("autonomous")
+        self.autonomous_panel.refresh()
+        self.set_status(f"Rust migration 24/7: {session.log_path}")
+        self._autonomous_tick()
+
+    def _rust_migration_tick(self) -> None:
+        session = getattr(self, "_rust_migration", None)
+        engine = self.autonomous_engine
+        if session is None or not session.active:
+            self._rust_migration = None
+            self._autonomous_stop_pending = False
+            engine.confirm_stop(reason="Rust migration зупинено.")
+            self._autonomous_power(False)
+            if getattr(self, "_migration_close_pending", False):
+                self._migration_close_pending = False
+                self.after(0, self.on_close)
+            return
+        focus = ("Зупиняю після поточної операції" if engine.stopping else
+                 f"Rust 24/7: {session.status} · {session.log_path}")
+        if engine.focus.text != focus:
+            engine.focus.text = focus
+            self.autonomous_panel.refresh()
+            self.set_status(focus)
 
     def start_autonomous(self) -> None:
         """Увімкнути безперервний режим покращення проєкту.
@@ -5553,7 +5619,7 @@ class BlackChpokIDE(tk.Tk):
         self.autonomous_engine.chat_id = owner
         self.project = project
         self._autonomous_stop_pending = False
-        self._night_shift_deadline = None
+        self._autonomous_power(True)
         self.show_side("autonomous")
         self.show_chat(True)
         self.autonomous_panel.refresh()
@@ -5578,7 +5644,13 @@ class BlackChpokIDE(tk.Tk):
         if not self.autonomous_engine.active:
             self.set_status("Автономний режим і так вимкнено.")
             return
-        self._night_shift_deadline = None
+        if getattr(self.autonomous_engine, "profile", "project") == "rust":
+            self.autonomous_engine.request_stop()
+            session = getattr(self, "_rust_migration", None)
+            if session is not None:
+                session.request_stop()
+            self.set_status("Rust: зупиняю поточну операцію.")
+            return
         message = self.autonomous_engine.request_stop()
         self._autonomous_stop_pending = True
         self.autonomous_panel.refresh()
@@ -5606,6 +5678,7 @@ class BlackChpokIDE(tk.Tk):
         if saved:
             reason += f" Збережено файлів: {saved}."
         confirmed = self.autonomous_engine.confirm_stop(reason=reason)
+        self._autonomous_power(False)
         try:
             self.autonomous_panel.refresh()
         except (tk.TclError, AttributeError):
@@ -5686,16 +5759,12 @@ class BlackChpokIDE(tk.Tk):
         try:
             engine = self.autonomous_engine
             if engine.state == autonomous.STATE_OFF:
-                self._autonomous_after = None
-                self._night_shift_deadline = None
                 return
-            deadline = getattr(self, "_night_shift_deadline", None)
-            if deadline is not None and time.monotonic() >= deadline:
-                self._night_shift_deadline = None
-                self.stop_autonomous()
-                if not engine.active:
-                    self._autonomous_after = None
-                    return
+            if getattr(engine, "profile", "project") == "rust":
+                self._rust_migration_tick()
+                if engine.active and self._timer_alive():
+                    self._autonomous_after = self.after(2500, self._autonomous_tick)
+                return
             busy = bool(self._agent_working() or self.agent.busy or self.executor.busy)
             # Stop processing must remain available even if the owner chat is hidden.
             if engine.state == autonomous.STATE_STOPPING:
@@ -6407,6 +6476,8 @@ class BlackChpokIDE(tk.Tk):
         """
         if not self.settings.agent.confirm_commands:
             return True
+        if getattr(getattr(self, "autonomous_engine", None), "active", False) is True:
+            return False
         if threading.current_thread() is threading.main_thread():
             return self._ask_command(command)
         done = threading.Event()
@@ -6425,7 +6496,9 @@ class BlackChpokIDE(tk.Tk):
         return bool(answer["value"])
 
     def _confirm_guardian_tool(self, snapshot: str) -> bool:
-        """Mandatory host-only review; never honor the autonomous bypass."""
+        """Mandatory host-only review; unattended mode denies instead of prompting."""
+        if getattr(getattr(self, "autonomous_engine", None), "active", False) is True:
+            return False
         def ask():
             dialog = tk.Toplevel(self)
             dialog.title(i18n.tr("guardian.tool_review_title"))
@@ -8890,7 +8963,8 @@ class BlackChpokIDE(tk.Tk):
     def _autonomous_other_project(self, folder: Path) -> bool:
         """Чи автономний режим зараз працює для ІНШОЇ теки."""
         engine = getattr(self, "autonomous_engine", None)
-        if engine is None or not engine.active or engine.project is None:
+        if (engine is None or not engine.active or engine.project is None
+                or getattr(engine, "profile", "project") == "rust"):
             return False
         try:
             return engine.project.resolve() != Path(folder).resolve()
@@ -12135,6 +12209,10 @@ class BlackChpokIDE(tk.Tk):
         """
         if getattr(self, "_closing", False):
             return
+        if getattr(getattr(self, "autonomous_engine", None), "profile", "project") == "rust":
+            self._migration_close_pending = True
+            self.stop_autonomous()
+            return
         wizard = getattr(self, "_first_run_wizard", None)
         if wizard is not None and wizard._operation:
             wizard._cancel()
@@ -12181,6 +12259,7 @@ class BlackChpokIDE(tk.Tk):
             if self.autonomous_engine.active:
                 self.autonomous_engine.confirm_stop(
                     reason="Автономний режим вимкнено разом із застосунком.")
+                self._autonomous_power(False)
         except Exception:  # noqa: BLE001 - закриття не має падати
             LOG.debug("Не вдалось коректно завершити автономний режим", exc_info=True)
         try:

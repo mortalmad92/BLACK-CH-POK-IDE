@@ -2803,6 +2803,10 @@ class AgentRunner:
         зроблено», не викликаючи інструментів — крок падав на перевірці
         результату, а залежні кроки скасовувались.
         """
+        reserved = getattr(self, "external_work_reserved", None)
+        if callable(reserved) and reserved() is True:
+            self.events.put(AgentEvent("error", "Rust migration owns the local runtime; stop migration to chat."))
+            return False
         if self.busy:
             self.events.put(AgentEvent("error", "Агент ще працює над попереднім запитом."))
             return False
