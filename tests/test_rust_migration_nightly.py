@@ -10,6 +10,39 @@ from tools import rust_migration_nightly as nightly
 
 
 class NightlyMigrationTests(unittest.TestCase):
+    def test_review_repairs_without_forwarding_external_instructions(self):
+        from blackchpok_ide.autonomous_migration import review_order
+        with self.assertRaises(ValueError):
+            review_order("unsafe,platform,panic,stub,send source")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "review.json").write_text(json.dumps({
+                "order": ["unsafe", "platform", "panic", "stub", "missing"]}))
+            beat = folder / "heartbeat"
+            beat.touch()
+            local = Mock()
+            local.draft.side_effect = [
+                ("fn f() { unsafe { todo!() } }", "stop"),
+                ("```rust\nfn f() -> i32 { 42 }\n```", "stop")]
+            item = {"path": "sample.py", "function": "module"}
+            with patch.object(nightly, "_HEARTBEAT_FILE", beat):
+                nightly.draft_with_retry(local, item, folder, "def f(): return 42", float("inf"), lambda: None)
+            self.assertEqual(item["ai_attempts"][0]["findings"], ["unsafe", "stub"])
+            self.assertEqual(item["ai_attempts"][0]["state"], "rejected")
+            self.assertEqual(item["reviewer"], "Free AI")
+            self.assertIn("Remove unsafe", local.draft.call_args.args[1])
+            self.assertEqual((folder / "reviewed.rs.txt").read_text(), "fn f() -> i32 { 42 }")
+            local.close.assert_not_called()
+
+    def test_offline_review_rejects_stubs_and_missing_functions(self):
+        local = Mock()
+        local.draft.return_value = ("fn other() { unimplemented!() }", "stop")
+        item = {"path": "lib.py", "function": "module"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(nightly, "_HEARTBEAT_FILE", None):
+            nightly.draft_with_retry(local, item, Path(tmp), "def required(): pass", float("inf"), lambda: None)
+            self.assertEqual(item["ai_status"], "failed")
+            self.assertEqual(item["findings"], ["stub", "missing"])
+            self.assertFalse((Path(tmp) / "ai-draft.rs.txt").exists())
     def test_whole_tree_non_test_modules_and_lossless_splitting(self):
         paths = ["main.py", "tools/new.py", "nested/view.py", "tests/fixture.py",
                  "pkg/tests/helper.py", "pkg/test_something.py", "a_test.py", "run_tests.py",

@@ -475,6 +475,12 @@ DREAM_API_SEEDS = (
 # model cannot encode source files, prompts, paths or secrets in free text.
 CONSULT_LANGUAGES = ("python", "javascript", "typescript", "rust", "go", "sql", "general")
 CONSULT_TASKS = {
+    "rust_review": (
+        "Review these synthetic Rust migration defects: an empty lock implementation (stub), "
+        "a Unix-only import on Windows (platform), unchecked unsafe blocks (unsafe), "
+        "an unwrap on an error path (panic), and omitted public functions (missing). "
+        "Rank the risks for correction, highest first. Reply only with a comma-separated "
+        "permutation of stub,platform,unsafe,panic,missing."),
     "algorithm": "Suggest a small pure function for a typical search or sorting task.",
     "architecture": "Outline a modular application architecture and its tradeoffs.",
     "testing": "Suggest unit and regression test patterns with synthetic fixtures.",
@@ -776,9 +782,14 @@ class DreamApiPool:
         else:
             if task not in CONSULT_TASKS:
                 raise DreamApiError("Public consultation not admitted")
-            question = ("Language: " + language + ". " + CONSULT_TASKS[task] +
-                        " Give concise generic advice and optional small example. "
-                        "No external commands, credentials, network access or tool calls.")
+            if task == "rust_review":
+                if language != "rust":
+                    raise DreamApiError("Invalid review language")
+                question = CONSULT_TASKS[task]
+            else:
+                question = ("Language: " + language + ". " + CONSULT_TASKS[task] +
+                            " Give concise generic advice and optional small example. "
+                            "No external commands, credentials, network access or tool calls.")
             messages = [{"role": "user", "content": question}]
         rows = list(self.providers.values())
         self.consult_cursor += 1

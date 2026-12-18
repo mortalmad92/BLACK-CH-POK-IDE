@@ -5548,7 +5548,12 @@ class BlackChpokIDE(tk.Tk):
             return
         from .autonomous_migration import MigrationSession
         try:
-            session = MigrationSession(root, model, self.native_runtime)
+            session = MigrationSession(
+                root, model, self.native_runtime, memory=getattr(self, "memory", None),
+                online=lambda: (not getattr(self, "_closing", False)
+                                and getattr(self.settings.agent, "memory_dream_web", False)
+                                and not getattr(getattr(self.agent, "state", None), "private", True)
+                                and runtime.embedded_url(self.settings.llm.base_url)))
             ok, message = self.autonomous_engine.start_migration(root)
             if not ok:
                 self.set_status(message)
@@ -5582,7 +5587,7 @@ class BlackChpokIDE(tk.Tk):
             return
         self.autonomous_panel.migration.display(session.progress)
         focus = ("Зупиняю після поточної операції" if engine.stopping else
-                 f"Rust 24/7: {session.status} · {session.log_path}")
+                 f"Rust 24/7: {session.status} · {session.reviewer} · {session.log_path}")
         if engine.focus.text != focus:
             engine.focus.text = focus
             self.autonomous_panel.refresh()

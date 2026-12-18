@@ -180,6 +180,45 @@ def stage_module(item, folder, raw):
             continue
 
 
+REPAIRS = {
+    "stub": "Replace placeholders, TODOs and empty implementations with real behavior.",
+    "unsafe": "Remove unsafe code. Use safe typed adapter parameters for OS operations.",
+    "platform": "Keep OS-specific imports behind matching cfg gates. Preserve Windows and Unix behavior.",
+    "panic": "Propagate errors via Result, without panic, unwrap or expect.",
+    "missing": "Preserve every named function and class, including methods. Return Rust code only.",
+}
+
+
+def draft_review(source, body):
+    """Static triage only. Never execute model text or forward source to a provider."""
+    from blackchpok_ide.autonomous_migration import REVIEW_ORDER, review_order
+    order, reviewer = REVIEW_ORDER, "local"
+    if _HEARTBEAT_FILE is not None:
+        try:
+            with (_HEARTBEAT_FILE.parent / "review.json").open(encoding="utf8") as stream:
+                data = json.loads(stream.read(2048))
+            order = review_order(",".join(data["order"]))
+            reviewer = "Free AI"
+        except (ValueError, TypeError, OSError, KeyError):
+            pass
+    blocks = re.findall(r"```(?:rust|rs)?[ \t]*\n(.*?)```", body, re.S)
+    code = "\n".join(blocks).strip() if blocks else body.strip()
+    found = set()
+    if re.search(r"\b(?:placeholder|todo|unimplemented|stub|omitted|fixme)\b", code, re.I):
+        found.add("stub")
+    if re.search(r"\bunsafe\s*(?:\{|fn\b|impl\b|extern\b|trait\b)", code):
+        found.add("unsafe")
+    if re.search(r"(?m)^\s*(?:pub )?use std::os::(?:unix|windows)::", code) and "#[cfg(" not in code:
+        found.add("platform")
+    if re.search(r"\bpanic!|\.(?:unwrap|expect)\s*\(", code):
+        found.add("panic")
+    symbols = re.findall(r"(?m)^\s*(?:async\s+)?(?:def|class)\s+([a-zA-Z_]\w*)", source)
+    if not code or any(not re.search(r"\b" + re.escape(s) + r"\b", code)
+                       for s in symbols if not s.startswith("__")):
+        found.add("missing")
+    return code, [key for key in order if key in found], reviewer
+
+
 def translate_module(local, item, folder, source, deadline, checkpoint):
     parts = list(module_parts(source)) or ["# Empty module"]
     item["parts"] = len(parts)
@@ -195,10 +234,22 @@ def translate_module(local, item, folder, source, deadline, checkpoint):
         part = {"path": item["path"], "function": f"module part {index}/{len(parts)}"}
         if path.exists():
             part = json.loads(path.read_text(encoding="utf8"))
+            if part.get("ai_status") == "review_only" and not part.get("review_version"):
+                previous = (part_dir / "ai-draft.rs.txt").read_text(encoding="utf8")
+                cleaned, findings, reviewer = draft_review(snippet, previous)
+                part.update(review_version=1, findings=findings, reviewer=reviewer)
+                if findings:
+                    part["ai_status"] = "retrying"
+                else:
+                    (part_dir / "reviewed.rs.txt").write_text(cleaned, encoding="utf8")
+                atomic_json(path, part)
         item["part"] = index
         item["ai_status"] = "running"
 
         def save():
+            item["findings"] = part.get("findings", [])
+            item["reviewer"] = part.get("reviewer", "local")
+            item["attempt"] = len(part.get("ai_attempts", []))
             atomic_json(path, part)
             checkpoint()
 
@@ -207,7 +258,7 @@ def translate_module(local, item, folder, source, deadline, checkpoint):
         if part.get("ai_status") not in ("review_only", "failed"):
             draft_with_retry(local, part, part_dir, snippet, deadline, save)
         if part.get("ai_status") == "review_only":
-            outputs.append((part_dir / "ai-draft.rs.txt").read_text(encoding="utf8"))
+            outputs.append((part_dir / "reviewed.rs.txt").read_text(encoding="utf8"))
         elif part.get("ai_status") != "failed":
             return
     if len(outputs) == len(parts):
@@ -401,11 +452,28 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint):
         attempts.append(attempt)
         checkpoint()
         try:
-            body, finish = local.draft(item["path"], item["function"], snippet, deadline)
+            name = item["function"]
+            if item.get("findings"):
+                name += "\nCorrect these defects in priority order: " + " ".join(
+                    REPAIRS[k] for k in item["findings"] if k in REPAIRS)
+            body, finish = local.draft(item["path"], name, snippet, deadline)
             if finish != "stop":
                 (folder / f"ai-partial-{number}.rs.txt").write_text(body, encoding="utf-8")
                 raise RuntimeError(f"unfinished model response: {finish}")
+            code, findings, reviewer = draft_review(snippet, body)
+            item.update(findings=findings, reviewer=reviewer)
+            attempt.update(findings=findings, reviewer=reviewer)
+            if findings:
+                (folder / f"rejected-{number}.rs.txt").write_text(body, encoding="utf8")
+                attempt["state"] = "rejected"
+                item["ai_status"] = "retrying"
+                print(f"[Migration] {reviewer} priorities: {','.join(findings)}; "
+                      f"review rejected attempt {number}/{MAX_ATTEMPTS}", flush=True)
+                checkpoint()
+                continue
             (folder / "ai-draft.rs.txt").write_text(body, encoding="utf-8")
+            (folder / "reviewed.rs.txt").write_text(code, encoding="utf8")
+            item["review_version"] = 1
             item["ai_status"] = "review_only"
             item["finish_reason"] = finish
             attempt["state"] = "finished"

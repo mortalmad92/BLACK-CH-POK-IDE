@@ -10,6 +10,17 @@ import tempfile
 import threading
 
 
+REVIEW_ORDER = ("stub", "unsafe", "platform", "panic", "missing")
+
+
+def review_order(answer):
+    """External ranking can reorder checks, never remove one or supply instructions."""
+    order = tuple(x.strip().lower() for x in answer.split(","))
+    if len(order) != len(REVIEW_ORDER) or set(order) != set(REVIEW_ORDER):
+        raise ValueError("Invalid review priorities")
+    return order
+
+
 def queue_progress(report):
     items = report["items"]
     total = report.get("discovered", 0)
@@ -27,6 +38,8 @@ def queue_progress(report):
             current = item["function"]
             if report.get("unit") == "file":
                 current = f"{item['path']}  ·  {item['part']}/{item['parts']}"
+                if item.get("findings"):
+                    current += f"  ·  ↻ {item.get('attempt', 1)} · " + ", ".join(item["findings"])
     done = compiled + drafts + failed
     if not 0 <= done <= len(items) <= total:
         raise ValueError("inconsistent queue counts")
@@ -49,7 +62,7 @@ def prevent_sleep(enabled: bool) -> bool:
 
 class MigrationSession:
     """One supervisor, one model owner, cooperative stop, no automatic source edits."""
-    def __init__(self, checkout: Path, model: str, runtime):
+    def __init__(self, checkout: Path, model: str, runtime, *, memory=None, online=None):
         self.checkout = checkout
         self.model = model
         self.runtime = runtime
@@ -62,6 +75,9 @@ class MigrationSession:
         self._stop = threading.Event()
         self.status = "preparing"
         self.progress = None
+        self.memory = memory
+        self.online = online
+        self.reviewer = "local"
         self.thread = threading.Thread(target=self._run, name="rust-migration-supervisor", daemon=True)
 
     @property
@@ -70,6 +86,41 @@ class MigrationSession:
 
     def start(self):
         self.thread.start()
+        if self.memory is not None and self.online is not None:
+            threading.Thread(target=self._review, name="migration-review", daemon=True).start()
+
+    def _review(self):
+        def cancelled():
+            return self._stop.is_set() or not self.active or not self.online()
+
+        lock = getattr(self.memory, "_dream_api_lock", None)
+        pool = getattr(self.memory, "_dream_api_pool", None)
+        if lock is None or pool is None:
+            return
+        target = self.folder / "review.json"
+        while self.active and not self._stop.is_set():
+            if not cancelled() and lock.acquire(blocking=False):
+                try:
+                    answer, info = pool.consult("rust", "rust_review", should_stop=cancelled)
+                    order = review_order(answer)
+                    if not cancelled():
+                        tmp = target.with_suffix(".tmp")
+                        tmp.write_text(json.dumps({"order": order, "model": info["model"],
+                                                   "endpoint": info["endpoint"]}), encoding="utf8")
+                        tmp.replace(target)
+                        self.reviewer = "Free AI"
+                except Exception:
+                    self.reviewer = "local"
+                finally:
+                    lock.release()
+            if cancelled() or self.reviewer == "local":
+                self.reviewer = "local"
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if self._stop.wait(900):
+                break
 
     def request_stop(self):
         self._stop.set()
