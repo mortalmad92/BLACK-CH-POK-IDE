@@ -486,6 +486,20 @@ class MigrationSession:
         from .web_ai import DreamApiPool, gemini_migration_review
         from .migration_telemetry import safe_label
         pool = DreamApiPool(discovery_store=self.folder.parent / "discovery.sqlite3", migration_reviews=True)
+
+        def publish_discovery():
+            from .migration_telemetry import publish_inventory
+            inventory = [{"name": key, "endpoint": "https://" + row[1] + row[2],
+                          "access": "protected" if key in pool.protected_providers else "review"}
+                         for key, row in pool.review_providers.items()]
+            publish_inventory(self._write_review_event, "review", inventory, pool)
+            self._write_review_event("discovery", "directory_catalog",
+                directory_sources=sum(row["status"] == "ok" for row in pool.directory_results.values()),
+                directory_endpoints=sum(row["endpoints"] for row in pool.directory_results.values()),
+                review_endpoints=sum(v.startswith("endpoint:") for v in pool.candidates),
+                review_admissions=len(pool.admission_proofs))
+
+        pool.on_discovery = publish_discovery
         gemini_attempts = {}
 
         def gemini_order(models):

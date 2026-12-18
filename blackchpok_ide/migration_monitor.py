@@ -238,6 +238,15 @@ class MigrationMonitor:
                         if old and old["endpoint"] == entry["endpoint"] and old.get("verified_at"):
                             merged["verified_at"] = max(old["verified_at"], entry.get("verified_at", 0))
                         self.providers[name] = merged
+            # Across the two producers, the same URL can have a reviewed alias
+            # and a discovery hash. Prefer an admitted route over a pending alias.
+            by_endpoint = {}
+            ranks = {"translation": 3, "protected": 2, "review": 2, "pending": 1}
+            for name, entry in self.providers.items():
+                old_name = by_endpoint.get(entry["endpoint"])
+                if old_name is None or ranks[entry["access"]] > ranks[self.providers[old_name]["access"]]:
+                    by_endpoint[entry["endpoint"]] = name
+            self.providers = {name: self.providers[name] for name in by_endpoint.values()}
             return
         route = provider + " review" if phase.startswith("review_") else provider
         if route not in ROUTES and provider not in self.providers:

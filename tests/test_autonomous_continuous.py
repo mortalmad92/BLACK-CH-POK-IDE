@@ -1558,3 +1558,60 @@ class AnonymousPublicMigrationTests(unittest.TestCase):
         self.assertIn("E0308", prompt)
         self.assertNotIn("private local draft", prompt)
         self.assertIn("Windows/Linux/macOS", prompt)
+
+
+class DurableDiscoveryRegistryTests(unittest.TestCase):
+    def test_registry_normalizes_and_restores_before_network_scan(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "discovery.sqlite3"
+            pool = DreamApiPool(discovery_store=store)
+            pool.candidates = ("endpoint:api.example.org/v1", "endpoint:API.EXAMPLE.ORG/v1/models",
+                               "endpoint:api.example.org:443/v1/chat/completions/",
+                               "endpoint:bad.example.org/v1?token=secret")
+            pool._sync_candidates(restore=True)
+            import json
+            doc = json.loads(store.with_suffix(".endpoints.json").read_text(encoding="utf8"))
+            urls = [row[0] for row in doc["rows"]]
+            self.assertEqual(urls.count("https://api.example.org/v1"), 1)
+            self.assertNotIn("secret", str(doc))
+            seen = []
+            fresh = DreamApiPool(discovery_store=store)
+            fresh.on_discovery = lambda: seen.append(fresh.candidates)
+            fresh.next_catalog = fresh.next_discovery = float("inf")
+            fresh._admit_protected = Mock()
+            fresh.maintain()
+            self.assertIn("endpoint:api.example.org/v1", seen[0])
+            self.assertFalse(fresh.protected_providers)
+            self.assertFalse(fresh.admission_proofs)
+
+    def test_recovers_either_corrupt_copy_without_duplicate_addresses(self):
+        import json
+        import sqlite3
+        from contextlib import closing
+        from blackchpok_ide.web_ai import DreamApiPool
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "discovery.sqlite3"
+            mirror = store.with_suffix(".endpoints.json")
+            a = "endpoint:api.example.org/v1"
+            b = "endpoint:other.example.org/v1"
+            pool = DreamApiPool(discovery_store=store)
+            pool.candidates = (a,)
+            pool._sync_candidates(restore=True)
+            store.write_bytes(b"corrupted database")
+            recovered = DreamApiPool(discovery_store=store)
+            recovered.candidates = (a, b)
+            recovered._sync_candidates(restore=True)
+            self.assertIn(a, recovered.candidates)
+            self.assertIn(b, recovered.candidates)
+            self.assertTrue(list(Path(tmp).glob("discovery.sqlite3.corrupt-*")))
+            mirror.write_text("invalid json", encoding="utf8")
+            again = DreamApiPool(discovery_store=store)
+            again._sync_candidates(restore=True)
+            self.assertIn(a, again.candidates)
+            self.assertIn(b, again.candidates)
+            doc = json.loads(mirror.read_text(encoding="utf8"))
+            urls = [row[0] for row in doc["rows"]]
+            self.assertEqual(len(urls), len(set(urls)))
+            with closing(sqlite3.connect(store)) as db:
+                self.assertEqual(set(urls), {r[0] for r in db.execute("SELECT url FROM probes")})

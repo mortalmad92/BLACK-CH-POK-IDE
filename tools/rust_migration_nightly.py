@@ -2162,8 +2162,10 @@ def _run_pass(args, rev, deadline):
                                               late_cache=args._mesh_late_state,
                                               permission_base=args.heartbeat_file.parent.parent,
                                               public_peer_file=args.heartbeat_file.parent / "public-peer-routes.json")
-                        # The supervisor owns anonymous admission and dispatches its reviews.
+                        # The supervisor owns discovery, durable inventory and anonymous
+                        # admission. Do not run a second independent transient search.
                         args._migration_mesh.pool.probe_unknown = False
+                        args._migration_mesh.pool.next_discovery = float("inf")
                     mesh = args._migration_mesh
                     mesh.settings = Settings.load().cloud
                     if not getattr(args, "_mesh_probed", False):

@@ -742,6 +742,7 @@ class DreamApiPool:
         self.protected_checks = {}
         self.protected_cursor = {}
         self.discovery_store = discovery_store
+        self.on_discovery = None
         self.probe_unknown = True
         self._restored_queue = False
         self.admission_retry = {}
@@ -830,48 +831,169 @@ class DreamApiPool:
         return "discovered-" + hashlib.sha256(endpoint.encode()).hexdigest()[:16]
 
     def _sync_candidates(self, restore=False):
-        """Persist only public URLs, next model positions and quota deadlines.
+        """Durable unique public endpoint registry, with an independent recovery copy.
 
-        A restart always requires fresh admission. Never restore access or replies.
+        Keep the existing probes schema and retry deadlines. Neither copy restores
+        admission, credentials, responses or permission switches.
         """
         if self.discovery_store is None:
             return
         import hashlib
+        import json
+        import os
         import sqlite3
+        import tempfile
+        import uuid
+        from pathlib import Path
         from contextlib import closing
+        from .durable_io import publish_staged, sync_directory
+        # The existing OS-managed local transaction lock works for any stable
+        # lock path. It serializes recovery as well as normal writes across IDEs.
+        from .wallet_process_lock import wallet_process_lock, WalletProcessLockError
+
+        path = Path(self.discovery_store)
+        mirror = path.with_suffix(".endpoints.json")
+        logger = logging.getLogger(__name__)
         wall, now = time.time(), self.clock()
-        try:
-            with closing(sqlite3.connect(self.discovery_store, timeout=1)) as db, db:
+
+        def valid(row):
+            if not isinstance(row, (tuple, list)) or len(row) != 3:
+                return None
+            url, position, due = row
+            candidate = self._endpoint_candidate(url)
+            if (not candidate or type(position) is not int or position < 0
+                    or type(due) not in (int, float) or not 0 <= due < float("inf")):
+                return None
+            return ("https://" + candidate[9:], position, due)
+
+        def merge(rows):
+            result = {}
+            for row in rows:
+                item = valid(row)
+                if item is not None:
+                    url, pos, due = item
+                    # Keep the strongest retry fence when recovering two copies.
+                    if url not in result or (due, pos) > (result[url][1], result[url][0]):
+                        result[url] = (pos, due)
+            return result
+
+        def encode(rows):
+            return json.dumps(rows, ensure_ascii=True, separators=(",", ":"),
+                              allow_nan=False).encode("utf8")
+
+        def read_mirror():
+            try:
+                doc = json.loads(mirror.read_text(encoding="utf8"))
+                rows = doc["rows"]
+                if (doc["version"] != 1 or not isinstance(rows, list)
+                        or hashlib.sha256(encode(rows)).hexdigest() != doc["sha256"]
+                        or any(valid(row) is None for row in rows)):
+                    raise ValueError("Invalid endpoint recovery copy")
+                return merge(rows)
+            except FileNotFoundError:
+                return None
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                logger.warning("Discovery recovery copy unavailable; rebuilding from database")
+                return None
+
+        def write_mirror(records):
+            rows = [[url, pos, due] for url, (pos, due) in sorted(records.items())]
+            data = encode({"version": 1, "sha256": hashlib.sha256(encode(rows)).hexdigest(),
+                           "rows": rows})
+            fd, tmp = tempfile.mkstemp(prefix=mirror.name + ".", suffix=".tmp", dir=path.parent)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                publish_staged(tmp, mirror, replace=True)
+                sync_directory(path.parent)
+            finally:
+                Path(tmp).unlink(missing_ok=True)
+
+        def sync_db(backup):
+            with closing(sqlite3.connect(path, timeout=1)) as db, db:
                 db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("BEGIN IMMEDIATE")
+                if restore and db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    raise sqlite3.DatabaseError("Discovery integrity check failed")
                 db.execute("CREATE TABLE IF NOT EXISTS probes (url TEXT PRIMARY KEY, position INTEGER, due REAL)")
-                if restore:
-                    found = set(self.candidates)
-                    for url, position, due in db.execute("SELECT url, position, due FROM probes ORDER BY due"):
-                        candidate = self._endpoint_candidate(url)
-                        if (not candidate or url != "https://" + candidate[9:]
-                                or type(position) is not int or position < 0
-                                or type(due) not in (int, float) or not 0 <= due < float("inf")):
-                            continue
-                        found.add(candidate)
-                        key = self._protected_key(candidate[9:])
-                        self.protected_cursor[key] = position
+                original = db.execute("SELECT url, position, due FROM probes").fetchall()
+                disk = merge(original)
+                stored = merge([*( (url, *state) for url, state in disk.items()),
+                                *( (url, *state) for url, state in (backup or {}).items())])
+                current = {c for c in self.candidates if isinstance(c, str) and not c.startswith("endpoint:")}
+                current_urls = set()
+                for c in self.candidates:
+                    if isinstance(c, str) and c.startswith("endpoint:"):
+                        candidate = self._endpoint_candidate("https://" + c[9:])
+                        if candidate:
+                            current_urls.add("https://" + candidate[9:])
+                for row in (*self.providers.values(), *self.pending_providers.values(),
+                            *self.protected_providers.values()):
+                    candidate = self._endpoint_candidate("https://" + row[1] + row[2])
+                    if candidate:
+                        current_urls.add("https://" + candidate[9:])
+                records = {}
+                for url in sorted(set(stored) | current_urls):
+                    candidate = self._endpoint_candidate(url)
+                    key = self._protected_key(candidate[9:])
+                    if url in stored and (restore or url not in current_urls):
+                        position, due = stored[url]
+                        self.protected_cursor.setdefault(key, position)
                         if due > wall:
-                            self.protected_retry[key] = now + due - wall
-                    self.candidates = tuple(sorted(found))
-                    self._restored_queue = True
-                else:
-                    for candidate in self.candidates:
-                        if not candidate.startswith("endpoint:"):
-                            continue
-                        url = "https://" + candidate[9:]
-                        if self._endpoint_candidate(url) != candidate:
-                            continue
-                        key = self._protected_key(candidate[9:])
-                        due = max(self.protected_retry.get(key, 0), self.health.get(key, {}).get("retry", 0))
-                        db.execute("INSERT OR REPLACE INTO probes VALUES (?,?,?)",
-                                   (url, self.protected_cursor.get(key, 0), wall + max(0, due-now)))
-        except (sqlite3.Error, OSError):
-            logging.getLogger(__name__).warning("Discovery checkpoint unavailable")
+                            self.protected_retry[key] = max(self.protected_retry.get(key, 0), now + due - wall)
+                    current.add(candidate)
+                    due = max(self.protected_retry.get(key, 0), self.health.get(key, {}).get("retry", 0))
+                    deadline = wall + max(0, due - now) if now < due < float("inf") else 0
+                    # Infinite in-memory suppression is not a persistent quota.
+                    # Preserve a real existing future deadline if one exists.
+                    if due == float("inf"):
+                        deadline = stored.get(url, (0, 0))[1]
+                    records[url] = (self.protected_cursor.get(key, 0), deadline)
+                self.candidates = tuple(sorted(current))
+                # Mirror first: a crash between publications can be repaired
+                # by merging the copies on the next run. Avoid idle disk writes.
+                if backup is None or records != backup:
+                    write_mirror(records)
+                original_urls = {row[0] for row in original}
+                for raw_url, _, _ in original:
+                    if raw_url not in records:
+                        db.execute("DELETE FROM probes WHERE url=?", (raw_url,))
+                db.executemany("INSERT INTO probes VALUES (?,?,?) ON CONFLICT(url) DO UPDATE "
+                               "SET position=excluded.position,due=excluded.due",
+                               [(url, *state) for url, state in records.items() if disk.get(url) != state
+                                or url not in original_urls])
+            self._restored_queue = True
+
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with wallet_process_lock(path.with_suffix(".lock")):
+                backup = read_mirror()
+                try:
+                    sync_db(backup)
+                except sqlite3.DatabaseError as exc:
+                    code = getattr(exc, "sqlite_errorcode", 0) & 255
+                    if code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB) and str(exc) != "Discovery integrity check failed":
+                        raise
+                    # Preserve damaged evidence; never rename a merely busy DB.
+                    suffix = ".corrupt-" + uuid.uuid4().hex
+                    for source in (path, Path(str(path) + "-journal"),
+                                   Path(str(path) + "-wal"), Path(str(path) + "-shm")):
+                        if source.exists():
+                            source.replace(source.with_name(source.name + suffix))
+                    logger.warning("Discovery database damaged; rebuilding from recovery copy and current addresses")
+                    sync_db(backup)
+        except (sqlite3.Error, OSError, WalletProcessLockError):
+            logger.warning("Discovery checkpoint unavailable; retaining in-memory endpoints")
+
+    def _notify_discovery(self):
+        if callable(self.on_discovery):
+            try:
+                self.on_discovery()
+            except Exception:
+                logging.getLogger(__name__).warning("Discovery inventory publication unavailable")
 
     def _admit_protected(self, should_stop):
         """Anonymous, fixed synthetic tasks only; successful catalog is not enough."""
@@ -1247,6 +1369,8 @@ class DreamApiPool:
                               self.protected_retry.get(self._protected_key(c[9:]), 0) > self.clock()))
                 self.candidates = tuple(sorted(found))
                 self.discovery_scans += 1
+                self._sync_candidates()
+                self._notify_discovery()
 
     def maintain(self, *, should_stop=lambda: False):
         """Refresh reviewed registry and find public integration candidates.
@@ -1256,6 +1380,10 @@ class DreamApiPool:
         now = self.clock()
         if should_stop():
             return
+        # Restore and publish the accumulated list before slow network probes.
+        if self.discovery_store is not None and not self._restored_queue:
+            self._sync_candidates(restore=True)
+            self._notify_discovery()
         if now >= self.next_catalog:
             self.next_catalog = now + 180
             try:
@@ -1358,10 +1486,12 @@ class DreamApiPool:
             if not self._restored_queue:
                 self._sync_candidates(restore=True)
             self._sync_candidates()
+            self._notify_discovery()
             try:
                 self._admit_protected(should_stop)
             finally:
                 self._sync_candidates()
+                self._notify_discovery()
 
     def _models(self, row, should_stop):
         _, host, base, rule = row
