@@ -298,10 +298,12 @@ class LocalDrafts:
         ctx = 2048 if getattr(self, "formula_mode", False) else 8192
         # VRAM can still be returning from the previous owner. A successful
         # load with a 512-token fallback is not a usable migration context.
-        for delay in (0, 5, 10):
+        for delay, layers in ((0, -1), (5, -1), (10, 32)):
             if delay:
                 time.sleep(delay)
-            info = bridge.load(self.model, ctx=ctx, gpu_layers=-1)
+            # Reserve KV headroom on 12 GB boards if full offload repeatedly
+            # shrinks context. Still require GPU execution, never CPU-only.
+            info = bridge.load(self.model, ctx=ctx, gpu_layers=layers)
             if not info.get("gpu_layers"):
                 raise RuntimeError("GPU layers unavailable for self-migration")
             if info.get("context_actual", 0) >= ctx:

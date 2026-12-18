@@ -68,10 +68,14 @@ class NightlyMigrationTests(unittest.TestCase):
             unload.assert_called_once()
             sleep.assert_called_once_with(5)
             load.assert_called_with("local", ctx=8192, gpu_layers=-1)
+            load.side_effect = [{"context_actual": 512, "gpu_layers": -1}] * 2 + [
+                {"context_actual": 8192, "gpu_layers": 32}]
+            worker.start()
+            load.assert_called_with("local", ctx=8192, gpu_layers=32)
             runtime.return_value.engine.lib.supports_gpu_offload = False
             with self.assertRaisesRegex(RuntimeError, "GPU offload"):
                 worker.start()
-            self.assertEqual(load.call_count, 2)
+            self.assertEqual(load.call_count, 5)
 
     def test_exhausted_draft_does_not_block_next_function(self):
         tasks = [(name+".py", b"x", "source") for name in ("bad", "good")]
