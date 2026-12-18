@@ -1763,3 +1763,84 @@ class CargoVendorInventoryTests(unittest.TestCase):
             (crate / "lib.rs").unlink()
             with self.assertRaises(ValueError):
                 verify_vendor(root, [package])
+
+
+class PinnedDependencyAcquisitionTests(unittest.TestCase):
+    def test_sources_reject_redirects_credentials_and_unreviewed_hosts(self):
+        from tools import rust_migration_provision as provision
+        self.assertTrue(provision.approved_download("https://files.pythonhosted.org/packages/a/demo.whl", "wheel"))
+        self.assertTrue(provision.approved_download("https://static.crates.io/crates/demo/demo-1.0.0.crate", "crate"))
+        self.assertTrue(provision.approved_download("https://raw.githubusercontent.com/a/b/"+"a"*40+"/LICENSE", "notice"))
+        for url in ("http://files.pythonhosted.org/packages/a/demo.whl",
+                    "https://files.pythonhosted.org.evil.example/packages/a/demo.whl",
+                    "https://user@files.pythonhosted.org/packages/a/demo.whl",
+                    "https://files.pythonhosted.org/packages/a/demo.whl?key=x"):
+            self.assertFalse(provision.approved_download(url, "wheel"))
+        self.assertFalse(provision.approved_download("https://raw.githubusercontent.com/a/b/main/LICENSE", "notice"))
+        with self.assertRaises(ValueError):
+            provision.NoArtifactRedirect().redirect_request(None, None, 302, "", {}, "https://example.org")
+
+    def test_local_plan_is_pinned_and_publishes_only_complete_bundle(self):
+        from tools import rust_migration_provision as provision
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / "notices").mkdir()
+            (root / "bin").mkdir()
+            files = {"notices/LICENSE": b"fixture license", "bin/depyler": b"inert fixture"}
+            for name, data in files.items():
+                (root / name).write_bytes(data)
+            spec = {"version": 1, "base": "example/base@sha256:" + "a"*64,
+                    "files": {name: {"sha256": provision.digest(data), "local": name}
+                              for name, data in files.items()}}
+            raw = json.dumps(spec).encode()
+            plan = root / "plan.json"
+            plan.write_bytes(raw)
+            output = root / "bundle"
+            pin = provision.acquire_bundle(plan, provision.digest(raw), output)
+            self.assertEqual(pin, provision.digest((output / "bundle.json").read_bytes()))
+            self.assertEqual((output / "bin/depyler").read_bytes(), files["bin/depyler"])
+            (root / "bin/depyler").write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                provision.acquire_bundle(plan, provision.digest(raw), root / "bad")
+            self.assertFalse((root / "bad").exists())
+
+    def test_crate_unpack_checks_paths_and_creates_cargo_checksums(self):
+        import io
+        import tarfile
+        from tools import rust_migration_provision as provision
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            package = {"name": "demo", "version": "1.0.0", "checksum": "a"*64, "source": "registry+https://github.com/rust-lang/crates.io-index"}
+            manifest = b'[package]\nname="demo"\nversion="1.0.0"\n'
+            def make(path, entries):
+                with tarfile.open(path, "w:gz") as tar:
+                    for name, body in entries.items():
+                        info = tarfile.TarInfo(name)
+                        info.size = len(body)
+                        tar.addfile(info, io.BytesIO(body))
+            archive = root / "good.crate"
+            make(archive, {"demo-1.0.0/Cargo.toml": manifest, "demo-1.0.0/src/lib.rs": b"pub fn f() {}"})
+            stage = root / "good"
+            provision.unpack_crate(archive, stage, package, limit=10240)
+            provision.verify_vendor(stage, [package])
+            bad = root / "bad.crate"
+            make(bad, {"demo-1.0.0/../../escape": b"no"})
+            with self.assertRaises(ValueError):
+                provision.unpack_crate(bad, root / "bad", package, limit=10240)
+            self.assertFalse((root / "escape").exists())
+
+    def test_streamed_download_rejects_bad_hash_and_cleans_partial(self):
+        import io
+        from tools import rust_migration_provision as provision
+        class Response(io.BytesIO):
+            status = 200
+            headers = {"Content-Length": "3"}
+        with tempfile.TemporaryDirectory() as temp, patch.object(provision.request, "build_opener") as factory:
+            path = Path(temp) / "demo.whl"
+            factory.return_value.open.side_effect = lambda *a, **k: Response(b"abc")
+            url = "https://files.pythonhosted.org/packages/a/demo.whl"
+            with self.assertRaises(ValueError):
+                provision.fetch_pinned(url, "a"*64, path, "wheel")
+            self.assertFalse(path.exists())
+            self.assertEqual(provision.fetch_pinned(url, provision.digest(b"abc"), path, "wheel"), 3)
+            self.assertEqual(path.read_bytes(), b"abc")

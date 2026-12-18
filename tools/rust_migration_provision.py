@@ -1,6 +1,7 @@
 """Prepare an offline image context from an explicitly reviewed bundle.
 
-No downloads, host execution of dependencies, Docker startup or auto approval.
+Only explicitly pinned public downloads; no host execution of dependencies,
+Docker startup or auto approval.
 An explicit trusted Docker path enables an optional local image build and smoke checks.
 The operator's independent manifest pin is a trust input, not a license verdict.
 """
@@ -18,6 +19,10 @@ import shutil
 import stat
 import tempfile
 import tomllib
+import tarfile
+import time
+from urllib import request, error
+from urllib.parse import urlsplit
 
 from blackchpok_ide.guardian_dependencies import review_wheel
 
@@ -62,6 +67,257 @@ def valid_name(name):
     if name in ("rust-deps/Cargo.toml", "rust-deps/Cargo.lock"):
         return True
     return len(parts) >= 4 and parts[:2] == ["rust-deps", "vendor"]
+
+
+def unique_json(raw):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("Duplicate manifest key")
+            result[key] = value
+        return result
+    return json.loads(raw, object_pairs_hook=pairs)
+
+
+def approved_download(url, kind):
+    """Fixed public artifact hosts; no credentials, arbitrary mirrors or queries."""
+    if not isinstance(url, str) or len(url) > 2048:
+        return False
+    try:
+        part = urlsplit(url)
+        if (part.scheme != "https" or part.username or part.password or part.port is not None
+                or part.query or part.fragment or part.netloc != part.hostname
+                or not re.fullmatch(r"/[A-Za-z0-9_./+-]+", part.path)
+                or any(x in (".", "..", "") for x in part.path[1:].split("/"))):
+            return False
+    except ValueError:
+        return False
+    if kind == "wheel":
+        return part.hostname == "files.pythonhosted.org" and part.path.startswith("/packages/") and part.path.endswith(".whl")
+    if kind == "crate":
+        return part.hostname == "static.crates.io" and part.path.startswith("/crates/") and part.path.endswith(".crate")
+    if kind == "notice":
+        return (part.hostname == "raw.githubusercontent.com"
+                and re.fullmatch(r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[a-f0-9]{40}/.+", part.path) is not None)
+    return False
+
+
+class NoArtifactRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("Unexpected artifact redirect")
+
+
+def fetch_pinned(url, sha256, target, kind, *, limit=LIMIT):
+    """Stream only exact pinned bytes; bounded retries on transient transport errors."""
+    if not approved_download(url, kind) or not isinstance(sha256, str) or not HEX.fullmatch(sha256):
+        raise ValueError("Unapproved artifact source or checksum")
+    target = Path(target)
+    if target.exists() or target.is_symlink():
+        raise ValueError("Artifact already exists")
+    opener = request.build_opener(request.ProxyHandler({}), NoArtifactRedirect())
+    for attempt in range(3):
+        try:
+            with opener.open(request.Request(url, headers={"User-Agent": "BlackChpokIDE-dependency-provision/1",
+                            "Accept-Encoding": "identity"}), timeout=20) as response:
+                if response.status != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
+                    raise ValueError("Unexpected artifact response")
+                length = response.headers.get("Content-Length")
+                if length is not None and (not length.isdecimal() or int(length) > limit):
+                    raise ValueError("Artifact size limit")
+                count = 0
+                checksum = hashlib.sha256()
+                deadline = time.monotonic() + 180
+                with target.open("xb") as stream:
+                    while True:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("Artifact deadline")
+                        block = response.read(min(65536, limit-count+1))
+                        if not block:
+                            break
+                        count += len(block)
+                        if count > limit:
+                            raise ValueError("Artifact size limit")
+                        checksum.update(block)
+                        stream.write(block)
+                if (not count or checksum.hexdigest() != sha256
+                        or (length is not None and count != int(length))):
+                    raise ValueError("Artifact checksum or size mismatch")
+                return count
+        except (OSError, error.URLError) as exc:
+            target.unlink(missing_ok=True)
+            if isinstance(exc, error.HTTPError) and exc.code not in (408, 429, 500, 502, 503, 504):
+                raise ValueError("Artifact request rejected") from None
+            if attempt == 2:
+                raise ValueError("Artifact unavailable") from None
+            # Do not retry before a provider's stated Retry-After.
+            if isinstance(exc, error.HTTPError) and exc.headers.get("Retry-After"):
+                raise ValueError("Artifact rate limited; retry provisioning later") from None
+            time.sleep(2**attempt)
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
+    raise ValueError("Artifact unavailable")
+
+
+def unpack_crate(archive, root, package, *, limit):
+    """Manual extraction only; never extractall, links, devices or archive paths."""
+    name, version, checksum = package["name"], package["version"], package["checksum"]
+    prefix = name + "-" + version
+    target = root / "rust-deps/vendor" / prefix
+    target.mkdir(parents=True, exist_ok=False)
+    seen = set()
+    hashes = {}
+    total = 0
+    with tarfile.open(archive, "r:gz") as tar:
+        for member in tar:
+            if len(seen) >= 100000:
+                raise ValueError("Crate member limit")
+            path = member.name.rstrip("/")
+            if path == prefix and member.isdir():
+                continue
+            if not path.startswith(prefix + "/"):
+                raise ValueError("Unexpected crate root")
+            rel = path[len(prefix)+1:]
+            full = "rust-deps/vendor/" + prefix + "/" + rel
+            if (not valid_name(full) or rel == ".cargo-checksum.json"
+                    or rel.casefold() in seen or not (member.isfile() or member.isdir())
+                    or getattr(member, "sparse", None)):
+                raise ValueError("Unsafe crate member")
+            seen.add(rel.casefold())
+            output = target / PurePosixPath(rel)
+            if member.isdir():
+                output.mkdir(parents=True, exist_ok=True)
+                continue
+            if member.size < 0 or member.size > limit-total:
+                raise ValueError("Expanded crate size limit")
+            stream = tar.extractfile(member)
+            if stream is None:
+                raise ValueError("Missing crate bytes")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            h = hashlib.sha256()
+            remaining = member.size
+            with stream, output.open("xb") as dst:
+                while remaining:
+                    chunk = stream.read(min(65536, remaining))
+                    if not chunk:
+                        raise ValueError("Truncated crate member")
+                    remaining -= len(chunk)
+                    h.update(chunk)
+                    dst.write(chunk)
+            total += member.size
+            hashes[rel] = h.hexdigest()
+    if "Cargo.toml" not in hashes:
+        raise ValueError("Crate manifest missing")
+    check = json.dumps({"package": checksum, "files": hashes}, sort_keys=True).encode("utf8")
+    if len(check) > limit-total:
+        raise ValueError("Expanded crate size limit")
+    (target / ".cargo-checksum.json").write_bytes(check)
+    return total + len(check)
+
+
+def acquire_bundle(plan, plan_sha256, output):
+    """Acquire a reviewed plan atomically, without executing any downloaded bytes.
+
+    Cargo registry packages are derived from exact pinned Cargo.lock bytes,
+    not selected by an LLM or a live resolver.
+    """
+    plan = Path(plan).absolute()
+    root = plan.parent
+    if not isinstance(plan_sha256, str) or not HEX.fullmatch(plan_sha256):
+        raise ValueError("Explicit reviewed plan SHA-256 required")
+    raw = read_file(plan, root, 8*1024*1024)
+    if digest(raw) != plan_sha256:
+        raise ValueError("Download plan checksum mismatch")
+    spec = unique_json(raw)
+    if (not isinstance(spec, dict) or set(spec) != {"version", "base", "files"}
+            or spec["version"] != 1 or not isinstance(spec["base"], str) or not BASE.fullmatch(spec["base"])
+            or not isinstance(spec["files"], dict)):
+        raise ValueError("Invalid download plan")
+    files = spec["files"]
+    if (not files or len(files) > 10000 or len({k.casefold() for k in files}) != len(files)
+            or not any(k.startswith("notices/") for k in files)):
+        raise ValueError("Invalid download inventory")
+    for name, entry in files.items():
+        if (not valid_name(name) or name.startswith("rust-deps/vendor/")
+                or not isinstance(entry, dict) or set(entry) not in ({"sha256", "local"}, {"sha256", "url"})
+                or not isinstance(entry.get("sha256"), str) or not HEX.fullmatch(entry["sha256"])):
+            raise ValueError("Invalid planned artifact")
+        if "local" in entry:
+            if entry["local"] != name:
+                raise ValueError("Local artifact must use the exact reviewed relative path")
+        else:
+            kind = "wheel" if name.startswith("wheels/") else "notice" if name.startswith("notices/") else ""
+            if not approved_download(entry["url"], kind):
+                raise ValueError("Unapproved planned artifact URL")
+            if kind == "wheel" and urlsplit(entry["url"]).path.rsplit("/", 1)[-1] != name.split("/")[-1]:
+                raise ValueError("Wheel filename mismatch")
+    output = Path(output).absolute()
+    if output.exists() or output.is_symlink() or output.parent.resolve(strict=True) != output.parent:
+        raise ValueError("Expected fresh bundle directory")
+    if output == root:
+        raise ValueError("Bundle must be separate from input plan")
+    with tempfile.TemporaryDirectory(prefix=".guardian-fetch-", dir=output.parent) as temp:
+        temp = Path(temp).resolve()
+        stage = temp / "bundle"
+        stage.mkdir()
+        total = 0
+        for name, entry in sorted(files.items()):
+            path = stage / PurePosixPath(name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if "local" in entry:
+                data = read_file(root / PurePosixPath(name), root, LIMIT-total)
+                if digest(data) != entry["sha256"]:
+                    raise ValueError("Local artifact checksum mismatch")
+                path.write_bytes(data)
+                total += len(data)
+            else:
+                total += fetch_pinned(entry["url"], entry["sha256"], path,
+                                      "wheel" if name.startswith("wheels/") else "notice", limit=LIMIT-total)
+            if name.startswith("wheels/") and review_wheel(path) != entry["sha256"]:
+                raise ValueError("Wheel review mismatch")
+        cargo = any(name.startswith("rust-deps/") for name in files)
+        if cargo:
+            if not {"rust-deps/Cargo.toml", "rust-deps/Cargo.lock"} <= files.keys():
+                raise ValueError("Incomplete pinned Cargo inputs")
+            lock = tomllib.loads(read_file(stage / "rust-deps/Cargo.lock", stage, 512*1024).decode("utf8"))
+            packages = lock.get("package", [])
+            if not isinstance(packages, list) or len(packages) > 10000:
+                raise ValueError("Invalid locked packages")
+            (stage / "rust-deps/vendor").mkdir()
+            for package in packages:
+                if "source" not in package:
+                    continue
+                name, version, checksum = (package.get(k) for k in ("name", "version", "checksum"))
+                if (package.get("source") != "registry+https://github.com/rust-lang/crates.io-index"
+                        or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", name)
+                        or not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.+-]+)?", version)
+                        or not isinstance(checksum, str) or not HEX.fullmatch(checksum)):
+                    raise ValueError("Unsupported locked package")
+                archive = temp / "crate.download"
+                url = "https://static.crates.io/crates/" + name + "/" + name + "-" + version + ".crate"
+                size = fetch_pinned(url, checksum, archive, "crate", limit=LIMIT-total)
+                total += unpack_crate(archive, stage, package, limit=LIMIT-total-size)
+                archive.unlink()
+            cargo_digest(stage)
+        inventory = {}
+        folded = set()
+        for path in sorted(stage.rglob("*")):
+            if path.is_file():
+                name = path.relative_to(stage).as_posix()
+                if not valid_name(name) or name.casefold() in folded:
+                    raise ValueError("Invalid acquired artifact inventory")
+                folded.add(name.casefold())
+                inventory[name] = digest(read_file(path, stage, LIMIT))
+        if not inventory or len(inventory) > 100000:
+            raise ValueError("Acquired inventory limit")
+        manifest = json.dumps({"version": 1, "base": spec["base"], "files": inventory},
+                              sort_keys=True, separators=(",", ":")).encode("utf8")
+        (stage / "bundle.json").write_bytes(manifest)
+        if output.exists() or output.is_symlink():
+            raise ValueError("Bundle already exists")
+        stage.rename(output)
+    return digest(manifest)
 
 
 def verify_vendor(root, locked):
@@ -365,11 +621,22 @@ def build_prepared_image(executable, context, preparation):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
-    parser.add_argument("--manifest-sha256", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--manifest-sha256", help="existing reviewed bundle pin")
+    source.add_argument("--fetch-plan", type=Path, help="reviewed pinned acquisition plan")
+    parser.add_argument("--plan-sha256", help="independently reviewed acquisition plan pin")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--docker", type=Path, help="explicit trusted local Docker executable; build and smoke")
     args = parser.parse_args(argv)
-    preparation = prepare_context(args.bundle, args.manifest_sha256, args.output)
+    if args.fetch_plan is not None:
+        if not args.plan_sha256:
+            parser.error("--fetch-plan requires --plan-sha256")
+        pin = acquire_bundle(args.fetch_plan, args.plan_sha256, args.bundle)
+    else:
+        if args.plan_sha256:
+            parser.error("--plan-sha256 requires --fetch-plan")
+        pin = args.manifest_sha256
+    preparation = prepare_context(args.bundle, pin, args.output)
     if args.docker is None:
         print(json.dumps(preparation, indent=2))
         return 0

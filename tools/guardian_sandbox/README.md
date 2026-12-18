@@ -162,3 +162,29 @@ and the exact vendored file inventory and per-file checksums. Extra, missing,
 modified or duplicate crates/files are rejected before building. These
 consistency checks do not replace independent review of the original crate
 archives and the manifest SHA-256.
+
+
+## Automated acquisition from a reviewed download plan
+
+A single command can now acquire exact reviewed artifacts, create the bundle,
+prepare the context and optionally build and smoke the image. The plan uses
+JSON {"version":1,"base":"repository@sha256:...","files":{...}}. Each file
+entry has its independently reviewed "sha256" and either "local" (the exact
+relative destination name under the plan directory) or "url". Remote wheel
+URLs must be exact files.pythonhosted.org package URLs; remote notices use a
+commit-pinned raw.githubusercontent.com path. Depyler binaries, the manifest
+and lock are currently supplied as pinned local files. Cargo registry crates
+are automatically fetched from static.crates.io using the exact checksums in
+the pinned Cargo.lock. No live resolver, arbitrary mirrors, source builds,
+credentials, proxy environment, redirects, or host package installation.
+Archives are manually unpacked with path/type/size checks, then matched to
+the full lock and per-file checksums. Actual notices and all transitive
+licenses must be reviewed as before.
+
+python -m tools.rust_migration_provision --fetch-plan C:\reviewed\plan.json --plan-sha256 REVIEWED_SHA256 --bundle C:\migration-bundle --output C:\guardian-context --docker C:\trusted\docker.exe
+
+The bundle and context must be fresh directories. Transient errors are retried
+within the acquisition call, and a failed fetch leaves no published bundle.
+A provider Retry-After is not bypassed. The existing approved image remains
+unchanged. No real dependency set or independent review pin is shipped by
+this change.
