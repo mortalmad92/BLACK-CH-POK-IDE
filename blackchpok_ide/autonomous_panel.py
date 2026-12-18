@@ -694,6 +694,9 @@ class MigrationModels(tk.Frame):
                 retry = max(0, int(row.get("health_retry_seconds", 0) - max(0, now-row.get("health_time", now))))
                 if retry:
                     bits.append(i18n.tr("rust.model.health_retry", model=row.get("health_model", ""), seconds=retry))
+            if "quality_score" in row:
+                bits.append(i18n.tr("rust.model.quality_score", model=row.get("quality_model", ""),
+                    score=row["quality_score"], samples=row.get("quality_samples", 0)))
             if row.get("models") and not route.endswith(" review"):
                 bits.append(i18n.tr("rust.model.catalog_names", count=len(row["models"])))
                 bits.extend(row["models"])

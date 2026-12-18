@@ -21,7 +21,7 @@ PHASES = frozenset({
     "review_failed", "discovery_candidate", "point_repair_applied",
     "point_repair_requested", "point_repair_skipped", "point_repair_rejected",
     "request_cancelled", "peer_skipped", "model_health", "duplicate_candidate",
-    "provider_inventory", "peer_prefetch", "review_started", "directory_catalog",
+    "provider_inventory", "peer_prefetch", "review_started", "directory_catalog", "model_quality",
 })
 HEALTH_FIELDS = ("health_known", "health_unreliable", "health_quarantined", "health_recoverable",
                  "health_failures", "health_empty", "health_incomplete",
@@ -361,6 +361,12 @@ class MigrationMonitor:
                 value = number(data, key)
                 if value is not None:
                     row[key] = value
+        elif phase == "model_quality":
+            score = number(data, "quality_score")
+            samples = number(data, "quality_samples")
+            if score is not None and 0 <= score <= 100 and samples is not None:
+                row.update(quality_model=safe_label(data.get("quality_model")),
+                           quality_score=score, quality_samples=samples)
         elif phase == "candidate_triaged":
             if data.get("selected") is True:
                 row["selected"] += 1
@@ -441,7 +447,7 @@ class MigrationMonitor:
             history[-1] = activity
         else:
             history.append(activity)
-        if phase not in ("generation_progress", "watchdog_wait", "catalog_received", "model_selected", "model_health"):
+        if phase not in ("generation_progress", "watchdog_wait", "catalog_received", "model_selected", "model_health", "model_quality"):
             self.recent.append({"route": route, "phase": phase, "time": stamp,
                                 "reason": safe_label(data.get("reason", "")) if data.get("reason") else "",
                                 "findings": list(row.get("findings", [])) if phase == "candidate_triaged" else []})

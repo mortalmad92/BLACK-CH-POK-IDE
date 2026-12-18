@@ -1763,7 +1763,8 @@ class ConnectionRecoveryPolicyTests(unittest.TestCase):
         self.assertGreaterEqual(mesh.cooldown["b"], time.monotonic() + 299)
 
 
-class BackgroundModelHealthTests(IndependentCloudModelSlotsTests):
+class BackgroundModelHealthTests(unittest.TestCase):
+    _mesh = IndependentCloudModelSlotsTests._mesh
     def test_every_idle_model_is_probed_without_duplicate_reservation(self):
         with tempfile.TemporaryDirectory() as tmp:
             mesh = self._mesh(Path(tmp), {})
@@ -1798,3 +1799,30 @@ class BackgroundModelHealthTests(IndependentCloudModelSlotsTests):
                 for i in range(35):
                     mesh._peer_success("kilo", str(i), 1)
                 self.assertEqual(mesh.route_capacity["kilo"], 36)
+
+
+class DurableModelEvidenceTests(unittest.TestCase):
+    def test_quality_history_is_local_durable_and_deduplicated(self):
+        from blackchpok_ide.migration_mesh import ModelEvidence
+        with tempfile.TemporaryDirectory() as tmp:
+            endpoint = "https://example.org/v1"
+            store = ModelEvidence(tmp)
+            self.assertTrue(store.record(endpoint, "coder", "a"*64, "b"*64, "static", True))
+            self.assertFalse(store.record(endpoint, "coder", "a"*64, "b"*64, "static", True))
+            self.assertTrue(store.record(endpoint, "coder", "a"*64, "b"*64, "metadata", False))
+            self.assertTrue(store.record(endpoint, "other", "a"*64, "c"*64, "metadata", True))
+            self.assertFalse(store.record(endpoint + "?key=secret", "coder", "a"*64, "b"*64, "static", True))
+            scores = ModelEvidence(tmp).scores(endpoint)
+            self.assertEqual(scores["coder"][1], 2)
+            self.assertGreater(scores["other"][0], scores["coder"][0])
+            self.assertEqual(ModelEvidence(tmp).scores("https://other.example.org/v1"), {})
+
+    def test_repeated_catalog_events_are_coalesced_not_responses(self):
+        from unittest.mock import patch
+        from blackchpok_ide.migration_telemetry import event
+        with patch("builtins.print") as output:
+            for _ in range(2):
+                event("dedup-fixture", "catalog_received", purpose="translation",
+                      eligible_models=2, models=["a", "b"])
+                event("dedup-fixture", "response_received", chars=1)
+            self.assertEqual(output.call_count, 3)

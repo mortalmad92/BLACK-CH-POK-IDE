@@ -1067,6 +1067,7 @@ _STRINGS.update({
   "rust.api_recovery_reconnect": {"uk": "Нове з'єднання після паузи", "en": "Reconnect after cooldown"},
   "rust.api_recovery_model": {"uk": "Карантин моделі, інші працюють", "en": "Model quarantine; others continue"},
   "rust.api_recovery_recheck": {"uk": "Повторна фонова перевірка", "en": "Background recheck"},
+  "rust.model.quality_score": {"uk": "Якість {model}: {score}% · спостережень: {samples}", "en": "Quality {model}: {score}% · observations: {samples}"},
   "rust.api_col_models": {"uk": "Моделі", "en": "Models"},
   "rust.api_col_reason": {"uk": "Причина / перевірка", "en": "Reason / check"},
   "rust.api_permission": {"uk": "Автоматично використовувати після перевірки", "en": "Automatically use after verification"},

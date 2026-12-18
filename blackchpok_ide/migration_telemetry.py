@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import time
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -117,8 +118,21 @@ def publish_inventory(emit, origin, inventory, pool):
              batch=batch, page=start//48, final=start+48 >= len(rows))
 
 
+_catalog_events = {}
+_catalog_lock = threading.Lock()
+
+
 def event(provider, phase, **fields):
-    """Single-line JSON avoids multiline/control-character log injection."""
+    """Single-line JSON; suppress only identical short-lived catalog repeats."""
+    if phase == "catalog_received" and fields.get("purpose") == "translation":
+        key = (provider, fields.get("purpose"))
+        signature = (fields.get("eligible_models"), tuple(sorted(fields.get("models", ()))))
+        now = time.monotonic()
+        with _catalog_lock:
+            prior = _catalog_events.get(key)
+            if prior and prior[0] == signature and now - prior[1] < 15:
+                return
+            _catalog_events[key] = (signature, now)
     print("[Model] " + json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                                    "provider": provider, "phase": phase, **fields},
                                   ensure_ascii=True, allow_nan=False), flush=True)

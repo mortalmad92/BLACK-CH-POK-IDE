@@ -829,6 +829,7 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
     parts = list(module_parts(source)) or ["# Empty module"]
     item["parts"] = len(parts)
     outputs = []
+    single_peer = None
     for index, snippet in enumerate(parts, 1):
         if stopped() or time.monotonic() >= deadline:
             return
@@ -890,10 +891,13 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
                 if codes:
                     return mesh.submit(item["path"], raw, snippet, stop, compiler_codes=codes)
                 return mesh.submit(item["path"], raw, snippet, stop)
-            draft_with_retry(local, part, part_dir, snippet, deadline, save, peer_factory=submit_peer)
+            draft_with_retry(local, part, part_dir, snippet, deadline, save, peer_factory=submit_peer, mesh=mesh)
         item.setdefault("point_repairs_by_part", {})[str(index)] = part.get("point_repairs", 0)
         if part.get("ai_status") == "review_only":
-            outputs.append((part_dir / "reviewed.rs.txt").read_text(encoding="utf8"))
+            reviewed = (part_dir / "reviewed.rs.txt").read_text(encoding="utf8")
+            outputs.append(reviewed)
+            if len(parts) == 1:
+                single_peer = part.get("reviewed_peer")
         elif part.get("ai_status") != "failed":
             return
     if len(outputs) == len(parts):
@@ -903,6 +907,17 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
         print(f"[Migration] Saved Rust draft: {folder / 'module.rs.txt'} "
               f"sha256={item['module_sha256']}", flush=True)
         check_module_metadata(item, folder, combined, deadline)
+        receipt = item.get("compile_receipt", {})
+        digest = hashlib.sha256(combined.encode("utf8")).hexdigest()
+        # A whole-module failure cannot be blamed on a model that wrote
+        # only one of several pieces. Credit only exact single-part receipts.
+        if (mesh is not None and isinstance(single_peer, dict) and single_peer.get("sha256") == digest
+                and receipt.get("sha256") == digest and receipt.get("state") in ("compiled", "failed")):
+            try:
+                mesh.record_quality(single_peer["provider"], single_peer["model"], parts[0], combined,
+                                    "metadata", receipt["state"] == "compiled", endpoint=single_peer.get("endpoint"))
+            except Exception:
+                pass
         quality_lock(item, folder, source, combined)
         item["ai_status"] = "review_only"
     else:
@@ -1621,7 +1636,7 @@ def migration_evidence(item, folder):
     return row if parse_migration_evidence(row) else None
 
 
-def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, ticket=None, peer_factory=None):
+def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, ticket=None, peer_factory=None, mesh=None):
     """Save each attempt, recover automatically and skip exhausted tasks."""
     attempts = item.setdefault("ai_attempts", [])
     for attempt in attempts:
@@ -1708,6 +1723,7 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                         print("[Mesh] Optional peer dispatch failed: " + type(exc).__name__, flush=True)
                         ticket = None
                 candidates = []
+                peer_candidates = {}
                 local_error = None
                 try:
                     repaired = None
@@ -1750,6 +1766,7 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                         for index, peer in enumerate(peers, 1):
                             (folder / f"peer-{sequence}-{index}.rs.txt").write_text(peer["code"], encoding="utf8")
                             candidates.append((peer["provider"], peer["code"]))
+                            peer_candidates.setdefault((peer["provider"], peer["code"]), []).append(peer)
                         checkpoint()
                 if stopped():
                     raise TimeoutError("migration interrupted")
@@ -1782,8 +1799,21 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                 attempt["producer"] = producer
                 attempt["candidates"] = [{"producer": row[1], "findings": row[4]} for row in scored]
                 for row in scored:
+                    observations = peer_candidates.get((row[1], row[2]), [])
                     event(row[1], "candidate_triaged", file=item["path"], attempt=sequence,
                           findings=row[4], selected=row is winner)
+                    if mesh is not None:
+                        for peer in observations:
+                            try:
+                                mesh.record_quality(peer["provider"], peer["model"], snippet, row[3],
+                                                    "static", not row[4], endpoint=peer.get("endpoint"))
+                                if not row[4]:
+                                    parity = bounded_expression_comparison(snippet, row[3])["state"]
+                                    if parity in ("passed", "failed"):
+                                        mesh.record_quality(peer["provider"], peer["model"], snippet, row[3],
+                                                            "expression", parity == "passed", endpoint=peer.get("endpoint"))
+                            except Exception:
+                                pass  # Optional observations never interrupt local validation.
                 if len(scored) > 1:
                     print(f"[Mesh] {item['path']}: selected {producer} ({len(findings)} findings)", flush=True)
                 old_rank = None
@@ -1838,6 +1868,14 @@ def draft_with_retry(local, item, folder, snippet, deadline, checkpoint, *, tick
                         body, code = old_body, old_code
                 write_verified_rust((folder / "ai-draft.rs.txt").absolute(), body)
                 write_verified_rust((folder / "reviewed.rs.txt").absolute(), code)
+                item.pop("reviewed_peer", None)
+                if producer != "local" and code == winner[3] and body == winner[2]:
+                    observed = peer_candidates.get((producer, body), [])
+                    if observed:
+                        peer = observed[0]
+                        item["reviewed_peer"] = {"provider": producer, "model": peer["model"],
+                            "endpoint": peer.get("endpoint"),
+                            "sha256": hashlib.sha256(code.encode("utf8")).hexdigest()}
                 item["review_version"] = 1
                 item["ai_status"] = "review_only"
                 item["finish_reason"] = finish

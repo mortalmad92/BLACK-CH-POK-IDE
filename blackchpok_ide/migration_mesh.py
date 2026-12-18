@@ -220,6 +220,63 @@ class LatePeerCache:
             return bool(self.entries.get(key))
 
 
+class ModelEvidence:
+    """Durable, local, hash-only independent quality observations.
+
+    Historical scores affect scheduling only; they cannot grant admission or
+    substitute for current source, compiler and functional checks.
+    """
+    WEIGHTS = {"static": 1, "expression": 3, "metadata": 4}
+
+    def __init__(self, base):
+        self.path = Path(base) / "model-evidence.sqlite3"
+
+    def record(self, endpoint, model, source, candidate, kind, passed):
+        import sqlite3
+        from contextlib import closing
+        if (not isinstance(endpoint, str) or not isinstance(model, str)
+                or not web_ai._DREAM_MODEL_ID.fullmatch(model)
+                or kind not in self.WEIGHTS or type(passed) is not bool
+                or not all(isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v)
+                           for v in (source, candidate))):
+            return False
+        try:
+            api_permission_path(self.path.parent, endpoint)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(self.path, timeout=0.2)) as db, db:
+                db.execute("CREATE TABLE IF NOT EXISTS evidence (endpoint TEXT, model TEXT, source TEXT, "
+                           "candidate TEXT, kind TEXT, passed INTEGER, "
+                           "PRIMARY KEY(endpoint,model,source,candidate,kind))")
+                cursor = db.execute("INSERT OR IGNORE INTO evidence VALUES(?,?,?,?,?,?)",
+                                    (endpoint, model, source, candidate, kind, int(passed)))
+                return cursor.rowcount == 1
+        except (OSError, ValueError, sqlite3.Error):
+            return False
+
+    def scores(self, endpoint, *, kind=None):
+        import sqlite3
+        from contextlib import closing
+        if not endpoint or not self.path.is_file():
+            return {}
+        try:
+            totals = {}
+            with closing(sqlite3.connect(self.path, timeout=0.2)) as db:
+                for model, check, passed, count in db.execute(
+                    "SELECT model,kind,SUM(passed),COUNT(*) FROM evidence "
+                    "WHERE endpoint=? GROUP BY model,kind", (endpoint,)):
+                    if check not in self.WEIGHTS or (kind is not None and kind != check):
+                        continue
+                    weight = self.WEIGHTS[check]
+                    state = totals.setdefault(model, [0, 0, 0])
+                    state[0] += weight * passed
+                    state[1] += weight * count
+                    state[2] += count
+            return {model: ((passed + 2) / (total + 4), samples)
+                    for model, (passed, total, samples) in totals.items()}
+        except (OSError, sqlite3.Error, TypeError):
+            return {}
+
+
 class CloudMigrationMesh:
     """One part-specific cloud job across all eligible models, with bounded parallelism.
 
@@ -269,6 +326,18 @@ class CloudMigrationMesh:
         self.capacity_successes = {}
         self.capacity_fence = {}
         self.last_dispatch = {}
+        self.model_evidence = ModelEvidence(permission_base) if permission_base is not None else None
+
+    def record_quality(self, route, model, source, code, kind, passed, *, endpoint=None):
+        store = getattr(self, "model_evidence", None)
+        if store is None:
+            return
+        endpoint = endpoint or api_endpoint(route, self.rows)
+        if store.record(endpoint, model, hashlib.sha256(source.encode("utf8")).hexdigest(),
+                        hashlib.sha256(code.encode("utf8")).hexdigest(), kind, passed):
+            score, samples = store.scores(endpoint).get(model, (0.5, 0))
+            event(route, "model_quality", quality_model=safe_label(model),
+                  quality_score=round(100 * score, 1), quality_samples=samples)
 
     def route_allowed(self, route):
         return api_allowed(getattr(self, "permission_base", None), api_endpoint(route, self.rows))
@@ -861,9 +930,11 @@ class CloudMigrationMesh:
                 self.catalog_cache[route] = (identity, time.monotonic()+60, models)
         return models
 
-    def _all_eligible(self, route, models):
+    def _all_eligible(self, route, models, *, repair=False):
         """Every usable free text model once, with recovery and exploration first."""
         now = time.monotonic()
+        store = getattr(self, "model_evidence", None)
+        scores = store.scores(api_endpoint(route, self.rows), kind="metadata" if repair else None) if store is not None else {}
         with self.health_lock:
             health = self.model_health.get(route, {})
             choices = [model for model in dict.fromkeys(models)
@@ -879,7 +950,8 @@ class CloudMigrationMesh:
             dispatch = getattr(self, "last_dispatch", {})
             choices.sort(key=lambda model: (not bool(health.get(model, {}).get("retry", 0)),
                                            dispatch.get((route, model), 0),
-                                           health.get(model, {}).get("streak", 0)))
+                                           health.get(model, {}).get("streak", 0),
+                                           -scores.get(model, (0.5, 0))[0]))
             return choices
 
     def submit(self, path, raw, snippet, should_stop, *, prefetch=False, compiler_codes=()):
@@ -948,7 +1020,7 @@ class CloudMigrationMesh:
                             self._provider_failure(route, exc, catalog=True)
                             event(route, "request_failed", purpose="catalog", reason=diagnostic_reason(exc))
                         return
-                    eligible = self._all_eligible(route, catalog)
+                    eligible = self._all_eligible(route, catalog, repair=bool(codes))
                     event(route, "catalog_received", purpose="translation", eligible_models=len(eligible),
                           models=[safe_label(model) for model in eligible[:128]])
                     with self.health_lock:
@@ -985,6 +1057,12 @@ class CloudMigrationMesh:
                             self.last_dispatch[(route, model)] = time.monotonic()
                         focus = ("Check boundary values and overflow.", "Check types and ownership.",
                                  "Check error propagation.", "Check imports and signatures.")
+                        if set(codes) & {"E0308", "E0277", "E0382", "E0502", "E0499", "E0597"}:
+                            focus = ("Check ownership and lifetime contracts.", "Check exact inferred types and traits.",
+                                     "Check borrow scopes and mutation.", "Check signatures and conversions.")
+                        elif set(codes) & {"E0432", "E0433", "E0425", "E0412", "E0609"}:
+                            focus = ("Check missing imports without inventing dependencies.", "Check symbol names and visibility.",
+                                     "Check type and field definitions.", "Check module boundaries and signatures.")
                         role = int(hashlib.sha256((route + "/" + model).encode()).hexdigest()[:8], 16)
                         from .migration_telemetry import observe_stream
                         with observe_stream(event, route):
@@ -995,7 +1073,8 @@ class CloudMigrationMesh:
                                 code, actual = self._call(route, focus[role % len(focus)] + " " + prompt,
                                                           route_stop, requested=model, catalog=catalog)
                         if not route_stop():
-                            draft = {"provider": route, "model": actual, "code": code}
+                            draft = {"provider": route, "model": actual, "code": code,
+                                     "endpoint": api_endpoint(route, self.rows)}
                             self.late_cache.remember(cache_key, draft)
                             result.put_nowait(draft)
                     except Exception as exc:
