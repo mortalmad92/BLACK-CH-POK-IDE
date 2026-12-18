@@ -508,6 +508,15 @@ class MigrationSession:
                 except Exception as exc:
                     if not cancelled():
                         self._review_failure("Free AI", exc)
+                # The supervisor owns anonymous admission; the worker alone
+                # dispatches public-source generation to these verified routes.
+                from .migration_mesh import publish_public_peer_routes, read_public_peer_routes
+                handoff = self.folder / "public-peer-routes.json"
+                try:
+                    publish_public_peer_routes(handoff, pool)
+                except OSError:
+                    pass
+                public_routes = read_public_peer_routes(handoff)
                 inventory = [{"name": key, "endpoint": "https://" + row[1] + row[2],
                               "access": "protected" if key in pool.protected_providers else "review"}
                              for key, row in pool.review_providers.items()]
@@ -531,7 +540,7 @@ class MigrationSession:
                     return api_allowed(self.folder.parent, api_endpoint(route, pool.review_providers))
                 routes = self._review_routes(health, previous, time.monotonic(),
                     tuple(route for route in (*pool.review_providers, *(("Gemini",) if gemini_ready else ()))
-                          if allowed(route)))
+                          if allowed(route) and route not in public_routes))
                 def run_review(route):
                     from .migration_telemetry import observe_stream
                     with observe_stream(self._write_review_event, route, review=True):

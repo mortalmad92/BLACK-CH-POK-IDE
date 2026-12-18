@@ -883,7 +883,13 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
             raise ValueError("Missing saved draft")
         if part.get("ai_status") not in ("review_only", "failed"):
             def submit_peer():
-                return mesh.submit(item["path"], raw, snippet, lambda: stopped() or time.monotonic() >= deadline) if mesh is not None else None
+                if mesh is None:
+                    return None
+                stop = lambda: stopped() or time.monotonic() >= deadline
+                codes = part.get("compiler_feedback", ())
+                if codes:
+                    return mesh.submit(item["path"], raw, snippet, stop, compiler_codes=codes)
+                return mesh.submit(item["path"], raw, snippet, stop)
             draft_with_retry(local, part, part_dir, snippet, deadline, save, peer_factory=submit_peer)
         item.setdefault("point_repairs_by_part", {})[str(index)] = part.get("point_repairs", 0)
         if part.get("ai_status") == "review_only":
@@ -2154,7 +2160,8 @@ def _run_pass(args, rev, deadline):
                         args._migration_mesh = CloudMigrationMesh(ROOT, Settings.load().cloud, enabled,
                                               health_state=args._mesh_health_state,
                                               late_cache=args._mesh_late_state,
-                                              permission_base=args.heartbeat_file.parent.parent)
+                                              permission_base=args.heartbeat_file.parent.parent,
+                                              public_peer_file=args.heartbeat_file.parent / "public-peer-routes.json")
                         # The supervisor owns anonymous admission and dispatches its reviews.
                         args._migration_mesh.pool.probe_unknown = False
                     mesh = args._migration_mesh

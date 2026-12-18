@@ -234,7 +234,10 @@ class MigrationMonitor:
                 for name, entry in self.inventories.get(source, {}).items():
                     old = self.providers.get(name)
                     if old is None or entry["access"] == "translation" or old["access"] == "pending":
-                        self.providers[name] = entry
+                        merged = dict(entry)
+                        if old and old["endpoint"] == entry["endpoint"] and old.get("verified_at"):
+                            merged["verified_at"] = max(old["verified_at"], entry.get("verified_at", 0))
+                        self.providers[name] = merged
             return
         route = provider + " review" if phase.startswith("review_") else provider
         if route not in ROUTES and provider not in self.providers:

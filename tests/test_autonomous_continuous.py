@@ -1531,3 +1531,30 @@ class ApiManualPermissionTests(unittest.TestCase):
         self.assertFalse(api_toggle_ready(snapshot, "p", True, 1400))
         snapshot["rows"]["p review"]["awaiting_recovery"] = True
         self.assertFalse(api_toggle_ready(snapshot, "p", True, 1000))
+
+
+class AnonymousPublicMigrationTests(unittest.TestCase):
+    def test_handoff_requires_admission_and_excludes_horde(self):
+        from blackchpok_ide.migration_mesh import publish_public_peer_routes, read_public_peer_routes
+        from blackchpok_ide.web_ai import DreamApiPool
+        with tempfile.TemporaryDirectory() as tmp:
+            pool = DreamApiPool()
+            endpoint = "api.example.org/v1"
+            name = pool._protected_key(endpoint)
+            row = (name, "api.example.org", "/v1", "anonymous")
+            horde = ("aihorde", "oai.aihorde.net", "/v1", "anonymous")
+            pool.protected_providers = {name: row, "aihorde": horde}
+            pool.admission_proofs["aihorde"] = {"row": horde, "probe": "synthetic-review"}
+            path = Path(tmp) / "public-peer-routes.json"
+            publish_public_peer_routes(path, pool)
+            self.assertEqual(read_public_peer_routes(path), {})
+            pool.admission_proofs[name] = {"row": row, "probe": "synthetic-review"}
+            publish_public_peer_routes(path, pool)
+            self.assertEqual(read_public_peer_routes(path), {name: row})
+
+    def test_compiler_feedback_is_typed_only(self):
+        from blackchpok_ide.migration_mesh import migration_prompt
+        prompt = migration_prompt("def f(): return 1", ["E0308", "private local draft", "E0308"])
+        self.assertIn("E0308", prompt)
+        self.assertNotIn("private local draft", prompt)
+        self.assertIn("Windows/Linux/macOS", prompt)
