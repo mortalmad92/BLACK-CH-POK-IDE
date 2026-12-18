@@ -537,33 +537,70 @@ def exact_metadata_receipt(receipt, code):
             and receipt.get("compiler") == "1.85.1" and receipt.get("target") == "linux-container")
 
 
+DEPENDENCY_ERROR_CODES = frozenset({"E0432", "E0433", "E0463", "E0583"})
+
+
+def exact_cargo_trial_receipt(receipt, digest, profile, image):
+    """In-process dependency evidence, never a substitute for META or parity."""
+    return (bool(profile and image) and isinstance(receipt, dict)
+            and receipt.get("state") in ("compiled", "failed")
+            and receipt.get("sha256") == digest
+            and receipt.get("profile") == profile and receipt.get("image") == image
+            and receipt.get("compiler") == "1.85.1"
+            and receipt.get("target") == "linux-cargo-container")
+
+
+def candidate_cargo_trial(code, meta, deadline, receipts):
+    """Reuse the dependency gate for a whole-module alternative, not a fragment."""
+    from blackchpok_ide import guardian_sandbox as sandbox
+    if (receipts is None or stopped() or time.monotonic() >= deadline
+            or not exact_metadata_receipt(meta, code) or meta.get("state") != "failed"
+            or meta.get("image") != sandbox._CONFIG[1]
+            or not DEPENDENCY_ERROR_CODES.intersection(meta.get("codes", ()))):
+        return None
+    profile = sandbox.cargo_profile()
+    if not profile:
+        return None
+    digest = meta["sha256"]
+    key = ("cargo", digest)
+    previous = receipts.get(key)
+    if exact_cargo_trial_receipt(previous, digest, profile, sandbox._CONFIG[1]):
+        return previous
+    result = sandbox.check_cargo_snapshot(code, stop=lambda: stopped() or time.monotonic() >= deadline)
+    if (not stopped() and time.monotonic() < deadline
+            and exact_cargo_trial_receipt(result, digest, profile, sandbox._CONFIG[1])):
+        receipts[key] = result
+        return result
+    return None
+
+
 def check_dependency_candidate(item, folder, code, deadline, *, trial_receipt=None):
     from blackchpok_ide import guardian_sandbox as sandbox
     profile = sandbox.cargo_profile()
     digest = hashlib.sha256(code.encode("utf8")).hexdigest()
     meta = item.get("compile_receipt", {})
     old = item.get("cargo_receipt", {})
-    if not isinstance(old, dict) or old.get("sha256") != digest:
+    if (not isinstance(old, dict) or old.get("sha256") != digest
+            or not profile or old.get("profile") != profile
+            or old.get("image") != sandbox._CONFIG[1]
+            or meta.get("sha256") != digest or meta.get("state") != "failed"):
         item.pop("cargo_receipt", None)
         old = {}
     # Accept only an in-process Cargo trial for the exact bytes and active
     # immutable environment. Persist it through the same normal receipt path.
-    verified_trial = (isinstance(trial_receipt, dict) and profile
-                      and trial_receipt.get("state") in ("compiled", "failed")
-                      and trial_receipt.get("sha256") == digest
-                      and trial_receipt.get("profile") == profile
-                      and trial_receipt.get("image") == sandbox._CONFIG[1]
-                      and trial_receipt.get("compiler") == "1.85.1"
-                      and trial_receipt.get("target") == "linux-cargo-container")
-    if meta.get("state") != "failed" or not (verified_trial or
-            set(meta.get("codes", ())) & {"E0432", "E0433", "E0463", "E0583"}):
+    verified_trial = exact_cargo_trial_receipt(trial_receipt, digest, profile, sandbox._CONFIG[1])
+    # A previously checked Cargo-only alternative may have lost its original
+    # unresolved-import diagnostic. Keep valid evidence for those exact bytes.
+    old_terminal = exact_cargo_trial_receipt(old, digest, profile, sandbox._CONFIG[1])
+    if (meta.get("sha256") != digest or meta.get("state") != "failed"
+            or not (verified_trial or old_terminal or DEPENDENCY_ERROR_CODES.intersection(meta.get("codes", ())))):
         return
     if not profile:
         item["cargo_status"] = "profile-unavailable"
         return
     item["cargo_status"] = "profile-available"
-    if (old.get("profile") == profile and old.get("image") == sandbox._CONFIG[1]
-            and (old.get("state") in ("compiled", "failed") or time.time() < item.get("cargo_retry_after", 0))):
+    if (old_terminal or (old.get("state") in ("blocked", "cancelled")
+                         and time.time() < item.get("cargo_retry_after", 0))):
         try:
             if json.loads(read_staged_text((folder / "cargo-receipt.json").absolute(), 16384)) == old:
                 return
@@ -749,6 +786,7 @@ def select_compiler_alternative(source, scored, preferred, deadline, *, receipts
             candidates.setdefault(code, row)
     if len(candidates) < 2:
         return preferred
+    dependency_choice = None
     for code, row in candidates.items():
         if stopped() or time.monotonic() >= deadline:
             break
@@ -758,13 +796,21 @@ def select_compiler_alternative(source, scored, preferred, deadline, *, receipts
             receipt = compile_rust_snapshot(code, stop=lambda: stopped() or time.monotonic() >= deadline)
         if not exact_metadata_receipt(receipt, code):
             break
+        if stopped() or time.monotonic() >= deadline:
+            return preferred
         receipts[digest] = receipt
         if receipt["state"] == "compiled":
             return row
-    return preferred
+        # Try the existing Cargo profile as well. A std-only success still
+        # outranks a dependency-bound result; keep the first successful
+        # dependency alternative only when no std-only candidate passes.
+        cargo = candidate_cargo_trial(code, receipt, deadline, receipts) if dependency_choice is None else None
+        if cargo and cargo["state"] == "compiled":
+            dependency_choice = row
+    return dependency_choice if dependency_choice is not None and not stopped() and time.monotonic() < deadline else preferred
 
 
-def select_assembly_alternative(source, parts, outputs, alternatives, receipt, deadline, *, budget=8):
+def select_assembly_alternative(source, parts, outputs, alternatives, receipt, deadline, *, budget=8, cargo_trials=None):
     """Compile whole assemblies, changing only clean alternate parts.
 
     The caller owns an isolated recovery directory, not the accepted module.
@@ -813,6 +859,7 @@ def select_assembly_alternative(source, parts, outputs, alternatives, receipt, d
 
     attempted = {hashlib.sha256(original.encode("utf8")).hexdigest()}
     calls = 0
+    dependency_choice = None
     for plan in plans():
         if stopped() or time.monotonic() >= deadline or calls >= budget:
             break
@@ -830,16 +877,27 @@ def select_assembly_alternative(source, parts, outputs, alternatives, receipt, d
         result = compile_rust_snapshot(combined, stop=lambda: stopped() or time.monotonic() >= deadline)
         if not exact_metadata_receipt(result, combined):
             break
-        if result["state"] == "compiled" and not stopped() and time.monotonic() < deadline:
+        if stopped() or time.monotonic() >= deadline:
+            return None
+        if result["state"] == "compiled":
             return variant, result, dict(plan)
-    return None
+        if dependency_choice is None:
+            cargo = candidate_cargo_trial(combined, result, deadline, cargo_trials)
+            if cargo and cargo["state"] == "compiled":
+                dependency_choice = variant, result, dict(plan)
+    return dependency_choice if not stopped() and time.monotonic() < deadline else None
 
 
-def apply_assembly_alternative(item, folder, parts, outputs, result):
-    """Publish only a fully compiled assembly in the recovery staging tree."""
+def apply_assembly_alternative(item, folder, parts, outputs, result, *, cargo_receipt=None):
+    """Retain an independently compiled assembly in the recovery staging tree."""
+    from blackchpok_ide import guardian_sandbox as sandbox
     variant, receipt, changes = result
     combined = "\n\n".join(variant).replace("\r\n", "\n").replace("\r", "\n")
-    if not exact_metadata_receipt(receipt, combined) or receipt["state"] != "compiled":
+    dependency_ok = (receipt.get("state") == "failed" and cargo_receipt is not None
+                     and exact_cargo_trial_receipt(cargo_receipt, receipt.get("sha256"),
+                                                  sandbox.cargo_profile(), sandbox._CONFIG[1])
+                     and cargo_receipt["state"] == "compiled")
+    if not exact_metadata_receipt(receipt, combined) or not (receipt["state"] == "compiled" or dependency_ok):
         raise ValueError("Assembly receipt mismatch")
     states = {}
     # Validate every preimage before modifying even the recovery directory.
@@ -1599,15 +1657,21 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
         digest = hashlib.sha256(combined.encode("utf8")).hexdigest()
         trial_receipt = (trial_receipts or {}).get(digest)
         if trial_receipt is not None:
-            check_module_metadata(item, folder, combined, deadline, trial_receipt=trial_receipt)
+            check_module_metadata(item, folder, combined, deadline, trial_receipt=trial_receipt,
+                                  cargo_trial_receipt=(trial_receipts or {}).get(("cargo", digest)))
         else:
             check_module_metadata(item, folder, combined, deadline)
         receipt = item.get("compile_receipt", {})
-        if assembly_alternatives and receipt.get("state") == "failed":
-            alternative = select_assembly_alternative(source, parts, outputs, assembly_alternatives, receipt, deadline)
+        if assembly_alternatives and receipt.get("state") == "failed" and not dependency_candidate_ready(item):
+            cargo_trials = {}
+            alternative = select_assembly_alternative(source, parts, outputs, assembly_alternatives, receipt,
+                                                      deadline, cargo_trials=cargo_trials)
             if alternative is not None and not stopped() and time.monotonic() < deadline:
-                combined = apply_assembly_alternative(item, folder, parts, outputs, alternative)
-                check_module_metadata(item, folder, combined, deadline, trial_receipt=alternative[1])
+                cargo_receipt = cargo_trials.get(("cargo", alternative[1]["sha256"]))
+                combined = apply_assembly_alternative(item, folder, parts, outputs, alternative,
+                                                      cargo_receipt=cargo_receipt)
+                check_module_metadata(item, folder, combined, deadline, trial_receipt=alternative[1],
+                                      cargo_trial_receipt=cargo_receipt)
                 receipt = item["compile_receipt"]
                 digest = hashlib.sha256(combined.encode("utf8")).hexdigest()
                 print(f"[Migration] Assembly repair: {item['path']} parts {item['assembly_repair_parts']}", flush=True)

@@ -1659,6 +1659,42 @@ class IndependentCompilerAlternativeTests(unittest.TestCase):
                 self.assertEqual(item["compile_receipt"]["state"], "compiled")
                 self.assertEqual(compiler.call_count, 2)
 
+    def test_dependency_compiling_peer_wins_over_failed_local_and_receipt_is_reused(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        image = "sha256:" + "a"*64
+        profile = "b"*64
+        source = "def f(): pass"
+        local = ((0, 0), "local", "bad", "fn f() { missing::call(); }", [], "local")
+        peer = ((0, 0), "peer", "good", "fn f() { let _ = serde_json::Value::Null; }", [], "local")
+        def meta(code, *, stop):
+            return {"sha256": hashlib.sha256(code.encode()).hexdigest(),
+                    "state": "failed", "codes": ["E0433"], "image": image,
+                    "compiler": "1.85.1", "target": "linux-container"}
+        def cargo(code, *, stop):
+            return dict(meta(code, stop=stop), target="linux-cargo-container", profile=profile,
+                        state="compiled" if code == peer[3] else "failed")
+        receipts = {}
+        with patch.object(sandbox, "_CONFIG", ("docker", image, "1")), \
+             patch.object(sandbox, "cargo_profile", return_value=profile), \
+             patch.object(sandbox, "compile_rust_snapshot", side_effect=meta), \
+             patch.object(sandbox, "check_cargo_snapshot", side_effect=cargo) as checker:
+            chosen = nightly.select_compiler_alternative(source, [local, peer], local, float("inf"),
+                                                         receipts=receipts)
+            self.assertIs(chosen, peer)
+            self.assertEqual(checker.call_count, 2)
+            digest = hashlib.sha256(peer[3].encode()).hexdigest()
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                item = {"module_sha256": digest, "accepted": False}
+                nightly.check_module_metadata(item, root, peer[3], float("inf"),
+                    trial_receipt=receipts[digest], cargo_trial_receipt=receipts[("cargo", digest)])
+                self.assertEqual(checker.call_count, 2)
+                self.assertTrue(nightly.dependency_candidate_ready(item))
+                self.assertEqual(item["compile_receipt"]["state"], "failed")
+                self.assertFalse(item["accepted"])
+                self.assertFalse(item.get("quality_locked", False))
+
     def test_blocked_isolation_never_falls_back_to_host(self):
         local = ((0, 0), "local", "a", "fn f() {}", [], "local")
         peer = ((0, 0), "peer", "b", "fn f() { let x = 1; }", [], "local")
@@ -1670,6 +1706,50 @@ class IndependentCompilerAlternativeTests(unittest.TestCase):
 
 
 class MultiPartAssemblyRepairTests(unittest.TestCase):
+    def test_dependency_assembly_alternative_requires_exact_cargo_evidence(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        image = "sha256:"+"a"*64
+        profile = "b"*64
+        parts = ["def f(): pass", "def g(): pass"]
+        first, bad, good = "fn f() {}", "fn g() { missing::call(); }", "fn g() { let _ = serde_json::Value::Null; }"
+        original = "\n\n".join((first, bad))
+        fixed = "\n\n".join((first, good))
+        def meta(code, *, stop):
+            return {"sha256": hashlib.sha256(code.encode()).hexdigest(), "state": "failed",
+                    "codes": ["E0433"], "image": image, "compiler": "1.85.1", "target": "linux-container"}
+        def cargo(code, *, stop):
+            return dict(meta(code, stop=stop), state="compiled", profile=profile, target="linux-cargo-container")
+        choices = {1: [{"producer": "peer", "body": good, "code": good, "peer": None}]}
+        trials = {}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(sandbox, "_CONFIG", ("docker", image, "1")), \
+             patch.object(sandbox, "cargo_profile", return_value=profile), \
+             patch.object(sandbox, "compile_rust_snapshot", side_effect=meta), \
+             patch.object(sandbox, "check_cargo_snapshot", side_effect=cargo):
+            root = Path(tmp).resolve()
+            item = {"path": "fixture.py", "accepted": False}
+            for index, body in enumerate((first, bad), 1):
+                folder = root / f"part-{index:04d}"
+                folder.mkdir()
+                for filename in ("ai-draft.rs.txt", "reviewed.rs.txt"):
+                    nightly.write_verified_rust(folder / filename, body)
+                nightly.atomic_json(folder / "state.json", {"path": "fixture.py",
+                    "function": f"module part {index}/2", "ai_status": "review_only"})
+            nightly.write_verified_rust(root / "module.rs.txt", original)
+            result = nightly.select_assembly_alternative("\n".join(parts), parts, [first, bad],
+                choices, meta(original, stop=None), float("inf"), cargo_trials=trials)
+            self.assertIsNotNone(result)
+            proof = trials[("cargo", result[1]["sha256"])]
+            with self.assertRaises(ValueError):
+                nightly.apply_assembly_alternative(item, root, parts, [first, bad], result,
+                                                   cargo_receipt=dict(proof, profile="other"))
+            self.assertEqual((root / "module.rs.txt").read_text(), original)
+            self.assertEqual(nightly.apply_assembly_alternative(item, root, parts, [first, bad], result,
+                                                               cargo_receipt=proof), fixed)
+            self.assertFalse(item["accepted"])
+            self.assertEqual((root / "part-0001" / "reviewed.rs.txt").read_text(), first)
+
     def test_full_assembly_alternative_preserves_other_parts(self):
         import hashlib
         parts = ["def f(): return 1", "def g(): return 2", "def h(): return 3"]
@@ -1798,9 +1878,11 @@ class LockedDependencyCheckTests(unittest.TestCase):
         code = "use serde_json::Value;\npub fn f() {}"
         digest = hashlib.sha256(code.encode()).hexdigest()
         original = {"state": "failed", "codes": ["E0432"], "sha256": digest}
+        image = "sha256:" + "b"*64
         result = {"state": "compiled", "sha256": digest, "profile": "a"*64,
-                  "image": sandbox._CONFIG[1], "codes": []}
+                  "image": image, "compiler": "1.85.1", "target": "linux-cargo-container", "codes": []}
         with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(sandbox, "_CONFIG", ("docker", image, "1")), \
              patch.object(sandbox, "cargo_profile", return_value="a"*64), \
              patch.object(sandbox, "check_cargo_snapshot", return_value=result) as check:
             item = {"path": "fixture.py", "compile_receipt": original}
