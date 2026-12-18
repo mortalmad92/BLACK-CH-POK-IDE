@@ -936,13 +936,14 @@ class DreamApiPool:
         self.keyless_cursor = 0
         self.keyless_tool_retry = {}
         self.keyless_tools_verified = set()
-        if migration_reviews:
-            try:
-                self.keyless_config = keyless_config()
-            except (OSError, ValueError, TypeError, UnicodeError):
-                from .migration_telemetry import event
-                event("discovery", "request_failed", reason="Invalid keyless config")
-        self.candidates = tuple(self.keyless_config)
+        try:
+            self.keyless_config = keyless_config()
+        except (OSError, ValueError, TypeError, UnicodeError):
+            from .migration_telemetry import event
+            event("discovery", "request_failed", reason="Invalid keyless config")
+        # Only the supervisor discovers additional endpoints; its worker
+        # consumes the verified handoff but also honors configured timeouts.
+        self.candidates = tuple(self.keyless_config) if migration_reviews else ()
         self.discovery_scans = 0
         self.discovery_queries = 0
         self.discovery_successes = 0
@@ -993,15 +994,22 @@ class DreamApiPool:
         config = self.keyless_config.get("endpoint:" + row[1] + row[2], {})
         # Preserve the existing transport injection and telemetry on the
         # text-only migration lane. Explicit SSE/tool calls use the same TLS transport.
-        if not payload.get("tools") and not payload.get("stream") and on_delta is None:
-            data = self.transport(row[1], row[2] + "/chat/completions", payload, should_stop=should_stop)
-        else:
-            transport = _dream_http if self.transport is _dream_http else self.transport
-            data = transport(row[1], row[2] + "/chat/completions", payload, should_stop=should_stop,
-                             timeout=config.get("timeout", 30), keyless_mode=True, on_delta=on_delta)
+        explicit = bool(payload.get("tools") or payload.get("stream") or on_delta is not None)
+        options = {}
+        if config:
+            options["timeout"] = config["timeout"]
+        if explicit:
+            options.update(keyless_mode=True, on_delta=on_delta)
+            options.setdefault("timeout", 30)
+        data = self.transport(row[1], row[2] + "/chat/completions", payload,
+                              should_stop=should_stop, **options)
         if should_stop() or not authorize(row, payload):
             raise DreamApiError("Paused")
-        return keyless_response(data, payload["model"], payload.get("tools", ()))
+        actual = data.get("model") if isinstance(data, dict) else None
+        expected = payload["model"]
+        if expected == "kilo-auto/free" and self.model_matches(row, expected, actual, (expected,)):
+            expected = actual
+        return keyless_response(data, expected, payload.get("tools", ()))
 
     def keyless_complete(self, messages=None, *, tools=None, tool_choice=None, stream=False,
                          authorize=None, allowed=lambda row: True, should_stop=lambda: False,
@@ -1011,16 +1019,38 @@ class DreamApiPool:
         A streamed prefix is never followed by another provider's output.
         """
         from .migration_telemetry import event
+        from .migration_mesh import api_allowed
+        from pathlib import Path
         if messages is None:
             messages = [{"role": "user", "content": KEYLESS_PROBE}]
         tools = tools or []
-        if authorize is None:
+        if type(stream) is not bool or (on_delta is not None and (not stream or not callable(on_delta))):
+            raise DreamApiError("Invalid stream configuration")
+        synthetic = authorize is None
+        if self.discovery_store is not None:
+            policy = allowed
+            allowed = lambda row: (policy(row) and
+                api_allowed(Path(self.discovery_store).parent, "https://" + row[1] + row[2]))
+        if synthetic:
             if tools:
                 if tools != [KEYLESS_TOOL] or messages != [{"role": "user", "content": KEYLESS_PROBE}]:
                     raise DreamApiError("Public consultation not admitted")
             elif messages != [{"role": "user", "content": KEYLESS_PROBE}]:
                 raise DreamApiError("Public consultation not admitted")
-            authorize = lambda row, payload: payload["messages"] == messages and payload.get("tools", []) == tools
+            if tools:
+                # Synthetic capability test is a forced call to the one
+                # fixed harmless fixture, not arbitrary tool_choice data.
+                tool_choice = {"type": "function", "function": {"name": "chpok_echo"}}
+            elif tool_choice is not None:
+                raise DreamApiError("Public consultation not admitted")
+            authorize = lambda row, payload: (payload["messages"] == messages
+                and payload.get("tools", []) == tools and payload.get("tool_choice") == tool_choice)
+        if tools:
+            if not isinstance(tools, list) or not all(isinstance(tool, dict)
+                    and tool.get("type") == "function" and isinstance(tool.get("function"), dict)
+                    and isinstance(tool["function"].get("name"), str)
+                    and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool["function"]["name"]) for tool in tools):
+                raise DreamApiError("Invalid tool configuration")
         rows = []
         seen = set()
         for key, row in self.review_providers.items():
@@ -1068,15 +1098,30 @@ class DreamApiPool:
                         event(key, "request_started", purpose="keyless", model=model)
                         data = self.keyless_request(row, payload, authorize=authorize, should_stop=stop,
                                                     on_delta=delta if on_delta else None)
-                        if tools and not data["choices"][0]["message"].get("tool_calls"):
+                        message = data["choices"][0]["message"]
+                        proposed = message.get("tool_calls")
+                        required = bool(tools and (tool_choice == "required" or isinstance(tool_choice, dict)))
+                        if required and not proposed:
                             raise DreamApiError("Tool capability not demonstrated")
-                        if tools:
+                        if proposed and isinstance(tool_choice, dict):
+                            requested = tool_choice.get("function", {}).get("name")
+                            if any(call["function"]["name"] != requested for call in proposed):
+                                raise DreamApiError("Invalid tool proposal")
+                        if proposed and tool_choice == "none":
+                            raise DreamApiError("Unexpected peer tool call")
+                        if proposed:
                             self.keyless_tools_verified.add((key, model))
+                        if synthetic and not tools and message.get("content", "").strip() != "CHPOK_OK":
+                            raise DreamApiError("Synthetic probe refused")
+                        if on_delta and not emitted and message.get("content"):
+                            delta(message["content"])
                         event(key, "response_received", purpose="keyless", model=model)
                         return data
                     except Exception as exc:
-                        if emitted or stop():
+                        if emitted or should_stop():
                             raise
+                        if not allowed(row):
+                            break
                         reason = connection_reason(exc)
                         if tools and (reason in ("HTTP 400", "HTTP 404", "HTTP 422")
                                       or isinstance(exc, (ValueError, KeyError, TypeError)) and not isinstance(exc, DreamApiError)
@@ -1093,8 +1138,9 @@ class DreamApiPool:
             except Exception as exc:
                 if emitted or should_stop():
                     raise
-                self._failed(key, exc)
-                event(key, "request_failed", purpose="keyless-fallback", reason=connection_reason(exc))
+                if allowed(row):
+                    self._failed(key, exc)
+                    event(key, "request_failed", purpose="keyless-fallback", reason=connection_reason(exc))
         raise DreamApiError("No usable free consultation")
 
     def _get(self, host, path, payload=None, *, should_stop):

@@ -296,8 +296,9 @@ class CloudMigrationMesh:
         self.gemini_transport = transport
         self.gemini_prefer_lite = False
         self.pool = pool or web_ai.DreamApiPool(
-            transport=lambda host, path, payload=None, *, should_stop: self.transport(
-                host, path, payload, should_stop=should_stop, timeout=75 if payload else 15))
+            transport=lambda host, path, payload=None, *, should_stop, timeout=None, **options: self.transport(
+                host, path, payload, should_stop=should_stop,
+                timeout=timeout if timeout is not None else (75 if payload else 15), **options))
         if pool is None:
             self.pool.recheck_enabled = True
         self.routes = ("Gemini", "kilo", "blockrun")

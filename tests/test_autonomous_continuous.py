@@ -1981,3 +1981,41 @@ class KeylessFallbackTests(unittest.TestCase):
         data = keyless_sse(io.BytesIO(body), lambda: False, float("inf"))
         self.assertEqual(keyless_response(data,"m",[KEYLESS_TOOL]),data)
         self.assertEqual(json.loads(data["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]), {"value":"ok"})
+
+
+class KeylessCapabilityTests(unittest.TestCase):
+    def test_tool_validation_fallback_does_not_disable_text_route(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError, KEYLESS_TOOL
+        pool = DreamApiPool(clock=lambda: 100)
+        rows = {key: (key, key+".example.org", "/v1", "anonymous") for key in ("first", "second")}
+        pool.providers = rows
+        pool.admission_proofs = {key: {"row": row, "time": time.time()} for key,row in rows.items()}
+        pool.keyless_config = {"endpoint:"+row[1]+row[2]: {"supports_tools":True, "timeout":25}
+                               for row in rows.values()}
+        pool._models = Mock(return_value=["model"])
+        good = {"model":"model","choices":[{"finish_reason":"tool_calls","message":{"content":None,
+            "tool_calls":[{"id":"call_1","type":"function","function":{"name":"chpok_echo","arguments":"{\"value\":\"ok\"}"}}]}}]}
+        pool.transport = Mock(side_effect=[DreamApiError("HTTP 400"), good])
+        self.assertEqual(pool.keyless_complete(tools=[KEYLESS_TOOL]), good)
+        self.assertEqual(pool.keyless_tool_retry["first"], 340)
+        self.assertNotIn("first", pool.health)
+        self.assertIn(("second","model"), pool.keyless_tools_verified)
+        self.assertEqual(pool.transport.call_args.kwargs["timeout"], 25)
+        self.assertEqual(pool.transport.call_args.args[2]["tool_choice"]["function"]["name"], "chpok_echo")
+
+    def test_stream_failure_after_visible_text_never_mixes_providers(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        pool = DreamApiPool()
+        rows = {key: (key, key+".example.org", "/v1", "anonymous") for key in ("first","second")}
+        pool.providers = rows
+        pool.admission_proofs = {key: {"row":row,"time":time.time()} for key,row in rows.items()}
+        pool._models = Mock(return_value=["m"])
+        chunks = []
+        def fail(host, path, payload, **kwargs):
+            kwargs["on_delta"]("first")
+            raise DreamApiError("HTTP 503")
+        pool.transport = Mock(side_effect=fail)
+        with self.assertRaises(DreamApiError):
+            pool.keyless_complete(stream=True, on_delta=chunks.append)
+        self.assertEqual(chunks, ["first"])
+        self.assertEqual(pool.transport.call_count, 1)
