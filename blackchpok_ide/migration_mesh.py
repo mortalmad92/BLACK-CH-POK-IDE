@@ -723,9 +723,13 @@ class CloudMigrationMesh:
         started = time.monotonic()
         event(route, "request_started", purpose="translation", model=safe_label(model))
         try:
-            data = self.pool.transport(row[1], row[2] + "/chat/completions",
-                {"model": model, "messages": [{"role": "user", "content": prompt}],
-                 "max_tokens": 4096, "stream": False}, should_stop=stop)
+            payload = {"model": model, "messages": [{"role": "user", "content": prompt}],
+                       "max_tokens": 4096, "stream": False}
+            data = self.pool.keyless_request(row, payload, should_stop=stop,
+                authorize=lambda selected, request: (selected == row and request == payload
+                    and public_part(self.manifest, path, raw, snippet)
+                    and read_public_peer_routes(self.public_peer_file).get(route) == row
+                    and self.route_allowed(route)))
             choice = data["choices"][0]
             msg = choice["message"]
             actual = data.get("model", model)

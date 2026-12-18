@@ -1948,3 +1948,36 @@ class MigrationDebugReportTests(unittest.TestCase):
             report = build_debug_report(path, max_events=1)
             self.assertIn("E0308", report)
             self.assertNotIn('"phase": "response_received"', report)
+
+
+class KeylessFallbackTests(unittest.TestCase):
+    def test_rate_limit_rotates_and_does_not_retry_fenced_endpoint(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        pool = DreamApiPool(clock=lambda: 100)
+        rows = {key: (key, key+".example.org", "/v1", "anonymous") for key in ("first", "second")}
+        pool.providers = rows
+        pool.admission_proofs = {key: {"row": row, "time": time.time()} for key,row in rows.items()}
+        pool._models = Mock(return_value=["model"])
+        good = {"model": "model", "choices": [{"finish_reason":"stop","message":{"content":"CHPOK_OK"}}]}
+        pool.transport = Mock(side_effect=[DreamApiError("HTTP 429", 600), good, good])
+        self.assertEqual(pool.keyless_complete(), good)
+        self.assertEqual(pool.transport.call_count, 2)
+        self.assertEqual(pool.health["first"]["retry"], 700)
+        self.assertEqual(pool.keyless_complete(), good)
+        self.assertEqual(pool.transport.call_count, 3)
+        with self.assertRaises(DreamApiError):
+            pool.keyless_complete([{"role":"user","content":"private"}])
+
+    def test_sse_tool_arguments_and_finish(self):
+        import io
+        import json
+        from blackchpok_ide.web_ai import keyless_sse, keyless_response, KEYLESS_TOOL
+        packets = [
+            {"model":"m","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function",
+                "function":{"name":"chpok_echo","arguments":"{\"value\":"}}]}}]},
+            {"model":"m","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ok\"}"}}]},
+                "finish_reason":"tool_calls"}]}]
+        body = b"".join(b"data: "+json.dumps(packet).encode()+b"\n\n" for packet in packets)+b"data: [DONE]\n"
+        data = keyless_sse(io.BytesIO(body), lambda: False, float("inf"))
+        self.assertEqual(keyless_response(data,"m",[KEYLESS_TOOL]),data)
+        self.assertEqual(json.loads(data["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]), {"value":"ok"})
