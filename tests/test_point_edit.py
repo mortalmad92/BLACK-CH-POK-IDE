@@ -144,6 +144,20 @@ class PointEditTests(unittest.TestCase):
                     expected = base + separator + b"a" + style + b"b" + style
                     self.assertEqual(pe.append_text(base, "a\nb"), expected)
 
+    def test_development_loader_requires_explicit_digest(self):
+        from unittest.mock import patch
+        import sys
+        from pathlib import Path
+        with patch.object(pe, "enable_rust_candidate") as load:
+            for invalid in ("", "a" * 63, "!" * 64, None):
+                with self.assertRaises(ValueError):
+                    pe.enable_local_rust_candidate(invalid)
+            load.assert_not_called()
+            with patch.object(sys, "frozen", True, create=True):
+                with self.assertRaises(RuntimeError):
+                    pe.enable_local_rust_candidate("a" * 64)
+            load.assert_not_called()
+
     def test_native_response_capacity_and_public_types(self):
         # The native path is exercised by the adapter test runner. The same
         # assertions also protect the Python oracle in ordinary CI.
@@ -314,7 +328,7 @@ def run_rust_adapter_checks(*, benchmark=False):
         with unittest.TestCase().assertRaisesRegex(ValueError, "digest mismatch"):
             pe.enable_rust_candidate(artifact, "!" * 64)
         assert pe.runtime_backend() == "python"
-        pe.enable_rust_candidate(artifact, digest)
+        pe.enable_local_rust_candidate(digest)
         assert pe.runtime_backend() == "rust"
         print("Point Edit public API backend: Rust (explicit test process)")
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(PointEditTests)

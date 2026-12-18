@@ -286,7 +286,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audit-tools", nargs="?", const=0, type=int, default=None, help="Run in-app E2E tool audit")
     parser.add_argument("--selftest", action="store_true", help="Консольна перевірка без вікна")
     parser.add_argument("--version", action="store_true", help="Показати версію")
+    parser.add_argument("--rust-point-edit", metavar="SHA256",
+                        help="Developer opt-in: use the trusted local Rust Point Edit release build")
     args = parser.parse_args(argv)
+    if args.rust_point_edit is not None and (args.version or args.selftest or args.audit_tools is not None):
+        parser.error("--rust-point-edit is only for a normal developer IDE session")
 
     if args.version:
         from blackchpok_ide import APP_NAME, APP_VERSION
@@ -313,6 +317,13 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["BLACKCHPOK_HOME"] = str(audit_workspace.parent / "profile")
         os.environ["BLACKCHPOK_AUDIT_LIMIT"] = str(int(args.audit_tools or 0))
         return run(audit_workspace)
+
+    if args.rust_point_edit is not None:
+        from blackchpok_ide.point_edit import enable_local_rust_candidate
+        try:
+            enable_local_rust_candidate(args.rust_point_edit)
+        except (OSError, ValueError, RuntimeError, AttributeError) as exc:
+            parser.error(f"Rust Point Edit activation failed: {exc}; restart without --rust-point-edit for Python")
 
     try:
         from blackchpok_ide.cli_logger import setup_clean_terminal_logging, print_startup_banner

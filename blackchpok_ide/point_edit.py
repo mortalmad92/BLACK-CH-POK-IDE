@@ -230,9 +230,53 @@ def enable_rust_candidate(path, expected_sha256):
     # Retain the library for the process lifetime. Validate a real call before
     # reporting selected Rust; failure leaves the original backend selected.
     candidate = (library, call)
-    if _native_call(candidate, 1, b"x\r\n", b"\x01\0\0\0" * 2, 128) != b"\0\0\0\0\x03\0\0\0":
-        raise RuntimeError("Point Edit ABI smoke mismatch")
+    one = b"\x01\0\0\0"
+    base = b"x\r\n"
+    edit = b"\0\0\0\0\x03\0\0\0\x03\0\0\0y\r\n"
+    probes = (
+        (1, base, one * 2, b"\0\0\0\0\x03\0\0\0"),
+        (2, base, one * 2 + _native_blob(b"y"), edit),
+        (3, base, b"\0" + _native_blob(b"x") + _native_blob(b"y"),
+         one + b"\0\0\0\0\x01\0\0\0\x01\0\0\0y"),
+        (4, base, _native_blob(b"y"), b"x\r\ny\r\n"),
+        (5, base, one + edit, b"y\r\n"),
+    )
+    for op, source, request, expected in probes:
+        if _native_call(candidate, op, source, request, 128) != expected:
+            raise RuntimeError(f"Point Edit ABI smoke mismatch (operation {op})")
+    # An invalid offset must be rejected rather than silently accepted.
+    try:
+        _native_call(candidate, 5, base, one + _native_number(2)
+                     + _native_number(3) + _native_blob(b""), 128)
+    except ValueError:
+        pass
+    else:
+        raise RuntimeError("Point Edit ABI invalid-boundary smoke mismatch")
     _rust_candidate = candidate
+
+
+def enable_local_rust_candidate(expected_sha256):
+    """Explicit source-development launch; never used by normal/frozen startup.
+
+    Accept only the fixed release build of this checkout and an explicit
+    SHA-256 supplied by its trusted developer. A hash is not authentication.
+    No Cargo invocation, download or DLL discovery happens in the IDE.
+    """
+    import sys
+    from pathlib import Path
+
+    if getattr(sys, "frozen", False):
+        raise RuntimeError("Local Rust development is unavailable in a packaged IDE")
+    if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256):
+        raise ValueError("Expected explicit SHA-256 of the trusted local build")
+    name = ("blackchpok_point_edit.dll" if sys.platform == "win32" else
+            "libblackchpok_point_edit.dylib" if sys.platform == "darwin" else
+            "libblackchpok_point_edit.so")
+    root = Path(__file__).resolve().parents[1]
+    build = root / "target" / "release"
+    if build.resolve() != build:
+        raise ValueError("Native development build directory must not redirect outside its checkout")
+    enable_rust_candidate(build / name, expected_sha256.lower())
 
 
 def _native_call(candidate, op, base, payload, capacity):

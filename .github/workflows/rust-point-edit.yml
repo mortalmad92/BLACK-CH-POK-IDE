@@ -9,6 +9,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - blackchpok_ide/point_edit.py
+      - main.py
       - tests/test_point_edit.py
       - .github/workflows/rust-point-edit.yml
   push:
@@ -19,12 +20,19 @@ on:
       - Cargo.toml
       - Cargo.lock
       - blackchpok_ide/point_edit.py
+      - main.py
       - tests/test_point_edit.py
       - .github/workflows/rust-point-edit.yml
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# Superseded push revisions are not acceptance evidence. Manual and PR
+# runs remain independent; full release verification is unchanged.
+concurrency:
+  group: rust-point-edit-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   differential:
