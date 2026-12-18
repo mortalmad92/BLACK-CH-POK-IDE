@@ -14,11 +14,11 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-18T01:29:06Z`.
+- Оновлено: `2026-12-18T01:35:30Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
-- Остання база коду продукту: `43ffd09c50b5012c110f51a8472d1087b6255ccc`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `7762d339909d3de21ee09fd665cbd80933ee5cac`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `0acd9ef6eac499012846d8e4b2d25705362420ec`.
-- Digest критеріїв §1–8.1: `903e12952563b02082c5b4b2a2799e0563d9c1a61ca41faf337a6a66632e0b32`.
+- Digest критеріїв §1–8.1: `5c72f0195217ec120c347508193e2745b3217af7e5ee0139ff1e36eba90d2ea1`.
 - [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51): `merged`.
 
 ## Прогрес Stable — облік, не прогноз
@@ -107,7 +107,7 @@ CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Obse
 | MAIN-WORKSPACE-BACKPORT | review | IDE-06, IDE-08, QA-01, S1 | Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 | STABLE-CONSOLIDATION | review | S0, S1, QA-01 | Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline. | Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action. |
 | LOCAL-TOOL-RELIABILITY **active** | review | IDE-02, IDE-03, IDE-05, QA-01, S1 | Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. Then extend existing knowledge_pack/tool_specs/LazyToolRouter with verified offline self-knowledge of all built-in tools/modules, language/backend metadata and bounded on-demand discovery; preserve active phase and Point Edit order. First 13 CORE KNOWLEDGE cards and existing discovery route published in 50bbfeb; verify fresh offline and actual model behavior, then expand generated metadata and bounded retrieval incrementally. | Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. CORE KNOWLEDGE initial implementation is not runtime/CI accepted. |
-| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Verify full visible IDE menu and unattended queue drain, idle wake on new revision, crash/reboot and 24/72h soak. Reconcile rolling recipe with moved main before component publication. | Exact GitHub CI unavailable at check. Full desktop soak and cross-platform acceptance pending. Drafts remain inert and review-only. |
+| RUST-RUNTIME-MIGRATION | todo | S1, IDE-02, IDE-03, IDE-04, IDE-05, QA-01 | Monitor 67e18d8 queue drain, idle wake and soak. Updated generator applies on next worker start. Keep clamp staged pending measured need and complete acceptance. Reconcile moved main. | Exact GitHub CI unavailable at check. Full desktop soak and cross-platform acceptance pending. Drafts remain inert and review-only. |
 
 ### Rolling main candidate (not accepted)
 
@@ -513,13 +513,14 @@ CI snapshot `18aa7dcb3e2c`: 8 successful, 0 failed, 0 cancelled, 1 pending. Obse
 | [rust-nightly-aa96290](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/aa9629042e0b96b93af688029d5dd69468aa551b) | `aa9629042e0b96b93af688029d5dd69468aa551b` | S1, IDE-02, IDE-05, QA-01, RUST-RUNTIME-MIGRATION; source | recorded; skips=unknown | Nightly runner enumerates eligible functions from nine selected modules, compiles only deterministic AST output to metadata, saves native local model proposals as inert review-only text with per-item report. No automatic product edits, dependency installation or push. Actual local execution unverified. External Converter-Python-to-Rust still not integrated or audited. |
 | [autonomous-rust-24h-75882d4](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/75882d4eaae5f4762d7153feed0acbc501e63911) | `75882d4eaae5f4762d7153feed0acbc501e63911` | S1, IDE-02, IDE-05, QA-01, RUST-RUNTIME-MIGRATION; source | recorded; skips=unknown | Remove four-hour stop, use explicit Rust profile in existing AutonomousEngine, selected embedded model, reserve/release native runtime, no unattended approval bypass, supervised local process and revision-aware waiting. Physical and CI acceptance pending; AI output remains inert. |
 | [rust-unattended-43ffd09](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/43ffd09c50b5012c110f51a8472d1087b6255ccc) | `43ffd09c50b5012c110f51a8472d1087b6255ccc` | S1, IDE-02, IDE-05, QA-01, RUST-RUNTIME-MIGRATION; source | recorded; skips=unknown | 22 targeted tests passed. Staging from 1500fcc with local fixes produced a review-only draft and resumed the second item after restart without repeating the first. On 43ffd09 hidden Tk with mocked panels started and stopped the worker, releasing reservation in 4.1s. Forced load timeout and fresh child reload passed. PR 51 merged at 476ff48880dab6dccf06c46ef39486f88e2a5ddc from 7af9ebec81fd0795a28c0b186c8aaeaa61d04679 before these changes. Historical rolling recipe base is stale. No new main publication or credit. |
+| [rust-layout-7762d33](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7762d339909d3de21ee09fd665cbd80933ee5cac) | `7762d339909d3de21ee09fd665cbd80933ee5cac` | S1, IDE-02, IDE-05, QA-01, RUST-RUNTIME-MIGRATION; source | recorded; skips=unknown | Windows 7762d33 launcher repair. Visible IDE Point Edit Rust smoke 6/6. Menu started local 14B staging on 67e18d8 with a saved draft. Separate 7762d33 deterministic pass compiled layout.clamp only (completed_with_errors), matching Python for 512 i64 cases. 23 targeted tests passed. No new activation or credit. Soak and CI pending. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `43ffd09c50b5012c110f51a8472d1087b6255ccc`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `7762d339909d3de21ee09fd665cbd80933ee5cac`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

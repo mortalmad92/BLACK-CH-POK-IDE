@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T01:29:06Z",
-  "last_code_sha": "43ffd09c50b5012c110f51a8472d1087b6255ccc",
+  "updated_at": "2026-12-18T01:35:30Z",
+  "last_code_sha": "7762d339909d3de21ee09fd665cbd80933ee5cac",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5318,6 +5318,29 @@
       "summary": "22 targeted tests passed. Staging from 1500fcc with local fixes produced a review-only draft and resumed the second item after restart without repeating the first. On 43ffd09 hidden Tk with mocked panels started and stopped the worker, releasing reservation in 4.1s. Forced load timeout and fresh child reload passed. PR 51 merged at 476ff48880dab6dccf06c46ef39486f88e2a5ddc from 7af9ebec81fd0795a28c0b186c8aaeaa61d04679 before these changes. Historical rolling recipe base is stale. No new main publication or credit.",
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/43ffd09c50b5012c110f51a8472d1087b6255ccc"
+    },
+    {
+      "id": "rust-layout-7762d33",
+      "kind": "implementation",
+      "subject_sha": "7762d339909d3de21ee09fd665cbd80933ee5cac",
+      "subject_tree_sha": "979834dde3adce4ce8802add1db7d69e7d8f2b5c",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows RTX 3060 12 GB, visible IDE, Rust 1.85.1",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T01:35:30Z",
+      "summary": "Windows 7762d33 launcher repair. Visible IDE Point Edit Rust smoke 6/6. Menu started local 14B staging on 67e18d8 with a saved draft. Separate 7762d33 deterministic pass compiled layout.clamp only (completed_with_errors), matching Python for 512 i64 cases. 23 targeted tests passed. No new activation or credit. Soak and CI pending.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7762d339909d3de21ee09fd665cbd80933ee5cac"
     }
   ],
   "requirements": [
@@ -7274,7 +7297,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify full visible IDE menu and unattended queue drain, idle wake on new revision, crash/reboot and 24/72h soak. Reconcile rolling recipe with moved main before component publication.",
+      "next_action": "Monitor 67e18d8 queue drain, idle wake and soak. Updated generator applies on next worker start. Keep clamp staged pending measured need and complete acceptance. Reconcile moved main.",
       "blocker": "Exact GitHub CI unavailable at check. Full desktop soak and cross-platform acceptance pending. Drafts remain inert and review-only.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
@@ -7305,7 +7328,8 @@
         "rgb-rust-2b91d15",
         "rust-nightly-aa96290",
         "autonomous-rust-24h-75882d4",
-        "rust-unattended-43ffd09"
+        "rust-unattended-43ffd09",
+        "rust-layout-7762d33"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7697,7 +7721,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "43ffd09c50b5012c110f51a8472d1087b6255ccc",
+    "expected_ref": "7762d339909d3de21ee09fd665cbd80933ee5cac",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
