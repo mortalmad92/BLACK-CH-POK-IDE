@@ -365,14 +365,17 @@ class PyO3BindingTests(unittest.TestCase):
             self.assertFalse(pe.enable_configured_pyo3())
 
 
-def run_pyo3_adapter_checks():
-    """Use the real reviewed extension in a fresh test process."""
+def run_pyo3_adapter_checks(*, benchmark_path=None):
+    """Use the real candidate extension in a fresh test process."""
     import tempfile
     from pathlib import Path
     assert pe.runtime_backend() == "python", "fresh process required"
     with tempfile.TemporaryDirectory() as directory:
         before, after = (Path(directory) / name for name in ("python.tsv", "pyo3.tsv"))
         write_rust_oracle(before)
+        if benchmark_path is not None:
+            from blackchpok_ide.bench import point_edit_benchmark
+            baseline = point_edit_benchmark(samples=7, trace_allocations=False)
         assert pe.enable_configured_pyo3(), "explicit extension pin required"
         assert pe.native_binding() == "pyo3"
         result = unittest.TextTestRunner(verbosity=2).run(
@@ -382,7 +385,57 @@ def run_pyo3_adapter_checks():
         write_rust_oracle(after)
         if before.read_bytes() != after.read_bytes():
             raise AssertionError("PyO3 public API oracle differs")
-        print("PyO3 Point Edit differential cases:", len(before.read_bytes().splitlines()))
+        count = len(before.read_bytes().splitlines())
+        print("PyO3 Point Edit differential cases:", count)
+        if benchmark_path is not None:
+            import json
+            import os
+            from blackchpok_ide.bench import point_edit_benchmark
+            native = point_edit_benchmark(samples=7, trace_allocations=False)
+            comparisons = compare_pyo3_benchmarks(baseline, native)
+            report = {"schema": 1, "binding": pe.native_binding(), "oracle_cases": count,
+                      "extension_sha256": os.environ["BLACKCHPOK_PYO3_SHA256"],
+                      "comparisons": comparisons, "python": baseline, "pyo3": native,
+                      "scope": "synthetic public API; shared CI timing; no release acceptance or speed threshold"}
+            with Path(benchmark_path).open("x", encoding="utf8") as stream:
+                json.dump(report, stream, indent=2)
+                stream.write("\n")
+            print(json.dumps({"binding": report["binding"], "comparisons": comparisons}, sort_keys=True))
+
+
+def compare_pyo3_benchmarks(baseline, native):
+    """Require matching inputs and outputs before reporting any speedup."""
+    rows = []
+    for left, right in zip(baseline["results"], native["results"], strict=True):
+        for key in ("case", "input_bytes", "input_sha256", "output_sha256", "samples"):
+            if left[key] != right[key]:
+                raise AssertionError("Benchmark mismatch: " + key)
+        p, r = left["wall_p50_ns"], right["wall_p50_ns"]
+        if p <= 0 or r <= 0:
+            raise ValueError("Insufficient timer resolution")
+        rows.append({"case": left["case"], "input_bytes": left["input_bytes"],
+                     "python_p50_ms": p / 1e6, "pyo3_p50_ms": r / 1e6,
+                     "python_p95_ms": left["wall_p95_ns"] / 1e6,
+                     "pyo3_p95_ms": right["wall_p95_ns"] / 1e6,
+                     "speedup": p / r})
+    if len(rows) != 8:
+        raise AssertionError("Unexpected benchmark coverage")
+    return rows
+
+
+class PyO3BenchmarkTests(unittest.TestCase):
+    def test_comparison_rejects_mismatched_output_or_partial_cases(self):
+        row = {"case": "fixture", "input_bytes": 10, "input_sha256": "a"*64,
+               "output_sha256": "b"*64, "samples": 7, "wall_p50_ns": 200,
+               "wall_p95_ns": 300}
+        baseline = {"results": [dict(row) for _ in range(8)]}
+        native = {"results": [dict(row, wall_p50_ns=100) for _ in range(8)]}
+        self.assertEqual(compare_pyo3_benchmarks(baseline, native)[0]["speedup"], 2)
+        native["results"][0]["output_sha256"] = "c"*64
+        with self.assertRaises(AssertionError):
+            compare_pyo3_benchmarks(baseline, native)
+        with self.assertRaises(ValueError):
+            compare_pyo3_benchmarks(baseline, {"results": []})
 
 
 if __name__ == "__main__":

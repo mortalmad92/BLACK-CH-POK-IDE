@@ -41,3 +41,16 @@ a reviewed hash-pinned package bundle. CI installs only its own wheel locally
 and exercises the same explicit hash-bound Python adapter and differential
 oracle. Nothing is published to PyPI, installed on the user's PC, or activated
 in the normal IDE by this workflow.
+
+## Candidate performance and evidence
+
+The workflow compares eight identical Point Edit workloads (two input sizes,
+four operations) with seven timing samples per workload. It requires exact
+input/output hash parity and a successful differential oracle before reporting
+speedup. There is no performance threshold on shared runners. The candidate
+artifact contains the wheel, wheel SHA-256 and JSON benchmark; dependency
+metadata and the exact lock are separate review evidence. These temporary CI
+artifacts are not released or automatically activated. Cargo metadata records
+licenses declared by dependencies, not a legal or security audit. The CI
+bootstrap remains version-pinned, not hash-pinned. On the owner's PC, real
+measurements may differ; native memory/VRAM are not measured by this benchmark.
