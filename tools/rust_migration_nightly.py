@@ -822,19 +822,41 @@ def quality_lock(item, folder, source, code):
     print(f"[Migration] Quality lock: {item['path']} ({functional['state']}, {functional['cases']} cases)", flush=True)
 
 
-def dependency_candidate_ready(item):
-    """Defer rewriting only; never grant std-only META or release credit."""
+def current_dependency_receipt(item):
+    """Match exact candidate and active immutable dependency environment."""
     from blackchpok_ide import guardian_sandbox as sandbox
     profile = sandbox.cargo_profile()
     cargo = item.get("cargo_receipt", {})
     meta = item.get("compile_receipt", {})
     digest = item.get("module_sha256")
-    return bool(profile and isinstance(cargo, dict) and isinstance(digest, str)
-                and re.fullmatch(r"[a-f0-9]{64}", digest)
-                and cargo.get("sha256") == meta.get("sha256") == digest
-                and cargo.get("profile") == profile and cargo.get("image") == sandbox._CONFIG[1]
-                and cargo.get("compiler") == "1.85.1" and cargo.get("target") == "linux-cargo-container"
-                and cargo.get("state") == "compiled")
+    if (profile and isinstance(cargo, dict) and isinstance(meta, dict) and isinstance(digest, str)
+            and re.fullmatch(r"[a-f0-9]{64}", digest)
+            and cargo.get("sha256") == meta.get("sha256") == digest
+            and cargo.get("profile") == profile and cargo.get("image") == sandbox._CONFIG[1]
+            and cargo.get("compiler") == "1.85.1" and cargo.get("target") == "linux-cargo-container"):
+        return cargo
+    return {}
+
+
+def dependency_candidate_ready(item):
+    """Defer rewriting only; never grant std-only META or release credit."""
+    return current_dependency_receipt(item).get("state") == "compiled"
+
+
+def dependency_diagnostic_codes(item):
+    receipt = current_dependency_receipt(item)
+    codes = receipt.get("codes")
+    if receipt.get("state") != "failed" or not isinstance(codes, list):
+        return []
+    return [code for code in codes[:32] if isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code)]
+
+
+def repair_candidate_compiled(item, *, allow_dependency):
+    receipt = item.get("compile_receipt", {})
+    if (not item.get("module_sha256") or receipt.get("sha256") != item["module_sha256"]):
+        return False
+    return receipt.get("state") == "compiled" or (
+        allow_dependency and receipt.get("state") == "failed" and dependency_candidate_ready(item))
 
 
 def repair_needed(item):
@@ -907,6 +929,10 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
         raise ValueError("Compiler receipt no longer matches candidate")
     codes = [x for x in receipt.get("codes", []) if isinstance(x, str)
              and re.fullmatch(r"E[0-9]{4}", x)][:32]
+    dependency_codes = dependency_diagnostic_codes(item)
+    if dependency_codes:
+        codes = dependency_codes
+    allow_dependency = receipt.get("state") == "failed"
     archive = Path(tempfile.mkdtemp(prefix=folder.name + "-recovery-", dir=folder.parent))
     trial = archive / "trial"
     trial.mkdir()
@@ -920,7 +946,8 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
         prior_parts = [read_staged_text(folder / f"part-{index:04d}" / "reviewed.rs.txt", MAX_DRAFT * 4)
                        for index in range(1, len(parts) + 1)]
         focus = set()
-        if (not functional_failed and item.get("focused_repair_sha256") != receipt.get("sha256")
+        if (not functional_failed and not dependency_codes
+                and item.get("focused_repair_sha256") != receipt.get("sha256")
                 and "\n\n".join(prior_parts) == old):
             focus = compiler_repair_focus(receipt, prior_parts)
         preserved = {}
@@ -959,7 +986,7 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
                 write_verified_rust(directory / "best-draft.rs.txt", prior)
         candidate = {key: item[key] for key in ("path", "function", "folder",
                      "source_sha256", "revision", "retry_round", "status") if key in item}
-        if not functional_failed and "\n\n".join(prior_parts) == old:
+        if not functional_failed and not dependency_codes and "\n\n".join(prior_parts) == old:
             from blackchpok_ide.guardian_sandbox import rust_diagnostic_locations
             locations = rust_diagnostic_locations(receipt.get("locations", []))
             start = 1
@@ -972,7 +999,7 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
                         "sha256": hashlib.sha256(prior.encode()).hexdigest(), "errors": local_errors}
                 start = end + 2
         candidate.update(accepted=False, compiler_feedback=codes, functional_feedback=functional_failed,
-                         compiler_locations=receipt.get("locations", []))
+                         compiler_locations=[] if dependency_codes else receipt.get("locations", []))
         # Only the original proven-public Python part may go to peers;
         # the failed Rust draft and compiler feedback remain local.
         context_keys = ("context_rag_hits", "context_memory_hits", "context_dependency_hits")
@@ -1004,13 +1031,12 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
             else new_receipt.get("state", candidate.get("ai_status", "interrupted")))
         if (stopped() or time.monotonic() >= deadline
                 or candidate.get("ai_status") != "review_only"
-                or new_receipt.get("state") != "compiled"
-                or new_receipt.get("sha256") != candidate.get("module_sha256")):
+                or not repair_candidate_compiled(candidate, allow_dependency=allow_dependency)):
             return False
         if not restore_reviewed_module(candidate, trial, source, deadline):
             return False
         if (candidate.get("ai_status") != "review_only"
-                or candidate.get("compile_receipt", {}).get("state") != "compiled"
+                or not repair_candidate_compiled(candidate, allow_dependency=allow_dependency)
                 or candidate.get("functional_receipt", {}).get("state") == "failed"
                 or (functional_failed and candidate.get("functional_receipt", {}).get("state") != "passed")):
             return False
@@ -1040,8 +1066,10 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
             else:
                 item.pop(key, None)
         item["restored"] = False
-        item["compiler_repair_result"] = "compiled"
-        print(f"[Migration] Compiler repair succeeded: {item['path']}", flush=True)
+        result = ("compiled" if item.get("compile_receipt", {}).get("state") == "compiled"
+                  else "dependency-compiled")
+        item["compiler_repair_result"] = result
+        print(f"[Migration] Compiler repair succeeded ({result}): {item['path']}", flush=True)
         return True
     except (OSError, ValueError, KeyError) as exc:
         item["compiler_repair_result"] = type(exc).__name__

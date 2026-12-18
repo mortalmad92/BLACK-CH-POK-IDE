@@ -1711,6 +1711,25 @@ class OfflineProvisionTests(unittest.TestCase):
                 prepare_context(bundle, digest(raw), root / "bad")
             self.assertFalse((root / "bad").exists())
 
+    def test_dependency_repair_evidence_requires_current_profile_and_image(self):
+        from blackchpok_ide import guardian_sandbox as sandbox
+        h = "a"*64
+        item = {"module_sha256": h, "compile_receipt": {"state": "failed", "sha256": h},
+                "cargo_receipt": {"state": "failed", "sha256": h, "profile": "b"*64,
+                    "image": sandbox._CONFIG[1], "compiler": "1.85.1",
+                    "target": "linux-cargo-container", "codes": ["E0308", "invalid"]}}
+        with patch.object(sandbox, "cargo_profile", return_value="b"*64):
+            self.assertEqual(nightly.dependency_diagnostic_codes(item), ["E0308"])
+            self.assertFalse(nightly.repair_candidate_compiled(item, allow_dependency=True))
+            item["cargo_receipt"]["state"] = "compiled"
+            self.assertTrue(nightly.repair_candidate_compiled(item, allow_dependency=True))
+            self.assertFalse(nightly.repair_candidate_compiled(item, allow_dependency=False))
+            self.assertEqual(item["compile_receipt"]["state"], "failed")
+            item["cargo_receipt"]["sha256"] = "c"*64
+            self.assertFalse(nightly.repair_candidate_compiled(item, allow_dependency=True))
+            item["cargo_receipt"]["state"] = "failed"
+            self.assertEqual(nightly.dependency_diagnostic_codes(item), [])
+
     def test_cargo_success_defers_repair_not_metadata_acceptance(self):
         from blackchpok_ide import guardian_sandbox as sandbox
         h = "a"*64
