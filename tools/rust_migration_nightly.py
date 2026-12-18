@@ -374,6 +374,7 @@ def restore_reviewed_module(item, folder, source, deadline):
             and receipt.get("state") in ("compiled", "failed")
             and receipt.get("compiler") == "1.85.1"
             and receipt.get("target") == "linux-container"):
+        check_dependency_candidate(item, folder, combined, deadline)
         quality_lock(item, folder, source, combined)
         return True
     if (type(receipt) is dict and receipt.get("sha256") == digest
@@ -446,6 +447,31 @@ def exact_metadata_receipt(receipt, code):
             and receipt.get("compiler") == "1.85.1" and receipt.get("target") == "linux-container")
 
 
+def check_dependency_candidate(item, folder, code, deadline):
+    from blackchpok_ide import guardian_sandbox as sandbox
+    profile = sandbox.cargo_profile()
+    digest = hashlib.sha256(code.encode("utf8")).hexdigest()
+    meta = item.get("compile_receipt", {})
+    old = item.get("cargo_receipt", {})
+    if not isinstance(old, dict) or old.get("sha256") != digest:
+        item.pop("cargo_receipt", None)
+        old = {}
+    if not profile or meta.get("state") != "failed" or not set(meta.get("codes", ())) & {"E0432", "E0433", "E0463"}:
+        return
+    if (old.get("profile") == profile and old.get("image") == sandbox._CONFIG[1]
+            and (old.get("state") in ("compiled", "failed") or time.time() < item.get("cargo_retry_after", 0))):
+        return
+    if stopped() or time.monotonic() >= deadline:
+        return
+    result = sandbox.check_cargo_snapshot(code, stop=lambda: stopped() or time.monotonic() >= deadline)
+    item["cargo_receipt"] = result
+    item["cargo_retry_after"] = time.time() + 300
+    atomic_json(folder / "cargo-receipt.json", result)
+    event("local", "cargo_checked", file=safe_label(item.get("path")),
+          state=safe_label(result.get("state")), reason=safe_label(result.get("reason")),
+          codes=result.get("codes", []))
+
+
 def check_module_metadata(item, folder, combined, deadline, *, trial_receipt=None):
     from blackchpok_ide.guardian_sandbox import compile_rust_snapshot
     # Only in-process receipts from the approved compiler are supplied here.
@@ -461,6 +487,7 @@ def check_module_metadata(item, folder, combined, deadline, *, trial_receipt=Non
           compiler=safe_label(receipt.get("compiler")), target=safe_label(receipt.get("target")),
           codes=[code for code in (receipt.get("codes") or []) if isinstance(code, str)
                  and re.fullmatch(r"E[0-9]{4}", code)][:32])
+    check_dependency_candidate(item, folder, combined, deadline)
 
 
 def bounded_expression_comparison(source, rust, *, legacy=False):
@@ -974,7 +1001,7 @@ def repair_compiler_failure(local, item, folder, source, deadline, checkpoint, s
         for key in ("compile_receipt", "compile_retry_after", "module_sha256", "parts",
                     "part", "findings", "producer", "reviewer", "attempt", "ai_status",
                     "point_repairs_by_part", "mesh_peers", "quality_locked", "functional_receipt",
-                    "assembly_repair_parts", "assembly_repair_sha256"):
+                    "assembly_repair_parts", "assembly_repair_sha256", "cargo_receipt", "cargo_retry_after"):
             if key in candidate:
                 item[key] = candidate[key]
             else:
@@ -1030,7 +1057,7 @@ def migration_crate_hints(source):
     return [name + " -> " + CRATE_HINTS[name] for name in sorted(names & CRATE_HINTS.keys())]
 
 
-def external_transpiler_candidate(source, deadline):
+def external_transpiler_candidate(source, deadline, *, cache=None):
     """Fast path only for fresh, independently covered pure-function modules."""
     from blackchpok_ide.guardian_sandbox import (
         TRANSPILERS, transpilers_available, transpile_rust_snapshot, compile_rust_snapshot)
@@ -1047,10 +1074,31 @@ def external_transpiler_candidate(source, deadline):
             or any(x is not None for x in tree.body[0].args.kw_defaults)):
         return None
     stop = lambda: stopped() or time.monotonic() >= deadline
+    from blackchpok_ide import guardian_sandbox as sandbox
+    identity = hashlib.sha256(source.encode("utf8")).hexdigest()
+    stored = {}
+    if cache is not None:
+        try:
+            data = json.loads(read_staged_text(cache.absolute(), 64*1024))
+            if (data.get("version") == 1 and data.get("source_sha256") == identity
+                    and data.get("image") == sandbox._CONFIG[1] and isinstance(data.get("drafts"), dict)):
+                stored = {k: v for k, v in data["drafts"].items() if k in TRANSPILERS
+                          and isinstance(v, str) and 0 < len(v.encode("utf8")) <= 12*1024}
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            pass
     for engine in TRANSPILERS:
         if stop():
             return None
-        body = transpile_rust_snapshot(source, engine, stop=stop)
+        body = stored.get(engine)
+        if body is None:
+            body = transpile_rust_snapshot(source, engine, stop=stop)
+            if body is not None and cache is not None and len(body.encode("utf8")) <= 12*1024:
+                stored[engine] = body
+                try:
+                    atomic_json(cache, {"version": 1, "source_sha256": identity,
+                                        "image": sandbox._CONFIG[1], "drafts": stored})
+                except OSError:
+                    pass
         if body is None:
             continue
         code, findings, reviewer = draft_review(source, body)
@@ -1130,7 +1178,7 @@ def translate_module(local, item, folder, source, deadline, checkpoint, *, mesh=
         if (len(parts) == 1 and not path.exists() and "compiler_feedback" not in item
                 and not item.get("functional_feedback")
                 and not any(part_dir.iterdir()) and part.get("ai_status") is None):
-            candidate = external_transpiler_candidate(snippet, deadline)
+            candidate = external_transpiler_candidate(snippet, deadline, cache=folder / "transpiler-cache.json")
             if candidate is not None:
                 engine, code, reviewer, receipt = candidate
                 write_verified_rust(part_dir / "ai-draft.rs.txt", code)

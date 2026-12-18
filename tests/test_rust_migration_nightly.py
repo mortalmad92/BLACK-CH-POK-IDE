@@ -1550,3 +1550,56 @@ class ExternalTranspilerCandidateTests(unittest.TestCase):
         with patch.object(sandbox, "transpilers_available", return_value=True), \
              patch.object(sandbox, "run", return_value=(True, json.dumps(data))):
             self.assertIsNone(sandbox.transpile_rust_snapshot("def f(): pass", "py2many"))
+
+
+class LockedDependencyCheckTests(unittest.TestCase):
+    def test_profile_and_exact_source_are_required(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        code = "pub fn f() {}"
+        reply = {"protocol": "rust-cargo-check-v1", "sha256": hashlib.sha256(code.encode()).hexdigest(),
+                 "profile": "a"*64, "compiler": "1.85.1", "state": "compiled", "codes": []}
+        with patch.object(sandbox, "cargo_profile", return_value="a"*64), \
+             patch.object(sandbox, "run", return_value=(True, json.dumps(reply))) as run:
+            receipt = sandbox.check_cargo_snapshot(code)
+            self.assertEqual(receipt["state"], "compiled")
+            self.assertFalse(nightly.exact_metadata_receipt(receipt, code))
+            self.assertEqual(set(json.loads(run.call_args.args[0])), {"protocol", "source", "profile"})
+            reply["profile"] = "b"*64
+            run.return_value = True, json.dumps(reply)
+            self.assertEqual(sandbox.check_cargo_snapshot(code)["state"], "blocked")
+
+    def test_retry_keeps_std_failure_separate_and_deduplicates(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        code = "use serde_json::Value;\npub fn f() {}"
+        digest = hashlib.sha256(code.encode()).hexdigest()
+        original = {"state": "failed", "codes": ["E0432"], "sha256": digest}
+        result = {"state": "compiled", "sha256": digest, "profile": "a"*64,
+                  "image": sandbox._CONFIG[1], "codes": []}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(sandbox, "cargo_profile", return_value="a"*64), \
+             patch.object(sandbox, "check_cargo_snapshot", return_value=result) as check:
+            item = {"path": "fixture.py", "compile_receipt": original}
+            for _ in range(2):
+                nightly.check_dependency_candidate(item, Path(tmp).resolve(), code, float("inf"))
+            check.assert_called_once()
+            self.assertEqual(item["compile_receipt"], original)
+            self.assertEqual(item["cargo_receipt"], result)
+
+    def test_cached_transpiler_text_repeats_validation(self):
+        import hashlib
+        from blackchpok_ide import guardian_sandbox as sandbox
+        source = "def f(x: int) -> int:\n    return x + 1"
+        rust = "fn f(x: i64) -> i64 { x + 1 }"
+        receipt = {"state": "compiled", "sha256": hashlib.sha256(rust.encode()).hexdigest(),
+                   "compiler": "1.85.1", "target": "linux-container"}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(sandbox, "transpilers_available", return_value=True), \
+             patch.object(sandbox, "transpile_rust_snapshot", return_value=rust) as convert, \
+             patch.object(sandbox, "compile_rust_snapshot", return_value=receipt) as compiler:
+            cache = Path(tmp).resolve() / "cache.json"
+            self.assertIsNotNone(nightly.external_transpiler_candidate(source, float("inf"), cache=cache))
+            self.assertIsNotNone(nightly.external_transpiler_candidate(source, float("inf"), cache=cache))
+            convert.assert_called_once()
+            self.assertEqual(compiler.call_count, 2)

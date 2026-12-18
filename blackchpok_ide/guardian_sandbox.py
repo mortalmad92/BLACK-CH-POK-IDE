@@ -719,3 +719,60 @@ def transpile_rust_snapshot(source, engine, *, stop=None):
         return code
     except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
         return None
+
+
+# A reviewed image binds all vendor sources; the profile binds the manifest
+# and lock bytes. Neither value may come from model output.
+_CARGO_PROFILE = os.environ.get("BLACKCHPOK_GUARDIAN_CARGO_PROFILE", "")
+
+
+def cargo_profile():
+    import re
+    if (_RUST_APPROVED and _CONFIG[2] == "1" and all(_CONFIG[:2]) and not _UNCERTAIN
+            and re.fullmatch(r"[a-f0-9]{64}", _CARGO_PROFILE)):
+        return _CARGO_PROFILE
+    return None
+
+
+def check_cargo_snapshot(source, *, stop=None):
+    """Dependency-aware check, separate from ordinary rustc metadata."""
+    import hashlib
+    import json
+    import re
+    from .endpoint_security import scan_findings
+    profile = cargo_profile()
+    receipt = {"state": "blocked", "codes": [], "target": "linux-cargo-container",
+               "profile": profile, "image": _CONFIG[1]}
+    if not profile or type(source) is not str or not source.strip():
+        return dict(receipt, reason="cargo-profile-unavailable")
+    if stop is not None and not callable(stop):
+        return dict(receipt, reason="invalid-cancellation")
+    try:
+        raw = source.encode("utf8")
+        receipt["sha256"] = hashlib.sha256(raw).hexdigest()
+        if (len(raw) > 64*1024 or scan_findings(source)
+                or re.search(r"\b(?:include|include_str|include_bytes|env|option_env)\s*!", source)):
+            return dict(receipt, reason="guardian-policy")
+        if stop is not None and stop():
+            return dict(receipt, state="cancelled", reason="cancelled")
+        payload = json.dumps({"protocol": "rust-cargo-check-v1", "source": source,
+                              "profile": profile}, ensure_ascii=False).encode("utf8")
+        if len(payload) > 128*1024:
+            return dict(receipt, reason="input-limit")
+        ok, body = run(payload, timeout=60, stop=stop)
+        if stop is not None and stop():
+            return dict(receipt, state="cancelled", reason="cancelled")
+        if not ok:
+            return dict(receipt, reason="sandbox-unavailable")
+        data = json.loads(body)
+        if (type(data) is not dict or data.get("protocol") != "rust-cargo-check-v1"
+                or data.get("sha256") != receipt["sha256"] or data.get("profile") != profile
+                or data.get("compiler") != "1.85.1" or data.get("state") not in ("compiled", "failed", "blocked")
+                or not isinstance(data.get("codes"), list) or len(data["codes"]) > 32
+                or any(not isinstance(code, str) or not re.fullmatch(r"E[0-9]{4}", code)
+                       for code in data["codes"])):
+            return dict(receipt, reason="invalid-sandbox-receipt")
+        return dict(receipt, state=data["state"], codes=data["codes"], compiler="1.85.1",
+                    reason="cargo-"+data["state"])
+    except (OSError, ValueError, TypeError, RecursionError):
+        return dict(receipt, reason="invalid-sandbox-receipt")

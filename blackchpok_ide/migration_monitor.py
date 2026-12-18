@@ -21,7 +21,7 @@ PHASES = frozenset({
     "review_failed", "discovery_candidate", "point_repair_applied",
     "point_repair_requested", "point_repair_skipped", "point_repair_rejected",
     "request_cancelled", "peer_skipped", "model_health", "duplicate_candidate",
-    "provider_inventory", "peer_prefetch", "review_started", "directory_catalog", "model_quality", "transpiler_candidate",
+    "provider_inventory", "peer_prefetch", "review_started", "directory_catalog", "model_quality", "transpiler_candidate", "cargo_checked",
 })
 HEALTH_FIELDS = ("health_known", "health_unreliable", "health_quarantined", "health_recoverable",
                  "health_failures", "health_empty", "health_incomplete",
@@ -52,7 +52,7 @@ _DEBUG_PHASES = frozenset({
     "candidate_triaged", "duplicate_candidate", "point_repair_applied",
     "point_repair_rejected", "point_repair_skipped", "model_health", "model_quality",
     "response_received", "review_response", "discovery_candidate", "catalog_received",
-    "metadata_checked", "request_cancelled", "peer_skipped", "loaded", "transpiler_candidate",
+    "metadata_checked", "request_cancelled", "peer_skipped", "loaded", "transpiler_candidate", "cargo_checked",
 })
 _DEBUG_LABELS = ("provider", "phase", "model", "purpose", "reason", "finish", "file",
                  "health_model", "quality_model", "state", "compiler", "target")

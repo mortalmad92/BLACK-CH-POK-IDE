@@ -88,3 +88,26 @@ acceptance gates remain. Unsupported code uses the usual local/cloud route.
 The current rustc metadata gate has no Cargo dependencies: import-to-crate
 hints are advisory only. A future offline locked Cargo profile needs independent
 supply-chain review, licensing and sandbox acceptance.
+
+
+## Optional locked Cargo dependency profile
+
+Provision the same reviewed immutable image with /opt/blackchpok/rust-deps/
+containing a reviewed Cargo.toml (single library src/lib.rs, build=false, no
+workspace/path/git dependencies), Cargo.lock, and complete cargo vendor tree.
+Review exact versions, integrity, licensing, advisories and all transitive
+sources before provisioning. No packages are bundled or installed by this
+change. Existing noexec scratch restrictions and resource limits remain;
+profiles requiring executable build scripts/proc macros may be blocked.
+
+Set BLACKCHPOK_GUARDIAN_CARGO_PROFILE in the trusted launch environment to
+SHA-256 of (manifest byte length as 8-byte big-endian integer) + manifest
+bytes + lock bytes. The approved immutable image binds vendor sources.
+The fixed protocol sends only candidate source and that profile hash.
+It invokes cargo check --locked --offline --lib --jobs 1 with unsafe_code
+forbidden in the candidate, never a model-generated manifest or command.
+Unresolved-import META errors trigger this optional check. Its separate
+cargo-receipt.json records exact source SHA-256, image and profile; it
+does not count as std-only META, functional parity or integration. Existing
+quality locks and acceptance gates remain unchanged. Transpiler draft cache
+is source- and image-bound and always re-reviewed and recompiled.

@@ -172,6 +172,71 @@ def run_transpiler(data):
             return 2
 
 
+def run_cargo_check(data):
+    import hashlib
+    if (set(data) != {"protocol", "source", "profile"} or type(data["source"]) is not str
+            or type(data["profile"]) is not str or not re.fullmatch(r"[a-f0-9]{64}", data["profile"])):
+        return 2
+    source = data["source"].encode("utf8")
+    if not source or len(source) > 64*1024:
+        return 2
+    profile = Path("/opt/blackchpok/rust-deps")
+    receipt = {"protocol": "rust-cargo-check-v1", "sha256": hashlib.sha256(source).hexdigest(),
+               "profile": data["profile"], "compiler": "1.85.1", "state": "blocked", "codes": []}
+    try:
+        with (profile / "Cargo.toml").open("rb") as stream:
+            manifest = stream.read(64*1024+1)
+        with (profile / "Cargo.lock").open("rb") as stream:
+            lock = stream.read(512*1024+1)
+        digest = hashlib.sha256(len(manifest).to_bytes(8, "big") + manifest + lock).hexdigest()
+        if (len(manifest) > 64*1024 or len(lock) > 512*1024 or digest != data["profile"]
+                or not (profile / "vendor").is_dir()):
+            raise ValueError("profile")
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            (root / "Cargo.toml").write_bytes(manifest)
+            (root / "Cargo.lock").write_bytes(lock)
+            (root / "src").mkdir()
+            (root / "src/lib.rs").write_bytes(b"#![forbid(unsafe_code)]\n" + source)
+            home = root / "cargo-home"
+            home.mkdir()
+            (home / "config.toml").write_text(
+                '[source.crates-io]\nreplace-with = "reviewed-vendor"\n'
+                '[source.reviewed-vendor]\ndirectory = "/opt/blackchpok/rust-deps/vendor"\n'
+                '[net]\noffline = true\n', encoding="utf8")
+            env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": directory,
+                   "CARGO_HOME": str(home), "CARGO_TARGET_DIR": str(root / "target"),
+                   "RUSTC": "/usr/local/bin/rustc", "LANG": "C.UTF-8",
+                   "CARGO_NET_OFFLINE": "true", "RUSTUP_AUTO_INSTALL": "0"}
+            version = subprocess.run(["/usr/local/bin/rustc", "--version"], cwd=root, env=env,
+                                     capture_output=True, timeout=5, check=False)
+            if version.returncode or not version.stdout.startswith(b"rustc 1.85.1 "):
+                raise ValueError("compiler")
+            with tempfile.TemporaryFile(dir="/tmp") as output:
+                result = subprocess.run(["/usr/local/bin/cargo", "check", "--locked", "--offline",
+                    "--lib", "--jobs", "1", "--message-format=json"], cwd=root, env=env,
+                    stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                    timeout=45, check=False)
+                output.seek(0)
+                codes = set()
+                for line in output.read(256*1024).splitlines():
+                    try:
+                        entry = json.loads(line)
+                        message = entry.get("message") or {}
+                        code = (message.get("code") or {}).get("code")
+                        if message.get("level") == "error" and isinstance(code, str) and re.fullmatch(r"E[0-9]{4}", code):
+                            codes.add(code)
+                    except (ValueError, TypeError, AttributeError):
+                        pass
+                if (root / "Cargo.lock").read_bytes() == lock:
+                    receipt["state"] = "compiled" if result.returncode == 0 else "failed" if codes else "blocked"
+                    receipt["codes"] = sorted(codes)[:32]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    sys.stdout.write(json.dumps(receipt))
+    return 0
+
+
 def main():
     raw = sys.stdin.buffer.read(MAX_INPUT + 1)
     if len(raw) > MAX_INPUT:
@@ -186,6 +251,8 @@ def main():
             return run_rust_metadata(data)
         if data.get("protocol") == "python-rust-transpile-v1":
             return run_transpiler(data)
+        if data.get("protocol") == "rust-cargo-check-v1":
+            return run_cargo_check(data)
         if set(data) != {"code", "arguments"}:
             return 2
         if type(data["code"]) is not str or type(data["arguments"]) is not dict:
