@@ -189,6 +189,7 @@ _python_exact_changes = exact_changes
 _python_append_text = append_text
 _python_apply_changes = apply_changes
 _rust_candidate = None
+_pyo3_module = None
 _local_development_digest = None
 
 
@@ -238,28 +239,7 @@ def enable_rust_candidate(path, expected_sha256):
     # Retain the library for the process lifetime. Validate a real call before
     # reporting selected Rust; failure leaves the original backend selected.
     candidate = (library, call)
-    one = b"\x01\0\0\0"
-    base = b"x\r\n"
-    edit = b"\0\0\0\0\x03\0\0\0\x03\0\0\0y\r\n"
-    probes = (
-        (1, base, one * 2, b"\0\0\0\0\x03\0\0\0"),
-        (2, base, one * 2 + _native_blob(b"y"), edit),
-        (3, base, b"\0" + _native_blob(b"x") + _native_blob(b"y"),
-         one + b"\0\0\0\0\x01\0\0\0\x01\0\0\0y"),
-        (4, base, _native_blob(b"y"), b"x\r\ny\r\n"),
-        (5, base, one + edit, b"y\r\n"),
-    )
-    for op, source, request, expected in probes:
-        if _native_call(candidate, op, source, request, 128) != expected:
-            raise RuntimeError(f"Point Edit ABI smoke mismatch (operation {op})")
-    # An invalid offset must be rejected rather than silently accepted.
-    try:
-        _native_call(candidate, 5, base, one + _native_number(2)
-                     + _native_number(3) + _native_blob(b""), 128)
-    except ValueError:
-        pass
-    else:
-        raise RuntimeError("Point Edit ABI invalid-boundary smoke mismatch")
+    _smoke_native_candidate(candidate)
     global local_formulas, local_retention
     retention = getattr(library, "chpok_retention_v1", None)
     if retention is not None:
@@ -282,6 +262,86 @@ def enable_rust_candidate(path, expected_sha256):
         local_formulas = (clamp, snap)
     local_retention = retention
     _rust_candidate = candidate
+
+
+def _smoke_native_candidate(candidate):
+    one = b"\x01\0\0\0"
+    base = b"x\r\n"
+    edit = b"\0\0\0\0\x03\0\0\0\x03\0\0\0y\r\n"
+    probes = (
+        (1, base, one * 2, b"\0\0\0\0\x03\0\0\0"),
+        (2, base, one * 2 + _native_blob(b"y"), edit),
+        (3, base, b"\0" + _native_blob(b"x") + _native_blob(b"y"),
+         one + b"\0\0\0\0\x01\0\0\0\x01\0\0\0y"),
+        (4, base, _native_blob(b"y"), b"x\r\ny\r\n"),
+        (5, base, one + edit, b"y\r\n"),
+    )
+    for op, source, request, expected in probes:
+        if _native_call(candidate, op, source, request, 128) != expected:
+            raise RuntimeError(f"Point Edit ABI smoke mismatch (operation {op})")
+    # An invalid offset must be rejected rather than silently accepted.
+    try:
+        _native_call(candidate, 5, base, one + _native_number(2)
+                     + _native_number(3) + _native_blob(b""), 128)
+    except ValueError:
+        pass
+    else:
+        raise RuntimeError("Point Edit ABI invalid-boundary smoke mismatch")
+
+
+def enable_pyo3_candidate(path, expected_sha256):
+    """Explicit trusted local extension only; reuse the existing wire checks."""
+    import hashlib
+    import importlib.machinery
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    global _pyo3_module, _rust_candidate
+    if _rust_candidate is not None or getattr(sys, "frozen", False):
+        raise RuntimeError("Native developer backend unavailable or already selected")
+    path = Path(path)
+    if (not path.is_absolute() or path.resolve(strict=True) != path or not path.is_file()
+            or path.name not in {"_blackchpok_native" + suffix for suffix in importlib.machinery.EXTENSION_SUFFIXES}
+            or not isinstance(expected_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_sha256)):
+        raise ValueError("Expected absolute trusted PyO3 extension and SHA-256")
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != expected_sha256:
+            raise ValueError("Point Edit artifact digest mismatch")
+    name = "_blackchpok_native"
+    if name in sys.modules:
+        raise RuntimeError("Unexpected preloaded PyO3 module")
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or not isinstance(spec.loader, importlib.machinery.ExtensionFileLoader):
+        raise RuntimeError("Expected native extension loader")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if module.abi_version() != 1 or not callable(module.dispatch):
+        raise RuntimeError("Incompatible PyO3 Point Edit ABI")
+    _pyo3_module = module
+    candidate = (module, module.dispatch)
+    try:
+        _smoke_native_candidate(candidate)
+    except BaseException:
+        _pyo3_module = None
+        raise
+    _rust_candidate = candidate
+
+
+def enable_configured_pyo3():
+    """Developer opt-in in IDE and inherited migration worker environments."""
+    import os
+    path = os.environ.get("BLACKCHPOK_PYO3_POINT_EDIT", "")
+    pin = os.environ.get("BLACKCHPOK_PYO3_SHA256", "")
+    if not path and not pin:
+        return False
+    enable_pyo3_candidate(path, pin.lower())
+    return True
+
+
+def native_binding():
+    return "pyo3" if _pyo3_module is not None and _rust_candidate is not None else (
+        "ctypes" if _rust_candidate is not None else "python")
 
 
 def enable_local_rust_candidate(expected_sha256):
@@ -311,6 +371,15 @@ def enable_local_rust_candidate(expected_sha256):
 
 
 def _native_call(candidate, op, base, payload, capacity):
+    if _pyo3_module is not None and candidate[0] is _pyo3_module:
+        raw = candidate[1](op, base, payload, capacity)
+        if type(raw) is not bytes or not 1 <= len(raw) <= capacity:
+            raise RuntimeError("Point Edit native ABI failure")
+        if raw[:1] == b"\x01":
+            raise ValueError(raw[1:].decode("utf8", "strict"))
+        if raw[:1] != b"\0":
+            raise RuntimeError("Point Edit native response tag mismatch")
+        return raw[1:]
     import ctypes
     output = ctypes.create_string_buffer(capacity)
     size = candidate[1](op, base, len(base), payload, len(payload), output, capacity)

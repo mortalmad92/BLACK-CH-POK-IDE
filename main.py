@@ -329,6 +329,14 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, RuntimeError, AttributeError) as exc:
             parser.error(f"Rust Point Edit activation failed: {exc}; restart without --rust-point-edit for Python")
 
+    if args.rust_point_edit is None:
+        from blackchpok_ide.point_edit import enable_configured_pyo3
+        try:
+            if enable_configured_pyo3():
+                print("Point Edit: Rust / PyO3 (active)", flush=True)
+        except (OSError, ValueError, RuntimeError, AttributeError, ImportError):
+            print("Point Edit: PyO3 unavailable; using Python.", flush=True)
+
     try:
         from blackchpok_ide.cli_logger import setup_clean_terminal_logging, print_startup_banner
         setup_clean_terminal_logging()

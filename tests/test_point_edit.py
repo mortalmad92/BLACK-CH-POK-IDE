@@ -346,5 +346,44 @@ def run_rust_adapter_checks(*, benchmark=False):
                               "comparisons": comparisons, "python": old, "rust": new}, sort_keys=True))
 
 
+class PyO3BindingTests(unittest.TestCase):
+    def test_pyo3_wire_adapter_preserves_error_and_size_contract(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        module = SimpleNamespace()
+        with patch.object(pe, "_pyo3_module", module):
+            self.assertEqual(pe._native_call((module, lambda *args: b"\0ok"), 1, b"x", b"", 16), b"ok")
+            with self.assertRaises(ValueError):
+                pe._native_call((module, lambda *args: b"\x01bad"), 1, b"x", b"", 16)
+            for raw in (b"", b"\x02", b"\0"*17):
+                with self.assertRaises(RuntimeError):
+                    pe._native_call((module, lambda *args: raw), 1, b"x", b"", 16)
+
+    def test_no_implicit_extension_loading(self):
+        from unittest.mock import patch
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertFalse(pe.enable_configured_pyo3())
+
+
+def run_pyo3_adapter_checks():
+    """Use the real reviewed extension in a fresh test process."""
+    import tempfile
+    from pathlib import Path
+    assert pe.runtime_backend() == "python", "fresh process required"
+    with tempfile.TemporaryDirectory() as directory:
+        before, after = (Path(directory) / name for name in ("python.tsv", "pyo3.tsv"))
+        write_rust_oracle(before)
+        assert pe.enable_configured_pyo3(), "explicit extension pin required"
+        assert pe.native_binding() == "pyo3"
+        result = unittest.TextTestRunner(verbosity=2).run(
+            unittest.defaultTestLoader.loadTestsFromTestCase(PointEditTests))
+        if not result.wasSuccessful() or result.skipped:
+            raise SystemExit(1)
+        write_rust_oracle(after)
+        if before.read_bytes() != after.read_bytes():
+            raise AssertionError("PyO3 public API oracle differs")
+        print("PyO3 Point Edit differential cases:", len(before.read_bytes().splitlines()))
+
+
 if __name__ == "__main__":
     unittest.main()

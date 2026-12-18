@@ -1,0 +1,45 @@
+//! Optional PyO3 bridge to the same bounded native ABI as ctypes.
+//! It owns every buffer, executes no file or network operations.
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyBytesMethods};
+use blackchpok_point_edit::{chpok_point_edit_abi, chpok_point_edit_v1, MAX_FILE};
+
+const MAX_WIRE: usize = MAX_FILE + 256 * 12 + 16;
+
+#[pyfunction]
+fn abi_version() -> u32 {
+    chpok_point_edit_abi()
+}
+
+#[pyfunction]
+fn dispatch<'py>(
+    py: Python<'py>, op: u32, base: &Bound<'py, PyBytes>,
+    payload: &Bound<'py, PyBytes>, capacity: usize,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let base = base.as_bytes();
+    let payload = payload.as_bytes();
+    if !(1..=5).contains(&op) || base.len() > MAX_FILE || payload.len() > MAX_WIRE
+        || capacity == 0 || capacity > MAX_WIRE + 1 {
+        return Err(PyValueError::new_err("Invalid bounded Point Edit request"));
+    }
+    let mut output = vec![0u8; capacity];
+    // SAFETY: borrowed Python bytes remain alive and immutable during the call.
+    // The owned output has the validated capacity and cannot overlap inputs.
+    // The existing Rust ABI catches panics and does not retain pointers.
+    let size = unsafe {
+        chpok_point_edit_v1(op, base.as_ptr(), base.len(), payload.as_ptr(),
+                            payload.len(), output.as_mut_ptr(), output.len())
+    };
+    if size < 1 || size as usize > capacity {
+        return Err(PyRuntimeError::new_err("Point Edit native ABI failure"));
+    }
+    Ok(PyBytes::new(py, &output[..size as usize]))
+}
+
+#[pymodule]
+fn _blackchpok_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(abi_version, m)?)?;
+    m.add_function(wrap_pyfunction!(dispatch, m)?)?;
+    Ok(())
+}

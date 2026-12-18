@@ -1,0 +1,17 @@
+[package]
+name = "blackchpok-python-bridge"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+# Independent optional build: do not change the offline root Cargo.lock.
+[workspace]
+
+[lib]
+name = "_blackchpok_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+blackchpok-point-edit = { path = "../.." }
+pyo3 = { version = "=0.30.1", features = ["extension-module", "abi3-py312"] }
