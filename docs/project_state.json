@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T01:05:00Z",
-  "last_code_sha": "75882d4eaae5f4762d7153feed0acbc501e63911",
+  "updated_at": "2026-12-18T01:29:06Z",
+  "last_code_sha": "43ffd09c50b5012c110f51a8472d1087b6255ccc",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -11,7 +11,7 @@
   "pull_request": {
     "number": 51,
     "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51",
-    "state": "open",
+    "state": "merged",
     "head": "STABLE",
     "base": "main"
   },
@@ -5295,6 +5295,29 @@
       "summary": "Remove four-hour stop, use explicit Rust profile in existing AutonomousEngine, selected embedded model, reserve/release native runtime, no unattended approval bypass, supervised local process and revision-aware waiting. Physical and CI acceptance pending; AI output remains inert.",
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/75882d4eaae5f4762d7153feed0acbc501e63911"
+    },
+    {
+      "id": "rust-unattended-43ffd09",
+      "kind": "implementation",
+      "subject_sha": "43ffd09c50b5012c110f51a8472d1087b6255ccc",
+      "subject_tree_sha": "fda217d2f155381f9024c3a5217cf25021f3c29b",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows, RTX 3060 12 GB, Qwen2.5-14B-Instruct-Q4_K_M ctx 8192. Local supervised process and Tk handler harness.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T01:29:06Z",
+      "summary": "22 targeted tests passed. Staging from 1500fcc with local fixes produced a review-only draft and resumed the second item after restart without repeating the first. On 43ffd09 hidden Tk with mocked panels started and stopped the worker, releasing reservation in 4.1s. Forced load timeout and fresh child reload passed. PR 51 merged at 476ff48880dab6dccf06c46ef39486f88e2a5ddc from 7af9ebec81fd0795a28c0b186c8aaeaa61d04679 before these changes. Historical rolling recipe base is stale. No new main publication or credit.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/43ffd09c50b5012c110f51a8472d1087b6255ccc"
     }
   ],
   "requirements": [
@@ -7251,8 +7274,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Launch source IDE, select local 14B model and Mode > Rust migration 24/7. Verify supervisor log, exclusive model ownership, resume, manual stop, and candidate reports. Continue independent Rust puzzle integration from reviewed results.",
-      "blocker": "New 24/7 IDE integration, watchdog, resume, and GPU reservation not physically verified; CI exact revision not confirmed. Model drafts are review-only and external converter not adopted. Critical security/recovery fences remain enforced.",
+      "next_action": "Verify full visible IDE menu and unattended queue drain, idle wake on new revision, crash/reboot and 24/72h soak. Reconcile rolling recipe with moved main before component publication.",
+      "blocker": "Exact GitHub CI unavailable at check. Full desktop soak and cross-platform acceptance pending. Drafts remain inert and review-only.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -7281,7 +7304,8 @@
         "owner-generator-build-4cd39d9",
         "rgb-rust-2b91d15",
         "rust-nightly-aa96290",
-        "autonomous-rust-24h-75882d4"
+        "autonomous-rust-24h-75882d4",
+        "rust-unattended-43ffd09"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7673,7 +7697,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "75882d4eaae5f4762d7153feed0acbc501e63911",
+    "expected_ref": "43ffd09c50b5012c110f51a8472d1087b6255ccc",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
