@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T08:40:53Z",
-  "last_code_sha": "b41b32a9ba3efd3030cc49640dd8da1e950f7fca",
+  "updated_at": "2026-12-18T08:55:18Z",
+  "last_code_sha": "1e4dbc8a9121080454bc9149cb0efa765d8d5773",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5556,6 +5556,29 @@
       "summary": "Windows and Linux passed, macOS pending. Targeted STABLE workflow only.",
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50258823656"
+    },
+    {
+      "id": "ci-guardian-1e4dbc8",
+      "kind": "ci",
+      "subject_sha": "1e4dbc8a9121080454bc9149cb0efa765d8d5773",
+      "subject_tree_sha": "4473a5d7872e3933816092236f07b9faa78d43f9",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows",
+        "macOS",
+        "Linux"
+      ],
+      "environment": "Hosted Rust Point Edit candidate and local Windows Docker Desktop",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-18T08:55:18Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50260974237",
+      "summary": "Migration-only Windows worker reads explicit HKCU pins when environment is unset. 93 nightly tests passed locally. Three hosted jobs passed. Local Guardian Rust 1.85.1 compiled a valid fixture and returned primary E0308 coordinates for an invalid fixture. Staging scan including historical trials: 44 metadata checks, 1 compiled and 43 failures with locations, no isolation blocks. Not a unique module count."
     }
   ],
   "requirements": [
@@ -7512,8 +7535,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Recheck failed drafts in approved Guardian with primary locations, verify targeted repair through full metadata and functional gates. Check bounded retry outcomes and full queue, validate module semantics independently before activation. Monitor CI, reconcile moved main. Classify each migration improvement for shared reuse or mode-specific adapter; verify inheritance through existing agent and task-queue paths. Preserve all admitted external APIs as tools of local AI, not migration-exclusive providers.",
-      "blocker": "Guardian Rust approval configuration absent in this session (isolation-unavailable). Historical receipts have no primary positions. Physical soak, full functional coverage, mixed benchmark regressions and a moved main still block acceptance.",
+      "next_action": "Monitor compiler-guided trials with primary spans and verify semantic parity before integration. Preserve migration-only approvals and shared Guardian isolation.",
+      "blocker": "Guardian metadata isolation verified locally. Generated Rust dependency and type errors still require repair and functional validation. No new integration credit.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -7552,7 +7575,8 @@
         "rust-files-cc2e5e7",
         "rust-review-cc5132b",
         "rust-repair-b41b32a",
-        "ci-migration-b41b32a"
+        "ci-migration-b41b32a",
+        "ci-guardian-1e4dbc8"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7946,7 +7970,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "b41b32a9ba3efd3030cc49640dd8da1e950f7fca",
+    "expected_ref": "1e4dbc8a9121080454bc9149cb0efa765d8d5773",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -8369,16 +8393,16 @@
     "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "b41b32a9ba3efd3030cc49640dd8da1e950f7fca",
-    "observed_at": "2026-12-18T08:40:53Z",
-    "successful_jobs": 2,
+    "subject_sha": "1e4dbc8a9121080454bc9149cb0efa765d8d5773",
+    "observed_at": "2026-12-18T08:55:18Z",
+    "successful_jobs": 3,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
-    "pending_jobs": 1,
+    "pending_jobs": 0,
     "evidence_ids": [
-      "ci-migration-b41b32a"
+      "ci-guardian-1e4dbc8"
     ],
-    "note": "Targeted migration workflow only. No isolated main acceptance."
+    "note": "Migration workflow only, no rolling candidate acceptance."
   },
   "rolling_component": {
     "id": "workspace-authoritative-settings",
