@@ -106,6 +106,11 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
             r.done()?;
             out = rgb_transform::resize(base, w, h, tw, th)?;
         }
+        9 => {
+            let (w, h, channels) = (r.number()?, r.number()?, r.number()?);
+            r.done()?;
+            out = png_filter::decode(base, w, h, channels)?;
+        }
         _ => return Err("Unknown Point Edit operation"),
     }
     if out.len() >= MAX_OUTPUT {
@@ -155,6 +160,9 @@ fn dispatch_into(op: u32, base: &[u8], payload: &[u8], capacity: usize, mut copy
 
 #[no_mangle]
 pub extern "C" fn chpok_png_filter_abi() -> u32 { 1 }
+
+#[no_mangle]
+pub extern "C" fn chpok_png_frame_abi() -> u32 { 1 }
 
 #[no_mangle]
 pub extern "C" fn chpok_rgb_transform_abi() -> u32 { 1 }

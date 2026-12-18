@@ -9,6 +9,11 @@ pub fn unfilter(row: &[u8], previous: &[u8], channels: usize, filter: u8) -> Res
         return Err("Invalid PNG scanline");
     }
     let mut out = row.to_vec();
+    reconstruct(&mut out, previous, channels, filter);
+    Ok(out)
+}
+
+fn reconstruct(out: &mut [u8], previous: &[u8], channels: usize, filter: u8) {
     for i in 0..out.len() {
         let left = if i >= channels { out[i - channels] } else { 0 };
         let up = previous[i];
@@ -22,12 +27,54 @@ pub fn unfilter(row: &[u8], previous: &[u8], channels: usize, filter: u8) -> Res
         };
         out[i] = out[i].wrapping_add(predictor);
     }
-    Ok(out)
+}
+
+/// Decode the complete inflated frame in one ABI call. Keep the previous
+/// unfiltered row (including alpha) until the next predictor has used it.
+pub fn decode(raw: &[u8], width: usize, height: usize, channels: usize) -> Result<Vec<u8>, &'static str> {
+    const BAD: &str = "Invalid PNG frame";
+    if !matches!(channels, 3 | 4) || width == 0 || height == 0 || raw.len() > super::MAX_FILE {
+        return Err(BAD);
+    }
+    let stride = width.checked_mul(channels).ok_or(BAD)?;
+    let size = stride.checked_add(1).ok_or(BAD)?;
+    if size.checked_mul(height) != Some(raw.len()) {
+        return Err(BAD);
+    }
+    let mut rgb = Vec::with_capacity(width * height * 3);
+    let mut previous = vec![0; stride];
+    let mut line = vec![0; stride];
+    for row in raw.chunks_exact(size) {
+        line.copy_from_slice(&row[1..]);
+        match row[0] {
+            0 => (),
+            kind @ 1..=4 => reconstruct(&mut line, &previous, channels, kind),
+            _ => return Err(BAD),
+        }
+        if channels == 3 {
+            rgb.extend_from_slice(&line);
+        } else {
+            for pixel in line.chunks_exact(4) {
+                rgb.extend_from_slice(&pixel[..3]);
+            }
+        }
+        std::mem::swap(&mut previous, &mut line);
+    }
+    Ok(rgb)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frames() {
+        assert_eq!(decode(&[0, 1, 2, 3, 255, 2, 4, 5, 6, 1], 1, 2, 4).unwrap(), [1,2,3,5,7,9]);
+        assert_eq!(decode(&[1, 1, 2, 3, 4, 5, 6], 2, 1, 3).unwrap(), [1,2,3,5,7,9]);
+        assert!(decode(&[5,0,0,0], 1, 1, 3).is_err());
+        assert!(decode(&[0; 3], 1, 1, 3).is_err());
+        assert!(decode(&[], usize::MAX, 1, 4).is_err());
+        assert!(decode(&[], 0, 1, 3).is_err());
+    }
     #[test]
     fn filters() {
         let row = [10, 20, 30, 2, 3, 4];

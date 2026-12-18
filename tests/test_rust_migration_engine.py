@@ -4,6 +4,26 @@ from tools.rust_migration_engine import generate
 
 
 class MigrationEngineTests(unittest.TestCase):
+    def test_png_frame_adapter_and_legacy_fallback(self):
+        from unittest.mock import Mock, patch
+        from blackchpok_ide import point_edit as pe
+        raw = bytes([0, 1, 2, 3, 255])
+        with patch.object(pe, "_rust_candidate", (object(), None)):
+            self.assertIsNone(pe.native_png_frame(raw, 1, 1, 4))
+        lib = Mock()
+        lib.chpok_png_frame_abi.return_value = 1
+        with patch.object(pe, "_rust_candidate", (lib, None)), patch.object(pe, "_native_call") as call:
+            self.assertIsNone(pe.native_png_frame(raw[:-1], 1, 1, 4))
+            self.assertIsNone(pe.native_png_frame(b"\x05" + raw[1:], 1, 1, 4))
+            call.assert_not_called()
+            call.return_value = raw[1:4]
+            result = pe.native_png_frame(raw, 1, 1, 4)
+            self.assertIsInstance(result, bytearray)
+            self.assertEqual(result, raw[1:4])
+            call.return_value = b""
+            with self.assertRaises(RuntimeError):
+                pe.native_png_frame(raw, 1, 1, 4)
+
     def test_layout_clamp_is_staged_with_reversed_bounds_handled(self):
         from tools.rust_migration_nightly import discover
         root = Path(__file__).resolve().parents[1]

@@ -86,9 +86,13 @@ def image_rust_smoke() -> tuple[str, list[str]]:
     from . import multiscale
     try:
         png, rgb = pe.native_png_backend(), pe.native_rgb_backend()
-        if png != "rust" and rgb != "rust":
+        frame = pe.native_png_frame_backend()
+        if png != "rust" and rgb != "rust" and frame != "rust":
             return "Image kernels: Python (Rust not selected)", []
         checks = []
+        if frame == "rust":
+            checks.append(pe.native_png_frame(bytes([0,1,2,3,255,2,4,5,6,1]), 1, 2, 4)
+                          == bytes([1,2,3,5,7,9]))
         if png == "rust":
             row, prev = bytes([10,20,30,2,3,4]), bytes([1,2,3,4,5,6])
             for kind, expected in enumerate(([10,20,30,12,23,34],
@@ -104,7 +108,7 @@ def image_rust_smoke() -> tuple[str, list[str]]:
             ))
         passed = sum(checks)
         errors = [] if passed == len(checks) else ["[IMAGE] Native image kernel mismatch."]
-        return (f"Image kernels [PNG={png}; RGB={rgb}]: "
+        return (f"Image kernels [PNG={png}; RGB={rgb}; PNG frame={frame}]: "
                 f"{'FAIL' if errors else 'PASS'} {passed}/{len(checks)} (startup smoke only)", errors)
     except Exception as exc:
         return f"Image kernels: FAIL ({type(exc).__name__})", ["[IMAGE] Native image check failed."]

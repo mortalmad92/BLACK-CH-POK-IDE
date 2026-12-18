@@ -155,6 +155,10 @@ def read_png(path: Path | str) -> tuple[int, int, bytearray]:
                          f"color={color_type}")
     channels = 3 if color_type == 2 else 4
     raw = zlib.decompress(bytes(idat))
+    from .point_edit import native_png_frame
+    frame = native_png_frame(raw, width, height, channels)
+    if frame is not None:
+        return width, height, frame
     stride = width * channels
     out = bytearray(width * height * 3)
     previous = bytearray(stride)

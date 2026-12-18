@@ -455,13 +455,38 @@ def native_png_row(line, previous, channels, filter_type):
     return bytearray(result)
 
 
+def native_png_frame(raw, width, height, channels):
+    """Use only the selected frame ABI and preserve legacy handling of unusual rows."""
+    candidate = _rust_candidate
+    if (candidate is None or channels not in (3, 4) or width <= 0 or height <= 0
+            or len(raw) > MAX_FILE or len(raw) != height * (1 + width * channels)
+            or native_png_frame_backend() != "rust"):
+        return None
+    if max(raw[::1 + width * channels]) > 4:
+        return None
+    size = width * height * 3
+    request = b"".join(_native_number(v) for v in (width, height, channels))
+    result = _native_call(candidate, 9, raw, request, max(128, size + 1))
+    if len(result) != size:
+        raise RuntimeError("Invalid Rust PNG frame length")
+    return bytearray(result)
+
+
+def native_png_frame_backend():
+    return _png_backend("chpok_png_frame_abi")
+
+
 def native_png_backend():
     """Report availability of the selected PNG ABI, not completed image work."""
+    return _png_backend("chpok_png_filter_abi")
+
+
+def _png_backend(symbol):
     candidate = _rust_candidate
     if candidate is None:
         return "python"
     import ctypes
-    version = getattr(candidate[0], "chpok_png_filter_abi", None)
+    version = getattr(candidate[0], symbol, None)
     if version is None:
         return "python"
     version.argtypes = []
