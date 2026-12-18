@@ -205,6 +205,8 @@ Write phase: branch creation/switch, explicit file changes with expected revisio
 
 ### 3.0.3. Universal autonomous runtime 24/7 (owner requirement 2026-12-17)
 
+30f090f shows processed queue percentage, current function, compiled candidates, drafts and failures. 29 targeted tests passed. Windows Tk panel visibility tested and standalone widget observed against live 67e18d8 report. Full integrated session after restart and CI pending. No migration credit.
+
 Windows 7762d33 launcher repair. Visible IDE Point Edit Rust smoke 6/6. Menu started local 14B staging on 67e18d8 with a saved draft. Separate 7762d33 deterministic pass compiled layout.clamp only (completed_with_errors), matching Python for 512 i64 cases. 23 targeted tests passed. No new activation or credit. Soak and CI pending.
 
 Windows check 2026-12-18 (43ffd09, RUST-RUNTIME-MIGRATION): 22 targeted tests passed. RTX 3060 and Qwen2.5-14B-Instruct Q4_K_M at 8192 tokens exercised unattended draft staging, restart without repeating the first draft, manual stop and forced load-timeout recovery. Tk handler harness used mocked panels. Full desktop, 24/72h soak and cross-platform acceptance remain pending. No readiness change.
