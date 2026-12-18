@@ -8,6 +8,10 @@ The desktop uses dedicated stdin/stdout pipes. Frames have a one-byte type and l
 
 Owner decision (2026-12-18): the existing BCUI1 desktop is a compatibility renderer, not the final architecture. Future work migrates complete functional slices directly to Rust, including their UI, service logic, state/persistence and tests. Do not extend Python IPC solely to port a panel's appearance. Reuse shared native services rather than duplicating functionality. The existing host and its tests remain available until each replacement has verified parity, authorization, recovery and standalone execution without Python/Tk. No unimplemented control or mock snapshot counts as migrated. English is primary/default; Ukrainian is secondary. Cross-platform and release acceptance remain mandatory.
 
+## Rust-first roadmap features
+
+Approved new roadmap functionality is implemented directly in the native Rust architecture, with real services and state, persistence where applicable, and end-to-end tests. It may be added alongside migration when prerequisites are satisfied; do not introduce new Python UI/service implementations merely as intermediate ports. Prefer extending the existing shell and shared native services. Keep unported host functionality available until acceptance. Track new feature completion separately from legacy migration parity. The same Guardian, bilingual, multiplatform and release requirements apply.
+
 ## Python to Rust coverage
 
 The initial order follows the Python activity rail, file pane, conversation and editor. Drag a heading onto another panel to swap them or right-click its grip to choose a destination. Drag splitters and the composer handle to resize. Toolbar icons restore hidden panels. Layout restores the default arrangement. Panel order, visibility and dimensions are stored in the existing profile. Tab order lasts for the session. The UA and EN flags use the host language preference.

@@ -30,6 +30,14 @@ The machine-readable operational record is `docs/project_state.json`; `docs/PROJ
 - Work incrementally in STABLE using existing files/modules where practical. Preserve existing local/Codex work, use non-forced updates, and only promote accepted components to MAIN under the existing release gates. Rust Migration remains a permanent feature and is itself migrated by the same approach.
 - This decision supersedes the earlier UI-first/Python-host architecture as the development target, not the existing compatibility or security gates. English remains primary/default; Ukrainian remains a complete secondary localization.
 
+### Rust-first development of roadmap features — owner decision 2026-12-18
+
+- Read MASTER_ROADMAP.md and the current project status before choosing each implementation slice. Identify both missing parity with the existing application and approved roadmap features not yet implemented.
+- Implement new approved product functionality directly in Rust, including its native UI when applicable, shared service logic, state/persistence and tests. Do not first implement it in Python merely to migrate it later. Headless capabilities need no artificial UI. Keep Python changes limited to necessary legacy maintenance, compatibility, tooling or a documented unavoidable dependency.
+- New approved functionality may be delivered incrementally alongside migration, without waiting for every existing Python component to be ported. Prefer features that complete the current vertical slice, remove a dependency or advance the current acceptance gates; defer features whose prerequisites are not ready. This is an explicit exception to the earlier rule deferring all new feature implementation until migration is finished; it is not authorization to bypass prerequisite, security or release gates.
+- Reuse existing verified Rust modules and interfaces before creating new ones. Integrate each working feature into the native application and shared agent services as appropriate. Record implementation evidence against existing roadmap IDs; distinguish new functionality from migrated legacy functionality, and do not inflate migration percentages or count placeholders, mocks, screenshots or compilation alone as acceptance.
+- Preserve the established STABLE integration and MAIN release rules, Guardian, authorization, privacy, data compatibility, rollback, English-first bilingual UI, and multiplatform acceptance. No unapproved roadmap expansion or public release of incomplete features.
+
 ### Permanent migration capability, universal autonomy and localization — owner decision 2026-12-18
 
 - Retain Rust Migration as a maintained, independently selectable IDE feature even after the current migration. Preserve supervisor, staging, repair, discovery, telemetry and recovery work. Incrementally port its own implementation to Rust through existing acceptance gates.
