@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T09:13:23Z",
-  "last_code_sha": "b0a39673734779a62fd8dd91c9d0cab3b6898770",
+  "updated_at": "2026-12-18T09:25:34Z",
+  "last_code_sha": "22bbe41244ba5ebe97475a5c3e3042abb57b40a7",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5601,6 +5601,29 @@
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50263875824",
       "summary": "Shared DreamApiPool expands protected synthetic admission and rotating discovery. Migration-only paged inventory and failed card recovery verified in Tk. 355 local passes, one Windows skip. Synthetic 90 endpoints including model 130. Live consultations verified Kilo and BlockRun, zero new anonymous admissions. No private source sharing expansion. Hosted Windows/Linux passed and macOS pending at observation."
+    },
+    {
+      "id": "migration-stream-22bbe41",
+      "kind": "implementation",
+      "subject_sha": "22bbe41244ba5ebe97475a5c3e3042abb57b40a7",
+      "subject_tree_sha": "67abfc85c8067a74bfc777636d2624d5cd49cf5b",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "environment": "Local Windows Tk, Docker Guardian Rust 1.85.1 and hosted migration workflow",
+      "outcome": "recorded",
+      "skips": 1,
+      "observed_at": "2026-12-18T09:25:34Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50265876352",
+      "summary": "3ec676c compact panel with active indicators. 76b3762 shared pool opt-in durable endpoint retries, last-hop screening, migration peer assignments and local repair evidence. Real Docker rejected wrong result and locked corrected bounded expression (343 cases). 22bbe41 opt-in SSE and migration-only per-model delivered characters/s. Live BlockRun 1126 chars with four samples and termination, Tk expiry tested. 398 local tests passed, 1 skipped, targeted hosted CI three jobs passed. No continuous 24h acceptance."
     }
   ],
   "requirements": [
@@ -7557,8 +7580,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Monitor compiler-guided trials with primary spans and verify semantic parity before integration. Preserve migration-only approvals and shared Guardian isolation. Verify fresh worker Discovery and first new anonymous admission through useful work. Check shared quotas and long-run recovery across pools.",
-      "blocker": "Guardian metadata isolation verified locally. Generated Rust dependency and type errors still require repair and functional validation. No new integration credit.",
+      "next_action": "Verify fresh supervisor on current HEAD, sustained recovery across provider quotas, real local and cloud speed display, multi-module parity and caller acceptance. Validate shared pool and stream protections in ordinary agent and queue paths.",
+      "blocker": "24h fault soak and full automatic integration remain open. Synthetic-only anonymous access. Guardian policy block on one restored draft, no isolation outage. No new migration credit.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -7599,7 +7622,8 @@
         "rust-repair-b41b32a",
         "ci-migration-b41b32a",
         "ci-guardian-1e4dbc8",
-        "discovery-b0a3967"
+        "discovery-b0a3967",
+        "migration-stream-22bbe41"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -7997,7 +8021,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "b0a39673734779a62fd8dd91c9d0cab3b6898770",
+    "expected_ref": "22bbe41244ba5ebe97475a5c3e3042abb57b40a7",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -8420,16 +8444,16 @@
     "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "b0a39673734779a62fd8dd91c9d0cab3b6898770",
-    "observed_at": "2026-12-18T09:13:23Z",
-    "successful_jobs": 2,
+    "subject_sha": "22bbe41244ba5ebe97475a5c3e3042abb57b40a7",
+    "observed_at": "2026-12-18T09:25:34Z",
+    "successful_jobs": 3,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
-    "pending_jobs": 1,
+    "pending_jobs": 0,
     "evidence_ids": [
-      "discovery-b0a3967"
+      "migration-stream-22bbe41"
     ],
-    "note": "Targeted Discovery and migration workflow, macOS pending at observation."
+    "note": "Targeted migration and Point Edit only, not isolated release acceptance."
   },
   "rolling_component": {
     "id": "workspace-authoritative-settings",
