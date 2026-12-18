@@ -413,6 +413,107 @@ def compare(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def point_edit_benchmark(api=None, *, samples=21, trace_allocations=True, cpu_clock=time.process_time_ns):
+    """Reproducible public-API benchmark; deliberately outside unit test timing."""
+    import hashlib, math, platform, sys, tracemalloc
+    from . import point_edit as pe
+    api = pe if api is None else api
+    if type(samples) is not int or not 1 <= samples <= 21:
+        raise ValueError("Expected 1–21 benchmark samples")
+
+    # Synthetic fixtures only; inputs and expected results are built outside timing.
+    row = b"const value = 1234567890; // x\r\n"
+    needle = b"needle\r\nfinish\r\n"
+    results = []
+    for count in (2000, 250000):
+        base = pe.BOM + row * count + needle
+        prefix = pe.BOM + row * count
+        patch = [(len(pe.BOM) + i * len(row), len(pe.BOM) + i * len(row) + 1, b"C")
+                 for i in range(256)]
+        cases = (
+            ("append", lambda: api.append_text(base, "new\nlast"), base + b"new\r\nlast\r\n"),
+            ("line_edit_apply", lambda: api.apply_changes(base, [api.line_change(base, count + 1, count + 2, "new\nlast")]), prefix + b"new\r\nlast\r\n"),
+            ("exact_edit_apply", lambda: api.apply_changes(base, api.exact_changes(base, "needle\nfinish", "new\nlast")), prefix + b"new\r\nlast\r\n"),
+            ("apply_256", lambda: api.apply_changes(base, patch), pe.BOM + (b"C" + row[1:]) * 256 + row * (count - 256) + needle),
+        )
+        for name, call, expected in cases:
+            expected_sha = hashlib.sha256(expected).hexdigest()
+            for _ in range(2):
+                if call() != expected:
+                    raise AssertionError(name + ": warmup mismatch")
+            wall, cpu = [], []
+            for _ in range(samples):
+                start_cpu = cpu_clock()
+                start_wall = time.perf_counter_ns()
+                actual = call()
+                wall.append(time.perf_counter_ns() - start_wall)
+                cpu.append(cpu_clock() - start_cpu)
+                if actual != expected:
+                    raise AssertionError(name + ": timed output mismatch")
+                del actual
+            peak = None
+            if trace_allocations and not tracemalloc.is_tracing():
+                tracemalloc.start()
+                try:
+                    actual = call()
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                if actual != expected:
+                    raise AssertionError(name + ": allocation sample mismatch")
+                del actual
+            results.append({"case": name, "input_bytes": len(base), "input_sha256": hashlib.sha256(base).hexdigest(),
+                            "output_sha256": expected_sha, "samples": samples, "warmups": 2,
+                            "wall_ns": wall, "cpu_ns": cpu, "wall_p50_ns": statistics.median(wall),
+                            "wall_p95_ns": sorted(wall)[math.ceil(0.95 * len(wall)) - 1],
+                            "cpu_p50_ns": statistics.median(cpu), "python_traced_peak_bytes": peak})
+    return {"schema": 1, "platform": platform.platform(), "machine": platform.machine(),
+                      "python": sys.version, "note": "Python traced peak excludes native heap/RSS/VRAM; no timing pass threshold on shared CI.",
+                      "results": results}
+
+
+
+def active_point_edit_benchmark():
+    """Compare retained Python reference and active Rust adapter without switching."""
+    from types import SimpleNamespace
+    from . import point_edit as pe
+
+    if pe.runtime_backend() != "rust":
+        return ("Point Edit benchmark: NOT RUN (Rust inactive)",), None
+    reference = SimpleNamespace(**{
+        name: getattr(pe, "_python_" + name)
+        for name in ("append_text", "line_change", "exact_changes", "apply_changes")
+    })
+    # Startup is concurrent with other IDE work. CPU clock measures this
+    # worker, and wall time is observational, not isolated acceptance.
+    options = dict(samples=21, trace_allocations=False, cpu_clock=time.thread_time_ns)
+    python = point_edit_benchmark(reference, **options)
+    rust = point_edit_benchmark(pe, **options)
+    rows = []
+    for left, right in zip(python["results"], rust["results"], strict=True):
+        for key in ("case", "input_bytes", "input_sha256", "output_sha256"):
+            if left[key] != right[key]:
+                raise AssertionError("Benchmark input/output mismatch: " + key)
+        p, r = left["wall_p50_ns"], right["wall_p50_ns"]
+        if p <= 0 or r <= 0:
+            raise RuntimeError("Benchmark timer resolution insufficient")
+        rows.append(
+            f"Point Edit BENCH {left['case']} {left['input_bytes']} B | "
+            f"Python p50/p95 {p / 1e6:.3f}/{left['wall_p95_ns'] / 1e6:.3f} ms | "
+            f"Rust p50/p95 {r / 1e6:.3f}/{right['wall_p95_ns'] / 1e6:.3f} ms | "
+            f"{p / r:.2f}x | CPU p50 Python/Rust "
+            f"{left['cpu_p50_ns'] / 1e6:.3f}/{right['cpu_p50_ns'] / 1e6:.3f} ms"
+        )
+    if len(rows) != 8 or pe.runtime_backend() != "rust":
+        raise RuntimeError("Benchmark scope or selected backend changed")
+    return (
+        "Point Edit BENCH: Python vs active Rust; 21 samples + 2 warmups per workload",
+        *rows,
+        "Point Edit BENCH: output parity verified; startup load may affect wall time; RSS/VRAM NOT MEASURED",
+    ), {"python": python, "rust": rust, "cpu_clock": "thread_time_ns",
+        "scope": "startup observational; no allocations traced; not isolated acceptance"}
+
+
 __all__ = [
     "CASES",
     "DEFAULT_PROMPT",

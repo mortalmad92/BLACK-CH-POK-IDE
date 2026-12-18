@@ -190,57 +190,10 @@ class PointEditTests(unittest.TestCase):
             pe.append_text(full, "y")
 
 def benchmark_point_edit():
-    """Reproducible public-API benchmark; deliberately outside unit test timing."""
-    import hashlib, json, math, platform, statistics, sys, time, tracemalloc
-    from blackchpok_ide import point_edit as pe
-
-    # Synthetic fixtures only; inputs and expected results are built outside timing.
-    row = b"const value = 1234567890; // x\r\n"
-    needle = b"needle\r\nfinish\r\n"
-    results = []
-    for count in (2000, 250000):
-        base = pe.BOM + row * count + needle
-        prefix = pe.BOM + row * count
-        patch = [(len(pe.BOM) + i * len(row), len(pe.BOM) + i * len(row) + 1, b"C")
-                 for i in range(256)]
-        cases = (
-            ("append", lambda: pe.append_text(base, "new\nlast"), base + b"new\r\nlast\r\n"),
-            ("line_edit_apply", lambda: pe.apply_changes(base, [pe.line_change(base, count + 1, count + 2, "new\nlast")]), prefix + b"new\r\nlast\r\n"),
-            ("exact_edit_apply", lambda: pe.apply_changes(base, pe.exact_changes(base, "needle\nfinish", "new\nlast")), prefix + b"new\r\nlast\r\n"),
-            ("apply_256", lambda: pe.apply_changes(base, patch), pe.BOM + (b"C" + row[1:]) * 256 + row * (count - 256) + needle),
-        )
-        for name, call, expected in cases:
-            expected_sha = hashlib.sha256(expected).hexdigest()
-            for _ in range(2):
-                if call() != expected:
-                    raise AssertionError(name + ": warmup mismatch")
-            wall, cpu = [], []
-            for _ in range(21):
-                start_cpu = time.process_time_ns()
-                start_wall = time.perf_counter_ns()
-                actual = call()
-                wall.append(time.perf_counter_ns() - start_wall)
-                cpu.append(time.process_time_ns() - start_cpu)
-                if actual != expected:
-                    raise AssertionError(name + ": timed output mismatch")
-                del actual
-            tracemalloc.start()
-            try:
-                actual = call()
-                _, peak = tracemalloc.get_traced_memory()
-            finally:
-                tracemalloc.stop()
-            if actual != expected:
-                raise AssertionError(name + ": allocation sample mismatch")
-            del actual
-            results.append({"case": name, "input_bytes": len(base), "input_sha256": hashlib.sha256(base).hexdigest(),
-                            "output_sha256": expected_sha, "samples": 21, "warmups": 2,
-                            "wall_ns": wall, "cpu_ns": cpu, "wall_p50_ns": statistics.median(wall),
-                            "wall_p95_ns": sorted(wall)[math.ceil(0.95 * len(wall)) - 1],
-                            "cpu_p50_ns": statistics.median(cpu), "python_traced_peak_bytes": peak})
-    print(json.dumps({"schema": 1, "platform": platform.platform(), "machine": platform.machine(),
-                      "python": sys.version, "note": "Python traced peak excludes native heap/RSS/VRAM; no timing pass threshold on shared CI.",
-                      "results": results}, sort_keys=True))
+    """CLI compatibility wrapper around the shared runtime benchmark."""
+    import json
+    from blackchpok_ide.bench import point_edit_benchmark
+    print(json.dumps(point_edit_benchmark(), sort_keys=True))
 
 
 def write_rust_oracle(path):

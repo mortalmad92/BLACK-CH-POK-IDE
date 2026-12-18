@@ -56,6 +56,8 @@ Follow the Rust-first policy at the top of MASTER_ROADMAP.md for every contribut
 
 **Built-in startup tests (owner 2026-12-18).** Extend the existing post-lock read-only diagnostic worker with tiny in-memory active-backend smoke checks, actual pass/fail counts and timing in the TEST console log and GUI Terminal current-session snapshot. Point Edit: all five public operations and invalid CRLF-boundary rejection. No full-suite/benchmark claim, Cargo, network, user-file or wallet modification, context use, or Tk blocking. Reuse the cancellation publication fence, expand checks incrementally with integrated modules, report untested states explicitly.
 
+**Startup Rust benchmark clarification (owner 2026-12-18).** Keep startup smoke distinct from real speed measurement. When trusted Rust Point Edit is active and smoke passes, reuse the eight-workload benchmark in the existing diagnostic worker. Compare the retained Python reference and live public Rust adapter without switching backends. Display p50/p95, thread CPU and ratios in console and Terminal; save raw samples and hashes in the diagnostic report. No global tracemalloc during IDE operation; startup results are observational, not isolated acceptance. Report unmeasured RSS/VRAM and inactive/failing states; no whole-IDE speedup or migration credit.
+
 ### Checkpoint and handoff
 
 - Save after each coherent code change and before yielding for CI, another blocker, a handoff or context exhaustion. The coordinator records the exact implemented revision, observed evidence, unresolved requirements and next atomic action in `docs/project_state.json`; update the corresponding roadmap evidence when its status changes and publication is authorized. Historical worker receipts remain immutable evidence.

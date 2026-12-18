@@ -130,7 +130,18 @@ def run_startup_diagnostics(log_path: Path | None = None, *, publish=None) -> li
         ledger_status = "AUDIT_UNAVAILABLE"
         errors.append("[BLOCKCHAIN] Read-only startup audit unavailable.")
 
-    summary = (point_status,
+    benchmark_lines, benchmark_raw = (), None
+    if point_errors:
+        benchmark_lines = ("Point Edit benchmark: NOT RUN (smoke failed)",)
+    else:
+        try:
+            from .bench import active_point_edit_benchmark
+            benchmark_lines, benchmark_raw = active_point_edit_benchmark()
+        except Exception as exc:
+            benchmark_lines = (f"Point Edit benchmark: FAIL ({type(exc).__name__})",)
+            errors.append("[POINT EDIT] Benchmark failed.")
+
+    summary = (point_status, *benchmark_lines,
                f"Source compilation: {source_status}; ledger audit: {ledger_status}",
                f"Startup diagnostics: {len(errors)} error(s); full suite NOT RUN")
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -142,10 +153,16 @@ def run_startup_diagnostics(log_path: Path | None = None, *, publish=None) -> li
         body = (f"[{ts}] 0 diagnostic errors; source compilation: {source_status}; "
                 f"ledger audit: {ledger_status}.\n{point_status}\n")
 
+    body += "\n".join(benchmark_lines) + "\n"
+    disk_body = body
+    if benchmark_raw is not None:
+        import json
+        disk_body += "BENCHMARK_RAW " + json.dumps(benchmark_raw, sort_keys=True) + "\n"
+
     def write_report():
         global _latest_summary
         try:
-            write_text_atomic(report_file, body)
+            write_text_atomic(report_file, disk_body)
         except Exception:
             logging.getLogger(__name__).warning("Startup diagnostic report could not be saved")
         _latest_summary = summary

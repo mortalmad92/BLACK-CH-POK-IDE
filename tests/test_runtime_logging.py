@@ -163,6 +163,40 @@ class RuntimeLoggingTests(unittest.TestCase):
         self.assertIn("NOT CHECKED", status)
         self.assertTrue(errors)
 
+    def test_point_edit_benchmark_skips_inactive_rust(self):
+        from blackchpok_ide import bench, point_edit
+        with patch.object(point_edit, "runtime_backend", return_value="python"), \
+             patch.object(bench, "point_edit_benchmark") as measure:
+            lines, raw = bench.active_point_edit_benchmark()
+        measure.assert_not_called()
+        self.assertIn("NOT RUN", lines[0])
+        self.assertIsNone(raw)
+
+    def test_point_edit_benchmark_compares_without_switching(self):
+        from blackchpok_ide import bench, point_edit
+        from copy import deepcopy
+        row = {"case": "append", "input_bytes": 100, "input_sha256": "a",
+               "output_sha256": "b", "wall_p50_ns": 2000, "wall_p95_ns": 4000,
+               "cpu_p50_ns": 1500}
+        left = {"results": [dict(row) for _ in range(8)]}
+        right = deepcopy(left)
+        for item in right["results"]:
+            item["wall_p50_ns"] = 1000
+        with patch.object(point_edit, "runtime_backend", return_value="rust"), \
+             patch.object(bench, "point_edit_benchmark", side_effect=[left, right]) as measure:
+            lines, raw = bench.active_point_edit_benchmark()
+        self.assertIn("2.00x", lines[1])
+        self.assertEqual(len(lines), 10)
+        self.assertIs(raw["rust"], right)
+        self.assertIs(measure.call_args_list[1].args[0], point_edit)
+        self.assertIs(measure.call_args_list[0].args[0].append_text, point_edit._python_append_text)
+        self.assertFalse(measure.call_args_list[0].kwargs["trace_allocations"])
+        right["results"][0]["output_sha256"] = "different"
+        with patch.object(point_edit, "runtime_backend", return_value="rust"), \
+             patch.object(bench, "point_edit_benchmark", side_effect=[left, right]):
+            with self.assertRaisesRegex(AssertionError, "output mismatch"):
+                bench.active_point_edit_benchmark()
+
     def test_terminal_displays_current_startup_summary_once(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
