@@ -383,10 +383,14 @@ class AutonomousContinuousTests(unittest.TestCase):
         mesh.pool = Mock()
         mesh.pool.providers = {row[0]: row for row in DREAM_API_SEEDS}
         mesh.pool.candidates = ("unknown/free-api",)
+        mesh.pool.on_discovery = None
         mesh.rows = dict(mesh.pool.providers)
         mesh.route_locks = {}
         mesh.model_health = {}
         mesh.cooldown = {}
+        mesh.health_lock = threading.RLock()
+        mesh.catalog_cache = {}
+        mesh.public_rows = {}
         mesh._refresh_routes(lambda: False)
         self.assertEqual(mesh.routes, ("Gemini", "kilo", "blockrun"))
         self.assertNotIn("unknown/free-api", mesh.rows)
