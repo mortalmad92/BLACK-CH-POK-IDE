@@ -849,10 +849,14 @@ class StartupDiscoveryTests(unittest.TestCase):
                 json.dumps({"blobs": {}}), encoding="utf8")
             mesh = CloudMigrationMesh(root, SimpleNamespace(), lambda: True)
             mesh._refresh_routes = Mock()
+            mesh._available_models = Mock(return_value=("fixture",))
             mesh._call = Mock(return_value=("CHPOK_OK", "fixture"))
             mesh.probe_all(lambda: False)
             mesh.worker.join(5)
             self.assertFalse(mesh.worker.is_alive())
+            for worker in tuple(mesh.model_check_workers.values()):
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
             mesh._refresh_routes.assert_called_once()
             self.assertEqual(mesh._call.call_count, 3)
 
@@ -2008,8 +2012,9 @@ class BackgroundModelHealthTests(unittest.TestCase):
             mesh._call = Mock(side_effect=call)
             mesh.model_slots[("kilo", models[0])] = object()
             mesh._schedule_model_checks(lambda: False)
-            mesh.probe_worker.join(10)
-            self.assertFalse(mesh.probe_worker.is_alive())
+            for worker in tuple(mesh.model_check_workers.values()):
+                worker.join(10)
+                self.assertFalse(worker.is_alive())
             self.assertEqual({c.kwargs["requested"] for c in mesh._call.call_args_list}, set(models[1:]))
             self.assertEqual(set(mesh.model_slots), {("kilo", models[0])})
             self.assertEqual(len(mesh.model_health["kilo"]), 299)

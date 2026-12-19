@@ -322,7 +322,6 @@ class CloudMigrationMesh:
         self.prefetched = {}
         self.probe_worker = None
         self.probe_due = {}
-        self.next_model_sweep = 0
         self.model_check_workers = {}
         self.model_check_due = {}
         self.route_capacity = {}

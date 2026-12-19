@@ -186,7 +186,12 @@ impl Pool {
         let mut keys:Vec<_>=self.slots.keys().cloned().collect();
         keys.sort_by_key(|k|if self.slots[k].status.lane==Lane::Local{0}else{1});
         let mut leases=Vec::new();
+        let mut load:BTreeMap<u64,usize>=BTreeMap::new();
+        for slot in self.slots.values(){
+            if let Some((lease,_))=&slot.lease{*load.entry(lease.job.id).or_default()+=1;}
+        }
         // One slot for each distinct endpoint+model, not one per provider.
+        // Prefer distinct work before assigning parallel alternatives.
         for key in keys {
             let slot=&mut self.slots.get_mut(&key).unwrap();
             let s=&slot.status;
@@ -194,15 +199,17 @@ impl Pool {
             let selected=if s.lane==Lane::Local {
                 jobs.iter().find(|j|j.kind!=WorkKind::SyntheticReview)
             }else if !online_enabled{None}else{
-                jobs.iter().find(|j|match j.kind{
+                // Source work before synthetic busywork when authorized.
+                jobs.iter().filter(|j|match j.kind{
                     WorkKind::SyntheticReview=>s.admission!=Admission::Unknown,
                     _=>s.admission==Admission::PublicMigration&&public_ids.contains(&j.id),
-                })
+                }).min_by_key(|j|(j.kind==WorkKind::SyntheticReview,load.get(&j.id).copied().unwrap_or(0)))
             };
             if let Some(job)=selected{
                 self.serial=self.serial.checked_add(1).ok_or(Error::Exhausted)?;
                 let lease=Lease{model:key,job:job.clone(),serial:self.serial};
                 slot.lease=Some((lease.clone(),now));slot.status.running=true;
+                *load.entry(job.id).or_default()+=1;
                 leases.push(lease);
             }
         }
@@ -304,6 +311,21 @@ mod tests{
         let leases=p.dispatch(&[job(1),synthetic()],&BTreeSet::from([1]),3,true).unwrap();
         assert_eq!(leases.len(),1);assert_eq!(leases[0].model,b);
         assert_eq!(leases[0].job.kind,WorkKind::SyntheticReview);
+    }
+
+    #[test]
+    fn all_idle_models_fill_distinct_public_jobs_before_alternatives(){
+        let mut p=Pool::default();
+        for name in ["a","b","c","d"]{
+            let k=key("https://example.com/v1",name);
+            p.register(k.clone(),Lane::Cloud).unwrap();
+            p.set_allowed(&k,true).unwrap();
+            p.probe(&k,Admission::PublicMigration,true,0,0).unwrap();
+        }
+        let jobs=[job(10),job(11),job(12)];
+        let leases=p.dispatch(&jobs,&BTreeSet::from([10,11,12]),1,true).unwrap();
+        assert_eq!(leases.len(),4);
+        assert_eq!(leases.iter().map(|l|l.job.id).collect::<BTreeSet<_>>(),BTreeSet::from([10,11,12]));
     }
 
 }
