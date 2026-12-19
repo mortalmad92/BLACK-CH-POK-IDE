@@ -454,10 +454,10 @@ impl Tab {
         state.store(ctx,id);
     }
 
-    fn edit_ui(&mut self,ui:&mut egui::Ui,locked:bool){
+    fn edit_ui(&mut self,ui:&mut egui::Ui,locked:bool,prefs:EditorPrefs){
         let id=self.editor_id();
         let lines=self.draft.matches('\n').count()+1;
-        let gutter=18.+lines.to_string().len() as f32*10.;
+        let gutter=if prefs.numbers{18.+lines.to_string().len() as f32*prefs.size as f32*0.7}else{0.};
         let target=self.jump.take();
         if let Some((a,b))=target {
             let mut state=egui::TextEdit::load_state(ui.ctx(),id).unwrap_or_default();
@@ -468,7 +468,7 @@ impl Tab {
         egui::ScrollArea::both().id_salt(("native-editor", self.id)).show(ui, |ui| {
             ui.horizontal_top(|ui|{
                 ui.add_space(gutter);
-                let mut syntax=super::highlight;
+                let mut syntax=|ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32|super::highlight_sized(ui,text,width,prefs.size as f32);
                 let edit=egui::TextEdit::multiline(&mut self.draft)
                     .code_editor().id(id).char_limit(MAX_FILE).desired_width(f32::INFINITY)
                     .desired_rows(26).layouter(&mut syntax);
@@ -481,9 +481,13 @@ impl Tab {
                     let y=out.galley_pos.y+row.pos.y;
                     if y>clip.bottom(){break;}
                     if y+row.size.y<clip.top(){continue;}
+                    if n==pos.row && prefs.active_line {
+                        ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(clip.left(),y),egui::vec2(clip.width(),row.size.y)),0.,ui.visuals().selection.bg_fill.gamma_multiply(0.18));
+                    }
+                    if !prefs.numbers{continue;}
                     let color=if n==pos.row {ui.visuals().strong_text_color()}else{ui.visuals().weak_text_color()};
                     ui.painter().text(egui::pos2(out.galley_pos.x-16.,y),egui::Align2::RIGHT_TOP,
-                        (n+1).to_string(),egui::FontId::monospace(14.),color);
+                        (n+1).to_string(),egui::FontId::monospace(prefs.size as f32-1.),color);
                 }
                 if target.is_some(){
                     let rect=out.galley.pos_from_cursor(caret).translate(out.galley_pos.to_vec2());
@@ -526,8 +530,18 @@ impl Tabs {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EditorPrefs {
+    size: u8,
+    numbers: bool,
+    active_line: bool,
+}
+impl Default for EditorPrefs {
+    fn default() -> Self { Self { size:15, numbers:true, active_line:true } }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Session { paths: Vec<PathBuf>, active: usize, uk: bool, theme: String }
+struct Session { editor:EditorPrefs, paths: Vec<PathBuf>, active: usize, uk: bool, theme: String }
 impl Session {
     fn encode(&self) -> io::Result<Vec<u8>> {
         if self.paths.len() > MAX_TABS || self.active >= self.paths.len().max(1) {
@@ -537,6 +551,11 @@ impl Session {
             "dark" => 0, "light" => 1, "black" => 2, _ => return Err(invalid("Session theme")),
         };
         let mut bytes = b"BCSESSION1\0".to_vec();
+        if self.editor != EditorPrefs::default() {
+            if !(10..=32).contains(&self.editor.size){return Err(invalid("Editor font size"));}
+            bytes[9]=b'2';
+            bytes.extend_from_slice(&[self.editor.size,self.editor.numbers as u8 | (self.editor.active_line as u8)<<1]);
+        }
         bytes.extend_from_slice(&[self.uk as u8, theme, self.active as u8, self.paths.len() as u8]);
         let mut seen = std::collections::BTreeSet::new();
         for path in &self.paths {
@@ -554,7 +573,16 @@ impl Session {
         if raw.len() > MAX_SESSION { return Err(invalid("Session size")); }
         let mut r = super::Reader(raw);
         let parsed = (|| -> Result<Self, &'static str> {
-            if r.take(11)? != b"BCSESSION1\0" { return Err("Session version"); }
+            let editor=match r.take(11)? {
+                b"BCSESSION1\0"=>EditorPrefs::default(),
+                b"BCSESSION2\0"=>{
+                    let size=r.byte()?;
+                    let flags=r.byte()?;
+                    if !(10..=32).contains(&size)||flags>3{return Err("Editor settings");}
+                    EditorPrefs{size,numbers:flags&1!=0,active_line:flags&2!=0}
+                }
+                _=>return Err("Session version"),
+            };
             let uk = match r.byte()? { 0 => false, 1 => true, _ => return Err("Session language") };
             let theme = match r.byte()? { 0 => "dark", 1 => "light", 2 => "black", _ => return Err("Session theme") };
             let active = r.byte()? as usize;
@@ -567,7 +595,7 @@ impl Session {
                 paths.push(path);
             }
             if !r.0.is_empty() { return Err("Trailing session data"); }
-            Ok(Self { paths, active, uk, theme: theme.into() })
+            Ok(Self { editor,paths, active, uk, theme: theme.into() })
         })();
         parsed.map_err(invalid)
     }
@@ -687,6 +715,7 @@ struct NativeApp {
     chats:bool, agent:bool, messages:Vec<String>, current_message:usize,
     filter:String, picker:Option<usize>, lookup:String,
     show_files:bool,
+    editor:EditorPrefs,settings_open:bool,settings_page:usize,
     show_code:bool,
     code:super::DeskState,
     reverse:bool,
@@ -717,6 +746,7 @@ impl NativeApp {
             discard: None, show_diff: false,
             chats:true,agent:true,messages:vec![String::new()],current_message:0,
             filter:String::new(),picker:None,lookup:String::new(),
+            editor:EditorPrefs::default(),settings_open:false,settings_page:0,
             show_files:true,show_code:false,code:super::DeskState::default(),reverse:false,
             copy_name:None,started:std::time::Instant::now(),job_start:None,elapsed:None,
             create_name: String::new(), create_directory: false, show_search: false,
@@ -833,7 +863,7 @@ impl NativeApp {
 
     fn save_session(&mut self, ctx: &egui::Context) {
         if self.dirty() { return; }
-        let session = Session {
+        let session = Session { editor:self.editor,
             paths: self.tabs.items.iter().map(|t| t.buffer.path.clone()).collect(),
             active: self.tabs.active, uk: self.uk, theme: self.theme.clone(),
         };
@@ -895,6 +925,7 @@ impl NativeApp {
                 if let Some(path) = session.paths.get(session.active) { self.tabs.select_path(path); }
                 self.uk = session.uk;
                 self.theme = session.theme;
+                self.editor=session.editor;
                 self.paint(ctx);
                 self.status = format!("{}: {} · {}: {missing}",
                     self.tr("Restored tabs", "Відновлені вкладки"), self.tabs.items.len(),
@@ -980,6 +1011,7 @@ impl NativeApp {
                     if ui.button(tr("Project search","Пошук у проєкті")).clicked(){self.show_search=true;ui.close();}
                 });
                 ui.menu_button(tr("View","Вигляд"),|ui|{
+                    if ui.button(tr("Settings…","Налаштування…")).clicked(){self.settings_open=true;ui.close();}
                     ui.checkbox(&mut self.show_files,tr("Files","Файли"));
                     ui.checkbox(&mut self.show_code,tr("Code cards","Блоки коду"));
                     ui.checkbox(&mut self.reverse,tr("Swap panel sides","Поміняти панелі місцями"));
@@ -1055,6 +1087,51 @@ impl NativeApp {
         let mut file = None;
         let mut create = false;
         let mut search = false;
+        if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::Comma)){self.settings_open=true;}
+        if self.settings_open{
+            let mut opened=true;
+            let previous=self.theme.clone();
+            egui::Window::new(tr("Settings","Налаштування")).id(egui::Id::new("native-settings")).open(&mut opened)
+                .default_width(720.).collapsible(false).show(ctx,|ui|{
+                    ui.heading(tr("Settings","Налаштування"));
+                    ui.separator();
+                    ui.horizontal_top(|ui|{
+                        ui.vertical(|ui|{
+                            ui.set_width(155.);
+                            for (idx,title) in [tr("Editor","Редактор"),tr("Workspace","Робоча область")].into_iter().enumerate(){
+                                ui.selectable_value(&mut self.settings_page,idx,title);
+                            }
+                        });
+                        ui.separator();
+                        ui.vertical(|ui|{
+                            if self.settings_page==0{
+                                ui.heading(tr("Editor","Редактор"));
+                                ui.horizontal_wrapped(|ui|{
+                                    for (key,title) in [("dark",tr("Dark","Темна")),("light",tr("Light","Світла")),("black",tr("Black","Чорна"))]{
+                                        ui.selectable_value(&mut self.theme,key.to_owned(),title);
+                                    }
+                                });
+                                ui.add(egui::Slider::new(&mut self.editor.size,10..=32).text(tr("Font size","Розмір шрифту")));
+                                ui.checkbox(&mut self.editor.numbers,tr("Line numbers","Номери рядків"));
+                                ui.checkbox(&mut self.editor.active_line,tr("Highlight current line","Підсвічувати поточний рядок"));
+                                ui.label(egui::RichText::new("fn main() {}").monospace().size(self.editor.size as f32));
+                                if ui.button(tr("Reset editor","Скинути параметри редактора")).clicked(){self.editor=EditorPrefs::default();}
+                            }else{
+                                ui.heading(tr("Workspace","Робоча область"));
+                                ui.checkbox(&mut self.show_files,tr("Sidebar","Бічна панель"));
+                                ui.checkbox(&mut self.agent,tr("AI agent","AI агент"));
+                                ui.checkbox(&mut self.show_code,tr("Code cards","Блоки коду"));
+                                ui.checkbox(&mut self.reverse,tr("Swap panel sides","Поміняти панелі місцями"));
+                            }
+                        });
+                    });
+                    ui.separator();
+                    ui.label(tr("Changes apply immediately. Save session keeps editor preferences, theme and language.","Зміни діють одразу. Сеанс зберігає параметри редактора, тему й мову."));
+                    save_session|=ui.add_enabled(!locked&&!dirty,egui::Button::new(tr("Save session","Зберегти сеанс"))).clicked();
+                });
+            self.settings_open=opened;
+            if previous!=self.theme{self.paint(ctx);}
+        }
         let rail_color=match self.theme.as_str(){"dark"=>Color32::from_rgb(22,27,35),"light"=>Color32::from_rgb(240,239,233),_=>Color32::BLACK};
         if wide {
             egui::SidePanel::left("workspace-navigation").resizable(false).exact_width(114.).frame(egui::Frame::NONE.fill(rail_color).inner_margin(5)).show(ctx,|ui|{
@@ -1336,7 +1413,7 @@ impl NativeApp {
                         if removed.len() > 100 || added.len() > 100 { ui.weak(tr("Preview truncated", "Перегляд скорочено")); }
                     });
                 }
-                tab.edit_ui(ui,locked);
+                tab.edit_ui(ui,locked,self.editor);
             } else {
                 let actions=[
                     (tr("New file","Новий файл"),tr("Create a file in the editor.","Створи файл у редакторі."),"Ctrl+N"),
@@ -1571,6 +1648,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn editor_preferences_read_legacy_and_validate_custom_state(){
+        let mut session=Session{editor:EditorPrefs::default(),paths:vec![],active:0,uk:true,theme:"dark".into()};
+        let legacy=session.encode().unwrap();
+        assert_eq!(&legacy[..11],b"BCSESSION1\0");
+        assert_eq!(Session::decode(&legacy).unwrap(),session);
+        session.editor=EditorPrefs{size:22,numbers:false,active_line:true};
+        let mut bytes=session.encode().unwrap();
+        assert_eq!(Session::decode(&bytes).unwrap(),session);
+        bytes[12]=4;
+        assert!(Session::decode(&bytes).is_err());
+        bytes[12]=0;
+        bytes[11]=255;
+        assert!(Session::decode(&bytes).is_err());
+    }
+
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
@@ -1649,7 +1742,7 @@ mod tests {
         fs::write(f.0.join("a.rs"), "private source").unwrap();
         fs::write(f.0.join("b.rs"), "second").unwrap();
         let w = Workspace::new(&f.0).unwrap();
-        let state = Session { paths: vec!["a.rs".into(), "b.rs".into()], active: 1,
+        let state = Session { editor:EditorPrefs::default(),paths: vec!["a.rs".into(), "b.rs".into()], active: 1,
                               uk: true, theme: "black".into() };
         w.save_session(&state).unwrap();
         let raw = fs::read(f.0.join(SESSION_NAME)).unwrap();

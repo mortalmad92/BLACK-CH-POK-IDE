@@ -510,6 +510,10 @@ struct DeskState {
 }
 
 fn highlight(ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32) -> Arc<egui::Galley> {
+    highlight_sized(ui,text,width,15.)
+}
+
+fn highlight_sized(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32)->Arc<egui::Galley>{
     let mut job = egui::text::LayoutJob::default();
     let dark = ui.visuals().dark_mode;
     let accent = if dark {
@@ -548,7 +552,7 @@ fn highlight(ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32) -> Arc<egui
         job.append(
             word,
             0.,
-            egui::TextFormat::simple(egui::FontId::monospace(15.), color),
+            egui::TextFormat::simple(egui::FontId::monospace(size), color),
         );
     }
     job.wrap.max_width = width;
