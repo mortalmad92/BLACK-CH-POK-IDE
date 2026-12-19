@@ -180,8 +180,41 @@ fn history_command(args:&[std::ffi::OsString])->Result<(),String>{
         .map_err(|e|format!("History unavailable: {e}"))?;
     println!("{history:?}");Ok(())
 }
+
+// Explicit local file-to-inert-draft command. Source and output are chosen
+// by the trusted operator, never by model output. No execution or overwrite.
+fn local_draft(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::native_local_model::Client;
+    use std::{sync::atomic::AtomicBool,time::Duration,fs::{File,OpenOptions}};
+    if args.len()!=6{return Err("Usage: --local-draft <loopback port> <exact model id> <source.py> <new draft.rs.txt> <max output tokens>".into());}
+    let port=args[1].to_str().and_then(|s|s.parse::<u16>().ok()).ok_or("Invalid port")?;
+    let model=args[2].to_str().ok_or("Invalid model id")?.to_owned();
+    let source=Path::new(&args[3]);let output=Path::new(&args[4]);
+    if source.extension().and_then(|s|s.to_str())!=Some("py")||
+        !output.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.ends_with(".rs.txt")){
+        return Err("Expected Python source and new inert .rs.txt draft".into());
+    }
+    if std::fs::symlink_metadata(output).is_ok(){return Err("Draft already exists".into());}
+    let tokens=args[5].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output token budget")?;
+    let mut bytes=Vec::new();File::open(source).map_err(|_|"Source unavailable")?
+        .take(1024*1024+1).read_to_end(&mut bytes).map_err(|_|"Source read failed")?;
+    if bytes.len()>1024*1024{return Err("Source exceeds bound".into());}
+    let code=String::from_utf8(bytes).map_err(|_|"Source must be UTF-8")?;
+    let key=env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default();
+    let stop=AtomicBool::new(false);
+    let client=Client::connect(port,key,model,Duration::from_secs(900),&stop).map_err(|e|format!("Local model not ready: {e:?}"))?;
+    let result=client.translate(&code,tokens,&stop).map_err(|e|format!("Local generation failed: {e:?}"))?;
+    let mut opts=OpenOptions::new();opts.write(true).create_new(true);
+    #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+    let mut file=opts.open(output).map_err(|_|"Draft creation refused")?;
+    file.write_all(result.text.as_bytes()).and_then(|_|file.sync_all()).map_err(|_|"Draft write failed; review incomplete output")?;
+    println!("LOCAL_DRAFT prompt_tokens={} generated_tokens={} output_budget={}; uncompiled, not accepted",
+        result.prompt_tokens,result.generated_tokens,result.output_budget);
+    Ok(())
+}
 fn run()->Result<(),String>{
     let args:Vec<_>=env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a|a=="--local-draft"){return local_draft(&args);}
     if args.first().is_some_and(|a|a=="--watch-pool"||a=="--watch-once"){return watch_pool(&args);}
     if args.first().is_some_and(|a|a=="--discovery-history"||a=="--acknowledge-discovery"){return history_command(&args);}
     if args.first().is_some_and(|a|a=="--probe-pool"){return probe_pool(&args);}

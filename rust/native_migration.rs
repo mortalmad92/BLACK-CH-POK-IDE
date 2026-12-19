@@ -286,11 +286,11 @@ pub enum CatalogRule { FreeSuffix, FreeBilling, AnonymousSynthetic }
 /// Minimal bounded JSON decoder for the existing OpenAI-compatible wire
 /// contract. No schema inference, duplicate object keys or trailing data.
 #[derive(Debug,PartialEq)]
-enum Json { Null, Bool(bool), Number(String), String(String), Array(Vec<Json>), Object(BTreeMap<String,Json>) }
+pub(crate) enum Json { Null, Bool(bool), Number(String), String(String), Array(Vec<Json>), Object(BTreeMap<String,Json>) }
 impl Json {
-    fn field(&self,k:&str)->Option<&Self>{match self{Self::Object(m)=>m.get(k),_=>None}}
-    fn text(&self)->Option<&str>{match self{Self::String(s)=>Some(s),_=>None}}
-    fn rows(&self)->Option<&[Self]>{match self{Self::Array(v)=>Some(v),_=>None}}
+    pub(crate) fn field(&self,k:&str)->Option<&Self>{match self{Self::Object(m)=>m.get(k),_=>None}}
+    pub(crate) fn text(&self)->Option<&str>{match self{Self::String(s)=>Some(s),_=>None}}
+    pub(crate) fn rows(&self)->Option<&[Self]>{match self{Self::Array(v)=>Some(v),_=>None}}
 }
 struct Decoder<'a>{raw:&'a[u8],pos:usize,nodes:usize}
 impl<'a> Decoder<'a>{
@@ -356,7 +356,7 @@ impl<'a> Decoder<'a>{
         }
     }
 }
-fn decode_json(raw:&[u8])->Result<Json,Error>{
+pub(crate) fn decode_json(raw:&[u8])->Result<Json,Error>{
     if raw.len()>4*1024*1024{return Err(Error::InvalidResponse);}
     let mut d=Decoder{raw,pos:0,nodes:0};let v=d.value(0)?;d.ws();
     if d.pos!=raw.len(){return Err(Error::InvalidResponse);}Ok(v)

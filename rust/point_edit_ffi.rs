@@ -25,6 +25,8 @@ pub mod native_migration;
 pub mod native_discovery;
 #[path = "native_discovery_state.rs"]
 pub mod native_discovery_state;
+#[path = "native_local_model.rs"]
+pub mod native_local_model;
 #[path = "native_durable.rs"]
 mod native_durable;
 #[cfg(feature = "local-formulas")]
