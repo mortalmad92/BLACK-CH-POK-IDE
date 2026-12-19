@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-19T07:57:54Z",
-  "last_code_sha": "e7b2dd4433bdcf906f278b34643916144907b109",
+  "updated_at": "2026-12-19T08:01:29Z",
+  "last_code_sha": "65c31d424d6bff2141b6b47d8a8a8a97bab2a081",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5813,6 +5813,27 @@
       "observed_at": "2026-12-19T07:57:35Z",
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e538e4f44045da02c7b84511102ddae9cc441e34",
       "summary": "Windows 3440x1377 standalone visual comparison. Read saved language, session-only active/archive draft cards, composer positioning and ultrawide sizing. Release offline locked 25 passed and NATIVE_WORKSPACE_OK. No inference or durable history acceptance."
+    },
+    {
+      "id": "native-actions-65c31d4",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows native eframe",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "65c31d424d6bff2141b6b47d8a8a8a97bab2a081",
+      "subject_tree_sha": "4871ec58deef8d9ac170daf4d0215c2763f5f651",
+      "observed_at": "2026-12-19T08:01:29Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/65c31d424d6bff2141b6b47d8a8a8a97bab2a081",
+      "summary": "Tk-aligned vector controls, agent menu and action row, bottom status and bounded workspace I/O journal. Windows 25 release locked offline tests passed including egui journal/palette pointer events at two sizes. NATIVE_WORKSPACE_OK and full window capture. Chat inference, full control parity and cross-platform acceptance remain open."
     }
   ],
   "requirements": [
@@ -7821,7 +7842,8 @@
         "native-layout-dd4474c",
         "native-layout-db3a747",
         "native-settings-982f37c",
-        "native-chat-layout-e538e4f"
+        "native-chat-layout-e538e4f",
+        "native-actions-65c31d4"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -8224,7 +8246,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "e7b2dd4433bdcf906f278b34643916144907b109",
+    "expected_ref": "65c31d424d6bff2141b6b47d8a8a8a97bab2a081",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
