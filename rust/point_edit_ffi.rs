@@ -19,6 +19,8 @@ pub mod native_guardian;
 pub mod native_agent;
 #[path = "native_rag.rs"]
 pub mod native_rag;
+#[path = "native_migration.rs"]
+pub mod native_migration;
 #[path = "native_durable.rs"]
 mod native_durable;
 #[cfg(feature = "local-formulas")]
