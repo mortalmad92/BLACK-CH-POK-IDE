@@ -21,6 +21,11 @@ The machine-readable operational record is `docs/project_state.json`; `docs/PROJ
 - Every accepted improvement should benefit ordinary agent operation as well as migration. Reuse verified mechanisms and derive bounded, transferable diagnostic knowledge from observed failures and independently checked repairs. Keep raw private artifacts and historical receipts scoped; no unverified code, external instructions or automatic permission changes in general memory. Integrate executable improvements only through existing acceptance and rollback gates.
 - Local agent memory is part of autonomous operation, not an optional chat convenience. Retrieve relevant NEUROMESH observations and pinned RAG source/dependency context before generation and repair; persist verified outcomes and typed failures. Historical evidence must never substitute for present compilation, tests, or Guardian checks. Memory outages must not stop independent safe local work.
 
+### Final migration target — owner clarification 2026-12-19
+
+- The final product target is complete native Rust application functionality, not a permanent Python/Rust hybrid. All first-party runtime services, UI, agent, memory, tools, Guardian, networking, chain, Light Node and Migration Engine must operate without a required Python interpreter, Python host, PyO3 adapter or Python IPC. Existing native model kernels and optional external language tooling remain permitted; they must not make Python a mandatory dependency of the core product.
+- Preserve the complete working Python implementation during transition as the behavior reference and rollback baseline. Compatibility bridges are transitional, not completion. Do not retire legacy paths before full functional parity, data migration/recovery, multiplatform acceptance and explicit owner approval. Historical hybrid guidance applies only during transition where it conflicts with this final target.
+
 ### Rust full-stack vertical migration — owner decision 2026-12-18
 
 - Migrate one complete functional vertical slice at a time: native Rust UI, application state, domain/service logic, persistence where applicable, and tests together. The target is a standalone Rust application, not a permanent Rust renderer around Python/Tk.
