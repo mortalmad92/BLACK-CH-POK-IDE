@@ -4,6 +4,10 @@
 #![forbid(unsafe_code)]
 
 use eframe::egui;
+#[path = "../../point_edit.rs"]
+#[allow(dead_code)]
+mod point_edit;
+use egui::text::{CCursor, CCursorRange};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -280,6 +284,30 @@ impl Workspace {
         Ok(Buffer { path: path.to_owned(), text: text.to_owned(), raw, bom })
     }
 
+    fn save_as(&self, folder:&Path, name:&str, text:&str, bom:bool) -> io::Result<Buffer>{
+        new_name(name)?;
+        let parent=self.checked(folder)?;
+        if !parent.is_dir() || text.contains('\0') || text.len()+3*usize::from(bom)>MAX_FILE {
+            return Err(invalid("Invalid destination or text"));
+        }
+        let path=folder.join(name);
+        let mut stage=Staged::create(&parent,"copy")?;
+        let file=stage.file.as_mut().unwrap();
+        if bom{file.write_all(point_edit::BOM)?;}
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        stage.close_file();
+        // Publish atomically without ever replacing a destination, including links.
+        fs::hard_link(&stage.path,self.checked(folder)?.join(name))?;
+        fs::remove_file(&stage.path)?;
+        stage.keep=true;
+        #[cfg(unix)]
+        File::open(&parent)?.sync_all()?;
+        let copy=self.open(&path)?;
+        if copy.text!=text || copy.bom!=bom{return Err(invalid("Save As verification failed"));}
+        Ok(copy)
+    }
+
     fn save(&self, original: &Buffer, text: String) -> io::Result<Saved> {
         let mut raw = Vec::new();
         if original.bom { raw.extend_from_slice(&[0xef,0xbb,0xbf]); }
@@ -368,13 +396,101 @@ struct Tab {
     buffer: Buffer,
     draft: String,
     query: String,
+    replacement: String,
+    go: String,
+    jump: Option<(usize, usize)>,
+    cursor: (usize, usize),
     backup: Option<PathBuf>,
     id: u64,
 }
 impl Tab {
     fn new(buffer: Buffer) -> Self {
-        Self { draft: buffer.text.clone(), buffer, query: String::new(), backup: None,
+        Self { draft: buffer.text.clone(), buffer, query: String::new(), replacement:String::new(), go:String::new(), jump:None,cursor:(1,1), backup: None,
                id: NONCE.fetch_add(1, Ordering::Relaxed) }
+    }
+    fn line_target(&mut self, line: usize, needle: Option<&str>) -> bool {
+        let start = match line {
+            0 => return false,
+            1 => 0,
+            _ => match self.draft.match_indices('\n').nth(line-2) {
+                None => return false, Some((i,_)) => i+1,
+            },
+        };
+        let row=self.draft[start..].split('\n').next().unwrap_or("");
+        let (offset,len)=needle.and_then(|q|row.find(q).map(|pos|(pos,q.chars().count()))).unwrap_or((0,0));
+        let index=self.draft[..start+offset].chars().count();
+        self.jump=Some((index,index+len));
+        true
+    }
+
+    fn replace_exact(&mut self, all:bool)->Result<usize,&'static str>{
+        let source=self.draft.as_bytes();
+        let edits=point_edit::exact_changes(source,&self.query,&self.replacement,all)?;
+        let result=point_edit::apply_changes(source,&edits)?;
+        if result.len()+usize::from(self.buffer.bom)*3>MAX_FILE {return Err("File limit");}
+        let first=&edits[0];
+        let start=self.draft[..first.start].chars().count();
+        let end=start+std::str::from_utf8(&first.replacement).map_err(|_|"Encoding")?.chars().count();
+        self.draft=String::from_utf8(result).map_err(|_|"Encoding")?;
+        self.jump=Some((start,end));
+        Ok(edits.len())
+    }
+
+    fn editor_id(&self)->egui::Id {egui::Id::new(("workspace-code",self.id))}
+
+    fn history(&mut self,ctx:&egui::Context,redo:bool){
+        let id=self.editor_id();
+        let Some(mut state)=egui::TextEdit::load_state(ctx,id) else{return;};
+        let mut undo=state.undoer();
+        let current=(state.cursor.char_range().unwrap_or_default(),self.draft.clone());
+        let change=if redo{undo.redo(&current)}else{undo.undo(&current)};
+        if let Some((cursor,text))=change{
+            self.draft.clone_from(text);
+            state.cursor.set_char_range(Some(*cursor));
+            self.jump=None;
+            ctx.memory_mut(|m|m.request_focus(id));
+        }
+        state.set_undoer(undo);
+        state.store(ctx,id);
+    }
+
+    fn edit_ui(&mut self,ui:&mut egui::Ui,locked:bool){
+        let id=self.editor_id();
+        let lines=self.draft.matches('\n').count()+1;
+        let gutter=18.+lines.to_string().len() as f32*10.;
+        let target=self.jump.take();
+        if let Some((a,b))=target {
+            let mut state=egui::TextEdit::load_state(ui.ctx(),id).unwrap_or_default();
+            state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a),CCursor::new(b))));
+            state.store(ui.ctx(),id);
+            ui.memory_mut(|m|m.request_focus(id));
+        }
+        egui::ScrollArea::both().id_salt(("native-editor", self.id)).show(ui, |ui| {
+            ui.horizontal_top(|ui|{
+                ui.add_space(gutter);
+                let mut syntax=super::highlight;
+                let edit=egui::TextEdit::multiline(&mut self.draft)
+                    .code_editor().id(id).char_limit(MAX_FILE).desired_width(f32::INFINITY)
+                    .desired_rows(26).layouter(&mut syntax);
+                let out=ui.add_enabled_ui(!locked,|ui|edit.show(ui)).inner;
+                let caret=out.cursor_range.or_else(||out.state.cursor.char_range()).unwrap_or_default().primary;
+                let pos=out.galley.layout_from_cursor(caret);
+                self.cursor=(pos.row+1,pos.column+1);
+                let clip=ui.clip_rect();
+                for (n,row) in out.galley.rows.iter().enumerate(){
+                    let y=out.galley_pos.y+row.pos.y;
+                    if y>clip.bottom(){break;}
+                    if y+row.size.y<clip.top(){continue;}
+                    let color=if n==pos.row {ui.visuals().strong_text_color()}else{ui.visuals().weak_text_color()};
+                    ui.painter().text(egui::pos2(out.galley_pos.x-16.,y),egui::Align2::RIGHT_TOP,
+                        (n+1).to_string(),egui::FontId::monospace(14.),color);
+                }
+                if target.is_some(){
+                    let rect=out.galley.pos_from_cursor(caret).translate(out.galley_pos.to_vec2());
+                    ui.scroll_to_rect(rect,Some(egui::Align::Center));
+                }
+            });
+        });
     }
     fn dirty(&self) -> bool { self.draft != self.buffer.text }
 }
@@ -547,6 +663,7 @@ enum Reply {
     Open(Buffer),
     Save(Saved),
     SessionSaved,
+    Copy(Buffer),
     Restored(Session, Vec<Buffer>, usize),
     Created(PathBuf, bool),
     Search(String, SearchResult),
@@ -567,10 +684,19 @@ struct NativeApp {
     theme: String,
     discard: Option<Discard>,
     show_diff: bool,
+    show_files:bool,
+    show_code:bool,
+    code:super::DeskState,
+    reverse:bool,
+    copy_name:Option<String>,
+    started:std::time::Instant,
+    job_start:Option<std::time::Instant>,
+    elapsed:Option<std::time::Duration>,
     create_name: String,
     create_directory: bool,
     show_search: bool,
     project_query: String,
+    navigate:Option<(PathBuf,usize,String)>,
     insensitive: bool,
     search_result: Option<(String, SearchResult)>,
     smoke: bool,
@@ -586,8 +712,10 @@ impl NativeApp {
             tabs: Tabs::default(), pending: None, status: String::new(),
             uk: false, theme: "dark".into(),
             discard: None, show_diff: false,
+            show_files:true,show_code:ctx.content_rect().width()>=1200.,code:super::DeskState::default(),reverse:false,
+            copy_name:None,started:std::time::Instant::now(),job_start:None,elapsed:None,
             create_name: String::new(), create_directory: false, show_search: false,
-            project_query: String::new(), insensitive: false, search_result: None,
+            project_query: String::new(), navigate:None, insensitive: false, search_result: None,
             smoke, smoke_frames: 0, smoke_ok,
         };
         app.paint(ctx);
@@ -603,6 +731,24 @@ impl NativeApp {
     fn paint(&self, ctx: &egui::Context) {
         // Reuse the existing IDE palette; no second design system.
         super::DeskState { theme: self.theme.clone(), ..Default::default() }.paint_theme(ctx);
+        ctx.style_mut(|style| {
+            style.spacing.item_spacing=egui::vec2(7.,7.);
+            style.spacing.button_padding=egui::vec2(10.,6.);
+            style.spacing.interact_size.y=29.;
+            for key in [egui::TextStyle::Body,egui::TextStyle::Button] {
+                style.text_styles.get_mut(&key).unwrap().size=14.;
+            }
+            let v=&mut style.visuals;
+            if self.theme=="dark" {
+                v.override_text_color=None;
+                v.widgets.inactive.fg_stroke.color=egui::Color32::from_rgb(229,233,240);
+                v.panel_fill=egui::Color32::from_rgb(29,34,44);
+                v.extreme_bg_color=egui::Color32::from_rgb(37,43,54);
+                v.widgets.inactive.weak_bg_fill=egui::Color32::from_rgb(34,40,50);
+                v.widgets.noninteractive.bg_stroke.color=egui::Color32::from_rgb(51,61,75);
+                v.selection.bg_fill=egui::Color32::from_rgb(43,69,62);
+            }
+        });
     }
 
     fn dirty(&self) -> bool {
@@ -616,6 +762,7 @@ impl NativeApp {
         let workspace = self.workspace.clone();
         let ctx = ctx.clone();
         self.pending = Some(rx);
+        self.job_start=Some(std::time::Instant::now());
         self.status.clear();
         std::thread::spawn(move || {
             let _ = tx.send(job(workspace));
@@ -686,6 +833,7 @@ impl NativeApp {
             Err(TryRecvError::Disconnected) => Err(invalid("Workspace worker stopped")),
         };
         self.pending = None;
+        self.elapsed=self.job_start.take().map(|t|t.elapsed());
         match result {
             Ok(Reply::List(folder, listing)) => {
                 self.folder = folder;
@@ -693,6 +841,14 @@ impl NativeApp {
                 self.limited = listing.limited;
             }
             Ok(Reply::Open(buffer)) => self.tabs.insert(buffer),
+            Ok(Reply::Copy(buffer))=>{
+                let index=self.tabs.active;
+                self.tabs.items[index]=Tab::new(buffer);
+                self.copy_name=None;
+                self.search_result=None;
+                self.list(self.folder.clone(),ctx);
+                self.status=self.tr("Copy saved and verified","Копію збережено й перевірено").into();
+            }
             Ok(Reply::Save(saved)) => {
                 self.tabs.apply_saved(saved);
                 self.status = self.tr("Saved and verified", "Збережено й перевірено").into();
@@ -727,13 +883,30 @@ impl NativeApp {
 
     fn draw(&mut self, ctx: &egui::Context) {
         self.poll(ctx);
+        if self.pending.is_none(){
+            if let Some((path,line,q))=self.navigate.take(){
+                if let Some(tab)=self.tabs.current_mut().filter(|t|t.buffer.path==path){
+                    if !tab.line_target(line,Some(&q)){self.status=self.tr("Line unavailable","Рядок недоступний").into();}
+                }
+            }
+        }
         let uk = self.uk;
         let tr = |en: &'static str, ua: &'static str| if uk { ua } else { en };
         let busy = self.pending.is_some();
+        self.code.uk=uk;
+        if ctx.input(|i|i.viewport().close_requested()){
+            if let Some(copy)=self.code.snippet.as_mut(){
+                if copy.original!=copy.draft{
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    copy.confirm=true;
+                }
+            }
+        }
+        let changed_copy=self.code.snippet.as_ref().is_some_and(|t|t.original!=t.draft);
         let dirty = self.dirty();
         let active_dirty = self.tabs.current().is_some_and(Tab::dirty);
         let locked = busy || self.discard.is_some();
-        if ctx.input(|i| i.viewport().close_requested()) && (busy || dirty) {
+        if ctx.input(|i| i.viewport().close_requested()) && !changed_copy && (busy || dirty) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if !busy { self.discard = Some(Discard::Exit); }
         }
@@ -741,17 +914,53 @@ impl NativeApp {
         let mut refresh = false;
         let mut save_session = false;
         let mut restore_session = false;
-        egui::TopBottomPanel::top("native-workspace-header").show(ctx, |ui| {
+        use egui::{Color32,RichText};
+        let accent=if self.theme=="light"{Color32::from_rgb(180,83,43)}else{Color32::from_rgb(101,231,172)};
+        let canvas=match self.theme.as_str(){"light"=>Color32::from_rgb(251,250,247),"black"=>Color32::BLACK,_=>Color32::from_rgb(20,24,32)};
+        let project=self.workspace.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        egui::TopBottomPanel::top("native-workspace-header").frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(9)).show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                super::emblem(ui, 32., 1.);
-                ui.heading("BLACK CH·POK IDE");
+                let phase=(self.started.elapsed().as_secs_f32()/0.48).min(1.);
+                if phase<1.{ctx.request_repaint();}
+                super::emblem(ui,32.,phase);
+                ui.label(RichText::new("BLACK CH·POK").strong().size(18.));
+                ui.colored_label(accent,"IDE");
                 ui.separator();
-                ui.label(tr("Native workspace", "Нативний проєкт"));
+                ui.menu_button(tr("File","Файл"),|ui|{
+                    let before=(save,save_session,restore_session,self.copy_name.is_some(),self.discard.is_some());
+                save |= ui.add_enabled(active_dirty && !locked, egui::Button::new(tr("Save", "Зберегти"))).clicked();
+                if ui.add_enabled(active_dirty && !locked, egui::Button::new(tr("Discard changes", "Відкинути зміни"))).clicked() {
+                    self.discard = Some(Discard::Current);
+                }
+                if ui.add_enabled(!locked && self.tabs.current().is_some(),egui::Button::new(tr("Save as…","Зберегти як…"))).clicked(){
+                    self.copy_name=Some(String::new());
+                }
+                save_session = ui.add_enabled(!dirty && !locked, egui::Button::new(tr("Save session", "Зберегти сеанс"))).clicked();
+                restore_session = ui.add_enabled(!dirty && !locked, egui::Button::new(tr("Restore session", "Відновити сеанс"))).clicked();
+                    if before!=(save,save_session,restore_session,self.copy_name.is_some(),self.discard.is_some()){ui.close();}
+                });
+                if super::panel_icon(ui,1,tr("Files","Файли"),self.show_files,accent){self.show_files=!self.show_files;}
+                if super::panel_icon(ui,5,tr("Code cards","Блоки коду"),self.show_code,accent){self.show_code=!self.show_code;}
+                ui.menu_button(tr("Layout","Панелі"),|ui|{
+                    ui.checkbox(&mut self.show_files,tr("Files","Файли"));
+                    ui.checkbox(&mut self.show_code,tr("Code cards","Блоки коду"));
+                    ui.checkbox(&mut self.reverse,tr("Swap panel sides","Поміняти панелі місцями"));
+                    if ui.button(tr("Reset layout","Скинути розкладку")).clicked(){
+                        self.reverse=false;self.show_files=true;self.show_code=true;self.show_search=false;ui.close();
+                    }
+                });
+                ui.toggle_value(&mut self.show_search,tr("Project search","Пошук у проєкті"));
+                ui.toggle_value(&mut self.show_diff,tr("Changes","Зміни"));
+                if active_dirty {
+                    save |= ui.add_enabled(!locked,egui::Button::new(RichText::new(tr("Save","Зберегти")).color(Color32::BLACK)).fill(accent)).clicked();
+                }
+                if busy {ui.spinner();}
+                if ui.available_width()>300. {ui.allocate_space(egui::vec2(ui.available_width()-280.,1.));}
                 if super::language_button(ui, "en", "English", !uk).clicked() { self.uk = false; }
                 if super::language_button(ui, "uk", "Українська", uk).clicked() { self.uk = true; }
                 let old = self.theme.clone();
                 egui::ComboBox::from_id_salt("native-workspace-theme")
-                    .selected_text(&self.theme).show_ui(ui, |ui| {
+                    .selected_text(match self.theme.as_str(){"black"=>tr("Black","Чорна"),"light"=>tr("Light","Світла"),_=>tr("Dark","Темна")}).show_ui(ui, |ui| {
                         for (key, label) in [("dark",tr("Dark","Темна")),
                                              ("light",tr("Light","Світла")),
                                              ("black",tr("Black","Чорна"))] {
@@ -759,20 +968,12 @@ impl NativeApp {
                         }
                     });
                 if old != self.theme { self.paint(ctx); }
-                save |= ui.add_enabled(active_dirty && !locked, egui::Button::new(tr("Save", "Зберегти"))).clicked();
-                if ui.add_enabled(active_dirty && !locked, egui::Button::new(tr("Discard changes", "Відкинути зміни"))).clicked() {
-                    self.discard = Some(Discard::Current);
-                }
-                save_session = ui.add_enabled(!dirty && !locked, egui::Button::new(tr("Save session", "Зберегти сеанс"))).clicked();
-                restore_session = ui.add_enabled(!dirty && !locked, egui::Button::new(tr("Restore session", "Відновити сеанс"))).clicked();
-                ui.toggle_value(&mut self.show_diff, tr("Changes", "Зміни"));
-                ui.toggle_value(&mut self.show_search, tr("Project search", "Пошук у проєкті"));
-                if busy { ui.spinner(); }
-                ui.weak(tr("Local Rust · no Python", "Локальний Rust · без Python"));
             });
         });
         egui::TopBottomPanel::bottom("native-workspace-status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
+                if let Some(timer)=self.job_start{ui.label(format!("{:.1} s",timer.elapsed().as_secs_f32()));}
+                else if let Some(t)=self.elapsed{ui.weak(format!("{} {:.2} ms",tr("Last I/O","Остання операція"),t.as_secs_f64()*1000.));}
                 ui.label(&self.status);
                 if let Some(path) = self.tabs.current().and_then(|t| t.backup.as_ref()) {
                     ui.weak(format!("{}: {}", tr("Backup", "Резервна копія"), path.display()));
@@ -784,17 +985,20 @@ impl NativeApp {
         let mut file = None;
         let mut create = false;
         let mut search = false;
-        egui::SidePanel::left("native-workspace-tree").resizable(true).default_width(300.).show(ctx, |ui| {
-            ui.heading(tr("Files", "Файли"));
-            ui.label(self.workspace.root.display().to_string());
-            ui.label(self.folder.display().to_string());
+        let tree=if self.reverse{egui::SidePanel::right("native-workspace-tree")}else{egui::SidePanel::left("native-workspace-tree")};
+        tree.resizable(true).default_width(260.).max_width(ctx.content_rect().width()*0.43).show_animated(ctx,self.show_files, |ui| {
+            ui.add_space(10.);
+            ui.colored_label(accent,RichText::new(tr("EXPLORER","ПРОВІДНИК")).strong().size(12.));
+            ui.add(egui::Label::new(RichText::new(&project).strong().size(16.)).truncate()).on_hover_text(self.workspace.root.display().to_string());
+            if !self.folder.as_os_str().is_empty(){ui.label(self.folder.display().to_string());}
             ui.horizontal(|ui| {
-                if ui.add_enabled(!locked && !self.folder.as_os_str().is_empty(), egui::Button::new("↑")).clicked() {
+                if ui.add_enabled(!locked && !self.folder.as_os_str().is_empty(), egui::Button::new("..")).clicked() {
                     folder = Some(self.folder.parent().unwrap_or(Path::new("")).to_owned());
                 }
                 refresh = ui.add_enabled(!locked, egui::Button::new(tr("Refresh","Оновити"))).clicked();
             });
             ui.separator();
+            ui.collapsing(tr("New file or folder","Новий файл або папка"),|ui|{
             ui.add_enabled(!locked, egui::TextEdit::singleline(&mut self.create_name)
                 .hint_text(tr("New name", "Нова назва")).char_limit(240));
             ui.horizontal(|ui| {
@@ -802,20 +1006,26 @@ impl NativeApp {
                 create = ui.add_enabled(!locked && !self.create_name.is_empty(),
                     egui::Button::new(tr("Create", "Створити"))).clicked();
             });
+            });
+            ui.separator();
             if self.limited { ui.weak(tr("Listing limited to 512 entries", "Список обмежено 512 записами")); }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for entry in &self.entries {
                     let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
-                    let label = format!("{} {name}", if entry.directory { "▸" } else { "  " });
-                    if ui.add_enabled(!locked, egui::Button::new(label)).clicked() {
+                    let selected=self.tabs.current().is_some_and(|t|t.buffer.path==entry.path);
+                    let ext=entry.path.extension().and_then(|e|e.to_str()).unwrap_or("");
+                    let tint=if entry.directory{accent}else{match ext{"rs"=>Color32::from_rgb(235,141,96),"py"=>Color32::from_rgb(102,174,246),_=>ui.visuals().text_color()}};
+                    let label=format!("{}  {name}",if entry.directory{">"}else{match ext{"rs"=>"RS","py"=>"Py","md"=>"M","json"=>"{}",_=>"·"}});
+                    if ui.add_enabled(!locked,egui::Button::new(RichText::new(label).color(tint)).frame(selected).selected(selected).truncate()).on_hover_text(&*name).clicked(){
                         if entry.directory { folder = Some(entry.path.clone()); }
                         else { file = Some(entry.path.clone()); }
                     }
                 }
             });
         });
-        if self.show_search {
-            egui::SidePanel::right("native-project-search").resizable(true).default_width(340.).show(ctx, |ui| {
+        {
+            let search_side=if self.reverse{egui::SidePanel::left("native-project-search")}else{egui::SidePanel::right("native-project-search")};
+            search_side.resizable(true).default_width(330.).max_width((ctx.available_rect().width()*0.48).max(140.)).show_animated(ctx,self.show_search, |ui| {
                 ui.heading(tr("Project search", "Пошук у проєкті"));
                 ui.add_enabled(!locked, egui::TextEdit::singleline(&mut self.project_query)
                     .hint_text(tr("Literal text", "Точний текст")).char_limit(256));
@@ -835,7 +1045,7 @@ impl NativeApp {
                     egui::ScrollArea::vertical().id_salt("native-project-results").show(ui, |ui| {
                         for hit in &result.hits {
                             if ui.add_enabled(!locked, egui::Button::new(format!("{}:{}", hit.path.display(), hit.line))).clicked() {
-                                file = Some(hit.path.clone());
+                                file = Some(hit.path.clone()); self.navigate=Some((hit.path.clone(),hit.line,query.clone())); ctx.request_repaint();
                             }
                             ui.label(&hit.preview);
                             ui.separator();
@@ -844,9 +1054,51 @@ impl NativeApp {
                 }
             });
         }
+        {
+            let dock=if self.reverse{egui::SidePanel::left("native-cards")}else{egui::SidePanel::right("native-cards")};
+            dock.resizable(true).default_width(362.).max_width((ctx.available_rect().width()*0.44).max(96.)).show_animated(ctx,self.show_code,|ui|{
+                ui.add_space(10.);
+                ui.horizontal(|ui|{
+                    ui.colored_label(accent,RichText::new(tr("CODE CARDS","БЛОКИ КОДУ")).strong().size(12.));
+                    if ui.small_button("×").clicked(){self.show_code=false;}
+                });
+                ui.separator();
+                if let Some(tab)=self.tabs.current(){
+                    let lang=tab.buffer.path.extension().unwrap_or_default().to_string_lossy();
+                    if self.code.chat.first().and_then(|c|c.blocks.first()).is_none_or(|b|b.body!=tab.draft || b.language!=lang){
+                        self.code.chat=vec![super::ChatCard{role:0,blocks:vec![super::ChatBlock{code:true,language:lang.into_owned(),body:tab.draft.clone()}]}];
+                    }
+                    ui.label(tab.buffer.path.display().to_string());
+                    super::transcript(ui,&mut self.code,ui.visuals().text_color(),ui.visuals().text_color());
+                }else{
+                    ui.add_space(12.);
+                    ui.strong(tr("Code preview","Перегляд коду"));
+                    ui.label(tr("Open a file to copy code or edit a separate copy.","Відкрийте файл, щоб скопіювати код або редагувати окрему копію."));
+                    ui.separator();
+                    for (key,label) in [("Ctrl+F",tr("Find and replace","Знайти й замінити")),("Ctrl+G",tr("Go to line","Перейти до рядка")),("Ctrl+S",tr("Save","Зберегти"))]{
+                        ui.horizontal(|ui|{ui.colored_label(accent,if cfg!(target_os="macos"){key.replace("Ctrl","Cmd")}else{key.into()});ui.label(label);});
+                    }
+                }
+            });
+        }
+        super::snippet_window(ctx,&mut self.code,ctx.style().visuals.text_color());
+        let mut do_copy=false;
+        let mut cancel_copy=false;
+        if let Some(name)=self.copy_name.as_mut(){
+            egui::Window::new(tr("Save as…","Зберегти як…")).collapsible(false).show(ctx,|ui|{
+                if let Some(t)=self.tabs.current(){ui.strong(t.buffer.path.display().to_string());}
+                ui.label(self.workspace.root.join(&self.folder).display().to_string());
+                ui.text_edit_singleline(name);
+                ui.label(tr("Creates a new file here. The original stays on disk.","Створює тут новий файл. Оригінал залишається на диску."));
+                do_copy=ui.add_enabled(!locked && !name.is_empty(),egui::Button::new(tr("Create copy","Створити копію"))).clicked();
+                cancel_copy=ui.button(tr("Cancel","Скасувати")).clicked();
+            });
+        }
+        if cancel_copy{self.copy_name=None;}
         let mut select = None;
         let mut close = None;
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(canvas).inner_margin(14)).show(ctx, |ui| {
+            if !self.tabs.items.is_empty(){
             egui::ScrollArea::horizontal().id_salt("native-tabs").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (i, tab) in self.tabs.items.iter().enumerate() {
@@ -860,26 +1112,61 @@ impl NativeApp {
                 });
             });
             ui.separator();
+            }
             let show_diff = self.show_diff;
             if let Some(tab) = self.tabs.current_mut() {
-                ui.heading(tab.buffer.path.display().to_string());
+                ui.horizontal_wrapped(|ui|{
+                    ui.strong(tab.buffer.path.display().to_string());
+                    ui.monospace(format!("{} {}  {} {}",tr("Ln","Ряд."),tab.cursor.0,tr("Col","Ст."),tab.cursor.1));
+                    if ui.add_enabled(!locked,egui::Button::new(tr("Undo","Скасувати"))).clicked(){tab.history(ctx,false);}
+                    if ui.add_enabled(!locked,egui::Button::new(tr("Redo","Повторити"))).clicked(){tab.history(ctx,true);}
+                    let go=ui.add(egui::TextEdit::singleline(&mut tab.go).desired_width(58.).char_limit(7).hint_text(tr("Line","Рядок")));
+                    if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::G)){go.request_focus();}
+                    if ui.button(tr("Go","Перейти")).clicked() || (go.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter))){
+                        if !tab.line_target(tab.go.parse().unwrap_or(0),None){self.status=tr("Line unavailable","Рядок недоступний").into();}
+                    }
+                });
                 ui.horizontal(|ui| {
                     ui.label(tr("Find in file", "Пошук у файлі"));
-                    ui.add(egui::TextEdit::singleline(&mut tab.query).char_limit(256));
+                    let find=ui.add(egui::TextEdit::singleline(&mut tab.query).char_limit(256).desired_width(175.));
+                    if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::F)){find.request_focus();}
                     ui.weak(format!("{} B", tab.draft.len()));
                 });
                 if !tab.query.is_empty() {
+                    ui.horizontal_wrapped(|ui|{
+                        ui.label("Point Edit");
+                        ui.add(egui::TextEdit::singleline(&mut tab.replacement).char_limit(4096).desired_width(175.).hint_text(tr("Replacement","Заміна")));
+                        for (all,label) in [(false,tr("Replace unique","Замінити єдиний збіг")),(true,tr("Replace all","Замінити всі"))]{
+                            if ui.add_enabled(!locked,egui::Button::new(label)).clicked(){
+                                let id=tab.editor_id();
+                                let mut state=egui::TextEdit::load_state(ctx,id).unwrap_or_default();
+                                let mut undo=state.undoer();
+                                undo.add_undo(&(state.cursor.char_range().unwrap_or_default(),tab.draft.clone()));
+                                match tab.replace_exact(all){
+                                    Ok(count)=>{
+                                        state.set_undoer(undo);
+                                        state.store(ctx,id);
+                                        self.show_diff=true;
+                                        self.status=format!("Point Edit · {} {count}",tr("Replacements:","Замін:"));
+                                    }
+                                    Err(_)=>self.status=tr("Refused. Check exact match, ambiguity and size limits.","Відхилено. Перевірте збіги, неоднозначність і розмір.").into()
+                                }
+                            }
+                        }
+                    });
+                    let mut jump=None;
                     egui::ScrollArea::vertical().id_salt("native-find").max_height(120.).show(ui, |ui| {
                         let mut count = 0;
                         for (i, line) in tab.draft.lines().enumerate() {
                             if line.contains(&tab.query) {
                                 count += 1;
                                 if count > MAX_MATCHES { ui.weak(tr("More matches", "Є інші збіги")); break; }
-                                ui.monospace(format!("{}: {}", i+1, line.chars().take(180).collect::<String>()));
+                                if ui.selectable_label(false,format!("{}: {}", i+1, line.chars().take(180).collect::<String>())).clicked(){jump=Some(i+1);}
                             }
                         }
                         if count == 0 { ui.weak(tr("No matches", "Немає збігів")); }
                     });
+                    if let Some(n)=jump{tab.line_target(n,Some(&tab.query.clone()));}
                 }
                 if show_diff && tab.dirty() {
                     let (line, removed, added) = changed_range(&tab.buffer.text, &tab.draft);
@@ -895,25 +1182,39 @@ impl NativeApp {
                         if removed.len() > 100 || added.len() > 100 { ui.weak(tr("Preview truncated", "Перегляд скорочено")); }
                     });
                 }
-                egui::ScrollArea::both().id_salt(("native-editor", tab.id)).show(ui, |ui| {
-                    ui.add_enabled(!locked, egui::TextEdit::multiline(&mut tab.draft)
-                        .code_editor().id_salt(tab.id).char_limit(MAX_FILE).desired_width(f32::INFINITY)
-                        .desired_rows(26).layouter(&mut super::highlight));
-                });
+                tab.edit_ui(ui,locked);
             } else {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(60.);
-                    super::emblem(ui, 72., 1.);
-                    ui.heading(tr("Open a text file", "Відкрийте текстовий файл"));
-                    ui.label(tr("UTF-8 · 512 KiB · revision-checked save",
-                                "UTF-8 · 512 КіБ · збереження з перевіркою ревізії"));
-                    ui.weak(tr("Agent and network features remain in the existing IDE.",
-                               "Агент і мережеві функції залишаються в наявній IDE."));
+                    ui.add_space((ui.available_height()*0.38-115.).max(10.));
+                    super::emblem(ui,98.,1.);
+                    ui.add_space(12.);
+                    ui.label(RichText::new("BLACK CH·POK").size(32.).strong());
+                    ui.colored_label(accent,RichText::new(&project).size(17.));
+                    ui.add_space(20.);
+                    for entry in self.entries.iter().filter(|e|!e.directory).take(4){
+                        let name=entry.path.file_name().unwrap_or_default().to_string_lossy();
+                        if ui.add_enabled(!locked,egui::Button::new(format!("  </>     {name}")).truncate().min_size(egui::vec2(ui.available_width().min(340.),37.))).clicked(){file=Some(entry.path.clone());}
+                    }
+                    ui.add_space(12.);
+                    if ui.link(tr("Browse project files","Переглянути файли проєкту")).clicked(){self.show_files=true;}
+                    if ui.link(tr("Search project","Пошук у проєкті")).clicked(){self.show_search=true;}
                 });
             }
         });
-        if !locked && self.discard.is_none() {
-            if save { self.save(ctx); }
+        if !locked && self.discard.is_none() && (self.copy_name.is_none() || do_copy) {
+            if do_copy{
+                if let (Some(tab),Some(name))=(self.tabs.current(),self.copy_name.clone()){
+                    let folder=self.folder.clone();
+                    let draft=tab.draft.clone();
+                    let bom=tab.buffer.bom;
+                    if self.tabs.items.iter().any(|t|t.buffer.path==folder.join(&name)){
+                        self.status=tr("Destination already open","Цільовий файл уже відкрито").into();
+                    }else{
+                        self.start(ctx,move|w|Ok(Reply::Copy(w.save_as(&folder,&name,&draft,bom)?)));
+                    }
+                }
+            }
+            else if save { self.save(ctx); }
             else if save_session { self.save_session(ctx); }
             else if restore_session { self.restore_session(ctx); }
             else if create { self.create_entry(ctx); }
@@ -990,6 +1291,22 @@ pub fn run(root: PathBuf, smoke: bool) -> Result<(), Box<dyn std::error::Error>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_editor_unicode_and_exclusive_copy(){
+        let f=Fixture::new();
+        let w=Workspace::new(&f.0).unwrap();
+        let original="їжак\nlet x = 42;\n42";
+        let mut t=Tab::new(w.save_as(Path::new(""),"original.rs",original,true).unwrap());
+        assert!(t.line_target(2,Some("42")));
+        assert_eq!(t.jump,Some((13,15)));
+        t.query="42".into(); t.replacement="7".into();
+        assert!(t.replace_exact(false).is_err());
+        assert_eq!(t.replace_exact(true),Ok(2));
+        assert!(w.save_as(Path::new(""),"original.rs",&t.draft,false).is_err());
+        assert_eq!(w.open(Path::new("original.rs")).unwrap().text,original);
+        assert_eq!(w.save_as(Path::new(""),"copy.rs",&t.draft,true).unwrap().text,"їжак\nlet x = 7;\n7");
+    }
 
     struct Fixture(PathBuf);
     impl Fixture {

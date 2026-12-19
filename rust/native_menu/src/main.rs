@@ -1495,51 +1495,7 @@ impl Desktop {
                 s.sent = layout;
             }
         }
-        if let Some(snippet) = s.snippet.as_mut() {
-            let mut close = false;
-            egui::Window::new(tr("Edit code copy", "Редагування копії коду"))
-                .default_size([620., 400.])
-                .resizable(true)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(violet, &snippet.language);
-                        if code_action(ui, false, uk, &mut s.copied) {
-                            ui.ctx().copy_text(snippet.draft.clone());
-                        }
-                        if ui.button(tr("Reset", "Скинути")).clicked() {
-                            snippet.draft.clone_from(&snippet.original);
-                        }
-                        if ui.button(tr("Close", "Закрити")).clicked() {
-                            snippet.confirm = snippet.draft != snippet.original;
-                            close = !snippet.confirm;
-                        }
-                    });
-                    if snippet.confirm {
-                        ui.horizontal(|ui| {
-                            if ui.button(tr("Discard edits", "Відкинути правки")).clicked()
-                            {
-                                close = true;
-                            }
-                            if ui.button(tr("Keep editing", "Продовжити")).clicked() {
-                                snippet.confirm = false;
-                            }
-                        });
-                    }
-                    egui::ScrollArea::both().show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut snippet.draft)
-                                .code_editor()
-                                .id_salt(snippet.id)
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(18)
-                                .layouter(&mut highlight),
-                        );
-                    });
-                });
-            if close {
-                s.snippet = None;
-            }
-        }
+        snippet_window(ctx,s,violet);
         if s.palette {
             egui::Window::new(tr("Commands  /  Ctrl+P", "Команди  /  Ctrl+P"))
                 .open(&mut s.palette)
@@ -1781,6 +1737,56 @@ fn quick_action(ui: &mut egui::Ui, label: &str, key: &str, icon: u8, color: egui
         );
     }
     response.clicked()
+}
+
+fn snippet_window(ctx:&egui::Context,s:&mut DeskState,violet:egui::Color32){
+    let uk=s.uk;
+    let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+        if let Some(snippet) = s.snippet.as_mut() {
+            let mut close = false;
+            egui::Window::new(tr("Edit code copy", "Редагування копії коду"))
+                .default_size([620., 400.])
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(violet, &snippet.language);
+                        if code_action(ui, false, uk, &mut s.copied) {
+                            ui.ctx().copy_text(snippet.draft.clone());
+                        }
+                        if ui.button(tr("Reset", "Скинути")).clicked() {
+                            snippet.draft.clone_from(&snippet.original);
+                        }
+                        if ui.button(tr("Close", "Закрити")).clicked() {
+                            snippet.confirm = snippet.draft != snippet.original;
+                            close = !snippet.confirm;
+                        }
+                    });
+                    if snippet.confirm {
+                        ui.horizontal(|ui| {
+                            if ui.button(tr("Discard edits", "Відкинути правки")).clicked()
+                            {
+                                close = true;
+                            }
+                            if ui.button(tr("Keep editing", "Продовжити")).clicked() {
+                                snippet.confirm = false;
+                            }
+                        });
+                    }
+                    egui::ScrollArea::both().show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut snippet.draft)
+                                .code_editor()
+                                .id_salt(snippet.id)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(18)
+                                .layouter(&mut highlight),
+                        );
+                    });
+                });
+            if close {
+                s.snippet = None;
+            }
+        }
 }
 
 struct ChatCard {
