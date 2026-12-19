@@ -26,11 +26,11 @@ fn positive<T:std::str::FromStr+PartialOrd+Default>(s:&str)->io::Result<T>{
     s.parse::<T>().ok().filter(|n|*n>T::default()).ok_or_else(||invalid("Positive numeric value required"))
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Mode{Inventory,Local,Compile,Repair,Pipeline,Probe,Watch}
+enum Mode{Inventory,Local,Compile,Repair,Pipeline,Probe,Watch,Knowledge}
 impl Mode{
     fn flag(self)->&'static str{match self{Self::Inventory=>"--inventory",Self::Local=>"--local-pass",
-        Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Pipeline=>"--pipeline-pass",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool"}}
-    fn discovery(self)->bool{matches!(self,Self::Probe|Self::Watch)}
+        Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Pipeline=>"--pipeline-pass",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool",Self::Knowledge=>"--knowledge-once"}}
+    fn discovery(self)->bool{matches!(self,Self::Probe|Self::Watch|Self::Knowledge)}
     fn marker(self)->Option<&'static str>{if self.discovery(){Some("STOP-DISCOVERY")}else if self==Self::Inventory{None}else{Some("STOP-MIGRATION")}}
     fn title(self,uk:bool)->&'static str{match (self,uk){
         (Self::Inventory,false)=>"Inventory",(Self::Inventory,true)=>"Інвентаризація",
@@ -40,6 +40,7 @@ impl Mode{
         (Self::Pipeline,false)=>"Migration pipeline",(Self::Pipeline,true)=>"Конвеєр міграції",
         (Self::Probe,false)=>"Discovery once",(Self::Probe,true)=>"Перевірити Discovery",
         (Self::Watch,false)=>"Discovery continuous",(Self::Watch,true)=>"Безперервний Discovery",
+        (Self::Knowledge,false)=>"Knowledge exercise",(Self::Knowledge,true)=>"Перевірка знань ШІ",
     }}
 }
 fn binary_name()->&'static str{if cfg!(windows){"blackchpok-migration.exe"}else{"blackchpok-migration"}}
@@ -94,9 +95,9 @@ impl Snapshot{
         if !stderr&&!truncated{
             if let Some(n)=text.strip_prefix("Eligible Python source files: ").and_then(|v|v.parse().ok()){self.inventory=Some(n);}
             if text.starts_with("LOCAL_DRAFT\t")||text.starts_with("PIPELINE\tDrafted\t"){self.drafts=self.drafts.saturating_add(1);}
-            if text.starts_with("DISCOVERY\tVerified {"){self.replies=self.replies.saturating_add(1);}
+            if text.starts_with("DISCOVERY\tVerified {")||text.starts_with("KNOWLEDGE\tVerified {"){self.replies=self.replies.saturating_add(1);}
             if text.starts_with("METADATA\t")||text.starts_with("REPAIR_METADATA\t")||text.starts_with("PIPELINE\tMetadataReady\t"){self.compiler=self.compiler.saturating_add(1);}
-            if text.starts_with("PIPELINE\tFailed\t")||text.starts_with("LOCAL_FAILED\t")||text.starts_with("REPAIR_FAILED\t")||text.starts_with("DISCOVERY\tFailed {")||text.starts_with("STORAGE_FAULT\t"){self.failures=self.failures.saturating_add(1);}
+            if text.starts_with("PIPELINE\tFailed\t")||text.starts_with("LOCAL_FAILED\t")||text.starts_with("REPAIR_FAILED\t")||text.starts_with("KNOWLEDGE\tFailed {")||text.starts_with("DISCOVERY\tFailed {")||text.starts_with("STORAGE_FAULT\t"){self.failures=self.failures.saturating_add(1);}
         }
         if truncated{text.push_str(" … [truncated]");}if stderr{text.insert_str(0,"[stderr] ");}
         self.lines=self.lines.saturating_add(1);if self.rows.len()>=ROWS{self.rows.pop_front();}self.rows.push_back(text);
@@ -201,7 +202,7 @@ impl Panel{
                 ui.small(tr("Existing model and Guardian environment is inherited. No keys entered here.","Використовується наявне середовище моделі та Guardian. Ключі тут не вводяться."));
             });
             ui.horizontal_wrapped(|ui|{
-                for mode in [Mode::Inventory,Mode::Pipeline,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch]{
+                for mode in [Mode::Inventory,Mode::Pipeline,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge]{
                     if ui.add_enabled(allow_start&&self.config.approved&&!self.lane_running(mode),egui::Button::new(mode.title(uk))).clicked(){start=Some(mode);}
                 }
             });

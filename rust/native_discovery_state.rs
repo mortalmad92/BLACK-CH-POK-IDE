@@ -4,7 +4,7 @@
 //! Store only canonical endpoint, counters and typed failures; no raw replies,
 //! credentials, IP addresses, project data or model prompts.
 #![forbid(unsafe_code)]
-use crate::{native_discovery::{Route,Transport,Event,Summary,Failure,route_audit_until},
+use crate::{native_discovery::{Route,Transport,Event,Summary,Failure,route_audit_kind,ProbeKind},
     native_migration::Endpoint,native_durable::{publish_replace,sync_directory},
     native_queue::{WriterLease,plain_file,checksum}};
 use std::{fs::{self,File,OpenOptions},io::{self,Read,Write},path::{Path,PathBuf},
@@ -144,7 +144,7 @@ pub fn acknowledge(profile:&Path,e:&Endpoint)->io::Result<History>{
     r.save()?;Ok(r.history)
 }
 fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:&impl Transport,
-             emit:&(impl Fn(WatchEvent)+Sync),stop:&(impl Fn()->bool+Sync))->io::Result<()>{
+             emit:&(impl Fn(WatchEvent)+Sync),stop:&(impl Fn()->bool+Sync),kind:ProbeKind)->io::Result<()>{
     emit(WatchEvent::History(record.history.clone()));
     if record.history.in_flight {
         emit(WatchEvent::ReviewRequired{endpoint:record.history.endpoint.clone(),hold:Hold::Interrupted});
@@ -162,7 +162,7 @@ fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:
             thread::sleep(Duration::from_millis((record.history.next_due_ms-now).min(200)));continue;
         }
         record.history.in_flight=true;record.save()?;
-        let summary=match route_audit_until(route,transport,&|e|emit(WatchEvent::Probe(e)),stop){
+        let summary=match route_audit_kind(route,transport,&|e|emit(WatchEvent::Probe(e)),stop,kind){
             Ok(s)=>s,
             Err(_)=>{
                 record.history.hold=Some(Hold::Worker);
@@ -184,6 +184,13 @@ fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:
 /// sweep barrier. Stop is cooperative (already-started transport must return).
 pub fn watch(profile:&Path,routes:&[Route],refresh_ms:u64,once:bool,transport:&impl Transport,
              emit:impl Fn(WatchEvent)+Sync,stop:impl Fn()->bool+Sync)->io::Result<Vec<History>>{
+    watch_kind(profile,routes,refresh_ms,once,transport,emit,stop,ProbeKind::Health)
+}
+/// Knowledge exercise uses the SAME durable quota fences and writer lease.
+/// Historical counters include both kinds of synthetic response, never
+/// actual translation or persistent admission.
+pub fn watch_kind(profile:&Path,routes:&[Route],refresh_ms:u64,once:bool,transport:&impl Transport,
+             emit:impl Fn(WatchEvent)+Sync,stop:impl Fn()->bool+Sync,kind:ProbeKind)->io::Result<Vec<History>>{
     if routes.is_empty()||refresh_ms==0{return Err(invalid());}
     let p=root(profile)?;let _lock=WriterLease::acquire_named(&p,LOCK)?;
     let mut hosts=BTreeSet::new();
@@ -200,7 +207,7 @@ pub fn watch(profile:&Path,routes:&[Route],refresh_ms:u64,once:bool,transport:&i
         for (route,mut record) in routes.iter().zip(records){
             let sink=&emit;let cancel=&stop;
             match thread::Builder::new().spawn_scoped(scope,move||{
-                match run_route(&mut record,route,refresh_ms,once,transport,sink,cancel){
+                match run_route(&mut record,route,refresh_ms,once,transport,sink,cancel,kind){
                     Ok(())=>Ok(record.history),
                     Err(e)=>{sink(WatchEvent::StorageFault{endpoint:record.history.endpoint.clone()});Err(e)}
                 }

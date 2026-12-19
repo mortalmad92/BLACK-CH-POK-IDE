@@ -33,6 +33,8 @@ pub mod native_migration_drafts;
 pub mod native_migration_compiler;
 #[path = "native_migration_pipeline.rs"]
 pub mod native_migration_pipeline;
+#[path = "native_migration_knowledge.rs"]
+pub mod native_migration_knowledge;
 #[path = "native_durable.rs"]
 mod native_durable;
 #[cfg(feature = "local-formulas")]

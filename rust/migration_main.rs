@@ -147,8 +147,9 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
 
 fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_discovery,native_discovery_state::{self,WatchEvent}};
-    let once=args[0]=="--watch-once";
-    if args.len()!=5{return Err("Usage: --watch-pool|--watch-once <trusted absolute curl> <approved routes.tsv> <existing private profile> <refresh seconds>".into());}
+    let knowledge=args[0]=="--knowledge-once";
+    let once=args[0]=="--watch-once"||knowledge;
+    if args.len()!=5{return Err("Usage: --watch-pool|--watch-once|--knowledge-once <trusted absolute curl> <approved routes.tsv> <existing private profile> <refresh seconds>".into());}
     let curl=Path::new(&args[1]);
     if !curl.is_absolute()||!curl.is_file(){return Err("Explicit trusted absolute curl executable required".into());}
     let mut raw=Vec::new();
@@ -160,14 +161,16 @@ fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
         .filter(|&n|n>0).ok_or("Positive provider-authorized refresh interval required")?;
     let stop_path=profile.join("STOP-DISCOVERY");
     let stop=||match std::fs::symlink_metadata(&stop_path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,_=>true};
-    let histories=native_discovery_state::watch(&profile,&routes,refresh,once,&Curl(curl),|e|{
+    let kind=if knowledge{native_discovery::ProbeKind::Knowledge}else{native_discovery::ProbeKind::Health};
+    if knowledge{println!("KNOWLEDGE_VERSION\t{}",blackchpok_point_edit::native_migration_knowledge::VERSION);}
+    let histories=native_discovery_state::watch_kind(&profile,&routes,refresh,once,&Curl(curl),|e|{
         match e{
-            WatchEvent::Probe(event)=>println!("DISCOVERY\t{event:?}"),
+            WatchEvent::Probe(event)=>println!("{}\t{event:?}",if knowledge{"KNOWLEDGE"}else{"DISCOVERY"}),
             WatchEvent::History(h)=>println!("HISTORY\t{h:?}"),
             WatchEvent::ReviewRequired{endpoint,hold}=>println!("REVIEW_REQUIRED\t{endpoint}\t{hold:?}"),
             WatchEvent::StorageFault{endpoint}=>eprintln!("STORAGE_FAULT\t{endpoint}"),
         }
-    },stop).map_err(|e|format!("Discovery watch incomplete: {e}"))?;
+    },stop,kind).map_err(|e|format!("Discovery watch incomplete: {e}"))?;
     println!("Discovery ended: {} historical endpoint records; no source-sharing permission",histories.len());
     Ok(())
 }
@@ -457,7 +460,8 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-pass"){return local_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-draft"){return local_draft(&args);}
-    if args.first().is_some_and(|a|a=="--watch-pool"||a=="--watch-once"){return watch_pool(&args);}
+    if args.len()==1&&args[0]=="--migration-knowledge"{print!("{}",blackchpok_point_edit::native_migration_knowledge::handbook());return Ok(());}
+    if args.first().is_some_and(|a|a=="--watch-pool"||a=="--watch-once"||a=="--knowledge-once"){return watch_pool(&args);}
     if args.first().is_some_and(|a|a=="--discovery-history"||a=="--acknowledge-discovery"){return history_command(&args);}
     if args.first().is_some_and(|a|a=="--probe-pool"){return probe_pool(&args);}
     if args.first().is_some_and(|a|a=="--catalog"||a=="--probe-model"){return diagnostic(&args);}

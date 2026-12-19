@@ -5,7 +5,7 @@
 //! endpoint for the remainder of this audit, not other providers.
 #![forbid(unsafe_code)]
 use crate::native_migration::{Endpoint,CatalogRule,Pool,ModelKey,Lane,Admission,
-    catalog_models,synthetic_probe_payload,verify_synthetic_reply};
+    catalog_models,synthetic_probe_payload,verify_synthetic_reply,knowledge_probe_payload,verify_knowledge_reply};
 use std::{collections::{BTreeSet,VecDeque},sync::{Mutex,Condvar},thread,time::{Instant,Duration}};
 
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -95,8 +95,14 @@ fn millis(start:Instant)->u64{
 fn route_audit(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync))->Result<Summary,AuditError>{
     route_audit_until(route,transport,emit,&||false)
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ProbeKind{Health,Knowledge}
 pub(crate) fn route_audit_until(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync),
     stop:&(impl Fn()->bool+Sync))->Result<Summary,AuditError>{
+    route_audit_kind(route,transport,emit,stop,ProbeKind::Health)
+}
+pub(crate) fn route_audit_kind(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync),
+    stop:&(impl Fn()->bool+Sync),kind:ProbeKind)->Result<Summary,AuditError>{
     let endpoint=route.endpoint.url();
     let mut summary=Summary{endpoint:endpoint.clone(),eligible:0,attempted:0,verified:0,available:0,rejected:0,held:0,fenced:None};
     if stop(){emit(Event::Finished(summary.clone()));return Ok(summary);}
@@ -143,9 +149,11 @@ pub(crate) fn route_audit_until(route:&Route,transport:&impl Transport,emit:&(im
                 }
             };
             let began=Instant::now();
-            let result=synthetic_probe_payload(&key.model).map_err(|_|Failure::Rejected)
+            let payload=match kind{ProbeKind::Health=>synthetic_probe_payload(&key.model),ProbeKind::Knowledge=>knowledge_probe_payload(&key.model)};
+            let result=payload.map_err(|_|Failure::Rejected)
                 .and_then(|body|transport.probe(&route.endpoint,&body))
-                .and_then(|raw|verify_synthetic_reply(&raw,&key.model).map_err(|_|Failure::Rejected));
+                .and_then(|raw|match kind{ProbeKind::Health=>verify_synthetic_reply(&raw,&key.model),
+                    ProbeKind::Knowledge=>verify_knowledge_reply(&raw,&key.model)}.map_err(|_|Failure::Rejected));
             let elapsed=millis(began);
             let mut s=state.lock().map_err(|_|AuditError::Worker)?;
             // A simultaneous late success is still a real response, but it
@@ -303,4 +311,21 @@ mod tests{
             assert_eq!(h.join().unwrap().unwrap().iter().map(|s|s.verified).sum::<usize>(),4);
         });
     }
+    #[test]
+    fn knowledge_exercise_uses_all_models_and_does_not_accept_health_marker(){
+        struct KnowledgeFixture;
+        impl Transport for KnowledgeFixture{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(br#"{"data":[{"id":"good"},{"id":"marker"}]}"#.to_vec())}
+            fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                assert!(body.contains("python-rust-v1")&&body.contains("Synthetic exercise"));
+                let model=body.split('"').nth(3).unwrap();
+                let answer=if model=="good"{"BC_RUST_B"}else{"CHPOK_OK"};
+                Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":"{answer}"}}}}]}}"#).into_bytes())
+            }
+        }
+        let r=routes();
+        let out=route_audit_kind(&r[0],&KnowledgeFixture,&|_|{},&||false,ProbeKind::Knowledge).unwrap();
+        assert_eq!((out.attempted,out.verified,out.rejected),(2,1,1));
+    }
+
 }

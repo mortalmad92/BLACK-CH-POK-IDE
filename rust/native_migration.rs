@@ -406,7 +406,20 @@ pub fn synthetic_probe_payload(model:&str)->Result<String,Error>{
     if !model_id(model){return Err(Error::InvalidRoute);}
     Ok(format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"Reply with exactly CHPOK_OK and nothing else."}}],"max_tokens":128,"stream":false}}"#))
 }
+/// Separate knowledge exercise: do not add tokens or latency to discovery's
+/// fast health probe. This payload cannot carry any workspace content.
+pub fn knowledge_probe_payload(model:&str)->Result<String,Error>{
+    if !model_id(model){return Err(Error::InvalidRoute);}
+    use crate::{native_local_model::quote,native_migration_knowledge::{cloud_advice,EXERCISE}};
+    Ok(format!(r#"{{"model":"{model}","messages":[{{"role":"system","content":{}}},{{"role":"user","content":{}}}],"max_tokens":128,"stream":false}}"#,quote(&cloud_advice()),quote(EXERCISE)))
+}
+pub fn verify_knowledge_reply(raw:&[u8],model:&str)->Result<(),Error>{
+    verify_exact_reply(raw,model,crate::native_migration_knowledge::EXPECTED)
+}
 pub fn verify_synthetic_reply(raw:&[u8],model:&str)->Result<(),Error>{
+    verify_exact_reply(raw,model,"CHPOK_OK")
+}
+fn verify_exact_reply(raw:&[u8],model:&str,expected:&str)->Result<(),Error>{
     if !model_id(model){return Err(Error::InvalidRoute);}
     let doc=decode_json(raw)?;
     let choices=doc.field("choices").and_then(Json::rows).ok_or(Error::InvalidResponse)?;
@@ -416,7 +429,7 @@ pub fn verify_synthetic_reply(raw:&[u8],model:&str)->Result<(),Error>{
         ||m.field("tool_calls").and_then(Json::rows).is_some_and(|v|v.is_empty());
     if c.field("finish_reason").and_then(Json::text)!=Some("stop")||!no_calls
         ||!matches!(m.field("function_call"),None|Some(Json::Null))
-        ||m.field("content").and_then(Json::text).map(str::trim)!=Some("CHPOK_OK"){
+        ||m.field("content").and_then(Json::text).map(str::trim)!=Some(expected){
         return Err(Error::InvalidResponse);
     }
     Ok(())
