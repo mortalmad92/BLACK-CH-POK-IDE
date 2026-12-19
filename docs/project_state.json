@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-19T07:23:44Z",
-  "last_code_sha": "dd4474c8b81e75ea18d8fc2de2770b8c58e63504",
+  "updated_at": "2026-12-19T07:29:50Z",
+  "last_code_sha": "db3a747737421323fff619baa6e0cb7349081a20",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5750,6 +5750,27 @@
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/dd4474c8b81e75ea18d8fc2de2770b8c58e63504",
       "summary": "Partial header, workspace tools, wide activity rail, Ctrl+B and project search shortcut. Windows release offline locked tests 23 passed, NATIVE_WORKSPACE_OK and standalone launch. Owner reports unfinished appearance. Visual parity not accepted. Next compare live Tk reference with same project, theme and viewport before further layout changes."
+    },
+    {
+      "id": "native-layout-db3a747",
+      "kind": "implementation",
+      "subject_sha": "db3a747737421323fff619baa6e0cb7349081a20",
+      "subject_tree_sha": "b659cb83269f3a70d68bb5dd6c1a75c42c97b37d",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe Glow",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-19T07:29:50Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/db3a747737421323fff619baa6e0cb7349081a20",
+      "summary": "Reference-based Tk workspace layout, platform fonts, draft list/filter and composer with discard guard, file chooser, command palette and welcome grid. Windows release locked offline 24 passed including Ukrainian egui grid and palette click at 1390x880 and 3440x1440. NATIVE_WORKSPACE_OK and maximized standalone Windows launch. Session drafts only, no model or imported history. Full visual, workload and cross-platform acceptance pending."
     }
   ],
   "requirements": [
@@ -7706,7 +7727,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Native editor: verify OS clipboard and layout against Python, persist dock settings and private drafts with revision checks, then integrate local agent. Native core candidate b3d8221697ecd97ee5c7f056d433815a028a43c9: direct Rust retention, adaptive context budgeting and final response room guard in rust/context_policy.rs; root Rust crate exports the service without local-formulas or Python. Verify exact-head Rust CI, differential parity and actual native chat caller on the measured model slot; then connect existing shared dependency scheduler and local RAG ranking to native agent services. Astra owns native_menu UI/editor/Git/terminal/settings/chat integration during parallel work; coordinate the typed core interface, keep all Python files intact and do not expand Python IPC. Verify clipboard and draft controls against fenced replies in an isolated local session. Native UI owner priority: verify real chat generation, stop and tool approval with a disposable local profile, reconcile editor recovery and finish host-backed panels listed in rust/native_menu/README.md. Keep Tk fallback, no default switch or migration credit. Verify AI Horde admission and second independent synthetic review after timeout backoff. Show per-model completed work separately from provider totals. Verify fresh supervisor on current HEAD, sustained recovery across provider quotas, real local and cloud speed display, multi-module parity and caller acceptance. Validate shared pool and stream protections in ordinary agent and queue paths. Current implementation remains Rust Migration only: validate independent model reservations and reuse of idle models without waiting for slow siblings; no artificial fixed model-count ceilings. Preserve this design for the future shared subagent phase after migration acceptance.",
+      "next_action": "Verify chat draft recovery, connect local model and history, check narrow layouts and platform parity. Native editor: verify OS clipboard and layout against Python, persist dock settings and private drafts with revision checks, then integrate local agent. Native core candidate b3d8221697ecd97ee5c7f056d433815a028a43c9: direct Rust retention, adaptive context budgeting and final response room guard in rust/context_policy.rs; root Rust crate exports the service without local-formulas or Python. Verify exact-head Rust CI, differential parity and actual native chat caller on the measured model slot; then connect existing shared dependency scheduler and local RAG ranking to native agent services. Astra owns native_menu UI/editor/Git/terminal/settings/chat integration during parallel work; coordinate the typed core interface, keep all Python files intact and do not expand Python IPC. Verify clipboard and draft controls against fenced replies in an isolated local session. Native UI owner priority: verify real chat generation, stop and tool approval with a disposable local profile, reconcile editor recovery and finish host-backed panels listed in rust/native_menu/README.md. Keep Tk fallback, no default switch or migration credit. Verify AI Horde admission and second independent synthetic review after timeout backoff. Show per-model completed work separately from provider totals. Verify fresh supervisor on current HEAD, sustained recovery across provider quotas, real local and cloud speed display, multi-module parity and caller acceptance. Validate shared pool and stream protections in ordinary agent and queue paths. Current implementation remains Rust Migration only: validate independent model reservations and reuse of idle models without waiting for slow siblings; no artificial fixed model-count ceilings. Preserve this design for the future shared subagent phase after migration acceptance.",
       "blocker": "24h fault soak and full automatic integration remain open. Synthetic-only anonymous access. Guardian policy block on one restored draft, no isolation outage. No new migration credit. Context service candidate: five Rust test functions authored, eight legacy arithmetic reference cases computed separately; no Rust compiler or owner PC access in this session, exact-head CI not yet observed, no native chat consumer, hardware benchmark or formal acceptance.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
@@ -7755,7 +7776,8 @@
         "native-ui-tests-ab40949",
         "desktop-chat-b926bc2",
         "native-workspace-a3b9478",
-        "native-layout-dd4474c"
+        "native-layout-dd4474c",
+        "native-layout-db3a747"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -8154,7 +8176,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "dd4474c8b81e75ea18d8fc2de2770b8c58e63504",
+    "expected_ref": "db3a747737421323fff619baa6e0cb7349081a20",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
