@@ -48,7 +48,11 @@ fn request(curl:&Path,endpoint:&Endpoint,payload:Option<&str>)->Result<Vec<u8>,S
     let mut raw=Vec::new();
     let read=child.stdout.take().ok_or("curl output unavailable")?.take(4*1024*1024+5).read_to_end(&mut raw);
     if read.is_err()||raw.len()>4*1024*1024+4{let _=child.kill();let _=child.wait();return Err("HTTP response exceeds bound".into());}
-    if !child.wait().map_err(|_|"curl failed")?.success(){return Err("HTTPS transport failed".into());}
+    let status=child.wait().map_err(|_|"curl failed")?;
+    if !status.success(){
+        // A curl timeout cannot establish that all models on the host failed.
+        return Err(if status.code()==Some(28){"HTTPS request timeout"}else{"HTTPS transport failed"}.into());
+    }
     let n=raw.len().checked_sub(4).ok_or("HTTP status unavailable")?;
     if &raw[n..]!=b"\n200"{
         let status=std::str::from_utf8(&raw[n+1..]).unwrap_or("000");
@@ -90,6 +94,7 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
         match error.as_str(){
             "HTTP status 429"=>Failure::Quota,
             "HTTP status 401"|"HTTP status 403"|"HTTP status 402"=>Failure::Authorization,
+            "HTTPS request timeout"|"HTTP status 408"|"HTTP status 504"=>Failure::Timeout,
             "HTTP status 400"|"HTTP status 404"|"HTTP status 422"=>Failure::Rejected,
             _=>Failure::Unavailable,
         }
@@ -105,12 +110,14 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
             Event::Verified{endpoint,model,latency_ms}=>println!("VERIFIED_SYNTHETIC\t{endpoint}\t{model}\t{latency_ms}ms"),
             Event::Failed{endpoint,model,reason}=>println!("FAILED\t{endpoint}\t{}\t{reason:?}",model.as_deref().unwrap_or("-")),
             Event::Held{endpoint,model}=>println!("HELD\t{endpoint}\t{model}"),
-            Event::Finished(s)=>println!("ENDPOINT\t{}\teligible={}\tattempted={}\tverified={}\trejected={}\theld={}\tfence={:?}",
-                s.endpoint,s.eligible,s.attempted,s.verified,s.rejected,s.held,s.fenced),
+            Event::Finished(s)=>println!("ENDPOINT\t{}\teligible={}\tattempted={}\tverified={}\tavailable={}\trejected={}\theld={}\tfence={:?}",
+                s.endpoint,s.eligible,s.attempted,s.verified,s.available,s.rejected,s.held,s.fenced),
         }
     }).map_err(|e|format!("Probe audit incomplete: {e:?}"))?;
-    println!("Audit only: {} endpoints; {} exact synthetic replies; no translation or source-sharing authorization",
-        summaries.len(),summaries.iter().map(|s|s.verified).sum::<usize>());
+    let available=summaries.iter().map(|s|s.available).sum::<usize>();
+    println!("Audit only: {} endpoints; {} exact synthetic replies; {} currently unfenced models; no translation or source-sharing authorization",
+        summaries.len(),summaries.iter().map(|s|s.verified).sum::<usize>(),available);
+    if available==0{return Err("No unfenced model verified in this audit".into());}
     Ok(())
 }
 fn run()->Result<(),String>{

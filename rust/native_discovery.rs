@@ -16,7 +16,7 @@ pub struct Route {
     pub spacing_ms:u64,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Failure { Quota, Authorization, Unavailable, Rejected, Worker }
+pub enum Failure { Quota, Authorization, Unavailable, Timeout, Rejected, Worker }
 impl Failure {
     fn fences(self)->bool{matches!(self,Self::Quota|Self::Authorization|Self::Unavailable|Self::Worker)}
 }
@@ -44,6 +44,7 @@ pub struct Summary {
     pub eligible:usize,
     pub attempted:usize,
     pub verified:usize,
+    pub available:usize,
     pub rejected:usize,
     pub held:usize,
     pub fenced:Option<Failure>,
@@ -79,7 +80,7 @@ fn millis(start:Instant)->u64{
 }
 fn route_audit(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync))->Result<Summary,AuditError>{
     let endpoint=route.endpoint.url();
-    let mut summary=Summary{endpoint:endpoint.clone(),eligible:0,attempted:0,verified:0,rejected:0,held:0,fenced:None};
+    let mut summary=Summary{endpoint:endpoint.clone(),eligible:0,attempted:0,verified:0,available:0,rejected:0,held:0,fenced:None};
     let catalog=match transport.catalog(&route.endpoint).and_then(|raw|
         catalog_models(&raw,route.rule).map_err(|_|Failure::Rejected)){
         Ok(models)=>models,
@@ -171,6 +172,7 @@ fn route_audit(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync
         emit(Event::Held{endpoint:endpoint.clone(),model:key.model});
     }
     // Verified before a fence is a historical reply, not present permission.
+    s.summary.available=if s.summary.fenced.is_none(){s.summary.verified}else{0};
     emit(Event::Finished(s.summary.clone()));
     Ok(s.summary)
 }
@@ -224,6 +226,28 @@ mod tests{
         assert!(out.iter().all(|s|s.eligible==3&&s.verified==3&&s.held==0));
         assert_eq!(parse_manifest(b"https://a.example.org/v1\tanonymous\t1\t0\nhttps://A.example.org/api/v1\tanonymous\t1\t0\n"),Err(AuditError::DuplicateHost));
         assert!(parse_manifest(b"https://a.example.org/v1\tanonymous\t0\t0").is_err());
+    }
+    #[test]
+    fn timeout_is_model_local_and_endpoint_fence_revokes_readiness(){
+        struct Mixed{calls:AtomicUsize,late_quota:bool}
+        impl Transport for Mixed{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{
+                Ok(br#"{"data":[{"id":"a"},{"id":"b"},{"id":"c"}]}"#.to_vec())
+            }
+            fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                self.calls.fetch_add(1,Ordering::SeqCst);
+                let model=body.split('"').nth(3).unwrap();
+                if model=="b"{return Err(if self.late_quota{Failure::Quota}else{Failure::Timeout});}
+                Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":"CHPOK_OK"}}}}]}}"#).into_bytes())
+            }
+        }
+        let mut r=routes();r.truncate(1);r[0].parallel=1;
+        let f=Mixed{calls:AtomicUsize::new(0),late_quota:false};
+        let out=audit(&r,&f,|_|{}).unwrap();
+        assert_eq!((out[0].attempted,out[0].verified,out[0].available,out[0].rejected),(3,2,2,1));
+        let f=Mixed{calls:AtomicUsize::new(0),late_quota:true};
+        let out=audit(&r,&f,|_|{}).unwrap();
+        assert_eq!((out[0].attempted,out[0].verified,out[0].available,out[0].held),(2,1,0,1));
     }
     #[test]
     fn quota_stops_new_requests_and_counts_held_models(){
