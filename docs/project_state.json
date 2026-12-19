@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-18T18:59:02Z",
-  "last_code_sha": "b926bc2ac66456e4e128d1e1a8fc7711f1fff2b7",
+  "updated_at": "2026-12-19T07:14:00Z",
+  "last_code_sha": "b3d8221697ecd97ee5c7f056d433815a028a43c9",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -7664,8 +7664,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify clipboard and draft controls against fenced replies in an isolated local session. Native UI owner priority: verify real chat generation, stop and tool approval with a disposable local profile, reconcile editor recovery and finish host-backed panels listed in rust/native_menu/README.md. Keep Tk fallback, no default switch or migration credit. Verify AI Horde admission and second independent synthetic review after timeout backoff. Show per-model completed work separately from provider totals. Verify fresh supervisor on current HEAD, sustained recovery across provider quotas, real local and cloud speed display, multi-module parity and caller acceptance. Validate shared pool and stream protections in ordinary agent and queue paths. Current implementation remains Rust Migration only: validate independent model reservations and reuse of idle models without waiting for slow siblings; no artificial fixed model-count ceilings. Preserve this design for the future shared subagent phase after migration acceptance.",
-      "blocker": "24h fault soak and full automatic integration remain open. Synthetic-only anonymous access. Guardian policy block on one restored draft, no isolation outage. No new migration credit.",
+      "next_action": "Native core candidate b3d8221697ecd97ee5c7f056d433815a028a43c9: direct Rust retention, adaptive context budgeting and final response room guard in rust/context_policy.rs; root Rust crate exports the service without local-formulas or Python. Verify exact-head Rust CI, differential parity and actual native chat caller on the measured model slot; then connect existing shared dependency scheduler and local RAG ranking to native agent services. Astra owns native_menu UI/editor/Git/terminal/settings/chat integration during parallel work; coordinate the typed core interface, keep all Python files intact and do not expand Python IPC. Verify clipboard and draft controls against fenced replies in an isolated local session. Native UI owner priority: verify real chat generation, stop and tool approval with a disposable local profile, reconcile editor recovery and finish host-backed panels listed in rust/native_menu/README.md. Keep Tk fallback, no default switch or migration credit. Verify AI Horde admission and second independent synthetic review after timeout backoff. Show per-model completed work separately from provider totals. Verify fresh supervisor on current HEAD, sustained recovery across provider quotas, real local and cloud speed display, multi-module parity and caller acceptance. Validate shared pool and stream protections in ordinary agent and queue paths. Current implementation remains Rust Migration only: validate independent model reservations and reuse of idle models without waiting for slow siblings; no artificial fixed model-count ceilings. Preserve this design for the future shared subagent phase after migration acceptance.",
+      "blocker": "24h fault soak and full automatic integration remain open. Synthetic-only anonymous access. Guardian policy block on one restored draft, no isolation outage. No new migration credit. Context service candidate: five Rust test functions authored, eight legacy arithmetic reference cases computed separately; no Rust compiler or owner PC access in this session, exact-head CI not yet observed, no native chat consumer, hardware benchmark or formal acceptance.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -7760,7 +7760,8 @@
         "blackchpok_ide/migration_mesh.py",
         "blackchpok_ide/migration_telemetry.py",
         "blackchpok_ide/web_ai.py",
-        "tools/audit_discovery.py"
+        "tools/audit_discovery.py",
+        "rust/context_policy.rs"
       ]
     }
   ],
@@ -8109,7 +8110,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "b926bc2ac66456e4e128d1e1a8fc7711f1fff2b7",
+    "expected_ref": "b3d8221697ecd97ee5c7f056d433815a028a43c9",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
