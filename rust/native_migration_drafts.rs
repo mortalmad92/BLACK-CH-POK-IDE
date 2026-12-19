@@ -106,6 +106,33 @@ impl Store{
             _=>Ok(Status::ReviewRequired),
         }
     }
+    /// Exact stored draft only; no compiler receives an incomplete result.
+    pub fn verified_draft(&self,index:usize)->io::Result<String>{
+        if self.status(index)?!=Status::VerifiedDraft{return Err(invalid());}
+        let (_,draft,_)=self.paths(index)?;
+        String::from_utf8(read(&draft,MAX_DRAFT)?.ok_or_else(invalid)?).map_err(|_|invalid())
+    }
+    fn compile_path(&self,index:usize,image:&str)->io::Result<PathBuf>{
+        let (_,draft,_)=self.paths(index)?;
+        let id=image.strip_prefix("sha256:").ok_or_else(invalid)?;
+        if id.len()!=64||!id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err(invalid());}
+        Ok(draft.with_extension(format!("compile-{id}.receipt")))
+    }
+    pub fn compile_receipt(&self,index:usize,image:&str)->io::Result<Option<crate::native_migration_compiler::Receipt>>{
+        let source=self.verified_draft(index)?;
+        read(&self.compile_path(index,image)?,65536)?.map(|raw|
+            crate::native_migration_compiler::Receipt::decode(&raw,&source,image).map_err(|_|invalid())).transpose()
+    }
+    pub fn save_compile_receipt(&self,index:usize,receipt:&crate::native_migration_compiler::Receipt)->io::Result<()>{
+        use crate::native_migration_compiler::{Receipt,State};
+        let source=self.verified_draft(index)?;
+        if receipt.state==State::Blocked{return Err(invalid());}
+        let raw=receipt.encode();
+        Receipt::decode(raw.as_bytes(),&source,&receipt.image).map_err(|_|invalid())?;
+        write_new(&self.compile_path(index,&receipt.image)?,raw.as_bytes())?;
+        if self.compile_receipt(index,&receipt.image)?.as_ref()!=Some(receipt){return Err(invalid());}
+        Ok(())
+    }
     /// Persist intent before inference. An interrupted task is not
     /// automatically retried or mistaken for a verified draft.
     pub fn begin(&self,index:usize)->io::Result<()>{

@@ -15,7 +15,7 @@ pub enum Error { InvalidConfig, Unavailable, InvalidResponse, WrongModel, Contex
 fn checked(stop:&AtomicBool)->Result<(),Error>{
     if stop.load(Ordering::Acquire){Err(Error::Cancelled)}else{Ok(())}
 }
-fn quote(s:&str)->String{
+pub(crate) fn quote(s:&str)->String{
     let mut out=String::from("\"");
     for ch in s.chars(){match ch{
         '"'=>out.push_str("\\\""),'\\'=>out.push_str("\\\\"),'\n'=>out.push_str("\\n"),

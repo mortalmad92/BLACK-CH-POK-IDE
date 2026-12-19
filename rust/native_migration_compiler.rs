@@ -1,0 +1,230 @@
+//! Native host adapter for the existing operator-approved Guardian harness.
+//! The reviewed image is transitional (Python harness inside the container).
+//! No host compilation, candidate execution, mounts, network, image pulls,
+//! model-authored commands or automatic clearance of uncertain containers.
+#![forbid(unsafe_code)]
+use crate::{native_migration::{decode_json,Json},native_local_model::quote,
+    native_queue::{WriterLease,plain_file},native_durable::sync_directory};
+use std::{collections::BTreeSet,fs::{self,File,OpenOptions},io::{self,Read,Write},
+    path::{Path,PathBuf},process::{Command,Stdio},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
+const LIMIT:usize=64*1024;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Error{Approval,Preflight,Policy,Transport,Uncertain,InvalidReceipt,Cancelled}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum State{Compiled,Failed,Blocked}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Receipt{pub sha256:String,pub image:String,pub state:State,pub codes:Vec<String>}
+fn hex(s:&str,n:usize)->bool{s.len()==n&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
+fn image_ok(s:&str)->bool{s.strip_prefix("sha256:").is_some_and(|x|hex(x,64))}
+fn code_ok(s:&str)->bool{s.len()==5&&s.starts_with('E')&&s.as_bytes()[1..].iter().all(u8::is_ascii_digit)}
+impl Receipt{
+    pub fn encode(&self)->String{
+        format!("BC-RUST-METADATA-1\n{}\n{}\n1.85.1\nlinux-container\n{}\n{}\n",
+            self.sha256,self.image,match self.state{State::Compiled=>"compiled",State::Failed=>"failed",State::Blocked=>"blocked"},self.codes.join(","))
+    }
+    pub fn decode(bytes:&[u8],source:&str,image:&str)->Result<Self,Error>{
+        let s=std::str::from_utf8(bytes).map_err(|_|Error::InvalidReceipt)?;
+        let r:Vec<_>=s.lines().collect();
+        if r.len()!=7||r[0]!="BC-RUST-METADATA-1"||r[1]!=sha256(source.as_bytes())
+            ||r[2]!=image||!image_ok(image)||r[3]!="1.85.1"||r[4]!="linux-container"{return Err(Error::InvalidReceipt);}
+        let state=match r[5]{"compiled"=>State::Compiled,"failed"=>State::Failed,"blocked"=>State::Blocked,_=>return Err(Error::InvalidReceipt)};
+        let codes=if r[6].is_empty(){vec![]}else{r[6].split(',').map(str::to_owned).collect()};
+        let receipt=Self{sha256:r[1].into(),image:image.into(),state,codes};
+        if receipt.codes.len()>32||receipt.codes.iter().any(|s|!code_ok(s))
+            ||receipt.codes.windows(2).any(|w|w[0]>=w[1])||receipt.encode()!=s
+            ||(state==State::Compiled&&!receipt.codes.is_empty()){return Err(Error::InvalidReceipt);}
+        Ok(receipt)
+    }
+}
+// SHA-256 binds exact candidate bytes to the independently returned harness
+// digest. It does not authenticate an untrusted image or local profile.
+pub fn sha256(raw:&[u8])->String{
+    const K:[u32;64]=[
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+    let mut data=raw.to_vec();data.push(0x80);
+    while data.len()%64!=56{data.push(0);}
+    data.extend_from_slice(&(raw.len() as u64).wrapping_mul(8).to_be_bytes());
+    let mut h=[0x6a09e667u32,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    for block in data.chunks_exact(64){
+        let mut w=[0u32;64];
+        for (i,b) in block.chunks_exact(4).enumerate(){w[i]=u32::from_be_bytes(b.try_into().unwrap());}
+        for i in 16..64{let a=w[i-15];let b=w[i-2];w[i]=w[i-16].wrapping_add(a.rotate_right(7)^a.rotate_right(18)^(a>>3))
+            .wrapping_add(w[i-7]).wrapping_add(b.rotate_right(17)^b.rotate_right(19)^(b>>10));}
+        let [mut a,mut b,mut c,mut d,mut e,mut f,mut g,mut z]=h;
+        for i in 0..64{
+            let t=z.wrapping_add(e.rotate_right(6)^e.rotate_right(11)^e.rotate_right(25))
+                .wrapping_add((e&f)^(!e&g)).wrapping_add(K[i]).wrapping_add(w[i]);
+            let u=(a.rotate_right(2)^a.rotate_right(13)^a.rotate_right(22)).wrapping_add((a&b)^(a&c)^(b&c));
+            z=g;g=f;f=e;e=d.wrapping_add(t);d=c;c=b;b=a;a=t.wrapping_add(u);
+        }
+        for (v,x) in h.iter_mut().zip([a,b,c,d,e,f,g,z]){*v=v.wrapping_add(x);}
+    }
+    h.iter().map(|v|format!("{v:08x}")).collect()
+}
+fn receipt(raw:&[u8],source:&str,image:&str)->Result<Receipt,Error>{
+    let doc=decode_json(raw).map_err(|_|Error::InvalidReceipt)?;
+    let field=|k|doc.field(k).and_then(Json::text);
+    let digest=sha256(source.as_bytes());
+    if field("protocol")!=Some("rust-metadata-v1")||field("compiler")!=Some("1.85.1")
+        ||field("sha256")!=Some(digest.as_str()){return Err(Error::InvalidReceipt);}
+    let state=match field("state"){Some("compiled")=>State::Compiled,Some("failed")=>State::Failed,Some("blocked")=>State::Blocked,_=>return Err(Error::InvalidReceipt)};
+    let rows=doc.field("codes").and_then(Json::rows).ok_or(Error::InvalidReceipt)?;
+    if rows.len()>32{return Err(Error::InvalidReceipt);}
+    let mut codes=BTreeSet::new();
+    for row in rows{let s=row.text().filter(|s|code_ok(s)).ok_or(Error::InvalidReceipt)?;if !codes.insert(s.to_owned()){return Err(Error::InvalidReceipt);}}
+    if state==State::Compiled&&!codes.is_empty(){return Err(Error::InvalidReceipt);}
+    Ok(Receipt{sha256:digest,image:image.into(),state,codes:codes.into_iter().collect()})
+}
+fn policy(source:&str)->Result<(),Error>{
+    if source.trim().is_empty()||source.len()>LIMIT||source.contains('\0'){return Err(Error::Policy);}
+    // Conservative screen, not a Rust lexer or a substitute for isolation.
+    // No external file/env macros or explicit extern crate declarations.
+    let flat:String=source.chars().filter(|c|!c.is_whitespace()).collect();
+    if ["include!","include_str!","include_bytes!","env!","option_env!","externcrate"].iter().any(|s|flat.contains(s)){
+        return Err(Error::Policy);
+    }
+    Ok(())
+}
+fn ioerr(_:io::Error)->Error{Error::Transport}
+/// Bounded I/O and a wall timeout for the trusted local Docker CLI.
+fn command(mut cmd:Command,input:Option<&[u8]>,limit:usize,timeout:Duration,stop:&impl Fn()->bool)->Result<Vec<u8>,Error>{
+    if stop(){return Err(Error::Cancelled);}
+    let mut child=cmd.stdin(if input.is_some(){Stdio::piped()}else{Stdio::null()})
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(ioerr)?;
+    let mut reader=child.stdout.take().ok_or(Error::Transport)?;
+    let writer=child.stdin.take();
+    thread::scope(|scope|{
+        let r=scope.spawn(move||{let mut out=Vec::new();(&mut reader).take(limit as u64+1).read_to_end(&mut out).map(|_|out)});
+        let w=scope.spawn(move||->io::Result<()>{if let (Some(mut pipe),Some(body))=(writer,input){pipe.write_all(body)?;}Ok(())});
+        let start=Instant::now();
+        let status=loop{
+            if stop()||start.elapsed()>=timeout{
+                let _=child.kill();let _=child.wait();break Err(if stop(){Error::Cancelled}else{Error::Transport});
+            }
+            match child.try_wait(){
+                Ok(Some(s))=>break if s.success(){Ok(())}else{Err(Error::Transport)},
+                Ok(None)=>thread::sleep(Duration::from_millis(25)),
+                Err(_)=>{let _=child.kill();let _=child.wait();break Err(Error::Transport);}
+            }
+        };
+        let out=r.join().map_err(|_|Error::Transport)?.map_err(ioerr)?;
+        let written=w.join().map_err(|_|Error::Transport)?.map_err(ioerr);
+        status?;written?;
+        if out.len()>limit{return Err(Error::Transport);}Ok(out)
+    })
+}
+pub struct Compiler{docker:PathBuf,image:String,config:PathBuf,fence:PathBuf,_lease:WriterLease}
+impl Compiler{
+    /// Uses the same explicit approvals and immutable image ID as Guardian.
+    /// The profile must be a trusted private directory outside the workspace.
+    pub fn from_env(profile:&Path)->Result<Self,Error>{
+        if std::env::var("BLACKCHPOK_GUARDIAN_APPROVED").as_deref()!=Ok("1")
+            ||std::env::var("BLACKCHPOK_GUARDIAN_RUST").as_deref()!=Ok("1"){return Err(Error::Approval);}
+        let docker=PathBuf::from(std::env::var_os("BLACKCHPOK_GUARDIAN_DOCKER").ok_or(Error::Approval)?);
+        let image=std::env::var("BLACKCHPOK_GUARDIAN_IMAGE").map_err(|_|Error::Approval)?;
+        Self::open(profile,docker,image)
+    }
+    fn open(profile:&Path,docker:PathBuf,image:String)->Result<Self,Error>{
+        if !docker.is_absolute()||!docker.is_file()||!image_ok(&image){return Err(Error::Approval);}
+        let root=fs::canonicalize(profile).map_err(ioerr)?;
+        if !root.is_dir(){return Err(Error::Approval);}
+        let lease=WriterLease::acquire_named(&root,"native-compiler.writer").map_err(ioerr)?;
+        let fence=root.join("native-compiler.inflight");
+        if !matches!(fs::symlink_metadata(&fence),Err(e) if e.kind()==io::ErrorKind::NotFound){return Err(Error::Uncertain);}
+        let config=root.join("native-compiler-empty-config");
+        match fs::create_dir(&config){Ok(())=>(),Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>(),Err(_)=>return Err(Error::Approval)}
+        let meta=fs::symlink_metadata(&config).map_err(ioerr)?;
+        if !meta.is_dir()||meta.file_type().is_symlink()||fs::read_dir(&config).map_err(ioerr)?.next().is_some(){return Err(Error::Approval);}
+        #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err(Error::Approval);}}
+        Ok(Self{docker,image,config,fence,_lease:lease})
+    }
+    pub fn image(&self)->&str{&self.image}
+    fn cmd(&self,args:&[&str])->Command{
+        let mut c=Command::new(&self.docker);c.env_clear();
+        for k in ["SystemRoot","WINDIR","TEMP","TMP","HOME","USERPROFILE","APPDATA","LOCALAPPDATA"]{
+            if let Some(v)=std::env::var_os(k){c.env(k,v);}
+        }
+        let endpoint=if cfg!(windows){"npipe:////./pipe/dockerDesktopLinuxEngine"}else{"unix:///var/run/docker.sock"};
+        c.arg("--config").arg(&self.config).args(["--host",endpoint]).args(args);c
+    }
+    fn control(&self,args:&[&str],stop:&impl Fn()->bool)->Result<Vec<u8>,Error>{
+        command(self.cmd(args),None,1024*1024,Duration::from_secs(10),stop)
+    }
+    fn preflight(&self,stop:&impl Fn()->bool)->Result<(),Error>{
+        let info=decode_json(&self.control(&["info","--format","{{json .}}"],stop)?).map_err(|_|Error::Preflight)?;
+        if info.field("OSType").and_then(Json::text)!=Some("linux")
+            ||["MemoryLimit","SwapLimit","CpuCfsQuota","PidsLimit"].iter().any(|k|info.field(k)!=Some(&Json::Bool(true)))
+            ||!info.field("SecurityOptions").and_then(Json::rows).is_some_and(|v|v.iter().any(|x|x.text().is_some_and(|s|s.split(',').next()==Some("name=seccomp")))){
+            return Err(Error::Preflight);
+        }
+        let images=decode_json(&self.control(&["image","inspect",&self.image],stop)?).map_err(|_|Error::Preflight)?;
+        let rows=images.rows().filter(|r|r.len()==1).ok_or(Error::Preflight)?;
+        if rows[0].field("Id").and_then(Json::text)!=Some(self.image.as_str()){return Err(Error::Preflight);}
+        let config=rows[0].field("Config").ok_or(Error::Preflight)?;
+        if !matches!(config,Json::Object(_)){return Err(Error::Preflight);}
+        match config.field("Volumes"){None|Some(Json::Null)=>(),Some(Json::Object(m)) if m.is_empty()=>(),_=>return Err(Error::Preflight)}
+        Ok(())
+    }
+    pub fn check(&mut self,source:&str,stop:&impl Fn()->bool)->Result<Receipt,Error>{
+        policy(source)?;
+        if plain_file(&self.fence).map_err(|_|Error::Uncertain)?{return Err(Error::Uncertain);}
+        self.preflight(stop)?;
+        if stop(){return Err(Error::Cancelled);}
+        let stamp=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|Error::Transport)?.as_nanos();
+        let name=format!("blackchpok-native-{}-{stamp}",std::process::id());
+        let mut opts=OpenOptions::new();opts.write(true).create_new(true);
+        #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+        let mut f=opts.open(&self.fence).map_err(|_|Error::Uncertain)?;
+        f.write_all(name.as_bytes()).and_then(|_|f.sync_all()).map_err(|_|Error::Uncertain)?;drop(f);
+        sync_directory(self.fence.parent().ok_or(Error::Uncertain)?).map_err(|_|Error::Uncertain)?;
+        let args=["create","--name",&name,"--pull","never","--interactive","--network","none","--ipc","none",
+            "--cgroupns","private","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
+            "--user","65534:65534","--pids-limit","32","--memory","256m","--memory-swap","256m",
+            "--cpus","0.5","--ulimit","core=0","--ulimit","nofile=256:256",
+            "--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=16m","--workdir","/tmp","--restart","no",
+            "--log-driver","none","--entrypoint","/opt/blackchpok/guardian_harness.py",&self.image];
+        let id=self.control(&args,stop).map_err(|_|Error::Uncertain)?;
+        if !std::str::from_utf8(&id).ok().is_some_and(|s|hex(s.trim(),64)){return Err(Error::Uncertain);}
+        let body=format!(r#"{{"protocol":"rust-metadata-v1","source":{}}}"#,quote(source));
+        let result=command(self.cmd(&["start","--attach","--interactive",&name]),Some(body.as_bytes()),LIMIT,Duration::from_secs(60),stop)
+            .and_then(|raw|{
+                let state=self.control(&["inspect","--format","{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}",&name],stop)?;
+                if std::str::from_utf8(&state).ok().map(str::trim)!=Some("exited 0 false"){return Err(Error::Transport);}
+                receipt(&raw,source,&self.image)
+            });
+        // Always use a non-cancelled cleanup attempt, even when inference
+        // or the caller stops. Preserve the fence if absence is uncertain.
+        self.control(&["rm","-f","-v",&name],&||false).map_err(|_|Error::Uncertain)?;
+        let filter=format!("name=^/{name}$");
+        let remaining=self.control(&["ps","-a","--filter",&filter,"--format","{{.Names}}"],&||false).map_err(|_|Error::Uncertain)?;
+        if !remaining.iter().all(u8::is_ascii_whitespace){return Err(Error::Uncertain);}
+        fs::remove_file(&self.fence).map_err(|_|Error::Uncertain)?;
+        sync_directory(self.fence.parent().ok_or(Error::Uncertain)?).map_err(|_|Error::Uncertain)?;
+        if stop(){return Err(Error::Cancelled);}
+        result
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn sha256_vectors_and_receipt_exact_bytes(){
+        assert_eq!(sha256(b""),"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256(b"abc"),"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(sha256(&vec![b'a';1000]),"41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
+        let source="fn f() {}";let image=format!("sha256:{}","a".repeat(64));
+        let raw=format!(r#"{{"protocol":"rust-metadata-v1","sha256":"{}","compiler":"1.85.1","state":"failed","codes":["E0308"],"message":"untrusted"}}"#,sha256(source.as_bytes()));
+        let r=receipt(raw.as_bytes(),source,&image).unwrap();
+        assert_eq!(r.codes,vec!["E0308"]);
+        assert_eq!(Receipt::decode(r.encode().as_bytes(),source,&image),Ok(r));
+        assert!(receipt(raw.as_bytes(),"changed",&image).is_err());
+        assert!(policy("include_str ! (\"file\");").is_err());
+    }
+}

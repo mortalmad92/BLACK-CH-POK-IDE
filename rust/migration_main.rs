@@ -282,8 +282,50 @@ fn local_pass(args:&[std::ffi::OsString])->Result<(),String>{
     if failed!=0||review!=0||stopping(){return Err("Pass incomplete; inspect retained evidence".into());}
     Ok(())
 }
+
+fn compile_pass(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::{native_migration_compiler::{Compiler,State,Error},native_migration_drafts::{Store,Status}};
+    if args.len()!=4{return Err("Usage: --compile-pass <trusted repository> <full commit SHA> <existing private profile>".into());}
+    let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
+    let revision=args[2].to_str().ok_or("Invalid revision")?;
+    if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
+    let profile=std::fs::canonicalize(Path::new(&args[3])).map_err(|_|"Private profile unavailable")?;
+    if profile.starts_with(&root)||root.starts_with(&profile){return Err("Profile and repository must be separate".into());}
+    let commit_ref=format!("{revision}^{{commit}}");
+    if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
+    let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
+    let store=Store::open(&profile,revision,&sources).map_err(|e|format!("Draft store refused: {e}"))?;
+    let mut compiler=Compiler::from_env(&profile).map_err(|e|format!("Guardian compiler unavailable: {e:?}"))?;
+    let stop_path=profile.join("STOP-MIGRATION");
+    let stop=||!matches!(std::fs::symlink_metadata(&stop_path),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
+    let (mut compiled,mut failed,mut held)=(0,0,0);
+    for (i,s) in sources.iter().enumerate(){
+        if stop(){break;}
+        if store.status(i).map_err(|e|e.to_string())?!=Status::VerifiedDraft{held+=1;continue;}
+        let receipt=match store.compile_receipt(i,compiler.image()).map_err(|e|e.to_string())?{
+            Some(r)=>r,
+            None=>{
+                let code=store.verified_draft(i).map_err(|e|e.to_string())?;
+                println!("COMPILING\t{}/{}\t{}",i+1,sources.len(),s.path);
+                match compiler.check(&code,&stop){
+                    Ok(r) if r.state!=State::Blocked=>{store.save_compile_receipt(i,&r).map_err(|e|e.to_string())?;r},
+                    Ok(_)|Err(Error::Policy)=>{held+=1;println!("COMPILER_BLOCKED\t{}",s.path);continue;},
+                    Err(e)=>return Err(format!("Compiler stopped: {e:?}; no host fallback")),
+                }
+            }
+        };
+        match receipt.state{
+            State::Compiled=>compiled+=1,State::Failed=>failed+=1,State::Blocked=>held+=1,
+        }
+        println!("METADATA\t{}\t{:?}\t{}",s.path,receipt.state,receipt.codes.join(","));
+    }
+    println!("COMPILE_PASS compiled={compiled} failed={failed} held={held} accepted=0; metadata only, no execution");
+    if failed!=0||held!=0||stop(){return Err("Metadata pass incomplete; retain drafts and diagnostics".into());}
+    Ok(())
+}
 fn run()->Result<(),String>{
     let args:Vec<_>=env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-pass"){return local_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-draft"){return local_draft(&args);}
     if args.first().is_some_and(|a|a=="--watch-pool"||a=="--watch-once"){return watch_pool(&args);}

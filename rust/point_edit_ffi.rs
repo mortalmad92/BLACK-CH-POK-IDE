@@ -29,6 +29,8 @@ pub mod native_discovery_state;
 pub mod native_local_model;
 #[path = "native_migration_drafts.rs"]
 pub mod native_migration_drafts;
+#[path = "native_migration_compiler.rs"]
+pub mod native_migration_compiler;
 #[path = "native_durable.rs"]
 mod native_durable;
 #[cfg(feature = "local-formulas")]
