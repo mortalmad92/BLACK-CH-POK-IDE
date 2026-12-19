@@ -40,41 +40,46 @@ fn ordinary(v: f64) -> bool {
     v == 0.0 || (v.is_finite() && (1e-100..=1e100).contains(&v.abs()))
 }
 
-pub fn cosine_batch(query: &[u8], matrix: &[u8], count: usize) -> Result<Vec<u8>, &'static str> {
-    const BAD: &str = "Invalid RAG vector batch";
-    if query.is_empty() || query.len() % 8 != 0 || query.len() / 8 > MAX_DIM
-        || !(1..=MAX_ROWS).contains(&count)
-        || query.len().checked_mul(count) != Some(matrix.len()) {
-        return Err(BAD);
-    }
-    let query: Vec<f64> = values(query).collect();
+fn query_norm(query: &[f64]) -> Option<f64> {
+    if !query.iter().all(|&x| ordinary(x)) { return None; }
     let mut norm = Sum::default();
-    let query_valid = query.iter().all(|&x| ordinary(x));
-    if query_valid {
-        for &x in &query { norm.add(x * x); }
+    for &x in query { norm.add(x*x); }
+    Some(norm.value().sqrt())
+}
+fn cosine_row(query: &[f64], left_norm: f64, row: impl Iterator<Item=f64>) -> Option<f64> {
+    let mut dot = Sum::default();
+    let mut norm = Sum::default();
+    for (&x,y) in query.iter().zip(row) {
+        if !ordinary(y) { return None; }
+        dot.add(x*y);
+        norm.add(y*y);
     }
-    let left_norm = norm.value().sqrt();
-    let mut output = Vec::with_capacity(count * 8);
-    for row in matrix.chunks_exact(query.len() * 8) {
-        let mut score = f64::NAN; // explicit per-row fallback, never a ranked score
-        if query_valid {
-            let mut dot = Sum::default();
-            let mut norm = Sum::default();
-            let mut valid = true;
-            for (&x, y) in query.iter().zip(values(row)) {
-                if !ordinary(y) { valid = false; break; }
-                dot.add(x * y);
-                norm.add(y * y);
-            }
-            if valid {
-                let right_norm = norm.value().sqrt();
-                score = if left_norm == 0.0 || right_norm == 0.0 {
-                    0.0
-                } else {
-                    dot.value() / (left_norm * right_norm)
-                };
-            }
-        }
+    let right_norm = norm.value().sqrt();
+    Some(if left_norm==0.0 || right_norm==0.0 {0.0}
+         else {dot.value()/(left_norm*right_norm)})
+}
+
+/// Native numeric scoring for authorized, same-model embeddings.
+/// None is unsupported input, never a zero relevance score. Scope, model
+/// identity, source revision and ranking policy remain caller obligations.
+pub fn cosine_scores(query: &[f64], rows: &[&[f64]]) -> Result<Vec<Option<f64>>, &'static str> {
+    if query.is_empty() || query.len()>MAX_DIM || !(1..=MAX_ROWS).contains(&rows.len())
+        || rows.iter().any(|r| r.len()!=query.len()) { return Err("Invalid RAG vector batch"); }
+    let norm=query_norm(query);
+    Ok(rows.iter().map(|r| norm.and_then(|n| cosine_row(query,n,r.iter().copied()))).collect())
+}
+
+/// Legacy wire path shares the same compensated arithmetic.
+pub fn cosine_batch(query: &[u8], matrix: &[u8], count: usize) -> Result<Vec<u8>, &'static str> {
+    if query.is_empty() || query.len()%8!=0 || query.len()/8>MAX_DIM
+        || !(1..=MAX_ROWS).contains(&count) || query.len().checked_mul(count)!=Some(matrix.len()) {
+        return Err("Invalid RAG vector batch");
+    }
+    let query:Vec<f64>=values(query).collect();
+    let norm=query_norm(&query);
+    let mut output=Vec::with_capacity(count*8);
+    for row in matrix.chunks_exact(query.len()*8) {
+        let score=norm.and_then(|n|cosine_row(&query,n,values(row))).unwrap_or(f64::NAN);
         output.extend_from_slice(&score.to_le_bytes());
     }
     Ok(output)
@@ -105,4 +110,24 @@ mod tests {
         for x in [1e16, 1.0, -1e16] { sum.add(x); }
         assert_eq!(sum.value(), 1.0);
     }
+}
+
+#[test]
+fn native_scores_match_wire_and_refuse_invalid_shapes() {
+    let q=[1.0,2.0,-3.0];
+    let rows=[[1.0,2.0,-3.0],[-1.0,-2.0,3.0],[0.0;3],[f64::NAN,0.0,1.0]];
+    let refs:Vec<&[f64]>=rows.iter().map(|r|r.as_slice()).collect();
+    let direct=cosine_scores(&q,&refs).unwrap();
+    let wire=|xs:&[f64]|xs.iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();
+    let matrix:Vec<u8>=rows.iter().flat_map(|r|wire(r)).collect();
+    let raw=cosine_batch(&wire(&q),&matrix,rows.len()).unwrap();
+    for (score,old) in direct.iter().zip(values(&raw)) {
+        match score {Some(n)=>assert_eq!(n.to_bits(),old.to_bits()),None=>assert!(old.is_nan())}
+    }
+    assert!(direct[0].unwrap()>0.999999);
+    assert!(direct[1].unwrap() < -0.999999);
+    assert_eq!(direct[2],Some(0.0));
+    assert_eq!(direct[3],None);
+    assert!(cosine_scores(&q,&[&[1.0]]).is_err());
+    assert_eq!(cosine_scores(&[f64::INFINITY],&[&[1.0]]).unwrap(),vec![None]);
 }

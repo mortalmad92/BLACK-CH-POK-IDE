@@ -8,9 +8,9 @@ mod png_filter;
 #[path = "rgb_transform.rs"]
 mod rgb_transform;
 #[path = "vector_rank.rs"]
-mod vector_rank;
+pub mod vector_rank;
 #[path = "autonomous_policy.rs"]
-mod autonomous_policy;
+pub mod autonomous_policy;
 #[cfg(feature = "local-formulas")]
 #[allow(unused_parens)]
 #[path = "generated_local.rs"]
