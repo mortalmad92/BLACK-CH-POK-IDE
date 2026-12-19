@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-19T07:21:18Z",
-  "last_code_sha": "a3b9478cad32d55809fa1301c932fea27a74527e",
+  "updated_at": "2026-12-19T07:23:44Z",
+  "last_code_sha": "dd4474c8b81e75ea18d8fc2de2770b8c58e63504",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5729,6 +5729,27 @@
       "checks": [],
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a3b9478cad32d55809fa1301c932fea27a74527e",
       "summary": "Standalone editor 4d18d21 plus pointer regression a3b9478. Direct Point Edit unique/all, Unicode line navigation, gutter, undo/redo controls, exclusive Save As, resizable code cards and Python palette. Locked offline release tests 23 passed including egui copy output and isolated edit. Windows NATIVE_WORKSPACE_OK and GUI launch on temporary project. One idle sample 110530560 working set bytes, 425533440 dedicated GPU bytes, 0 ms CPU delta over 7505 ms. No Qwen workload, OS clipboard, Python differential, full visual or cross-platform acceptance."
+    },
+    {
+      "id": "native-layout-dd4474c",
+      "kind": "implementation",
+      "subject_sha": "dd4474c8b81e75ea18d8fc2de2770b8c58e63504",
+      "subject_tree_sha": "68a0449aca444dd4be4ca46cf9dbabdf3e1fddff",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe Glow",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-19T07:23:44Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/dd4474c8b81e75ea18d8fc2de2770b8c58e63504",
+      "summary": "Partial header, workspace tools, wide activity rail, Ctrl+B and project search shortcut. Windows release offline locked tests 23 passed, NATIVE_WORKSPACE_OK and standalone launch. Owner reports unfinished appearance. Visual parity not accepted. Next compare live Tk reference with same project, theme and viewport before further layout changes."
     }
   ],
   "requirements": [
@@ -7733,7 +7754,8 @@
         "native-desktop-491fb1a",
         "native-ui-tests-ab40949",
         "desktop-chat-b926bc2",
-        "native-workspace-a3b9478"
+        "native-workspace-a3b9478",
+        "native-layout-dd4474c"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -8132,7 +8154,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "a3b9478cad32d55809fa1301c932fea27a74527e",
+    "expected_ref": "dd4474c8b81e75ea18d8fc2de2770b8c58e63504",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

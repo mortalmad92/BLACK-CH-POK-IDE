@@ -14,9 +14,9 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-19T07:21:18Z`.
+- Оновлено: `2026-12-19T07:23:44Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
-- Остання база коду продукту: `a3b9478cad32d55809fa1301c932fea27a74527e`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `dd4474c8b81e75ea18d8fc2de2770b8c58e63504`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `0acd9ef6eac499012846d8e4b2d25705362420ec`.
 - Digest критеріїв §1–8.1: `b560addf1f16b097100728b3a0fcdd38585019f18b414574d0a8cc9ed8b1ae6f`.
 - [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51): `merged`.
@@ -535,13 +535,14 @@ CI snapshot `22bbe41244ba`: 3 successful, 0 failed, 0 cancelled, 0 pending. Obse
 | [native-ui-tests-ab40949](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50363181567) | `ab409490ec4bfeafaa5899fb84c02a16fb547f5e` | S1, QA-01, RUST-RUNTIME-MIGRATION; Windows | recorded; skips=0 | Protocol tests isolated from optional Pillow imports after Linux and Windows CI failure. 5 host and 6 catalog tests passed locally with python -S. Windows and Linux advanced past host tests on retry. Build and macOS pending. Observed automatic Black and Ukrainian selection on restart with local model online. Desktop code remains 491fb1a. Intervening non-UI d13a7a6 brought in via fast-forward without independent acceptance. |
 | [desktop-chat-b926bc2](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b926bc2ac66456e4e128d1e1a8fc7711f1fff2b7) | `b926bc2ac66456e4e128d1e1a8fc7711f1fff2b7` | S1, QA-01, RUST-RUNTIME-MIGRATION; Windows | recorded; skips=0 | Desktop fe1f2b7 added adjustable panel placement and visibility, UA/EN flags, atom icon and separate local chain, chat and model status. Markdown code cards use existing parser with bounded frames and isolated drafts. Windows release build and host launch observed. Eight Rust and eight Python native menu tests passed. Manual copy/edit interaction, live streaming, exact CI and full platform acceptance pending. No main switch. |
 | [native-workspace-a3b9478](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a3b9478cad32d55809fa1301c932fea27a74527e) | `a3b9478cad32d55809fa1301c932fea27a74527e` | S1, QA-01, RUST-RUNTIME-MIGRATION; Windows | recorded; skips=0 | Standalone editor 4d18d21 plus pointer regression a3b9478. Direct Point Edit unique/all, Unicode line navigation, gutter, undo/redo controls, exclusive Save As, resizable code cards and Python palette. Locked offline release tests 23 passed including egui copy output and isolated edit. Windows NATIVE_WORKSPACE_OK and GUI launch on temporary project. One idle sample 110530560 working set bytes, 425533440 dedicated GPU bytes, 0 ms CPU delta over 7505 ms. No Qwen workload, OS clipboard, Python differential, full visual or cross-platform acceptance. |
+| [native-layout-dd4474c](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/dd4474c8b81e75ea18d8fc2de2770b8c58e63504) | `dd4474c8b81e75ea18d8fc2de2770b8c58e63504` | S1, QA-01, RUST-RUNTIME-MIGRATION; Windows | recorded; skips=0 | Partial header, workspace tools, wide activity rail, Ctrl+B and project search shortcut. Windows release offline locked tests 23 passed, NATIVE_WORKSPACE_OK and standalone launch. Owner reports unfinished appearance. Visual parity not accepted. Next compare live Tk reference with same project, theme and viewport before further layout changes. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `a3b9478cad32d55809fa1301c932fea27a74527e`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `dd4474c8b81e75ea18d8fc2de2770b8c58e63504`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
