@@ -10,6 +10,33 @@ from tools import rust_migration_nightly as nightly
 
 
 class NightlyMigrationTests(unittest.TestCase):
+    def test_health_checks_admit_fast_model_without_waiting_for_slow_sibling(self):
+        import threading
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh
+        mesh = CloudMigrationMesh(nightly.ROOT, SimpleNamespace(), lambda: True)
+        mesh.routes = ("kilo",)
+        mesh._available_models = lambda route, stop: ("slow", "fast")
+        mesh._all_eligible = lambda route, catalog: list(catalog)
+        slow_started, fast_done, release = (threading.Event() for _ in range(3))
+        def probe(route, prompt, stop, *, probe=False, requested=None, catalog=None):
+            if requested == "slow":
+                slow_started.set()
+                release.wait(5)
+            else:
+                fast_done.set()
+            return "CHPOK_OK", requested
+        mesh._call = probe
+        try:
+            mesh._schedule_model_checks(lambda: False)
+            self.assertTrue(slow_started.wait(2))
+            self.assertTrue(fast_done.wait(2), "fast probe blocked by slow sibling")
+            self.assertIn(("kilo", "slow"), mesh.model_slots)
+        finally:
+            release.set()
+            for worker in tuple(mesh.model_check_workers.values()):
+                worker.join(5)
+
+
     def test_guardian_worker_requires_full_pin_and_respects_environment(self):
         from unittest.mock import MagicMock
         registry = MagicMock()

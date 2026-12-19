@@ -92,16 +92,18 @@ impl Job {
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Lease { pub model:ModelKey, pub job:Job, serial:u64 }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct ProbeLease { pub model:ModelKey, serial:u64 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Outcome { Answer, Failed{retry_after_ms:u64}, Cancelled }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct ModelStatus {
     pub lane:Lane, pub allowed:bool, pub admission:Admission,
     pub online:bool, pub retry_at_ms:u64, pub answers:u64, pub errors:u64,
-    pub consecutive_errors:u32, pub last_latency_ms:Option<u64>, pub running:bool,
+    pub consecutive_errors:u32, pub last_latency_ms:Option<u64>, pub running:bool, pub probing:bool,
 }
 struct Slot {
-    status:ModelStatus, lease:Option<(Lease,u64)>,
+    status:ModelStatus, lease:Option<(Lease,u64)>, probe:Option<ProbeLease>,
 }
 #[derive(Default)]
 pub struct Pool {
@@ -117,7 +119,7 @@ impl Pool {
         }
         self.slots.insert(key,Slot{status:ModelStatus{lane,allowed:lane==Lane::Local,
             admission:Admission::Unknown,online:false,retry_at_ms:0,answers:0,
-            errors:0,consecutive_errors:0,last_latency_ms:None,running:false},lease:None});
+            errors:0,consecutive_errors:0,last_latency_ms:None,running:false,probing:false},lease:None,probe:None});
         Ok(())
     }
     pub fn status(&self,key:&ModelKey)->Option<&ModelStatus>{self.slots.get(key).map(|s|&s.status)}
@@ -130,7 +132,7 @@ impl Pool {
     /// that any particular source fragment is safe for disclosure.
     pub fn probe(&mut self,key:&ModelKey,admission:Admission,success:bool,now:u64,retry:u64)->Result<(),Error>{
         let slot=self.slots.get_mut(key).ok_or(Error::InvalidRoute)?;
-        if slot.lease.is_some(){return Err(Error::InvalidRoute);}
+        if slot.lease.is_some() || slot.probe.is_some(){return Err(Error::InvalidRoute);}
         let s=&mut slot.status;
         s.admission=if success{admission}else{Admission::Unknown};
         s.online=success && (s.lane==Lane::Local || admission!=Admission::Unknown);
@@ -140,10 +142,37 @@ impl Pool {
     }
     /// Health probes use a separate due list, never consume work leases.
     pub fn due_probes(&self,now:u64,online_enabled:bool)->Vec<ModelKey>{
-        self.slots.iter().filter(|(_,s)|s.status.allowed && s.lease.is_none()
+        self.slots.iter().filter(|(_,s)|s.status.allowed && s.lease.is_none() && s.probe.is_none()
             && !s.status.online && s.status.retry_at_ms<=now
             && (online_enabled||s.status.lane==Lane::Local))
             .map(|(k,_)|k.clone()).collect()
+    }
+    /// Reserve each due health check separately. No fixed cloud-model cap.
+    /// The caller starts transport for all returned probes subject to the
+    /// provider's real quotas. Never send project text in a probe.
+    pub fn reserve_probes(&mut self,now:u64,online_enabled:bool)->Result<Vec<ProbeLease>,Error>{
+        let keys=self.due_probes(now,online_enabled);
+        self.serial.checked_add(keys.len() as u64).ok_or(Error::Exhausted)?;
+        let mut out=Vec::with_capacity(keys.len());
+        for key in keys{
+            self.serial+=1;
+            let lease=ProbeLease{model:key.clone(),serial:self.serial};
+            let slot=self.slots.get_mut(&key).unwrap();
+            slot.probe=Some(lease.clone());
+            slot.status.probing=true;
+            out.push(lease);
+        }
+        Ok(out)
+    }
+    /// Publish one independently verified result immediately. Slow sibling
+    /// probes remain in flight, never gate dispatch to the admitted model.
+    pub fn finish_probe(&mut self,lease:&ProbeLease,admission:Admission,
+                        success:bool,now:u64,retry:u64)->Result<(),Error>{
+        let slot=self.slots.get_mut(&lease.model).ok_or(Error::StaleLease)?;
+        if slot.probe.as_ref()!=Some(lease){return Err(Error::StaleLease);}
+        slot.probe=None;
+        slot.status.probing=false;
+        self.probe(&lease.model,admission,success,now,retry)
     }
     /// Allocate independent work to every idle eligible slot. Local gets
     /// the first job before clouds. No global concurrency ceiling, no
@@ -161,7 +190,7 @@ impl Pool {
         for key in keys {
             let slot=&mut self.slots.get_mut(&key).unwrap();
             let s=&slot.status;
-            if slot.lease.is_some()||!s.allowed||!s.online||now<s.retry_at_ms{continue;}
+            if slot.lease.is_some()||slot.probe.is_some()||!s.allowed||!s.online||now<s.retry_at_ms{continue;}
             let selected=if s.lane==Lane::Local {
                 jobs.iter().find(|j|j.kind!=WorkKind::SyntheticReview)
             }else if !online_enabled{None}else{
@@ -255,4 +284,26 @@ mod tests{
         p.set_allowed(&a,false).unwrap();
         assert!(p.dispatch(&jobs,&public,53,true).unwrap().is_empty());
     }
+    #[test]
+    fn admission_of_one_model_never_waits_for_sibling_probe(){
+        let mut p=Pool::default();
+        let a=key("https://example.com/v1","fast");
+        let b=key("https://example.com/v1","slow");
+        for k in [&a,&b]{p.register(k.clone(),Lane::Cloud).unwrap();p.set_allowed(k,true).unwrap();}
+        let probes=p.reserve_probes(0,true).unwrap();
+        assert_eq!(probes.len(),2);
+        assert!(p.reserve_probes(0,true).unwrap().is_empty());
+        let fast=probes.iter().find(|l|l.model==a).unwrap();
+        let slow=probes.iter().find(|l|l.model==b).unwrap();
+        p.finish_probe(fast,Admission::PublicMigration,true,1,0).unwrap();
+        let leases=p.dispatch(&[job(1)],&BTreeSet::from([1]),1,true).unwrap();
+        assert_eq!(leases.len(),1);assert_eq!(leases[0].model,a);
+        assert!(p.status(&b).unwrap().probing);
+        assert_eq!(p.finish_probe(fast,Admission::PublicMigration,true,2,0),Err(Error::StaleLease));
+        p.finish_probe(slow,Admission::SyntheticOnly,true,3,0).unwrap();
+        let leases=p.dispatch(&[job(1),synthetic()],&BTreeSet::from([1]),3,true).unwrap();
+        assert_eq!(leases.len(),1);assert_eq!(leases[0].model,b);
+        assert_eq!(leases[0].job.kind,WorkKind::SyntheticReview);
+    }
+
 }

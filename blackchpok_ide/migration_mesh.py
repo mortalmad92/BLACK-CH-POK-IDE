@@ -323,6 +323,8 @@ class CloudMigrationMesh:
         self.probe_worker = None
         self.probe_due = {}
         self.next_model_sweep = 0
+        self.model_check_workers = {}
+        self.model_check_due = {}
         self.route_capacity = {}
         self.capacity_successes = {}
         self.capacity_fence = {}
@@ -765,12 +767,8 @@ class CloudMigrationMesh:
         Model reservations are shared with real work. A healthy generation also
         refreshes liveness; a catalog listing alone never does.
         """
-        if self.probe_worker is not None and self.probe_worker.is_alive():
+        if should_stop() or not self.enabled():
             return
-        now = time.monotonic()
-        if now < self.next_model_sweep or should_stop() or not self.enabled():
-            return
-        self.next_model_sweep = now + 15
         self._sync_public_routes()
 
         def check_route(route):
@@ -790,25 +788,26 @@ class CloudMigrationMesh:
                 return
             finally:
                 lock.release()
-            for model in self._all_eligible(route, catalog):
+            def check_model(model):
                 key = (route, model)
                 owner = object()
                 now = time.monotonic()
                 with self.health_lock:
                     if (stop() or now < self.cooldown.get(route, 0)
                             or key in self.model_slots or now < self.probe_due.get(key, 0)):
-                        continue
+                        return
                     capacity = self.route_capacity.get(route)
                     if capacity is not None and sum(k[0] == route for k in self.model_slots) >= capacity:
-                        continue
+                        return
                     self.model_slots[key] = owner
+                    # If cancelled before actual I/O, allow immediate retry.
                     self.probe_due[key] = now + 240
                 try:
                     if route in self.public_rows:
                         from .autonomous_migration import review_order
                         row = read_public_peer_routes(self.public_peer_file).get(route)
                         if row is None or row != self.rows.get(route) or stop():
-                            continue
+                            return
                         started = time.monotonic()
                         data = self.pool._get(row[1], row[2] + "/chat/completions",
                             {"model": model, "messages": [{"role": "user", "content":
@@ -844,67 +843,45 @@ class CloudMigrationMesh:
                     with self.health_lock:
                         if self.model_slots.get(key) is owner:
                             self.model_slots.pop(key, None)
+                            if stop():
+                                self.probe_due.pop(key, None)
 
-        def work():
-            from concurrent.futures import ThreadPoolExecutor
-            routes = tuple(self.routes)
-            if routes:
-                with ThreadPoolExecutor(thread_name_prefix="migration-model-check") as executor:
-                    list(executor.map(check_route, routes))
+            # Each model can finish and release its own slot while a sibling
+            # is slow. Existing endpoint capacity / Retry-After fences apply.
+            for _model, _value, _error in web_ai.parallel_peer_results(
+                    self._all_eligible(route, catalog), check_model, stop,
+                    thread_name="migration-model-probe"):
+                pass
 
-        self.probe_worker = threading.Thread(target=work, name="migration-model-checks", daemon=True)
-        try:
-            self.probe_worker.start()
-        except RuntimeError:
-            self.probe_worker = None
+        # A slow route must not hold a global sweep barrier. A newly admitted
+        # route starts on the next caller tick, even while older checks run.
+        with self.health_lock:
+            now = time.monotonic()
+            current = set(self.routes)
+            for route, worker in tuple(self.model_check_workers.items()):
+                if not worker.is_alive():
+                    self.model_check_workers.pop(route, None)
+                    if route not in current:
+                        self.model_check_due.pop(route, None)
+            for route in tuple(self.routes):
+                if (route in self.model_check_workers or now < self.model_check_due.get(route, 0)
+                        or now < self.cooldown.get(route, 0) or not self.route_allowed(route)):
+                    continue
+                worker = threading.Thread(target=check_route, args=(route,),
+                    name="migration-model-check-" + route, daemon=True)
+                self.model_check_workers[route] = worker
+                self.model_check_due[route] = now + 15
+                try:
+                    worker.start()
+                except RuntimeError:
+                    self.model_check_workers.pop(route, None)
+                    self.model_check_due.pop(route, None)
 
     def probe_all(self, should_stop):
-        """One small, real completion per provider, independent of project source."""
-        def probe(route):
-            def stop():
-                return should_stop() or not self.enabled()
-            if stop():
-                return
-            with self.route_locks[route]:
-                if stop():
-                    return
-                try:
-                    answer, model = self._call(route, "Reply with exactly CHPOK_OK and nothing else.", stop, probe=True)
-                    event(route, "probe_pass" if answer.strip() == "CHPOK_OK" else "probe_unexpected",
-                          model=safe_label(model))
-                except Exception as exc:
-                    if not stop():
-                        self._provider_failure(route, exc)
-                        event(route, "probe_failed", reason=diagnostic_reason(exc))
-        def startup():
-            def stop():
-                return should_stop() or not self.enabled()
-            # Discovery must run even if all queued work is compiler repair
-            # or private source. No project text is involved in this task.
-            if stop():
-                return
-            try:
-                self._refresh_routes(stop)
-            except Exception as exc:
-                if not stop():
-                    event("discovery", "request_failed", reason=diagnostic_reason(exc))
-            if stop():
-                return
-            for route in self.routes:
-                if route in getattr(self, "public_rows", {}):
-                    continue  # supervisor already verified this anonymous route
-                thread = threading.Thread(target=probe, args=(route,), name="migration-probe-"+route, daemon=True)
-                self.probe_threads.append(thread)
-                thread.start()
-            for thread in self.probe_threads:
-                thread.join()
-            if getattr(self, "permission_base", None) is not None:
-                self._schedule_model_checks(should_stop)
-
-        if self.discovery_worker is None or not self.discovery_worker.is_alive():
-            self.discovery_worker = threading.Thread(target=startup, name="migration-discovery-startup", daemon=True)
-            self.worker = self.discovery_worker
-            self.discovery_worker.start()
+        """Start known-model health work and discovery independently."""
+        self._schedule_model_checks(should_stop)
+        self._schedule_discovery(should_stop)
+        self.worker = self.discovery_worker
 
     def _schedule_discovery(self, should_stop):
         """Metadata refresh never occupies the translator or a peer job."""

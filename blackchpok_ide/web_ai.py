@@ -1507,7 +1507,7 @@ class DreamApiPool:
             raise DreamApiError("Synthetic review probe refused")
         if not jobs or should_stop():
             return
-        with ThreadPoolExecutor(thread_name_prefix="protected-admission") as executor:
+        with ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="protected-admission") as executor:
             futures = {executor.submit(probe, row): row for row in jobs}
             for future in as_completed(futures):
                 row = futures[future]
@@ -1865,7 +1865,8 @@ class DreamApiPool:
             except Exception:
                 # Temporary catalog failure does not disable the last usable registry.
                 pass
-        if not should_stop() and now >= self.next_discovery:
+        scan_due = not should_stop() and now >= self.next_discovery
+        if scan_due and not self.migration_reviews:
             self.next_discovery = now + 300
             self._discover_parallel(should_stop)
         # Test reviewed endpoints concurrently. Unknown explicit API endpoints
@@ -1917,7 +1918,7 @@ class DreamApiPool:
                     continue
             raise DreamApiError("Free completion probe refused")
         if jobs and not should_stop():
-            with ThreadPoolExecutor(thread_name_prefix="api-admission") as executor:
+            with ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="api-admission") as executor:
                 futures = {executor.submit(probe, job): job for job in jobs}
                 for future in as_completed(futures):
                     key, row = futures[future]
@@ -1967,6 +1968,13 @@ class DreamApiPool:
             finally:
                 self._sync_candidates()
                 self._notify_discovery()
+        # Existing/restored endpoints can work before an Internet search or
+        # slow README scan completes. New candidates enter the same gate.
+        if scan_due and self.migration_reviews and not should_stop():
+            self.next_discovery = self.clock() + 300
+            self._discover_parallel(should_stop)
+            if self.probe_unknown and not should_stop():
+                self._admit_protected(should_stop)
 
     def _models(self, row, should_stop):
         _, host, base, rule = row
