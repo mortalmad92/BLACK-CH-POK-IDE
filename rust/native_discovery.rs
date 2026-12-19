@@ -50,6 +50,8 @@ pub enum Event {
     Verified{endpoint:String,model:String,latency_ms:u64},
     Failed{endpoint:String,model:Option<String>,reason:Failure},
     Held{endpoint:String,model:String},
+    PublicSaved{endpoint:String,model:String},
+    PublicFailed{endpoint:String,model:String,reason:Failure},
     Finished(Summary),
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -86,8 +88,18 @@ pub fn parse_manifest(raw:&[u8])->Result<Vec<Route>,AuditError>{
     if routes.is_empty(){return Err(AuditError::InvalidManifest);}
     Ok(routes)
 }
+/// Trusted adapter for public source work, sharing probe quotas.
+pub trait PublicWork:Sync{
+    fn allowed(&self,e:&Endpoint)->bool;
+    fn run(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<bool,Failure>;
+}
+pub(crate) struct NoWork;
+impl PublicWork for NoWork{
+    fn allowed(&self,_:&Endpoint)->bool{true}
+    fn run(&self,_:&Endpoint,_:&str,_:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{Ok(false)}
+}
 struct State {
-    pool:Pool, pending:VecDeque<ModelKey>, next:Instant, summary:Summary,
+    pool:Pool, pending:VecDeque<(ModelKey,bool)>, next:Instant, summary:Summary,
 }
 fn millis(start:Instant)->u64{
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -103,9 +115,13 @@ pub(crate) fn route_audit_until(route:&Route,transport:&impl Transport,emit:&(im
 }
 pub(crate) fn route_audit_kind(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync),
     stop:&(impl Fn()->bool+Sync),kind:ProbeKind)->Result<Summary,AuditError>{
+    route_audit_work(route,transport,emit,stop,kind,&NoWork,false)
+}
+pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync),
+    stop:&(impl Fn()->bool+Sync),kind:ProbeKind,work:&impl PublicWork,public:bool)->Result<Summary,AuditError>{
     let endpoint=route.endpoint.url();
     let mut summary=Summary{endpoint:endpoint.clone(),eligible:0,attempted:0,verified:0,available:0,rejected:0,held:0,fenced:None};
-    if stop(){emit(Event::Finished(summary.clone()));return Ok(summary);}
+    if stop()||(public&&!work.allowed(&route.endpoint)){emit(Event::Finished(summary.clone()));return Ok(summary);}
     let catalog=match transport.catalog(&route.endpoint).and_then(|raw|
         catalog_models(&raw,route.rule).map_err(|_|Failure::Rejected)){
         Ok(models)=>models,
@@ -122,7 +138,7 @@ pub(crate) fn route_audit_kind(route:&Route,transport:&impl Transport,emit:&(imp
         let key=ModelKey{endpoint:endpoint.clone(),model};
         pool.register(key.clone(),Lane::Cloud).map_err(|_|AuditError::InvalidManifest)?;
         pool.set_allowed(&key,true).map_err(|_|AuditError::InvalidManifest)?;
-        pending.push_back(key);
+        pending.push_back((key,false));
     }
     let count=route.parallel.min(pending.len());
     let start=Instant::now();
@@ -133,20 +149,36 @@ pub(crate) fn route_audit_kind(route:&Route,transport:&impl Transport,emit:&(imp
             let (key,lease)={
                 let mut s=state.lock().map_err(|_|AuditError::Worker)?;
                 loop{
-                    if stop()||s.summary.fenced.is_some()||s.pending.is_empty(){return Ok(());}
+                    if stop()||s.summary.fenced.is_some()||s.pending.is_empty()||(public&&!work.allowed(&route.endpoint)){return Ok(());}
                     let now=Instant::now();
                     if now<s.next{
                         let delay=(s.next-now).min(Duration::from_millis(200));
                         let (guard,_)=wake.wait_timeout(s,delay).map_err(|_|AuditError::Worker)?;
                         s=guard;continue;
                     }
-                    let key=s.pending.pop_front().ok_or(AuditError::Worker)?;
-                    let lease=s.pool.reserve_probe(&key,millis(start),true).map_err(|_|AuditError::Worker)?;
+                    let (key,translate)=s.pending.pop_front().ok_or(AuditError::Worker)?;
                     s.next=now.checked_add(Duration::from_millis(route.spacing_ms)).ok_or(AuditError::Worker)?;
-                    s.summary.attempted+=1;
-                    emit(Event::Started{endpoint:endpoint.clone(),model:key.model.clone()});
+                    let lease=if translate{None}else{
+                        let lease=s.pool.reserve_probe(&key,millis(start),true).map_err(|_|AuditError::Worker)?;
+                        s.summary.attempted+=1;
+                        emit(Event::Started{endpoint:endpoint.clone(),model:key.model.clone()});Some(lease)
+                    };
                     break (key,lease);
                 }
+            };
+            let Some(lease)=lease else{
+                let result=work.run(&route.endpoint,&key.model,transport,&||stop()||
+                    state.lock().map(|s|s.summary.fenced.is_some()).unwrap_or(true));
+                let mut s=state.lock().map_err(|_|AuditError::Worker)?;
+                match result{
+                    Ok(true)=>emit(Event::PublicSaved{endpoint:endpoint.clone(),model:key.model}),
+                    Ok(false)=>(),
+                    Err(reason)=>{
+                        if reason.fences(){s.summary.fenced=reason.merge(s.summary.fenced);wake.notify_all();}
+                        emit(Event::PublicFailed{endpoint:endpoint.clone(),model:key.model,reason});
+                    }
+                }
+                continue;
             };
             let began=Instant::now();
             let payload=match kind{ProbeKind::Health=>synthetic_probe_payload(&key.model),ProbeKind::Knowledge=>knowledge_probe_payload(&key.model)};
@@ -175,7 +207,8 @@ pub(crate) fn route_audit_kind(route:&Route,transport:&impl Transport,emit:&(imp
                 s.pool.finish_probe(&lease,Admission::SyntheticOnly,true,millis(start),0)
                     .map_err(|_|AuditError::Worker)?;
                 s.summary.verified+=1;
-                emit(Event::Verified{endpoint:endpoint.clone(),model:key.model,latency_ms:elapsed});
+                emit(Event::Verified{endpoint:endpoint.clone(),model:key.model.clone(),latency_ms:elapsed});
+                if public&&kind==ProbeKind::Health{s.pending.push_front((key,true));}
             }
         }
     };
@@ -194,7 +227,8 @@ pub(crate) fn route_audit_kind(route:&Route,transport:&impl Transport,emit:&(imp
         Ok(())
     })?;
     let mut s=state.into_inner().map_err(|_|AuditError::Worker)?;
-    while let Some(key)=s.pending.pop_front(){
+    while let Some((key,translate))=s.pending.pop_front(){
+        if translate{continue;}
         s.summary.held+=1;
         emit(Event::Held{endpoint:endpoint.clone(),model:key.model});
     }
@@ -326,6 +360,29 @@ mod tests{
         let r=routes();
         let out=route_audit_kind(&r[0],&KnowledgeFixture,&|_|{},&||false,ProbeKind::Knowledge).unwrap();
         assert_eq!((out.attempted,out.verified,out.rejected),(2,1,1));
+    }
+
+    #[test]
+    fn public_jobs_follow_probe_and_share_quota_fence(){
+        struct T;
+        impl Transport for T{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(br#"{"data":[{"id":"a"},{"id":"b"}]}"#.to_vec())}
+            fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                let m=body.split('"').nth(3).unwrap();
+                Ok(format!(r#"{{"model":"{m}","choices":[{{"finish_reason":"stop","message":{{"content":"CHPOK_OK"}}}}]}}"#).into_bytes())
+            }
+        }
+        struct W(std::sync::atomic::AtomicUsize);
+        impl PublicWork for W{
+            fn allowed(&self,_:&Endpoint)->bool{true}
+            fn run(&self,_:&Endpoint,m:&str,_:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{
+                assert_eq!(m,"a");self.0.fetch_add(1,std::sync::atomic::Ordering::SeqCst);Err(Failure::Quota)
+            }
+        }
+        let w=W(std::sync::atomic::AtomicUsize::new(0));let mut r=routes();r[0].parallel=1;
+        let out=route_audit_work(&r[0],&T,&|_|{},&||false,ProbeKind::Health,&w,true).unwrap();
+        assert_eq!((out.attempted,out.verified,out.held),(1,1,1));
+        assert_eq!(out.fenced,Some(Failure::Quota));assert_eq!(w.0.load(std::sync::atomic::Ordering::SeqCst),1);
     }
 
 }

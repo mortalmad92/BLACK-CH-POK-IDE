@@ -4,7 +4,7 @@
 //! Store only canonical endpoint, counters and typed failures; no raw replies,
 //! credentials, IP addresses, project data or model prompts.
 #![forbid(unsafe_code)]
-use crate::{native_discovery::{Route,Transport,Event,Summary,Failure,route_audit_kind,ProbeKind},
+use crate::{native_discovery::{Route,Transport,Event,Summary,Failure,route_audit_work,ProbeKind,PublicWork,NoWork},
     native_migration::Endpoint,native_durable::{publish_replace,sync_directory},
     native_queue::{WriterLease,plain_file,checksum}};
 use std::{fs::{self,File,OpenOptions},io::{self,Read,Write},path::{Path,PathBuf},
@@ -144,7 +144,7 @@ pub fn acknowledge(profile:&Path,e:&Endpoint)->io::Result<History>{
     r.save()?;Ok(r.history)
 }
 fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:&impl Transport,
-             emit:&(impl Fn(WatchEvent)+Sync),stop:&(impl Fn()->bool+Sync),kind:ProbeKind)->io::Result<()>{
+             emit:&(impl Fn(WatchEvent)+Sync),stop:&(impl Fn()->bool+Sync),kind:ProbeKind,work:&impl PublicWork,public:bool)->io::Result<()>{
     emit(WatchEvent::History(record.history.clone()));
     if record.history.in_flight {
         emit(WatchEvent::ReviewRequired{endpoint:record.history.endpoint.clone(),hold:Hold::Interrupted});
@@ -162,7 +162,7 @@ fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:
             thread::sleep(Duration::from_millis((record.history.next_due_ms-now).min(200)));continue;
         }
         record.history.in_flight=true;record.save()?;
-        let summary=match route_audit_kind(route,transport,&|e|emit(WatchEvent::Probe(e)),stop,kind){
+        let summary=match route_audit_work(route,transport,&|e|emit(WatchEvent::Probe(e)),stop,kind,work,public){
             Ok(s)=>s,
             Err(_)=>{
                 record.history.hold=Some(Hold::Worker);
@@ -191,6 +191,14 @@ pub fn watch(profile:&Path,routes:&[Route],refresh_ms:u64,once:bool,transport:&i
 /// actual translation or persistent admission.
 pub fn watch_kind(profile:&Path,routes:&[Route],refresh_ms:u64,once:bool,transport:&impl Transport,
              emit:impl Fn(WatchEvent)+Sync,stop:impl Fn()->bool+Sync,kind:ProbeKind)->io::Result<Vec<History>>{
+    watch_work(profile,routes,refresh_ms,once,transport,emit,stop,kind,&NoWork,false)
+}
+pub fn watch_public(profile:&Path,routes:&[Route],refresh_ms:u64,transport:&impl Transport,
+    emit:impl Fn(WatchEvent)+Sync,stop:impl Fn()->bool+Sync,work:&impl PublicWork)->io::Result<Vec<History>>{
+    watch_work(profile,routes,refresh_ms,true,transport,emit,stop,ProbeKind::Health,work,true)
+}
+fn watch_work(profile:&Path,routes:&[Route],refresh_ms:u64,once:bool,transport:&impl Transport,
+             emit:impl Fn(WatchEvent)+Sync,stop:impl Fn()->bool+Sync,kind:ProbeKind,work:&impl PublicWork,public:bool)->io::Result<Vec<History>>{
     if routes.is_empty()||refresh_ms==0{return Err(invalid());}
     let p=root(profile)?;let _lock=WriterLease::acquire_named(&p,LOCK)?;
     let mut hosts=BTreeSet::new();
@@ -207,7 +215,7 @@ pub fn watch_kind(profile:&Path,routes:&[Route],refresh_ms:u64,once:bool,transpo
         for (route,mut record) in routes.iter().zip(records){
             let sink=&emit;let cancel=&stop;
             match thread::Builder::new().spawn_scoped(scope,move||{
-                match run_route(&mut record,route,refresh_ms,once,transport,sink,cancel,kind){
+                match run_route(&mut record,route,refresh_ms,once,transport,sink,cancel,kind,work,public){
                     Ok(())=>Ok(record.history),
                     Err(e)=>{sink(WatchEvent::StorageFault{endpoint:record.history.endpoint.clone()});Err(e)}
                 }
