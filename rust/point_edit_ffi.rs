@@ -31,6 +31,8 @@ pub mod native_local_model;
 pub mod native_migration_drafts;
 #[path = "native_migration_compiler.rs"]
 pub mod native_migration_compiler;
+#[path = "native_migration_pipeline.rs"]
+pub mod native_migration_pipeline;
 #[path = "native_durable.rs"]
 mod native_durable;
 #[cfg(feature = "local-formulas")]

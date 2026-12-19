@@ -388,8 +388,71 @@ fn repair_pass(args:&[std::ffi::OsString])->Result<(),String>{
     if checked!=compiled||held!=0||stop(){return Err("Repair pass incomplete".into());}
     Ok(())
 }
+
+fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::{native_migration_pipeline as pipeline,
+        native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
+        native_migration_compiler::{Compiler,Receipt,Error as CompilerError}};
+    use std::{sync::atomic::{AtomicBool,Ordering},time::Duration};
+    if args.len()!=8{return Err("Usage: --pipeline-pass <trusted repository> <full commit SHA> <private profile> <loopback port> <exact model id> <output tokens> <repair attempt>".into());}
+    let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
+    let revision=args[2].to_str().ok_or("Invalid revision")?;
+    if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
+    let profile=std::fs::canonicalize(Path::new(&args[3])).map_err(|_|"Private profile unavailable")?;
+    if profile.starts_with(&root)||root.starts_with(&profile){return Err("Profile and repository must be separate".into());}
+    let commit_ref=format!("{revision}^{{commit}}");
+    if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
+    let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
+    let port=args[4].to_str().and_then(|s|s.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?;
+    let model=args[5].to_str().ok_or("Invalid model")?.to_owned();
+    let tokens=args[6].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output tokens")?;
+    let attempt=args[7].to_str().and_then(|s|s.parse::<u64>().ok()).filter(|n|*n>0).ok_or("Invalid attempt")?;
+    let store=Store::open(&profile,revision,&sources).map_err(|e|e.to_string())?;
+    let compiler=Compiler::from_env(&profile).map_err(|e|format!("Guardian unavailable: {e:?}"))?;
+    let stop_path=profile.join("STOP-MIGRATION");
+    let stopping=||!matches!(std::fs::symlink_metadata(&stop_path),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
+    if stopping(){return Err("STOP-MIGRATION present".into());}
+    let cancel=AtomicBool::new(false);let done=AtomicBool::new(false);
+    struct Done<'a>(&'a AtomicBool);
+    impl Drop for Done<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
+    struct Local<'a>{client:Client,tokens:u32,cancel:&'a AtomicBool}
+    impl pipeline::Model for Local<'_>{
+        fn translate(&self,source:&str)->Result<Completion,ModelError>{self.client.translate(source,self.tokens,self.cancel)}
+        fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
+            self.client.repair(source,draft,receipt,self.tokens,self.cancel)
+        }
+    }
+    struct Isolated<'a>{compiler:Compiler,cancel:&'a AtomicBool}
+    impl pipeline::Compiler for Isolated<'_>{
+        fn image(&self)->&str{self.compiler.image()}
+        fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{let cancel=self.cancel;self.compiler.check(source,&||cancel.load(Ordering::Acquire))}
+    }
+    println!("Eligible Python source files: {}",sources.len());
+    let result=std::thread::scope(|scope|->Result<pipeline::Report,String>{
+        let _done=Done(&done);
+        scope.spawn(||{
+            while !done.load(Ordering::Acquire){
+                if stopping(){cancel.store(true,Ordering::Release);break;}
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let client=Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,Duration::from_secs(900),&cancel)
+            .map_err(|e|format!("Local model unavailable: {e:?}"))?;
+        pipeline::run(&store,&Local{client,tokens,cancel:&cancel},&mut Isolated{compiler,cancel:&cancel},attempt,
+            |s|String::from_utf8(git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?)
+                .map_err(std::io::Error::other),
+            ||cancel.load(Ordering::Acquire)||stopping(),
+            |e|println!("PIPELINE\t{:?}\t{}/{}\t{}",e.phase,e.index,e.total,e.path))
+            .map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))
+    })?;
+    println!("PIPELINE_SUMMARY\tinventory={}\tvisited={}\tnew={}\tmetadata_ready={}\trepaired={}\theld={}\tfailed={}\taccepted=0",
+        result.total,result.visited,result.drafted,result.metadata_ready,result.repaired,result.held,result.failed);
+    if !result.complete(){return Err("Pipeline incomplete; no migration acceptance".into());}
+    Ok(())
+}
 fn run()->Result<(),String>{
     let args:Vec<_>=env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a|a=="--pipeline-pass"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-pass"){return local_pass(&args);}

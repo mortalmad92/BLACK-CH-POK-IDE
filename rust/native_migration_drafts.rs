@@ -75,6 +75,7 @@ impl Store{
         Ok(Self{root,sources:sources.to_vec(),_lease})
     }
     pub fn root(&self)->&Path{&self.root}
+    pub fn sources(&self)->&[Source]{&self.sources}
     fn paths(&self,index:usize)->io::Result<(PathBuf,PathBuf,PathBuf)>{
         let s=self.sources.get(index).ok_or_else(invalid)?;
         let base=format!("{index:06}-{}",s.blob);
@@ -174,6 +175,28 @@ impl Store{
         let prefix=format!("{identity}{}\t{}\n",raw.len(),crate::native_migration_compiler::sha256(&raw));
         let data=read(&evidence,65536)?.ok_or_else(invalid)?;
         crate::native_migration_compiler::Receipt::decode(data.strip_prefix(prefix.as_bytes()).ok_or_else(invalid)?,text,image).map_err(|_|invalid())
+    }
+    /// Look only at actually persisted repair receipts for this source and
+    /// image. No iteration over a potentially enormous attempt number.
+    pub fn compiled_repair(&self,index:usize,image:&str)->io::Result<Option<u64>>{
+        use crate::native_migration_compiler::State;
+        let (_,_,example)=self.repair_paths(index,image,1)?;
+        let name=example.file_name().and_then(|s|s.to_str()).ok_or_else(invalid)?;
+        let prefix=name.strip_suffix("1.receipt").ok_or_else(invalid)?;
+        let mut best=None;
+        for entry in fs::read_dir(&self.root)?{
+            let entry=entry?;
+            let name=entry.file_name();
+            let Some(name)=name.to_str()else{continue;};
+            let Some(n)=name.strip_prefix(prefix).and_then(|s|s.strip_suffix(".receipt"))else{continue;};
+            let Ok(attempt)=n.parse::<u64>()else{continue;};
+            if attempt==0||attempt.to_string()!=n{continue;}
+            if self.repair_status(index,image,attempt)?!=Status::VerifiedDraft{return Err(invalid());}
+            if self.repair_receipt(index,image,attempt)?.state==State::Compiled{
+                best=Some(best.map_or(attempt,|old:u64|old.min(attempt)));
+            }
+        }
+        Ok(best)
     }
     pub fn begin_repair(&self,index:usize,image:&str,attempt:u64)->io::Result<()>{
         if self.repair_status(index,image,attempt)?!=Status::Pending{return Err(invalid());}
@@ -278,6 +301,7 @@ mod tests{
         s.finish_repair(0,&image,1,&checked).unwrap();
         assert_eq!(s.repair_status(0,&image,1).unwrap(),Status::VerifiedDraft);
         assert_eq!(s.repair_receipt(0,&image,1).unwrap(),checked);
+        assert_eq!(s.compiled_repair(0,&image).unwrap(),Some(1));
         assert_eq!(s.verified_draft(0).unwrap(),original);
         assert!(s.begin_repair(0,&image,1).is_err());
         assert_eq!(s.repair_status(0,&image,2).unwrap(),Status::Pending);
