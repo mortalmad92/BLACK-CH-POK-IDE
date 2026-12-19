@@ -1,0 +1,277 @@
+//! Private local discovery history and independently recurring endpoint lanes.
+//! Persist intent before a catalog/request cycle. Never restore live admission
+//! from disk, infer provider quota rights, or retry an uncertain request cycle.
+//! Store only canonical endpoint, counters and typed failures; no raw replies,
+//! credentials, IP addresses, project data or model prompts.
+#![forbid(unsafe_code)]
+use crate::{native_discovery::{Route,Transport,Event,Summary,Failure,route_audit_until},
+    native_migration::Endpoint,native_durable::{publish_replace,sync_directory},
+    native_queue::{WriterLease,plain_file,checksum}};
+use std::{fs::{self,File,OpenOptions},io::{self,Read,Write},path::{Path,PathBuf},
+    collections::BTreeSet,thread,time::{Duration,SystemTime,UNIX_EPOCH}};
+
+const MAX_BYTES:usize=16384;
+const MARKER:&str="BC-DISCOVERY-1";
+const LOCK:&str="native-discovery.writer";
+fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"Discovery state invalid or requires review")}
+fn other()->io::Error{io::Error::other("Discovery worker failed")}
+fn now_ms()->io::Result<u64>{
+    u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|invalid())?.as_millis())
+        .map_err(|_|invalid())
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Hold { Interrupted, Quota, Authorization, Worker }
+impl Hold{
+    fn text(self)->&'static str{match self{Self::Interrupted=>"interrupted",Self::Quota=>"quota",Self::Authorization=>"authorization",Self::Worker=>"worker"}}
+    fn parse(s:&str)->io::Result<Option<Self>>{Ok(match s{
+        "-"=>None,"interrupted"=>Some(Self::Interrupted),"quota"=>Some(Self::Quota),
+        "authorization"=>Some(Self::Authorization),"worker"=>Some(Self::Worker),_=>return Err(invalid())})}
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct History {
+    pub endpoint:String,
+    pub cycles:u64,
+    pub attempted:u64,
+    pub verified:u64,
+    pub rejected:u64,
+    pub held:u64,
+    pub last_finished_ms:u64,
+    pub next_due_ms:u64,
+    pub hold:Option<Hold>,
+    pub in_flight:bool,
+}
+impl History{
+    fn new(endpoint:&Endpoint)->Self{Self{endpoint:endpoint.url(),cycles:0,attempted:0,verified:0,
+        rejected:0,held:0,last_finished_ms:0,next_due_ms:0,hold:None,in_flight:false}}
+    fn encode(&self)->Vec<u8>{
+        let mut out=format!("{MARKER}\n{}\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            self.endpoint,self.cycles,self.attempted,self.verified,self.rejected,self.held,
+            self.last_finished_ms,self.next_due_ms,self.hold.map(Hold::text).unwrap_or("-"),u8::from(self.in_flight)).into_bytes();
+        let hash=checksum(&out);out.extend_from_slice(format!("{hash:016x}\n").as_bytes());out
+    }
+    fn decode(raw:&[u8],endpoint:&Endpoint)->io::Result<Self>{
+        if raw.len()>MAX_BYTES{return Err(invalid());}
+        let text=std::str::from_utf8(raw).map_err(|_|invalid())?;
+        let rows:Vec<_>=text.lines().collect();
+        if rows.len()!=4||rows[0]!=MARKER||rows[1]!=endpoint.url(){return Err(invalid());}
+        let cols:Vec<_>=rows[2].split('\t').collect();
+        if cols.len()!=9{return Err(invalid());}
+        let num=|i:usize|cols[i].parse::<u64>().map_err(|_|invalid());
+        let state=Self{endpoint:rows[1].into(),cycles:num(0)?,attempted:num(1)?,verified:num(2)?,
+            rejected:num(3)?,held:num(4)?,last_finished_ms:num(5)?,next_due_ms:num(6)?,
+            hold:Hold::parse(cols[7])?,in_flight:match cols[8]{"0"=>false,"1"=>true,_=>return Err(invalid())}};
+        if state.verified.saturating_add(state.rejected)>state.attempted||state.encode()!=raw{return Err(invalid());}
+        Ok(state)
+    }
+    fn finish(&mut self,summary:&Summary,now:u64,refresh_ms:u64)->io::Result<()>{
+        if !self.in_flight||self.endpoint!=summary.endpoint{return Err(invalid());}
+        self.cycles=self.cycles.checked_add(1).ok_or_else(invalid)?;
+        self.attempted=self.attempted.checked_add(summary.attempted as u64).ok_or_else(invalid)?;
+        self.verified=self.verified.checked_add(summary.verified as u64).ok_or_else(invalid)?;
+        self.rejected=self.rejected.checked_add(summary.rejected as u64).ok_or_else(invalid)?;
+        self.held=self.held.checked_add(summary.held as u64).ok_or_else(invalid)?;
+        self.last_finished_ms=now;
+        self.next_due_ms=now.checked_add(refresh_ms).ok_or_else(invalid)?;
+        self.hold=match summary.fenced{
+            Some(Failure::Quota)=>Some(Hold::Quota),
+            Some(Failure::Authorization)=>Some(Hold::Authorization),
+            Some(Failure::Worker)=>Some(Hold::Worker),
+            _=>None,
+        };
+        self.in_flight=false;Ok(())
+    }
+}
+struct Record { path:PathBuf,stage:PathBuf,raw:Option<Vec<u8>>,history:History }
+fn read(path:&Path)->io::Result<Option<Vec<u8>>>{
+    if !plain_file(path)?{return Ok(None);}
+    let mut data=Vec::new();File::open(path)?.take((MAX_BYTES+1)as u64).read_to_end(&mut data)?;
+    if data.len()>MAX_BYTES{return Err(invalid());}Ok(Some(data))
+}
+impl Record{
+    fn open(root:&Path,e:&Endpoint)->io::Result<Self>{
+        // Host is the existing audit quota group. Changing the base URL on
+        // the same host must not silently erase a previous quota fence.
+        let name=format!("native-discovery-{:016x}",checksum(e.host().as_bytes()));
+        let path=root.join(format!("{name}.state"));let stage=root.join(format!("{name}.stage"));
+        if plain_file(&stage)?{return Err(invalid());}
+        let raw=read(&path)?;
+        let history=match &raw{Some(bytes)=>History::decode(bytes,e)?,None=>History::new(e)};
+        Ok(Self{path,stage,raw,history})
+    }
+    fn save(&mut self)->io::Result<()>{
+        if read(&self.path)?!=self.raw||plain_file(&self.stage)?{return Err(invalid());}
+        let bytes=self.history.encode();
+        let mut opts=OpenOptions::new();opts.write(true).create_new(true);
+        #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+        let mut file=opts.open(&self.stage)?;file.write_all(&bytes)?;file.sync_all()?;drop(file);
+        if read(&self.path)?!=self.raw{return Err(invalid());}
+        publish_replace(&self.stage,&self.path)?;
+        if read(&self.path)?.as_deref()!=Some(bytes.as_slice()){return Err(invalid());}
+        File::open(&self.path)?.sync_all()?;
+        sync_directory(self.path.parent().ok_or_else(invalid)?)?;
+        self.raw=Some(bytes);Ok(())
+    }
+}
+fn root(path:&Path)->io::Result<PathBuf>{
+    let p=fs::canonicalize(path)?;if !p.is_dir(){return Err(invalid());}Ok(p)
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum WatchEvent{
+    Probe(Event),
+    History(History),
+    ReviewRequired{endpoint:String,hold:Hold},
+    StorageFault{endpoint:String},
+}
+/// Private profile already created by the trusted host. Read-only inspection
+/// also takes the writer lease, so it cannot race a live watch process.
+pub fn inspect(profile:&Path,e:&Endpoint)->io::Result<History>{
+    let p=root(profile)?;let _lock=WriterLease::acquire_named(&p,LOCK)?;
+    let r=Record::open(&p,e)?;Ok(r.history)
+}
+/// Explicit operator action after checking the provider's documented quota,
+/// authorization and any interrupted requests. Never called automatically.
+/// A staged/corrupt record still requires offline review, not deletion.
+pub fn acknowledge(profile:&Path,e:&Endpoint)->io::Result<History>{
+    let p=root(profile)?;let _lock=WriterLease::acquire_named(&p,LOCK)?;
+    let mut r=Record::open(&p,e)?;
+    if !r.history.in_flight&&r.history.hold.is_none(){return Err(invalid());}
+    r.history.in_flight=false;r.history.hold=None;r.history.next_due_ms=now_ms()?;
+    r.save()?;Ok(r.history)
+}
+fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:&impl Transport,
+             emit:&(impl Fn(WatchEvent)+Sync),stop:&(impl Fn()->bool+Sync))->io::Result<()>{
+    emit(WatchEvent::History(record.history.clone()));
+    if record.history.in_flight {
+        emit(WatchEvent::ReviewRequired{endpoint:record.history.endpoint.clone(),hold:Hold::Interrupted});
+        return Ok(());
+    }
+    if let Some(hold)=record.history.hold{
+        emit(WatchEvent::ReviewRequired{endpoint:record.history.endpoint.clone(),hold});return Ok(());
+    }
+    loop{
+        if stop(){return Ok(());}
+        let now=now_ms()?;
+        if now<record.history.last_finished_ms{return Err(invalid());}
+        if now<record.history.next_due_ms{
+            if once{return Ok(());}
+            thread::sleep(Duration::from_millis((record.history.next_due_ms-now).min(200)));continue;
+        }
+        record.history.in_flight=true;record.save()?;
+        let summary=match route_audit_until(route,transport,&|e|emit(WatchEvent::Probe(e)),stop){
+            Ok(s)=>s,
+            Err(_)=>{
+                record.history.hold=Some(Hold::Worker);
+                // Keep durable in-flight intent on any unknown outcome.
+                record.save()?;return Err(other());
+            }
+        };
+        record.history.finish(&summary,now_ms()?,refresh_ms)?;
+        record.save()?;
+        emit(WatchEvent::History(record.history.clone()));
+        if let Some(hold)=record.history.hold{
+            emit(WatchEvent::ReviewRequired{endpoint:record.history.endpoint.clone(),hold});return Ok(());
+        }
+        if once{return Ok(());}
+    }
+}
+/// Each endpoint owns its own recurring lane. The refresh interval is
+/// operator-authorized, not an inference throughput ceiling. No global
+/// sweep barrier. Stop is cooperative (already-started transport must return).
+pub fn watch(profile:&Path,routes:&[Route],refresh_ms:u64,once:bool,transport:&impl Transport,
+             emit:impl Fn(WatchEvent)+Sync,stop:impl Fn()->bool+Sync)->io::Result<Vec<History>>{
+    if routes.is_empty()||refresh_ms==0{return Err(invalid());}
+    let p=root(profile)?;let _lock=WriterLease::acquire_named(&p,LOCK)?;
+    let mut hosts=BTreeSet::new();
+    let mut records=Vec::new();
+    for route in routes{
+        if route.parallel==0||route.spacing_ms>86_400_000||route.endpoint.horde()
+            ||!hosts.insert(route.endpoint.host()){return Err(invalid());}
+        records.push(Record::open(&p,&route.endpoint)?);
+    }
+    // Validate every record before any request. Each independent lane can
+    // continue if another lane later encounters an I/O or provider failure.
+    thread::scope(|scope|{
+        let mut handles=Vec::new();let mut failed=false;
+        for (route,mut record) in routes.iter().zip(records){
+            let sink=&emit;let cancel=&stop;
+            match thread::Builder::new().spawn_scoped(scope,move||{
+                match run_route(&mut record,route,refresh_ms,once,transport,sink,cancel){
+                    Ok(())=>Ok(record.history),
+                    Err(e)=>{sink(WatchEvent::StorageFault{endpoint:record.history.endpoint.clone()});Err(e)}
+                }
+            }){
+                Ok(h)=>handles.push(h),Err(_)=>{failed=true;break;}
+            }
+        }
+        let mut out=Vec::new();let mut error=None;
+        for h in handles{
+            match h.join(){Ok(Ok(row))=>out.push(row),Ok(Err(e))=>{error=Some(e);},Err(_)=>{error=Some(other());}}
+        }
+        if failed{return Err(other());}
+        if let Some(e)=error{return Err(e);}
+        Ok(out)
+    })
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::native_discovery::parse_manifest;
+    use std::sync::atomic::{AtomicUsize,Ordering};
+    struct Temp(PathBuf);
+    impl Temp{fn new()->Self{
+        static N:AtomicUsize=AtomicUsize::new(0);
+        let p=std::env::temp_dir().join(format!("chpok-discovery-{}-{}-{}",std::process::id(),now_ms().unwrap(),N.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&p).unwrap();Self(p)
+    }}
+    impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    struct Fixture{calls:AtomicUsize,quota:bool}
+    impl Transport for Fixture{
+        fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(br#"{"data":[{"id":"m"}]}"#.to_vec())}
+        fn probe(&self,_:&Endpoint,_:&str)->Result<Vec<u8>,Failure>{
+            self.calls.fetch_add(1,Ordering::SeqCst);
+            if self.quota{return Err(Failure::Quota);}
+            Ok(br#"{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"CHPOK_OK"}}]}"#.to_vec())
+        }
+    }
+    fn routes()->Vec<Route>{parse_manifest(b"https://example.org/v1\tanonymous\t1\t0").unwrap()}
+    #[test]
+    fn history_survives_reopen_and_due_time_does_not_restore_admission(){
+        let p=Temp::new();let r=routes();let f=Fixture{calls:AtomicUsize::new(0),quota:false};
+        let out=watch(&p.0,&r,60000,true,&f,|_|{},||false).unwrap();
+        assert_eq!((out[0].cycles,out[0].verified),(1,1));
+        assert_eq!(inspect(&p.0,&r[0].endpoint).unwrap(),out[0]);
+        let out2=watch(&p.0,&r,60000,true,&f,|_|{},||false).unwrap();
+        assert_eq!(out2,out);assert_eq!(f.calls.load(Ordering::SeqCst),1);
+    }
+    #[test]
+    fn quota_and_interruption_persist_until_explicit_review(){
+        let p=Temp::new();let r=routes();let f=Fixture{calls:AtomicUsize::new(0),quota:true};
+        let out=watch(&p.0,&r,1,true,&f,|_|{},||false).unwrap();
+        assert_eq!(out[0].hold,Some(Hold::Quota));
+        assert_eq!(watch(&p.0,&r,1,true,&f,|_|{},||false).unwrap(),out);
+        assert_eq!(f.calls.load(Ordering::SeqCst),1);
+        acknowledge(&p.0,&r[0].endpoint).unwrap();
+        let mut rec=Record::open(&p.0,&r[0].endpoint).unwrap();rec.history.in_flight=true;rec.save().unwrap();
+        let out=watch(&p.0,&r,1,true,&f,|_|{},||false).unwrap();
+        assert!(out[0].in_flight);assert_eq!(f.calls.load(Ordering::SeqCst),1);
+        assert!(acknowledge(&p.0,&r[0].endpoint).is_ok());
+    }
+    #[test]
+    fn corrupt_stage_or_active_writer_prevents_any_request(){
+        let p=Temp::new();let r=routes();let f=Fixture{calls:AtomicUsize::new(0),quota:false};
+        let lock=WriterLease::acquire_named(&p.0,LOCK).unwrap();
+        assert!(watch(&p.0,&r,1,true,&f,|_|{},||false).is_err());drop(lock);
+        let rec=Record::open(&p.0,&r[0].endpoint).unwrap();
+        fs::write(&rec.stage,b"interrupted").unwrap();
+        assert!(watch(&p.0,&r,1,true,&f,|_|{},||false).is_err());
+        assert_eq!(f.calls.load(Ordering::SeqCst),0);
+    }
+    #[test]
+    fn record_rejects_corruption_and_changed_base_on_same_host(){
+        let p=Temp::new();let r=routes();let mut rec=Record::open(&p.0,&r[0].endpoint).unwrap();
+        rec.save().unwrap();
+        assert!(Record::open(&p.0,&Endpoint::parse("https://example.org/api/v1").unwrap()).is_err());
+        let mut raw=fs::read(&rec.path).unwrap();raw[0]^=1;fs::write(&rec.path,raw).unwrap();
+        assert!(Record::open(&p.0,&r[0].endpoint).is_err());
+    }
+}

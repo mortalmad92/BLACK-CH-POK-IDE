@@ -308,7 +308,7 @@ fn decode(bytes: &[u8]) -> io::Result<State> {
     let state = State { generation, paused, tasks }; validate(&state)?; Ok(state)
 }
 
-fn plain_file(path: &Path) -> io::Result<bool> {
+pub(crate) fn plain_file(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_file() && !m.file_type().is_symlink() => {
             #[cfg(windows)] {
@@ -345,10 +345,15 @@ fn exclusive(path: &Path) -> io::Result<File> {
 
 // The permanent marker also fences older create_new-only binaries. Never
 // unlink it on Drop: the OS releases the actual lock when the File closes.
-struct WriterLease { _file: File }
+pub(crate) struct WriterLease { _file: File }
 impl WriterLease {
     fn acquire(root: &Path) -> io::Result<Self> {
-        let path = root.join(LOCK);
+        Self::acquire_named(root, LOCK)
+    }
+
+    // Same OS-owned lock contract for other native private-profile stores.
+    pub(crate) fn acquire_named(root: &Path, name: &str) -> io::Result<Self> {
+        let path = root.join(name);
         let (mut file, created) = match writer_options(true).open(&path) {
             Ok(f) => (f, true),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {

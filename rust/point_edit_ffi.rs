@@ -23,6 +23,8 @@ pub mod native_rag;
 pub mod native_migration;
 #[path = "native_discovery.rs"]
 pub mod native_discovery;
+#[path = "native_discovery_state.rs"]
+pub mod native_discovery_state;
 #[path = "native_durable.rs"]
 mod native_durable;
 #[cfg(feature = "local-formulas")]

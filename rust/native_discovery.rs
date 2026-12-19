@@ -79,8 +79,13 @@ fn millis(start:Instant)->u64{
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 fn route_audit(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync))->Result<Summary,AuditError>{
+    route_audit_until(route,transport,emit,&||false)
+}
+pub(crate) fn route_audit_until(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync),
+    stop:&(impl Fn()->bool+Sync))->Result<Summary,AuditError>{
     let endpoint=route.endpoint.url();
     let mut summary=Summary{endpoint:endpoint.clone(),eligible:0,attempted:0,verified:0,available:0,rejected:0,held:0,fenced:None};
+    if stop(){emit(Event::Finished(summary.clone()));return Ok(summary);}
     let catalog=match transport.catalog(&route.endpoint).and_then(|raw|
         catalog_models(&raw,route.rule).map_err(|_|Failure::Rejected)){
         Ok(models)=>models,
@@ -108,10 +113,10 @@ fn route_audit(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync
             let (key,lease)={
                 let mut s=state.lock().map_err(|_|AuditError::Worker)?;
                 loop{
-                    if s.summary.fenced.is_some()||s.pending.is_empty(){return Ok(());}
+                    if stop()||s.summary.fenced.is_some()||s.pending.is_empty(){return Ok(());}
                     let now=Instant::now();
                     if now<s.next{
-                        let delay=s.next-now;
+                        let delay=(s.next-now).min(Duration::from_millis(200));
                         let (guard,_)=wake.wait_timeout(s,delay).map_err(|_|AuditError::Worker)?;
                         s=guard;continue;
                     }

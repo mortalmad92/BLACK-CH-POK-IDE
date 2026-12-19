@@ -80,8 +80,23 @@ fn diagnostic(args:&[std::ffi::OsString])->Result<(),String>{
     Ok(())
 }
 
+struct Curl<'a>(&'a Path);
+fn classify(error:String)->blackchpok_point_edit::native_discovery::Failure{
+    use blackchpok_point_edit::native_discovery::Failure;
+    match error.as_str(){
+        "HTTP status 429"=>Failure::Quota,
+        "HTTP status 401"|"HTTP status 403"|"HTTP status 402"=>Failure::Authorization,
+        "HTTPS request timeout"|"HTTP status 408"|"HTTP status 504"=>Failure::Timeout,
+        "HTTP status 400"|"HTTP status 404"|"HTTP status 422"=>Failure::Rejected,
+        _=>Failure::Unavailable,
+    }
+}
+impl blackchpok_point_edit::native_discovery::Transport for Curl<'_>{
+    fn catalog(&self,e:&Endpoint)->Result<Vec<u8>,blackchpok_point_edit::native_discovery::Failure>{request(self.0,e,None).map_err(classify)}
+    fn probe(&self,e:&Endpoint,body:&str)->Result<Vec<u8>,blackchpok_point_edit::native_discovery::Failure>{request(self.0,e,Some(body)).map_err(classify)}
+}
 fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
-    use blackchpok_point_edit::native_discovery::{self,Transport,Failure,Event};
+    use blackchpok_point_edit::native_discovery::{self,Event};
     if args.len()!=3{return Err("Usage: --probe-pool <trusted absolute curl> <operator-approved routes.tsv>".into());}
     let curl=Path::new(&args[1]);
     if !curl.is_absolute()||!curl.is_file(){return Err("Explicit trusted absolute curl executable required".into());}
@@ -89,20 +104,6 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
     std::fs::File::open(&args[2]).map_err(|_|"Cannot open approved route manifest")?
         .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Cannot read route manifest")?;
     let routes=native_discovery::parse_manifest(&raw).map_err(|e|format!("Invalid route manifest: {e:?}"))?;
-    struct Curl<'a>(&'a Path);
-    fn classify(error:String)->Failure{
-        match error.as_str(){
-            "HTTP status 429"=>Failure::Quota,
-            "HTTP status 401"|"HTTP status 403"|"HTTP status 402"=>Failure::Authorization,
-            "HTTPS request timeout"|"HTTP status 408"|"HTTP status 504"=>Failure::Timeout,
-            "HTTP status 400"|"HTTP status 404"|"HTTP status 422"=>Failure::Rejected,
-            _=>Failure::Unavailable,
-        }
-    }
-    impl Transport for Curl<'_>{
-        fn catalog(&self,e:&Endpoint)->Result<Vec<u8>,Failure>{request(self.0,e,None).map_err(classify)}
-        fn probe(&self,e:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{request(self.0,e,Some(body)).map_err(classify)}
-    }
     let summaries=native_discovery::audit(&routes,&Curl(curl),|event|{
         match event{
             Event::Catalog{endpoint,models}=>println!("CATALOG\t{endpoint}\t{models}"),
@@ -120,8 +121,46 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
     if available==0{return Err("No unfenced model verified in this audit".into());}
     Ok(())
 }
+
+fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::{native_discovery,native_discovery_state::{self,WatchEvent}};
+    let once=args[0]=="--watch-once";
+    if args.len()!=5{return Err("Usage: --watch-pool|--watch-once <trusted absolute curl> <approved routes.tsv> <existing private profile> <refresh seconds>".into());}
+    let curl=Path::new(&args[1]);
+    if !curl.is_absolute()||!curl.is_file(){return Err("Explicit trusted absolute curl executable required".into());}
+    let mut raw=Vec::new();
+    std::fs::File::open(&args[2]).map_err(|_|"Cannot open approved route manifest")?
+        .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Cannot read route manifest")?;
+    let routes=native_discovery::parse_manifest(&raw).map_err(|e|format!("Invalid manifest: {e:?}"))?;
+    let profile=std::fs::canonicalize(Path::new(&args[3])).map_err(|_|"Private profile unavailable")?;
+    let refresh=args[4].to_str().and_then(|s|s.parse::<u64>().ok()).and_then(|n|n.checked_mul(1000))
+        .filter(|&n|n>0).ok_or("Positive provider-authorized refresh interval required")?;
+    let stop_path=profile.join("STOP-DISCOVERY");
+    let stop=||match std::fs::symlink_metadata(&stop_path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,_=>true};
+    let histories=native_discovery_state::watch(&profile,&routes,refresh,once,&Curl(curl),|e|{
+        match e{
+            WatchEvent::Probe(event)=>println!("DISCOVERY\t{event:?}"),
+            WatchEvent::History(h)=>println!("HISTORY\t{h:?}"),
+            WatchEvent::ReviewRequired{endpoint,hold}=>println!("REVIEW_REQUIRED\t{endpoint}\t{hold:?}"),
+            WatchEvent::StorageFault{endpoint}=>eprintln!("STORAGE_FAULT\t{endpoint}"),
+        }
+    },stop).map_err(|e|format!("Discovery watch incomplete: {e}"))?;
+    println!("Discovery ended: {} historical endpoint records; no source-sharing permission",histories.len());
+    Ok(())
+}
+fn history_command(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::native_discovery_state::{inspect,acknowledge};
+    if args.len()!=3{return Err("Usage: --discovery-history|--acknowledge-discovery <private profile> <HTTPS API base>".into());}
+    let endpoint=Endpoint::parse(args[2].to_str().ok_or("Invalid endpoint")?).map_err(|_|"Invalid endpoint")?;
+    let path=Path::new(&args[1]);
+    let history=if args[0]=="--discovery-history"{inspect(path,&endpoint)}else{acknowledge(path,&endpoint)}
+        .map_err(|e|format!("History unavailable: {e}"))?;
+    println!("{history:?}");Ok(())
+}
 fn run()->Result<(),String>{
     let args:Vec<_>=env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a|a=="--watch-pool"||a=="--watch-once"){return watch_pool(&args);}
+    if args.first().is_some_and(|a|a=="--discovery-history"||a=="--acknowledge-discovery"){return history_command(&args);}
     if args.first().is_some_and(|a|a=="--probe-pool"){return probe_pool(&args);}
     if args.first().is_some_and(|a|a=="--catalog"||a=="--probe-model"){return diagnostic(&args);}
     if args.len()!=3 || args[0]!="--inventory" {
