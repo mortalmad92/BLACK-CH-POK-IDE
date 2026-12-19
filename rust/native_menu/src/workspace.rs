@@ -700,6 +700,32 @@ enum Reply {
 #[derive(Clone, Copy)]
 enum Discard { Current, Tab(usize), Exit }
 
+fn saved_ukrainian() -> bool {
+    let env=|key|std::env::var_os(key).filter(|v|!v.is_empty()).map(PathBuf::from);
+    let home=env("USERPROFILE").or_else(||env("HOME"));
+    let primary=env("BLACKCHPOK_HOME")
+        .or_else(||env("APPDATA").or_else(||env("XDG_CONFIG_HOME")).map(|p|p.join("BlackChpokIDE")))
+        .or_else(||home.as_ref().map(|p|p.join(".blackchpokide")));
+    for path in [primary.map(|p|p.join("lang.txt")),home.map(|p|p.join(".blackchpok_lang"))].into_iter().flatten(){
+        if !fs::symlink_metadata(&path).is_ok_and(|m|m.is_file()&&m.len()<=32){continue;}
+        if let Ok(language)=fs::read_to_string(path){
+            match language.trim().to_ascii_lowercase().as_str(){"uk"=>return true,"en"=>return false,_=>{}}
+        }
+    }
+    false
+}
+
+fn agent_glyph(ui:&mut egui::Ui, color:egui::Color32){
+    let (rect,_)=ui.allocate_exact_size(egui::vec2(26.,28.),egui::Sense::hover());
+    let p=ui.painter();
+    let at=|x,y|rect.center()+egui::vec2(x,y);
+    let stroke=egui::Stroke::new(1.7_f32,color);
+    p.rect_stroke(egui::Rect::from_min_max(at(-9.,-6.),at(9.,9.)),3.,stroke,egui::StrokeKind::Inside);
+    p.line_segment([at(0.,-6.),at(0.,-11.)],stroke);
+    for x in [-4.,4.]{p.circle_filled(at(x,0.),1.3,color);}
+    p.line_segment([at(-4.,5.),at(4.,5.)],stroke);
+}
+
 struct NativeApp {
     workspace: Workspace,
     folder: PathBuf,
@@ -712,6 +738,7 @@ struct NativeApp {
     theme: String,
     discard: Option<Discard>,
     show_diff: bool,
+    archived:std::collections::BTreeSet<usize>, archive_view:bool,
     chats:bool, agent:bool, messages:Vec<String>, current_message:usize,
     filter:String, picker:Option<usize>, lookup:String,
     show_files:bool,
@@ -742,9 +769,9 @@ impl NativeApp {
         let mut app = Self {
             workspace, folder: PathBuf::new(), entries: Vec::new(), limited: false,
             tabs: Tabs::default(), pending: None, status: String::new(),
-            uk: false, theme: "dark".into(),
+            uk: !smoke && saved_ukrainian(), theme: "dark".into(),
             discard: None, show_diff: false,
-            chats:true,agent:true,messages:vec![String::new()],current_message:0,
+            archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
             filter:String::new(),picker:None,lookup:String::new(),
             editor:EditorPrefs::default(),settings_open:false,settings_page:0,
             show_files:true,show_code:false,code:super::DeskState::default(),reverse:false,
@@ -984,7 +1011,7 @@ impl NativeApp {
             ui.horizontal_wrapped(|ui| {
                 let phase=(self.started.elapsed().as_secs_f32()/0.48).min(1.);
                 if phase<1.{ctx.request_repaint();}
-                ui.set_min_height(34.);
+                ui.visuals_mut().button_frame=false;ui.set_min_height(34.);
                 super::emblem(ui,34.,phase);
                 ui.label(RichText::new("BLACKCHPOK").family(egui::FontFamily::Name("heading".into())).size(16.));
                 ui.colored_label(accent,"IDE");
@@ -1055,7 +1082,7 @@ impl NativeApp {
         });
         egui::TopBottomPanel::top("workspace-tools").show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
-                ui.set_min_height(41.);ui.spacing_mut().button_padding=egui::vec2(7.,4.);
+                ui.visuals_mut().button_frame=false;ui.set_min_height(41.);ui.spacing_mut().button_padding=egui::vec2(7.,4.);
                 if ui.button(if self.show_files{"«"}else{"»"}).on_hover_text(tr("Toggle files","Показати або сховати файли")).clicked(){self.show_files=!self.show_files;}
                 if ui.button("A−").clicked(){ctx.set_zoom_factor((ctx.zoom_factor()-0.1).max(0.7));}
                 if ui.button("A+").clicked(){ctx.set_zoom_factor((ctx.zoom_factor()+0.1).min(2.));}
@@ -1074,6 +1101,8 @@ impl NativeApp {
         });
         egui::TopBottomPanel::bottom("native-workspace-status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
+                ui.colored_label(accent,RichText::new("BlackChpok IDE").family(egui::FontFamily::Name("heading".into())));
+                ui.label(&project);ui.separator();
                 if let Some(timer)=self.job_start{ui.label(format!("{:.1} s",timer.elapsed().as_secs_f32()));}
                 else if let Some(t)=self.elapsed{ui.weak(format!("{} {:.2} ms",tr("Last I/O","Остання операція"),t.as_secs_f64()*1000.));}
                 ui.label(&self.status);
@@ -1170,24 +1199,60 @@ impl NativeApp {
         tree.resizable(true).default_width(281.).max_width(ctx.content_rect().width()*0.43).show_animated(ctx,self.show_files, |ui| {
             ui.add_space(10.);
             if self.chats{
-                ui.label(RichText::new(tr("Chats","Чати")).size(22.).strong());
+                ui.label(RichText::new(tr("Chats","Чати")).family(egui::FontFamily::Name("heading".into())).size(22.));
                 ui.add_space(7.);
                 if ui.add_sized([ui.available_width(),54.],egui::Button::new(RichText::new(tr("+   New chat","+   Новий чат")).family(egui::FontFamily::Name("heading".into())).size(19.).color(Color32::from_rgb(16,30,36))).fill(if self.theme=="light"{Color32::from_rgb(246,193,151)}else{accent})).clicked(){
-                    if self.messages.last().is_some_and(|m|!m.is_empty()){self.messages.push(String::new());}
+                    self.archive_view=false;
+                    if self.messages.last().is_some_and(|m|!m.is_empty())||self.archived.contains(&(self.messages.len()-1)){self.messages.push(String::new());}
                     self.current_message=self.messages.len()-1;self.agent=true;self.filter.clear();
                 }
                 ui.add_space(10.);
-                ui.add(egui::TextEdit::singleline(&mut self.filter).desired_width(f32::INFINITY).hint_text(tr("Search chats…","Пошук у чатах…")));
+                let heading=egui::FontFamily::Name("heading".into());
+                let muted=if ui.visuals().dark_mode{Color32::from_rgb(178,192,212)}else{ui.visuals().text_color()};
+                let edge=ui.visuals().widgets.noninteractive.bg_stroke;
+                ui.add_sized([ui.available_width(),38.],egui::TextEdit::singleline(&mut self.filter).margin(10).hint_text(tr("Search chats…","Пошук у чатах…")));
                 ui.add_space(8.);
-                ui.strong(tr("Local drafts","Локальні чернетки"));
+                ui.horizontal(|ui|{
+                    ui.label(RichText::new(tr("Chat drafts","Чернетки розмов")).family(heading.clone()).color(muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        ui.label(if self.archive_view{self.archived.len()}else{self.messages.len()-self.archived.len()}.to_string());
+                    });
+                });
+                ui.add_space(9.);
                 let q=self.filter.to_lowercase();
-                egui::ScrollArea::vertical().show(ui,|ui|{
+                let available=(ui.available_height()-105.).max(42.);
+                egui::ScrollArea::vertical().max_height(available).auto_shrink([false,false]).show(ui,|ui|{
                     for (i,m) in self.messages.iter().enumerate().rev(){
-                        let title=if m.is_empty(){project.as_str()}else{m.lines().next().unwrap_or("")};
-                        if !q.is_empty()&&!m.to_lowercase().contains(&q)&&!title.to_lowercase().contains(&q){continue;}
-                        if ui.add_sized([ui.available_width(),55.],egui::Button::selectable(i==self.current_message,RichText::new(title).strong()).truncate()).clicked(){self.current_message=i;self.agent=true;}
+                        if self.archived.contains(&i)!=self.archive_view{continue;}
+                        if !q.is_empty()&&!m.to_lowercase().contains(&q)&&!project.to_lowercase().contains(&q){continue;}
+                        let selected=i==self.current_message;
+                        let (rect,response)=ui.allocate_exact_size(egui::vec2(ui.available_width(),90.),egui::Sense::click());
+                        response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::Button,true,selected,format!("{project} {}",i+1)));
+                        let p=ui.painter().with_clip_rect(rect.shrink(1.).intersect(ui.clip_rect()));
+                        let fill=if selected{ui.visuals().selection.bg_fill}else if response.hovered(){ui.visuals().widgets.hovered.bg_fill}else{ui.visuals().panel_fill};
+                        p.rect(rect.shrink(1.),5.,fill,if selected{egui::Stroke::new(1_f32,accent)}else{edge},egui::StrokeKind::Inside);
+                        let origin=rect.min+egui::vec2(26.,10.);
+                        p.circle_filled(origin+egui::vec2(-14.,8.),3.,accent);
+                        p.text(origin,egui::Align2::LEFT_TOP,format!("{project}  ·  {}",i+1),egui::FontId::new(15.,heading.clone()),ui.visuals().strong_text_color());
+                        let preview=m.lines().next().filter(|v|!v.is_empty()).unwrap_or(tr("New chat","Новий чат"));
+                        p.text(origin+egui::vec2(0.,26.),egui::Align2::LEFT_TOP,preview.chars().take(72).collect::<String>(),egui::FontId::proportional(15.),muted);
+                        p.text(origin+egui::vec2(0.,54.),egui::Align2::LEFT_TOP,tr("Local draft","Локальна чернетка"),egui::FontId::proportional(13.),accent);
+                        if response.clicked(){self.current_message=i;self.agent=true;}
                     }
                 });
+                ui.horizontal_wrapped(|ui|{
+                    ui.selectable_value(&mut self.archive_view,false,tr("Active","Активні"));
+                    ui.selectable_value(&mut self.archive_view,true,tr("Archive","Архів"));
+                    let id=self.current_message;
+                    let archived=self.archived.contains(&id);
+                    if archived==self.archive_view && ui.small_button(if archived{tr("Restore","Відновити")}else{tr("Archive draft","Сховати")}).clicked(){
+                        if archived{self.archived.remove(&id);}else{self.archived.insert(id);}
+                        self.archive_view=!archived;
+                    }
+                });
+                ui.separator();
+                ui.label(&project);
+                ui.weak(tr("• Local session","• Локальний сеанс"));
                 return;
             }
             ui.colored_label(accent,RichText::new(tr("EXPLORER","ПРОВІДНИК")).family(egui::FontFamily::Name("heading".into())).size(12.));
@@ -1227,31 +1292,69 @@ impl NativeApp {
         });
         {
             let width=ctx.content_rect().width();
-            let side=if self.reverse{egui::SidePanel::right("native-conversation")}else{egui::SidePanel::left("native-conversation")};
+            let dock_id=if width>2000.{"native-conversation-wide"}else{"native-conversation"};
+            let side=if self.reverse{egui::SidePanel::right(dock_id)}else{egui::SidePanel::left(dock_id)};
             side.default_width((width*0.311).max(310.)).max_width((ctx.available_rect().width()*0.62).max(220.)).resizable(true)
                 .frame(egui::Frame::NONE.fill(if self.theme=="dark"{Color32::from_rgb(25,29,38)}else{ctx.style().visuals.panel_fill}).inner_margin(12))
                 .show_animated(ctx,self.agent,|ui|{
+                    let heading=egui::FontFamily::Name("heading".into());
+                    let border=ui.visuals().widgets.noninteractive.bg_stroke;
+                    let card=if self.theme=="dark"{Color32::from_rgb(34,40,50)}else{ui.visuals().extreme_bg_color};
                     ui.horizontal(|ui|{
-                        super::emblem(ui,28.,1.);
+                        agent_glyph(ui,accent);
                         ui.vertical(|ui|{
-                            ui.label(RichText::new(tr("AI AGENT","AI АГЕНТ")).family(egui::FontFamily::Name("heading".into())).size(20.));
+                            ui.label(RichText::new(tr("AI AGENT","AI АГЕНТ")).family(heading.clone()).size(20.));
                             ui.label(&project);
-                            ui.weak(tr("Local model not connected","Локальну модель не підключено"));
+                            ui.weak(tr("CHPOK · model not connected","CHPOK · модель не підключено"));
+                        });
+                        if ui.available_width()>96. {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                                ui.add(egui::Button::new(RichText::new(tr("Offline","Офлайн")).family(heading.clone())).fill(card).stroke(border).sense(egui::Sense::hover()));
+                            });
+                        }
+                    });
+                    ui.add_space(9.);
+                    egui::Frame::NONE.fill(card).stroke(border).inner_margin(9).show(ui,|ui|{
+                        ui.set_width(ui.available_width());
+                        ui.collapsing(RichText::new(tr("Session context","Контекст сеансу")).family(heading.clone()),|ui|{
+                            ui.label(self.workspace.root.display().to_string());
+                            ui.label(format!("{}  {}",tr("Open files","Відкриті файли"),self.tabs.items.len()));
                         });
                     });
-                    ui.add_space(8.);
+                    let h=(ui.available_height()*0.21).clamp(56.,205.);
+                    let m=&mut self.messages[self.current_message];
+                    let space=(ui.available_height()-h-164.).max(0.);
+                    ui.allocate_ui(egui::vec2(ui.available_width(),space),|ui|{
+                        ui.set_min_height(space);
+                        #[cfg(test)]
+                        ctx.data_mut(|d|d.insert_temp(egui::Id::new("chat-space"),space));
+                        if !m.is_empty() && space>65.{
+                            egui::ScrollArea::vertical().max_height(space).show(ui,|ui|{
+                                egui::Frame::NONE.fill(ui.visuals().widgets.inactive.bg_fill).stroke(border).corner_radius(5.).inner_margin(12).show(ui,|ui|{
+                                    ui.set_width(ui.available_width());
+                                    ui.label(RichText::new(tr("You · Draft","Ви · Чернетка")).family(heading).color(accent));
+                                    ui.label(m.as_str());
+                                });
+                            });
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.button(tr("Files","Файли")).clicked(){self.chats=false;self.show_files=true;}
+                        if ui.button(tr("Commands","Команди")).clicked(){self.picker=Some(2);self.lookup.clear();}
+                        ui.toggle_value(&mut self.show_search,tr("Search","Пошук"));
+                        ui.toggle_value(&mut self.show_diff,tr("Changes","Зміни"));
+                    });
                     ui.separator();
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{
-                        ui.weak(tr("Session drafts only · not sent","Чернетки лише в цьому сеансі · не надіслано"));
-                        let h=(ui.available_height()*0.23).clamp(80.,255.);
-                        let m=&mut self.messages[self.current_message];
-                        ui.add_sized([ui.available_width(),h],egui::TextEdit::multiline(m).id_salt(("agent-draft",self.current_message)).char_limit(32768).hint_text(tr("Draft a message…","Напишіть повідомлення агенту…")));
-                        ui.horizontal_wrapped(|ui|{
-                            if ui.button(tr("Copy draft","Копіювати чернетку")).clicked(){ctx.copy_text(m.clone());}
-                            if ui.button(tr("Files","Файли")).clicked(){self.chats=false;self.show_files=true;}
-                            if ui.button(tr("Commands","Команди")).clicked(){self.picker=Some(2);self.lookup.clear();}
+                    egui::Frame::NONE.fill(card).stroke(border).inner_margin(12).corner_radius(6.).show(ui,|ui|{
+                        ui.add_sized([ui.available_width(),h],egui::TextEdit::multiline(m).id_salt(("agent-draft",self.current_message)).frame(false).font(egui::FontId::proportional(17.)).char_limit(32768).hint_text(tr("Draft a message to the agent…","Напишіть повідомлення агенту…")));
+                        ui.horizontal(|ui|{
+                            ui.weak(tr("Session only · not sent","Лише в сеансі · не надіслано"));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                                if ui.add(egui::Button::new(RichText::new(tr("Copy","Копіювати")).color(if self.theme=="light"{Color32::WHITE}else{Color32::BLACK})).fill(accent)).clicked()&&!m.is_empty(){ctx.copy_text(m.clone());}
+                            });
                         });
                     });
+                    ui.weak(format!("{}  {} / 32768",tr("Characters","Символів"),m.chars().count()));
                 });
         }
         {
@@ -1590,9 +1693,9 @@ pub fn run(root: PathBuf, smoke: bool) -> Result<(), Box<dyn std::error::Error>>
     let workspace = Workspace::new(&root)?;
     let smoke_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let result = smoke_ok.clone();
+    let viewport=egui::ViewportBuilder::default().with_icon(super::atom_icon()).with_min_inner_size([640.,420.]);
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_icon(super::atom_icon())
-            .with_maximized(!smoke).with_inner_size([1390.,880.]).with_min_inner_size([640.,420.]),
+        viewport: if smoke {viewport.with_inner_size([1390.,880.])} else {viewport.with_maximized(true)},
         renderer: eframe::Renderer::Glow, multisampling: 0, ..Default::default()
     };
     eframe::run_native("BLACK CH·POK IDE / Native Workspace", opts, Box::new(move |cc|
@@ -1639,6 +1742,7 @@ mod tests {
             for _ in 0..5 {frame(vec![]);}
             let rects:Vec<_>=(0usize..4).map(|idx|ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new(("workspace-action",idx))).unwrap())).collect();
             assert!(rects.iter().all(|r|screen.contains_rect(*r)));
+            assert!(ctx.data(|d|d.get_temp::<f32>(egui::Id::new("chat-space")).unwrap())>100.);
             assert!(rects[0].right()<rects[1].left()&&rects[0].bottom()<rects[2].top());
             let pos=rects[2].center();
             for pressed in [true,false]{
