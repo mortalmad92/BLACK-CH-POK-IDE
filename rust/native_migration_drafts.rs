@@ -133,6 +133,68 @@ impl Store{
         if self.compile_receipt(index,&receipt.image)?.as_ref()!=Some(receipt){return Err(invalid());}
         Ok(())
     }
+    fn repair_paths(&self,index:usize,image:&str,attempt:u64)->io::Result<(PathBuf,PathBuf,PathBuf)>{
+        if attempt==0{return Err(invalid());}
+        let base=self.compile_path(index,image)?;
+        Ok((base.with_extension(format!("repair-{attempt}.pending")),
+            base.with_extension(format!("repair-{attempt}.rs.txt")),
+            base.with_extension(format!("repair-{attempt}.receipt"))))
+    }
+    fn repair_identity(&self,index:usize,image:&str,attempt:u64)->io::Result<String>{
+        use crate::native_migration_compiler::State;
+        let receipt=self.compile_receipt(index,image)?.ok_or_else(invalid)?;
+        if receipt.state!=State::Failed{return Err(invalid());}
+        Ok(format!("BC-REPAIR-1\n{}{}\n",receipt.encode(),attempt))
+    }
+    /// A completed alternative is never an accepted replacement.
+    pub fn repair_status(&self,index:usize,image:&str,attempt:u64)->io::Result<Status>{
+        let identity=self.repair_identity(index,image,attempt)?;
+        let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
+        match (read(&intent,65536)?,read(&draft,MAX_DRAFT)?,read(&evidence,65536)?){
+            (None,None,None)=>Ok(Status::Pending),
+            (Some(i),Some(d),Some(r))=>{
+                if i!=identity.as_bytes(){return Ok(Status::ReviewRequired);}
+                let Ok(text)=std::str::from_utf8(&d)else{return Ok(Status::ReviewRequired);};
+                let prefix=format!("{identity}{}\t{}\n",d.len(),crate::native_migration_compiler::sha256(&d));
+                let Some(raw)=r.strip_prefix(prefix.as_bytes())else{return Ok(Status::ReviewRequired);};
+                match crate::native_migration_compiler::Receipt::decode(raw,text,image){
+                    Ok(r) if r.state!=crate::native_migration_compiler::State::Blocked=>Ok(Status::VerifiedDraft),
+                    _=>Ok(Status::ReviewRequired),
+                }
+            },
+            _=>Ok(Status::ReviewRequired),
+        }
+    }
+    pub fn begin_repair(&self,index:usize,image:&str,attempt:u64)->io::Result<()>{
+        if self.repair_status(index,image,attempt)?!=Status::Pending{return Err(invalid());}
+        let (intent,_,_)=self.repair_paths(index,image,attempt)?;
+        write_new(&intent,self.repair_identity(index,image,attempt)?.as_bytes())
+    }
+    /// Persist the proposed repair before compilation. Preserve failed and
+    /// interrupted attempts for review; a new explicit attempt never
+    /// overwrites the original or a prior alternative.
+    pub fn save_repair_draft(&self,index:usize,image:&str,attempt:u64,result:&Completion)->io::Result<()>{
+        let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
+        let identity=self.repair_identity(index,image,attempt)?;
+        if read(&intent,65536)?.as_deref()!=Some(identity.as_bytes())
+            ||plain_file(&draft)?||plain_file(&evidence)?||result.text.trim().is_empty()
+            ||result.text.contains('\0')||result.text.len()>MAX_DRAFT||result.prompt_tokens==0
+            ||result.generated_tokens==0||result.generated_tokens>result.output_budget{return Err(invalid());}
+        write_new(&draft,result.text.as_bytes())
+    }
+    pub fn finish_repair(&self,index:usize,image:&str,attempt:u64,receipt:&crate::native_migration_compiler::Receipt)->io::Result<()>{
+        use crate::native_migration_compiler::{Receipt,State};
+        let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
+        let identity=self.repair_identity(index,image,attempt)?;
+        if read(&intent,65536)?.as_deref()!=Some(identity.as_bytes())||receipt.state==State::Blocked{return Err(invalid());}
+        let raw=read(&draft,MAX_DRAFT)?.ok_or_else(invalid)?;
+        let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+        Receipt::decode(receipt.encode().as_bytes(),text,image).map_err(|_|invalid())?;
+        let body=format!("{identity}{}\t{}\n{}",raw.len(),crate::native_migration_compiler::sha256(&raw),receipt.encode());
+        write_new(&evidence,body.as_bytes())?;
+        if self.repair_status(index,image,attempt)?!=Status::VerifiedDraft{return Err(invalid());}
+        Ok(())
+    }
     /// Persist intent before inference. An interrupted task is not
     /// automatically retried or mistaken for a verified draft.
     pub fn begin(&self,index:usize)->io::Result<()>{
@@ -186,6 +248,30 @@ mod tests{
         assert!(s.begin(0).is_err());assert!(s.begin(1).is_err());
         let (_,draft,_)=s.paths(0).unwrap();fs::write(draft,b"changed").unwrap();
         assert_eq!(s.status(0).unwrap(),Status::ReviewRequired);
+    }
+    #[test]
+    fn compile_and_repair_evidence_preserve_original_and_detect_changes(){
+        use crate::native_migration_compiler::{Receipt,State,sha256};
+        let p=Temp::new();let s=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();
+        let original="fn f() -> i32 { false }";
+        let fixed="fn f() -> i32 { 1 }";
+        let image=format!("sha256:{}","a".repeat(64));
+        let completion=|text:&str|Completion{text:text.into(),prompt_tokens:20,generated_tokens:10,output_budget:100};
+        s.begin(0).unwrap();s.finish(0,&completion(original)).unwrap();
+        let failed=Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,codes:vec!["E0308".into()]};
+        s.save_compile_receipt(0,&failed).unwrap();
+        assert_eq!(s.compile_receipt(0,&image).unwrap(),Some(failed));
+        s.begin_repair(0,&image,1).unwrap();
+        s.save_repair_draft(0,&image,1,&completion(fixed)).unwrap();
+        assert_eq!(s.repair_status(0,&image,1).unwrap(),Status::ReviewRequired);
+        let checked=Receipt{sha256:sha256(fixed.as_bytes()),image:image.clone(),state:State::Compiled,codes:vec![]};
+        s.finish_repair(0,&image,1,&checked).unwrap();
+        assert_eq!(s.repair_status(0,&image,1).unwrap(),Status::VerifiedDraft);
+        assert_eq!(s.verified_draft(0).unwrap(),original);
+        assert!(s.begin_repair(0,&image,1).is_err());
+        assert_eq!(s.repair_status(0,&image,2).unwrap(),Status::Pending);
+        let (_,draft,_)=s.repair_paths(0,&image,1).unwrap();fs::write(draft,b"changed").unwrap();
+        assert_eq!(s.repair_status(0,&image,1).unwrap(),Status::ReviewRequired);
     }
     #[test]
     fn inventory_mismatch_and_orphan_directory_are_refused(){

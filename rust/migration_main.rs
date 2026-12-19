@@ -323,8 +323,70 @@ fn compile_pass(args:&[std::ffi::OsString])->Result<(),String>{
     if failed!=0||held!=0||stop(){return Err("Metadata pass incomplete; retain drafts and diagnostics".into());}
     Ok(())
 }
+
+fn repair_pass(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::{native_migration_compiler::{Compiler,State,Error},native_migration_drafts::{Store,Status},native_local_model::Client};
+    use std::{sync::atomic::AtomicBool,time::Duration};
+    if args.len()!=8{return Err("Usage: --repair-pass <trusted repository> <full commit SHA> <private profile> <loopback port> <exact model id> <output tokens> <attempt number>".into());}
+    let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
+    let revision=args[2].to_str().ok_or("Invalid revision")?;
+    if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
+    let profile=std::fs::canonicalize(Path::new(&args[3])).map_err(|_|"Private profile unavailable")?;
+    if profile.starts_with(&root)||root.starts_with(&profile){return Err("Profile and repository must be separate".into());}
+    let commit_ref=format!("{revision}^{{commit}}");
+    if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
+    let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
+    let port=args[4].to_str().and_then(|s|s.parse::<u16>().ok()).ok_or("Invalid port")?;
+    let model=args[5].to_str().ok_or("Invalid model")?.to_owned();
+    let tokens=args[6].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output tokens")?;
+    let attempt=args[7].to_str().and_then(|s|s.parse::<u64>().ok()).filter(|n|*n>0).ok_or("Invalid attempt")?;
+    let store=Store::open(&profile,revision,&sources).map_err(|e|e.to_string())?;
+    let mut compiler=Compiler::from_env(&profile).map_err(|e|format!("Guardian unavailable: {e:?}"))?;
+    let image=compiler.image().to_owned();
+    let stop_path=profile.join("STOP-MIGRATION");
+    let stop=||!matches!(std::fs::symlink_metadata(&stop_path),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
+    if stop(){return Err("STOP-MIGRATION present".into());}
+    let cancel=AtomicBool::new(false);
+    let client=Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,Duration::from_secs(900),&cancel)
+        .map_err(|e|format!("Local model unavailable: {e:?}"))?;
+    let (mut checked,mut compiled,mut held)=(0,0,0);
+    for (i,s) in sources.iter().enumerate(){
+        if stop(){break;}
+        if store.status(i).map_err(|e|e.to_string())?!=Status::VerifiedDraft{continue;}
+        let Some(receipt)=store.compile_receipt(i,&image).map_err(|e|e.to_string())? else{continue;};
+        if receipt.state!=State::Failed{continue;}
+        match store.repair_status(i,&image,attempt).map_err(|e|e.to_string())?{
+            Status::VerifiedDraft=>continue,
+            Status::ReviewRequired=>{held+=1;continue;},
+            Status::Pending=>(),
+        }
+        let original=String::from_utf8(git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024)?).map_err(|_|"Source encoding")?;
+        let draft=store.verified_draft(i).map_err(|e|e.to_string())?;
+        store.begin_repair(i,&image,attempt).map_err(|e|e.to_string())?;
+        println!("REPAIR_GENERATING\t{}\t{}",s.path,receipt.codes.join(","));
+        let result=match client.repair(&original,&draft,&receipt,tokens,&cancel){
+            Ok(r)=>r,Err(e)=>{held+=1;println!("REPAIR_FAILED\t{}\t{e:?}",s.path);
+                if matches!(e,blackchpok_point_edit::native_local_model::Error::Unavailable|blackchpok_point_edit::native_local_model::Error::WrongModel){break;}
+                continue;}
+        };
+        store.save_repair_draft(i,&image,attempt,&result).map_err(|e|e.to_string())?;
+        match compiler.check(&result.text,&stop){
+            Ok(r) if r.state!=State::Blocked=>{
+                store.finish_repair(i,&image,attempt,&r).map_err(|e|e.to_string())?;
+                checked+=1;if r.state==State::Compiled{compiled+=1;}
+                println!("REPAIR_METADATA\t{}\t{:?}\t{}",s.path,r.state,r.codes.join(","));
+            },
+            Ok(_)|Err(Error::Policy)=>{held+=1;println!("REPAIR_BLOCKED\t{}",s.path);},
+            Err(e)=>return Err(format!("Repair compiler stopped: {e:?}")),
+        }
+    }
+    println!("REPAIR_PASS checked={checked} metadata_compiled={compiled} held={held} accepted=0; original drafts unchanged");
+    if checked!=compiled||held!=0||stop(){return Err("Repair pass incomplete".into());}
+    Ok(())
+}
 fn run()->Result<(),String>{
     let args:Vec<_>=env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-pass"){return local_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-draft"){return local_draft(&args);}
