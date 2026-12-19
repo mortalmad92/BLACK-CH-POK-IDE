@@ -184,7 +184,7 @@ fn validate(state: &State) -> io::Result<()> {
 }
 
 // Integrity check for accidental storage corruption, not authentication.
-fn checksum(bytes: &[u8]) -> u64 {
+pub(crate) fn checksum(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3))
 }
 fn put_num(out: &mut Vec<u8>, n: u64) -> io::Result<()> {

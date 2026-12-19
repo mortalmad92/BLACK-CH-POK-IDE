@@ -5,7 +5,7 @@
 //! independent confinement. No shell, network or nested dispatch. Mutation is
 //! a separate trusted-host API, not a model-callable tool in this candidate.
 use crate::{apply_changes, exact_changes, line_change, native_queue::{NativeQueue, Ticket,
-    OperationId, OperationOutcome, OperationState}, native_durable::{publish_existing_edit, sync_directory}, MAX_FILE};
+    checksum, OperationId, OperationOutcome, OperationState}, native_durable::{publish_existing_edit, sync_directory}, MAX_FILE};
 use std::{fs::{self, File, Metadata, OpenOptions}, io::{self, Read, Write}, path::{Path, PathBuf}};
 
 const MAX_LIST: usize = 4096;
@@ -379,6 +379,9 @@ impl WorkspaceTools {
             if read_private(&stage)? != edit.after { return Err(ToolCode::StaleRevision); }
             self.edit_scope(queue, &edit.ticket)?;
             self.check_review(&edit)?;
+            if read_private(&stage)? != edit.after || read_private(&backup)? != record {
+                return Err(ToolCode::StaleRevision);
+            }
             publish_existing_edit(&stage, &edit.target).map_err(unavailable)?;
             // Sync and read back the actual destination before recording success.
             let mut options = OpenOptions::new();
@@ -567,16 +570,19 @@ impl Evidence {
         out.extend_from_slice(&self.binding);
         for bytes in [self.ticket.id.as_bytes(), self.ticket.chat_id.as_bytes(),
             self.ticket.workspace.as_bytes(), self.path.as_bytes(), &self.before, &self.after] {
-            if bytes.len() > MAX_FILE || out.len() + 4 + bytes.len() > MAX_EVIDENCE {
+            if bytes.len() > MAX_FILE || out.len() + 4 + bytes.len() + 8 > MAX_EVIDENCE {
                 return Err(ToolCode::LimitExceeded);
             }
             out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             out.extend_from_slice(bytes);
         }
+        let sum = checksum(&out);
+        out.extend_from_slice(&sum.to_le_bytes());
         Ok(out)
     }
     fn decode(data: &[u8]) -> Result<Self, ToolCode> {
-        if data.len() > MAX_EVIDENCE || !data.starts_with(EVIDENCE_MAGIC) {
+        if data.len() > MAX_EVIDENCE || data.len() < EVIDENCE_MAGIC.len()+8
+            || !data.starts_with(EVIDENCE_MAGIC) {
             return Err(ToolCode::InvalidArguments);
         }
         struct Reader<'a>(&'a [u8]);
@@ -594,7 +600,11 @@ impl Evidence {
                 String::from_utf8(self.bytes()?).map_err(|_| ToolCode::InvalidArguments)
             }
         }
-        let mut r = Reader(&data[EVIDENCE_MAGIC.len()..]);
+        let (body, sum) = data.split_at(data.len()-8);
+        if checksum(body) != u64::from_le_bytes(sum.try_into().unwrap()) {
+            return Err(ToolCode::StaleRevision);
+        }
+        let mut r = Reader(&body[EVIDENCE_MAGIC.len()..]);
         let attempt = u64::from_le_bytes(r.take(8)?.try_into().unwrap());
         let id: OperationId = r.take(16)?.try_into().unwrap();
         let binding: OperationId = r.take(16)?.try_into().unwrap();
@@ -604,7 +614,9 @@ impl Evidence {
         let after = r.bytes()?;
         if !r.0.is_empty() || attempt == 0 || !nonzero(&id) || !nonzero(&binding)
             || before == after || path.len() > MAX_PATH || path.is_empty()
-            || path.split('/').any(|p| !component(p)) {
+            || path.split('/').any(|p| !component(p))
+            || before.contains(&0) || after.contains(&0)
+            || std::str::from_utf8(&before).is_err() || std::str::from_utf8(&after).is_err() {
             return Err(ToolCode::InvalidArguments);
         }
         Ok(Self { ticket, id, binding, path, before, after })
@@ -798,12 +810,32 @@ mod tests {
         let raw=Evidence::from_review(&review,[1;16],[2;16]).encode().unwrap();
         for n in 0..raw.len() { assert!(Evidence::decode(&raw[..n]).is_err()); }
         assert_eq!(Evidence::decode(&raw).unwrap().before,b"one\r\ntwo\r\n");
+        let mut corrupted = raw.clone();
+        let index = corrupted.len() - 9;
+        corrupted[index] ^= 1;
+        assert!(matches!(Evidence::decode(&corrupted),Err(ToolCode::StaleRevision)));
         tools.commit_reviewed_edit(&mut queue,review,[1;16],[2;16]).unwrap();
         fs::write(workspace.0.join("a.rs"),b"later edit").unwrap();
         assert_eq!(tools.inspect_edit(&queue,&ticket,[1;16]),Ok(EditObservation::Diverged));
         assert!(matches!(tools.prepare_rollback(&queue,&ticket,[1;16],&ticket),
             Err(ToolCode::StaleRevision)));
         assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),b"later edit");
+    }
+
+    #[test]
+    fn corrupted_backup_cannot_authorize_rollback() {
+        let (_profile,workspace,tools,mut queue,ticket)=setup_edit();
+        let review=proposal(&tools,&queue,&ticket).unwrap();
+        tools.commit_reviewed_edit(&mut queue,review,[1;16],[2;16]).unwrap();
+        let path=evidence_path(queue.evidence_root(),&ticket,[1;16]);
+        let mut bytes=fs::read(&path).unwrap();
+        let index=bytes.len()-9;
+        bytes[index]^=1;
+        fs::write(&path,bytes).unwrap();
+        assert_eq!(tools.inspect_edit(&queue,&ticket,[1;16]),Err(ToolCode::StaleRevision));
+        assert!(matches!(tools.prepare_rollback(&queue,&ticket,[1;16],&ticket),
+            Err(ToolCode::StaleRevision)));
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),"one\r\nтри\r\n".as_bytes());
     }
 
 }
