@@ -2,11 +2,12 @@
 //! Single cooperative writer in a trusted local profile directory. No tool
 //! execution or Guardian authorization here. Durable operation claims and
 //! receipts are local bookkeeping, not independent evidence of external effects.
-//! Unix directory fsync; Windows file sync + rename (write-through and
-//! power-loss parity with durable_io.py still require platform acceptance).
+//! OS-managed writer lifetime, Unix directory fsync and Windows write-through
+//! replacement. Physical power-loss guarantees still require hardware tests.
 #![forbid(unsafe_code)]
 
 use crate::autonomous_policy::{next_ready, QueueGate, QueueTask, TaskStatus};
+use crate::native_durable::{lock_writer, publish_replace, sync_directory, writer_options};
 use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     path::{Path, PathBuf}};
 
@@ -21,6 +22,8 @@ const MAX_DEPS: usize = 8192;
 const SNAPSHOT: &str = "native-queue.v1";
 const STAGED: &str = "native-queue.v1.staged";
 const LOCK: &str = "native-queue.v1.writer";
+const LOCK_MARKER: &[u8] = b"BCNQUEUE-OS-LEASE-1\n";
+const RECOVERY_STAGE: &str = "native-queue.v1.recovery";
 
 fn invalid(msg: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, msg) }
 fn denied(msg: &'static str) -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied, msg) }
@@ -330,11 +333,6 @@ fn read_snapshot(path: &Path) -> io::Result<Option<Vec<u8>>> {
     if bytes.len() > MAX_BYTES { return Err(invalid("Queue bytes")); }
     Ok(Some(bytes))
 }
-fn sync_dir(root: &Path) -> io::Result<()> {
-    #[cfg(unix)] { File::open(root)?.sync_all()?; }
-    #[cfg(not(unix))] { let _ = root; }
-    Ok(())
-}
 fn exclusive(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -345,13 +343,80 @@ fn exclusive(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-struct WriterLease { path: PathBuf, file: Option<File> }
-impl Drop for WriterLease {
-    fn drop(&mut self) {
-        self.file.take();
-        // Cooperative trusted directory only. Never auto-break stale leases.
-        let _ = fs::remove_file(&self.path);
+// The permanent marker also fences older create_new-only binaries. Never
+// unlink it on Drop: the OS releases the actual lock when the File closes.
+struct WriterLease { _file: File }
+impl WriterLease {
+    fn acquire(root: &Path) -> io::Result<Self> {
+        let path = root.join(LOCK);
+        let (mut file, created) = match writer_options(true).open(&path) {
+            Ok(f) => (f, true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if !plain_file(&path)? { return Err(denied("Queue lease changed")); }
+                (writer_options(false).open(&path)?, false)
+            }
+            Err(e) => return Err(e),
+        };
+        if !created && file.metadata()?.len() != LOCK_MARKER.len() as u64 {
+            // Empty legacy sentinel or interrupted initialization: do not
+            // infer that an older writer is dead or remove its lock.
+            return Err(denied("Legacy or incomplete writer lease requires review"));
+        }
+        lock_writer(&file)?;
+        if created {
+            file.write_all(LOCK_MARKER)?;
+            file.sync_all()?;
+            sync_directory(root)?;
+        } else {
+            let mut marker = Vec::new();
+            (&mut file).take((LOCK_MARKER.len()+1) as u64).read_to_end(&mut marker)?;
+            if marker != LOCK_MARKER { return Err(denied("Unknown queue writer marker")); }
+        }
+        Ok(Self { _file: file })
     }
+}
+
+/// Private local recovery review: raw revisions are deliberately not exposed
+/// by Debug or serialization. Review/confirm is a trusted host operation.
+pub struct StagedReview {
+    root: PathBuf,
+    committed: Vec<u8>,
+    staged: Vec<u8>,
+    recovery: Option<Vec<u8>>,
+    pub committed_generation: u64,
+    pub staged_generation: Option<u64>,
+    pub staged_bytes: usize,
+    pub recovery_bytes: Option<usize>,
+}
+
+fn profile(root: &Path) -> io::Result<PathBuf> {
+    let root = fs::canonicalize(root)?;
+    if !root.is_dir() { return Err(denied("Invalid queue profile")); }
+    Ok(root)
+}
+
+fn absent(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(denied("Staged queue requires reconciliation")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+// Preserve exact bytes before allowing any recovery publication. A collision
+// is safe only when the previously archived evidence is byte-for-byte equal.
+fn archive(root: &Path, label: &str, bytes: &[u8]) -> io::Result<()> {
+    let path = root.join(format!("native-queue.archive.{label}.{:016x}", checksum(bytes)));
+    match exclusive(&path) {
+        Ok(mut f) => { f.write_all(bytes)?; f.sync_all()?; }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e),
+    }
+    if read_snapshot(&path)?.as_deref() != Some(bytes) {
+        return Err(denied("Recovery archive mismatch"));
+    }
+    OpenOptions::new().write(true).open(&path)?.sync_all()?;
+    sync_directory(root)
 }
 
 pub struct NativeQueue {
@@ -363,21 +428,18 @@ pub struct NativeQueue {
 }
 
 impl NativeQueue {
-    /// Caller must supply an existing trusted private profile, not a workspace
-    /// or a directory writable by untrusted peers. Stale lock/stage files after
-    /// process death require explicit offline reconciliation, never auto-break.
+    /// Caller supplies an existing trusted private local profile. The OS
+    /// releases a current-format writer after process death, without deleting
+    /// the persistent marker. Old/unknown markers require explicit review.
     pub fn open(root: &Path) -> io::Result<Self> {
-        let root = fs::canonicalize(root)?;
-        if !root.is_dir() { return Err(denied("Invalid queue profile")); }
-        let lock = root.join(LOCK);
-        let lease = WriterLease { file: Some(exclusive(&lock)?), path: lock };
-        lease.file.as_ref().unwrap().sync_all()?;
-        sync_dir(&root)?;
-        match fs::symlink_metadata(root.join(STAGED)) {
-            Ok(_) => return Err(denied("Staged queue requires reconciliation")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-        }
+        let root = profile(root)?;
+        let lease = WriterLease::acquire(&root)?;
+        Self::open_locked(root, lease)
+    }
+
+    fn open_locked(root: PathBuf, lease: WriterLease) -> io::Result<Self> {
+        absent(&root.join(STAGED))?;
+        absent(&root.join(RECOVERY_STAGE))?;
         let disk = read_snapshot(&root.join(SNAPSHOT))?;
         let state = match &disk { Some(b) => decode(b)?, None => State::default() };
         let mut q = Self { root, _lease: lease, state, disk, fault: false };
@@ -391,6 +453,81 @@ impl NativeQueue {
             q.commit(next)?;
         }
         Ok(q)
+    }
+
+    /// Read-only queue content inspection under the same OS writer lock.
+    /// An absent/corrupt committed snapshot is NOT automatically reconstructed
+    /// from a staged file, since it might lose prior external effects.
+    pub fn inspect_staged(root: &Path) -> io::Result<StagedReview> {
+        let root = profile(root)?;
+        let _lease = WriterLease::acquire(&root)?;
+        let committed = read_snapshot(&root.join(SNAPSHOT))?
+            .ok_or_else(|| denied("Committed queue missing; offline review required"))?;
+        let state = decode(&committed)?;
+        let staged = read_snapshot(&root.join(STAGED))?
+            .ok_or_else(|| denied("No staged queue to review"))?;
+        let recovery = read_snapshot(&root.join(RECOVERY_STAGE))?;
+        Ok(StagedReview {
+            root, committed, committed_generation: state.generation,
+            staged_generation: decode(&staged).ok().map(|s| s.generation),
+            staged_bytes: staged.len(), recovery_bytes: recovery.as_ref().map(Vec::len),
+            staged, recovery,
+        })
+    }
+
+    /// Explicit trusted-host confirmation of a reviewed rollback to the
+    /// last committed snapshot. Never promotes staged data or returns a
+    /// dispatch ticket. Archives all original bytes, publishes a paused
+    /// committed state and fences active work BEFORE removing the stage.
+    /// A crash midway leaves the original stage present for another review.
+    /// This does not reconcile effects; the host must verify them separately.
+    pub fn recover_reviewed_stage(review: StagedReview) -> io::Result<Self> {
+        let root = profile(&review.root)?;
+        if root != review.root { return Err(denied("Recovery profile changed")); }
+        let lease = WriterLease::acquire(&root)?;
+        let snapshot = root.join(SNAPSHOT);
+        let stage = root.join(STAGED);
+        let recovery = root.join(RECOVERY_STAGE);
+        if read_snapshot(&snapshot)?.as_deref() != Some(review.committed.as_slice())
+            || read_snapshot(&stage)?.as_deref() != Some(review.staged.as_slice())
+            || read_snapshot(&recovery)? != review.recovery
+        { return Err(denied("Reviewed queue revisions changed")); }
+        let mut state = decode(&review.committed)?;
+        state.generation = state.generation.checked_add(1).ok_or_else(|| invalid("Queue generation"))?;
+        state.paused = true;
+        for task in &mut state.tasks {
+            if task.status == TaskStatus::Active {
+                task.status = TaskStatus::Paused;
+                task.recovery_required = true;
+            }
+        }
+        let bytes = encode(&state)?;
+        archive(&root, "committed", &review.committed)?;
+        archive(&root, "staged", &review.staged)?;
+        if let Some(old) = &review.recovery {
+            archive(&root, "recovery", old)?;
+            fs::remove_file(&recovery)?;
+            sync_directory(&root)?;
+        }
+        let mut f = exclusive(&recovery)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        drop(f);
+        if read_snapshot(&snapshot)?.as_deref() != Some(review.committed.as_slice())
+            || read_snapshot(&stage)?.as_deref() != Some(review.staged.as_slice())
+        { return Err(denied("Queue changed during recovery")); }
+        publish_replace(&recovery, &snapshot)?;
+        if read_snapshot(&snapshot)?.as_deref() != Some(bytes.as_slice()) {
+            return Err(invalid("Recovery publication mismatch"));
+        }
+        OpenOptions::new().write(true).open(&snapshot)?.sync_all()?;
+        sync_directory(&root)?;
+        if read_snapshot(&stage)?.as_deref() != Some(review.staged.as_slice()) {
+            return Err(denied("Stage changed during recovery"));
+        }
+        fs::remove_file(&stage)?;
+        sync_directory(&root)?;
+        Self::open_locked(root, lease)
     }
 
     pub fn tasks(&self) -> &[Task] { &self.state.tasks }
@@ -409,13 +546,13 @@ impl NativeQueue {
             file.write_all(&bytes)?; file.sync_all()?; drop(file);
             // Existing destination must still be our exact revision.
             if read_snapshot(&path)? != self.disk { return Err(denied("Queue revision changed")); }
-            fs::rename(&stage, &path)?;
+            publish_replace(&stage, &path)?;
             // A read-back is necessary even if rename returned success.
             if read_snapshot(&path)?.as_deref() != Some(bytes.as_slice()) {
                 return Err(invalid("Queue publication mismatch"));
             }
             OpenOptions::new().write(true).open(&path)?.sync_all()?;
-            sync_dir(&self.root)?;
+            sync_directory(&self.root)?;
             Ok(())
         })();
         if let Err(e) = result { self.fault = true; return Err(e); }
@@ -761,6 +898,87 @@ mod tests {
         let mut corrupt = q.state.clone();
         corrupt.tasks[0].spec.dependencies.push("missing".into());
         assert!(encode(&corrupt).is_err());
+    }
+
+    #[test]
+    fn subprocess_crash_leaves_marker_but_os_releases_writer() {
+        use std::process::Command;
+        let tmp = Temp::new();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "native_queue::tests::crash_child", "--nocapture"])
+            .env("CHPOK_QUEUE_CRASH_TEST_ROOT", &tmp.0)
+            .status().unwrap();
+        assert_eq!(status.code(), Some(17));
+        assert_eq!(fs::read(tmp.0.join(LOCK)).unwrap(), LOCK_MARKER);
+        let mut q = NativeQueue::open(&tmp.0).unwrap();
+        assert_eq!(q.tasks()[0].status, TaskStatus::Paused);
+        assert!(q.tasks()[0].recovery_required);
+        assert_eq!(q.tasks()[0].journal_summary().unwrap().pending, 1);
+        assert!(q.reserve("chat","trusted-root").unwrap().is_none());
+        assert!(NativeQueue::open(&tmp.0).is_err());
+        drop(q);
+        assert_eq!(fs::read(tmp.0.join(LOCK)).unwrap(), LOCK_MARKER);
+    }
+
+    #[test]
+    fn crash_child() {
+        let Some(root) = std::env::var_os("CHPOK_QUEUE_CRASH_TEST_ROOT") else { return; };
+        let mut q = NativeQueue::open(Path::new(&root)).unwrap();
+        q.enqueue(spec("job",true,&[])).unwrap();
+        let ticket = q.reserve("chat","trusted-root").unwrap().unwrap();
+        let _claim = q.begin_operation(&ticket,[1;16],[2;16]).unwrap();
+        // Deliberately skip all destructors; the OS must release the lease.
+        std::process::exit(17);
+    }
+
+    #[test]
+    fn legacy_empty_writer_is_never_automatically_removed() {
+        let tmp = Temp::new();
+        File::create(tmp.0.join(LOCK)).unwrap();
+        assert!(NativeQueue::open(&tmp.0).is_err());
+        assert_eq!(fs::read(tmp.0.join(LOCK)).unwrap(), b"");
+    }
+
+    #[test]
+    fn reviewed_stage_recovery_archives_and_pauses_before_dispatch() {
+        let tmp = Temp::new();
+        let mut q = NativeQueue::open(&tmp.0).unwrap();
+        q.enqueue(spec("job",true,&[])).unwrap();
+        let ticket = q.reserve("chat","trusted-root").unwrap().unwrap();
+        let _claim = q.begin_operation(&ticket,[1;16],[2;16]).unwrap();
+        drop(q);
+        let committed = fs::read(tmp.0.join(SNAPSHOT)).unwrap();
+        let staged = b"partial staged write";
+        fs::write(tmp.0.join(STAGED), staged).unwrap();
+        fs::write(tmp.0.join(RECOVERY_STAGE), b"prior interrupted review").unwrap();
+        assert!(NativeQueue::open(&tmp.0).is_err());
+        let review = NativeQueue::inspect_staged(&tmp.0).unwrap();
+        assert_eq!(review.staged_generation, None);
+        fs::write(tmp.0.join(STAGED), b"changed after review").unwrap();
+        assert!(NativeQueue::recover_reviewed_stage(review).is_err());
+        assert_eq!(fs::read(tmp.0.join(SNAPSHOT)).unwrap(), committed);
+        fs::write(tmp.0.join(STAGED), staged).unwrap();
+        let review = NativeQueue::inspect_staged(&tmp.0).unwrap();
+        let mut q = NativeQueue::recover_reviewed_stage(review).unwrap();
+        assert!(q.paused());
+        assert!(q.tasks()[0].recovery_required);
+        assert_eq!(q.tasks()[0].journal_summary().unwrap().pending,1);
+        assert!(q.reserve("chat","trusted-root").unwrap().is_none());
+        assert!(!tmp.0.join(STAGED).exists());
+        assert!(!tmp.0.join(RECOVERY_STAGE).exists());
+        let archived = tmp.0.join(format!("native-queue.archive.staged.{:016x}",checksum(staged)));
+        assert_eq!(fs::read(archived).unwrap(),staged);
+        drop(q);
+        assert!(NativeQueue::open(&tmp.0).unwrap().paused());
+    }
+
+    #[test]
+    fn recovery_does_not_invent_missing_committed_state() {
+        let tmp = Temp::new();
+        fs::write(tmp.0.join(STAGED),b"only candidate").unwrap();
+        assert!(NativeQueue::inspect_staged(&tmp.0).is_err());
+        assert!(!tmp.0.join(SNAPSHOT).exists());
+        assert_eq!(fs::read(tmp.0.join(STAGED)).unwrap(),b"only candidate");
     }
 
 }
