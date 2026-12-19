@@ -1,0 +1,260 @@
+//! Additive native workspace adapter. Existing supervisor owns all domain
+//! logic and receipts. No shell, Python IPC, arbitrary commands or code execution.
+use eframe::egui;
+use std::{collections::VecDeque,ffi::OsString,fs::{self,OpenOptions},io::{self,Read,Write},
+    path::{Path,PathBuf},process::{Command,Stdio},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},
+    thread,time::{Duration,Instant}};
+const ROWS:usize=240;
+const LINE:usize=2048;
+fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidInput,s)}
+fn env(k:&str)->String{std::env::var(k).unwrap_or_default()}
+fn executable(s:&str)->io::Result<PathBuf>{
+    let p=Path::new(s);
+    if !p.is_absolute(){return Err(invalid("Absolute trusted file path required"));}
+    let p=p.canonicalize()?;
+    if !p.is_file(){return Err(invalid("Expected file"));}
+    Ok(p)
+}
+fn profile(root:&Path,s:&str)->io::Result<PathBuf>{
+    let p=Path::new(s);if !p.is_absolute(){return Err(invalid("Absolute private profile required"));}
+    let p=p.canonicalize()?;let root=root.canonicalize()?;
+    if !p.is_dir()||p.starts_with(&root)||root.starts_with(&p){return Err(invalid("Profile must be separate from repository"));}
+    Ok(p)
+}
+fn revision(s:&str)->bool{matches!(s.len(),40|64)&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
+fn positive<T:std::str::FromStr+PartialOrd+Default>(s:&str)->io::Result<T>{
+    s.parse::<T>().ok().filter(|n|*n>T::default()).ok_or_else(||invalid("Positive numeric value required"))
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Mode{Inventory,Local,Compile,Repair,Probe,Watch}
+impl Mode{
+    fn flag(self)->&'static str{match self{Self::Inventory=>"--inventory",Self::Local=>"--local-pass",
+        Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool"}}
+    fn discovery(self)->bool{matches!(self,Self::Probe|Self::Watch)}
+    fn marker(self)->Option<&'static str>{if self.discovery(){Some("STOP-DISCOVERY")}else if self==Self::Inventory{None}else{Some("STOP-MIGRATION")}}
+    fn title(self,uk:bool)->&'static str{match (self,uk){
+        (Self::Inventory,false)=>"Inventory",(Self::Inventory,true)=>"Інвентаризація",
+        (Self::Local,false)=>"Local generation",(Self::Local,true)=>"Локальна генерація",
+        (Self::Compile,false)=>"Compile",(Self::Compile,true)=>"Компіляція",
+        (Self::Repair,false)=>"Repair attempt",(Self::Repair,true)=>"Виправлення",
+        (Self::Probe,false)=>"Discovery once",(Self::Probe,true)=>"Перевірити Discovery",
+        (Self::Watch,false)=>"Discovery continuous",(Self::Watch,true)=>"Безперервний Discovery",
+    }}
+}
+fn binary_name()->&'static str{if cfg!(windows){"blackchpok-migration.exe"}else{"blackchpok-migration"}}
+struct Config{exe:String,profile:String,revision:String,port:String,model:String,tokens:String,attempt:String,
+    curl:String,routes:String,refresh:String,approved:bool}
+impl Config{
+    fn new(root:&Path)->Self{
+        let exe=env("BLACKCHPOK_MIGRATION_BINARY");
+        Self{exe:if exe.is_empty(){root.join("target/release").join(binary_name()).to_string_lossy().into_owned()}else{exe},
+            profile:env("BLACKCHPOK_MIGRATION_PROFILE"),revision:env("BLACKCHPOK_MIGRATION_REVISION"),
+            port:"8080".into(),model:env("BLACKCHPOK_MIGRATION_MODEL"),tokens:"4096".into(),attempt:"1".into(),
+            curl:env("BLACKCHPOK_MIGRATION_CURL"),routes:env("BLACKCHPOK_MIGRATION_ROUTES"),
+            refresh:env("BLACKCHPOK_MIGRATION_REFRESH_SECONDS"),approved:false}
+    }
+    fn plan(&self,root:&Path,mode:Mode)->io::Result<Plan>{
+        if !self.approved{return Err(invalid("Approve the trusted locally built binary and settings first"));}
+        let exe=executable(&self.exe)?;
+        if exe.file_name().and_then(|n|n.to_str())!=Some(binary_name()){return Err(invalid("Wrong supervisor binary name"));}
+        let root=root.canonicalize()?;
+        let mut args=vec![OsString::from(mode.flag())];
+        let marker=if let Some(n)=mode.marker(){Some(profile(&root,&self.profile)?.join(n))}else{None};
+        if marker.as_ref().is_some_and(|p|!matches!(fs::symlink_metadata(p),Err(e) if e.kind()==io::ErrorKind::NotFound)){
+            return Err(invalid("Stop marker present; inspect previous run before removing it"));
+        }
+        if mode.discovery(){
+            let refresh=positive::<u64>(&self.refresh)?;
+            if refresh.checked_mul(1000).is_none(){return Err(invalid("Refresh interval overflow"));}
+            args.extend([executable(&self.curl)?.into_os_string(),executable(&self.routes)?.into_os_string(),
+                marker.as_ref().unwrap().parent().unwrap().as_os_str().to_owned(),refresh.to_string().into()]);
+        }else{
+            if !revision(&self.revision){return Err(invalid("Full pinned Git SHA required"));}
+            args.extend([root.clone().into_os_string(),self.revision.clone().into()]);
+            if let Some(p)=&marker{args.push(p.parent().unwrap().as_os_str().to_owned());}
+            if matches!(mode,Mode::Local|Mode::Repair){
+                let port=positive::<u16>(&self.port)?;let tokens=positive::<u32>(&self.tokens)?;
+                if self.model.trim().is_empty()||self.model.len()>4096||self.model.chars().any(char::is_control){return Err(invalid("Exact model ID required"));}
+                args.extend([port.to_string().into(),self.model.clone().into(),tokens.to_string().into()]);
+            }
+            if mode==Mode::Repair{args.push(positive::<u64>(&self.attempt)?.to_string().into());}
+        }
+        Ok(Plan{exe,root,args,marker,mode})
+    }
+}
+struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode}
+#[derive(Default)]
+struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,
+    inventory:Option<usize>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+impl Snapshot{
+    fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
+        let raw=String::from_utf8_lossy(bytes);
+        let mut text=raw.trim_end_matches('\r').chars().map(|c|if c.is_control()&&c!='\t'{'�'}else{c}).collect::<String>();
+        if !stderr&&!truncated{
+            if let Some(n)=text.strip_prefix("Eligible Python source files: ").and_then(|v|v.parse().ok()){self.inventory=Some(n);}
+            if text.starts_with("LOCAL_DRAFT\t"){self.drafts=self.drafts.saturating_add(1);}
+            if text.starts_with("DISCOVERY\tVerified {"){self.replies=self.replies.saturating_add(1);}
+            if text.starts_with("METADATA\t")||text.starts_with("REPAIR_METADATA\t"){self.compiler=self.compiler.saturating_add(1);}
+            if text.starts_with("LOCAL_FAILED\t")||text.starts_with("REPAIR_FAILED\t")||text.starts_with("DISCOVERY\tFailed {")||text.starts_with("STORAGE_FAULT\t"){self.failures=self.failures.saturating_add(1);}
+        }
+        if truncated{text.push_str(" … [truncated]");}if stderr{text.insert_str(0,"[stderr] ");}
+        self.lines=self.lines.saturating_add(1);if self.rows.len()>=ROWS{self.rows.pop_front();}self.rows.push_back(text);
+    }
+}
+fn lock(s:&Mutex<Snapshot>)->std::sync::MutexGuard<'_,Snapshot>{s.lock().unwrap_or_else(|e|e.into_inner())}
+fn drain(mut input:impl Read,state:&Mutex<Snapshot>,stderr:bool,ctx:&egui::Context){
+    let mut buf=[0;4096];let mut row=Vec::new();let mut truncated=false;
+    loop{match input.read(&mut buf){
+        Ok(0)=>break,Ok(n)=>for &b in &buf[..n]{
+            if b==b'\n'{lock(state).line(&row,stderr,truncated);row.clear();truncated=false;ctx.request_repaint();}
+            else if row.len()<LINE{row.push(b);}else{truncated=true;}
+        },Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,
+        Err(_)=>{lock(state).line(b"Supervisor output read failed",true,false);break;}
+    }}
+    if !row.is_empty()||truncated{lock(state).line(&row,stderr,truncated);ctx.request_repaint();}
+}
+fn stop_marker(p:&Path)->io::Result<()>{let mut f=OpenOptions::new().write(true).create_new(true).open(p)?;f.write_all(b"Operator requested stop.\n")?;f.sync_all()}
+struct Job{mode:Mode,started:Instant,state:Arc<Mutex<Snapshot>>,stop:Arc<AtomicBool>,can_stop:bool,worker:thread::JoinHandle<()>}
+impl Job{fn running(&self)->bool{!self.worker.is_finished()}}
+fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
+    let state=Arc::new(Mutex::new(Snapshot::default()));let stop=Arc::new(AtomicBool::new(false));
+    let shared=state.clone();let cancel=stop.clone();let gui=ctx.clone();let mode=plan.mode;
+    let can_stop=plan.marker.is_some();let started=Instant::now();
+    let worker=thread::Builder::new().name("native-migration-ui".into()).spawn(move||{
+        let run=||->io::Result<bool>{
+            let mut cmd=Command::new(&plan.exe);
+            cmd.args(&plan.args).current_dir(&plan.root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            #[cfg(windows)]{use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
+            let mut child=cmd.spawn()?;
+            let stdout=child.stdout.take().ok_or_else(||invalid("Missing stdout"))?;
+            let stderr=child.stderr.take().ok_or_else(||invalid("Missing stderr"))?;
+            thread::scope(|scope|{
+                let a=scope.spawn(||drain(stdout,&shared,false,&gui));
+                let b=scope.spawn(||drain(stderr,&shared,true,&gui));
+                let mut sent=false;
+                let result=loop{
+                    if cancel.load(Ordering::Acquire)&&!sent{
+                        sent=true;
+                        if let Some(p)=&plan.marker{
+                            let note=match stop_marker(p){Ok(())=>"Stop marker written; waiting for operation.".into(),
+                                Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>"Stop marker already exists.".into(),
+                                Err(e)=>format!("Stop request failed: {e}")};
+                            lock(&shared).line(note.as_bytes(),false,false);gui.request_repaint();
+                        }
+                    }
+                    match child.try_wait(){Ok(Some(s))=>break Ok(s.success()),
+                        Ok(None)=>thread::sleep(Duration::from_millis(100)),Err(e)=>break Err(e)}
+                };
+                let _=a.join();let _=b.join();result
+            })
+        };
+        let result=run();let mut s=lock(&shared);s.success=matches!(&result,Ok(true));s.elapsed=Some(started.elapsed());
+        s.outcome=Some(match result{Ok(true)=>"Process finished (not migration acceptance).".into(),
+            Ok(false)=>"Process incomplete or stopped; review evidence.".into(),Err(e)=>format!("Process error: {e}")});
+        gui.request_repaint();
+    })?;
+    Ok(Job{mode,started,state,stop,can_stop,worker})
+}
+pub struct Panel{pub open:bool,config:Config,local:Option<Job>,discovery:Option<Job>,message:String}
+impl Panel{
+    pub fn new(root:&Path)->Self{Self{open:false,config:Config::new(root),local:None,discovery:None,message:String::new()}}
+    fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
+    pub fn running(&self)->bool{self.lane_running(Mode::Local)||self.lane_running(Mode::Watch)}
+    pub fn poll(&mut self,ctx:&egui::Context){if self.running(){ctx.request_repaint_after(Duration::from_millis(200));}}
+    fn start(&mut self,root:&Path,mode:Mode,ctx:&egui::Context){
+        if self.lane_running(mode){return;}
+        match self.config.plan(root,mode).and_then(|p|launch(p,ctx)){
+            Ok(j)=>{if mode.discovery(){self.discovery=Some(j);}else{self.local=Some(j);}self.message.clear();},
+            Err(e)=>self.message=e.to_string(),
+        }
+    }
+    pub fn draw(&mut self,ctx:&egui::Context,uk:bool,root:&Path,allow_start:bool){
+        if !self.open{return;}
+        let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+        let mut open=self.open;let running=self.running();let mut start=None;
+        egui::Window::new(tr("Rust Migration Supervisor","Міграція на Rust")).id(egui::Id::new("native-migration"))
+            .open(&mut open).default_width(820.).resizable(true).show(ctx,|ui|{
+            ui.label(tr("Local generation and synthetic Discovery run independently. Drafts are not accepted migration.",
+                "Локальна генерація та тестовий Discovery працюють незалежно. Чернетки не є прийнятою міграцією."));
+            egui::CollapsingHeader::new(tr("Configuration","Конфігурація")).default_open(!running).show(ui,|ui|{
+                ui.add_enabled_ui(!running,|ui|{
+                    let mut changed=false;
+                    egui::Grid::new("migration-config").num_columns(2).show(ui,|ui|{
+                        for (label,value) in [
+                            (tr("Trusted supervisor","Довірений Supervisor"),&mut self.config.exe),
+                            (tr("Existing private profile","Наявний приватний профіль"),&mut self.config.profile),
+                            (tr("Pinned commit SHA","Зафіксований SHA"),&mut self.config.revision),
+                            (tr("Loopback port","Локальний порт"),&mut self.config.port),
+                            (tr("Exact model ID","Точний ID моделі"),&mut self.config.model),
+                            (tr("Output tokens","Токени відповіді"),&mut self.config.tokens),
+                            (tr("Repair attempt","Спроба ремонту"),&mut self.config.attempt),
+                            (tr("Trusted curl","Довірений curl"),&mut self.config.curl),
+                            (tr("Approved routes TSV","Дозволені API (TSV)"),&mut self.config.routes),
+                            (tr("Approved refresh seconds","Дозволений інтервал, с"),&mut self.config.refresh)]{
+                            ui.label(label);changed|=ui.add(egui::TextEdit::singleline(value).desired_width(450.)).changed();ui.end_row();
+                        }
+                    });
+                    if changed{self.config.approved=false;}
+                    ui.checkbox(&mut self.config.approved,tr("Trust this binary and settings","Довіряю збірці та налаштуванням"));
+                });
+                ui.small(tr("Existing model and Guardian environment is inherited. No keys entered here.","Використовується наявне середовище моделі та Guardian. Ключі тут не вводяться."));
+            });
+            ui.horizontal_wrapped(|ui|{
+                for mode in [Mode::Inventory,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch]{
+                    if ui.add_enabled(allow_start&&self.config.approved&&!self.lane_running(mode),egui::Button::new(mode.title(uk))).clicked(){start=Some(mode);}
+                }
+            });
+            for job in [&self.local,&self.discovery].into_iter().flatten(){
+                ui.separator();let s=lock(&job.state);let running=job.running();
+                ui.horizontal_wrapped(|ui|{
+                    ui.strong(job.mode.title(uk));if running{ui.spinner();}
+                    ui.label(format!("{}: {} s",tr("Elapsed","Час"),s.elapsed.unwrap_or_else(||job.started.elapsed()).as_secs()));
+                    if ui.add_enabled(running&&job.can_stop&&!job.stop.load(Ordering::Acquire),egui::Button::new(tr("Request stop","Зупинити"))).clicked(){job.stop.store(true,Ordering::Release);}
+                });
+                ui.horizontal_wrapped(|ui|{
+                    if let Some(n)=s.inventory{ui.label(format!("{}: {n}",tr("Files","Файли")));}
+                    ui.label(format!("{}: {}",tr("New drafts","Нові чернетки"),s.drafts));
+                    ui.label(format!("{}: {}",tr("Synthetic replies","Тестові відповіді"),s.replies));
+                    ui.label(format!("{}: {}",tr("Compiler events","Події компілятора"),s.compiler));
+                    ui.label(format!("{}: {}",tr("Failure events","Події помилок"),s.failures));
+                });
+                if let Some(outcome)=&s.outcome{ui.label(outcome);}
+                ui.small(format!("{}: {}/{}",tr("Log tail","Хвіст журналу"),s.rows.len(),s.lines));
+                egui::ScrollArea::vertical().id_salt(job.mode.flag()).max_height(180.).stick_to_bottom(true).show(ui,|ui|{
+                    for row in &s.rows{ui.add(egui::Label::new(egui::RichText::new(row).monospace()).wrap());}
+                });
+            }
+            ui.small(tr("Stop is cooperative; inspect and manually remove stop files before restarting. IDE close waits for workers.",
+                "Зупинка кооперативна; перевірте та видаліть стоп-файли перед повторним запуском. IDE не закривається під час роботи."));
+            if !self.message.is_empty(){ui.label(&self.message);}
+        });
+        self.open=open;if let Some(mode)=start{self.start(root,mode,ctx);}
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn fixed_modes_bounded_log(){
+        assert!(revision(&"a".repeat(40)));assert!(!revision("HEAD"));
+        assert!(positive::<u16>("65536").is_err());
+        assert_eq!(Mode::Repair.flag(),"--repair-pass");assert_eq!(Mode::Watch.marker(),Some("STOP-DISCOVERY"));
+        let ctx=egui::Context::default();let s=Mutex::new(Snapshot::default());
+        let raw=format!("Eligible Python source files: 369\nLOCAL_DRAFT\t1\ta.py\t10\t20\nDISCOVERY\tVerified {{ model: \"m\" }}\n{}\n","x".repeat(10000));
+        drain(raw.as_bytes(),&s,false,&ctx);
+        let mut s=lock(&s);assert_eq!(s.inventory,Some(369));assert_eq!((s.drafts,s.replies),(1,1));
+        assert!(s.rows.back().unwrap().ends_with("[truncated]"));
+        for _ in 0..500{s.line(b"event",false,false);}assert_eq!(s.rows.len(),ROWS);
+    }
+    #[test]
+    fn real_inventory_process(){
+        let Some(exe)=std::env::var_os("BLACKCHPOK_UI_SMOKE_SUPERVISOR")else{return;};
+        let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let git=Command::new("git").arg("-C").arg(&root).args(["rev-parse","HEAD"]).output().unwrap();
+        assert!(git.status.success());
+        let mut c=Config::new(&root);c.exe=PathBuf::from(exe).to_string_lossy().into_owned();
+        c.revision=String::from_utf8(git.stdout).unwrap().trim().to_owned();c.approved=true;
+        let job=launch(c.plan(&root,Mode::Inventory).unwrap(),&egui::Context::default()).unwrap();
+        job.worker.join().unwrap();let s=lock(&job.state);assert!(s.success,"{:?}",s.outcome);assert!(s.inventory.unwrap()>0);
+    }
+}

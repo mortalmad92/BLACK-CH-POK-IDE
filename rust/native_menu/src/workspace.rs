@@ -768,6 +768,7 @@ fn action(ui:&mut egui::Ui, kind:Glyph, label:&str, width:f32, height:f32, selec
 
 struct NativeApp {
     workspace: Workspace,
+    migration: super::migration_panel::Panel,
     folder: PathBuf,
     entries: Vec<Entry>,
     limited: bool,
@@ -808,6 +809,7 @@ impl NativeApp {
     fn new(workspace: Workspace, ctx: &egui::Context, smoke: bool,
            smoke_ok: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         let mut app = Self {
+            migration: super::migration_panel::Panel::new(&workspace.root),
             workspace, folder: PathBuf::new(), entries: Vec::new(), limited: false,
             tabs: Tabs::default(), pending: None, status: String::new(),
             uk: !smoke && saved_ukrainian(), theme: "dark".into(),
@@ -1025,6 +1027,7 @@ impl NativeApp {
             else{ctx.request_repaint();}
         }
         self.poll(ctx);
+        self.migration.poll(ctx);
         if self.pending.is_none(){
             if let Some((path,line,q))=self.navigate.take(){
                 if let Some(tab)=self.tabs.current_mut().filter(|t|t.buffer.path==path){
@@ -1036,7 +1039,11 @@ impl NativeApp {
         let tr = |en: &'static str, ua: &'static str| if uk { ua } else { en };
         let busy = self.pending.is_some();
         self.code.uk=uk;
-        if ctx.input(|i|i.viewport().close_requested()){
+        if self.migration.running() && ctx.input(|i|i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.migration.open = true;
+        }
+        if !self.migration.running() && ctx.input(|i|i.viewport().close_requested()){
             if let Some(copy)=self.code.snippet.as_mut(){
                 if copy.original!=copy.draft{
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1048,7 +1055,7 @@ impl NativeApp {
         let dirty = self.dirty();
         let active_dirty = self.tabs.current().is_some_and(Tab::dirty);
         let locked = busy || self.discard.is_some();
-        if ctx.input(|i| i.viewport().close_requested()) && !changed_copy && (busy || dirty || self.messages.iter().any(|m|!m.is_empty())) {
+        if !self.migration.running() && ctx.input(|i| i.viewport().close_requested()) && !changed_copy && (busy || dirty || self.messages.iter().any(|m|!m.is_empty())) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if !busy { self.discard = Some(Discard::Exit); }
         }
@@ -1113,6 +1120,7 @@ impl NativeApp {
                     ui.checkbox(&mut self.show_journal,tr("Workspace journal","Журнал робочої області"));
                 });
                 ui.menu_button(tr("Tools","Інструменти"),|ui|{
+                    if ui.button(tr("Rust Migration…","Міграція на Rust…")).clicked(){self.migration.open=true;ui.close();}
                     ui.checkbox(&mut self.show_search,tr("Project search","Пошук у проєкті"));
                     ui.checkbox(&mut self.show_diff,tr("Changes","Зміни"));
                     ui.checkbox(&mut self.show_code,tr("Code cards","Блоки коду"));
@@ -1524,6 +1532,7 @@ impl NativeApp {
                 }
             });
         }
+        self.migration.draw(ctx, uk, &self.workspace.root, self.discard.is_none());
         super::snippet_window(ctx,&mut self.code,ctx.style().visuals.text_color());
         let mut do_copy=false;
         let mut cancel_copy=false;

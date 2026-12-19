@@ -5,6 +5,11 @@ on:
     branches: [STABLE, main]
     paths:
       - rust/native_menu/**
+      - rust/migration_main.rs
+      - rust/native_*.rs
+      - rust/point_edit_ffi.rs
+      - Cargo.toml
+      - Cargo.lock
       - blackchpok_ide/native_menu.py
       - blackchpok_ide/main_window.py
       - tests/test_native_menu.py
@@ -54,7 +59,11 @@ jobs:
       - name: Record dependency metadata
         shell: bash
         run: cargo +1.95.0 metadata --locked --offline --format-version 1 --manifest-path rust/native_menu/Cargo.toml > menu-dependencies.json
+      - name: Build matching native migration supervisor
+        run: cargo +1.95.0 build --release --locked --offline --bin blackchpok-migration
       - name: Compile and test Rust UI and protocol
+        env:
+          BLACKCHPOK_UI_SMOKE_SUPERVISOR: ${{ github.workspace }}/target/release/blackchpok-migration${{ runner.os == 'Windows' && '.exe' || '' }}
         run: cargo +1.95.0 test --release --locked --offline --manifest-path rust/native_menu/Cargo.toml
       - name: Build native menu
         run: cargo +1.95.0 build --release --locked --offline --manifest-path rust/native_menu/Cargo.toml

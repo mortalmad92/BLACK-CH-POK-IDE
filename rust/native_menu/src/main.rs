@@ -1,10 +1,11 @@
 //! Rust desktop and popup renderer for Windows/Linux/macOS.
 //! Compatibility renderer and opt-in standalone local workspace.
-//! No command execution, networking or embedded Python interpreter.
+//! Standalone migration panel invokes an explicitly approved native supervisor; no shell or embedded Python interpreter.
 #![forbid(unsafe_code)]
 
 use eframe::egui;
 mod workspace;
+mod migration_panel;
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
 
