@@ -212,8 +212,79 @@ fn local_draft(args:&[std::ffi::OsString])->Result<(),String>{
         result.prompt_tokens,result.generated_tokens,result.output_budget);
     Ok(())
 }
+
+fn git_bytes(root:&Path,args:&[&str],limit:usize)->Result<Vec<u8>,String>{
+    // No checkout, shell, hooks, textconv or replacement objects.
+    let mut child=Command::new("git").arg("--no-pager").arg("--no-replace-objects").arg("-C").arg(root)
+        .args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().map_err(|_|"Git unavailable")?;
+    let mut raw=Vec::new();
+    let result=child.stdout.take().ok_or("Git output unavailable")?.take(limit as u64+1).read_to_end(&mut raw);
+    if result.is_err()||raw.len()>limit{let _=child.kill();let _=child.wait();return Err("Git object exceeds bound or read failed".into());}
+    if !child.wait().map_err(|_|"Git failed")?.success(){return Err("Git object unavailable".into());}
+    Ok(raw)
+}
+fn local_pass(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::{native_local_model::{Client,Error},native_migration_drafts::{Store,Status}};
+    use std::{sync::atomic::AtomicBool,time::Duration};
+    if args.len()!=7{return Err("Usage: --local-pass <trusted repository> <full commit SHA> <existing private profile> <loopback port> <exact model id> <max output tokens>".into());}
+    let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
+    let revision=args[2].to_str().ok_or("Invalid revision")?;
+    if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
+    let profile=std::fs::canonicalize(Path::new(&args[3])).map_err(|_|"Private profile unavailable")?;
+    if profile.starts_with(&root)||root.starts_with(&profile){return Err("Profile and repository must be separate directories".into());}
+    let port=args[4].to_str().and_then(|s|s.parse::<u16>().ok()).ok_or("Invalid port")?;
+    let model=args[5].to_str().ok_or("Invalid model id")?.to_owned();
+    let tokens=args[6].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output budget")?;
+    let commit_ref=format!("{revision}^{{commit}}");
+    if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?)
+        .map_err(|_|"Invalid commit identity")?.trim()!=revision{return Err("Not an exact commit identity".into());}
+    let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?)
+        .map_err(|_|"Invalid pinned inventory")?;
+    let store=Store::open(&profile,revision,&sources).map_err(|e|format!("Draft store refused: {e}"))?;
+    let stop_path=profile.join("STOP-MIGRATION");
+    let stopping=||match std::fs::symlink_metadata(&stop_path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,_=>true};
+    if stopping(){return Err("STOP-MIGRATION is present".into());}
+    let stop=AtomicBool::new(false);
+    let key=env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default();
+    let client=Client::connect(port,key,model,Duration::from_secs(900),&stop).map_err(|e|format!("Local model unavailable: {e:?}"))?;
+    let (mut retained,mut created,mut review,mut failed)=(0usize,0usize,0usize,0usize);
+    for (i,s) in sources.iter().enumerate(){
+        if stopping(){break;}
+        match store.status(i).map_err(|e|format!("Draft evidence unavailable: {e}"))?{
+            Status::VerifiedDraft=>{retained+=1;continue;},
+            Status::ReviewRequired=>{review+=1;println!("REVIEW_REQUIRED\t{}\t{}",i+1,s.path);continue;},
+            Status::Pending=>(),
+        }
+        let bytes=match git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024){
+            Ok(b)=>b,Err(_)=>{failed+=1;println!("SOURCE_UNAVAILABLE\t{}\t{}",i+1,s.path);continue;},
+        };
+        let code=match String::from_utf8(bytes){Ok(c)=>c,Err(_)=>{failed+=1;println!("SOURCE_ENCODING\t{}\t{}",i+1,s.path);continue;}};
+        if code.trim().is_empty()||code.contains('\0'){failed+=1;println!("SOURCE_EMPTY_OR_BINARY\t{}\t{}",i+1,s.path);continue;}
+        if stopping(){break;}
+        store.begin(i).map_err(|e|format!("Cannot persist draft intent: {e}"))?;
+        println!("LOCAL_GENERATING\t{}/{}\t{}",i+1,sources.len(),s.path);
+        match client.translate(&code,tokens,&stop){
+            Ok(result)=>{
+                store.finish(i,&result).map_err(|e|format!("Draft publication failed: {e}"))?;
+                created+=1;println!("LOCAL_DRAFT\t{}\t{}\t{}\t{}",i+1,s.path,result.prompt_tokens,result.generated_tokens);
+            },
+            Err(e)=>{
+                failed+=1;println!("LOCAL_FAILED\t{}\t{}\t{e:?}",i+1,s.path);
+                // Do not mark interrupted/invalid candidates as completed.
+                // A dead or changed model stops the pass instead of hammering it.
+                if matches!(e,Error::Unavailable|Error::WrongModel|Error::Cancelled){break;}
+            },
+        }
+    }
+    println!("PASS\tinventory={}\tretained={retained}\tnew={created}\treview={review}\tfailed={failed}\taccepted=0",sources.len());
+    println!("Inert drafts: {}; no compilation or integration",store.root().display());
+    if failed!=0||review!=0||stopping(){return Err("Pass incomplete; inspect retained evidence".into());}
+    Ok(())
+}
 fn run()->Result<(),String>{
     let args:Vec<_>=env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a|a=="--local-pass"){return local_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-draft"){return local_draft(&args);}
     if args.first().is_some_and(|a|a=="--watch-pool"||a=="--watch-once"){return watch_pool(&args);}
     if args.first().is_some_and(|a|a=="--discovery-history"||a=="--acknowledge-discovery"){return history_command(&args);}
