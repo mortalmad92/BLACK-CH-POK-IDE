@@ -1,6 +1,7 @@
 //! Native queue persistence candidate, isolated from legacy queue.json.
 //! Single cooperative writer in a trusted local profile directory. No tool
-//! execution, Guardian authorization or operation-journal verification here.
+//! execution or Guardian authorization here. Durable operation claims and
+//! receipts are local bookkeeping, not independent evidence of external effects.
 //! Unix directory fsync; Windows file sync + rename (write-through and
 //! power-loss parity with durable_io.py still require platform acceptance).
 #![forbid(unsafe_code)]
@@ -9,7 +10,9 @@ use crate::autonomous_policy::{next_ready, QueueGate, QueueTask, TaskStatus};
 use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     path::{Path, PathBuf}};
 
-const MAGIC: &[u8] = b"BCNQUEUE1";
+const MAGIC_V1: &[u8] = b"BCNQUEUE1";
+const MAGIC: &[u8] = b"BCNQUEUE2";
+const MAX_OPERATIONS: usize = 4096;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TASKS: usize = 16384;
 const MAX_FIELD: usize = 1024 * 1024;
@@ -40,6 +43,8 @@ pub struct Task {
     pub recovery_required: bool,
     pub attempt: u64,
     pub result: String,
+    // None denotes legacy/uninitialized evidence, never an empty verified journal.
+    journal: Option<Vec<OperationReceipt>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +55,69 @@ pub struct Ticket {
     pub attempt: u64,
 }
 
+/// Opaque locally bound identity; the trusted host assigns it to an exact
+/// Guardian-approved operation. Never use model arguments, paths or secrets.
+pub type OperationId = [u8; 16];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperationState { Pending, ConfirmedEffect, ConfirmedNoEffect, Uncertain }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperationReceipt {
+    pub id: OperationId,
+    pub binding: OperationId,
+    pub state: OperationState,
+    pub evidence: Option<OperationId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperationClaim {
+    ticket: Ticket,
+    id: OperationId,
+    binding: OperationId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperationOutcome {
+    ConfirmedEffect(OperationId),
+    ConfirmedNoEffect(OperationId),
+    Uncertain,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JournalSummary {
+    pub pending: usize,
+    pub confirmed_effect: usize,
+    pub confirmed_no_effect: usize,
+    pub uncertain: usize,
+}
+impl JournalSummary {
+    fn resolved(self) -> bool { self.pending == 0 && self.uncertain == 0 }
+}
+fn opaque(id: &OperationId) -> bool { id.iter().any(|&b| b != 0) }
+impl OperationReceipt {
+    fn valid(&self) -> bool {
+        opaque(&self.id) && opaque(&self.binding) && match self.state {
+            OperationState::Pending | OperationState::Uncertain => self.evidence.is_none(),
+            _ => self.evidence.as_ref().is_some_and(opaque),
+        }
+    }
+}
+
 impl Task {
+    pub fn receipts(&self) -> Option<&[OperationReceipt]> { self.journal.as_deref() }
+    pub fn journal_summary(&self) -> Option<JournalSummary> {
+        let mut s = JournalSummary::default();
+        for receipt in self.receipts()? {
+            match receipt.state {
+                OperationState::Pending => s.pending += 1,
+                OperationState::ConfirmedEffect => s.confirmed_effect += 1,
+                OperationState::ConfirmedNoEffect => s.confirmed_no_effect += 1,
+                OperationState::Uncertain => s.uncertain += 1,
+            }
+        }
+        Some(s)
+    }
     fn ticket(&self) -> Ticket {
         Ticket { id: self.spec.id.clone(), chat_id: self.spec.chat_id.clone(),
             workspace: self.spec.workspace.clone(), attempt: self.attempt }
@@ -76,14 +143,37 @@ fn valid_spec(s: &NewTask) -> bool {
 }
 fn validate(state: &State) -> io::Result<()> {
     if state.tasks.len() > MAX_TASKS { return Err(invalid("Queue bounds")); }
-    let mut ids = HashSet::new();
+    use std::collections::HashMap;
+    let mut ids: HashMap<&str, (&str, &str)> = HashMap::new();
+    let mut chats: HashMap<&str, &str> = HashMap::new();
     let mut active = 0;
     for t in &state.tasks {
-        if !valid_spec(&t.spec) || !ids.insert(&t.spec.id) || t.result.len() > MAX_FIELD
+        if !valid_spec(&t.spec) || ids.contains_key(t.spec.id.as_str()) || t.result.len() > MAX_FIELD
             || t.attempt > state.generation
             || (t.attempt == 0 && (t.status == TaskStatus::Active || t.recovery_required))
             || (t.recovery_required && t.status != TaskStatus::Paused)
         { return Err(invalid("Invalid queue task")); }
+        // The enqueue contract admits only existing, same-scope prerequisites.
+        // Validate the persisted graph too, rather than trusting its checksum.
+        let scope = (t.spec.chat_id.as_str(), t.spec.workspace.as_str());
+        if t.spec.dependencies.iter().any(|d| ids.get(d.as_str()).copied() != Some(scope)) {
+            return Err(invalid("Invalid persisted prerequisite"));
+        }
+        if chats.insert(scope.0, scope.1).is_some_and(|old| old != scope.1) {
+            return Err(invalid("Conflicting persisted workspace"));
+        }
+        ids.insert(t.spec.id.as_str(), scope);
+        if let Some(journal) = &t.journal {
+            if t.attempt == 0 || journal.len() > MAX_OPERATIONS
+                || journal.iter().any(|r| !r.valid())
+                || journal.iter().map(|r| r.id).collect::<HashSet<_>>().len() != journal.len()
+            { return Err(invalid("Invalid operation journal")); }
+            let summary = t.journal_summary().unwrap();
+            if summary.pending + summary.uncertain > 1
+                || (!summary.resolved() && t.status != TaskStatus::Active && !t.recovery_required)
+                || (t.status == TaskStatus::Pending && summary.confirmed_effect != 0)
+            { return Err(invalid("Invalid journal lifecycle")); }
+        }
         if t.status == TaskStatus::Active { active += 1; }
     }
     if active > 1 { return Err(invalid("Multiple active tasks")); }
@@ -124,6 +214,22 @@ fn encode(state: &State) -> io::Result<Vec<u8>> {
         put_num(&mut out, t.attempt)?;
         put_num(&mut out, t.spec.dependencies.len() as u64)?;
         for dep in &t.spec.dependencies { put_text(&mut out, dep)?; }
+        put_num(&mut out, u64::from(t.journal.is_some()))?;
+        if let Some(journal) = &t.journal {
+            put_num(&mut out, journal.len() as u64)?;
+            for receipt in journal {
+                // Fixed-width opaque identifiers only.
+                if out.len() > MAX_BYTES - 64 { return Err(invalid("Queue bytes")); }
+                out.extend_from_slice(&receipt.id);
+                out.extend_from_slice(&receipt.binding);
+                put_num(&mut out, match receipt.state {
+                    OperationState::Pending => 0, OperationState::ConfirmedEffect => 1,
+                    OperationState::ConfirmedNoEffect => 2, OperationState::Uncertain => 3,
+                })?;
+                put_num(&mut out, u64::from(receipt.evidence.is_some()))?;
+                if let Some(id) = receipt.evidence { out.extend_from_slice(&id); }
+            }
+        }
     }
     let sum = checksum(&out);
     put_num(&mut out, sum)?;
@@ -151,7 +257,9 @@ impl<'a> Reader<'a> {
     }
 }
 fn decode(bytes: &[u8]) -> io::Result<State> {
-    if bytes.len() > MAX_BYTES || bytes.len() < MAGIC.len()+32 || !bytes.starts_with(MAGIC) {
+    let legacy = bytes.starts_with(MAGIC_V1);
+    if bytes.len() > MAX_BYTES || bytes.len() < MAGIC.len()+32
+        || (!legacy && !bytes.starts_with(MAGIC)) {
         return Err(invalid("Queue format"));
     }
     let (body, sum) = bytes.split_at(bytes.len()-8);
@@ -174,8 +282,24 @@ fn decode(bytes: &[u8]) -> io::Result<State> {
         let n = r.count(MAX_DEPS)?;
         let mut dependencies = Vec::with_capacity(n);
         for _ in 0..n { dependencies.push(r.text()?); }
+        let journal = if !legacy && r.boolean()? {
+            let count = r.count(MAX_OPERATIONS)?;
+            let mut receipts = Vec::with_capacity(count);
+            for _ in 0..count {
+                let id = r.take(16)?.try_into().unwrap();
+                let binding = r.take(16)?.try_into().unwrap();
+                let state = match r.num()? {
+                    0 => OperationState::Pending, 1 => OperationState::ConfirmedEffect,
+                    2 => OperationState::ConfirmedNoEffect, 3 => OperationState::Uncertain,
+                    _ => return Err(invalid("Operation state")),
+                };
+                let evidence = if r.boolean()? { Some(r.take(16)?.try_into().unwrap()) } else { None };
+                receipts.push(OperationReceipt { id, binding, state, evidence });
+            }
+            Some(receipts)
+        } else { None };
         tasks.push(Task { spec: NewTask { id, chat_id, workspace, goal, from_user, dependencies },
-            status, recovery_required, attempt, result });
+            status, recovery_required, attempt, result, journal });
     }
     if !r.0.is_empty() { return Err(invalid("Trailing queue data")); }
     let state = State { generation, paused, tasks }; validate(&state)?; Ok(state)
@@ -249,8 +373,10 @@ impl NativeQueue {
         let lease = WriterLease { file: Some(exclusive(&lock)?), path: lock };
         lease.file.as_ref().unwrap().sync_all()?;
         sync_dir(&root)?;
-        if fs::symlink_metadata(root.join(STAGED)).is_ok() {
-            return Err(denied("Staged queue requires reconciliation"));
+        match fs::symlink_metadata(root.join(STAGED)) {
+            Ok(_) => return Err(denied("Staged queue requires reconciliation")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
         }
         let disk = read_snapshot(&root.join(SNAPSHOT))?;
         let state = match &disk { Some(b) => decode(b)?, None => State::default() };
@@ -308,7 +434,7 @@ impl NativeQueue {
         }
         let mut next = self.state.clone();
         next.tasks.push(Task { spec, status: TaskStatus::Pending, recovery_required: false,
-            attempt: 0, result: String::new() });
+            attempt: 0, result: String::new(), journal: None });
         self.commit(next)
     }
 
@@ -340,6 +466,7 @@ impl NativeQueue {
         t.status = TaskStatus::Active;
         t.attempt = self.state.generation.checked_add(1).ok_or_else(|| invalid("Queue generation"))?;
         t.result.clear();
+        t.journal = Some(Vec::new());
         let ticket = t.ticket();
         self.commit(next)?;
         Ok(Some(ticket))
@@ -349,6 +476,76 @@ impl NativeQueue {
         if ticket.attempt == 0 { return Err(denied("Invalid dispatch ticket")); }
         self.state.tasks.iter().position(|t| t.ticket() == *ticket)
             .ok_or_else(|| denied("Stale or foreign dispatch ticket"))
+    }
+
+    /// Persist intent BEFORE a side effect. Duplicate IDs, unresolved prior
+    /// operations, stale tickets, and a missing legacy journal grant no claim.
+    /// The trusted host must bind the opaque IDs to an approved exact call.
+    pub fn begin_operation(&mut self, ticket: &Ticket, id: OperationId,
+                           binding: OperationId) -> io::Result<OperationClaim> {
+        if !opaque(&id) || !opaque(&binding) { return Err(invalid("Invalid operation identity")); }
+        let i = self.ticket_index(ticket)?;
+        let task = &self.state.tasks[i];
+        if self.paused() || task.status != TaskStatus::Active || task.recovery_required {
+            return Err(denied("Operation dispatch fenced"));
+        }
+        let journal = task.receipts().ok_or_else(|| denied("Operation journal unavailable"))?;
+        if journal.len() >= MAX_OPERATIONS || journal.iter().any(|r| r.id == id)
+            || !task.journal_summary().unwrap().resolved() {
+            return Err(denied("Duplicate, unresolved or full operation journal"));
+        }
+        let mut next = self.state.clone();
+        next.tasks[i].journal.as_mut().unwrap().push(OperationReceipt {
+            id, binding, state: OperationState::Pending, evidence: None,
+        });
+        self.commit(next)?;
+        Ok(OperationClaim { ticket: ticket.clone(), id, binding })
+    }
+
+    /// Record an executor-observed outcome once, for the original live claim.
+    /// A timeout or unknown side effect is Uncertain, never NoEffect.
+    pub fn finish_operation(&mut self, claim: OperationClaim, outcome: OperationOutcome) -> io::Result<()> {
+        let i = self.ticket_index(&claim.ticket)?;
+        if self.state.tasks[i].status != TaskStatus::Active { return Err(denied("Operation no longer active")); }
+        self.record_outcome(i, claim.id, claim.binding, outcome, false)
+    }
+
+    /// Recovery-only reconciliation by the trusted host after independent
+    /// current-state verification and worker termination. No model may
+    /// manufacture evidence or directly invoke this interface.
+    pub fn reconcile_operation(&mut self, ticket: &Ticket, id: OperationId,
+                               binding: OperationId, outcome: OperationOutcome) -> io::Result<()> {
+        let i = self.ticket_index(ticket)?;
+        if !self.state.tasks[i].recovery_required || outcome == OperationOutcome::Uncertain {
+            return Err(denied("Verified recovery required"));
+        }
+        self.record_outcome(i, id, binding, outcome, true)
+    }
+
+    fn record_outcome(&mut self, i: usize, id: OperationId, binding: OperationId,
+                      outcome: OperationOutcome, recovering: bool) -> io::Result<()> {
+        let mut next = self.state.clone();
+        let task = &mut next.tasks[i];
+        let journal = task.journal.as_mut().ok_or_else(|| denied("Operation journal unavailable"))?;
+        let receipt = journal.iter_mut().find(|r| r.id == id && r.binding == binding)
+            .ok_or_else(|| denied("Operation binding mismatch"))?;
+        if receipt.state != OperationState::Pending
+            && !(recovering && receipt.state == OperationState::Uncertain) {
+            return Err(denied("Operation already resolved"));
+        }
+        let (state, evidence) = match outcome {
+            OperationOutcome::ConfirmedEffect(id) if opaque(&id) => (OperationState::ConfirmedEffect, Some(id)),
+            OperationOutcome::ConfirmedNoEffect(id) if opaque(&id) => (OperationState::ConfirmedNoEffect, Some(id)),
+            OperationOutcome::Uncertain => (OperationState::Uncertain, None),
+            _ => return Err(invalid("Invalid operation evidence")),
+        };
+        receipt.state = state;
+        receipt.evidence = evidence;
+        if state == OperationState::Uncertain {
+            task.status = TaskStatus::Paused;
+            task.recovery_required = true;
+        }
+        self.commit(next)
     }
 
     /// Uncertain worker termination: no automatic replay or new dispatch.
@@ -368,6 +565,10 @@ impl NativeQueue {
         let current = &self.state.tasks[i];
         if current.status != TaskStatus::Active && !current.recovery_required {
             return Err(denied("Task not active or recovering"));
+        }
+        let summary = current.journal_summary().ok_or_else(|| denied("Operation journal unavailable"))?;
+        if !summary.resolved() || (outcome == VerifiedOutcome::NoEffects && summary.confirmed_effect != 0) {
+            return Err(denied("Operation evidence blocks settlement"));
         }
         let mut next = self.state.clone();
         let task = &mut next.tasks[i];
@@ -476,7 +677,7 @@ mod tests {
     fn codec_preserves_unicode_and_rejects_every_truncation() {
         let state=State { generation:1, paused:true, tasks:vec![Task {
             spec:spec("job",true,&[]), status:TaskStatus::Pending, recovery_required:false,
-            attempt:0, result:"результат".into(),
+            attempt:0, result:"результат".into(), journal:None,
         }]};
         let raw=encode(&state).unwrap();
         assert_eq!(decode(&raw).unwrap(),state);
@@ -484,4 +685,82 @@ mod tests {
         let mut bad=raw; bad[MAGIC.len()+1]^=1;
         assert!(decode(&bad).is_err());
     }
+    #[test]
+    fn operation_claim_is_durable_and_recovery_never_replays() {
+        let tmp = Temp::new();
+        let mut q = NativeQueue::open(&tmp.0).unwrap();
+        q.enqueue(spec("job",true,&[])).unwrap();
+        let ticket = q.reserve("chat","trusted-root").unwrap().unwrap();
+        let claim = q.begin_operation(&ticket,[1;16],[2;16]).unwrap();
+        assert!(q.begin_operation(&ticket,[1;16],[2;16]).is_err());
+        assert!(q.begin_operation(&ticket,[3;16],[4;16]).is_err());
+        assert!(q.settle_verified(&ticket,VerifiedOutcome::Completed,String::new()).is_err());
+        drop(q);
+        let mut q = NativeQueue::open(&tmp.0).unwrap();
+        assert_eq!(q.tasks()[0].journal_summary().unwrap().pending,1);
+        assert!(q.reserve("chat","trusted-root").unwrap().is_none());
+        assert!(q.finish_operation(claim,OperationOutcome::ConfirmedEffect([5;16])).is_err());
+        assert!(q.reconcile_operation(&ticket,[1;16],[9;16],OperationOutcome::ConfirmedEffect([5;16])).is_err());
+        q.reconcile_operation(&ticket,[1;16],[2;16],OperationOutcome::ConfirmedEffect([5;16])).unwrap();
+        assert!(q.settle_verified(&ticket,VerifiedOutcome::NoEffects,String::new()).is_err());
+        q.settle_verified(&ticket,VerifiedOutcome::Completed,"verified".into()).unwrap();
+        drop(q);
+        let q = NativeQueue::open(&tmp.0).unwrap();
+        assert_eq!(q.tasks()[0].receipts().unwrap()[0].evidence,Some([5;16]));
+        assert_eq!(q.tasks()[0].status,TaskStatus::Done);
+    }
+
+    #[test]
+    fn uncertain_operation_fences_and_no_effect_retry_requires_reconciliation() {
+        let tmp = Temp::new();
+        let mut q = NativeQueue::open(&tmp.0).unwrap();
+        q.enqueue(spec("job",true,&[])).unwrap();
+        let ticket = q.reserve("chat","trusted-root").unwrap().unwrap();
+        let claim = q.begin_operation(&ticket,[1;16],[2;16]).unwrap();
+        q.finish_operation(claim,OperationOutcome::Uncertain).unwrap();
+        assert!(q.tasks()[0].recovery_required);
+        assert!(q.settle_verified(&ticket,VerifiedOutcome::NoEffects,String::new()).is_err());
+        assert!(q.reconcile_operation(&ticket,[1;16],[2;16],OperationOutcome::ConfirmedNoEffect([0;16])).is_err());
+        q.reconcile_operation(&ticket,[1;16],[2;16],OperationOutcome::ConfirmedNoEffect([6;16])).unwrap();
+        q.settle_verified(&ticket,VerifiedOutcome::NoEffects,String::new()).unwrap();
+        let next = q.reserve("chat","trusted-root").unwrap().unwrap();
+        assert_ne!(ticket.attempt,next.attempt);
+        assert!(q.begin_operation(&ticket,[3;16],[4;16]).is_err());
+        assert_eq!(q.tasks()[0].receipts().unwrap().len(),0);
+    }
+
+    #[test]
+    fn legacy_active_snapshot_is_not_an_empty_verified_journal() {
+        let tmp = Temp::new();
+        let mut raw = MAGIC_V1.to_vec();
+        for n in [1,0,1] { put_num(&mut raw,n).unwrap(); }
+        for text in ["job","chat","trusted-root","old goal",""] { put_text(&mut raw,text).unwrap(); }
+        // from_user, active, recovery_required, attempt, dependency count.
+        for n in [1,1,0,1,0] { put_num(&mut raw,n).unwrap(); }
+        let sum = checksum(&raw); put_num(&mut raw,sum).unwrap();
+        fs::write(tmp.0.join(SNAPSHOT),&raw).unwrap();
+        let mut q = NativeQueue::open(&tmp.0).unwrap();
+        assert!(q.tasks()[0].recovery_required);
+        assert!(q.tasks()[0].receipts().is_none());
+        let ticket = q.tasks()[0].ticket();
+        assert!(q.settle_verified(&ticket,VerifiedOutcome::NoEffects,String::new()).is_err());
+        assert!(q.reserve("chat","trusted-root").unwrap().is_none());
+        assert!(fs::read(tmp.0.join(SNAPSHOT)).unwrap().starts_with(MAGIC));
+    }
+
+    #[test]
+    fn invalid_graph_and_conflicting_chat_scope_do_not_publish() {
+        let tmp = Temp::new();
+        let mut q = NativeQueue::open(&tmp.0).unwrap();
+        q.enqueue(spec("a",true,&[])).unwrap();
+        let before = fs::read(tmp.0.join(SNAPSHOT)).unwrap();
+        let mut other = spec("b",true,&[]);
+        other.workspace = "different".into();
+        assert!(q.enqueue(other).is_err());
+        assert_eq!(fs::read(tmp.0.join(SNAPSHOT)).unwrap(),before);
+        let mut corrupt = q.state.clone();
+        corrupt.tasks[0].spec.dependencies.push("missing".into());
+        assert!(encode(&corrupt).is_err());
+    }
+
 }
