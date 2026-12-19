@@ -615,6 +615,21 @@ impl NativeQueue {
             .ok_or_else(|| denied("Stale or foreign dispatch ticket"))
     }
 
+    /// Read-only dispatch must still be bound to the exact live ticket and
+    /// current persisted revision. No authority is recovered from model text.
+    pub(crate) fn authorize_read_scope(&self, ticket: &Ticket, workspace: &str) -> io::Result<()> {
+        let i = self.ticket_index(ticket)?;
+        if self.paused() || ticket.workspace != workspace
+            || self.state.tasks[i].status != TaskStatus::Active
+            || self.state.tasks[i].recovery_required
+            || self.state.tasks.iter().any(|t| t.recovery_required)
+            || read_snapshot(&self.root.join(SNAPSHOT))? != self.disk
+        {
+            return Err(denied("Read dispatch fenced"));
+        }
+        Ok(())
+    }
+
     /// Persist intent BEFORE a side effect. Duplicate IDs, unresolved prior
     /// operations, stale tickets, and a missing legacy journal grant no claim.
     /// The trusted host must bind the opaque IDs to an approved exact call.

@@ -13,6 +13,8 @@ pub mod vector_rank;
 pub mod autonomous_policy;
 #[path = "native_queue.rs"]
 pub mod native_queue;
+#[path = "native_guardian.rs"]
+pub mod native_guardian;
 #[path = "native_durable.rs"]
 mod native_durable;
 #[cfg(feature = "local-formulas")]
