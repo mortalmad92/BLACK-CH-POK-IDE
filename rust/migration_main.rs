@@ -356,7 +356,11 @@ fn repair_pass(args:&[std::ffi::OsString])->Result<(),String>{
         let Some(receipt)=store.compile_receipt(i,&image).map_err(|e|e.to_string())? else{continue;};
         if receipt.state!=State::Failed{continue;}
         match store.repair_status(i,&image,attempt).map_err(|e|e.to_string())?{
-            Status::VerifiedDraft=>continue,
+            Status::VerifiedDraft=>{
+                let r=store.repair_receipt(i,&image,attempt).map_err(|e|e.to_string())?;
+                checked+=1;if r.state==State::Compiled{compiled+=1;}
+                println!("REPAIR_RETAINED\t{}\t{:?}",s.path,r.state);continue;
+            },
             Status::ReviewRequired=>{held+=1;continue;},
             Status::Pending=>(),
         }

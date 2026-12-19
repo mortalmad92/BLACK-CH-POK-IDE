@@ -165,6 +165,16 @@ impl Store{
             _=>Ok(Status::ReviewRequired),
         }
     }
+    pub fn repair_receipt(&self,index:usize,image:&str,attempt:u64)->io::Result<crate::native_migration_compiler::Receipt>{
+        if self.repair_status(index,image,attempt)?!=Status::VerifiedDraft{return Err(invalid());}
+        let identity=self.repair_identity(index,image,attempt)?;
+        let (_,draft,evidence)=self.repair_paths(index,image,attempt)?;
+        let raw=read(&draft,MAX_DRAFT)?.ok_or_else(invalid)?;
+        let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+        let prefix=format!("{identity}{}\t{}\n",raw.len(),crate::native_migration_compiler::sha256(&raw));
+        let data=read(&evidence,65536)?.ok_or_else(invalid)?;
+        crate::native_migration_compiler::Receipt::decode(data.strip_prefix(prefix.as_bytes()).ok_or_else(invalid)?,text,image).map_err(|_|invalid())
+    }
     pub fn begin_repair(&self,index:usize,image:&str,attempt:u64)->io::Result<()>{
         if self.repair_status(index,image,attempt)?!=Status::Pending{return Err(invalid());}
         let (intent,_,_)=self.repair_paths(index,image,attempt)?;
@@ -267,6 +277,7 @@ mod tests{
         let checked=Receipt{sha256:sha256(fixed.as_bytes()),image:image.clone(),state:State::Compiled,codes:vec![]};
         s.finish_repair(0,&image,1,&checked).unwrap();
         assert_eq!(s.repair_status(0,&image,1).unwrap(),Status::VerifiedDraft);
+        assert_eq!(s.repair_receipt(0,&image,1).unwrap(),checked);
         assert_eq!(s.verified_draft(0).unwrap(),original);
         assert!(s.begin_repair(0,&image,1).is_err());
         assert_eq!(s.repair_status(0,&image,2).unwrap(),Status::Pending);
