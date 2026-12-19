@@ -147,6 +147,21 @@ impl Pool {
             && (online_enabled||s.status.lane==Lane::Local))
             .map(|(k,_)|k.clone()).collect()
     }
+    /// Reserve a particular due model when its actual transport slot is ready.
+    /// This avoids marking a provider's queued models as already in flight.
+    pub fn reserve_probe(&mut self,key:&ModelKey,now:u64,online_enabled:bool)
+        ->Result<ProbeLease,Error>{
+        let slot=self.slots.get_mut(key).ok_or(Error::InvalidRoute)?;
+        let s=&slot.status;
+        if !s.allowed||s.online||slot.lease.is_some()||slot.probe.is_some()
+            ||s.retry_at_ms>now||(!online_enabled&&s.lane==Lane::Cloud){
+            return Err(Error::InvalidRoute);
+        }
+        self.serial=self.serial.checked_add(1).ok_or(Error::Exhausted)?;
+        let lease=ProbeLease{model:key.clone(),serial:self.serial};
+        slot.probe=Some(lease.clone());slot.status.probing=true;
+        Ok(lease)
+    }
     /// Reserve each due health check separately. No fixed cloud-model cap.
     /// The caller starts transport for all returned probes subject to the
     /// provider's real quotas. Never send project text in a probe.

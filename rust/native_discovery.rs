@@ -1,0 +1,263 @@
+//! Event-driven, synthetic-only native Discovery audit. No automatic source
+//! disclosure, credentials, billing permission, or execution of provider text.
+//! Every eligible model is queued once. The trusted operator supplies actual
+//! provider concurrency and pacing limits; a quota/auth failure stops that
+//! endpoint for the remainder of this audit, not other providers.
+#![forbid(unsafe_code)]
+use crate::native_migration::{Endpoint,CatalogRule,Pool,ModelKey,Lane,Admission,
+    catalog_models,synthetic_probe_payload,verify_synthetic_reply};
+use std::{collections::{BTreeSet,VecDeque},sync::{Mutex,Condvar},thread,time::{Instant,Duration}};
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Route {
+    pub endpoint:Endpoint,
+    pub rule:CatalogRule,
+    pub parallel:usize,
+    pub spacing_ms:u64,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Failure { Quota, Authorization, Unavailable, Rejected, Worker }
+impl Failure {
+    fn fences(self)->bool{matches!(self,Self::Quota|Self::Authorization|Self::Unavailable|Self::Worker)}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum AuditError { InvalidManifest, DuplicateHost, Worker }
+/// The transport MUST enforce vetted public DNS/TLS, no redirects, real
+/// provider terms, response bounds and timeouts. It only receives a fixed
+/// synthetic request from this module.
+pub trait Transport:Sync {
+    fn catalog(&self,endpoint:&Endpoint)->Result<Vec<u8>,Failure>;
+    fn probe(&self,endpoint:&Endpoint,payload:&str)->Result<Vec<u8>,Failure>;
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum Event {
+    Catalog{endpoint:String,models:usize},
+    Started{endpoint:String,model:String},
+    Verified{endpoint:String,model:String,latency_ms:u64},
+    Failed{endpoint:String,model:Option<String>,reason:Failure},
+    Held{endpoint:String,model:String},
+    Finished(Summary),
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Summary {
+    pub endpoint:String,
+    pub eligible:usize,
+    pub attempted:usize,
+    pub verified:usize,
+    pub rejected:usize,
+    pub held:usize,
+    pub fenced:Option<Failure>,
+}
+/// TSV: HTTPS base, suffix|billing|anonymous, authorized max simultaneous
+/// requests, minimum interval between starts in ms. A single quota group
+/// per host in this diagnostic. No hidden defaults that guess quota rights.
+pub fn parse_manifest(raw:&[u8])->Result<Vec<Route>,AuditError>{
+    if raw.len()>1024*1024{return Err(AuditError::InvalidManifest);}
+    let text=std::str::from_utf8(raw).map_err(|_|AuditError::InvalidManifest)?;
+    let mut routes=Vec::new();let mut hosts=BTreeSet::new();
+    for line in text.lines(){
+        if line.trim().is_empty()||line.starts_with('#'){continue;}
+        let cols:Vec<_>=line.split('\t').collect();
+        if cols.len()!=4{return Err(AuditError::InvalidManifest);}
+        let endpoint=Endpoint::parse(cols[0]).map_err(|_|AuditError::InvalidManifest)?;
+        let rule=match cols[1]{"suffix"=>CatalogRule::FreeSuffix,"billing"=>CatalogRule::FreeBilling,
+            "anonymous"=>CatalogRule::AnonymousSynthetic,_=>return Err(AuditError::InvalidManifest)};
+        let parallel=cols[2].parse::<usize>().map_err(|_|AuditError::InvalidManifest)?;
+        let spacing_ms=cols[3].parse::<u64>().map_err(|_|AuditError::InvalidManifest)?;
+        if parallel==0||spacing_ms>86_400_000||endpoint.horde(){return Err(AuditError::InvalidManifest);}
+        if !hosts.insert(endpoint.host().to_owned()){return Err(AuditError::DuplicateHost);}
+        routes.push(Route{endpoint,rule,parallel,spacing_ms});
+    }
+    if routes.is_empty(){return Err(AuditError::InvalidManifest);}
+    Ok(routes)
+}
+struct State {
+    pool:Pool, pending:VecDeque<ModelKey>, next:Instant, summary:Summary,
+}
+fn millis(start:Instant)->u64{
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+fn route_audit(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync))->Result<Summary,AuditError>{
+    let endpoint=route.endpoint.url();
+    let mut summary=Summary{endpoint:endpoint.clone(),eligible:0,attempted:0,verified:0,rejected:0,held:0,fenced:None};
+    let catalog=match transport.catalog(&route.endpoint).and_then(|raw|
+        catalog_models(&raw,route.rule).map_err(|_|Failure::Rejected)){
+        Ok(models)=>models,
+        Err(reason)=>{
+            summary.fenced=Some(reason);
+            emit(Event::Failed{endpoint,model:None,reason});
+            emit(Event::Finished(summary.clone()));return Ok(summary);
+        }
+    };
+    summary.eligible=catalog.len();
+    emit(Event::Catalog{endpoint:endpoint.clone(),models:catalog.len()});
+    let mut pool=Pool::default();let mut pending=VecDeque::new();
+    for model in catalog{
+        let key=ModelKey{endpoint:endpoint.clone(),model};
+        pool.register(key.clone(),Lane::Cloud).map_err(|_|AuditError::InvalidManifest)?;
+        pool.set_allowed(&key,true).map_err(|_|AuditError::InvalidManifest)?;
+        pending.push_back(key);
+    }
+    let count=route.parallel.min(pending.len());
+    let start=Instant::now();
+    let state=Mutex::new(State{pool,pending,next:start,summary});
+    let wake=Condvar::new();
+    let worker=||->Result<(),AuditError>{
+        loop{
+            let (key,lease)={
+                let mut s=state.lock().map_err(|_|AuditError::Worker)?;
+                loop{
+                    if s.summary.fenced.is_some()||s.pending.is_empty(){return Ok(());}
+                    let now=Instant::now();
+                    if now<s.next{
+                        let delay=s.next-now;
+                        let (guard,_)=wake.wait_timeout(s,delay).map_err(|_|AuditError::Worker)?;
+                        s=guard;continue;
+                    }
+                    let key=s.pending.pop_front().ok_or(AuditError::Worker)?;
+                    let lease=s.pool.reserve_probe(&key,millis(start),true).map_err(|_|AuditError::Worker)?;
+                    s.next=now.checked_add(Duration::from_millis(route.spacing_ms)).ok_or(AuditError::Worker)?;
+                    s.summary.attempted+=1;
+                    emit(Event::Started{endpoint:endpoint.clone(),model:key.model.clone()});
+                    break (key,lease);
+                }
+            };
+            let began=Instant::now();
+            let result=synthetic_probe_payload(&key.model).map_err(|_|Failure::Rejected)
+                .and_then(|body|transport.probe(&route.endpoint,&body))
+                .and_then(|raw|verify_synthetic_reply(&raw,&key.model).map_err(|_|Failure::Rejected));
+            let elapsed=millis(began);
+            let mut s=state.lock().map_err(|_|AuditError::Worker)?;
+            // A simultaneous late success is still a real response, but it
+            // cannot undo a provider-wide quota/authorization fence.
+            if let Err(reason)=result{
+                if reason.fences()&&s.summary.fenced.is_none(){
+                    s.summary.fenced=Some(reason);wake.notify_all();
+                }
+                s.summary.rejected+=1;
+                s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX)
+                    .map_err(|_|AuditError::Worker)?;
+                emit(Event::Failed{endpoint:endpoint.clone(),model:Some(key.model),reason});
+            }else if s.summary.fenced.is_some(){
+                s.summary.held+=1;
+                s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX)
+                    .map_err(|_|AuditError::Worker)?;
+                emit(Event::Held{endpoint:endpoint.clone(),model:key.model});
+            }else{
+                s.pool.finish_probe(&lease,Admission::SyntheticOnly,true,millis(start),0)
+                    .map_err(|_|AuditError::Worker)?;
+                s.summary.verified+=1;
+                emit(Event::Verified{endpoint:endpoint.clone(),model:key.model,latency_ms:elapsed});
+            }
+        }
+    };
+    thread::scope(|scope|->Result<(),AuditError>{
+        let mut workers=Vec::new();
+        // Actual OS resources are the final bound. If spawning fails, the
+        // already started workers drain the queue, not drop unstarted models.
+        for _ in 0..count{
+            match thread::Builder::new().spawn_scoped(scope,&worker){
+                Ok(handle)=>workers.push(handle),
+                Err(_)=>break,
+            }
+        }
+        if count!=0&&workers.is_empty(){return Err(AuditError::Worker);}
+        for handle in workers{handle.join().map_err(|_|AuditError::Worker)??;}
+        Ok(())
+    })?;
+    let mut s=state.into_inner().map_err(|_|AuditError::Worker)?;
+    while let Some(key)=s.pending.pop_front(){
+        s.summary.held+=1;
+        emit(Event::Held{endpoint:endpoint.clone(),model:key.model});
+    }
+    // Verified before a fence is a historical reply, not present permission.
+    emit(Event::Finished(s.summary.clone()));
+    Ok(s.summary)
+}
+/// All endpoints get independent catalog and probe workers. The event sink
+/// is called from worker threads; it must be fast, thread-safe and must not
+/// re-enter this audit. A slow sibling route never gates a fast reply.
+pub fn audit(routes:&[Route],transport:&impl Transport,emit:impl Fn(Event)+Sync)
+    ->Result<Vec<Summary>,AuditError>
+{
+    let mut hosts=BTreeSet::new();
+    for route in routes{
+        if route.parallel==0||route.spacing_ms>86_400_000||route.endpoint.horde(){return Err(AuditError::InvalidManifest);}
+        if !hosts.insert(route.endpoint.host()){return Err(AuditError::DuplicateHost);}
+    }
+    if routes.is_empty(){return Err(AuditError::InvalidManifest);}
+    thread::scope(|scope|{
+        let mut workers=Vec::new();let mut spawn_failed=false;
+        for route in routes{
+            let sink=&emit;
+            match thread::Builder::new().spawn_scoped(scope,move||route_audit(route,transport,sink)){
+                Ok(worker)=>workers.push(worker),
+                Err(_)=>{spawn_failed=true;break;}
+            }
+        }
+        let mut out=Vec::new();
+        for worker in workers{out.push(worker.join().map_err(|_|AuditError::Worker)??);}
+        if spawn_failed{return Err(AuditError::Worker);}
+        Ok(out)
+    })
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use std::sync::{atomic::{AtomicUsize,Ordering},mpsc};
+    fn routes()->Vec<Route>{parse_manifest(b"https://a.example.org/v1\tanonymous\t2\t0\nhttps://b.example.org/v1\tanonymous\t1\t0\n").unwrap()}
+    struct Fixture { count:AtomicUsize, quota:bool }
+    impl Transport for Fixture{
+        fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(br#"{"data":[{"id":"fast"},{"id":"slow"},{"id":"fast"},{"id":"other"}]}"#.to_vec())}
+        fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+            self.count.fetch_add(1,Ordering::SeqCst);
+            if self.quota{return Err(Failure::Quota);}
+            let model=body.split('"').nth(3).unwrap();
+            Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":"CHPOK_OK"}}}}]}}"#).into_bytes())
+        }
+    }
+    #[test]
+    fn every_unique_model_runs_and_manifest_rejects_ambiguous_quota_groups(){
+        let f=Fixture{count:AtomicUsize::new(0),quota:false};
+        let out=audit(&routes(),&f,|_|{}).unwrap();
+        assert_eq!(f.count.load(Ordering::SeqCst),6);
+        assert!(out.iter().all(|s|s.eligible==3&&s.verified==3&&s.held==0));
+        assert_eq!(parse_manifest(b"https://a.example.org/v1\tanonymous\t1\t0\nhttps://A.example.org/api/v1\tanonymous\t1\t0\n"),Err(AuditError::DuplicateHost));
+        assert!(parse_manifest(b"https://a.example.org/v1\tanonymous\t0\t0").is_err());
+    }
+    #[test]
+    fn quota_stops_new_requests_and_counts_held_models(){
+        let mut r=routes();r.truncate(1);r[0].parallel=1;
+        let f=Fixture{count:AtomicUsize::new(0),quota:true};
+        let out=audit(&r,&f,|_|{}).unwrap();
+        assert_eq!(f.count.load(Ordering::SeqCst),1);
+        assert_eq!((out[0].attempted,out[0].rejected,out[0].held),(1,1,2));
+        assert_eq!(out[0].fenced,Some(Failure::Quota));
+    }
+    #[test]
+    fn fast_model_publishes_before_blocked_sibling_and_other_catalog(){
+        struct Blocking{release:Mutex<mpsc::Receiver<()>>,catalog_release:Mutex<mpsc::Receiver<()>>}
+        impl Transport for Blocking{
+            fn catalog(&self,e:&Endpoint)->Result<Vec<u8>,Failure>{
+                if e.host()=="b.example.org"{self.catalog_release.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();}
+                Ok(br#"{"data":[{"id":"fast"},{"id":"slow"}]}"#.to_vec())
+            }
+            fn probe(&self,e:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                let model=body.split('"').nth(3).unwrap();
+                if e.host()=="a.example.org"&&model=="slow"{self.release.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();}
+                Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":"CHPOK_OK"}}}}]}}"#).into_bytes())
+            }
+        }
+        let (tx,rx)=mpsc::channel();let (ct,cr)=mpsc::channel();let (et,er)=mpsc::channel();
+        let f=Blocking{release:Mutex::new(rx),catalog_release:Mutex::new(cr)};let r=routes();
+        thread::scope(|scope|{
+            let h=scope.spawn(||audit(&r,&f,|e|{et.send(e).unwrap();}));
+            loop{match er.recv_timeout(Duration::from_secs(3)).unwrap(){
+                Event::Verified{endpoint,model,..}=>{assert_eq!(endpoint,"https://a.example.org/v1");assert_eq!(model,"fast");break;},
+                _=>(),
+            }}
+            tx.send(()).unwrap();ct.send(()).unwrap();
+            assert_eq!(h.join().unwrap().unwrap().iter().map(|s|s.verified).sum::<usize>(),4);
+        });
+    }
+}
