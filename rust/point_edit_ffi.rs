@@ -17,6 +17,8 @@ pub mod native_queue;
 pub mod native_guardian;
 #[path = "native_agent.rs"]
 pub mod native_agent;
+#[path = "native_rag.rs"]
+pub mod native_rag;
 #[path = "native_durable.rs"]
 mod native_durable;
 #[cfg(feature = "local-formulas")]

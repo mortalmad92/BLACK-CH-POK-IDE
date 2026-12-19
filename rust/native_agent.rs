@@ -18,6 +18,7 @@ pub enum Event {
     EditApplied { path: String },
     EditRejected { path: String },
     ToolRejected(ToolCode),
+    Retrieved { hits: Vec<crate::native_rag::Hit> },
 }
 
 /// Deliberately no role strings, raw commands, network calls, nested tools,
@@ -136,6 +137,31 @@ impl Agent {
             return Err(AgentError::Storage);
         }
         Ok(ticket)
+    }
+
+    /// Trusted host can index a guarded source for this active chat. No
+    /// model-controlled paths outside the same Guardian boundary.
+    pub fn index_context(&mut self, index: &mut crate::native_rag::Index,
+                         path: &str, embedder: &mut impl crate::native_rag::LocalEmbedder)
+        -> Result<(), crate::native_rag::RagError>
+    {
+        if self.phase != Phase::Running { return Err(crate::native_rag::RagError::Scope); }
+        let ticket = self.ensure_live().map_err(|_| crate::native_rag::RagError::Scope)?;
+        index.index_file(&self.tools, &self.queue, &ticket, path, embedder)
+    }
+
+    /// Adds current, local, same-model source excerpts as untrusted context.
+    /// Historical observations never grant edit authority.
+    pub fn retrieve_context(&mut self, index: &crate::native_rag::Index, query: &str,
+                            top_k: usize, embedder: &mut impl crate::native_rag::LocalEmbedder)
+        -> Result<usize, crate::native_rag::RagError>
+    {
+        if self.phase != Phase::Running { return Err(crate::native_rag::RagError::Scope); }
+        let ticket = self.ensure_live().map_err(|_| crate::native_rag::RagError::Scope)?;
+        let hits = index.search(&self.tools, &self.queue, &ticket, query, top_k, embedder)?;
+        let count = hits.len();
+        if count != 0 { self.event(Event::Retrieved { hits }); }
+        Ok(count)
     }
 
     /// One foreground step; no sleeps, hidden retries, tool execution while
