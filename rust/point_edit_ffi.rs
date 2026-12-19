@@ -11,6 +11,8 @@ mod rgb_transform;
 pub mod vector_rank;
 #[path = "autonomous_policy.rs"]
 pub mod autonomous_policy;
+#[path = "native_queue.rs"]
+pub mod native_queue;
 #[cfg(feature = "local-formulas")]
 #[allow(unused_parens)]
 #[path = "generated_local.rs"]
