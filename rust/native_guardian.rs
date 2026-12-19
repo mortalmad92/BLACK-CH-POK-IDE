@@ -1,10 +1,12 @@
-//! First native Guardian slice: bounded local, read-only workspace tools.
+//! Native Guardian: bounded local observations and reviewed existing-file edits.
 //! Host supplies the trusted workspace and policy, never the model. This
 //! is not an adversarial filesystem sandbox: concurrent hostile renames,
 //! mount changes, hostile same-user processes and cloud disclosure need
-//! independent confinement. No write, shell, network or nested dispatch.
-use crate::{apply_changes, exact_changes, line_change, native_queue::{NativeQueue, Ticket}, MAX_FILE};
-use std::{fs::{self, File, Metadata, OpenOptions}, io::{self, Read}, path::{Path, PathBuf}};
+//! independent confinement. No shell, network or nested dispatch. Mutation is
+//! a separate trusted-host API, not a model-callable tool in this candidate.
+use crate::{apply_changes, exact_changes, line_change, native_queue::{NativeQueue, Ticket,
+    OperationId, OperationOutcome, OperationState}, native_durable::{publish_existing_edit, sync_directory}, MAX_FILE};
+use std::{fs::{self, File, Metadata, OpenOptions}, io::{self, Read, Write}, path::{Path, PathBuf}};
 
 const MAX_LIST: usize = 4096;
 const MAX_PATH: usize = 4096;
@@ -30,7 +32,7 @@ impl PermissionMode {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToolCode { PermissionDenied, InvalidArguments, UnknownTool, Unavailable, LimitExceeded, StaleRevision }
+pub enum ToolCode { PermissionDenied, InvalidArguments, UnknownTool, Unavailable, LimitExceeded, StaleRevision, UncertainEffect }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeTool { ReadFile, ListDir, PreviewEdit }
 impl NativeTool {
@@ -68,7 +70,7 @@ pub enum Observation {
 fn protected(name: &str) -> bool {
     let low = name.to_lowercase();
     PROTECTED.contains(&low.as_str()) || low.starts_with(".env")
-        || low.starts_with("native-queue.")
+        || low.starts_with("native-queue.") || low.starts_with(".blackchpok-edit-")
         || SECRET_SUFFIXES.iter().any(|suffix| low.ends_with(suffix))
 }
 fn reserved(name: &str) -> bool {
@@ -266,8 +268,8 @@ impl WorkspaceTools {
         Ok(entries)
     }
 
-    /// Direct local chat path. Preview generates candidate bytes only;
-    /// permission modes never authorize a filesystem mutation in this slice.
+    /// Direct local chat path remains strictly read-only. Mutation requires
+    /// the separate exact reviewed edit path and a live durable queue ticket.
     pub fn execute(&self, request: Request<'_>) -> Result<Observation, ToolCode> {
         match request {
             Request::ReadFile { path } => Ok(Observation::File { bytes: self.read(path)? }),
@@ -287,6 +289,184 @@ impl WorkspaceTools {
             }
         }
     }
+    /// Construct a reviewable edit for an exact live task. No mutation,
+    /// backup or operation claim occurs at preview time.
+    pub fn prepare_reviewed_edit(&self, queue: &NativeQueue, ticket: &Ticket,
+                                 path: &str, expected: &[u8], edit: Edit<'_>)
+        -> Result<ReviewedEdit, ToolCode>
+    {
+        self.edit_scope(queue, ticket)?;
+        let Observation::Preview { proposed } = self.execute(Request::PreviewEdit {
+            path, expected, edit,
+        })? else { return Err(ToolCode::InvalidArguments); };
+        self.make_review(queue, ticket, path, expected, proposed)
+    }
+
+    fn edit_scope(&self, queue: &NativeQueue, ticket: &Ticket) -> Result<(), ToolCode> {
+        if self.mode == PermissionMode::ReadOnly { return Err(ToolCode::PermissionDenied); }
+        // Backup files must not be inside the project or accessible through
+        // its read tools. Private profile and workspace are separate trees.
+        let profile = queue.evidence_root();
+        if self.root.starts_with(profile) || profile.starts_with(&self.root) {
+            return Err(ToolCode::PermissionDenied);
+        }
+        queue.authorize_read_scope(ticket, self.root.to_str().ok_or(ToolCode::PermissionDenied)?)
+            .map_err(|_| ToolCode::PermissionDenied)
+    }
+
+    fn make_review(&self, queue: &NativeQueue, ticket: &Ticket, path: &str,
+                   expected: &[u8], proposed: Vec<u8>) -> Result<ReviewedEdit, ToolCode> {
+        self.edit_scope(queue, ticket)?;
+        if expected == proposed { return Err(ToolCode::InvalidArguments); }
+        let (target, revision) = self.resolve(path, false)?;
+        if !revision.is_file() || revision.permissions().readonly() {
+            return Err(ToolCode::PermissionDenied);
+        }
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            // Do not replace privileged/set-ID files.
+            if revision.permissions().mode() & 0o7000 != 0 {
+                return Err(ToolCode::PermissionDenied);
+            }
+        }
+        if self.read(path)? != expected { return Err(ToolCode::StaleRevision); }
+        let (_, current) = self.resolve(path, false)?;
+        if !same_revision(&revision, &current) { return Err(ToolCode::StaleRevision); }
+        Ok(ReviewedEdit { ticket: ticket.clone(), path: path.into(), target,
+            revision, before: expected.to_vec(), after: proposed })
+    }
+
+    fn check_review(&self, edit: &ReviewedEdit) -> Result<(), ToolCode> {
+        let (target, revision) = self.resolve(&edit.path, false)?;
+        if target != edit.target || !same_revision(&revision, &edit.revision)
+            || self.read(&edit.path)? != edit.before {
+            return Err(ToolCode::StaleRevision);
+        }
+        let (_, current) = self.resolve(&edit.path, false)?;
+        if !same_revision(&revision, &current) { return Err(ToolCode::StaleRevision); }
+        Ok(())
+    }
+
+    /// Trusted host only, after showing the exact review to the user and
+    /// receiving approval, or applying an independently authorized policy.
+    /// This consumes the review; model arguments cannot construct it. Use
+    /// only in a cooperative, separately approved workspace: std filesystem
+    /// APIs do not provide an atomic compare-and-replace against hostile races.
+    /// No automatic replay or rollback follows any uncertain result.
+    pub fn commit_reviewed_edit(&self, queue: &mut NativeQueue, edit: ReviewedEdit,
+                                id: OperationId, binding: OperationId)
+        -> Result<EditReceipt, ToolCode>
+    {
+        self.edit_scope(queue, &edit.ticket)?;
+        if !nonzero(&id) || !nonzero(&binding) { return Err(ToolCode::InvalidArguments); }
+        self.check_review(&edit)?;
+        let evidence = Evidence::from_review(&edit, id, binding);
+        let record = evidence.encode()?;
+        let backup = evidence_path(queue.evidence_root(), &edit.ticket, id);
+        // Persist immutable before/after evidence outside workspace BEFORE
+        // claiming the operation. Orphan backups are safe, never overwritten.
+        write_new(&backup, &record, None).map_err(unavailable)?;
+        sync_directory(queue.evidence_root()).map_err(unavailable)?;
+        if read_private(&backup)? != record { return Err(ToolCode::StaleRevision); }
+        self.check_review(&edit)?;
+        let claim = queue.begin_operation(&edit.ticket, id, binding).map_err(unavailable)?;
+        let attempt = (|| -> Result<(), ToolCode> {
+            self.edit_scope(queue, &edit.ticket)?;
+            self.check_review(&edit)?;
+            let parent = edit.target.parent().ok_or(ToolCode::PermissionDenied)?;
+            let stage = parent.join(format!(".blackchpok-edit-{}.stage", hex(id)));
+            write_new(&stage, &edit.after, Some(edit.revision.permissions())).map_err(unavailable)?;
+            if read_private(&stage)? != edit.after { return Err(ToolCode::StaleRevision); }
+            self.edit_scope(queue, &edit.ticket)?;
+            self.check_review(&edit)?;
+            publish_existing_edit(&stage, &edit.target).map_err(unavailable)?;
+            // Sync and read back the actual destination before recording success.
+            let mut options = OpenOptions::new();
+            options.write(true);
+            #[cfg(target_os = "linux")] {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(0x20000 | 0x800);
+            }
+            #[cfg(target_os = "macos")] {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(0x100 | 0x4);
+            }
+            #[cfg(windows)] {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.share_mode(1).custom_flags(0x00200000);
+            }
+            let file = options.open(&edit.target).map_err(unavailable)?;
+            if !file.metadata().map_err(unavailable)?.is_file() || !single_link(&file).map_err(unavailable)? {
+                return Err(ToolCode::StaleRevision);
+            }
+            file.sync_all().map_err(unavailable)?;
+            drop(file);
+            sync_directory(parent).map_err(unavailable)?;
+            if self.read(&edit.path)? != edit.after || read_private(&backup)? != record {
+                return Err(ToolCode::StaleRevision);
+            }
+            Ok(())
+        })();
+        if attempt.is_err() {
+            // Preserve any staged file and evidence. Even a failed write may
+            // have replaced the target. If persistence fails, pending is a fence.
+            let _ = queue.finish_operation(claim, OperationOutcome::Uncertain);
+            return Err(ToolCode::UncertainEffect);
+        }
+        queue.finish_operation(claim, OperationOutcome::ConfirmedEffect(id))
+            .map_err(|_| ToolCode::UncertainEffect)?;
+        Ok(EditReceipt { id, binding, changed: true })
+    }
+
+    /// Compare live file bytes to the exact retained evidence. This is an
+    /// observation only; it never clears a recovery fence or proves that
+    /// no other effects happened. Host must review it independently.
+    pub fn inspect_edit(&self, queue: &NativeQueue, ticket: &Ticket, id: OperationId)
+        -> Result<EditObservation, ToolCode>
+    {
+        let evidence = self.load_evidence(queue, ticket, id)?;
+        match self.read(&evidence.path) {
+            Ok(bytes) if bytes == evidence.before => Ok(EditObservation::Before),
+            Ok(bytes) if bytes == evidence.after => Ok(EditObservation::After),
+            Ok(_) => Ok(EditObservation::Diverged),
+            Err(_) => Ok(EditObservation::Unavailable),
+        }
+    }
+
+    /// Produce a separately approved inverse edit, never overwrite a changed
+    /// file. The original receipt must be a confirmed effect and the new
+    /// ticket must belong to the same workspace/chat. No mutation yet.
+    pub fn prepare_rollback(&self, queue: &NativeQueue, original: &Ticket, id: OperationId,
+                            active: &Ticket) -> Result<ReviewedEdit, ToolCode> {
+        self.edit_scope(queue, active)?;
+        if original.chat_id != active.chat_id || original.workspace != active.workspace {
+            return Err(ToolCode::PermissionDenied);
+        }
+        let receipt = queue.edit_receipt(original, id).map_err(unavailable)?;
+        if receipt.state != OperationState::ConfirmedEffect || receipt.evidence != Some(id) {
+            return Err(ToolCode::PermissionDenied);
+        }
+        let evidence = self.load_evidence(queue, original, id)?;
+        self.make_review(queue, active, &evidence.path, &evidence.after, evidence.before)
+    }
+
+    fn load_evidence(&self, queue: &NativeQueue, ticket: &Ticket, id: OperationId)
+        -> Result<Evidence, ToolCode>
+    {
+        if self.root.to_str() != Some(ticket.workspace.as_str()) || !nonzero(&id)
+            || self.root.starts_with(queue.evidence_root())
+            || queue.evidence_root().starts_with(&self.root) {
+            return Err(ToolCode::PermissionDenied);
+        }
+        let receipt = queue.edit_receipt(ticket, id).map_err(unavailable)?;
+        let data = read_private(&evidence_path(queue.evidence_root(), ticket, id))?;
+        let evidence = Evidence::decode(&data)?;
+        if evidence.ticket != *ticket || evidence.id != id || evidence.binding != receipt.binding {
+            return Err(ToolCode::PermissionDenied);
+        }
+        Ok(evidence)
+    }
+
     /// Queued-agent path additionally checks the exact durable live ticket.
     /// Reads are not effect claims and cannot mark any operation complete.
     pub fn execute_for_task(&self, queue: &NativeQueue, ticket: &Ticket, request: Request<'_>)
@@ -297,6 +477,137 @@ impl WorkspaceTools {
         let result = self.execute(request)?;
         queue.authorize_read_scope(ticket, workspace).map_err(|_| ToolCode::PermissionDenied)?;
         Ok(result)
+    }
+}
+
+
+/// Exact preview, owned by trusted host. No public constructor or mutable
+/// candidate bytes. Do not serialize or send its private content to providers.
+pub struct ReviewedEdit {
+    ticket: Ticket,
+    path: String,
+    target: PathBuf,
+    revision: Metadata,
+    before: Vec<u8>,
+    after: Vec<u8>,
+}
+impl ReviewedEdit {
+    pub fn path(&self) -> &str { &self.path }
+    pub fn before(&self) -> &[u8] { &self.before }
+    pub fn proposed(&self) -> &[u8] { &self.after }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditReceipt { pub id: OperationId, pub binding: OperationId, pub changed: bool }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditObservation { Before, After, Diverged, Unavailable }
+
+const EVIDENCE_MAGIC: &[u8] = b"BC-EDIT-1";
+const MAX_EVIDENCE: usize = 2 * MAX_FILE + 32768;
+fn nonzero(id: &OperationId) -> bool { id.iter().any(|&b| b != 0) }
+fn hex(id: OperationId) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(32);
+    for b in id { let _ = write!(&mut out, "{b:02x}"); }
+    out
+}
+fn evidence_path(root: &Path, ticket: &Ticket, id: OperationId) -> PathBuf {
+    root.join(format!("native-queue.edit.{}.{}", ticket.attempt, hex(id)))
+}
+
+fn write_new(path: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    if let Some(permissions) = permissions { file.set_permissions(permissions)?; }
+    file.sync_all()
+}
+fn read_private(path: &Path) -> Result<Vec<u8>, ToolCode> {
+    let before = fs::symlink_metadata(path).map_err(unavailable)?;
+    if !before.is_file() || linked(&before) || before.len() > MAX_EVIDENCE as u64 {
+        return Err(ToolCode::PermissionDenied);
+    }
+    let mut file = open_read(path).map_err(unavailable)?;
+    let opened = file.metadata().map_err(unavailable)?;
+    if !single_link(&file).map_err(unavailable)? || !same_revision(&before, &opened) {
+        return Err(ToolCode::StaleRevision);
+    }
+    let mut bytes = Vec::new();
+    (&mut file).take(MAX_EVIDENCE as u64 + 1).read_to_end(&mut bytes).map_err(unavailable)?;
+    let after = file.metadata().map_err(unavailable)?;
+    let current = fs::symlink_metadata(path).map_err(unavailable)?;
+    if bytes.len() > MAX_EVIDENCE || bytes.len() as u64 != after.len()
+        || !same_revision(&opened, &after) || !same_revision(&after, &current)
+        || !single_link(&file).map_err(unavailable)? {
+        return Err(ToolCode::StaleRevision);
+    }
+    Ok(bytes)
+}
+
+// Private, bounded local evidence. Before/after source bytes and scope are
+// retained intentionally for rollback; this is NOT an encrypted vault or
+// a cryptographic signature. Host must use its private profile/ACL.
+struct Evidence {
+    ticket: Ticket, id: OperationId, binding: OperationId,
+    path: String, before: Vec<u8>, after: Vec<u8>,
+}
+impl Evidence {
+    fn from_review(edit: &ReviewedEdit, id: OperationId, binding: OperationId) -> Self {
+        Self { ticket: edit.ticket.clone(), id, binding, path: edit.path.clone(),
+            before: edit.before.clone(), after: edit.after.clone() }
+    }
+    fn encode(&self) -> Result<Vec<u8>, ToolCode> {
+        let mut out = EVIDENCE_MAGIC.to_vec();
+        out.extend_from_slice(&self.ticket.attempt.to_le_bytes());
+        out.extend_from_slice(&self.id);
+        out.extend_from_slice(&self.binding);
+        for bytes in [self.ticket.id.as_bytes(), self.ticket.chat_id.as_bytes(),
+            self.ticket.workspace.as_bytes(), self.path.as_bytes(), &self.before, &self.after] {
+            if bytes.len() > MAX_FILE || out.len() + 4 + bytes.len() > MAX_EVIDENCE {
+                return Err(ToolCode::LimitExceeded);
+            }
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(bytes);
+        }
+        Ok(out)
+    }
+    fn decode(data: &[u8]) -> Result<Self, ToolCode> {
+        if data.len() > MAX_EVIDENCE || !data.starts_with(EVIDENCE_MAGIC) {
+            return Err(ToolCode::InvalidArguments);
+        }
+        struct Reader<'a>(&'a [u8]);
+        impl<'a> Reader<'a> {
+            fn take(&mut self, n: usize) -> Result<&'a [u8], ToolCode> {
+                if n > self.0.len() { return Err(ToolCode::InvalidArguments); }
+                let (a,b) = self.0.split_at(n); self.0=b; Ok(a)
+            }
+            fn bytes(&mut self) -> Result<Vec<u8>, ToolCode> {
+                let n = u32::from_le_bytes(self.take(4)?.try_into().unwrap()) as usize;
+                if n > MAX_FILE { return Err(ToolCode::LimitExceeded); }
+                Ok(self.take(n)?.to_vec())
+            }
+            fn text(&mut self) -> Result<String, ToolCode> {
+                String::from_utf8(self.bytes()?).map_err(|_| ToolCode::InvalidArguments)
+            }
+        }
+        let mut r = Reader(&data[EVIDENCE_MAGIC.len()..]);
+        let attempt = u64::from_le_bytes(r.take(8)?.try_into().unwrap());
+        let id: OperationId = r.take(16)?.try_into().unwrap();
+        let binding: OperationId = r.take(16)?.try_into().unwrap();
+        let ticket = Ticket { attempt, id: r.text()?, chat_id: r.text()?, workspace: r.text()? };
+        let path = r.text()?;
+        let before = r.bytes()?;
+        let after = r.bytes()?;
+        if !r.0.is_empty() || attempt == 0 || !nonzero(&id) || !nonzero(&binding)
+            || before == after || path.len() > MAX_PATH || path.is_empty()
+            || path.split('/').any(|p| !component(p)) {
+            return Err(ToolCode::InvalidArguments);
+        }
+        Ok(Self { ticket, id, binding, path, before, after })
     }
 }
 
@@ -405,4 +716,94 @@ mod tests {
         assert!(matches!(tools.execute_for_task(&queue,&ticket,Request::ReadFile{path:"a"}),
             Err(ToolCode::PermissionDenied)));
     }
+    fn setup_edit() -> (Temp, Temp, WorkspaceTools, NativeQueue, Ticket) {
+        let profile=Temp::new(); let workspace=Temp::new();
+        fs::write(workspace.0.join("a.rs"), b"one\r\ntwo\r\n").unwrap();
+        let tools=WorkspaceTools::new(&workspace.0,PermissionMode::Workspace).unwrap();
+        let mut queue=NativeQueue::open(&profile.0).unwrap();
+        let root=tools.workspace().to_str().unwrap();
+        queue.enqueue(NewTask{id:"job".into(),chat_id:"chat".into(),workspace:root.into(),
+            goal:"edit".into(),from_user:true,dependencies:vec![]}).unwrap();
+        let ticket=queue.reserve("chat",root).unwrap().unwrap();
+        (profile,workspace,tools,queue,ticket)
+    }
+    fn proposal(tools: &WorkspaceTools, queue: &NativeQueue, ticket: &Ticket)
+        -> Result<ReviewedEdit, ToolCode>
+    {
+        tools.prepare_reviewed_edit(queue,ticket,"a.rs",b"one\r\ntwo\r\n",
+            Edit::Exact{old:"two",new:"три",replace_all:false})
+    }
+
+    #[test]
+    fn reviewed_edit_persists_exact_backup_and_supports_separate_rollback() {
+        let (profile,workspace,tools,mut queue,ticket)=setup_edit();
+        let reviewed=proposal(&tools,&queue,&ticket).unwrap();
+        assert_eq!(reviewed.proposed(),"one\r\nтри\r\n".as_bytes());
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),reviewed.before());
+        let receipt=tools.commit_reviewed_edit(&mut queue,reviewed,[1;16],[2;16]).unwrap();
+        assert!(receipt.changed);
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),"one\r\nтри\r\n".as_bytes());
+        assert_eq!(tools.inspect_edit(&queue,&ticket,[1;16]),Ok(EditObservation::After));
+        assert!(evidence_path(queue.evidence_root(),&ticket,[1;16]).exists());
+        queue.settle_verified(&ticket,VerifiedOutcome::Completed,"done".into()).unwrap();
+        drop(queue);
+        let mut queue=NativeQueue::open(&profile.0).unwrap();
+        let root=tools.workspace().to_str().unwrap();
+        queue.enqueue(NewTask{id:"undo".into(),chat_id:"chat".into(),workspace:root.into(),
+            goal:"rollback".into(),from_user:true,dependencies:vec![]}).unwrap();
+        let undo=queue.reserve("chat",root).unwrap().unwrap();
+        let reverse=tools.prepare_rollback(&queue,&ticket,[1;16],&undo).unwrap();
+        assert_eq!(reverse.proposed(),b"one\r\ntwo\r\n");
+        tools.commit_reviewed_edit(&mut queue,reverse,[3;16],[4;16]).unwrap();
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        assert_eq!(tools.inspect_edit(&queue,&ticket,[1;16]),Ok(EditObservation::Before));
+        assert_eq!(tools.inspect_edit(&queue,&undo,[3;16]),Ok(EditObservation::After));
+    }
+
+    #[test]
+    fn stale_review_and_read_only_cannot_mutate_or_claim() {
+        let (_profile,workspace,tools,mut queue,ticket)=setup_edit();
+        let review=proposal(&tools,&queue,&ticket).unwrap();
+        let readonly=WorkspaceTools::new(&workspace.0,PermissionMode::ReadOnly).unwrap();
+        assert!(matches!(proposal(&readonly,&queue,&ticket),Err(ToolCode::PermissionDenied)));
+        assert!(matches!(readonly.commit_reviewed_edit(&mut queue,review,[1;16],[2;16]),
+            Err(ToolCode::PermissionDenied)));
+        let review=proposal(&tools,&queue,&ticket).unwrap();
+        fs::write(workspace.0.join("a.rs"),b"foreign edit").unwrap();
+        assert!(matches!(tools.commit_reviewed_edit(&mut queue,review,[3;16],[4;16]),
+            Err(ToolCode::StaleRevision)));
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),b"foreign edit");
+        assert!(queue.tasks()[0].receipts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn interrupted_staging_preserves_pending_evidence_and_fences_task() {
+        let (_profile,workspace,tools,mut queue,ticket)=setup_edit();
+        let review=proposal(&tools,&queue,&ticket).unwrap();
+        let stage=workspace.0.join(format!(".blackchpok-edit-{}.stage",hex([1;16])));
+        fs::write(&stage,b"existing stage").unwrap();
+        assert!(matches!(tools.commit_reviewed_edit(&mut queue,review,[1;16],[2;16]),
+            Err(ToolCode::UncertainEffect)));
+        assert_eq!(fs::read(&stage).unwrap(),b"existing stage");
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        assert_eq!(tools.inspect_edit(&queue,&ticket,[1;16]),Ok(EditObservation::Before));
+        assert!(queue.tasks()[0].recovery_required);
+        assert!(queue.settle_verified(&ticket,VerifiedOutcome::NoEffects,String::new()).is_err());
+    }
+
+    #[test]
+    fn rollback_refuses_diverged_revision_and_evidence_codec_is_bounded() {
+        let (_profile,workspace,tools,mut queue,ticket)=setup_edit();
+        let review=proposal(&tools,&queue,&ticket).unwrap();
+        let raw=Evidence::from_review(&review,[1;16],[2;16]).encode().unwrap();
+        for n in 0..raw.len() { assert!(Evidence::decode(&raw[..n]).is_err()); }
+        assert_eq!(Evidence::decode(&raw).unwrap().before,b"one\r\ntwo\r\n");
+        tools.commit_reviewed_edit(&mut queue,review,[1;16],[2;16]).unwrap();
+        fs::write(workspace.0.join("a.rs"),b"later edit").unwrap();
+        assert_eq!(tools.inspect_edit(&queue,&ticket,[1;16]),Ok(EditObservation::Diverged));
+        assert!(matches!(tools.prepare_rollback(&queue,&ticket,[1;16],&ticket),
+            Err(ToolCode::StaleRevision)));
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),b"later edit");
+    }
+
 }

@@ -91,3 +91,43 @@ pub(crate) fn sync_directory(root: &Path) -> io::Result<()> {
     #[cfg(not(unix))] { let _ = root; }
     Ok(())
 }
+
+/// Existing workspace file replacement. Windows ReplaceFileW preserves
+/// the destination DACL and other documented attributes; a failure is
+/// treated as uncertain, never retried as a second replacement. Unix rename
+/// preserves the staged inode's mode; extended ACL/xattr parity is not claimed.
+pub(crate) fn publish_existing_edit(source: &Path, destination: &Path) -> io::Result<()> {
+    if source.parent() != destination.parent() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Same-directory edit required"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn ReplaceFileW(replaced: *const u16, replacement: *const u16,
+                backup: *const u16, flags: u32, exclude: *mut std::ffi::c_void,
+                reserved: *mut std::ffi::c_void) -> i32;
+        }
+        fn wide(path: &Path) -> io::Result<Vec<u16>> {
+            let mut words: Vec<u16> = path.as_os_str().encode_wide().collect();
+            if words.contains(&0) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid path"));
+            }
+            words.push(0);
+            Ok(words)
+        }
+        let from = wide(source)?;
+        let to = wide(destination)?;
+        // SAFETY: live NUL-terminated UTF-16 buffers, no optional backup or
+        // reserved pointers. Do not ignore ACL/merge failures.
+        if unsafe { ReplaceFileW(to.as_ptr(), from.as_ptr(), std::ptr::null(),
+            0, std::ptr::null_mut(), std::ptr::null_mut()) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    { fs::rename(source, destination) }
+}

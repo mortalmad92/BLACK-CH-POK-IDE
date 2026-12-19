@@ -615,6 +615,20 @@ impl NativeQueue {
             .ok_or_else(|| denied("Stale or foreign dispatch ticket"))
     }
 
+    /// Internal trusted host evidence storage, never a model argument.
+    pub(crate) fn evidence_root(&self) -> &Path { &self.root }
+
+    pub(crate) fn edit_receipt(&self, ticket: &Ticket, id: OperationId)
+        -> io::Result<OperationReceipt>
+    {
+        let i = self.ticket_index(ticket)?;
+        if self.fault || read_snapshot(&self.root.join(SNAPSHOT))? != self.disk {
+            return Err(denied("Queue storage fenced"));
+        }
+        self.state.tasks[i].receipts().and_then(|rows| rows.iter().find(|r| r.id == id))
+            .cloned().ok_or_else(|| denied("Operation evidence unavailable"))
+    }
+
     /// Read-only dispatch must still be bound to the exact live ticket and
     /// current persisted revision. No authority is recovered from model text.
     pub(crate) fn authorize_read_scope(&self, ticket: &Ticket, workspace: &str) -> io::Result<()> {
