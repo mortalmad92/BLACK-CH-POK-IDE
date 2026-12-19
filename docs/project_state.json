@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-19T07:53:10Z",
-  "last_code_sha": "982f37c358b6dd6742664fbc7eb64fbd5748bc99",
+  "updated_at": "2026-12-19T07:57:35Z",
+  "last_code_sha": "e538e4f44045da02c7b84511102ddae9cc441e34",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -5792,6 +5792,27 @@
       "observed_at": "2026-12-19T07:53:10Z",
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/982f37c358b6dd6742664fbc7eb64fbd5748bc99",
       "summary": "2c6ed52 captured 54 isolated Tk states with 7204 widget rows and 1407 static sites. All image hashes verified. 982f37c partial editor settings, session v1 read and v2 options. Windows release locked offline 25 tests passed, NATIVE_WORKSPACE_OK, Ctrl+comma opened real Settings with accessible controls. No full parity or cross-platform acceptance."
+    },
+    {
+      "id": "native-chat-layout-e538e4f",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows Tk and native eframe",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "e538e4f44045da02c7b84511102ddae9cc441e34",
+      "subject_tree_sha": "3fc8fb8c5f59cb4a69cbb098ef5c8f236928a795",
+      "observed_at": "2026-12-19T07:57:35Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e538e4f44045da02c7b84511102ddae9cc441e34",
+      "summary": "Windows 3440x1377 standalone visual comparison. Read saved language, session-only active/archive draft cards, composer positioning and ultrawide sizing. Release offline locked 25 passed and NATIVE_WORKSPACE_OK. No inference or durable history acceptance."
     }
   ],
   "requirements": [
@@ -7799,7 +7820,8 @@
         "native-workspace-a3b9478",
         "native-layout-dd4474c",
         "native-layout-db3a747",
-        "native-settings-982f37c"
+        "native-settings-982f37c",
+        "native-chat-layout-e538e4f"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -8201,7 +8223,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "982f37c358b6dd6742664fbc7eb64fbd5748bc99",
+    "expected_ref": "e538e4f44045da02c7b84511102ddae9cc441e34",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

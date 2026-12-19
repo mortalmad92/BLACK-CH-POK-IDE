@@ -1,5 +1,7 @@
 # Python desktop reference · Windows
 
+Compare [Rust workspace e538e4f](rust-workspace-uk.png) and [Tk workspace](workspace.png) at 3440 × 1377. Drafts and their archive are session-only.
+
 Source revision `34584f6f9ee539d537a138ee2f9d14dbaa4d27db`. Ukrainian dark theme. The workspace capture uses an isolated application profile. The main and dock sets record mapped controls only. Other views use the original Tk classes in a test host, with default settings, empty providers and sample palette entries. These are initial visible states. Hardware and library checks can still be in progress. Scrollable content extends beyond some images.
 
 [Widget geometry](widgets.tsv) uses Tk client coordinates. Mapped means Tk mapped the widget, which can still be clipped. Rows repeat across views. The command flag records a Tk command option only. Event bindings can also implement actions. No field values are exported.
