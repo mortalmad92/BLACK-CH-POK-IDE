@@ -111,7 +111,8 @@ impl Record{
         if read(&self.path)?!=self.raw{return Err(invalid());}
         publish_replace(&self.stage,&self.path)?;
         if read(&self.path)?.as_deref()!=Some(bytes.as_slice()){return Err(invalid());}
-        File::open(&self.path)?.sync_all()?;
+        // FlushFileBuffers on Windows requires a writable handle.
+        OpenOptions::new().write(true).open(&self.path)?.sync_all()?;
         sync_directory(self.path.parent().ok_or_else(invalid)?)?;
         self.raw=Some(bytes);Ok(())
     }
