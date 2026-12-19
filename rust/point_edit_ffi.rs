@@ -15,9 +15,8 @@ mod autonomous_policy;
 #[allow(unused_parens)]
 #[path = "generated_local.rs"]
 mod generated_local;
-#[cfg(feature = "local-formulas")]
 #[path = "context_policy.rs"]
-mod context_policy;
+pub mod context_policy;
 
 #[cfg(feature = "local-formulas")]
 #[no_mangle]
