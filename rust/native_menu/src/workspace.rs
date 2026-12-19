@@ -726,6 +726,46 @@ fn agent_glyph(ui:&mut egui::Ui, color:egui::Color32){
     p.line_segment([at(-4.,5.),at(4.,5.)],stroke);
 }
 
+#[derive(Clone,Copy)]
+enum Glyph { Chats, Files, Search, Changes, Code, Commands, Journal, Settings, Bot }
+
+fn action(ui:&mut egui::Ui, kind:Glyph, label:&str, width:f32, height:f32, selected:bool, accent:egui::Color32)->bool {
+    use egui::{vec2,Stroke,Rect,StrokeKind};
+    let (rect,r)=ui.allocate_exact_size(vec2(width,height),egui::Sense::click());
+    r.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::Button,true,selected,label));
+    #[cfg(test)]
+    if matches!(kind,Glyph::Journal)&&height==38.{
+        ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("journal-button"),rect.center()));
+    }
+    let p=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let v=ui.visuals();
+    let hot=r.hovered()||r.has_focus();
+    if hot||selected {
+        p.rect_filled(rect,2.,if hot{v.widgets.hovered.bg_fill}else{v.selection.bg_fill});
+    }
+    let color=if selected{accent}else if hot{v.strong_text_color()}else if v.dark_mode{egui::Color32::from_rgb(186,199,216)}else{v.text_color()};
+    let center=rect.left_center()+vec2(15.,0.);
+    let at=|x,y|center+vec2(x,y);
+    let pen=Stroke::new(1.35_f32,color);
+    let line=|a,b,c,d|{p.line_segment([at(a,b),at(c,d)],pen);};
+    let outline=|x,y,w,h|{p.rect_stroke(Rect::from_min_size(at(x,y),vec2(w,h)),1.,pen,StrokeKind::Inside);};
+    match kind{
+        Glyph::Chats=>{outline(-7.,-6.,14.,11.);line(-6.,4.,-6.,7.);line(-6.,7.,-2.,4.);line(-4.,-2.,4.,-2.);line(-4.,1.,1.,1.);}
+        Glyph::Files=>{outline(-7.,-7.,10.,11.);line(-3.,5.,-3.,7.);line(-3.,7.,7.,7.);line(7.,7.,7.,-3.);line(7.,-3.,4.,-3.);}
+        Glyph::Search=>{p.circle_stroke(at(-2.,-2.),5.,pen);line(2.,2.,7.,7.);}
+        Glyph::Changes=>{for (x,y) in [(-4.,-5.),(-4.,5.),(5.,-5.)]{p.circle_stroke(at(x,y),1.7,pen);}line(-4.,-3.,-4.,3.);line(-4.,2.,5.,-3.);}
+        Glyph::Code=>{line(-4.,-4.,-8.,0.);line(-8.,0.,-4.,4.);line(4.,-4.,8.,0.);line(8.,0.,4.,4.);line(-2.,7.,2.,-7.);}
+        Glyph::Journal=>{outline(-6.,-7.,12.,14.);for y in [-3.,0.,3.]{line(-3.,y,3.,y);}}
+        Glyph::Commands=>{outline(-8.,-6.,16.,12.);line(-5.,-3.,-2.,0.);line(-2.,0.,-5.,3.);line(0.,3.,5.,3.);}
+        Glyph::Settings=>{p.circle_stroke(center,5.5,pen);p.circle_stroke(center,2.,pen);for n in 0..8{let d=egui::Vec2::angled(n as f32*std::f32::consts::FRAC_PI_4);p.line_segment([center+d*5.,center+d*8.],pen);}}
+        Glyph::Bot=>{outline(-7.,-5.,14.,11.);line(0.,-5.,0.,-8.);for x in [-3.,3.]{p.circle_filled(at(x,0.),1.2,color);}}
+    }
+    if width>38.{
+        p.text(at(11.,0.),egui::Align2::LEFT_CENTER,label,egui::FontId::proportional(if height<34.{14.}else{15.}),color);
+    }
+    r.on_hover_text(label).clicked()
+}
+
 struct NativeApp {
     workspace: Workspace,
     folder: PathBuf,
@@ -738,6 +778,7 @@ struct NativeApp {
     theme: String,
     discard: Option<Discard>,
     show_diff: bool,
+    journal:std::collections::VecDeque<(&'static str,f64)>,show_journal:bool,
     archived:std::collections::BTreeSet<usize>, archive_view:bool,
     chats:bool, agent:bool, messages:Vec<String>, current_message:usize,
     filter:String, picker:Option<usize>, lookup:String,
@@ -771,7 +812,7 @@ impl NativeApp {
             tabs: Tabs::default(), pending: None, status: String::new(),
             uk: !smoke && saved_ukrainian(), theme: "dark".into(),
             discard: None, show_diff: false,
-            archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
+            journal:Default::default(),show_journal:false,archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
             filter:String::new(),picker:None,lookup:String::new(),
             editor:EditorPrefs::default(),settings_open:false,settings_page:0,
             show_files:true,show_code:false,code:super::DeskState::default(),reverse:false,
@@ -914,6 +955,21 @@ impl NativeApp {
         };
         self.pending = None;
         self.elapsed=self.job_start.take().map(|t|t.elapsed());
+        let operation=match &result{
+            Ok(Reply::List(..))=>self.tr("Read folder","Читання теки"),
+            Ok(Reply::Open(..))=>self.tr("Open file","Відкриття файлу"),
+            Ok(Reply::Copy(..))=>self.tr("Save as","Збереження копії"),
+            Ok(Reply::Save(..))=>self.tr("Save file","Збереження файлу"),
+            Ok(Reply::Created(..))=>self.tr("Create","Створення"),
+            Ok(Reply::Search(..))=>self.tr("Project search","Пошук у проєкті"),
+            Ok(Reply::SessionSaved)=>self.tr("Save session","Збереження сеансу"),
+            Ok(Reply::Restored(..))=>self.tr("Restore session","Відновлення сеансу"),
+            Err(_)=>self.tr("Operation failed","Помилка операції"),
+        };
+        if let Some(t)=self.elapsed{
+            if self.journal.len()>=128{self.journal.pop_front();}
+            self.journal.push_back((operation,t.as_secs_f64()*1000.));
+        }
         match result {
             Ok(Reply::List(folder, listing)) => {
                 self.folder = folder;
@@ -1011,7 +1067,7 @@ impl NativeApp {
             ui.horizontal_wrapped(|ui| {
                 let phase=(self.started.elapsed().as_secs_f32()/0.48).min(1.);
                 if phase<1.{ctx.request_repaint();}
-                ui.visuals_mut().button_frame=false;ui.set_min_height(34.);
+                ui.visuals_mut().button_frame=false;ui.spacing_mut().item_spacing.x=if ctx.content_rect().width()>1600.{15.}else{7.};ui.set_min_height(34.);
                 super::emblem(ui,34.,phase);
                 ui.label(RichText::new("BLACKCHPOK").family(egui::FontFamily::Name("heading".into())).size(16.));
                 ui.colored_label(accent,"IDE");
@@ -1050,6 +1106,12 @@ impl NativeApp {
                     if ui.button(tr("Code","Код")).clicked(){self.show_files=true;self.agent=false;self.chats=false;self.show_code=false;self.show_search=false;ui.close();}
                     if ui.button(tr("Focus","Фокус")).clicked(){self.agent=false;self.show_files=false;self.show_code=false;self.show_search=false;ui.close();}
                 });
+                ui.menu_button(tr("Agent","Агент"),|ui|{
+                    ui.checkbox(&mut self.agent,tr("Agent panel","Панель агента"));
+                    if ui.button(tr("Chats","Чати")).clicked(){self.archive_view=false;self.chats=true;self.show_files=true;self.agent=true;ui.close();}
+                    if ui.button(tr("Archive","Архів")).clicked(){self.archive_view=true;self.chats=true;self.show_files=true;ui.close();}
+                    ui.checkbox(&mut self.show_journal,tr("Workspace journal","Журнал робочої області"));
+                });
                 ui.menu_button(tr("Tools","Інструменти"),|ui|{
                     ui.checkbox(&mut self.show_search,tr("Project search","Пошук у проєкті"));
                     ui.checkbox(&mut self.show_diff,tr("Changes","Зміни"));
@@ -1065,7 +1127,12 @@ impl NativeApp {
                     save |= ui.add_enabled(!locked,egui::Button::new(RichText::new(tr("Save","Зберегти")).color(Color32::BLACK)).fill(accent)).clicked();
                 }
                 if busy {ui.spinner();}
-                if ui.available_width()>300. {ui.add_space((ui.available_size_before_wrap().x-285.).max(0.));}
+                if ui.available_size_before_wrap().x>590.{
+                    ui.add_space((ui.available_size_before_wrap().x-535.).max(0.));
+                    if action(ui,Glyph::Commands,tr("Commands","Команди"),108.,32.,false,accent){self.picker=Some(2);self.lookup.clear();}
+                    if action(ui,Glyph::Settings,tr("Settings","Налаштування"),32.,32.,self.settings_open,accent){self.settings_open=!self.settings_open;}
+                    ui.separator();
+                }
                 if super::language_button(ui, "en", "English", !uk).clicked() { self.uk = false; }
                 if super::language_button(ui, "uk", "Українська", uk).clicked() { self.uk = true; }
                 let old = self.theme.clone();
@@ -1088,21 +1155,24 @@ impl NativeApp {
                 if ui.button("A+").clicked(){ctx.set_zoom_factor((ctx.zoom_factor()+0.1).min(2.));}
                 if ui.button(format!("{:.0}%",ctx.zoom_factor()*100.)).clicked(){ctx.set_zoom_factor(1.);}
                 ui.separator();
-                if ui.selectable_label(self.show_files && !self.chats && !self.show_search,tr("</>  Code","</>  Код")).clicked(){self.show_files=true;self.chats=false;self.agent=false;self.show_search=false;}
-                if ui.selectable_label(self.agent,tr("AI agent","AI агент")).clicked(){self.agent=!self.agent;}
-                if ui.selectable_label(self.chats && self.show_files,tr("Chat","Чат")).clicked(){self.agent=true;self.chats=true;self.show_files=true;}
-                ui.toggle_value(&mut self.show_search,tr("Search","Пошук"));
-                ui.toggle_value(&mut self.show_diff,tr("Changes","Зміни"));
-                ui.separator();
+                if action(ui,Glyph::Code,tr("Code","Код"),74.,36.,false,accent){self.show_files=true;self.chats=false;self.agent=false;self.show_search=false;}
+                if action(ui,Glyph::Bot,tr("AI agent","AI агент"),104.,36.,false,accent){self.agent=!self.agent;}
+                if action(ui,Glyph::Chats,tr("Chat","Чат"),76.,36.,false,accent){self.agent=true;self.chats=true;self.show_files=true;}
+                if action(ui,Glyph::Search,tr("Search","Пошук"),96.,36.,self.show_search,accent){self.show_search=!self.show_search;}
+                if action(ui,Glyph::Changes,tr("Changes","Зміни"),94.,36.,self.show_diff,accent){self.show_diff=!self.show_diff;}
+                if action(ui,Glyph::Commands,tr("Commands","Команди"),118.,36.,false,accent){self.picker=Some(2);self.lookup.clear();}
+                if ui.available_size_before_wrap().x>180.{ui.add_space(ui.available_size_before_wrap().x-140.);}
+                if super::panel_icon(ui,3,tr("Agent","Агент"),self.agent,accent){self.agent=!self.agent;}
                 if super::panel_icon(ui,1,tr("Files","Файли"),self.show_files&&!self.chats,accent){self.show_files=self.chats||!self.show_files;self.chats=false;}
                 if super::panel_icon(ui,5,tr("Code cards","Блоки коду"),self.show_code,accent){self.show_code=!self.show_code;}
-                if ui.button(tr("Commands","Команди")).clicked(){self.picker=Some(2);self.lookup.clear();}
             });
         });
         egui::TopBottomPanel::bottom("native-workspace-status").show(ctx, |ui| {
+            ui.spacing_mut().interact_size.y=19.;
+            ui.style_mut().text_styles.get_mut(&egui::TextStyle::Body).unwrap().size=13.;
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(accent,RichText::new("BlackChpok IDE").family(egui::FontFamily::Name("heading".into())));
-                ui.label(&project);ui.separator();
+                ui.separator();
                 if let Some(timer)=self.job_start{ui.label(format!("{:.1} s",timer.elapsed().as_secs_f32()));}
                 else if let Some(t)=self.elapsed{ui.weak(format!("{} {:.2} ms",tr("Last I/O","Остання операція"),t.as_secs_f64()*1000.));}
                 ui.label(&self.status);
@@ -1110,6 +1180,14 @@ impl NativeApp {
                     ui.weak(format!("{}: {}", tr("Backup", "Резервна копія"), path.display()));
                 }
                 if dirty { ui.label(format!("{}: {}", tr("Unsaved tabs", "Незбережені вкладки"), self.tabs.items.iter().filter(|t| t.dirty()).count())); }
+                if ui.available_size_before_wrap().x>340. {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        if let Some(t)=self.tabs.current(){ui.monospace(format!("{} {}    {} {}",tr("Ln","Ряд."),t.cursor.0,tr("Col","Ст."),t.cursor.1));}
+                        ui.label(tr("Agent offline","Агент офлайн"));
+                        ui.separator();
+                        ui.add(egui::Label::new(&project).truncate()).on_hover_text(self.workspace.root.display().to_string());
+                    });
+                }
             });
         });
         let mut folder = None;
@@ -1117,6 +1195,19 @@ impl NativeApp {
         let mut create = false;
         let mut search = false;
         if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::Comma)){self.settings_open=true;}
+        if self.show_journal{
+            egui::Window::new(tr("Workspace journal","Журнал робочої області")).open(&mut self.show_journal)
+                .default_width(400.).show(ctx,|ui|{
+                    egui::ScrollArea::vertical().max_height(390.).show(ui,|ui|{
+                        for (label,ms) in self.journal.iter().rev(){
+                            ui.horizontal(|ui|{
+                                ui.label(*label);
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{ui.monospace(format!("{ms:.2} ms"));});
+                            });
+                        }
+                    });
+                });
+        }
         if self.settings_open{
             let mut opened=true;
             let previous=self.theme.clone();
@@ -1165,31 +1256,27 @@ impl NativeApp {
         if wide {
             egui::SidePanel::left("workspace-navigation").resizable(false).exact_width(114.).frame(egui::Frame::NONE.fill(rail_color).inner_margin(5)).show(ctx,|ui|{
                 ui.add_space(2.);
-                for (idx,title) in [tr("Chats","Чати"),tr("Files","Файли")].into_iter().enumerate(){
-                    let active=self.show_files && self.chats==(idx==0);
-                    let text=RichText::new(format!("   {title}")).size(15.).color(if active{accent}else{ui.visuals().text_color()});
-                    let response=ui.add_sized([104.,38.],egui::Button::selectable(active,text));
-                    let p=ui.painter();
-                    let pos=response.rect.left_center()+egui::vec2(8.,-6.);
-                    let pen=egui::Stroke::new(1.3_f32,if active{accent}else{ui.visuals().text_color()});
-                    let at=|x,y|pos+egui::vec2(x,y);
-                    p.rect_stroke(egui::Rect::from_min_size(pos,egui::vec2(13.,11.)),1.,pen,egui::StrokeKind::Inside);
-                    if idx==0{
-                        p.line_segment([at(3.,4.),at(10.,4.)],pen);
-                        p.line_segment([at(3.,7.),at(8.,7.)],pen);
-                        p.line_segment([at(1.,11.),at(1.,14.)],pen);
-                    }else{
-                        p.line_segment([at(3.,14.),at(16.,14.)],pen);
-                        p.line_segment([at(16.,14.),at(16.,4.)],pen);
-                    }
-                    if response.clicked(){
-                        self.show_files=!active;self.chats=idx==0;if self.chats{self.agent=true;}
+                ui.spacing_mut().item_spacing.y=4.;
+                for (id,icon,label) in [(0,Glyph::Chats,tr("Chats","Чати")),(1,Glyph::Files,tr("Files","Файли"))]{
+                    let selected=self.show_files&&self.chats==(id==0);
+                    if action(ui,icon,label,104.,38.,selected,accent){
+                        self.show_files=!selected;self.chats=id==0;
+                        if self.chats&&self.show_files{self.agent=true;}
                     }
                 }
-                for (name,shown) in [(tr("Search","Пошук"),&mut self.show_search),(tr("Changes","Зміни"),&mut self.show_diff),(tr("Code cards","Блоки коду"),&mut self.show_code)]{
-                    let text=RichText::new(name).size(13.).color(if *shown{accent}else{ui.visuals().text_color()});
-                    if ui.add_sized([94.,38.],egui::Button::selectable(*shown,text)).clicked(){*shown=!*shown;}
+                for (icon,label,shown) in [
+                    (Glyph::Search,tr("Search","Пошук"),&mut self.show_search),
+                    (Glyph::Changes,tr("Changes","Зміни"),&mut self.show_diff),
+                    (Glyph::Code,tr("Code cards","Код"),&mut self.show_code),
+                    (Glyph::Bot,tr("Agent","Агент"),&mut self.agent),
+                    (Glyph::Journal,tr("Journal","Журнал"),&mut self.show_journal)]{
+                    if action(ui,icon,label,104.,38.,*shown,accent){*shown=!*shown;}
                 }
+                ui.add_space((ui.available_height()-42.).max(0.));
+                ui.horizontal(|ui|{
+                    ui.add_space(30.);
+                    if action(ui,Glyph::Settings,tr("Settings","Налаштування"),32.,34.,self.settings_open,accent){self.settings_open=!self.settings_open;}
+                });
             });
         }
         if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND|egui::Modifiers::SHIFT,egui::Key::P)){self.picker=Some(2);self.lookup.clear();}
@@ -1323,7 +1410,7 @@ impl NativeApp {
                     });
                     let h=(ui.available_height()*0.21).clamp(56.,205.);
                     let m=&mut self.messages[self.current_message];
-                    let space=(ui.available_height()-h-164.).max(0.);
+                    let space=(ui.available_height()-h-184.).max(0.);
                     ui.allocate_ui(egui::vec2(ui.available_width(),space),|ui|{
                         ui.set_min_height(space);
                         #[cfg(test)]
@@ -1338,11 +1425,26 @@ impl NativeApp {
                             });
                         }
                     });
-                    ui.horizontal_wrapped(|ui|{
-                        if ui.button(tr("Files","Файли")).clicked(){self.chats=false;self.show_files=true;}
-                        if ui.button(tr("Commands","Команди")).clicked(){self.picker=Some(2);self.lookup.clear();}
-                        ui.toggle_value(&mut self.show_search,tr("Search","Пошук"));
-                        ui.toggle_value(&mut self.show_diff,tr("Changes","Зміни"));
+                    let compact=ui.available_width()<530.;
+                    ui.horizontal(|ui|{
+                        ui.spacing_mut().item_spacing.x=3.;
+                        let width=if compact{32.}else{(ui.available_width()-12.)/5.};
+                        for (index,(icon,title)) in [
+                            (Glyph::Files,tr("Files","Файли")),(Glyph::Commands,tr("Commands","Команди")),
+                            (Glyph::Search,tr("Search","Пошук")),(Glyph::Changes,tr("Changes","Зміни")),
+                            (Glyph::Journal,tr("Journal","Журнал"))].into_iter().enumerate(){
+                            let bg=ui.available_rect_before_wrap().min;
+                            ui.painter().rect_filled(egui::Rect::from_min_size(bg,egui::vec2(width,31.)),1.,card);
+                            if action(ui,icon,title,width,31.,false,accent){
+                                match index{
+                                    0=>{self.chats=false;self.show_files=true;}
+                                    1=>{self.picker=Some(2);self.lookup.clear();}
+                                    2=>self.show_search=!self.show_search,
+                                    3=>self.show_diff=!self.show_diff,
+                                    _=>self.show_journal=!self.show_journal,
+                                }
+                            }
+                        }
                     });
                     ui.separator();
                     egui::Frame::NONE.fill(card).stroke(border).inner_margin(12).corner_radius(6.).show(ui,|ui|{
@@ -1354,7 +1456,14 @@ impl NativeApp {
                             });
                         });
                     });
-                    ui.weak(format!("{}  {} / 32768",tr("Characters","Символів"),m.chars().count()));
+                    ui.horizontal(|ui|{
+                        ui.weak(format!("{}  {} / 32768",tr("Characters","Символів"),m.chars().count()));
+                        if !compact{
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                                ui.weak(format!("{}  {}",tr("Open files","Відкриті файли"),self.tabs.items.len()));
+                            });
+                        }
+                    });
                 });
         }
         {
@@ -1744,10 +1853,15 @@ mod tests {
             assert!(rects.iter().all(|r|screen.contains_rect(*r)));
             assert!(ctx.data(|d|d.get_temp::<f32>(egui::Id::new("chat-space")).unwrap())>100.);
             assert!(rects[0].right()<rects[1].left()&&rects[0].bottom()<rects[2].top());
+            let journal=ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new("journal-button")).unwrap());
+            for pressed in [true,false]{
+                frame(vec![egui::Event::PointerMoved(journal),egui::Event::PointerButton{pos:journal,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);
+            }
             let pos=rects[2].center();
             for pressed in [true,false]{
                 frame(vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);
             }
+            assert!(app.show_journal);
             assert_eq!(app.picker,Some(2));
         }
     }
