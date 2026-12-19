@@ -12,7 +12,7 @@ pub struct Source {
     pub blob: String,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error { InvalidInventory, InvalidRoute, InvalidJob, Duplicate, StaleLease, Exhausted }
+pub enum Error { InvalidInventory, InvalidRoute, InvalidJob, Duplicate, StaleLease, Exhausted, InvalidResponse }
 
 fn oid(s: &str) -> bool {
     matches!(s.len(),40|64) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -235,6 +235,178 @@ impl Pool {
     }
 }
 
+
+/// A canonical public HTTPS API name. DNS and TLS are separate transport
+/// gates; valid syntax alone says nothing about provider ownership or safety.
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub struct Endpoint { host:String, base:String }
+impl Endpoint {
+    pub fn parse(input:&str)->Result<Self,Error>{
+        if input.len()>2048{return Err(Error::InvalidRoute);}
+        let rest=input.strip_prefix("https://").ok_or(Error::InvalidRoute)?;
+        let (authority,tail)=rest.split_once('/').ok_or(Error::InvalidRoute)?;
+        let host=authority.strip_suffix(":443").unwrap_or(authority).to_ascii_lowercase();
+        let labels:Vec<_>=host.split('.').collect();
+        if host.len()>253||labels.len()<2||!labels.last().is_some_and(|s|s.len()>=2&&s.bytes().all(|b|b.is_ascii_lowercase()))
+            || labels.iter().any(|s|s.is_empty()||s.len()>63||s.starts_with('-')||s.ends_with('-')
+                || !s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')){
+            return Err(Error::InvalidRoute);
+        }
+        let path=format!("/{}",tail.trim_end_matches('/'));
+        let base=path.strip_suffix("/chat/completions").or_else(||path.strip_suffix("/models")).unwrap_or(&path);
+        if !matches!(base,"/v1"|"/api/v1"|"/openai/v1"|"/compatible-mode/v1"|"/api/openai/v1"){
+            return Err(Error::InvalidRoute);
+        }
+        Ok(Self{host,base:base.into()})
+    }
+    pub fn host(&self)->&str{&self.host}
+    pub fn url(&self)->String{format!("https://{}{}",self.host,self.base)}
+    pub fn catalog_url(&self)->String{format!("{}/models",self.url())}
+    pub fn completion_url(&self)->String{format!("{}/chat/completions",self.url())}
+    pub fn horde(&self)->bool{self.host=="oai.aihorde.net"}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum CatalogRule { FreeSuffix, FreeBilling, AnonymousSynthetic }
+
+/// Minimal bounded JSON decoder for the existing OpenAI-compatible wire
+/// contract. No schema inference, duplicate object keys or trailing data.
+#[derive(Debug,PartialEq)]
+enum Json { Null, Bool(bool), Number(String), String(String), Array(Vec<Json>), Object(BTreeMap<String,Json>) }
+impl Json {
+    fn field(&self,k:&str)->Option<&Self>{match self{Self::Object(m)=>m.get(k),_=>None}}
+    fn text(&self)->Option<&str>{match self{Self::String(s)=>Some(s),_=>None}}
+    fn rows(&self)->Option<&[Self]>{match self{Self::Array(v)=>Some(v),_=>None}}
+}
+struct Decoder<'a>{raw:&'a[u8],pos:usize,nodes:usize}
+impl<'a> Decoder<'a>{
+    fn ws(&mut self){while self.raw.get(self.pos).is_some_and(|b|matches!(b,b' '|b'\t'|b'\n'|b'\r')){self.pos+=1;}}
+    fn eat(&mut self,b:u8)->bool{self.ws();if self.raw.get(self.pos)==Some(&b){self.pos+=1;true}else{false}}
+    fn byte(&mut self)->Result<u8,Error>{let b=*self.raw.get(self.pos).ok_or(Error::InvalidResponse)?;self.pos+=1;Ok(b)}
+    fn hex4(&mut self)->Result<u16,Error>{
+        let mut n=0u16;
+        for _ in 0..4{let b=self.byte()?;let d=match b{b'0'..=b'9'=>b-b'0',b'a'..=b'f'=>b-b'a'+10,b'A'..=b'F'=>b-b'A'+10,_=>return Err(Error::InvalidResponse)};n=n*16+u16::from(d);}
+        Ok(n)
+    }
+    fn string(&mut self)->Result<String,Error>{
+        if !self.eat(b'"'){return Err(Error::InvalidResponse);}
+        let mut out=Vec::new();
+        loop{match self.byte()?{
+            b'"'=>return String::from_utf8(out).map_err(|_|Error::InvalidResponse),
+            0..=31=>return Err(Error::InvalidResponse),
+            b'\\'=>match self.byte()?{
+                b'"'=>out.push(b'"'),b'\\'=>out.push(b'\\'),b'/'=>out.push(b'/'),b'b'=>out.push(8),
+                b'f'=>out.push(12),b'n'=>out.push(10),b'r'=>out.push(13),b't'=>out.push(9),
+                b'u'=>{let a=self.hex4()?;let code=if (0xd800..=0xdbff).contains(&a){
+                    if self.byte()?!=b'\\'||self.byte()?!=b'u'{return Err(Error::InvalidResponse);}
+                    let b=self.hex4()?;if !(0xdc00..=0xdfff).contains(&b){return Err(Error::InvalidResponse);}
+                    0x10000+((u32::from(a)-0xd800)<<10)+(u32::from(b)-0xdc00)
+                }else{u32::from(a)};
+                    let ch=char::from_u32(code).ok_or(Error::InvalidResponse)?;
+                    out.extend_from_slice(ch.encode_utf8(&mut[0;4]).as_bytes());
+                },_=>return Err(Error::InvalidResponse)},
+            b=>out.push(b),
+        }}
+    }
+    fn literal(&mut self,s:&[u8])->Result<(),Error>{
+        if !self.raw[self.pos..].starts_with(s){return Err(Error::InvalidResponse);}
+        self.pos+=s.len();Ok(())
+    }
+    fn digits(&mut self)->usize{let start=self.pos;while self.raw.get(self.pos).is_some_and(u8::is_ascii_digit){self.pos+=1;}self.pos-start}
+    fn number(&mut self)->Result<Json,Error>{
+        let start=self.pos;
+        if self.raw.get(self.pos)==Some(&b'-'){self.pos+=1;}
+        if self.raw.get(self.pos)==Some(&b'0'){self.pos+=1;}else if self.digits()==0{return Err(Error::InvalidResponse);}
+        if self.raw.get(self.pos)==Some(&b'.'){self.pos+=1;if self.digits()==0{return Err(Error::InvalidResponse);}}
+        if self.raw.get(self.pos).is_some_and(|b|matches!(b,b'e'|b'E')){
+            self.pos+=1;if self.raw.get(self.pos).is_some_and(|b|matches!(b,b'+'|b'-')){self.pos+=1;}
+            if self.digits()==0{return Err(Error::InvalidResponse);}
+        }
+        Ok(Json::Number(std::str::from_utf8(&self.raw[start..self.pos]).map_err(|_|Error::InvalidResponse)?.into()))
+    }
+    fn value(&mut self,depth:usize)->Result<Json,Error>{
+        self.ws();self.nodes+=1;
+        if depth>32||self.nodes>262144{return Err(Error::InvalidResponse);}
+        match self.raw.get(self.pos).copied().ok_or(Error::InvalidResponse)?{
+            b'n'=>{self.literal(b"null")?;Ok(Json::Null)},b't'=>{self.literal(b"true")?;Ok(Json::Bool(true))},
+            b'f'=>{self.literal(b"false")?;Ok(Json::Bool(false))},b'"'=>Ok(Json::String(self.string()?)),
+            b'['=>{self.pos+=1;let mut rows=Vec::new();if self.eat(b']'){return Ok(Json::Array(rows));}
+                loop{rows.push(self.value(depth+1)?);if self.eat(b']'){break;}if !self.eat(b','){return Err(Error::InvalidResponse);}}
+                Ok(Json::Array(rows))},
+            b'{'=>{self.pos+=1;let mut rows=BTreeMap::new();if self.eat(b'}'){return Ok(Json::Object(rows));}
+                loop{let k=self.string()?;if !self.eat(b':'){return Err(Error::InvalidResponse);}
+                    if rows.insert(k,self.value(depth+1)?).is_some(){return Err(Error::InvalidResponse);}
+                    if self.eat(b'}'){break;}if !self.eat(b','){return Err(Error::InvalidResponse);}}
+                Ok(Json::Object(rows))},
+            b'-'|b'0'..=b'9'=>self.number(),_=>Err(Error::InvalidResponse)
+        }
+    }
+}
+fn decode_json(raw:&[u8])->Result<Json,Error>{
+    if raw.len()>4*1024*1024{return Err(Error::InvalidResponse);}
+    let mut d=Decoder{raw,pos:0,nodes:0};let v=d.value(0)?;d.ws();
+    if d.pos!=raw.len(){return Err(Error::InvalidResponse);}Ok(v)
+}
+fn model_id(s:&str)->bool{
+    !s.is_empty()&&s.len()<=160&&s.as_bytes()[0].is_ascii_alphanumeric()
+        &&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._:/+-".contains(&b))
+}
+fn zero_price(value:&Json)->bool{
+    // Exact decimal zero (including signed/exponent zero), not f64 underflow.
+    let raw=match value{Json::String(s)|Json::Number(s)=>s.as_str(),_=>return false};
+    let mut d=Decoder{raw:raw.as_bytes(),pos:0,nodes:0};
+    if d.number().is_err()||d.pos!=raw.len(){return false;}
+    raw.split(['e','E']).next().is_some_and(|s|s.bytes().all(|b|matches!(b,b'0'|b'.'|b'-')))
+}
+/// Preserve all unique eligible text model IDs. A catalog is not an
+/// admission proof. Unknown billing is permitted only for synthetic probes.
+pub fn catalog_models(raw:&[u8],rule:CatalogRule)->Result<Vec<String>,Error>{
+    let doc=decode_json(raw)?;
+    let rows=doc.field("data").and_then(Json::rows).ok_or(Error::InvalidResponse)?;
+    let mut models=BTreeSet::new();
+    for row in rows{
+        let Some(id)=row.field("id").and_then(Json::text).filter(|s|model_id(s))else{continue;};
+        if row.field("available")==Some(&Json::Bool(false)){continue;}
+        let free_or_unknown=matches!(row.field("billing_mode"),None|Some(Json::Null))
+            ||row.field("billing_mode").and_then(Json::text)==Some("free");
+        if !free_or_unknown{continue;}
+        let low=id.to_ascii_lowercase();
+        if low.split(['-','/',':']).any(|p|matches!(p,"audio"|"image"|"embedding"|"embeddings"|"rerank")){continue;}
+        if let Some(price)=row.field("pricing"){
+            let Json::Object(prices)=price else{continue;};
+            if prices.values().any(|p|!zero_price(p)){continue;}
+        }
+        let eligible=match rule{
+            CatalogRule::FreeSuffix=>id.ends_with(":free"),
+            CatalogRule::FreeBilling=>row.field("billing_mode").and_then(Json::text)==Some("free")
+                &&row.field("available")==Some(&Json::Bool(true))
+                &&row.field("categories").and_then(Json::rows).is_some_and(|v|v.iter().any(|x|x.text()==Some("chat"))),
+            CatalogRule::AnonymousSynthetic=>true,
+        };
+        if eligible{models.insert(id.to_owned());}
+    }
+    Ok(models.into_iter().collect())
+}
+/// Exact model and fixed marker; no tool calls, aliases or truncated replies.
+pub fn synthetic_probe_payload(model:&str)->Result<String,Error>{
+    if !model_id(model){return Err(Error::InvalidRoute);}
+    Ok(format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"Reply with exactly CHPOK_OK and nothing else."}}],"max_tokens":128,"stream":false}}"#))
+}
+pub fn verify_synthetic_reply(raw:&[u8],model:&str)->Result<(),Error>{
+    if !model_id(model){return Err(Error::InvalidRoute);}
+    let doc=decode_json(raw)?;
+    let choices=doc.field("choices").and_then(Json::rows).ok_or(Error::InvalidResponse)?;
+    if doc.field("model").and_then(Json::text)!=Some(model)||choices.len()!=1{return Err(Error::InvalidResponse);}
+    let c=&choices[0];let m=c.field("message").ok_or(Error::InvalidResponse)?;
+    let no_calls=matches!(m.field("tool_calls"),None|Some(Json::Null))
+        ||m.field("tool_calls").and_then(Json::rows).is_some_and(|v|v.is_empty());
+    if c.field("finish_reason").and_then(Json::text)!=Some("stop")||!no_calls
+        ||!matches!(m.field("function_call"),None|Some(Json::Null))
+        ||m.field("content").and_then(Json::text).map(str::trim)!=Some("CHPOK_OK"){
+        return Err(Error::InvalidResponse);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -326,6 +498,33 @@ mod tests{
         let leases=p.dispatch(&jobs,&BTreeSet::from([10,11,12]),1,true).unwrap();
         assert_eq!(leases.len(),4);
         assert_eq!(leases.iter().map(|l|l.job.id).collect::<BTreeSet<_>>(),BTreeSet::from([10,11,12]));
+    }
+
+    #[test]
+    fn discovery_endpoint_and_catalog_are_only_metadata(){
+        let e=Endpoint::parse("https://API.Example.org:443/openai/v1/models").unwrap();
+        assert_eq!(e.url(),"https://api.example.org/openai/v1");
+        for bad in ["http://api.example.org/v1","https://127.0.0.1/v1","https://user@api.example.org/v1",
+            "https://api.example.org/v1?key=x","https://api.example.org:444/v1","https://api.example.org/../v1"]{
+            assert!(Endpoint::parse(bad).is_err(),"{bad}");
+        }
+        let raw=br#"{"data":[{"id":"a:free"},{"id":"a:free"},{"id":"paid:free","pricing":{"prompt":"1e-999"}},{"id":"off:free","available":false},{"id":"image:free"},{"id":"b","billing_mode":"free","available":true,"categories":["chat"]},{"id":"unknown"},{"id":"c:free","pricing":{"prompt":"0.000e-9"}}]}"#;
+        assert_eq!(catalog_models(raw,CatalogRule::FreeSuffix).unwrap(),vec!["a:free","c:free"]);
+        assert_eq!(catalog_models(raw,CatalogRule::FreeBilling).unwrap(),vec!["b"]);
+        assert_eq!(catalog_models(raw,CatalogRule::AnonymousSynthetic).unwrap(),vec!["a:free","b","c:free","unknown"]);
+        assert!(catalog_models(br#"{"data":[],"data":[]}"#,CatalogRule::FreeSuffix).is_err());
+    }
+    #[test]
+    fn probe_accepts_only_exact_text_reply_and_model(){
+        let good=br#"{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"CHPOK_\u004fK","tool_calls":[]}}]}"#;
+        assert_eq!(verify_synthetic_reply(good,"m"),Ok(()));
+        assert!(verify_synthetic_reply(good,"other").is_err());
+        assert!(verify_synthetic_reply(br#"{"model":"m","choices":[{"finish_reason":"length","message":{"content":"CHPOK_OK"}}]}"#,"m").is_err());
+        assert!(verify_synthetic_reply(br#"{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"CHPOK_OK","function_call":{}}}]}"#,"m").is_err());
+        assert!(synthetic_probe_payload("bad\"model").is_err());
+        assert!(decode_json(br#""\ud83d\ude00""#).is_ok());
+        assert!(decode_json(br#""\ud83d""#).is_err());
+        assert!(decode_json(b"01").is_err());
     }
 
 }

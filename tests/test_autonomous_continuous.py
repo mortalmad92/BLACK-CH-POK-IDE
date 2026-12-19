@@ -862,6 +862,39 @@ class StartupDiscoveryTests(unittest.TestCase):
 
 
 class ParallelIndexDiscoveryTests(unittest.TestCase):
+    def test_reviewed_route_visible_before_slow_discovery_returns(self):
+        from blackchpok_ide.migration_mesh import CloudMigrationMesh
+        from types import SimpleNamespace
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "rust_public_sources.json").write_text(
+                json.dumps({"blobs": {}}), encoding="utf8")
+            mesh = CloudMigrationMesh(root, SimpleNamespace(), lambda: True)
+            admitted, release = threading.Event(), threading.Event()
+            row = ("fast", "api.example.org", "/v1", "suffix")
+            previous = Mock()
+            mesh.pool.on_discovery = previous
+            def maintain(*, should_stop):
+                mesh.pool.providers["fast"] = row
+                mesh.pool._notify_discovery()
+                admitted.set()
+                release.wait(5)
+            mesh.pool.maintain = maintain
+            mesh._schedule_discovery(lambda: False)
+            try:
+                self.assertTrue(admitted.wait(2))
+                self.assertTrue(mesh.discovery_worker.is_alive())
+                self.assertIn("fast", mesh.routes)
+                self.assertEqual(mesh.rows["fast"], row)
+                previous.assert_called_once()
+            finally:
+                release.set()
+                mesh.discovery_worker.join(5)
+            self.assertIs(mesh.pool.on_discovery, previous)
+
+
     def test_five_public_search_requests_run_concurrently(self):
         from blackchpok_ide.web_ai import DreamApiPool
         barrier = threading.Barrier(5, timeout=5)

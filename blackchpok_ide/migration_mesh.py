@@ -423,26 +423,39 @@ class CloudMigrationMesh:
             for route in self.public_rows:
                 self.route_locks.setdefault(route, threading.Lock())
 
-    def _refresh_routes(self, stop):
-        """Refresh reviewed and independently admitted public-source routes."""
-        self.pool.maintain(should_stop=stop)
-        if stop():
-            return
-        current = {key: row for key, row in self.pool.providers.items()
+    def _apply_reviewed_routes(self):
+        """Publish each admitted/revoked reviewed route without a batch barrier."""
+        current = {key: row for key, row in tuple(self.pool.providers.items())
                    if key not in ("local", "discovery", "Gemini")}
-        for key, row in current.items():
-            if self.rows.get(key) != row:
-                if key in self.rows:
-                    with getattr(self, "health_lock", nullcontext()):
-                        self.model_health.pop(key, None)
-                        self.cooldown.pop(key, None)
+        with self.health_lock:
+            for key, row in current.items():
+                if self.rows.get(key) != row:
+                    self.model_health.pop(key, None)
+                    self.cooldown.pop(key, None)
+                    self.catalog_cache.pop(key, None)
                 self.route_locks.setdefault(key, threading.Lock())
-        self.rows = current
-        self.routes = ("Gemini", *current)
-        if getattr(self, "public_peer_file", None) is not None:
+            self.rows = current
+            self.routes = ("Gemini", *current)
             self.public_rows = {}
             self._sync_public_routes()
-            current = dict(self.rows)
+            return dict(self.rows)
+
+    def _refresh_routes(self, stop):
+        """Refresh reviewed and independently admitted public-source routes."""
+        previous = getattr(self.pool, "on_discovery", None)
+        def admitted():
+            if not stop():
+                self._apply_reviewed_routes()
+            if callable(previous):
+                previous()
+        self.pool.on_discovery = admitted
+        try:
+            self.pool.maintain(should_stop=stop)
+        finally:
+            self.pool.on_discovery = previous
+        if stop():
+            return
+        current = self._apply_reviewed_routes()
         scans = getattr(self.pool, "discovery_scans", 0)
         if type(scans) is not int:
             scans = 0
