@@ -180,10 +180,14 @@ impl Store{
     /// image. No iteration over a potentially enormous attempt number.
     pub fn compiled_repair(&self,index:usize,image:&str)->io::Result<Option<u64>>{
         use crate::native_migration_compiler::State;
+        Ok(self.repair_receipts(index,image)?.into_iter()
+            .filter(|(_,r)|r.state==State::Compiled).map(|(n,_)|n).min())
+    }
+    fn repair_receipts(&self,index:usize,image:&str)->io::Result<Vec<(u64,crate::native_migration_compiler::Receipt)>>{
         let (_,_,example)=self.repair_paths(index,image,1)?;
         let name=example.file_name().and_then(|s|s.to_str()).ok_or_else(invalid)?;
         let prefix=name.strip_suffix("1.receipt").ok_or_else(invalid)?;
-        let mut best=None;
+        let mut rows=Vec::new();
         for entry in fs::read_dir(&self.root)?{
             let entry=entry?;
             let name=entry.file_name();
@@ -191,12 +195,33 @@ impl Store{
             let Some(n)=name.strip_prefix(prefix).and_then(|s|s.strip_suffix(".receipt"))else{continue;};
             let Ok(attempt)=n.parse::<u64>()else{continue;};
             if attempt==0||attempt.to_string()!=n{continue;}
-            if self.repair_status(index,image,attempt)?!=Status::VerifiedDraft{return Err(invalid());}
-            if self.repair_receipt(index,image,attempt)?.state==State::Compiled{
-                best=Some(best.map_or(attempt,|old:u64|old.min(attempt)));
-            }
+            rows.push((attempt,self.repair_receipt(index,image,attempt)?));
         }
-        Ok(best)
+        rows.sort_by_key(|(attempt,_)|*attempt);Ok(rows)
+    }
+    /// Latest verified failed alternative is the next repair input. The
+    /// original draft and its receipt remain the immutable lineage root.
+    pub fn previous_failed_repair(&self,index:usize,image:&str,before:u64)
+        ->io::Result<Option<(String,crate::native_migration_compiler::Receipt)>>{
+        use crate::native_migration_compiler::State;
+        let Some((attempt,receipt))=self.repair_receipts(index,image)?.into_iter()
+            .rev().find(|(n,r)|*n<before&&r.state==State::Failed)else{return Ok(None);};
+        let (_,draft,_)=self.repair_paths(index,image,attempt)?;
+        let text=String::from_utf8(read(&draft,MAX_DRAFT)?.ok_or_else(invalid)?).map_err(|_|invalid())?;
+        crate::native_migration_compiler::Receipt::decode(receipt.encode().as_bytes(),&text,image)
+            .map_err(|_|invalid())?;
+        Ok(Some((text,receipt)))
+    }
+    /// Exact previously failed bytes under the same immutable compiler
+    /// image already have a receipt. Reusing it is not a new compilation.
+    pub fn known_failure(&self,index:usize,image:&str,source:&str)
+        ->io::Result<Option<crate::native_migration_compiler::Receipt>>{
+        use crate::native_migration_compiler::{State,Receipt};
+        if let Some(r)=self.compile_receipt(index,image)?{
+            if r.state==State::Failed&&Receipt::decode(r.encode().as_bytes(),source,image).is_ok(){return Ok(Some(r));}
+        }
+        Ok(self.repair_receipts(index,image)?.into_iter().map(|(_,r)|r)
+            .find(|r|r.state==State::Failed&&Receipt::decode(r.encode().as_bytes(),source,image).is_ok()))
     }
     pub fn begin_repair(&self,index:usize,image:&str,attempt:u64)->io::Result<()>{
         if self.repair_status(index,image,attempt)?!=Status::Pending{return Err(invalid());}

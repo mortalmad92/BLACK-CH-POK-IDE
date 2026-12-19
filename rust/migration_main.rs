@@ -397,7 +397,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
         native_migration_compiler::{Compiler,Receipt,Error as CompilerError}};
     use std::{sync::atomic::{AtomicBool,Ordering},time::Duration};
-    if args.len()!=8{return Err("Usage: --pipeline-pass <trusted repository> <full commit SHA> <private profile> <loopback port> <exact model id> <output tokens> <repair attempt>".into());}
+    let repeated=args[0]=="--pipeline-watch";
+    if args.len()!=8{return Err("Usage: --pipeline-pass|--pipeline-watch <trusted repository> <full commit SHA> <private profile> <loopback port> <exact model id> <output tokens> <repair attempt>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
     let revision=args[2].to_str().ok_or("Invalid revision")?;
     if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
@@ -441,12 +442,18 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         });
         let client=Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,Duration::from_secs(900),&cancel)
             .map_err(|e|format!("Local model unavailable: {e:?}"))?;
-        pipeline::run(&store,&Local{client,tokens,cancel:&cancel},&mut Isolated{compiler,cancel:&cancel},attempt,
-            |s|String::from_utf8(git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?)
-                .map_err(std::io::Error::other),
-            ||cancel.load(Ordering::Acquire)||stopping(),
-            |e|println!("PIPELINE\t{:?}\t{}/{}\t{}",e.phase,e.index,e.total,e.path))
-            .map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))
+        let local=Local{client,tokens,cancel:&cancel};
+        let mut isolated=Isolated{compiler,cancel:&cancel};
+        let read=|s:&blackchpok_point_edit::native_migration::Source|
+            String::from_utf8(git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?)
+                .map_err(std::io::Error::other);
+        let stop=||cancel.load(Ordering::Acquire)||stopping();
+        let emit=|e:pipeline::Event|println!("PIPELINE\t{:?}\t{}/{}\t{}",e.phase,e.index,e.total,e.path);
+        let result=if repeated{
+            pipeline::run_repeated(&store,&local,&mut isolated,attempt,read,stop,emit,
+                |n,r|println!("PIPELINE_ROUND\tattempt={n}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",r.metadata_ready,r.held,r.failed))
+        }else{pipeline::run(&store,&local,&mut isolated,attempt,read,stop,emit)};
+        result.map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))
     })?;
     println!("PIPELINE_SUMMARY\tinventory={}\tvisited={}\tnew={}\tmetadata_ready={}\trepaired={}\theld={}\tfailed={}\taccepted=0",
         result.total,result.visited,result.drafted,result.metadata_ready,result.repaired,result.held,result.failed);
@@ -455,7 +462,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
 }
 fn run()->Result<(),String>{
     let args:Vec<_>=env::args_os().skip(1).collect();
-    if args.first().is_some_and(|a|a=="--pipeline-pass"){return pipeline_pass(&args);}
+    if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-pass"){return local_pass(&args);}

@@ -7,7 +7,7 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
     native_migration_compiler::{Receipt,State,Error as CompilerError}};
 use std::io;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Phase { Generating, Drafted, Compiling, Repairing, RepairDrafted, MetadataReady, Held, Failed }
+pub enum Phase { Generating, Drafted, Compiling, Repairing, RepairDrafted, MetadataReady, Held, Failed, DuplicateRepair }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub index:usize,pub total:usize,pub path:String,pub phase:Phase }
 #[derive(Default,Clone,Debug,PartialEq,Eq)]
@@ -98,15 +98,23 @@ pub fn run(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u6
             },
         };
         if stop(){report.stopped=true;break;}
+        let (repair_input,repair_evidence)=store.previous_failed_repair(i,&image,attempt)?
+            .unwrap_or((draft,receipt));
         store.begin_repair(i,&image,attempt)?;
         event(Phase::Repairing);
-        let repaired=match model.repair(&code,&draft,&receipt){
+        let repaired=match model.repair(&code,&repair_input,&repair_evidence){
             Ok(r)=>r,
             Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
             Err(_)=>{report.held+=1;event(Phase::Held);continue;},
         };
         store.save_repair_draft(i,&image,attempt,&repaired)?;
         event(Phase::RepairDrafted);
+        if let Some(previous)=store.known_failure(i,&image,&repaired.text)?{
+            // Same candidate + same compiler image + verified failed
+            // receipt: do not burn another compile on identical bytes.
+            store.finish_repair(i,&image,attempt,&previous)?;
+            report.held+=1;event(Phase::DuplicateRepair);continue;
+        }
         if stop(){report.stopped=true;break;}
         event(Phase::Compiling);
         match compiler.check(&repaired.text){
@@ -120,6 +128,19 @@ pub fn run(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u6
         }
     }
     Ok(report)
+}
+/// Repeat real failed repairs with new attempt identities. Stop when all
+/// metadata receipts are ready, only blocked/duplicate cases remain,
+/// cancellation occurs, or a trusted adapter fails. No fixed retry count.
+pub fn run_repeated(store:&Store,model:&impl Model,compiler:&mut impl Compiler,mut attempt:u64,
+    mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
+    mut emit:impl FnMut(Event),mut round:impl FnMut(u64,&Report))->Result<Report,Error>{
+    loop{
+        let report=run(store,model,compiler,attempt,&mut source,&stop,&mut emit)?;
+        round(attempt,&report);
+        if report.complete()||report.stopped||report.failed==0||stop(){return Ok(report);}
+        attempt=attempt.checked_add(1).ok_or(Error::InvalidConfig)?;
+    }
 }
 #[cfg(test)]
 mod tests{
@@ -190,4 +211,35 @@ mod tests{
         let report=run(&store,&model,&mut compiler,1,read,||false,|_|{}).unwrap();
         assert_eq!(report.held,1);assert_eq!((model.calls.get(),compiler.calls),(0,0));assert!(!report.complete());
     }
+    #[test]
+    fn continuous_repair_uses_latest_failure_and_converges_without_regenerating_original(){
+        struct Adaptive{calls:Cell<usize>}
+        impl Model for Adaptive{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{Ok(completion("fn f()->i32 { false }"))}
+            fn repair(&self,_:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
+                assert_eq!(receipt.sha256,sha256(draft.as_bytes()));
+                let n=self.calls.get();self.calls.set(n+1);
+                match n{
+                    0=>{assert!(draft.contains("false"));Ok(completion("fn f()->i32 { true }"))},
+                    1=>{assert!(draft.contains("true"));Ok(completion("fn f()->i32 { 1 }"))},
+                    _=>panic!("unnecessary repair"),
+                }
+            }
+        }
+        let p=Temp::new();let store=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();
+        let model=Adaptive{calls:Cell::new(0)};let mut compiler=checker();let mut rounds=vec![];
+        let result=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|n,r|rounds.push((n,r.failed))).unwrap();
+        assert!(result.complete());assert_eq!(rounds,vec![(1,1),(2,0)]);
+        assert_eq!(compiler.calls,3);assert_eq!(model.calls.get(),2);
+    }
+    #[test]
+    fn repeating_identical_failed_bytes_reuses_evidence_and_does_not_spin(){
+        let p=Temp::new();let store=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();
+        let model=Fixture{calls:Cell::new(0),fail:true};let mut compiler=checker();let mut events=vec![];
+        let result=run_repeated(&store,&model,&mut compiler,1,read,||false,|e|events.push(e.phase),|_,_|{}).unwrap();
+        assert!(!result.complete());assert_eq!((result.held,result.failed),(1,0));
+        assert!(events.contains(&Phase::DuplicateRepair));
+        assert_eq!(compiler.calls,2);assert_eq!(model.calls.get(),3);
+    }
+
 }

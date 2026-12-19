@@ -26,10 +26,10 @@ fn positive<T:std::str::FromStr+PartialOrd+Default>(s:&str)->io::Result<T>{
     s.parse::<T>().ok().filter(|n|*n>T::default()).ok_or_else(||invalid("Positive numeric value required"))
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Mode{Inventory,Local,Compile,Repair,Pipeline,Probe,Watch,Knowledge}
+enum Mode{Inventory,Local,Compile,Repair,Pipeline,Continuous,Probe,Watch,Knowledge}
 impl Mode{
     fn flag(self)->&'static str{match self{Self::Inventory=>"--inventory",Self::Local=>"--local-pass",
-        Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Pipeline=>"--pipeline-pass",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool",Self::Knowledge=>"--knowledge-once"}}
+        Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Pipeline=>"--pipeline-pass",Self::Continuous=>"--pipeline-watch",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool",Self::Knowledge=>"--knowledge-once"}}
     fn discovery(self)->bool{matches!(self,Self::Probe|Self::Watch|Self::Knowledge)}
     fn marker(self)->Option<&'static str>{if self.discovery(){Some("STOP-DISCOVERY")}else if self==Self::Inventory{None}else{Some("STOP-MIGRATION")}}
     fn title(self,uk:bool)->&'static str{match (self,uk){
@@ -38,6 +38,7 @@ impl Mode{
         (Self::Compile,false)=>"Compile",(Self::Compile,true)=>"Компіляція",
         (Self::Repair,false)=>"Repair attempt",(Self::Repair,true)=>"Виправлення",
         (Self::Pipeline,false)=>"Migration pipeline",(Self::Pipeline,true)=>"Конвеєр міграції",
+        (Self::Continuous,false)=>"Continuous repair",(Self::Continuous,true)=>"Автоматичні повторні проходи",
         (Self::Probe,false)=>"Discovery once",(Self::Probe,true)=>"Перевірити Discovery",
         (Self::Watch,false)=>"Discovery continuous",(Self::Watch,true)=>"Безперервний Discovery",
         (Self::Knowledge,false)=>"Knowledge exercise",(Self::Knowledge,true)=>"Перевірка знань ШІ",
@@ -74,12 +75,12 @@ impl Config{
             if !revision(&self.revision){return Err(invalid("Full pinned Git SHA required"));}
             args.extend([root.clone().into_os_string(),self.revision.clone().into()]);
             if let Some(p)=&marker{args.push(p.parent().unwrap().as_os_str().to_owned());}
-            if matches!(mode,Mode::Local|Mode::Repair|Mode::Pipeline){
+            if matches!(mode,Mode::Local|Mode::Repair|Mode::Pipeline|Mode::Continuous){
                 let port=positive::<u16>(&self.port)?;let tokens=positive::<u32>(&self.tokens)?;
                 if self.model.trim().is_empty()||self.model.len()>4096||self.model.chars().any(char::is_control){return Err(invalid("Exact model ID required"));}
                 args.extend([port.to_string().into(),self.model.clone().into(),tokens.to_string().into()]);
             }
-            if matches!(mode,Mode::Repair|Mode::Pipeline){args.push(positive::<u64>(&self.attempt)?.to_string().into());}
+            if matches!(mode,Mode::Repair|Mode::Pipeline|Mode::Continuous){args.push(positive::<u64>(&self.attempt)?.to_string().into());}
         }
         Ok(Plan{exe,root,args,marker,mode})
     }
@@ -97,7 +98,7 @@ impl Snapshot{
             if text.starts_with("LOCAL_DRAFT\t")||text.starts_with("PIPELINE\tDrafted\t"){self.drafts=self.drafts.saturating_add(1);}
             if text.starts_with("DISCOVERY\tVerified {")||text.starts_with("KNOWLEDGE\tVerified {"){self.replies=self.replies.saturating_add(1);}
             if text.starts_with("METADATA\t")||text.starts_with("REPAIR_METADATA\t")||text.starts_with("PIPELINE\tMetadataReady\t"){self.compiler=self.compiler.saturating_add(1);}
-            if text.starts_with("PIPELINE\tFailed\t")||text.starts_with("LOCAL_FAILED\t")||text.starts_with("REPAIR_FAILED\t")||text.starts_with("KNOWLEDGE\tFailed {")||text.starts_with("DISCOVERY\tFailed {")||text.starts_with("STORAGE_FAULT\t"){self.failures=self.failures.saturating_add(1);}
+            if text.starts_with("PIPELINE\tDuplicateRepair\t")||text.starts_with("PIPELINE\tFailed\t")||text.starts_with("LOCAL_FAILED\t")||text.starts_with("REPAIR_FAILED\t")||text.starts_with("KNOWLEDGE\tFailed {")||text.starts_with("DISCOVERY\tFailed {")||text.starts_with("STORAGE_FAULT\t"){self.failures=self.failures.saturating_add(1);}
         }
         if truncated{text.push_str(" … [truncated]");}if stderr{text.insert_str(0,"[stderr] ");}
         self.lines=self.lines.saturating_add(1);if self.rows.len()>=ROWS{self.rows.pop_front();}self.rows.push_back(text);
@@ -202,7 +203,7 @@ impl Panel{
                 ui.small(tr("Existing model and Guardian environment is inherited. No keys entered here.","Використовується наявне середовище моделі та Guardian. Ключі тут не вводяться."));
             });
             ui.horizontal_wrapped(|ui|{
-                for mode in [Mode::Inventory,Mode::Pipeline,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge]{
+                for mode in [Mode::Inventory,Mode::Pipeline,Mode::Continuous,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge]{
                     if ui.add_enabled(allow_start&&self.config.approved&&!self.lane_running(mode),egui::Button::new(mode.title(uk))).clicked(){start=Some(mode);}
                 }
             });
@@ -240,7 +241,7 @@ mod tests{
     fn fixed_modes_bounded_log(){
         assert!(revision(&"a".repeat(40)));assert!(!revision("HEAD"));
         assert!(positive::<u16>("65536").is_err());
-        assert_eq!(Mode::Repair.flag(),"--repair-pass");assert_eq!(Mode::Pipeline.flag(),"--pipeline-pass");assert_eq!(Mode::Watch.marker(),Some("STOP-DISCOVERY"));
+        assert_eq!(Mode::Repair.flag(),"--repair-pass");assert_eq!(Mode::Pipeline.flag(),"--pipeline-pass");assert_eq!(Mode::Continuous.flag(),"--pipeline-watch");assert_eq!(Mode::Watch.marker(),Some("STOP-DISCOVERY"));
         let ctx=egui::Context::default();let s=Mutex::new(Snapshot::default());
         let raw=format!("Eligible Python source files: 369\nLOCAL_DRAFT\t1\ta.py\t10\t20\nDISCOVERY\tVerified {{ model: \"m\" }}\n{}\n","x".repeat(10000));
         drain(raw.as_bytes(),&s,false,&ctx);
