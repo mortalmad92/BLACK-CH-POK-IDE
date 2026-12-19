@@ -1856,6 +1856,8 @@ fn code_action(
     let r = ui
         .add_sized([27., 25.], egui::Button::new(""))
         .on_hover_text(title);
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("code-button", edit)), r.rect.center()));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     let p = ui.painter();
     let xy = |x, y| r.rect.center() + egui::vec2(x, y);
@@ -2280,4 +2282,38 @@ fn chat_block_roundtrip_and_truncation() {
         });
     });
     assert!(!out.shapes.is_empty());
+}
+
+#[test]
+fn pointer_clicks_copy_exact_code_and_edit_an_independent_draft() {
+    let ctx = egui::Context::default();
+    let mut state = DeskState::default();
+    let body = "  fn main() {}\n";
+    state.chat = vec![ChatCard { role: 0, blocks: vec![ChatBlock {
+        code: true, language: "rs".into(), body: body.into(),
+    }]}];
+    let mut draw = |events| {
+        ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                transcript(ui, &mut state, egui::Color32::WHITE, egui::Color32::WHITE);
+            });
+        })
+    };
+    let _ = draw(vec![]);
+    for edit in [false, true] {
+        let pos = ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::new(("code-button", edit))).unwrap());
+        let click = |pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+        };
+        let _ = draw(vec![egui::Event::PointerMoved(pos), click(true)]);
+        let output = draw(vec![click(false)]);
+        if !edit {
+            assert!(output.platform_output.commands.iter().any(|c|
+                matches!(c, egui::OutputCommand::CopyText(text) if text == body)));
+        }
+    }
+    let copy = state.snippet.as_mut().unwrap();
+    assert_eq!(copy.draft, body);
+    copy.draft.clear();
+    assert_eq!(state.chat[0].blocks[0].body, body);
 }
