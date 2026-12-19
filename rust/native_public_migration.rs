@@ -113,8 +113,9 @@ fn permitted(profile:&Path,e:&Endpoint)->bool{
     let marker=dir.join(format!("{}.disabled",sha256(e.url().as_bytes())));
     matches!(fs::symlink_metadata(marker),Err(e) if e.kind()==io::ErrorKind::NotFound)
 }
-/// One whole-module job per freshly verified model per cycle. Rotate
-/// modules, retain alternatives, never repeat an uncertain request.
+/// Each freshly verified model drains its eligible distinct jobs under the
+/// shared provider quota. Rotate modules, retain alternatives, never repeat
+/// an uncertain request.
 pub struct Work{profile:PathBuf,root:PathBuf,fragments:Vec<Fragment>,cursor:AtomicUsize}
 impl Work{
     pub fn open(profile:&Path,fragments:Vec<Fragment>)->io::Result<Self>{
@@ -137,7 +138,61 @@ impl Work{
         (self.root.join(format!("{base}.pending")),self.root.join(format!("{base}.rs.txt")),self.root.join(format!("{base}.receipt")))
     }
     pub fn count(&self)->usize{self.fragments.len()}
+    /// Compile exact saved alternatives, not unverified text or arbitrary
+    /// paths. Every receipt stays distinct from local drafts. The caller
+    /// supplies the existing approved, isolated metadata compiler.
+    pub fn compile_saved(&self,compiler:&mut impl crate::native_migration_pipeline::Compiler,
+        stop:impl Fn()->bool,mut emit:impl FnMut(&str,crate::native_migration_compiler::State))
+        ->io::Result<CompileSummary>{
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        let image=compiler.image().to_owned();
+        let image_id=image.strip_prefix("sha256:").filter(|s|hex(s,64)).ok_or_else(invalid)?;
+        let mut out=CompileSummary::default();
+        let mut files=fs::read_dir(&self.root)?.collect::<Result<Vec<_>,_>>()?;
+        files.sort_by_key(|e|e.file_name());
+        for entry in files{
+            if stop(){out.stopped=true;break;}
+            let name=entry.file_name();
+            let Some(base)=name.to_str().and_then(|s|s.strip_suffix(".receipt")).filter(|s|hex(s,64))else{continue;};
+            let bytes=read(&entry.path(),8192)?;
+            let text=std::str::from_utf8(&bytes).map_err(|_|invalid())?;
+            let rows:Vec<_>=text.lines().collect();
+            if rows.len()!=7||rows[0]!="BC-PUBLIC-DRAFT-1"{return Err(invalid());}
+            let endpoint=Endpoint::parse(rows[1]).map_err(|_|invalid())?;
+            if endpoint.url()!=rows[1]||endpoint.horde()||!model_ok(rows[2]){return Err(invalid());}
+            let Some(f)=self.fragments.iter().find(|f|f.path==rows[3]&&f.blob==rows[4]&&f.digest==rows[5])else{
+                // Another pinned revision may own this receipt.
+                out.other_revision+=1;continue;
+            };
+            let identity=Self::identity(f,&endpoint,rows[2]);
+            if sha256(identity.as_bytes())!=base{return Err(invalid());}
+            let (intent,draft,_)=self.paths(&identity);
+            let raw=read(&draft,MAX_DRAFT)?;
+            if read(&intent,8192)?!=identity.as_bytes()
+                ||bytes!=format!("{identity}{}\t{}\n",raw.len(),sha256(&raw)).as_bytes(){return Err(invalid());}
+            let source=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+            let path=self.root.join(format!("{base}.compile-{image_id}.receipt"));
+            let r=if plain_file(&path)?{
+                Receipt::decode(&read(&path,65536)?,source,&image).map_err(|_|invalid())?
+            }else{
+                match compiler.check(source){
+                    Ok(r) if r.state!=State::Blocked=>{
+                        let encoded=r.encode();
+                        Receipt::decode(encoded.as_bytes(),source,&image).map_err(|_|invalid())?;
+                        write_new(&path,encoded.as_bytes())?;r
+                    },
+                    Ok(_)|Err(Error::Policy)=>{out.held+=1;emit(&f.path,State::Blocked);continue;},
+                    Err(e)=>return Err(io::Error::other(format!("Public compiler stopped: {e:?}"))),
+                }
+            };
+            match r.state{State::Compiled=>out.compiled+=1,State::Failed=>out.failed+=1,State::Blocked=>out.held+=1}
+            emit(&f.path,r.state);
+        }
+        Ok(out)
+    }
 }
+#[derive(Default,Debug,PartialEq,Eq)]
+pub struct CompileSummary{pub compiled:usize,pub failed:usize,pub held:usize,pub other_revision:usize,pub stopped:bool}
 impl PublicWork for Work{
     fn allowed(&self,e:&Endpoint)->bool{!e.horde()&&permitted(&self.profile,e)}
     fn run(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<bool,Failure>{
@@ -208,6 +263,20 @@ mod tests{
         fs::create_dir(&root).unwrap();let e=Endpoint::parse("https://example.org/v1").unwrap();let t=T(AtomicUsize::new(0));
         let w=Work::open(&root,vec![f.clone()]).unwrap();
         assert_eq!(w.run(&e,"m",&t,&||false),Ok(true));
+        struct Checker{calls:usize,image:String}
+        impl crate::native_migration_pipeline::Compiler for Checker{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,source:&str)->Result<crate::native_migration_compiler::Receipt,crate::native_migration_compiler::Error>{
+                self.calls+=1;
+                assert_eq!(source,"fn f() -> i32 { 1 }");
+                Ok(crate::native_migration_compiler::Receipt{sha256:sha256(source.as_bytes()),image:self.image.clone(),
+                    state:crate::native_migration_compiler::State::Compiled,codes:vec![]})
+            }
+        }
+        let mut checker=Checker{calls:0,image:format!("sha256:{}","a".repeat(64))};
+        assert_eq!(w.compile_saved(&mut checker,||false,|_,_|{}).unwrap().compiled,1);
+        assert_eq!(w.compile_saved(&mut checker,||false,|_,_|{}).unwrap().compiled,1);
+        assert_eq!(checker.calls,1);
         drop(w);let w=Work::open(&root,vec![f]).unwrap();
         assert_eq!(w.run(&e,"m",&t,&||false),Ok(false));assert_eq!(t.0.load(Ordering::SeqCst),1);
         fs::create_dir(root.join("api-permissions")).unwrap();fs::write(root.join("api-permissions").join(format!("{}.disabled",sha256(e.url().as_bytes()))),b"").unwrap();

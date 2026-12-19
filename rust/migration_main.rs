@@ -466,18 +466,13 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
 fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_public_migration::{Manifest,Work},native_discovery::{self,Event},
         native_discovery_state::{self,WatchEvent}};
-    if args.len()!=7{return Err("Usage: --public-pass <trusted repository> <full commit SHA> <private profile> <trusted absolute curl> <approved routes.tsv> <refresh seconds>".into());}
+    let compile=args[0]=="--public-compile";
+    if args.len()!=if compile{4}else{7}{return Err("Usage: --public-pass <trusted repository> <full commit SHA> <private profile> <trusted absolute curl> <approved routes.tsv> <refresh seconds> OR --public-compile <repository> <SHA> <profile>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
     let revision=args[2].to_str().ok_or("Invalid revision")?;
     if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
     let profile=std::fs::canonicalize(Path::new(&args[3])).map_err(|_|"Private profile unavailable")?;
     if profile.starts_with(&root)||root.starts_with(&profile){return Err("Profile and repository must be separate".into());}
-    let curl=Path::new(&args[4]);if !curl.is_absolute()||!curl.is_file(){return Err("Trusted absolute curl required".into());}
-    let mut raw=Vec::new();std::fs::File::open(&args[5]).map_err(|_|"Approved routes unavailable")?
-        .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Routes unreadable")?;
-    let routes=native_discovery::parse_manifest(&raw).map_err(|e|format!("Invalid approved routes: {e:?}"))?;
-    let refresh=args[6].to_str().and_then(|s|s.parse::<u64>().ok()).and_then(|n|n.checked_mul(1000))
-        .filter(|n|*n>0).ok_or("Provider-authorized refresh required")?;
     let commit_ref=format!("{revision}^{{commit}}");
     if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
     let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
@@ -494,6 +489,27 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let stop=||["STOP-DISCOVERY","STOP-MIGRATION"].iter().any(|name|
         !matches!(std::fs::symlink_metadata(profile.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound));
     if stop(){return Err("Stop marker present".into());}
+    if compile{
+        use blackchpok_point_edit::{native_migration_compiler::{Compiler,Receipt,Error},native_migration_pipeline};
+        struct Checker<'a,F>{compiler:Compiler,stop:&'a F}
+        impl<F:Fn()->bool> native_migration_pipeline::Compiler for Checker<'_,F>{
+            fn image(&self)->&str{self.compiler.image()}
+            fn check(&mut self,source:&str)->Result<Receipt,Error>{self.compiler.check(source,self.stop)}
+        }
+        let compiler=Compiler::from_env(&profile).map_err(|e|format!("Guardian unavailable: {e:?}"))?;
+        let mut checker=Checker{compiler,stop:&stop};
+        let report=work.compile_saved(&mut checker,stop,|path,state|println!("PUBLIC_METADATA\t{path}\t{state:?}"))
+            .map_err(|e|e.to_string())?;
+        println!("PUBLIC_COMPILE\t{report:?}\taccepted=0");
+        if report.stopped||report.failed!=0||report.held!=0||report.compiled==0{return Err("Public compilation incomplete; no acceptance".into());}
+        return Ok(());
+    }
+    let curl=Path::new(&args[4]);if !curl.is_absolute()||!curl.is_file(){return Err("Trusted absolute curl required".into());}
+    let mut raw=Vec::new();std::fs::File::open(&args[5]).map_err(|_|"Approved routes unavailable")?
+        .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Routes unreadable")?;
+    let routes=native_discovery::parse_manifest(&raw).map_err(|e|format!("Invalid approved routes: {e:?}"))?;
+    let refresh=args[6].to_str().and_then(|s|s.parse::<u64>().ok()).and_then(|n|n.checked_mul(1000))
+        .filter(|n|*n>0).ok_or("Provider-authorized refresh required")?;
     let saved=std::sync::atomic::AtomicUsize::new(0);
     native_discovery_state::watch_public(&profile,&routes,refresh,&Curl(curl),|e|{
         if matches!(&e,WatchEvent::Probe(Event::PublicSaved{..})){saved.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
@@ -506,7 +522,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
 }
 fn run()->Result<(),String>{
     let args:Vec<_>=env::args_os().skip(1).collect();
-    if args.first().is_some_and(|a|a=="--public-pass"){return public_pass(&args);}
+    if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}

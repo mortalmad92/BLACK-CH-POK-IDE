@@ -171,7 +171,13 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
                     state.lock().map(|s|s.summary.fenced.is_some()).unwrap_or(true));
                 let mut s=state.lock().map_err(|_|AuditError::Worker)?;
                 match result{
-                    Ok(true)=>emit(Event::PublicSaved{endpoint:endpoint.clone(),model:key.model}),
+                    Ok(true)=>{
+                        emit(Event::PublicSaved{endpoint:endpoint.clone(),model:key.model.clone()});
+                        // Finite distinct source/model identities are
+                        // consumed one at a time; no arbitrary task ceiling.
+                        // Queue at the tail so other models get their turn.
+                        s.pending.push_back((key,true));
+                    },
                     Ok(false)=>(),
                     Err(reason)=>{
                         if reason.fences(){s.summary.fenced=reason.merge(s.summary.fenced);wake.notify_all();}
