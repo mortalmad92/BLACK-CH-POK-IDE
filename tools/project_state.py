@@ -292,6 +292,43 @@ def rust_puzzle_progress(state):
             "program_modernization_index_percent": min(published, 100)}
 
 
+def validate_rust_source_inventory(inventory):
+    """Validate a recorded fixed baseline, not a live Git tree proof."""
+    if inventory is None:
+        return
+    require(isinstance(inventory, dict), "Rust source inventory: expected object")
+    sha(inventory.get("baseline_sha"), "Rust inventory baseline SHA")
+    sha(inventory.get("baseline_tree"), "Rust inventory baseline tree")
+    require(nonempty(inventory.get("scope")), "Rust inventory scope required")
+    paths = inventory.get("paths")
+    require(isinstance(paths, list) and bool(paths), "Rust inventory paths required")
+    for path in paths:
+        repo_path(path, "Rust inventory")
+        require(path.endswith(".py") and not any(
+            p == "tests" or p.startswith("test_") or p == "conftest.py"
+            for p in path.split("/")), "Rust inventory: non-test Python paths only")
+    require(paths == sorted(set(paths)), "Rust inventory: sorted unique paths required")
+
+
+def rust_source_coverage(state):
+    inventory = state.get("rust_source_inventory")
+    if inventory is None:
+        return None
+    paths = set(inventory["paths"])
+    rows = [p for p in state.get("rust_puzzles", []) if p["source_path"] in paths]
+    counts = {
+        "candidate_or_better": len({p["source_path"] for p in rows if p["status"] in
+                                    {"candidate", "accepted", "published"}}),
+        "accepted": len({p["source_path"] for p in rows if p["status"] in
+                         {"accepted", "published"}}),
+        "published": len({p["source_path"] for p in rows if p["status"] == "published"}),
+    }
+    total = len(paths)
+    return {"baseline_sha": inventory["baseline_sha"], "total": total, **counts,
+            **{key + "_percent": round(100 * count / total, 2)
+               for key, count in counts.items()}}
+
+
 def validate(state, roadmap):
     require(isinstance(state, dict), "state: expected an object")
     require(type(state.get("schema_version")) is int and state["schema_version"] == 1,
@@ -496,6 +533,7 @@ def validate(state, roadmap):
     if state.get("rolling_component") is not None:
         validate_component(state["rolling_component"])
     validate_rust_puzzles(state.get("rust_puzzles", []), evidence)
+    validate_rust_source_inventory(state.get("rust_source_inventory"))
     return state
 
 
@@ -814,6 +852,7 @@ def release_progress(state):
         "release_acceptance": state["release_acceptance"]["status"],
         "production_authorization": state["production_authorization"]["status"],
         "rust_puzzles": rust_puzzle_progress(state),
+        "rust_source_coverage": rust_source_coverage(state),
         "rust_performance_baselines": rust_baseline_progress(state),
         "rolling_candidate": state.get("rolling_component"),
         "eta": None,
@@ -871,6 +910,14 @@ def render(state, roadmap):
     for row in state.get("rust_puzzles", []):
         lines.append(f"| {cell(row['id'])} | `{cell(row['source_path'])}` | {row['status']} |")
     lines += [""]
+    coverage = progress["rust_source_coverage"]
+    if coverage is not None:
+        lines += ["## Rust — охоплення фіксованої бази Python", "",
+                  f"- База: `{coverage['baseline_sha']}`; {coverage['total']} файлів.",
+                  f"- Є Rust-кандидат (можливо частковий): **{coverage['candidate_or_better']}/{coverage['total']} ({coverage['candidate_or_better_percent']:.2f}%)**.",
+                  f"- Повністю прийняті: **{coverage['accepted']}/{coverage['total']} ({coverage['accepted_percent']:.2f}%)**.",
+                  f"- Опубліковані у main: **{coverage['published']}/{coverage['total']} ({coverage['published_percent']:.2f}%)**.",
+                  "Це рівнозважений облік вихідних файлів, не оцінка обсягу роботи, готовності релізу чи повноти кандидата. Нові Rust-only функції не збільшують чисельник.", ""]
     lines += ["## Rust performance — вимірювання, не оцінка", "",
               "Python baseline; приріст Rust і загальний приріст IDE не виміряні цими записами. "
               "Python traced peak не включає native heap, RSS або VRAM.", ""]

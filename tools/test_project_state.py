@@ -435,6 +435,28 @@ class ProjectStateTests(unittest.TestCase):
         self.assertEqual(state_tool.release_progress(state)["requirements"]["done"], 1)
         self.assertEqual(state_tool.release_progress(state)["requirements"]["remaining"], 46)
 
+    def test_rust_source_coverage_uses_fixed_inventory_and_separate_credit(self):
+        state = self.fixture()
+        inventory = {"baseline_sha": "a" * 40, "baseline_tree": "b" * 40,
+                     "scope": "Synthetic source inventory",
+                     "paths": ["a.py", "b.py", "c.py", "d.py"]}
+        state_tool.validate_rust_source_inventory(inventory)
+        state["rust_source_inventory"] = inventory
+        state["rust_puzzles"] = [
+            {"source_path": "a.py", "status": "candidate"},
+            {"source_path": "b.py", "status": "accepted"},
+            {"source_path": "c.py", "status": "revoked"},
+            {"source_path": "outside.py", "status": "published"},
+        ]
+        coverage = state_tool.rust_source_coverage(state)
+        self.assertEqual(coverage["total"], 4)
+        self.assertEqual(coverage["candidate_or_better_percent"], 50.0)
+        self.assertEqual(coverage["accepted_percent"], 25.0)
+        self.assertEqual(coverage["published_percent"], 0.0)
+        for bad in (["a.py", "a.py"], ["tests/a.py"], ["test_a.py"], ["a.rs"]):
+            with self.assertRaises(state_tool.StateError):
+                state_tool.validate_rust_source_inventory({**inventory, "paths": bad})
+
     def test_rust_puzzle_credit_requires_exact_main_publication(self):
         state = self.fixture()
         state["work_items"].append({"id": "RUST-RUNTIME-MIGRATION", "status": "todo",
