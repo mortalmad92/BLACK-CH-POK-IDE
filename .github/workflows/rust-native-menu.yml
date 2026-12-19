@@ -61,8 +61,11 @@ jobs:
         run: cargo +1.95.0 metadata --locked --offline --format-version 1 --manifest-path rust/native_menu/Cargo.toml > menu-dependencies.json
       - name: Build matching native migration supervisor
         run: cargo +1.95.0 build --release --locked --offline --bin blackchpok-migration
+      - name: Generate existing Point Edit differential oracle
+        run: python -c "import runpy; runpy.run_path('tests/test_point_edit.py')['write_rust_oracle']('point-edit-oracle.tsv')"
       - name: Compile and test Rust UI and protocol
         env:
+          POINT_EDIT_FIXTURES: ${{ github.workspace }}/point-edit-oracle.tsv
           BLACKCHPOK_UI_SMOKE_SUPERVISOR: ${{ github.workspace }}/target/release/blackchpok-migration${{ runner.os == 'Windows' && '.exe' || '' }}
         run: cargo +1.95.0 test --release --locked --offline --manifest-path rust/native_menu/Cargo.toml
       - name: Build native menu
