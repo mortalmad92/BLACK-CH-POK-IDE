@@ -918,12 +918,16 @@ impl NativeApp {
         let accent=if self.theme=="light"{Color32::from_rgb(180,83,43)}else{Color32::from_rgb(101,231,172)};
         let canvas=match self.theme.as_str(){"light"=>Color32::from_rgb(251,250,247),"black"=>Color32::BLACK,_=>Color32::from_rgb(20,24,32)};
         let project=self.workspace.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::B)){self.show_files=!self.show_files;}
+        if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND|egui::Modifiers::SHIFT,egui::Key::F)){self.show_search=!self.show_search;}
+        let wide=ctx.content_rect().width()>=1100.;
         egui::TopBottomPanel::top("native-workspace-header").frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(9)).show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let phase=(self.started.elapsed().as_secs_f32()/0.48).min(1.);
                 if phase<1.{ctx.request_repaint();}
-                super::emblem(ui,32.,phase);
-                ui.label(RichText::new("BLACK CH·POK").strong().size(18.));
+                ui.set_min_height(34.);
+                super::emblem(ui,34.,phase);
+                ui.label(RichText::new("BLACKCHPOK").strong().size(16.));
                 ui.colored_label(accent,"IDE");
                 ui.separator();
                 ui.menu_button(tr("File","Файл"),|ui|{
@@ -939,9 +943,15 @@ impl NativeApp {
                 restore_session = ui.add_enabled(!dirty && !locked, egui::Button::new(tr("Restore session", "Відновити сеанс"))).clicked();
                     if before!=(save,save_session,restore_session,self.copy_name.is_some(),self.discard.is_some()){ui.close();}
                 });
-                if super::panel_icon(ui,1,tr("Files","Файли"),self.show_files,accent){self.show_files=!self.show_files;}
-                if super::panel_icon(ui,5,tr("Code cards","Блоки коду"),self.show_code,accent){self.show_code=!self.show_code;}
-                ui.menu_button(tr("Layout","Панелі"),|ui|{
+                ui.menu_button(tr("Edit","Правка"),|ui|{
+                    if let Some(t)=self.tabs.current_mut(){
+                        for (redo,name) in [(false,tr("Undo","Скасувати")),(true,tr("Redo","Повторити"))]{
+                            if ui.add_enabled(!locked,egui::Button::new(name)).clicked(){t.history(ctx,redo);ui.close();}
+                        }
+                    }
+                    if ui.button(tr("Project search","Пошук у проєкті")).clicked(){self.show_search=true;ui.close();}
+                });
+                ui.menu_button(tr("View","Вигляд"),|ui|{
                     ui.checkbox(&mut self.show_files,tr("Files","Файли"));
                     ui.checkbox(&mut self.show_code,tr("Code cards","Блоки коду"));
                     ui.checkbox(&mut self.reverse,tr("Swap panel sides","Поміняти панелі місцями"));
@@ -949,8 +959,21 @@ impl NativeApp {
                         self.reverse=false;self.show_files=true;self.show_code=true;self.show_search=false;ui.close();
                     }
                 });
-                ui.toggle_value(&mut self.show_search,tr("Project search","Пошук у проєкті"));
-                ui.toggle_value(&mut self.show_diff,tr("Changes","Зміни"));
+                ui.menu_button(tr("Mode","Режим"),|ui|{
+                    if ui.button(tr("Code","Код")).clicked(){self.show_files=true;self.show_code=wide;self.show_search=false;ui.close();}
+                    if ui.button(tr("Focus","Фокус")).clicked(){self.show_files=false;self.show_code=false;self.show_search=false;ui.close();}
+                });
+                ui.menu_button(tr("Tools","Інструменти"),|ui|{
+                    ui.checkbox(&mut self.show_search,tr("Project search","Пошук у проєкті"));
+                    ui.checkbox(&mut self.show_diff,tr("Changes","Зміни"));
+                    ui.checkbox(&mut self.show_code,tr("Code cards","Блоки коду"));
+                });
+                ui.menu_button(tr("Help","Довідка"),|ui|{
+                    ui.label(tr("Keyboard shortcuts","Гарячі клавіші"));
+                    for (key,label) in [("B",tr("Files","Файли")),("F",tr("Find","Знайти")),("G",tr("Go to line","Рядок")),("S",tr("Save","Зберегти"))]{
+                        ui.label(format!("{}+{key}    {label}",if cfg!(target_os="macos"){"Cmd"}else{"Ctrl"}));
+                    }
+                });
                 if active_dirty {
                     save |= ui.add_enabled(!locked,egui::Button::new(RichText::new(tr("Save","Зберегти")).color(Color32::BLACK)).fill(accent)).clicked();
                 }
@@ -970,6 +993,23 @@ impl NativeApp {
                 if old != self.theme { self.paint(ctx); }
             });
         });
+        egui::TopBottomPanel::top("workspace-tools").show(ctx,|ui|{
+            ui.horizontal_wrapped(|ui|{
+                ui.spacing_mut().button_padding=egui::vec2(7.,4.);
+                if ui.button(if self.show_files{"«"}else{"»"}).on_hover_text(tr("Toggle files","Показати або сховати файли")).clicked(){self.show_files=!self.show_files;}
+                if ui.button("A−").clicked(){ctx.set_zoom_factor((ctx.zoom_factor()-0.1).max(0.7));}
+                if ui.button("A+").clicked(){ctx.set_zoom_factor((ctx.zoom_factor()+0.1).min(2.));}
+                if ui.button(format!("{:.0}%",ctx.zoom_factor()*100.)).clicked(){ctx.set_zoom_factor(1.);}
+                ui.separator();
+                if ui.selectable_label(self.show_files && !self.show_search,tr("</>  Code","</>  Код")).clicked(){self.show_files=true;self.show_search=false;}
+                ui.toggle_value(&mut self.show_search,tr("Search","Пошук"));
+                ui.toggle_value(&mut self.show_diff,tr("Changes","Зміни"));
+                ui.separator();
+                if super::panel_icon(ui,1,tr("Files","Файли"),self.show_files,accent){self.show_files=!self.show_files;}
+                if super::panel_icon(ui,5,tr("Code cards","Блоки коду"),self.show_code,accent){self.show_code=!self.show_code;}
+                ui.add(egui::Label::new(RichText::new(&project).color(accent)).truncate());
+            });
+        });
         egui::TopBottomPanel::bottom("native-workspace-status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if let Some(timer)=self.job_start{ui.label(format!("{:.1} s",timer.elapsed().as_secs_f32()));}
@@ -985,8 +1025,18 @@ impl NativeApp {
         let mut file = None;
         let mut create = false;
         let mut search = false;
+        let rail_color=match self.theme.as_str(){"dark"=>Color32::from_rgb(22,27,35),"light"=>Color32::from_rgb(240,239,233),_=>Color32::BLACK};
+        if wide {
+            egui::SidePanel::left("workspace-navigation").resizable(false).exact_width(104.).frame(egui::Frame::NONE.fill(rail_color).inner_margin(5)).show(ctx,|ui|{
+                ui.add_space(6.);
+                for (name,shown) in [(tr("Files","Файли"),&mut self.show_files),(tr("Search","Пошук"),&mut self.show_search),(tr("Changes","Зміни"),&mut self.show_diff),(tr("Code cards","Блоки коду"),&mut self.show_code)]{
+                    let text=RichText::new(name).size(13.).color(if *shown{accent}else{ui.visuals().text_color()});
+                    if ui.add_sized([94.,38.],egui::Button::selectable(*shown,text)).clicked(){*shown=!*shown;}
+                }
+            });
+        }
         let tree=if self.reverse{egui::SidePanel::right("native-workspace-tree")}else{egui::SidePanel::left("native-workspace-tree")};
-        tree.resizable(true).default_width(260.).max_width(ctx.content_rect().width()*0.43).show_animated(ctx,self.show_files, |ui| {
+        tree.resizable(true).default_width(252.).max_width(ctx.content_rect().width()*0.43).show_animated(ctx,self.show_files, |ui| {
             ui.add_space(10.);
             ui.colored_label(accent,RichText::new(tr("EXPLORER","ПРОВІДНИК")).strong().size(12.));
             ui.add(egui::Label::new(RichText::new(&project).strong().size(16.)).truncate()).on_hover_text(self.workspace.root.display().to_string());
@@ -1056,7 +1106,7 @@ impl NativeApp {
         }
         {
             let dock=if self.reverse{egui::SidePanel::left("native-cards")}else{egui::SidePanel::right("native-cards")};
-            dock.resizable(true).default_width(362.).max_width((ctx.available_rect().width()*0.44).max(96.)).show_animated(ctx,self.show_code,|ui|{
+            dock.resizable(true).default_width(212.).max_width((ctx.available_rect().width()*0.44).max(96.)).show_animated(ctx,self.show_code,|ui|{
                 ui.add_space(10.);
                 ui.horizontal(|ui|{
                     ui.colored_label(accent,RichText::new(tr("CODE CARDS","БЛОКИ КОДУ")).strong().size(12.));
