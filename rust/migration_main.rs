@@ -37,7 +37,7 @@ fn request(curl:&Path,endpoint:&Endpoint,payload:Option<&str>)->Result<Vec<u8>,S
     cmd.args(["-q","--silent","--show-error","--noproxy","*","--proxy","","--proto","=https",
         "--proto-redir","=https","--max-redirs","0","--connect-timeout","5","--max-time","25",
         "--max-filesize","4194304","--resolve",&resolve,"--header","Accept: application/json",
-        "--write-out","\n%{http_code}"]);
+        "--write-out","\n%{http_code}\n%header{retry-after}"]);
     if payload.is_some(){cmd.args(["--request","POST","--header","Content-Type: application/json","--data-binary","@-"]);}
     let mut child=cmd.arg("--url").arg(url).stdin(if payload.is_some(){Stdio::piped()}else{Stdio::null()})
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_|"curl unavailable")?;
@@ -46,19 +46,39 @@ fn request(curl:&Path,endpoint:&Endpoint,payload:Option<&str>)->Result<Vec<u8>,S
         if let Err(e)=wrote{let _=child.kill();let _=child.wait();return Err(e.into());}
     }
     let mut raw=Vec::new();
-    let read=child.stdout.take().ok_or("curl output unavailable")?.take(4*1024*1024+5).read_to_end(&mut raw);
-    if read.is_err()||raw.len()>4*1024*1024+4{let _=child.kill();let _=child.wait();return Err("HTTP response exceeds bound".into());}
+    let read=child.stdout.take().ok_or("curl output unavailable")?.take(4*1024*1024+257).read_to_end(&mut raw);
+    if read.is_err()||raw.len()>4*1024*1024+256{let _=child.kill();let _=child.wait();return Err("HTTP response exceeds bound".into());}
     let status=child.wait().map_err(|_|"curl failed")?;
     if !status.success(){
         // A curl timeout cannot establish that all models on the host failed.
         return Err(if status.code()==Some(28){"HTTPS request timeout"}else{"HTTPS transport failed"}.into());
     }
-    let n=raw.len().checked_sub(4).ok_or("HTTP status unavailable")?;
-    if &raw[n..]!=b"\n200"{
-        let status=std::str::from_utf8(&raw[n+1..]).unwrap_or("000");
+    parse_http_output(raw)
+}
+
+// curl 7.84+ write-out header contract. Only an exact decimal delta-seconds
+// Retry-After is actionable. HTTP-date, invalid or absent values remain a
+// manual quota fence. Never parse instructions from a remote header.
+fn parse_http_output(mut raw:Vec<u8>)->Result<Vec<u8>,String>{
+    let last=raw.iter().rposition(|&b|b==b'\n').ok_or("HTTP status unavailable")?;
+    let status_start=last.checked_sub(4).ok_or("HTTP status unavailable")?;
+    if raw[status_start]!=b'\n'||!raw[status_start+1..last].iter().all(u8::is_ascii_digit){
+        return Err("HTTP status unavailable".into());
+    }
+    let status=std::str::from_utf8(&raw[status_start+1..last]).map_err(|_|"HTTP status unavailable")?;
+    if status!="200"{
+        if status=="429"{
+            let header=std::str::from_utf8(&raw[last+1..]).unwrap_or("").trim();
+            if !header.is_empty()&&header.bytes().all(|b|b.is_ascii_digit()){
+                if let Some(ms)=header.parse::<u64>().ok().and_then(|n|n.checked_mul(1000)){
+                    return Err(format!("HTTP status 429 retry-ms {}",ms.max(1)));
+                }
+            }
+        }
         return Err(format!("HTTP status {status}"));
     }
-    raw.truncate(n);Ok(raw)
+    if status_start>4*1024*1024{return Err("HTTP response exceeds bound".into());}
+    raw.truncate(status_start);Ok(raw)
 }
 fn diagnostic(args:&[std::ffi::OsString])->Result<(),String>{
     let mode=args[0].to_str().ok_or("Invalid mode")?;
@@ -83,6 +103,9 @@ fn diagnostic(args:&[std::ffi::OsString])->Result<(),String>{
 struct Curl<'a>(&'a Path);
 fn classify(error:String)->blackchpok_point_edit::native_discovery::Failure{
     use blackchpok_point_edit::native_discovery::Failure;
+    if let Some(ms)=error.strip_prefix("HTTP status 429 retry-ms ").and_then(|s|s.parse::<u64>().ok()){
+        return Failure::QuotaRetry(ms);
+    }
     match error.as_str(){
         "HTTP status 429"=>Failure::Quota,
         "HTTP status 401"|"HTTP status 403"|"HTTP status 402"=>Failure::Authorization,
@@ -193,6 +216,15 @@ fn main()->ExitCode{match run(){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("{e
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn retry_after_is_exact_numeric_and_unknown_values_stay_fenced(){
+        use blackchpok_point_edit::native_discovery::Failure;
+        assert_eq!(parse_http_output(b"{\"data\":[]}\n200\n".to_vec()).unwrap(),b"{\"data\":[]}");
+        assert_eq!(classify(parse_http_output(b"{}\n429\n120".to_vec()).unwrap_err()),Failure::QuotaRetry(120000));
+        assert_eq!(classify(parse_http_output(b"{}\n429\nSat, 19 Dec 2026 12:00:00 GMT".to_vec()).unwrap_err()),Failure::Quota);
+        assert_eq!(classify(parse_http_output(b"{}\n429\n".to_vec()).unwrap_err()),Failure::Quota);
+        assert!(parse_http_output(b"{}\n200".to_vec()).is_err());
+    }
     #[test]
     fn diagnostic_rejects_private_reserved_and_documentation_addresses(){
         for s in ["127.0.0.1","10.0.0.1","100.64.0.1","169.254.169.254","172.16.0.1","192.168.1.1",

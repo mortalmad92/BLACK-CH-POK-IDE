@@ -73,6 +73,10 @@ impl History{
         self.last_finished_ms=now;
         self.next_due_ms=now.checked_add(refresh_ms).ok_or_else(invalid)?;
         self.hold=match summary.fenced{
+            Some(Failure::QuotaRetry(delay))=>{
+                self.next_due_ms=self.next_due_ms.max(now.checked_add(delay).ok_or_else(invalid)?);
+                None
+            },
             Some(Failure::Quota)=>Some(Hold::Quota),
             Some(Failure::Authorization)=>Some(Hold::Authorization),
             Some(Failure::Worker)=>Some(Hold::Worker),
@@ -242,6 +246,21 @@ mod tests{
         assert_eq!(inspect(&p.0,&r[0].endpoint).unwrap(),out[0]);
         let out2=watch(&p.0,&r,60000,true,&f,|_|{},||false).unwrap();
         assert_eq!(out2,out);assert_eq!(f.calls.load(Ordering::SeqCst),1);
+    }
+    #[test]
+    fn retry_after_persists_across_restarts_without_restoring_authority(){
+        struct Limited;
+        impl Transport for Limited{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(br#"{"data":[{"id":"m"}]}"#.to_vec())}
+            fn probe(&self,_:&Endpoint,_:&str)->Result<Vec<u8>,Failure>{Err(Failure::QuotaRetry(60000))}
+        }
+        let p=Temp::new();let r=routes();
+        let out=watch(&p.0,&r,1,true,&Limited,|_|{},||false).unwrap();
+        assert_eq!(out[0].hold,None);
+        assert_eq!(out[0].next_due_ms-out[0].last_finished_ms,60000);
+        let f=Fixture{calls:AtomicUsize::new(0),quota:false};
+        assert_eq!(watch(&p.0,&r,1,true,&f,|_|{},||false).unwrap(),out);
+        assert_eq!(f.calls.load(Ordering::SeqCst),0);
     }
     #[test]
     fn quota_and_interruption_persist_until_explicit_review(){

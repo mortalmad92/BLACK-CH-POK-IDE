@@ -16,9 +16,23 @@ pub struct Route {
     pub spacing_ms:u64,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Failure { Quota, Authorization, Unavailable, Timeout, Rejected, Worker }
+pub enum Failure { Quota, QuotaRetry(u64), Authorization, Unavailable, Timeout, Rejected, Worker }
 impl Failure {
-    fn fences(self)->bool{matches!(self,Self::Quota|Self::Authorization|Self::Unavailable|Self::Worker)}
+    fn fences(self)->bool{matches!(self,Self::Quota|Self::QuotaRetry(_)|Self::Authorization|Self::Unavailable|Self::Worker)}
+    // Preserve the strongest observed provider fence. An unknown quota or
+    // authorization failure must never be replaced by a timed retry.
+    fn merge(self,old:Option<Self>)->Option<Self>{
+        if !self.fences(){return old;}
+        Some(match (old,self){
+            (Some(Self::Authorization),_)|(_,Self::Authorization)=>Self::Authorization,
+            (Some(Self::Worker),_)|(_,Self::Worker)=>Self::Worker,
+            (Some(Self::Quota),_)|(_,Self::Quota)=>Self::Quota,
+            (Some(Self::QuotaRetry(a)),Self::QuotaRetry(b))=>Self::QuotaRetry(a.max(b)),
+            (Some(Self::QuotaRetry(a)),_)=>Self::QuotaRetry(a),
+            (_,Self::QuotaRetry(b))=>Self::QuotaRetry(b),
+            _=>self,
+        })
+    }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum AuditError { InvalidManifest, DuplicateHost, Worker }
@@ -137,8 +151,8 @@ pub(crate) fn route_audit_until(route:&Route,transport:&impl Transport,emit:&(im
             // A simultaneous late success is still a real response, but it
             // cannot undo a provider-wide quota/authorization fence.
             if let Err(reason)=result{
-                if reason.fences()&&s.summary.fenced.is_none(){
-                    s.summary.fenced=Some(reason);wake.notify_all();
+                if reason.fences(){
+                    s.summary.fenced=reason.merge(s.summary.fenced);wake.notify_all();
                 }
                 s.summary.rejected+=1;
                 s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX)
