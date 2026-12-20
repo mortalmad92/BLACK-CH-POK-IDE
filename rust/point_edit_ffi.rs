@@ -31,6 +31,8 @@ pub mod native_local_model;
 pub mod native_resources;
 #[path = "native_gguf.rs"]
 pub mod native_gguf;
+#[path = "native_runtime_profile.rs"]
+pub mod native_runtime_profile;
 #[path = "native_migration_drafts.rs"]
 pub mod native_migration_drafts;
 #[path = "native_migration_compiler.rs"]

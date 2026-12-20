@@ -601,6 +601,26 @@ fn adaptive_runtime(args:&[std::ffi::OsString])->Result<(),String>{
     }
     Ok(())
 }
+fn adaptive_profile(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::{native_gguf::inspect_layout,native_runtime_profile::*};
+    if args.len()!=10{return Err("Usage: --adaptive-profile <trusted GGUF> <trusted captured llama-server help file> <context> <remaining KV bytes> <f16|q8_0|q4_0> <default|mmap|lazy-mmap> <default|cpu|fit:MIB> <flash|no-flash> <ngram|no-ngram>".into());}
+    let layout=inspect_layout(Path::new(&args[1])).map_err(|e|format!("GGUF layout refused: {:?}",e.kind()))?;
+    let mut raw=Vec::new();std::fs::File::open(&args[2]).map_err(|_|"Captured help unavailable")?
+        .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Captured help unreadable")?;
+    let help=HelpCaps::parse(std::str::from_utf8(&raw).map_err(|_|"Help must be UTF-8")?).map_err(|e|format!("Help refused: {e:?}"))?;
+    let context=args[3].to_str().and_then(|s|s.parse().ok()).ok_or("Invalid context")?;
+    let kv_budget_bytes=args[4].to_str().and_then(|s|s.parse().ok()).ok_or("Invalid KV budget")?;
+    let cache=match args[5].to_str(){Some("f16")=>CacheChoice::F16,Some("q8_0")=>CacheChoice::Q8,Some("q4_0")=>CacheChoice::Q4,_=>return Err("Unsupported cache format".into())};
+    let loading=match args[6].to_str(){Some("default")=>Loading::Default,Some("mmap")=>Loading::Mmap,Some("lazy-mmap")=>Loading::LazyMmap,_=>return Err("Unsupported load mode".into())};
+    let placement=match args[7].to_str(){Some("default")=>Placement::Default,Some("cpu")=>Placement::Cpu,
+        Some(s) if s.starts_with("fit:")=>Placement::Fit{reserve_mib:s[4..].parse().map_err(|_|"Invalid GPU reserve")?},_=>return Err("Unsupported placement".into())};
+    let flash_attention=match args[8].to_str(){Some("flash")=>true,Some("no-flash")=>false,_=>return Err("Expected flash or no-flash".into())};
+    let ngram=match args[9].to_str(){Some("ngram")=>true,Some("no-ngram")=>false,_=>return Err("Expected ngram or no-ngram".into())};
+    let plan=candidate(&layout,Request{context,kv_budget_bytes,cache,loading,placement,flash_attention,ngram,cpu_moe:false},&help)
+        .map_err(|e|format!("Profile refused: {e:?}"))?;
+    println!("ADAPTIVE_PROFILE {:?}; review-only argv, not executed or activated",plan);
+    Ok(())
+}
 fn adaptive_layout(args:&[std::ffi::OsString])->Result<(),String>{
     if args.len()!=2{return Err("Usage: --adaptive-layout <trusted local GGUF>".into());}
     let layout=blackchpok_point_edit::native_gguf::inspect_layout(Path::new(&args[1]))
@@ -644,6 +664,7 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--adaptive-storage"){return adaptive_storage(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-model"){return adaptive_model(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-layout"){return adaptive_layout(&args);}
+    if args.first().is_some_and(|a|a=="--adaptive-profile"){return adaptive_profile(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-runtime"||a=="--adaptive-cache-probe"){return adaptive_runtime(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}
