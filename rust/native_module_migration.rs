@@ -57,6 +57,50 @@ impl SourceSchedule{
         (self.sources.as_slice()==sources).then_some(self.indices.as_slice())
     }
 }
+/// A review task is a declaration candidate, not an executable migration job.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ReviewState{
+    ReviewedReference, NeedsRoute, AmbiguousSymbol, StaleOrUnknownMap,
+    NonProductReview, IncompleteScan,
+}
+#[derive(Debug,PartialEq,Eq)]
+pub struct DeclarationReview{
+    pub line:usize,pub name:String,pub kind:&'static str,pub state:ReviewState,
+}
+#[derive(Debug,PartialEq,Eq)]
+pub struct SourceReview{
+    pub module:Option<String>,
+    pub lexical_finished:bool,
+    pub declarations:Vec<DeclarationReview>,
+    pub unconfirmed_routes:usize,
+    pub stale_routes:usize,
+}
+#[derive(Default,Debug,PartialEq,Eq)]
+pub struct ReviewCounts{
+    pub sources:usize,pub unavailable:usize,pub incomplete:usize,
+    pub declarations:usize,pub referenced:usize,pub needs_route:usize,
+    pub ambiguous:usize,pub unmapped:usize,pub non_product:usize,
+    pub partial:usize,pub unconfirmed_routes:usize,pub stale_routes:usize,
+}
+impl ReviewCounts{
+    pub fn observe(&mut self,review:Option<&SourceReview>){
+        self.sources+=1;
+        let Some(row)=review else{self.unavailable+=1;return;};
+        if !row.lexical_finished{self.incomplete+=1;}
+        self.unconfirmed_routes+=row.unconfirmed_routes;self.stale_routes+=row.stale_routes;
+        for d in &row.declarations{
+            self.declarations+=1;
+            match d.state{
+                ReviewState::ReviewedReference=>self.referenced+=1,
+                ReviewState::NeedsRoute=>self.needs_route+=1,
+                ReviewState::AmbiguousSymbol=>self.ambiguous+=1,
+                ReviewState::StaleOrUnknownMap=>self.unmapped+=1,
+                ReviewState::NonProductReview=>self.non_product+=1,
+                ReviewState::IncompleteScan=>self.partial+=1,
+            }
+        }
+    }
+}
 fn invalid()->&'static str{"Invalid modular migration plan"}
 fn field<'a>(j:&'a Json,k:&str)->Result<&'a str,&'static str>{
     j.field(k).and_then(Json::text).filter(|s|!s.is_empty()&&s.len()<=1024&&!s.chars().any(char::is_control)).ok_or_else(invalid)
@@ -208,6 +252,37 @@ impl Plan{
         scheduled.indices=keyed.into_iter().map(|(_,i)|i).collect();
         Ok(scheduled)
     }
+    /// Inspect exact source bytes locally. Unknown/stale map rows and
+    /// partial/ambiguous lexical results are never promoted to reviewed work.
+    /// SHA-1 is Git identity, not security or semantic acceptance evidence.
+    pub fn review_source(&self,source:&Source,text:&str)->Option<SourceReview>{
+        if text.len()>1024*1024||text.contains('\0')||crate::native_public_migration::git_blob(text.as_bytes())!=source.blob{return None;}
+        let outline=crate::native_migration_parts::planning_outline(text);
+        let routes=self.route(source);
+        let map=self.mapped_source(source);
+        let mut names=BTreeMap::<&str,usize>::new();
+        for d in &outline.declarations{*names.entry(d.name.as_str()).or_default()+=1;}
+        let lines=text.lines().count();
+        let matching=|f:&FunctionRoute,d:&crate::native_migration_parts::Declaration|{
+            d.line==f.start_line as usize&&d.name==f.source_symbol
+                &&matches!(d.kind,"function"|"async_function")
+                &&f.end_line as usize<=lines&&names.get(d.name.as_str())==Some(&1)
+        };
+        let unconfirmed_routes=routes.functions.iter().filter(|f|
+            !outline.lexical_scan_finished||!outline.declarations.iter().any(|d|matching(f,d))).count();
+        let declarations=outline.declarations.iter().map(|d|{
+            let state=if !outline.lexical_scan_finished{ReviewState::IncompleteScan}
+                else if names.get(d.name.as_str())!=Some(&1){ReviewState::AmbiguousSymbol}
+                else if let Some(m)=map{
+                    if m.disposition!="product_reference"{ReviewState::NonProductReview}
+                    else if routes.functions.iter().any(|f|matching(f,d)){ReviewState::ReviewedReference}
+                    else{ReviewState::NeedsRoute}
+                }else{ReviewState::StaleOrUnknownMap};
+            DeclarationReview{line:d.line,name:d.name.clone(),kind:d.kind,state}
+        }).collect();
+        Some(SourceReview{module:map.map(|m|m.primary_module.clone()),lexical_finished:outline.lexical_scan_finished,
+            declarations,unconfirmed_routes,stale_routes:routes.stale_functions})
+    }
     pub fn modules(&self)->&[Module]{&self.modules}
     pub fn owner(&self,capability:&str)->Option<&str>{self.owners.get(capability).map(String::as_str)}
     pub fn mapped(&self,id:&str)->impl Iterator<Item=&MapEntry>{
@@ -276,6 +351,26 @@ mod tests{
         assert!(unknown.modules.is_empty()&&unknown.functions.is_empty());
         let cross=p.route(&Source{path:"blackchpok_ide/hardware.py".into(),blob:"a".repeat(40)});
         assert_eq!(cross.modules,vec!["M01","M06"]);assert!(cross.functions.is_empty());
+    }
+    #[test]
+    fn review_distinguishes_exact_routes_unknown_symbols_and_source_integrity(){
+        let p=Plan::shared().unwrap();
+        let text=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
+        let source=Source{path:"blackchpok_ide/context_policy.py".into(),blob:crate::native_public_migration::git_blob(text.as_bytes())};
+        let review=p.review_source(&source,&text).unwrap();
+        assert!(review.lexical_finished);
+        assert_eq!(review.unconfirmed_routes,0);
+        assert!(review.declarations.iter().any(|d|d.name=="retention"&&d.state==ReviewState::ReviewedReference));
+        assert!(review.declarations.iter().any(|d|d.name=="Retention"&&d.state==ReviewState::NeedsRoute));
+        assert!(p.review_source(&source,&(text.clone()+"# different")).is_none());
+        let unknown=Source{path:"unknown.py".into(),..source.clone()};
+        assert!(p.review_source(&unknown,&text).unwrap().declarations.iter().all(|d|d.state==ReviewState::StaleOrUnknownMap));
+        let dup="def a(): pass\ndef a(): pass\n";
+        let s=Source{path:"unknown.py".into(),blob:crate::native_public_migration::git_blob(dup.as_bytes())};
+        let review=p.review_source(&s,dup).unwrap();
+        assert!(review.declarations.iter().all(|d|d.state==ReviewState::AmbiguousSymbol));
+        let mut counts=ReviewCounts::default();counts.observe(Some(&review));counts.observe(None);
+        assert_eq!((counts.sources,counts.declarations,counts.ambiguous,counts.unavailable),(2,2,2,1));
     }
     #[test]
     fn schedule_keeps_slots_and_visits_dependencies_first(){
