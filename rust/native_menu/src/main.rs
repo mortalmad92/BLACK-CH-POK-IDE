@@ -511,10 +511,81 @@ struct DeskState {
 }
 
 fn highlight(ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32) -> Arc<egui::Galley> {
-    highlight_sized(ui,text,width,15.)
+    highlight_sized(ui,text,width,15.,"")
 }
 
-fn highlight_sized(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32)->Arc<egui::Galley>{
+// Each token is a slice of the input, including all whitespace. The editor's
+// Unicode cursor offsets must still point into exactly the same text.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum Token { Word, String, Comment, Call, Plain }
+
+fn token<'a>(input:&'a str,lang:&str)->(&'a str,Token){
+    let b=input.as_bytes();
+    let Some(&first)=b.first() else{return ("",Token::Plain)};
+    let python=matches!(lang,"py"|"python"|"pyw");
+    let hashes=python || matches!(lang,"sh"|"bash"|"toml"|"yaml"|"yml"|"ps1");
+    if (hashes && first==b'#') || (!hashes && input.starts_with("//")){
+        return (&input[..input.find('\n').unwrap_or(input.len())],Token::Comment);
+    }
+    if !hashes && input.starts_with("/*"){
+        let end=input[2..].find("*/").map_or(input.len(),|i|i+4);
+        return (&input[..end],Token::Comment);
+    }
+    let rust=matches!(lang,"rs"|"rust");
+    let single=first==b'\'' && (!rust || input[1..].chars().next().is_some_and(|c|
+        c=='\\'||input[1+c.len_utf8()..].starts_with('\'')));
+    if first==b'"'||single||first==96 {
+        let triple=python && b.get(1)==Some(&first) && b.get(2)==Some(&first);
+        let n=if triple{3}else{1};
+        let mut escaped=false;
+        for (i,c) in input[n..].char_indices(){
+            if !triple && first!=96 && c=='\n'{return (&input[..n+i],Token::String);}
+            if escaped{escaped=false;continue;}
+            if c=='\\'{escaped=true;continue;}
+            if c==first as char && input[n+i..].starts_with(&input[..n]){
+                return (&input[..n+i+n],Token::String);
+            }
+        }
+        return (input,Token::String);
+    }
+    let word=|c:char|c.is_alphanumeric()||c=='_';
+    if input.starts_with(word){
+        let end=input.find(|c|!word(c)).unwrap_or(input.len());
+        let call=input[end..].starts_with('(')||input[end..].starts_with("!(");
+        return (&input[..end],if call{Token::Call}else{Token::Word});
+    }
+    if input.starts_with(char::is_whitespace){
+        return (&input[..input.find(|c:char|!c.is_whitespace()).unwrap_or(input.len())],Token::Plain);
+    }
+    (&input[..input.chars().next().unwrap().len_utf8()],Token::Plain)
+}
+
+#[test]
+fn tokens_preserve_unicode_comments_escapes_and_lifetimes(){
+    for (lang,source) in [
+        ("rs","fn café<'a>(s: &'a str){println!(\"// 🦀\");} // тест\r\n"),
+        ("py","print(\"a\\\"#x\") # note\nn = 4 // 2\n"),
+        ("rs","/* тест */ let msg = \"🧩\";"),
+        ("py","\"\"\"multi\n# text\"\"\"\n"),
+    ]{
+        let mut remaining=source;
+        let mut rebuilt=String::new();
+        while !remaining.is_empty(){
+            let (piece,_)=token(remaining,lang);
+            assert!(!piece.is_empty());
+            rebuilt.push_str(piece);
+            remaining=&remaining[piece.len()..];
+        }
+        assert_eq!(rebuilt,source);
+    }
+    assert_eq!(token("println!(x)","rs"),("println",Token::Call));
+    assert_eq!(token("'a str","rs"),("'",Token::Plain));
+    assert_eq!(token("// 2","py").1,Token::Plain);
+    assert_eq!(token("# тест\nx","py"),("# тест",Token::Comment));
+    assert_eq!(token("\"x\\\"y\" // z","rs"),("\"x\\\"y\"",Token::String));
+}
+
+fn highlight_sized(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32,lang:&str)->Arc<egui::Galley>{
     let mut job = egui::text::LayoutJob::default();
     let dark = ui.visuals().dark_mode;
     let accent = if dark {
@@ -522,12 +593,18 @@ fn highlight_sized(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32)->
     } else {
         egui::Color32::from_rgb(0, 105, 112)
     };
-    for word in text
-        .as_str()
-        .split_inclusive(|c: char| !c.is_alphanumeric() && c != '_')
-    {
-        let key = word.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
-        let color = match key {
+    let mut remaining=text.as_str();
+    let mut start=0;
+    let mut previous=ui.visuals().text_color();
+    let mut offset=0;
+    let lang=lang.to_ascii_lowercase();
+    let rgb=egui::Color32::from_rgb;
+    while !remaining.is_empty(){
+        let (word,kind)=token(remaining,&lang);
+        let color = match word {
+            _ if kind==Token::String=>if dark{rgb(163,222,162)}else{rgb(31,112,60)},
+            _ if kind==Token::Comment=>if dark{rgb(144,163,184)}else{rgb(90,103,109)},
+            "enum"|"mod"|"trait"|"where"|"as"|"loop"|"break"|"continue"|"move"|"ref"|"crate"|"super"|"static"|"unsafe"|"extern"|"raise"|"with"|"yield"|"pass"|"lambda"|"and"|"or"|"not"|
             "pub" | "fn" | "struct" | "impl" | "let" | "mut" | "use" | "def" | "from"
             | "import" | "class" | "return" | "for" | "in" | "while" | "if" | "else" | "elif"
             | "try" | "except" | "match" | "async" | "await" | "const" | "function" | "var" => {
@@ -541,20 +618,28 @@ fn highlight_sized(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32)->
                     egui::Color32::from_rgb(124, 92, 191)
                 }
             }
-            _ if key.starts_with(|c: char| c.is_ascii_digit()) => {
+            _ if word.starts_with(|c: char| c.is_ascii_digit()) => {
                 if dark {
                     egui::Color32::from_rgb(255, 193, 122)
                 } else {
                     egui::Color32::from_rgb(160, 73, 21)
                 }
             }
+            _ if kind==Token::Call=>if dark{rgb(125,187,255)}else{rgb(22,91,161)},
             _ => ui.visuals().text_color(),
         };
-        job.append(
-            word,
-            0.,
-            egui::TextFormat::simple(egui::FontId::monospace(size), color),
-        );
+        if color!=previous{
+            if offset>start{
+                job.append(&text.as_str()[start..offset],0.,egui::TextFormat::simple(egui::FontId::monospace(size),previous));
+            }
+            start=offset;
+            previous=color;
+        }
+        offset+=word.len();
+        remaining=&remaining[word.len()..];
+    }
+    if start<offset{
+        job.append(&text.as_str()[start..offset],0.,egui::TextFormat::simple(egui::FontId::monospace(size),previous));
     }
     job.wrap.max_width = width;
     ui.fonts_mut(|f| f.layout_job(job))
@@ -1957,10 +2042,14 @@ fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lila
                         });
                     });
                 }
+                ui.horizontal_top(|ui|{
+                if card.role!=0 {ui.add_space(28.);}
+                ui.vertical(|ui|{
+                ui.set_width(ui.available_width());
                 for (part, block) in card.blocks.iter().enumerate() {
                     if !block.code {
                         ui.add(
-                            egui::Label::new(egui::RichText::new(block.body.trim()).size(14.))
+                            egui::Label::new(egui::RichText::new(block.body.trim()).size(15.))
                                 .wrap()
                                 .selectable(true),
                         );
@@ -2013,12 +2102,14 @@ fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lila
                                     .max_height(300.)
                                     .auto_shrink([false, true])
                                     .show(ui, |ui| {
-                                        let galley = highlight(ui, &block.body, f32::INFINITY);
+                                        let galley = highlight_sized(ui, &block.body, f32::INFINITY,15.,&block.language);
                                         ui.add(egui::Label::new(galley).selectable(true));
                                     });
                             });
                     });
                 }
+                });
+                });
             });
         ui.add_space(5.);
     }

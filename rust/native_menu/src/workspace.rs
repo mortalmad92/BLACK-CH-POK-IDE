@@ -468,7 +468,8 @@ impl Tab {
         egui::ScrollArea::both().id_salt(("native-editor", self.id)).show(ui, |ui| {
             ui.horizontal_top(|ui|{
                 ui.add_space(gutter);
-                let mut syntax=|ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32|super::highlight_sized(ui,text,width,prefs.size as f32);
+                let lang=self.buffer.path.extension().and_then(|v|v.to_str()).unwrap_or("");
+                let mut syntax=|ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32|super::highlight_sized(ui,text,width,prefs.size as f32,lang);
                 let edit=egui::TextEdit::multiline(&mut self.draft)
                     .code_editor().id(id).char_limit(MAX_FILE).desired_width(f32::INFINITY)
                     .desired_rows(26).layouter(&mut syntax);
