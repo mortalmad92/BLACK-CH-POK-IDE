@@ -291,12 +291,17 @@ impl Client{
         self.knowledge_profile=Some(profile.to_owned());self
     }
     pub fn save_knowledge_score(&self,profile:&std::path::Path,score:crate::native_migration_knowledge::KnowledgeScore)->std::io::Result<()>{
-        use crate::native_migration_knowledge::{save_score,KnowledgeIdentity};
-        save_score(profile,&KnowledgeIdentity::local(self.port,&self.model,self.window),score)
+        use crate::native_migration_knowledge::save_score;
+        save_score(profile,&self.knowledge_identity(),score)
     }
     fn knowledge_score(&self)->Option<crate::native_migration_knowledge::KnowledgeScore>{
-        use crate::native_migration_knowledge::{load_score,KnowledgeIdentity};
-        self.knowledge_profile.as_ref().and_then(|p|load_score(p,&KnowledgeIdentity::local(self.port,&self.model,self.window)).ok().flatten())
+        use crate::native_migration_knowledge::load_score;
+        self.knowledge_profile.as_ref().and_then(|p|load_score(p,&self.knowledge_identity()).ok().flatten())
+    }
+    fn knowledge_identity(&self)->crate::native_migration_knowledge::KnowledgeIdentity{
+        use crate::native_migration_knowledge::KnowledgeIdentity;
+        if self.embedded.is_some(){KnowledgeIdentity::embedded(&self.model,self.window)}
+        else{KnowledgeIdentity::local(self.port,&self.model,self.window)}
     }
     fn focused_migration_advice(&self,source:&str,codes:&[String])->Option<&'static str>{
         crate::native_migration_knowledge::focused_advice(source,codes,self.knowledge_score())
@@ -634,7 +639,7 @@ impl Client{
             let base=correction(&user);
             let rich=if corrective{None}else{reference.as_deref()};
             let ids=self.prepare_with_reference(&system,&base,rich.map(|s|(system.as_str(),s)),requested,stop)?;
-            let grammar=if corrective&&qwen14_instruct_q4(&self.model)&&
+            let grammar=if corrective&&self.embedded.is_none()&&qwen14_instruct_q4(&self.model)&&
                 std::env::var("BLACKCHPOK_MIGRATION_POINT_GRAMMAR").as_deref()==Ok("1"){
                 Some(POINT_EDIT_GRAMMAR)
             }else{None};

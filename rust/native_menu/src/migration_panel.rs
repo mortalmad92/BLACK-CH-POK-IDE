@@ -26,11 +26,11 @@ fn positive<T:std::str::FromStr+PartialOrd+Default>(s:&str)->io::Result<T>{
     s.parse::<T>().ok().filter(|n|*n>T::default()).ok_or_else(||invalid("Positive numeric value required"))
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Mode{Inventory,ModulePlan,Local,Compile,Repair,Pipeline,Continuous,Probe,Watch,Knowledge,Public,PublicWatch,PublicCompile,PublicRepair,LiveTest}
+enum Mode{Inventory,ModulePlan,Local,Compile,Repair,Pipeline,Continuous,EmbeddedContinuous,Probe,Watch,Knowledge,Public,PublicWatch,PublicCompile,PublicRepair,LiveTest}
 impl Mode{
     fn flag(self)->&'static str{match self{Self::Inventory=>"--inventory",Self::ModulePlan=>"--migration-module-plan",Self::Local=>"--local-pass",
-        Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Pipeline=>"--pipeline-pass",Self::Continuous=>"--pipeline-watch",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool",Self::Knowledge=>"--knowledge-once",Self::Public=>"--public-pass",Self::PublicWatch=>"--public-watch",Self::PublicCompile=>"--public-compile",Self::PublicRepair=>"--public-local-repair",Self::LiveTest=>"--migration-live-test"}}
-    fn inference(self)->bool{matches!(self,Self::Local|Self::Repair|Self::Pipeline|Self::Continuous|Self::PublicRepair|Self::LiveTest)}
+        Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Pipeline=>"--pipeline-pass",Self::Continuous=>"--pipeline-watch",Self::EmbeddedContinuous=>"--pipeline-native-watch",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool",Self::Knowledge=>"--knowledge-once",Self::Public=>"--public-pass",Self::PublicWatch=>"--public-watch",Self::PublicCompile=>"--public-compile",Self::PublicRepair=>"--public-local-repair",Self::LiveTest=>"--migration-live-test"}}
+    fn inference(self)->bool{matches!(self,Self::Local|Self::Repair|Self::Pipeline|Self::Continuous|Self::EmbeddedContinuous|Self::PublicRepair|Self::LiveTest)}
     fn discovery(self)->bool{matches!(self,Self::Probe|Self::Watch|Self::Knowledge|Self::Public|Self::PublicWatch)}
     fn marker(self)->Option<&'static str>{if self.discovery(){Some("STOP-DISCOVERY")}else if matches!(self,Self::Inventory|Self::ModulePlan){None}else{Some("STOP-MIGRATION")}}
     fn title(self,uk:bool)->&'static str{match (self,uk){
@@ -41,6 +41,7 @@ impl Mode{
         (Self::Repair,false)=>"Repair attempt",(Self::Repair,true)=>"Виправлення",
         (Self::Pipeline,false)=>"Migration pipeline",(Self::Pipeline,true)=>"Конвеєр міграції",
         (Self::Continuous,false)=>"Autonomous Migration 24/7",(Self::Continuous,true)=>"Автономне перенесення 24/7",
+        (Self::EmbeddedContinuous,false)=>"Direct native migration 24/7",(Self::EmbeddedContinuous,true)=>"Пряме нативне перенесення 24/7",
         (Self::Probe,false)=>"Discovery once",(Self::Probe,true)=>"Перевірити Discovery",
         (Self::Watch,false)=>"Discovery continuous",(Self::Watch,true)=>"Безперервний Discovery",
         (Self::Knowledge,false)=>"Knowledge exercise",(Self::Knowledge,true)=>"Перевірка знань ШІ",
@@ -53,14 +54,14 @@ impl Mode{
 }
 fn binary_name()->&'static str{if cfg!(windows){"blackchpok-migration.exe"}else{"blackchpok-migration"}}
 struct Config{exe:String,profile:String,revision:String,port:String,model:String,tokens:String,attempt:String,
-    curl:String,routes:String,refresh:String,approved:bool,online_knowledge:bool,cloud_with_continuous:bool,session:Option<super::local_chat::RuntimeSession>}
+    native_model:String,curl:String,routes:String,refresh:String,approved:bool,online_knowledge:bool,cloud_with_continuous:bool,session:Option<super::local_chat::RuntimeSession>}
 impl Config{
     fn new(root:&Path)->Self{
         let exe=env("BLACKCHPOK_MIGRATION_BINARY");
         Self{exe:if exe.is_empty(){root.join("target/release").join(binary_name()).to_string_lossy().into_owned()}else{exe},
             profile:env("BLACKCHPOK_MIGRATION_PROFILE"),revision:env("BLACKCHPOK_MIGRATION_REVISION"),
             port:"8080".into(),model:env("BLACKCHPOK_MIGRATION_MODEL"),tokens:"4096".into(),attempt:"1".into(),
-            curl:env("BLACKCHPOK_MIGRATION_CURL"),routes:env("BLACKCHPOK_MIGRATION_ROUTES"),
+            native_model:env("BLACKCHPOK_NATIVE_MODEL"),curl:env("BLACKCHPOK_MIGRATION_CURL"),routes:env("BLACKCHPOK_MIGRATION_ROUTES"),
             refresh:env("BLACKCHPOK_MIGRATION_REFRESH_SECONDS"),approved:false,
             online_knowledge:env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")=="1",cloud_with_continuous:env("BLACKCHPOK_MIGRATION_CLOUD_24_7")=="1",session:None}
     }
@@ -96,7 +97,15 @@ impl Config{
             if !revision(&self.revision){return Err(invalid("Full pinned Git SHA required"));}
             args.extend([root.clone().into_os_string(),self.revision.clone().into()]);
             if let Some(p)=&marker{args.push(p.parent().unwrap().as_os_str().to_owned());}
-            if matches!(mode,Mode::Local|Mode::Repair|Mode::Pipeline|Mode::Continuous|Mode::PublicRepair|Mode::LiveTest){
+            if mode==Mode::EmbeddedContinuous{
+                if self.session.is_some(){return Err(invalid("Unload the compatibility model before direct native migration"));}
+                if env("BLACKCHPOK_NATIVE_ABI_APPROVED")!="1"||env("BLACKCHPOK_NATIVE_BRIDGE_SHA256").len()!=64||executable(&env("BLACKCHPOK_NATIVE_BRIDGE")).is_err(){
+                    return Err(invalid("Matching reviewed native ABI adapter required; no HTTP fallback"));
+                }
+                let model=executable(&self.native_model)?;
+                if !model.extension().is_some_and(|v|v.eq_ignore_ascii_case("gguf")){return Err(invalid("Select an absolute GGUF model path"));}
+                args.extend([OsString::from("native://blackchpok"),model.into_os_string(),positive::<u32>(&self.tokens)?.to_string().into()]);
+            }else if matches!(mode,Mode::Local|Mode::Repair|Mode::Pipeline|Mode::Continuous|Mode::PublicRepair|Mode::LiveTest){
                 let port=positive::<u16>(&self.port)?;let tokens=positive::<u32>(&self.tokens)?;
                 if self.model.trim().is_empty()||self.model.len()>4096||self.model.chars().any(char::is_control){return Err(invalid("Exact model ID required"));}
                 args.extend([port.to_string().into(),self.model.clone().into(),tokens.to_string().into()]);
@@ -106,14 +115,14 @@ impl Config{
                 if refresh.checked_mul(1000).is_none(){return Err(invalid("Refresh interval overflow"));}
                 args.extend([executable(&self.curl)?.into_os_string(),executable(&self.routes)?.into_os_string(),refresh.to_string().into()]);
             }
-            if matches!(mode,Mode::Repair|Mode::Pipeline|Mode::Continuous){args.push(positive::<u64>(&self.attempt)?.to_string().into());}
+            if matches!(mode,Mode::Repair|Mode::Pipeline|Mode::Continuous|Mode::EmbeddedContinuous){args.push(positive::<u64>(&self.attempt)?.to_string().into());}
         }
-        let knowledge_curl=if self.online_knowledge&&matches!(mode,Mode::Local|Mode::Repair|Mode::Pipeline|Mode::Continuous|Mode::Public|Mode::PublicWatch|Mode::PublicRepair|Mode::Knowledge|Mode::LiveTest){
+        let knowledge_curl=if self.online_knowledge&&matches!(mode,Mode::Local|Mode::Repair|Mode::Pipeline|Mode::Continuous|Mode::EmbeddedContinuous|Mode::Public|Mode::PublicWatch|Mode::PublicRepair|Mode::Knowledge|Mode::LiveTest){
             // Optional reference retrieval must never block independent
             // local migration when the network helper is absent.
-            if mode==Mode::Continuous{executable(&self.curl).ok()}else{Some(executable(&self.curl)?)}
+            if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous){executable(&self.curl).ok()}else{Some(executable(&self.curl)?)}
         }else{None};
-        let local_key=if mode.inference(){
+        let local_key=if mode.inference()&&mode!=Mode::EmbeddedContinuous{
             match &self.session{
                 Some(s) if self.port==s.port.to_string()&&self.model==s.model=>Some(s.key.clone()),
                 Some(_)=>return Err(invalid("Use the exact active IDE model session; unload it before choosing an external server")),
@@ -305,6 +314,7 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
     let worker=thread::Builder::new().name("native-migration-ui".into()).spawn(move||{
         let run=||->io::Result<bool>{
             let mut cmd=Command::new(&plan.exe);
+            if plan.mode==Mode::EmbeddedContinuous{cmd.env_remove("CHPOK_LOCAL_API_KEY");}
             if let Some(key)=&plan.local_key{cmd.env("CHPOK_LOCAL_API_KEY",key);}
             // Explicit UI choice overrides inherited online settings.
             if let Some(curl)=&plan.knowledge_curl{
@@ -362,12 +372,12 @@ impl Panel{
             Ok(j)=>{
                 if mode.discovery(){self.discovery=Some(j);}else{self.local=Some(j);}
                 self.message.clear();
-                if mode==Mode::Continuous&&self.config.online_knowledge&&executable(&self.config.curl).is_err(){
+                if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous)&&self.config.online_knowledge&&executable(&self.config.curl).is_err(){
                     self.message="Local running with bundled knowledge; optional online helper unavailable.".into();
                 }
                 // Local generation starts first and remains independent of
                 // optional cloud configuration or provider failures.
-                if mode==Mode::Continuous&&self.config.cloud_with_continuous&&!self.lane_running(Mode::PublicWatch){
+                if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous)&&self.config.cloud_with_continuous&&!self.lane_running(Mode::PublicWatch){
                     match self.config.plan(root,Mode::PublicWatch).and_then(|p|launch(p,ctx)){
                         Ok(j)=>self.discovery=Some(j),
                         Err(e)=>self.message=format!("Local running; cloud lane unavailable: {e}"),
@@ -377,7 +387,7 @@ impl Panel{
             Err(e)=>self.message=e.to_string(),
         }
     }
-    pub fn draw(&mut self,ctx:&egui::Context,uk:bool,root:&Path,allow_start:bool){
+    pub fn draw(&mut self,ctx:&egui::Context,uk:bool,root:&Path,allow_start:bool,model_loaded:bool){
         if !self.open{return;}
         let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
         let mut open=self.open;let running=self.running();let mut start=None;
@@ -394,7 +404,8 @@ impl Panel{
                             (tr("Existing private profile","Наявний приватний профіль"),&mut self.config.profile),
                             (tr("Pinned commit SHA","Зафіксований SHA"),&mut self.config.revision),
                             (tr("Loopback port","Локальний порт"),&mut self.config.port),
-                            (tr("Exact model ID","Точний ID моделі"),&mut self.config.model),
+                            (tr("Exact model ID (HTTP compatibility)","Точний ID моделі (HTTP-сумісність)"),&mut self.config.model),
+                            (tr("Direct native GGUF (absolute path)","Прямий нативний GGUF (абсолютний шлях)"),&mut self.config.native_model),
                             (tr("Output tokens","Токени відповіді"),&mut self.config.tokens),
                             (tr("Repair attempt","Спроба ремонту"),&mut self.config.attempt),
                             (tr("Trusted curl","Довірений curl"),&mut self.config.curl),
@@ -415,10 +426,11 @@ impl Panel{
                 }
             });
             ui.horizontal_wrapped(|ui|{
-                for mode in [Mode::Inventory,Mode::ModulePlan,Mode::Pipeline,Mode::Continuous,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge,Mode::Public,Mode::PublicWatch,Mode::PublicCompile,Mode::PublicRepair,Mode::LiveTest]{
-                    if ui.add_enabled(allow_start&&self.config.approved&&self.can_start(mode),egui::Button::new(mode.title(uk))).clicked(){start=Some(mode);}
+                for mode in [Mode::Inventory,Mode::ModulePlan,Mode::Pipeline,Mode::EmbeddedContinuous,Mode::Continuous,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge,Mode::Public,Mode::PublicWatch,Mode::PublicCompile,Mode::PublicRepair,Mode::LiveTest]{
+                    if ui.add_enabled(allow_start&&self.config.approved&&self.can_start(mode)&&(mode!=Mode::EmbeddedContinuous||!model_loaded),egui::Button::new(mode.title(uk))).clicked(){start=Some(mode);}
                 }
             });
+            ui.small(tr("Direct native mode is experimental and needs the matching approved ABI adapter. No server or automatic fallback.","Прямий нативний режим експериментальний і потребує відповідного схваленого ABI-адаптера. Без сервера й автоматичного відкату на HTTP."));
             for job in [&self.local,&self.discovery].into_iter().flatten(){
                 ui.separator();let s=lock(&job.state);let running=job.running();
                 ui.horizontal_wrapped(|ui|{

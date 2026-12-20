@@ -132,7 +132,7 @@ impl Engine{
         let context=std::env::var("BLACKCHPOK_NATIVE_CONTEXT").unwrap_or_else(|_|"32768".into()).parse::<u32>().map_err(|_|Error::InvalidConfig)?;
         let layers=std::env::var("BLACKCHPOK_NATIVE_GPU_LAYERS").unwrap_or_else(|_|"0".into()).parse::<i32>().map_err(|_|Error::InvalidConfig)?;
         if !(512..=131072).contains(&context)||!(-1..=65536).contains(&layers)||
-            !report.metadata.context_length.is_some_and(|n|u64::from(context)<=n){return Err(Error::InvalidConfig);}
+            !report.metadata.context_length.is_some_and(|n|context<=n){return Err(Error::InvalidConfig);}
         let folder=bridge.parent().ok_or(Error::InvalidConfig)?;
         let lease=WriterLease::acquire_named(folder,"native-inference.writer").map_err(|_|Error::InvalidConfig)?;
         let before=stamp(&model)?;
@@ -193,8 +193,9 @@ impl Engine{
             checked(stop)
         };
         for (i,chunk) in ids.chunks(512).enumerate(){decode(chunk,i*512,(i+1)*512>=ids.len())?;}
-        let sampler=Sampler{api:&s.api,handle:unsafe{(s.api.sampler)()}};
-        if sampler.handle.is_null(){std::mem::forget(sampler);return Err(Error::Unavailable);}
+        let handle=unsafe{(s.api.sampler)()};
+        if handle.is_null(){return Err(Error::Unavailable);}
+        let sampler=Sampler{api:&s.api,handle};
         let mut bytes=Vec::new();let mut emitted=0usize;
         for generated in 0..max{
             checked(stop)?;

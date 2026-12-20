@@ -296,6 +296,7 @@ impl KnowledgeIdentity{
     pub fn local(port:u16,model:&str,window:u32)->Self{
         Self::new("local-loopback",&format!("{port}:{window}"),model)
     }
+    pub fn embedded(model:&str,window:u32)->Self{Self::new("native-embedded",&format!("native://blackchpok:{window}"),model)}
     pub fn cloud(endpoint:&str,model:&str)->Self{Self::new("cloud",endpoint,model)}
     fn new(lane:&str,route:&str,model:&str)->Self{
         let raw=format!("{QUALITY_VERSION}\n{lane}\n{}:{route}\n{}:{model}",route.len(),model.len());

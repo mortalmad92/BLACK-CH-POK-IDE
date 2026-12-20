@@ -2385,7 +2385,7 @@ impl NativeApp {
             if let Some(p)=cards_result{self.panel_widths[3]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
         }
         let model_idle=!self.local.active()||(self.local.ready&&self.local.waiting.is_none()&&!self.local.stopping());
-        self.migration.draw(ctx, uk, &self.workspace.root, self.discard.is_none()&&!self.local.benchmarking&&model_idle);
+        self.migration.draw(ctx, uk, &self.workspace.root, self.discard.is_none()&&!self.local.benchmarking&&model_idle,self.local.active());
         self.local.reserve_migration(self.migration.reserves_model());
         self.chain.draw(ctx,uk,!self.smoke&&self.discard.is_none());
         super::snippet_window(ctx,&mut self.code,ctx.style().visuals.text_color());
