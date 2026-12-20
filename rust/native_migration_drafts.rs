@@ -523,14 +523,14 @@ mod tests{
         let image=format!("sha256:{}","a".repeat(64));
         let completion=|text:&str|Completion{text:text.into(),prompt_tokens:20,generated_tokens:10,output_budget:100};
         s.begin(0).unwrap();s.finish(0,&completion(original)).unwrap();
-        let failed=Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,codes:vec!["E0308".into()]};
+        let failed=Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,codes:vec!["E0308".into()],locations:vec![]};
         s.save_compile_receipt(0,&failed).unwrap();
         assert_eq!(s.compile_receipt(0,&image).unwrap(),Some(failed));
         s.begin_repair(0,&image,1).unwrap();
         s.save_repair_draft(0,&image,1,&completion(fixed)).unwrap();
         assert_eq!(s.repair_status(0,&image,1).unwrap(),Status::ReviewRequired);
         assert_eq!(s.recoverable_repair(0,&image,1).unwrap().as_deref(),Some(fixed));
-        let checked=Receipt{sha256:sha256(fixed.as_bytes()),image:image.clone(),state:State::Compiled,codes:vec![]};
+        let checked=Receipt{sha256:sha256(fixed.as_bytes()),image:image.clone(),state:State::Compiled,codes:vec![],locations:vec![]};
         s.finish_repair(0,&image,1,&checked).unwrap();
         assert_eq!(s.repair_status(0,&image,1).unwrap(),Status::VerifiedDraft);
         assert_eq!(s.repair_receipt(0,&image,1).unwrap(),checked);
@@ -570,7 +570,7 @@ mod tests{
         let image=format!("sha256:{}","a".repeat(64));
         let c=|text:&str|Completion{text:text.into(),prompt_tokens:20,generated_tokens:10,output_budget:100};
         s.begin(0).unwrap();s.finish(0,&c(original)).unwrap();
-        s.save_compile_receipt(0,&Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,codes:vec!["E0308".into()]}).unwrap();
+        s.save_compile_receipt(0,&Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,codes:vec!["E0308".into()],locations:vec![]}).unwrap();
         s.begin_repair(0,&image,1).unwrap();
         let (_,draft,_)=s.repair_paths(0,&image,1).unwrap();
         fs::write(draft,b"fn f()->i32 { 1 }").unwrap();

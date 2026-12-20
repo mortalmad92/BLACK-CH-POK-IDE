@@ -46,6 +46,16 @@ pub fn local_advice(source:&str,codes:&[String])->String{
     for (_,_,card) in ranked.into_iter().take(4){out.push('\n');out.push_str(card.text);}
     out
 }
+/// Curated map of actual existing native interfaces, local migration only.
+    /// These are integration hints, not available dependencies in the isolated
+    /// stand-alone metadata compiler. Do not fabricate a replacement API.
+pub fn local_project_advice(source:&str)->&'static str{
+    if source.contains("def publish_staged(")&&source.contains("def sync_directory("){
+        "Existing Rust project interfaces: rust/native_durable.rs has crate::native_durable::sync_directory(&Path) -> io::Result<()> and publish_replace(&Path, &Path) -> io::Result<()> for trusted same-directory replacement; it does not expose a no-replace publish_staged equivalent. publish_existing_edit is for existing workspace edits, not a general substitute. Preserve replace=false collision and hard-link semantics, parent resolution, and Windows error mapping. The isolated metadata compiler does not link project modules or permit unsafe code. Do not invent imports, simulate success, or remove durability; flag unresolved integration needs for review."
+    }else if crate::native_migration_contract::hint(source)!=""{
+        "Existing Rust project interface: rust/context_policy.rs exposes RetentionMode, Retention, TaskFacts, select_retention and retention. Reuse reviewed behavior in integration; stand-alone metadata verification cannot link this crate. Preserve the actual Python behavior and normalized probe contract, not a separate test-only shim."
+    }else{""}
+}
 pub fn handbook()->String{
     let mut out=format!("Migration knowledge {VERSION}\n{CORE}\n");
     for c in CARDS{out.push_str(c.id);out.push_str(": ");out.push_str(c.text);out.push('\n');}
@@ -70,6 +80,20 @@ mod tests{
         assert!(a.find("Ownership:").unwrap()<a.find("Numbers:").unwrap());
         assert!(local_advice("",&[]).len()<1000);
         assert_eq!(CARDS.len(),12);
+    }
+    #[test]
+    fn actual_native_interface_hints_are_local_and_scope_specific(){
+        let durable=include_str!("../blackchpok_ide/durable_io.py");
+        let existing=include_str!("native_durable.rs");
+        let advice=local_project_advice(durable);
+        assert!(advice.contains("publish_replace")&&advice.contains("replace=false"));
+        assert!(existing.contains("fn sync_directory(")&&existing.contains("fn publish_replace("));
+        assert!(!existing.contains("fn publish_staged("));
+        let context=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
+        assert!(local_project_advice(&context).contains("select_retention"));
+        assert!(local_project_advice("import os").is_empty());
+        assert!(!local_advice(durable,&[]).contains("crate::native_durable"));
+        assert!(!cloud_advice().contains("crate::native_durable"));
     }
     #[test]
     fn cloud_material_is_fixed_and_handbook_has_all_cards(){

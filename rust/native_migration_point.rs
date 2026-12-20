@@ -7,8 +7,9 @@ const LIMIT:usize=65536;
 pub fn prompt(source:&str,draft:&str,receipt:&Receipt)->Option<String>{
     if source.trim().is_empty()||source.contains('\0')||draft.len()>LIMIT||receipt.state!=State::Failed||
         Receipt::decode(receipt.encode().as_bytes(),draft,&receipt.image).is_err(){return None;}
-    Some(format!("Repair only the compiler-failed Rust candidate, preserving Python behavior and unrelated bytes. Return one JSON object only: {{\"base_sha256\":\"{}\",\"edits\":[{{\"old\":\"unique exact nonempty Rust text\",\"new\":\"replacement text\"}}]}}. Use the smallest unique preimages. Edits must be disjoint and refer to the original draft. Never replace the entire file, remove functionality or execute tools. Python source data: {}\nRust draft data: {}\nVerified compiler codes: {:?}",
-        receipt.sha256,quote(source),quote(draft),receipt.codes))
+    let locations=receipt.locations.iter().map(|loc|format!("{} line {} column {}",loc.code,loc.line,loc.column)).collect::<Vec<_>>().join("; ");
+    Some(format!("Repair only the compiler-failed Rust candidate, preserving Python behavior and unrelated bytes. Return one JSON object only: {{\"base_sha256\":\"{}\",\"edits\":[{{\"old\":\"unique exact nonempty Rust text\",\"new\":\"replacement text\"}}]}}. Use the smallest unique preimages. Edits must be disjoint and refer to the original draft. Never replace the entire file, remove functionality or execute tools. Python source data: {}\nRust draft data: {}\nVerified compiler codes: {:?}\nGuardian primary locations (1-based, hints only): {}",
+        receipt.sha256,quote(source),quote(draft),receipt.codes,locations))
 }
 pub fn apply(draft:&str,receipt:&Receipt,response:&str)->Option<String>{
     if draft.len()>LIMIT||response.len()>LIMIT||receipt.state!=State::Failed||
@@ -45,8 +46,20 @@ pub fn apply(draft:&str,receipt:&Receipt,response:&str)->Option<String>{
 mod tests{
     use super::*;
     use crate::native_migration_compiler::sha256;
-    fn failed(s:&str)->Receipt{Receipt{sha256:sha256(s.as_bytes()),image:format!("sha256:{}","a".repeat(64)),state:State::Failed,codes:vec!["E0308".into()]}}
+    fn failed(s:&str)->Receipt{Receipt{sha256:sha256(s.as_bytes()),image:format!("sha256:{}","a".repeat(64)),state:State::Failed,codes:vec!["E0308".into()],locations:vec![]}}
     fn patch(r:&Receipt,edits:&str)->String{format!(r#"{{"base_sha256":"{}","edits":{edits}}}"#,r.sha256)}
+    #[test]
+    fn verified_locations_reach_local_prompt_but_cannot_authorize_edits(){
+        use crate::native_migration_compiler::Location;
+        let draft="fn f()->i32 { false }";
+        let mut r=failed(draft);
+        r.locations.push(Location{code:"E0308".into(),line:1,column:15});
+        let p=prompt("def f(): return 1",draft,&r).unwrap();
+        assert!(p.contains("E0308 line 1 column 15"));
+        assert!(prompt("def f(): return 1","changed",&r).is_none());
+        r.locations[0].line=0;
+        assert!(prompt("def f(): return 1",draft,&r).is_none());
+    }
     #[test]
     fn preserves_unrelated_bytes_and_rejects_stale_ambiguous_or_overlapping_edits(){
         let s="// ї\r\nfn f()->i32 { false }\r\nfn g()->i32 { true }\r\n";

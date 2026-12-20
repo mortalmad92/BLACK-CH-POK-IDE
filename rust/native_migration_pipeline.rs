@@ -356,7 +356,7 @@ mod tests{
         fn check(&mut self,s:&str)->Result<Receipt,CompilerError>{
             self.calls+=1;let ok=s.contains("{ 1 }");
             Ok(Receipt{sha256:sha256(s.as_bytes()),image:self.image.clone(),
-                state:if ok{State::Compiled}else{State::Failed},codes:if ok{vec![]}else{vec!["E0308".into()]}})
+                state:if ok{State::Compiled}else{State::Failed},codes:if ok{vec![]}else{vec!["E0308".into()]},locations:vec![]})
         }
     }
     fn sources()->Vec<Source>{vec![Source{path:"a.py".into(),blob:"a".repeat(40)}]}
@@ -396,7 +396,7 @@ mod tests{
             fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{
                 self.calls+=1;
                 if self.calls==1{return Err(CompilerError::CandidateIncomplete);}
-                Ok(Receipt{sha256:sha256(source.as_bytes()),image:self.image.clone(),state:State::Compiled,codes:vec![]})
+                Ok(Receipt{sha256:sha256(source.as_bytes()),image:self.image.clone(),state:State::Compiled,codes:vec![],locations:vec![]})
             }
         }
         let p=Temp::new();
