@@ -16,9 +16,16 @@ pub struct SourceRoute{
     pub source:Source,pub modules:Vec<String>,pub functions:Vec<FunctionRoute>,
     pub stale_functions:usize,
 }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct MapEntry{
+    pub source_path:String,pub source_blob:String,pub primary_module:String,
+    pub submodule:String,pub candidate_capabilities:Vec<String>,
+    pub secondary_modules:Vec<String>,pub disposition:String,
+}
 pub struct Plan{
     hints:BTreeMap<String,Vec<String>>,
     reviewed:BTreeMap<String,Vec<FunctionRoute>>,
+    source_map:BTreeMap<String,MapEntry>,
 }
 fn invalid()->&'static str{"Invalid modular migration plan"}
 fn field<'a>(j:&'a Json,k:&str)->Result<&'a str,&'static str>{
@@ -92,14 +99,61 @@ impl Plan{
             reviewed.entry(route.source_path.clone()).or_default().push(route);
         }
         for v in reviewed.values_mut(){v.sort_by_key(|r|(r.start_line,r.end_line));}
-        Ok(Self{hints,reviewed})
+        let map=doc.field("source_migration_map").ok_or_else(invalid)?;
+        if field(map,"kind")?!="complete_file_inventory_candidate_decomposition"||!oid(field(map,"baseline_commit")?){return Err(invalid());}
+        let mut groups=BTreeMap::new();
+        for g in list(map,"submodules")?{
+            let id=field(g,"id")?;let module=field(g,"module")?;
+            let prefix=format!("{module}.");
+            if !ids.contains_key(module)||!id.strip_prefix(&prefix).is_some_and(ident){return Err(invalid());}
+            let cs=list(g,"capability_ids")?.iter().map(|x|x.text().filter(|c|caps.get(*c).is_some_and(|m|m==module)).map(str::to_owned).ok_or_else(invalid)).collect::<Result<Vec<_>,_>>()?;
+            if cs.is_empty()||cs.iter().collect::<BTreeSet<_>>().len()!=cs.len(){return Err(invalid());}
+            let role=field(g,"disposition")?;
+            if !matches!(role,"product_reference"|"composition_reference"|"compatibility_reference"|"development_reference")
+                ||groups.insert(id.to_owned(),(module.to_owned(),cs,role.to_owned())).is_some(){return Err(invalid());}
+        }
+        let mut source_map=BTreeMap::new();
+        for row in list(map,"sources")?{
+            let primary=field(row,"primary_module")?;let sub=field(row,"submodule")?;
+            let (owner,cs,role)=groups.get(sub).ok_or_else(invalid)?;
+            let path=field(row,"source_path")?;let blob=field(row,"source_blob")?;
+            let candidates=list(row,"candidate_capabilities")?.iter().map(|x|x.text().map(str::to_owned).ok_or_else(invalid)).collect::<Result<Vec<_>,_>>()?;
+            let secondary=list(row,"secondary_modules")?.iter().map(|x|x.text().filter(|m|*m!=primary&&ids.contains_key(*m)).map(str::to_owned).ok_or_else(invalid)).collect::<Result<Vec<_>,_>>()?;
+            if !path_ok(path,".py")||!oid(blob)||owner!=primary||cs!=&candidates||role!=field(row,"disposition")?
+                ||secondary.iter().collect::<BTreeSet<_>>().len()!=secondary.len()
+                ||field(row,"analysis_level")?!="file_route_candidate"||field(row,"function_review")?!="required"{return Err(invalid());}
+            let entry=MapEntry{source_path:path.to_owned(),source_blob:blob.to_owned(),primary_module:primary.to_owned(),submodule:sub.to_owned(),
+                candidate_capabilities:candidates,secondary_modules:secondary,disposition:role.clone()};
+            if source_map.insert(path.to_owned(),entry).is_some(){return Err(invalid());}
+        }
+        if source_map.is_empty()||source_map.len()!=number(map,"inventory_count")? as usize{return Err(invalid());}
+        Ok(Self{hints,reviewed,source_map})
     }
+    pub fn mapped_source(&self,source:&Source)->Option<&MapEntry>{
+        self.source_map.get(&source.path).filter(|m|m.source_blob==source.blob)
+    }
+    pub fn has_map_path(&self,path:&str)->bool{self.source_map.contains_key(path)}
+    pub fn mapped_count(&self)->usize{self.source_map.len()}
     pub fn route(&self,source:&Source)->SourceRoute{
         let rows=self.reviewed.get(&source.path).map(Vec::as_slice).unwrap_or(&[]);
         let functions=rows.iter().filter(|f|f.source_blob==source.blob).cloned().collect::<Vec<_>>();
         SourceRoute{source:source.clone(),modules:self.hints.get(&source.path).cloned().unwrap_or_default(),
             stale_functions:rows.len()-functions.len(),functions}
     }
+}
+/// Public planning metadata only; source-only matching requires a unique
+/// exact Git blob. This cannot authorize generation or source export.
+pub(crate) fn model_route_hint(source:&str,path:Option<&str>)->String{
+    if source.len()>1024*1024{return String::new();}
+    static PLAN:std::sync::OnceLock<Result<Plan,&'static str>>=std::sync::OnceLock::new();
+    let Ok(plan)=PLAN.get_or_init(||Plan::parse(include_bytes!("../docs/NATIVE_MODULE_PLAN.json")))else{return String::new();};
+    let blob=crate::native_public_migration::git_blob(source.as_bytes());
+    let row=if let Some(path)=path{plan.source_map.get(path).filter(|r|r.source_blob==blob)}
+        else{let mut matches=plan.source_map.values().filter(|r|r.source_blob==blob);
+            let first=matches.next();if matches.next().is_some(){None}else{first}};
+    let Some(row)=row else{return String::new();};
+    format!("Target planning hint: {} ({}). Review {}; reuse existing shared behavior. Standalone candidate only; integration and function boundaries require review.",
+        row.submodule,row.disposition,row.candidate_capabilities.join(", "))
 }
 #[cfg(test)]
 mod tests{
@@ -119,6 +173,18 @@ mod tests{
         assert!(unknown.modules.is_empty()&&unknown.functions.is_empty());
         let cross=p.route(&Source{path:"blackchpok_ide/hardware.py".into(),blob:"a".repeat(40)});
         assert_eq!(cross.modules,vec!["M01","M06"]);assert!(cross.functions.is_empty());
+    }
+    #[test]
+    fn full_inventory_map_requires_exact_blob(){
+        let p=Plan::parse(PLAN).unwrap();assert_eq!(p.mapped_count(),367);
+        let source=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
+        let s=Source{path:"blackchpok_ide/context_policy.py".into(),blob:crate::native_public_migration::git_blob(source.as_bytes())};
+        assert_eq!(p.mapped_source(&s).unwrap().primary_module,"M11");
+        assert!(model_route_hint(&source,None).contains("M11.context_policy"));
+        assert!(model_route_hint(&source,Some("wrong.py")).is_empty());
+        assert!(model_route_hint(&(source+"# changed"),None).is_empty());
+        let stale=Source{blob:"0".repeat(40),..s};
+        assert!(p.has_map_path(&stale.path)&&p.mapped_source(&stale).is_none());
     }
     #[test]
     fn invalid_dependency_or_wrong_capability_owner_refused(){

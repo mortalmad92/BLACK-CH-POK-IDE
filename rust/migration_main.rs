@@ -1352,8 +1352,14 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
     let plan=Plan::parse(&raw).map_err(str::to_owned)?;
     let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",rev],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
     let (mut mapped,mut ambiguous,mut unmapped,mut reviewed,mut stale)=(0,0,0,0,0);
+    let (mut exact_map,mut stale_map,mut missing_map)=(0,0,0);
     for source in &sources{
         let row=plan.route(source);
+        if let Some(m)=plan.mapped_source(source){
+            exact_map+=1;
+            println!("MODULE_TARGET\t{}\t{}\t{}\t{}\t{}\t{}",source.path,m.primary_module,m.submodule,m.disposition,m.candidate_capabilities.join(","),m.secondary_modules.join(","));
+        }else if plan.has_map_path(&source.path){stale_map+=1;println!("MODULE_TARGET_STALE\t{}",source.path);}
+        else{missing_map+=1;println!("MODULE_TARGET_MISSING\t{}",source.path);}
         let status=match row.modules.len(){0=>{unmapped+=1;"UNASSIGNED"},1=>{mapped+=1;"FAMILY_HINT"},_=>{ambiguous+=1;"SPLIT_REVIEW"}};
         stale+=row.stale_functions;reviewed+=row.functions.len();
         println!("MODULE_SOURCE\t{}\t{}\t{}\t{}\tstale_functions={}",status,source.blob,source.path,row.modules.join(","),row.stale_functions);
@@ -1362,6 +1368,7 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
         }
     }
     println!("MODULE_PLAN_SUMMARY\trevision={rev}\tinventory={}\tfamily_hint={mapped}\tsplit_review={ambiguous}\tunassigned={unmapped}\treviewed_routes={reviewed}\tstale_routes={stale}\taccepted=0",sources.len());
+    println!("MODULE_MAP_SUMMARY\texact={exact_map}\tstale={stale_map}\tmissing={missing_map}\tmap_rows={}\taccepted=0",plan.mapped_count());
     Ok(())
 }
 

@@ -70,7 +70,7 @@ pub fn focused_advice(source:&str,codes:&[String],knowledge:Option<KnowledgeScor
     /// stand-alone metadata compiler. Do not fabricate a replacement API.
 pub fn local_project_advice(source:&str)->&'static str{
     if source.contains("def publish_staged(")&&source.contains("def sync_directory("){
-        "Existing Rust project interfaces: rust/native_durable.rs has crate::native_durable::sync_directory(&Path) -> io::Result<()> and publish_replace(&Path, &Path) -> io::Result<()> for trusted same-directory replacement; it does not expose a no-replace publish_staged equivalent. publish_existing_edit is for existing workspace edits, not a general substitute. Preserve replace=false collision and hard-link semantics, parent resolution, and Windows error mapping. The isolated metadata compiler does not link project modules or permit unsafe code. Do not invent imports, simulate success, or remove durability; flag unresolved integration needs for review."
+        "Existing Rust project interfaces: rust/native_durable.rs has crate::native_durable::sync_directory(&Path) -> io::Result<()> and publish_replace(&Path, &Path) -> io::Result<()> for trusted same-directory replacement; it now also exposes publish_staged(&Path, &Path, bool) -> io::Result<()> with resolved-parent validation and platform-specific no-replace behavior. publish_existing_edit is for existing workspace edits, not a general substitute. Preserve replace=false collision and hard-link semantics, parent resolution, and Windows error mapping. The isolated metadata compiler does not link project modules or permit unsafe code. Do not invent imports, simulate success, or remove durability; flag unresolved integration needs for review."
     }else if crate::native_migration_contract::hint(source)!=""{
         "Existing Rust project interface: rust/context_policy.rs exposes RetentionMode, Retention, TaskFacts, select_retention and retention. Reuse reviewed behavior in integration; stand-alone metadata verification cannot link this crate. Preserve the actual Python behavior and normalized probe contract, not a separate test-only shim."
     }else{""}
@@ -537,7 +537,7 @@ mod tests{
         let advice=local_project_advice(durable);
         assert!(advice.contains("publish_replace")&&advice.contains("replace=false"));
         assert!(existing.contains("fn sync_directory(")&&existing.contains("fn publish_replace("));
-        assert!(!existing.contains("fn publish_staged("));
+        assert!(existing.contains("fn publish_staged(")&&advice.contains("publish_staged(&Path"));
         let context=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
         assert!(local_project_advice(&context).contains("select_retention"));
         assert!(local_project_advice("import os").is_empty());
