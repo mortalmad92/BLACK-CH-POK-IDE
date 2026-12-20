@@ -25,9 +25,18 @@ fn request(curl:&Path,endpoint:&Endpoint,payload:Option<&str>)->Result<Vec<u8>,S
     // AI Horde has a different fixed anonymous protocol; this generic
     // diagnostic never impersonates its volunteer-specific admission.
     if endpoint.horde(){return Err("AI Horde requires its dedicated synthetic-only adapter".into());}
+    let url=if payload.is_some(){endpoint.completion_url()}else{endpoint.catalog_url()};
+    request_url(curl,endpoint,&url,payload,4*1024*1024,"25","application/json")
+}
+// Reuse the pinned HTTPS transport for fixed official reference GETs.
+// Only trusted internal callers construct URLs; no model-supplied addresses.
+fn request_url(curl:&Path,endpoint:&Endpoint,url:&str,payload:Option<&str>,limit:usize,timeout:&str,accept:&str)->Result<Vec<u8>,String>{
+    if !curl.is_absolute()||!curl.is_file(){return Err("Explicit trusted absolute curl executable required".into());}
+    if !url.starts_with(&format!("https://{}/",endpoint.host())){return Err("URL host mismatch".into());}
     let ip=pinned_v4(endpoint)?;
     let resolve=format!("{}:443:{ip}",endpoint.host());
-    let url=if payload.is_some(){endpoint.completion_url()}else{endpoint.catalog_url()};
+    let limit_arg=limit.to_string();
+    let accept_header=format!("Accept: {accept}");
     let mut cmd=Command::new(curl);
     cmd.env_clear();
     #[cfg(windows)]
@@ -35,8 +44,8 @@ fn request(curl:&Path,endpoint:&Endpoint,payload:Option<&str>)->Result<Vec<u8>,S
     // -q first: ignore curl config. No proxy, redirect, netrc, credentials,
     // arbitrary header or caller-supplied request body.
     cmd.args(["-q","--silent","--show-error","--noproxy","*","--proxy","","--proto","=https",
-        "--proto-redir","=https","--max-redirs","0","--connect-timeout","5","--max-time","25",
-        "--max-filesize","4194304","--resolve",&resolve,"--header","Accept: application/json",
+        "--proto-redir","=https","--max-redirs","0","--connect-timeout","5","--max-time",timeout,
+        "--max-filesize",&limit_arg,"--resolve",&resolve,"--header",&accept_header,
         "--write-out","\n%{http_code}\n%header{retry-after}"]);
     if payload.is_some(){cmd.args(["--request","POST","--header","Content-Type: application/json","--data-binary","@-"]);}
     let mut child=cmd.arg("--url").arg(url).stdin(if payload.is_some(){Stdio::piped()}else{Stdio::null()})
@@ -46,14 +55,16 @@ fn request(curl:&Path,endpoint:&Endpoint,payload:Option<&str>)->Result<Vec<u8>,S
         if let Err(e)=wrote{let _=child.kill();let _=child.wait();return Err(e.into());}
     }
     let mut raw=Vec::new();
-    let read=child.stdout.take().ok_or("curl output unavailable")?.take(4*1024*1024+257).read_to_end(&mut raw);
-    if read.is_err()||raw.len()>4*1024*1024+256{let _=child.kill();let _=child.wait();return Err("HTTP response exceeds bound".into());}
+    let read=child.stdout.take().ok_or("curl output unavailable")?.take(limit as u64+257).read_to_end(&mut raw);
+    if read.is_err()||raw.len()>limit+256{let _=child.kill();let _=child.wait();return Err("HTTP response exceeds bound".into());}
     let status=child.wait().map_err(|_|"curl failed")?;
     if !status.success(){
         // A curl timeout cannot establish that all models on the host failed.
         return Err(if status.code()==Some(28){"HTTPS request timeout"}else{"HTTPS transport failed"}.into());
     }
-    parse_http_output(raw)
+    let body=parse_http_output(raw)?;
+    if body.len()>limit{return Err("HTTP response exceeds bound".into());}
+    Ok(body)
 }
 
 // curl 7.84+ write-out header contract. Only an exact decimal delta-seconds
@@ -1222,8 +1233,75 @@ fn adaptive_kv(args:&[std::ffi::OsString])->Result<(),String>{
     println!("KV_ESTIMATE payload_bytes={} bytes_per_token_all_slots={} max_context_by_payload={} fits_payload_budget={}; estimate only, no backend activation",result.payload_bytes,result.bytes_per_token_all_slots,result.max_context_by_payload,result.fits_payload_budget);
     Ok(())
 }
+fn refresh_knowledge(curl:&Path,stop:&impl Fn()->bool)->(usize,usize){
+    use blackchpok_point_edit::native_migration_knowledge::refresh_online;
+    let endpoint=Endpoint::parse("https://raw.githubusercontent.com/v1").expect("fixed reference endpoint");
+    let mut fenced=false;
+    let result=refresh_online(|url|{
+        if fenced||stop(){return None;}
+        match request_url(curl,&endpoint,url,None,16384,"8","text/plain"){
+            Ok(body)=>Some(body),
+            Err(e)=>{
+                // A quota or authorization response stops further GETs in
+                // this refresh. No proxies, alternate routes or credentials.
+                if e.starts_with("HTTP status 429")||matches!(e.as_str(),"HTTP status 401"|"HTTP status 403"){fenced=true;}
+                println!("KNOWLEDGE_FETCH_FAILED\t{e}");None
+            }
+        }
+    },stop);
+    println!("KNOWLEDGE_REFRESH\tfresh={}\tavailable={}\tpublic_reference_only",result.0,result.1);
+    result
+}
 fn run()->Result<(),String>{
     let args:Vec<_>=env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a|a=="--knowledge-refresh"){
+        if args.len()!=2{return Err("Usage: --knowledge-refresh <trusted absolute curl>".into());}
+        let curl=Path::new(&args[1]);
+        if !curl.is_absolute()||!curl.is_file(){return Err("Trusted absolute curl required".into());}
+        if refresh_knowledge(curl,&||false).1==0{return Err("No public references retrieved; static knowledge remains available".into());}
+        return Ok(());
+    }
+    let enabled=env::var("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE").as_deref()==Ok("1");
+    let eligible=args.first().and_then(|a|a.to_str()).is_some_and(|a|matches!(a,
+        "--local-draft"|"--local-pass"|"--repair-pass"|"--pipeline-pass"|"--pipeline-watch"|
+        "--public-pass"|"--public-local-repair"|"--knowledge-once"|"--migration-live-test"));
+    if !enabled||!eligible{return dispatch(&args);}
+    let curl=match args.first().and_then(|a|a.to_str()){
+        Some("--public-pass")=>args.get(4).cloned(),
+        Some("--knowledge-once")=>args.get(1).cloned(),
+        Some("--migration-live-test")=>args.get(7).cloned(),
+        _=>env::var_os("BLACKCHPOK_MIGRATION_CURL"),
+    };
+    let Some(curl)=curl.map(std::path::PathBuf::from).filter(|p|p.is_absolute()&&p.is_file())else{
+        println!("KNOWLEDGE_OFFLINE\ttrusted curl unavailable; static knowledge retained");
+        return dispatch(&args);
+    };
+    // Cloud one-shot exercise/public pass primes the shared public context
+    // before dispatch; continuous local inference starts immediately.
+    if args[0]=="--knowledge-once"||args[0]=="--public-pass"{
+        refresh_knowledge(&curl,&||false);
+        return dispatch(&args);
+    }
+    use std::sync::atomic::{AtomicBool,Ordering};
+    use std::time::{Duration,Instant};
+    let done=AtomicBool::new(false);
+    struct Done<'a>(&'a AtomicBool);
+    impl Drop for Done<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
+    std::thread::scope(|scope|{
+        let _done=Done(&done);
+        scope.spawn(||{
+            while !done.load(Ordering::Acquire){
+                refresh_knowledge(&curl,&||done.load(Ordering::Acquire));
+                // Fixed low-frequency reference refresh, not an inference
+                // throttle; no waiting on this worker during normal work.
+                let until=Instant::now()+Duration::from_secs(3600);
+                while Instant::now()<until&&!done.load(Ordering::Acquire){std::thread::sleep(Duration::from_millis(100));}
+            }
+        });
+        dispatch(&args)
+    })
+}
+fn dispatch(args:&[std::ffi::OsString])->Result<(),String>{
     if args.len()==1&&args[0]=="--adaptive-hardware"{adaptive_hardware();return Ok(());}
     if args.first().is_some_and(|a|a=="--adaptive-kv-plan"){return adaptive_kv(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-placement"){return adaptive_placement(&args);}

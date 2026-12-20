@@ -50,7 +50,7 @@ impl Mode{
 }
 fn binary_name()->&'static str{if cfg!(windows){"blackchpok-migration.exe"}else{"blackchpok-migration"}}
 struct Config{exe:String,profile:String,revision:String,port:String,model:String,tokens:String,attempt:String,
-    curl:String,routes:String,refresh:String,approved:bool}
+    curl:String,routes:String,refresh:String,approved:bool,online_knowledge:bool}
 impl Config{
     fn new(root:&Path)->Self{
         let exe=env("BLACKCHPOK_MIGRATION_BINARY");
@@ -58,7 +58,8 @@ impl Config{
             profile:env("BLACKCHPOK_MIGRATION_PROFILE"),revision:env("BLACKCHPOK_MIGRATION_REVISION"),
             port:"8080".into(),model:env("BLACKCHPOK_MIGRATION_MODEL"),tokens:"4096".into(),attempt:"1".into(),
             curl:env("BLACKCHPOK_MIGRATION_CURL"),routes:env("BLACKCHPOK_MIGRATION_ROUTES"),
-            refresh:env("BLACKCHPOK_MIGRATION_REFRESH_SECONDS"),approved:false}
+            refresh:env("BLACKCHPOK_MIGRATION_REFRESH_SECONDS"),approved:false,
+            online_knowledge:env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")=="1"}
     }
     fn plan(&self,root:&Path,mode:Mode)->io::Result<Plan>{
         if !self.approved{return Err(invalid("Approve the trusted locally built binary and settings first"));}
@@ -97,18 +98,25 @@ impl Config{
             }
             if matches!(mode,Mode::Repair|Mode::Pipeline|Mode::Continuous){args.push(positive::<u64>(&self.attempt)?.to_string().into());}
         }
-        Ok(Plan{exe,root,args,marker,mode})
+        let knowledge_curl=if self.online_knowledge&&matches!(mode,Mode::Local|Mode::Repair|Mode::Pipeline|Mode::Continuous|Mode::Public|Mode::PublicRepair|Mode::Knowledge|Mode::LiveTest){
+            Some(executable(&self.curl)?)
+        }else{None};
+        Ok(Plan{exe,root,args,marker,mode,knowledge_curl})
     }
 }
-struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode}
+struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>}
 #[derive(Default)]
-struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,
+struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     inventory:Option<usize>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         let raw=String::from_utf8_lossy(bytes);
         let mut text=raw.trim_end_matches('\r').chars().map(|c|if c.is_control()&&c!='\t'{'�'}else{c}).collect::<String>();
         if !stderr&&!truncated{
+            if let Some(row)=text.strip_prefix("KNOWLEDGE_REFRESH\t"){
+                self.knowledge_fresh=row.split('\t').find_map(|s|s.strip_prefix("fresh=").and_then(|n|n.parse().ok()));
+                self.knowledge_available=row.split('\t').find_map(|s|s.strip_prefix("available=").and_then(|n|n.parse().ok()));
+            }
             if let Some(n)=text.strip_prefix("Eligible Python source files: ").and_then(|v|v.parse().ok()){self.inventory=Some(n);}
             if text.starts_with("PIPELINE_ROUND\t")||text.starts_with("PIPELINE_SUMMARY\t"){
                 self.metadata_ready=text.split('\t').find_map(|v|v.strip_prefix("metadata_ready=").and_then(|n|n.parse().ok()));
@@ -185,6 +193,10 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
     let worker=thread::Builder::new().name("native-migration-ui".into()).spawn(move||{
         let run=||->io::Result<bool>{
             let mut cmd=Command::new(&plan.exe);
+            // Explicit UI choice overrides inherited online settings.
+            if let Some(curl)=&plan.knowledge_curl{
+                cmd.env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE","1").env("BLACKCHPOK_MIGRATION_CURL",curl);
+            }else{cmd.env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE","0");}
             cmd.args(&plan.args).current_dir(&plan.root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
             #[cfg(windows)]{use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
             let mut child=cmd.spawn()?;
@@ -260,6 +272,7 @@ impl Panel{
                             ui.label(label);changed|=ui.add(egui::TextEdit::singleline(value).desired_width(450.)).changed();ui.end_row();
                         }
                     });
+                    changed|=ui.checkbox(&mut self.config.online_knowledge,tr("Refresh public Rust knowledge online","Оновлювати публічні знання Rust з інтернету")).changed();
                     if changed{self.config.approved=false;}
                     ui.checkbox(&mut self.config.approved,tr("Trust this binary and settings","Довіряю збірці та налаштуванням"));
                 });
@@ -300,6 +313,9 @@ impl Panel{
                     if s.compiler_reconnects>0{ui.label(format!("{}: {}",tr("Compiler reconnect attempts","Спроби відновлення компілятора"),s.compiler_reconnects));}
                     if s.parts_saved>0{ui.label(format!("{}: {}",tr("New saved parts","Нові збережені частини"),s.parts_saved));}
                     if s.evidence_held>0{ui.label(format!("{}: {}",tr("Invalid evidence events","Події пошкоджених доказів"),s.evidence_held));}
+                    if let Some(n)=s.knowledge_available{
+                        ui.label(format!("{}: {n} / {} {}",tr("Public references available","Доступні публічні джерела"),s.knowledge_fresh.unwrap_or(0),tr("refreshed","оновлено")));
+                    }
                     ui.label(format!("{}: {}",tr("Synthetic replies","Тестові відповіді"),s.replies));
                     ui.label(format!("{}: {}",tr("Compiler events","Події компілятора"),s.compiler));
                     ui.label(format!("{}: {}",tr("Failure events","Події помилок"),s.failures));
@@ -341,6 +357,8 @@ mod tests{
         drain(raw.as_bytes(),&s,false,&ctx);
         let mut s=lock(&s);assert_eq!(s.inventory,Some(369));assert_eq!((s.drafts,s.replies),(1,1));
         assert!(s.rows.back().unwrap().ends_with("[truncated]"));
+        s.line(b"KNOWLEDGE_REFRESH\tfresh=2\tavailable=5\tpublic_reference_only",false,false);
+        assert_eq!((s.knowledge_fresh,s.knowledge_available),(Some(2),Some(5)));
         s.line(b"PIPELINE_ROUND\tattempt=1\tmetadata_ready=5\theld=1\tfailed=0\taccepted=0",false,false);
         assert_eq!(s.metadata_ready,Some(5));
         s.line(b"MIGRATION_COMPILER_DEFERRED\tPreflight",false,false);

@@ -411,7 +411,9 @@ pub fn synthetic_probe_payload(model:&str)->Result<String,Error>{
 pub fn knowledge_probe_payload(model:&str)->Result<String,Error>{
     if !model_id(model){return Err(Error::InvalidRoute);}
     use crate::{native_local_model::quote,native_migration_knowledge::{cloud_advice,EXERCISE}};
-    Ok(format!(r#"{{"model":"{model}","messages":[{{"role":"system","content":{}}},{{"role":"user","content":{}}}],"max_tokens":128,"stream":false}}"#,quote(&cloud_advice()),quote(EXERCISE)))
+    let reference=crate::native_migration_knowledge::online_reference("",&["E0308".into()]);
+    let user=format!("{EXERCISE}{reference}");
+    Ok(format!(r#"{{"model":"{model}","messages":[{{"role":"system","content":{}}},{{"role":"user","content":{}}}],"max_tokens":128,"stream":false}}"#,quote(&cloud_advice()),quote(&user)))
 }
 pub fn verify_knowledge_reply(raw:&[u8],model:&str)->Result<(),Error>{
     verify_exact_reply(raw,model,crate::native_migration_knowledge::EXPECTED)
