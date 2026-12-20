@@ -385,6 +385,12 @@ impl Work{
                 if plain_file(&checked)?{
                     let receipt=Receipt::decode(&read(&checked,65536)?,&code,&image).map_err(|_|invalid())?;
                     out.reused+=1;
+                    if receipt.state==State::Compiled && repair.is_some(){
+                        let screen=crate::native_migration_contract::screen_round(&self.root,&f.path,&f.blob,&f.text,&code,compiler,repair,&stop)?;
+                        let state=crate::native_migration_contract::screen_as_state(screen);
+                        match state{State::Compiled=>(),State::Failed=>out.repair_failed+=1,State::Blocked=>out.repair_held+=1}
+                        emit(&f.path,state);
+                    }
                     if let Some((_,round))=repair{
                         if receipt.state==State::Failed{
                             let rank=sha256(format!("{round}\n{key}").as_bytes());
@@ -399,8 +405,12 @@ impl Work{
                             let raw=r.encode();
                             Receipt::decode(raw.as_bytes(),&code,&image).map_err(|_|invalid())?;
                             write_new(&checked,raw.as_bytes())?;
-                            match r.state{State::Compiled=>out.compiled+=1,State::Failed=>out.failed+=1,_=>()}
-                            emit(&f.path,r.state);
+                            let state=if r.state==State::Compiled && repair.is_some(){
+                                let screen=crate::native_migration_contract::screen_round(&self.root,&f.path,&f.blob,&f.text,&code,compiler,repair,&stop)?;
+                                crate::native_migration_contract::screen_as_state(screen)
+                            }else{r.state};
+                            match state{State::Compiled=>out.compiled+=1,State::Failed=>out.failed+=1,State::Blocked=>out.held+=1}
+                            emit(&f.path,state);
                             if repair.is_some()&&r.state==State::Failed{failed=Some((key,code,r,String::new()));}
                             break;
                         },
@@ -452,8 +462,10 @@ impl Work{
         };
         if plain_file(&winner)?{
             let digest=String::from_utf8(read(&winner,64)?).map_err(|_|invalid())?;
-            if check_candidate(&digest)?.1.state!=State::Compiled{return Err(invalid());}
-            return Ok(State::Compiled);
+            let (code,checked)=check_candidate(&digest)?;
+            if checked.state!=State::Compiled{return Err(invalid());}
+            let screen=crate::native_migration_contract::screen_round(&self.root,&f.path,&f.blob,&f.text,&code,compiler,Some((model,round)),stop)?;
+            return Ok(crate::native_migration_contract::screen_as_state(screen));
         }
         if stop(){return Ok(State::Blocked);}
         let strategy=RepairStrategy::for_attempt(round);
@@ -501,7 +513,11 @@ impl Work{
                 Err(e)=>return Err(io::Error::other(format!("Assembly repair compiler stopped: {e:?}"))),
             }
         };
-        if result.state==State::Compiled{write_new(&winner,digest.as_bytes())?;}
+        if result.state==State::Compiled{
+            write_new(&winner,digest.as_bytes())?;
+            let screen=crate::native_migration_contract::screen_round(&self.root,&f.path,&f.blob,&f.text,&code,compiler,Some((model,round)),stop)?;
+            return Ok(crate::native_migration_contract::screen_as_state(screen));
+        }
         Ok(result.state)
     }
     /// Compile exact saved alternatives, not unverified text or arbitrary
@@ -591,7 +607,10 @@ impl Work{
                 }
             };
             if r.state==State::Compiled{observe(&f.path,&f.blob,source,&r,compiler)?;}
-            let state=if r.state==State::Failed{
+            let state=if r.state==State::Compiled && round.is_some(){
+                let screen=crate::native_migration_contract::screen_round(&self.root,&f.path,&f.blob,&f.text,source,compiler,round,&stop)?;
+                crate::native_migration_contract::screen_as_state(screen)
+            }else if r.state==State::Failed{
                 if let Some((model,n))=round{
                     if repaired_this_round.insert(f.path.clone()){
                         match self.repair_candidate_round("whole",base,f,source,&r,compiler,model,n,&stop){

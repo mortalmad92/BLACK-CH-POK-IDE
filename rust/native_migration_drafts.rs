@@ -11,13 +11,13 @@ const MAX_MANIFEST:usize=64*1024*1024;
 const MAX_DRAFT:usize=4*1024*1024;
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"Migration draft evidence invalid or incomplete")}
 fn oid(s:&str)->bool{matches!(s.len(),40|64)&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
-fn write_new(path:&Path,data:&[u8])->io::Result<()>{
+pub(crate) fn write_new(path:&Path,data:&[u8])->io::Result<()>{
     let mut opts=OpenOptions::new();opts.write(true).create_new(true);
     #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
     let mut f=opts.open(path)?;f.write_all(data)?;f.sync_all()?;drop(f);
     sync_directory(path.parent().ok_or_else(invalid)?)
 }
-fn read(path:&Path,max:usize)->io::Result<Option<Vec<u8>>>{
+pub(crate) fn read(path:&Path,max:usize)->io::Result<Option<Vec<u8>>>{
     if !plain_file(path)?{return Ok(None);}
     let mut bytes=Vec::new();File::open(path)?.take(max as u64+1).read_to_end(&mut bytes)?;
     if bytes.len()>max{return Err(invalid());}Ok(Some(bytes))
@@ -361,6 +361,12 @@ impl Store{
         sync_directory(&self.root)?;
         Ok(Some(self.screen_evidence(source,&code,&image)?.0))
     }
+    pub fn repair_screened(&self,index:usize,source:&str,compiler:&mut impl crate::native_migration_pipeline::Compiler,
+        model:&dyn crate::native_migration_pipeline::Model,round:u64,stop:&impl Fn()->bool)->io::Result<Option<Screen>>{
+        let Some((code,_,_))=self.compiled_candidate(index,compiler.image())?else{return Ok(None);};
+        let s=self.sources.get(index).ok_or_else(invalid)?;
+        crate::native_migration_contract::screen_round(&self.root,&s.path,&s.blob,source,&code,compiler,Some((model,round)),stop).map(Some)
+    }
     /// Write an inert local handoff into a NEW directory within this private
     /// pinned-revision store. Manifest written last; incomplete exports remain
     /// inspectable but must not be consumed. No network or Git mutation.
@@ -385,7 +391,15 @@ impl Store{
                 Err(e) if e.kind()==io::ErrorKind::InvalidData=>{invalid_count+=1;continue;},
                 Err(e)=>return Err(e),
             };
-            if let Some((code,receipt,attempt))=candidate{
+            if let Some((mut code,mut receipt,mut attempt))=candidate{
+                if s.path==crate::native_migration_contract::PATH&&s.blob==crate::native_migration_contract::BLOB&&screen_probe(s,&code).is_some(){
+                    match crate::native_migration_contract::winner(&self.root,image,&code){
+                        Ok(Some((fixed,r,round)))=>{code=fixed;receipt=r;attempt=Some(round);},
+                        Ok(None)=>(),
+                        Err(e) if e.kind()==io::ErrorKind::InvalidData=>{invalid_count+=1;continue;},
+                        Err(e)=>return Err(e),
+                    }
+                }
                 let (screen,evidence)=match self.screen_evidence(s,&code,image){
                     Ok(v)=>v,
                     Err(e) if e.kind()==io::ErrorKind::InvalidData=>{invalid_count+=1;continue;},

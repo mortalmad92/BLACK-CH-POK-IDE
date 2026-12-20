@@ -631,7 +631,9 @@ fn migration_snapshot(store:&blackchpok_point_edit::native_migration_drafts::Sto
     }
 }
 fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts::Store,
-    compiler:&mut impl blackchpok_point_edit::native_migration_pipeline::Compiler,stop:&impl Fn()->bool)->Result<(),String>{
+    compiler:&mut impl blackchpok_point_edit::native_migration_pipeline::Compiler,stop:&impl Fn()->bool,
+    repair:Option<(&dyn blackchpok_point_edit::native_migration_pipeline::Model,u64)>,
+    read:&impl Fn(&blackchpok_point_edit::native_migration::Source)->Result<String,std::io::Error>)->Result<(),String>{
     use blackchpok_point_edit::native_migration_drafts::Screen;
     use blackchpok_point_edit::native_migration_contract as contract;
     let mut counts=[0usize;4];
@@ -640,7 +642,10 @@ fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts
         // Only the existing exact reviewed contract is executable as a
         // compile-time screen. Do not claim parity on all other files.
         if s.path!=contract::PATH||s.blob!=contract::BLOB{continue;}
-        match store.screen_compiled(i,compiler){
+        let result=if let Some((model,round))=repair{
+            read(s).and_then(|source|store.repair_screened(i,&source,compiler,model,round,stop))
+        }else{store.screen_compiled(i,compiler)};
+        match result{
             Ok(Some(status))=>{
                 let slot=match status{Screen::Passed=>0,Screen::Failed=>1,Screen::Pending=>2,Screen::Unsupported=>3};
                 counts[slot]+=1;
@@ -948,7 +953,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                     .map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))?;
                 println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",report.metadata_ready,report.held,report.failed);
                 if !report.stopped&&!stop(){
-                    screen_local_candidates(&store,compiler,&stop)?;
+                    screen_local_candidates(&store,compiler,&stop,Some((&local,next)),&read)?;
                     if let Some(work)=&cloud_work{
                         match work.compile_saved_round(compiler,&local,next,&stop,|path,state|println!("PUBLIC_WHOLE\t{path}\t{state:?}\taccepted=0")){
                             Ok(s)=>println!("PUBLIC_WHOLE_SUMMARY\tcompiled={}\tfailed={}\theld={}\trepaired={}\taccepted=0",s.compiled,s.failed,s.held,s.repaired),
@@ -986,8 +991,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             }
         }else{
             let mut isolated=Isolated{compiler:compiler.take().ok_or("Compiler unavailable")?,cancel:&cancel};
-            let report=pipeline::run_ordered(&store,&schedule,&local,&mut isolated,attempt,read,&stop,emit);
-            if report.as_ref().is_ok_and(|r|!r.stopped)&&!stop(){screen_local_candidates(&store,&mut isolated,&stop)?;}
+            let report=pipeline::run_ordered(&store,&schedule,&local,&mut isolated,attempt,&read,&stop,emit);
+            if report.as_ref().is_ok_and(|r|!r.stopped)&&!stop(){screen_local_candidates(&store,&mut isolated,&stop,None,&read)?;}
             report
         };
         result.map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))

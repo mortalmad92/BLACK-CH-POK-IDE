@@ -43,9 +43,180 @@ pub fn probe_source(path:&str,blob:&str,code:&str)->Option<String>{
         code.len().checked_add(CHECK.len())?>65536{return None;}
     let mut full=code.to_owned();full.push_str(CHECK);Some(full)
 }
+
+// Shared local/public candidate contract lane. The failed receipt belongs
+// to the complete probe, never manufacture a failed receipt for bare code.
+use crate::{native_migration_compiler::{Receipt,State,Error,sha256},
+    native_migration_pipeline::{Compiler,Model},
+    native_migration_drafts::{read,write_new,Screen},
+    native_migration_point::RepairStrategy};
+use std::{io,path::{Path,PathBuf}};
+fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"Contract repair evidence invalid")}
+fn receipt_path(root:&Path,image:&str,code:&str)->io::Result<PathBuf>{
+    let id=image.strip_prefix("sha256:").filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))).ok_or_else(invalid)?;
+    Ok(root.join(format!("contract-{id}-{}.receipt",sha256(code.as_bytes()))))
+}
+fn checked(root:&Path,code:&str,compiler:&mut impl Compiler)->io::Result<Option<Receipt>>{
+    let image=compiler.image().to_owned();
+    let path=receipt_path(root,&image,code)?;
+    if let Some(raw)=read(&path,65536)?{
+        let r=Receipt::decode(&raw,code,&image).map_err(|_|invalid())?;
+        if r.state==State::Blocked{return Err(invalid());}
+        return Ok(Some(r));
+    }
+    let r=match compiler.check(code){
+        Ok(r) if r.state!=State::Blocked=>r,
+        Ok(_)|Err(Error::Policy|Error::CandidateIncomplete)=>return Ok(None),
+        Err(e)=>return Err(io::Error::other(format!("Contract compiler stopped: {e:?}"))),
+    };
+    let raw=r.encode();
+    Receipt::decode(raw.as_bytes(),code,&image).map_err(|_|invalid())?;
+    write_new(&path,raw.as_bytes())?;
+    Ok(Some(r))
+}
+fn prefix(root:&Path,image:&str,original:&str)->io::Result<PathBuf>{
+    let probe=probe_source(PATH,BLOB,original).ok_or_else(invalid)?;
+    let receipt=receipt_path(root,image,&probe)?;
+    Ok(receipt.with_extension("behavior"))
+}
+fn record_code(raw:&[u8],identity:&str)->io::Result<String>{
+    let record=std::str::from_utf8(raw).map_err(|_|invalid())?;
+    let (header,code)=record.strip_prefix(identity).and_then(|s|s.split_once('\n')).ok_or_else(invalid)?;
+    if header!=format!("{}\t{}",code.len(),sha256(code.as_bytes()))||probe_source(PATH,BLOB,code).is_none(){return Err(invalid());}
+    Ok(code.into())
+}
+fn corrected_code(original:&str,answer:&str)->Option<String>{
+    let code=answer.strip_suffix(CHECK)?;
+    if code==original||probe_source(PATH,BLOB,code).is_none(){return None;}
+    Some(code.into())
+}
+/// A winner must have both real, independently bound receipts. The
+/// original and every failed attempt stay immutable; no acceptance credit.
+pub(crate) fn winner(root:&Path,image:&str,original:&str)->io::Result<Option<(String,Receipt,u64)>>{
+    let base=prefix(root,image,original)?;
+    let Some(raw)=read(&base.with_extension("behavior-winner"),65536+1024)?else{return Ok(None);};
+    let identity=format!("BC-CONTRACT-WINNER-1\n{}\n",sha256(original.as_bytes()));
+    let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+    let (n,rest)=text.strip_prefix(&identity).and_then(|s|s.split_once('\n')).ok_or_else(invalid)?;
+    let round=n.parse::<u64>().ok().filter(|v|*v>0&&v.to_string()==n).ok_or_else(invalid)?;
+    let code=record_code(rest.as_bytes(),"")?;
+    let probe=probe_source(PATH,BLOB,&code).ok_or_else(invalid)?;
+    let load=|input:&str|->io::Result<Receipt>{
+        let raw=read(&receipt_path(root,image,input)?,65536)?.ok_or_else(invalid)?;
+        let r=Receipt::decode(&raw,input,image).map_err(|_|invalid())?;
+        if r.state!=State::Compiled{return Err(invalid());}
+        Ok(r)
+    };
+    let bare=load(&code)?;load(&probe)?;
+    Ok(Some((code,bare,round)))
+}
+/// One local-only exact-edit repair per durable round. Model input is the
+/// original Python and failed probe; reject any change to the oracle suffix.
+/// Always compile corrected bare bytes AND a fresh trusted appended probe.
+/// Never send either Rust candidate or the repair prompt to a cloud model.
+pub(crate) fn screen_round(root:&Path,path:&str,blob:&str,source:&str,original:&str,
+    compiler:&mut impl Compiler,repair:Option<(&dyn Model,u64)>,stop:&impl Fn()->bool)->io::Result<Screen>{
+    if path!=PATH||blob!=BLOB{return Ok(Screen::Unsupported);}
+    if crate::native_public_migration::git_blob(source.as_bytes())!=BLOB{return Err(invalid());}
+    let Some(probe)=probe_source(path,blob,original)else{return Ok(Screen::Pending);};
+    let image=compiler.image().to_owned();
+    if winner(root,&image,original)?.is_some(){return Ok(Screen::Passed);}
+    if stop(){return Ok(Screen::Pending);}
+    let Some(failure)=checked(root,&probe,compiler)?else{return Ok(Screen::Pending);};
+    if failure.state==State::Compiled{return Ok(Screen::Passed);}
+    let Some((model,round))=repair else{return Ok(Screen::Failed);};
+    if round==0{return Err(invalid());}
+    if stop(){return Ok(Screen::Pending);}
+    let base=prefix(root,&image,original)?;
+    let request=base.with_extension(format!("behavior-round-{round}"));
+    let identity=format!("BC-CONTRACT-REPAIR-1\n{}\n{image}\n{round}\n",failure.sha256);
+    let code=if let Some(raw)=read(&request,65536+1024)?{record_code(&raw,&identity)?}
+    else{
+        let completion=match model.repair_with_strategy(source,&probe,&failure,RepairStrategy::for_attempt(round)){
+            Ok(c)=>c,
+            Err(_)=>return Ok(Screen::Failed),
+        };
+        if completion.prompt_tokens==0||completion.generated_tokens==0||completion.generated_tokens>completion.output_budget{return Ok(Screen::Failed);}
+        let Some(code)=corrected_code(original,&completion.text)else{return Ok(Screen::Failed);};
+        let raw=format!("{identity}{}\t{}\n{code}",code.len(),sha256(code.as_bytes()));
+        write_new(&request,raw.as_bytes())?;
+        record_code(&read(&request,65536+1024)?.ok_or_else(invalid)?,&identity)?
+    };
+    if code==original{return Err(invalid());}
+    if stop(){return Ok(Screen::Pending);}
+    let Some(bare)=checked(root,&code,compiler)?else{return Ok(Screen::Pending);};
+    if bare.state!=State::Compiled{return Ok(Screen::Failed);}
+    if stop(){return Ok(Screen::Pending);}
+    let corrected=probe_source(path,blob,&code).ok_or_else(invalid)?;
+    let Some(screen)=checked(root,&corrected,compiler)?else{return Ok(Screen::Pending);};
+    if screen.state!=State::Compiled{return Ok(Screen::Failed);}
+    let raw=format!("BC-CONTRACT-WINNER-1\n{}\n{round}\n{}\t{}\n{code}",sha256(original.as_bytes()),code.len(),sha256(code.as_bytes()));
+    write_new(&base.with_extension("behavior-winner"),raw.as_bytes())?;
+    if winner(root,&image,original)?.is_none(){return Err(invalid());}
+    Ok(Screen::Passed)
+}
+pub(crate) fn screen_as_state(screen:Screen)->State{
+    match screen{Screen::Passed|Screen::Unsupported=>State::Compiled,Screen::Failed=>State::Failed,Screen::Pending=>State::Blocked}
+}
+pub(crate) fn oracle_is_appended(draft:&str)->bool{draft.ends_with(CHECK)}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn role_rehearsal_wrong_but_compilable_local_and_cloud_repair_resume(){
+        use crate::native_local_model::{Completion,Error as ModelError};
+        use std::{cell::Cell,fs};
+        const BAD:&str="pub const fn migration_retention(_:u32,_:u32,_:i32,_:u32)->u32{1}";
+        const GOOD:&str="pub const fn migration_retention(mode:u32,intent:u32,steps:i32,flags:u32)->u32{match mode{1=>1,2=>3,_ if steps<0||steps>=6||flags&3!=0=>3,_ if flags&4!=0||flags&8==0||intent==2=>2,_=>1}}";
+        struct Local{calls:Cell<usize>,tamper:bool}
+        impl Model for Local{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{unreachable!()}
+            fn repair(&self,_:&str,draft:&str,r:&Receipt)->Result<Completion,ModelError>{
+                self.calls.set(self.calls.get()+1);
+                assert_eq!(r.sha256,sha256(draft.as_bytes()));assert_eq!(r.state,State::Failed);
+                let json=format!("{{\"base_sha256\":\"{}\",\"edits\":[{{\"old\":{},\"new\":{}}}]}}",r.sha256,
+                    crate::native_local_model::quote(BAD),crate::native_local_model::quote(GOOD));
+                let mut text=crate::native_migration_point::apply(draft,r,&json).unwrap();
+                if self.tamper{text=text.replace("let expected","let altered");}
+                Ok(Completion{text,prompt_tokens:20,generated_tokens:10,output_budget:32})
+            }
+        }
+        struct Guardian{image:String,calls:usize}
+        impl Compiler for Guardian{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,Error>{
+                self.calls+=1;
+                let state=if code.ends_with(CHECK)&&code.starts_with(BAD){State::Failed}else{State::Compiled};
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state,
+                    codes:if state==State::Failed{vec!["E0080".into()]}else{vec![]},locations:vec![],suggestions:vec![]})
+            }
+        }
+        let source=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
+        let root=std::env::temp_dir().join(format!("bc-contract-roles-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(std::path::PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let image=format!("sha256:{}","b".repeat(64));
+        for lane in ["local","cloud"]{
+            let folder=root.join(lane);fs::create_dir(&folder).unwrap();
+            let mut guardian=Guardian{image:image.clone(),calls:0};
+            let bad=Local{calls:Cell::new(0),tamper:true};
+            let good=Local{calls:Cell::new(0),tamper:false};
+            assert_eq!(screen_round(&folder,PATH,BLOB,&source,BAD,&mut guardian,None,&||false).unwrap(),Screen::Failed);
+            assert_eq!(screen_round(&folder,PATH,BLOB,&source,BAD,&mut guardian,Some((&bad,1)),&||false).unwrap(),Screen::Failed);
+            assert_eq!(bad.calls.get(),1);assert_eq!(guardian.calls,1);
+            assert_eq!(screen_round(&folder,PATH,BLOB,&source,BAD,&mut guardian,Some((&good,2)),&||false).unwrap(),Screen::Passed);
+            assert_eq!(good.calls.get(),1);assert_eq!(guardian.calls,3);
+            assert_eq!(winner(&folder,&image,BAD).unwrap().unwrap().0,GOOD);
+            assert_eq!(screen_round(&folder,PATH,BLOB,&source,BAD,&mut guardian,Some((&good,3)),&||false).unwrap(),Screen::Passed);
+            assert_eq!(good.calls.get(),1);assert_eq!(guardian.calls,3);
+            assert!(screen_round(&folder,PATH,BLOB,"private changed source",BAD,&mut guardian,None,&||false).is_err());
+        }
+    }
+
     #[test]
     fn contract_is_pinned_and_never_replaces_candidate(){
         // Test fixture may be checked out as CRLF on Windows. Runtime
