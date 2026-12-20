@@ -114,6 +114,33 @@ pub fn reference_candidates()->Result<Vec<RouteCandidate>,AuditError>{
     }
     Ok(out)
 }
+/// Public directory hints only; no request to candidate endpoints and no
+/// permission or quota inference from third-party metadata.
+pub const DIRECTORY_SOURCES:[(&str,&str);2]=[
+    ("llms.free","https://llms.free/api/v1/providers?status=verified&noCard=true&openai=true"),
+    ("freeinference.dev","https://freeinference.dev/data/providers.json"),
+];
+pub fn directory_candidates(host:&str,raw:&[u8])->Result<Vec<String>,AuditError>{
+    use crate::native_migration::{decode_json,Json};
+    let data=decode_json(raw).map_err(|_|AuditError::InvalidManifest)?;
+    let rows=data.field("providers").and_then(|v|v.rows()).ok_or(AuditError::InvalidManifest)?;
+    let mut found=BTreeSet::new();
+    for row in rows{
+        let text=|key:&str|row.field(key).and_then(|v|v.text());
+        let flag=|key:&str,want:bool|matches!(row.field(key),Some(Json::Bool(v)) if *v==want);
+        let url=match host{
+            "llms.free" if text("status")==Some("verified")&&flag("noCardRequired",true)&&flag("openaiCompatible",true)=>text("baseUrl"),
+            "freeinference.dev" if text("status")==Some("active")&&text("channel")==Some("api")&&flag("card_required",false)&&!matches!(text("access_method"),Some("login"|"bundled"))=>text("base_url"),
+            "llms.free"|"freeinference.dev"=>None,
+            _=>return Err(AuditError::InvalidManifest),
+        };
+        if let Some(e)=url.and_then(|v|Endpoint::parse(v).ok()).filter(|e|!e.horde()){
+            found.insert(e.url());
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
 /// Owner-reviewed route manifest. No overwrite, no guessed quota fields.
 pub fn create_reviewed_manifest(profile:&std::path::Path,raw:&[u8])->std::io::Result<std::path::PathBuf>{
     use std::{fs::{self,OpenOptions},io::{self,Write},time::{SystemTime,UNIX_EPOCH}};
@@ -384,6 +411,17 @@ mod tests{
             let model=body.split('"').nth(3).unwrap();
             Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":"CHPOK_OK"}}}}]}}"#).into_bytes())
         }
+    }
+    #[test]
+    fn directory_role_rehearsal_deduplicates_and_never_admits(){
+        let raw=br#"{"providers":[{"status":"verified","noCardRequired":true,"openaiCompatible":true,"baseUrl":"https://example.org/v1/models","apiKey":"ignore"},{"status":"verified","noCardRequired":true,"openaiCompatible":true,"baseUrl":"https://example.org/v1"},{"status":"verified","noCardRequired":false,"openaiCompatible":true,"baseUrl":"https://paid.example.org/v1"},{"status":"verified","noCardRequired":true,"openaiCompatible":true,"baseUrl":"http://unsafe.example.org/v1"}]}"#;
+        let found=directory_candidates("llms.free",raw).unwrap();
+        assert_eq!(found,vec!["https://example.org/v1"]);
+        let raw=br#"{"providers":[{"status":"active","channel":"api","card_required":false,"access_method":"anonymous","base_url":"https://other.example.org/api/v1"},{"status":"active","channel":"api","card_required":false,"access_method":"login","base_url":"https://login.example.org/v1"}]}"#;
+        assert_eq!(directory_candidates("freeinference.dev",raw).unwrap(),vec!["https://other.example.org/api/v1"]);
+        assert!(directory_candidates("unknown",raw).is_err());
+        assert!(directory_candidates("llms.free",b"invalid").is_err());
+        assert!(parse_manifest(found.join("\n").as_bytes()).is_err());
     }
     #[test]
     fn candidate_registry_and_explicit_manifest_do_not_invent_permissions(){

@@ -1640,7 +1640,38 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
     Ok(())
 }
 
+// The old Python discovery already used these two public directories.
+// No provider credentials, model prompts, arbitrary URLs or follow-up requests.
+fn scan_directories(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::native_discovery::{DIRECTORY_SOURCES,directory_candidates};
+    if args.len()!=2{return Err("Usage: --discover-directory-hints <trusted absolute curl>".into());}
+    let curl=Path::new(&args[1]);
+    if !curl.is_absolute()||!curl.is_file(){return Err("Trusted absolute curl required".into());}
+    let results=std::thread::scope(|scope|{
+        let jobs=DIRECTORY_SOURCES.into_iter().map(|(host,url)|scope.spawn(move||{
+            let result=(||{
+                let endpoint=Endpoint::parse(&format!("https://{host}/v1")).map_err(|_|"Invalid directory host".to_owned())?;
+                let raw=request_url(curl,&endpoint,url,None,1024*1024,"12","application/json")?;
+                directory_candidates(host,&raw).map_err(|_|"Invalid directory response".into())
+            })();
+            (host,result)
+        })).collect::<Vec<_>>();
+        jobs.into_iter().map(|j|j.join().map_err(|_|"Directory worker failed")).collect::<Result<Vec<_>,_>>()
+    })?;
+    let mut found=std::collections::BTreeSet::new();let mut succeeded=0;
+    for (host,result) in results{
+        match result{
+            Ok(rows)=>{succeeded+=1;println!("DIRECTORY_SCAN\t{host}\tok\t{}",rows.len());found.extend(rows);},
+            Err(e)=>println!("DIRECTORY_SCAN\t{host}\tfailed\t{e}"),
+        }
+    }
+    for endpoint in found{println!("DIRECTORY_HINT\t{endpoint}");}
+    if succeeded==0{return Err("All directory reads failed; existing candidates unaffected".into());}
+    Ok(())
+}
+
 fn dispatch(args:&[std::ffi::OsString])->Result<(),String>{
+    if args.first().is_some_and(|a|a=="--discover-directory-hints"){return scan_directories(args);}
     if args.first().is_some_and(|a|a=="--migration-module-plan"){return module_migration_plan(args);}
     if args.len()==1&&args[0]=="--adaptive-hardware"{adaptive_hardware();return Ok(());}
     if args.first().is_some_and(|a|a=="--adaptive-kv-plan"){return adaptive_kv(&args);}
