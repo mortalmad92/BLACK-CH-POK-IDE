@@ -1383,6 +1383,7 @@ impl NativeApp {
         let mut refresh=false;
         let mut selected=None;
         let mut load=None;
+        let mut benchmark=None;
         let panel=&mut self.models;
         egui::Window::new(tr("Local models · GGUF","Локальні моделі · GGUF"))
             .id(egui::Id::new("local-models")).open(&mut open).default_width(560.).vscroll(true).show(ctx,|ui|{
@@ -1411,7 +1412,8 @@ impl NativeApp {
             if self.local.active(){
                 ui.horizontal_wrapped(|ui|{
                     ui.label(&self.local.name);
-                    if ui.button(tr("Unload model","Вивантажити модель")).clicked(){self.local.stop();}
+                    if self.local.benchmarking {ui.spinner();ui.label(tr("Comparing profiles…","Порівняння профілів…"));}
+                    if ui.button(if self.local.benchmarking{tr("Cancel benchmark","Скасувати тест")}else{tr("Unload model","Вивантажити модель")}).clicked(){self.local.stop();}
                 });
             }
             let Some((path,report))=&panel.selection else{return};
@@ -1421,6 +1423,23 @@ impl NativeApp {
                 #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-load"),load_button.rect));
                 if load_button.clicked(){
                     load=Some(path.clone());
+                }
+            }
+            if let Some(r)=self.local.benchmark_result{
+                ui.label(format!("{} · {}: {:?} ms · {}: {:?} ms",self.local.name,tr("F16 baseline","Базовий F16"),r.baseline_ms,tr("Q8 + Flash","Q8 + Flash"),r.candidate_ms));
+                use blackchpok_point_edit::native_local_model::ProfileDecision;
+                ui.label(match r.decision{
+                    ProfileDecision::RecommendCandidate=>tr("Candidate recommended by synthetic test; not activated","Синтетичний тест рекомендує кандидата; не активовано"),
+                    ProfileDecision::KeepBaseline=>tr("Keep baseline","Зберегти базовий профіль"),
+                    ProfileDecision::Incomparable=>tr("Inconclusive comparison","Непорівнювані результати"),
+                });
+            }
+            if let Some(e)=self.local.error{ui.label(format!("{}: {e:?}",tr("Local runtime","Локальний рушій")));}
+            if !self.local.active() && !self.migration.running() && matches!(report,ModelReport::Layout(_)){
+                ui.weak(tr("Optional synthetic benchmark: F16 vs Q8 + Flash at 4096 tokens. Set the KV budget after all other reserves. Stop other model workloads first. No automatic activation.",
+                    "Необов'язковий синтетичний тест: F16 проти Q8 + Flash, 4096 токенів. Задайте бюджет KV після всіх резервів. Зупиніть інші моделі. Без автоматичної активації."));
+                if ui.add_enabled(!busy&&panel.budget_mib>0,egui::Button::new(tr("Compare local profiles","Порівняти локальні профілі"))).clicked(){
+                    benchmark=Some((path.clone(),u64::from(panel.budget_mib)*1048576));
                 }
             }
             let m=report.metadata();
@@ -1493,6 +1512,9 @@ impl NativeApp {
                     self.current_message=self.messages.len();self.messages.push(String::new());
                 }
             }else{self.models.failed=true;}
+        }else if let Some((path,budget))=benchmark{
+            if let Ok(full)=self.workspace.checked(&path){self.local.benchmark(full,budget,ctx.clone());}
+            else{self.models.failed=true;}
         }else if refresh{self.refresh_models(ctx);}
         else if let Some(path)=selected{
             self.models.failed=false;

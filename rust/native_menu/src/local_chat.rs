@@ -1,10 +1,14 @@
 //! One explicitly started, loopback-only llama.cpp child for standalone chat.
 use super::{ChatBlock, ChatCard};
-use blackchpok_point_edit::native_local_model::{Client, Error};
+use blackchpok_point_edit::{
+    native_local_model::{Client, Error, ProfileDecision, compare_profiles},
+    native_runtime_profile::{self as profile, Candidate, CacheChoice, Loading, Placement, Request},
+    native_gguf::inspect_layout,
+};
 use eframe::egui;
 use std::{
     collections::BTreeMap,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -23,7 +27,16 @@ impl Drop for Server {
     }
 }
 
-fn launch(model: &Path, stop: &AtomicBool) -> Result<(Server, Client), Error> {
+impl Server {
+    fn finish(&mut self) -> Result<(), Error> {
+        if self.0.try_wait().map_err(|_| Error::Unavailable)?.is_none() {
+            self.0.kill().map_err(|_| Error::Unavailable)?;
+            self.0.wait().map_err(|_| Error::Unavailable)?;
+        }
+        Ok(())
+    }
+}
+fn installed_runtime() -> Result<(PathBuf, PathBuf), Error> {
     let fail = |_| Error::Unavailable;
     // Resolve only beside the installed source build, never inside the opened project.
     let exe = std::env::current_exe().map_err(fail)?;
@@ -43,6 +56,16 @@ fn launch(model: &Path, stop: &AtomicBool) -> Result<(Server, Client), Error> {
     {
         return Err(Error::Unavailable);
     }
+    Ok((runtime, program))
+}
+fn launch(model: &Path, stop: &AtomicBool) -> Result<(Server, Client), Error> {
+    let (runtime, program) = installed_runtime()?;
+    launch_profile(model, stop, &runtime, &program, None)
+}
+fn launch_profile(model: &Path, stop: &AtomicBool, runtime: &Path, program: &Path,
+                  candidate: Option<&Candidate>) -> Result<(Server, Client), Error> {
+    let fail = |_| Error::Unavailable;
+    if stop.load(Ordering::Acquire) { return Err(Error::Cancelled); }
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(fail)?;
     let port = listener.local_addr().map_err(fail)?.port();
     let mut random = [0u8; 32];
@@ -68,21 +91,30 @@ fn launch(model: &Path, stop: &AtomicBool) -> Result<(Server, Client), Error> {
         .arg(file.path())
         .arg("-m")
         .arg(model)
-        .args([
-            "-a",
-            &alias,
-            "-c",
-            "4096",
-            "-np",
-            "1",
-            "-ngl",
-            "99",
-            "--cache-ram",
-            "0",
-        ])
+        .args(["-a", &alias, "-ngl", "99", "--cache-ram", "0"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(candidate) = candidate {
+        cmd.args(&candidate.args);
+    } else {
+        cmd.args(["-c", "4096", "-np", "1"]);
+    }
+    scrub_runtime_env(&mut cmd);
+    drop(listener);
+    let mut server = Server(cmd.spawn().map_err(fail)?);
+    let start = Instant::now();
+    while !stop.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(120) {
+        if server.0.try_wait().map_err(fail)?.is_some() {return Err(Error::Unavailable);}
+        if let Ok(client) = Client::connect(port,key.clone(),alias.clone(),Duration::from_secs(120),stop) {
+            if server.0.try_wait().map_err(fail)?.is_none() {return Ok((server,client));}
+            return Err(Error::Unavailable);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Err(Error::Unavailable)
+}
+fn scrub_runtime_env(cmd:&mut Command) {
     for (k, _) in std::env::vars_os() {
         let name = k.to_string_lossy().to_ascii_uppercase();
         if name.starts_with("LLAMA_") || name.starts_with("HF_") || name.starts_with("CHPOK_") {
@@ -94,32 +126,80 @@ fn launch(model: &Path, stop: &AtomicBool) -> Result<(Server, Client), Error> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    drop(listener);
-    let mut server = Server(cmd.spawn().map_err(fail)?);
-    let start = Instant::now();
-    while !stop.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(120) {
-        if server.0.try_wait().map_err(fail)?.is_some() {
-            return Err(Error::Unavailable);
+}
+
+// Fixed installed executable only; captured help is capability evidence, not code.
+fn backend_help(runtime:&Path,program:&Path,stop:&AtomicBool)->Result<profile::HelpCaps,Error>{
+    let mut cmd=Command::new(program);
+    cmd.current_dir(runtime).arg("--help").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    scrub_runtime_env(&mut cmd);
+    if stop.load(Ordering::Acquire){return Err(Error::Cancelled);}
+    let mut child=Server(cmd.spawn().map_err(|_|Error::Unavailable)?);
+    let stdout=child.0.stdout.take().ok_or(Error::Unavailable)?;
+    let reader=std::thread::spawn(move||{
+        let mut raw=Vec::new();
+        stdout.take(1024*1024+1).read_to_end(&mut raw).map(|_|raw)
+    });
+    let start=Instant::now();
+    let status=loop{
+        if stop.load(Ordering::Acquire)||start.elapsed()>Duration::from_secs(10){
+            child.finish()?;
+            return Err(if stop.load(Ordering::Acquire){Error::Cancelled}else{Error::Unavailable});
         }
-        if let Ok(client) = Client::connect(
-            port,
-            key.clone(),
-            alias.clone(),
-            Duration::from_secs(120),
-            stop,
-        ) {
-            if server.0.try_wait().map_err(fail)?.is_none() {
-                return Ok((server, client));
-            }
-            return Err(Error::Unavailable);
-        }
-        std::thread::sleep(Duration::from_millis(150));
+        if let Some(status)=child.0.try_wait().map_err(|_|Error::Unavailable)?{break status;}
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    if !status.success(){return Err(Error::Unavailable);}
+    while !reader.is_finished(){
+        if stop.load(Ordering::Acquire)||start.elapsed()>Duration::from_secs(10){return Err(Error::Unavailable);}
+        std::thread::sleep(Duration::from_millis(10));
     }
-    Err(Error::Unavailable)
+    let raw=reader.join().map_err(|_|Error::Unavailable)?.map_err(|_|Error::Unavailable)?;
+    profile::HelpCaps::parse(std::str::from_utf8(&raw).map_err(|_|Error::InvalidResponse)?)
+        .map_err(|_|Error::InvalidConfig)
+}
+#[derive(Clone,Copy,Debug)]
+pub(super) struct BenchmarkResult {
+    pub baseline_ms:Option<f64>,pub candidate_ms:Option<f64>,pub decision:ProfileDecision,
+}
+fn benchmark_candidates(layout:&blackchpok_point_edit::native_gguf::TensorLayout,
+                        help:&profile::HelpCaps,budget:u64)->Result<(Candidate,Candidate),Error>{
+    let baseline=Request{context:4096,kv_budget_bytes:budget,cache:CacheChoice::F16,
+        loading:Loading::Default,placement:Placement::Default,flash_attention:false,ngram:false,cpu_moe:false};
+    let candidate=Request{cache:CacheChoice::Q8,flash_attention:true,..baseline};
+    Ok((profile::candidate(layout,baseline,help).map_err(|_|Error::InvalidConfig)?,
+        profile::candidate(layout,candidate,help).map_err(|_|Error::InvalidConfig)?))
+}
+fn run_benchmark(model:&Path,budget:u64,stop:&AtomicBool)->Result<BenchmarkResult,Error>{
+    let (runtime,program)=installed_runtime()?;
+    let layout=inspect_layout(model).map_err(|_|Error::InvalidConfig)?;
+    let help=backend_help(&runtime,&program,stop)?;
+    let (baseline,candidate)=benchmark_candidates(&layout,&help,budget)?;
+    let stamp=|path:&Path|->Result<_,Error>{
+        let m=std::fs::metadata(path).map_err(|_|Error::InvalidConfig)?;
+        Ok((m.len(),m.modified().map_err(|_|Error::InvalidConfig)?))
+    };
+    let initial=stamp(model)?;let binary=stamp(&program)?;
+    let sample=|p:&Candidate|->Result<_,Error>{
+        if stop.load(Ordering::Acquire){return Err(Error::Cancelled);}
+        if stamp(model)?!=initial||stamp(&program)?!=binary||inspect_layout(model).map_err(|_|Error::InvalidConfig)?!=layout{
+            return Err(Error::InvalidConfig);
+        }
+        let (mut server,mut client)=launch_profile(model,stop,&runtime,&program,Some(p))?;
+        let result=if client.context_window()==4096{client.benchmark_profile(stop)}else{Err(Error::WrongModel)};
+        server.finish()?; // Never launch the next model until this child is reaped.
+        if stamp(model)?!=initial||stamp(&program)?!=binary{return Err(Error::InvalidConfig);}
+        result
+    };
+    let b=sample(&baseline)?;
+    let c=sample(&candidate)?;
+    Ok(BenchmarkResult{baseline_ms:b.median_request_ms(),candidate_ms:c.median_request_ms(),
+        decision:compare_profiles(&b,&c)})
 }
 
 enum Event {
     Ready,
+    Benchmark(Result<BenchmarkResult, Error>),
     Delta(String),
     Reply(usize, String, u32, f64),
     Failed(Error),
@@ -151,6 +231,8 @@ pub(super) struct Chat {
     pub metrics: Option<(u32, f64)>,
     pub cards: BTreeMap<usize, Vec<ChatCard>>,
     pub since: Option<Instant>,
+    pub benchmarking: bool,
+    pub benchmark_result: Option<BenchmarkResult>,
 }
 impl Chat {
     pub fn active(&self) -> bool {
@@ -178,10 +260,25 @@ impl Chat {
         self.error = None;
         self.metrics = None;
     }
+    pub fn benchmark(&mut self,path:PathBuf,budget:u64,ctx:egui::Context){
+        if self.active()||budget==0{return;}
+        self.name=path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.error=None;self.ready=false;self.benchmark_result=None;self.metrics=None;
+        self.benchmarking=true;self.since=Some(Instant::now());
+        let (send,_rx)=mpsc::channel::<(usize,String)>();
+        let (tx,events)=mpsc::channel();
+        let stop=Arc::new(AtomicBool::new(false));let halt=stop.clone();
+        let thread=std::thread::spawn(move||{
+            let result=run_benchmark(&path,budget,&halt);
+            let _=tx.send(Event::Benchmark(result));ctx.request_repaint();
+        });
+        self.worker=Some(Worker{stop,send,events,thread:Some(thread)});
+    }
     pub fn load(&mut self, path: PathBuf, ctx: egui::Context) {
         if self.active() {
             return;
         }
+        self.benchmark_result=None;
         self.name = path
             .file_name()
             .unwrap_or_default()
@@ -259,6 +356,7 @@ impl Chat {
                 .is_some_and(|t| t.is_finished())
             {
                 self.worker = None;
+                self.benchmarking = false;
             } else {
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
@@ -307,6 +405,10 @@ impl Chat {
         match event {
             Event::Delta(_) => unreachable!(),
             Event::Ready => self.ready = true,
+            Event::Benchmark(result) => {
+                self.worker = None;self.benchmarking=false;self.ready=false;
+                match result {Ok(r)=>self.benchmark_result=Some(r),Err(e)=>self.error=Some(e)}
+            }
             Event::Failed(e) => {
                 if let Some(id) = self.waiting {
                     if !self.partial.is_empty() {
