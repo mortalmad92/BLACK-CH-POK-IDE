@@ -1,5 +1,7 @@
 # BLACKCHPOK IDE
 
+**Community Development:** запрошуємо до обговорення ідей, повідомлень про помилки та відтворюваних звітів. Дивіться [правила участі](CONTRIBUTING.md) та [COMMUNITY](https://github.com/mortalmad92/BLACK-CH-POK-IDE/tree/COMMUNITY). Сторонні внески не зливаються до перевірки прав і безпеки; остаточну ліцензію не обрано.
+
 ### Автономне AI-середовище розробки та платформа розподіленого інтелекту
 
 **CH·POK — Context Hub & Peer-to-Peer Orchestration Kernel**

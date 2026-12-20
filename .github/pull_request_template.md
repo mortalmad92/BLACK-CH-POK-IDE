@@ -1,3 +1,7 @@
+## COMMUNITY intake / Внески спільноти
+
+External implementation PRs are held until legal rights and technical security gates are approved. Identify provenance and third-party/AI assistance, exact base SHA, scope issue and applicable checks; do not publish signed agreements or private data. See [contributor rights](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/CONTRIBUTOR_AGREEMENT.md). Do not merge or execute untrusted code before review.
+
 ## Завдання та ревізія / Task and revision
 
 - Roadmap ID та work item / Roadmap and work item IDs:
@@ -25,5 +29,5 @@ List only checks actually performed; label pending, skipped or unavailable check
 - Наступне атомарне завдання та власник / Next atomic task and owner:
 - Оновлення `docs/project_state.json` і згенерованого `docs/PROJECT_STATUS.md`, результат `python tools/project_state.py --check` / State and generated-view update, check result:
 
-Follow [AGENTS.md](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/integration/design-and-blockchain/AGENTS.md) and the [canonical handoff](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/integration/design-and-blockchain/docs/PROJECT_STATUS.md); use [issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) if the checkout is stale. A handoff update does not authorize main merge, production activation or automation reactivation.
+Follow [AGENTS.md](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/AGENTS.md) and the [canonical handoff](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/PROJECT_STATUS.md); use [issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) if the checkout is stale. A handoff update does not authorize main merge, production activation or automation reactivation.
 Дотримуйтеся AGENTS.md і канонічного стану; для застарілої копії скористайтеся issue #17. Оновлення передачі роботи не дозволяє merge у main, активацію production чи відновлення автоматизацій.
