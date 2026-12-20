@@ -938,6 +938,34 @@ impl Panel{
             Err(e)=>self.message=e.to_string(),
         }
     }
+    /// Explicit display-smoke only. Replays synthetic typed events, never
+    /// launches a supervisor, loads a model, connects an API or grants trust.
+    pub(crate) fn seed_visual_smoke(&mut self){
+        fn fixture(mode:Mode,lines:&[&str])->Job{
+            let mut snapshot=Snapshot::default();
+            for line in lines{snapshot.line(line.as_bytes(),false,false);}
+            snapshot.elapsed=Some(Duration::from_secs(85));
+            Job{mode,started:Instant::now(),state:Arc::new(Mutex::new(snapshot)),stop:Arc::new(AtomicBool::new(false)),can_stop:false,worker:thread::spawn(||{})}
+        }
+        self.open=true;self.config.approved=false;self.config.routes.clear();self.directory_auto=false;
+        self.message="VISUAL SMOKE — SYNTHETIC FIXTURE — NO MIGRATION OR NETWORK".into();
+        self.local=Some(fixture(Mode::EmbeddedContinuous,&[
+            "Eligible Python source files: 12","PIPELINE\tDrafted\t2/12\tfixture_a.py",
+            "PIPELINE\tMetadataReady\t2/12\tfixture_a.py","PIPELINE\tDrafted\t3/12\tfixture_b.py",
+            "PIPELINE\tFailed\t3/12\tfixture_b.py","PIPELINE\tHeld\t5/12\tfixture_c.py",
+            "PIPELINE_ROUND\tattempt=1\tmetadata_ready=1\theld=1\tfailed=1\taccepted=0",
+            "UI_LOCAL_STATE\tresponse","LOCAL_RUNTIME\taddress=native://blackchpok\tcontext=16384",
+            "LOCAL_INFERENCE prompt_tokens=60 output_tokens=20 completion_request_ms=500 output_tokens_per_second=Some(40.0)",
+        ]));
+        self.discovery=Some(fixture(Mode::PublicWatch,&[
+            "UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture-model\tverified\t30",
+            "UI_CLOUD_MODEL\thttps://fixture-b.example/v1\tfixture-model\tfailed\tQuota",
+            "UI_CLOUD_CYCLE\thttps://fixture-b.example/v1\ttrue",
+        ]));
+        self.directory_identity=Some(self.config.profile.clone());
+        self.directory_hints.insert("https://fixture-a.example/v1".into());
+        self.directory_hints.insert("https://fixture-b.example/v1".into());
+    }
     pub fn draw(&mut self,ctx:&egui::Context,uk:bool,root:&Path,allow_start:bool,model_loaded:bool){
         if !self.open{return;}
         let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};

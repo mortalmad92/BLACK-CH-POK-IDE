@@ -1131,6 +1131,8 @@ struct NativeApp {
     smoke: bool,
     maximize:u8,
     smoke_frames: usize,
+    smoke_capture: Option<PathBuf>,
+    smoke_requested: bool,
     smoke_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -1156,7 +1158,7 @@ impl NativeApp {
             copy_name:None,started:std::time::Instant::now(),job_start:None,elapsed:None,
             create_name: String::new(), create_directory: false, show_search: false,
             project_query: String::new(), navigate:None, insensitive: false, search_result: None,
-            smoke, maximize:if smoke{0}else{3}, smoke_frames: 0, smoke_ok,
+            smoke, maximize:if smoke{0}else{3}, smoke_frames: 0, smoke_capture:None,smoke_requested:false,smoke_ok,
         };
         // Use the platform UI typeface when available, retaining egui glyph fallbacks.
         let candidates: &[&str] = if cfg!(windows) { &["C:/Windows/Fonts/segoeui.ttf","C:/Windows/Fonts/segoeuib.ttf"] }
@@ -1177,7 +1179,14 @@ impl NativeApp {
         fonts.families.entry(egui::FontFamily::Name("heading".into())).or_insert(fallback);
         ctx.set_fonts(fonts);
         app.paint(ctx);
-        if smoke { app.open(PathBuf::from("smoke.txt"), ctx); }
+        if smoke {
+            if let Some(path)=std::env::var_os("BLACKCHPOK_UI_SMOKE_CAPTURE"){
+                app.smoke_capture=Some(PathBuf::from(path));
+                app.uk=true;
+                app.migration.seed_visual_smoke();
+            }
+            app.open(PathBuf::from("smoke.txt"), ctx);
+        }
         else { app.start(ctx,|w|Ok(Reply::Startup(w.view_snapshot(Default::default(),live_view::Action::Recover),w.list(Path::new(""))))); }
         app
     }
@@ -2676,7 +2685,28 @@ impl NativeApp {
         }
         if self.smoke && self.pending.is_none() {
             self.smoke_frames += 1;
-            if self.smoke_frames >= 3 {
+            if let Some(path)=&self.smoke_capture{
+                if let Some(image)=ctx.input(|i|i.events.iter().find_map(|event|match event{
+                    egui::Event::Screenshot{image,..}=>Some(image.clone()),_=>None
+                })){
+                    let saved=(||->std::io::Result<()>{
+                        use std::io::Write;
+                        let mut out=std::io::BufWriter::new(std::fs::OpenOptions::new().write(true).create_new(true).open(path)?);
+                        writeln!(out,"P6\n{} {}\n255",image.size[0],image.size[1])?;
+                        for pixel in &image.pixels{out.write_all(&[pixel.r(),pixel.g(),pixel.b()])?;}
+                        out.flush()
+                    })();
+                    if let Err(e)=&saved{eprintln!("Migration visual capture failed: {e}");}
+                    self.smoke_ok.store(saved.is_ok()&&self.tabs.current().is_some_and(|t|t.buffer.text=="native smoke\n"),Ordering::Release);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }else{
+                    if self.smoke_frames>=5&&!self.smoke_requested{
+                        self.smoke_requested=true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                    }
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }else if self.smoke_frames >= 3 {
                 self.smoke_ok.store(self.tabs.current().is_some_and(|t| t.buffer.text == "native smoke\n"),
                                     Ordering::Release);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2694,8 +2724,14 @@ pub fn run(root: PathBuf, smoke: bool) -> Result<(), Box<dyn std::error::Error>>
     let smoke_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let result = smoke_ok.clone();
     let viewport=egui::ViewportBuilder::default().with_icon(super::atom_icon()).with_min_inner_size([640.,420.]);
+    let size=if smoke&&std::env::var_os("BLACKCHPOK_UI_SMOKE_CAPTURE").is_some(){
+        match std::env::var("BLACKCHPOK_UI_SMOKE_SIZE").as_deref(){
+            Ok("980x1276")=>[980.,1276.],Ok("1366x768")=>[1366.,768.],Ok("1920x1080")=>[1920.,1080.],Ok("3440x1440")=>[3440.,1440.],
+            _=>return Err("Explicit supported visual smoke size required".into()),
+        }
+    }else{[1390.,880.]};
     let opts = eframe::NativeOptions {
-        viewport: if smoke {viewport.with_inner_size([1390.,880.])} else {viewport.with_maximized(true)},
+        viewport: if smoke {viewport.with_inner_size(size)} else {viewport.with_maximized(true)},
         renderer: eframe::Renderer::Glow, multisampling: 0, ..Default::default()
     };
     eframe::run_native("BLACK CH·POK IDE / Native Workspace", opts, Box::new(move |cc|

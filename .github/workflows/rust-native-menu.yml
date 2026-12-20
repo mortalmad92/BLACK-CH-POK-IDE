@@ -90,6 +90,48 @@ jobs:
           printf 'native smoke\n' > "$fixture/smoke.txt"
           timeout 30s xvfb-run -a rust/native_menu/target/release/blackchpok-menu --native-workspace-smoke "$fixture" > workspace-smoke.txt
           grep -x NATIVE_WORKSPACE_OK workspace-smoke.txt
+      - name: Capture actual native monitor at four reference resolutions
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          printf 'native smoke\n' > "$fixture/smoke.txt"
+          mkdir -p migration-visual
+          for size in 980x1276 1366x768 1920x1080 3440x1440; do
+            BLACKCHPOK_UI_SMOKE_CAPTURE="$PWD/migration-visual/$size.ppm" BLACKCHPOK_UI_SMOKE_SIZE="$size" \
+              timeout 45s xvfb-run -a -s "-screen 0 3600x1600x24" rust/native_menu/target/release/blackchpok-menu --native-workspace-smoke "$fixture" > "migration-visual/$size.log"
+            grep -x NATIVE_WORKSPACE_OK "migration-visual/$size.log"
+          done
+          python - <<'PY'
+          import pathlib, struct, zlib, json
+          root=pathlib.Path('migration-visual')
+          summary=[]
+          def chunk(tag,data):
+              return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data)&0xffffffff)
+          for path in sorted(root.glob('*.ppm')):
+              magic,dimensions,maxval,raw=path.read_bytes().split(b'\n',3)
+              w,h=map(int,dimensions.split())
+              assert magic==b'P6' and maxval==b'255' and len(raw)==w*h*3
+              assert (w,h)==tuple(map(int,path.stem.split('x'))), (path,w,h)
+              colors={name:raw.count(bytes.fromhex(value)) for name,value in {'card':'222832','border':'333D4B','success':'6DD5A2','accent':'65E7AC'}.items()}
+              assert colors['card']>100 and colors['border']>100 and colors['success']>0, (path,colors)
+              filtered=b''.join(b'\0'+raw[i*w*3:(i+1)*w*3] for i in range(h))
+              png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(filtered,6))+chunk(b'IEND',b'')
+              path.with_suffix('.png').write_bytes(png)
+              summary.append({'size':[w,h],'palette_occurrences_diagnostic':colors,'fixture':True,'pixel_parity':False})
+              path.unlink()
+          assert len(summary)==4
+          (root/'capture-summary.json').write_text(json.dumps(summary,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && always()
+        with:
+          name: rust-migration-visual-smoke
+          path: migration-visual/
+          if-no-files-found: warn
       - name: Record binary SHA-256
         shell: bash
         run: python -c "import hashlib,pathlib,json; p=pathlib.Path('rust/native_menu/target/release'); f=next(x for x in p.iterdir() if x.name in ('blackchpok-menu','blackchpok-menu.exe')); pathlib.Path('menu-binary-sha256.json').write_text(json.dumps({'filename':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()}))"
