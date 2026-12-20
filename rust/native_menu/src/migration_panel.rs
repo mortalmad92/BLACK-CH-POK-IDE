@@ -109,7 +109,7 @@ impl Config{
 struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>}
 #[derive(Default)]
 struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
-    inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         let raw=String::from_utf8_lossy(bytes);
@@ -120,6 +120,15 @@ impl Snapshot{
                 self.knowledge_available=row.split('\t').find_map(|s|s.strip_prefix("available=").and_then(|n|n.parse().ok()));
             }
             if let Some(n)=text.strip_prefix("Eligible Python source files: ").and_then(|v|v.parse().ok()){self.inventory=Some(n);}
+            if let Some(row)=text.strip_prefix("PUBLIC_ASSEMBLY_SUMMARY\t"){
+                let keys=["compiled=","failed=","held=","incomplete=","reused="];
+                let mut parts=row.split('\t');let mut values=[0usize;5];let mut valid=true;
+                for (slot,key) in values.iter_mut().zip(keys){
+                    if let Some(n)=parts.next().and_then(|v|v.strip_prefix(key)).and_then(|v|v.parse().ok()){*slot=n;}
+                    else{valid=false;break;}
+                }
+                if valid&&parts.next()==Some("accepted=0")&&parts.next().is_none(){self.assembly=Some(values);}
+            }
             if let Some(row)=text.strip_prefix("MIGRATION_CONTRACT_SUMMARY\t"){
                 let keys=["passed=","failed=","pending=","held="];
                 let mut parts=row.split('\t');let mut values=[0usize;4];let mut valid=true;
@@ -433,6 +442,9 @@ impl Panel{
                     ui.label(format!("{}: {} / {} / {} / {} / {}",tr("Import candidates: tracked / ambiguous / unresolved / self / partial","Імпорти: знайдені / неоднозначні / невідомі / самопосилання / часткові"),v[0],v[1],v[2],v[3],v[4]));
                 }
                 if s.handoff_deferred{ui.label(tr("Handoff deferred: disk reserve","Пакет відкладено: резерв диска"));}
+                if let Some(v)=s.assembly{
+                    ui.label(format!("{}: {} / {} / {} / {} / {}",tr("Cloud assembly sweep: compiled / failed / held / incomplete / reused (not acceptance)","Складання хмарних фрагментів: компіляція / помилка / відкладено / неповні / повторно використані (не приймання)"),v[0],v[1],v[2],v[3],v[4]));
+                }
                 if let Some(v)=s.contract{
                     ui.label(format!("{}: {} / {} / {} / {}",tr("Bounded contract screens: passed / failed / pending / held (not acceptance)","Обмежені перевірки контракту: успіх / помилка / очікує / відкладено (не приймання)"),v[0],v[1],v[2],v[3]));
                 }
@@ -517,6 +529,12 @@ mod tests{
         s.line(b"MIGRATION_HANDOFF\tmetadata_compiled=5\taccepted=0\tprivate/path",false,false);
         assert_eq!(s.handoff.as_deref(),Some("private/path"));
         assert_eq!(s.handoff_count,Some(5));
+        s.line(b"PUBLIC_ASSEMBLY_SUMMARY\tcompiled=2\tfailed=3\theld=4\tincomplete=5\treused=6\taccepted=0",false,false);
+        assert_eq!(s.assembly,Some([2,3,4,5,6]));
+        s.line(b"PUBLIC_ASSEMBLY_SUMMARY\tcompiled=9\tfailed=0\theld=0\tincomplete=0\treused=0\taccepted=1",false,false);
+        assert_eq!(s.assembly,Some([2,3,4,5,6]));
+        s.line(b"PUBLIC_ASSEMBLY_SUMMARY\tcompiled=9\tfailed=0\theld=0\tincomplete=0\treused=0\taccepted=0",true,false);
+        assert_eq!(s.assembly,Some([2,3,4,5,6]));
         s.line(b"MIGRATION_CONTRACT_SUMMARY\tpassed=1\tfailed=0\tpending=0\theld=0\taccepted=0",false,false);
         assert_eq!(s.contract,Some([1,0,0,0]));
         s.line(b"MIGRATION_CONTRACT_SUMMARY\tpassed=2\tfailed=0\tpending=0\theld=0\taccepted=1",false,false);
