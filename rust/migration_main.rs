@@ -456,7 +456,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         let client=Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,Duration::from_secs(900),&cancel)
             .map_err(|e|format!("Local model unavailable: {e:?}"))?;
         let cpu=client.host_cpu();
-        println!("ADAPTIVE_CPU os={} arch={} threads={:?} avx2={} avx512f={} neon={} context_window={} gpu=unprobed ram=unprobed storage=unprobed",cpu.os,cpu.arch,cpu.threads,cpu.avx2,cpu.avx512f,cpu.neon,client.context_window());
+        println!("ADAPTIVE_CPU os={} arch={} threads={:?} avx2={} avx512f={} neon={} context_window={} gpu=unprobed storage=unprobed",cpu.os,cpu.arch,cpu.threads,cpu.avx2,cpu.avx512f,cpu.neon,client.context_window());
+        adaptive_memory();
         let local=Local{client,tokens,cancel:&cancel};
         let mut isolated=Isolated{compiler,cancel:&cancel};
         let read=|s:&blackchpok_point_edit::native_migration::Source|
@@ -535,7 +536,39 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
 }
 fn adaptive_hardware(){
     let c=blackchpok_point_edit::native_local_model::HostCpu::detect();
-    println!("ADAPTIVE_CPU os={} arch={} threads={:?} avx2={} avx512f={} neon={} gpu=unprobed ram=unprobed storage=unprobed",c.os,c.arch,c.threads,c.avx2,c.avx512f,c.neon);
+    println!("ADAPTIVE_CPU os={} arch={} threads={:?} avx2={} avx512f={} neon={} gpu=unprobed storage=unprobed",c.os,c.arch,c.threads,c.avx2,c.avx512f,c.neon);
+    adaptive_memory();
+}
+fn adaptive_memory(){
+    let m=blackchpok_point_edit::native_resources::HostMemory::detect();
+    println!("ADAPTIVE_RAM total_bytes={:?} host_available_bytes={:?}; host observation, not allocation authority",m.total_bytes,m.available_bytes);
+}
+fn adaptive_storage(args:&[std::ffi::OsString])->Result<(),String>{
+    if args.len()!=2{return Err("Usage: --adaptive-storage <Windows fixed drive letter>".into());}
+    let drive=args[1].to_str().filter(|s|s.len()==1&&s.as_bytes()[0].is_ascii_alphabetic()).ok_or("Invalid drive letter")?.as_bytes()[0];
+    let space=blackchpok_point_edit::native_resources::fixed_drive_space(drive).ok_or("Fixed drive capacity unavailable on this platform or drive")?;
+    println!("ADAPTIVE_STORAGE caller_available_bytes={} caller_total_bytes={}; capacity only, SSD type unprobed",space.available_to_caller,space.total_to_caller);
+    Ok(())
+}
+fn adaptive_placement(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::native_resources::{WeightMemory,plan_weights};
+    if args.len()<4{return Err("Usage: --adaptive-placement <weight bytes> unified <shared budget|unknown> OR <weight bytes> discrete <cpu budget|unknown> <gpu budget|unknown>".into());}
+    let bytes=args[1].to_str().and_then(|s|s.parse::<u64>().ok()).ok_or("Invalid weight bytes")?;
+    let budget=|i:usize|->Result<Option<u64>,String>{
+        match args.get(i).and_then(|s|s.to_str()){
+            Some("unknown")=>Ok(None),
+            Some(s)=>s.parse::<u64>().map(Some).map_err(|_|"Invalid remaining budget".into()),
+            None=>Err("Missing remaining budget".into()),
+        }
+    };
+    let mem=match (args[2].to_str(),args.len()){
+        (Some("unified"),4)=>WeightMemory::Unified{shared:budget(3)?},
+        (Some("discrete"),5)=>WeightMemory::Discrete{cpu:budget(3)?,gpu:budget(4)?},
+        _=>return Err("Expected unified or discrete budgets after reserves".into()),
+    };
+    let plan=plan_weights(bytes,mem).ok_or("Empty weight size")?;
+    println!("ADAPTIVE_PLACEMENT {plan:?}; byte feasibility only, no tensor placement or allocation");
+    Ok(())
 }
 fn adaptive_kv(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::context_policy::{KvShape,KvFormat,estimate_kv};
@@ -552,6 +585,8 @@ fn run()->Result<(),String>{
     let args:Vec<_>=env::args_os().skip(1).collect();
     if args.len()==1&&args[0]=="--adaptive-hardware"{adaptive_hardware();return Ok(());}
     if args.first().is_some_and(|a|a=="--adaptive-kv-plan"){return adaptive_kv(&args);}
+    if args.first().is_some_and(|a|a=="--adaptive-placement"){return adaptive_placement(&args);}
+    if args.first().is_some_and(|a|a=="--adaptive-storage"){return adaptive_storage(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}

@@ -27,6 +27,8 @@ pub mod native_discovery;
 pub mod native_discovery_state;
 #[path = "native_local_model.rs"]
 pub mod native_local_model;
+#[path = "native_resources.rs"]
+pub mod native_resources;
 #[path = "native_migration_drafts.rs"]
 pub mod native_migration_drafts;
 #[path = "native_migration_compiler.rs"]
