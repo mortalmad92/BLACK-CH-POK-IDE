@@ -1,5 +1,6 @@
 //! M29 owner workbench. Only detached development drafts, no running-install writes.
 use super::*;
+use blackchpok_point_edit::native_chain::{owner_development_grant, OwnerDevelopmentGrant};
 use blackchpok_point_edit::{
     native_migration_compiler::{Compiler, Error as CheckError, Receipt},
     native_module_migration::Plan,
@@ -105,10 +106,155 @@ pub(super) struct Studio {
     notice: bool,
 }
 impl Studio {
+    // Same plan and navigation in both modes. Public mode returns no file commands.
+    fn catalog(
+        &mut self,
+        ui: &mut egui::Ui,
+        uk: bool,
+        plan: &Plan,
+        can_open: bool,
+    ) -> Option<String> {
+        let tr = |en: &'static str, ua: &'static str| if uk { ua } else { en };
+        let mut open = None;
+        let narrow = ui.available_width() < 635.;
+        let height = if owner_development_grant().is_some() {
+            190.
+        } else if narrow {
+            155.
+        } else {
+            (ui.available_height() - 60.).clamp(240., 850.)
+        };
+        let layout = if narrow {
+            egui::Layout::top_down(egui::Align::Min)
+        } else {
+            egui::Layout::left_to_right(egui::Align::Min)
+        };
+        ui.with_layout(layout, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(if narrow {
+                    ui.available_width()
+                } else {
+                    (ui.available_width() * 0.34).clamp(234., 370.)
+                });
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(tr("Module, capability, source…", "Модуль, функція, файл…")),
+                );
+                let query = self.filter.trim().to_lowercase();
+                egui::ScrollArea::vertical()
+                    .id_salt("module-list")
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        let mut found = false;
+                        for (i, m) in plan.modules().iter().enumerate() {
+                            if !query.is_empty()
+                                && !m.id.to_lowercase().contains(&query)
+                                && !m.label.to_lowercase().contains(&query)
+                                && !m
+                                    .capabilities
+                                    .iter()
+                                    .chain(&m.paths)
+                                    .any(|v| v.to_lowercase().contains(&query))
+                                && !plan
+                                    .mapped(&m.id)
+                                    .any(|r| r.source_path.to_lowercase().contains(&query))
+                            {
+                                continue;
+                            }
+                            found = true;
+                            let label = format!("{}  {}", m.id, m.label);
+                            let button = ui.add_sized(
+                                [ui.available_width(), 29.],
+                                egui::Button::selectable(i == self.selected, &label).truncate(),
+                            );
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(egui::Id::new(("catalog-item", i)), button.rect)
+                            });
+                            if button.on_hover_text(label).clicked() {
+                                self.selected = i;
+                            }
+                        }
+                        if !found {
+                            ui.weak(tr("No matching modules", "Модулів не знайдено"));
+                        }
+                    });
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                let Some(m) = plan.modules().get(self.selected) else {
+                    return;
+                };
+                ui.heading(format!("{}  {}", m.id, m.label));
+                ui.add_space(6.);
+                ui.strong(tr("Planned capabilities", "Заплановані функції"));
+                ui.horizontal_wrapped(|ui| {
+                    for id in &m.capabilities {
+                        ui.monospace(id);
+                    }
+                });
+                for (label, ids) in [
+                    (tr("Depends on", "Залежить від"), &m.depends),
+                    (tr("Affected modules", "Залежні модулі"), &m.consumers),
+                ] {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak(label);
+                        if ids.is_empty() {
+                            ui.weak("—");
+                        }
+                        for id in ids {
+                            if ui.link(id).clicked() {
+                                if let Some(i) = plan.modules().iter().position(|v| v.id == *id) {
+                                    self.selected = i;
+                                    self.filter.clear();
+                                }
+                            }
+                        }
+                    });
+                }
+                ui.separator();
+                ui.strong(format!("Rust · {}", m.paths.len()));
+                egui::ScrollArea::vertical()
+                    .id_salt(("sources", &m.id))
+                    .max_height(height.min(200.))
+                    .show(ui, |ui| {
+                        for path in &m.paths {
+                            if can_open {
+                                if ui.button(path).clicked() {
+                                    open = Some(path.clone());
+                                }
+                            } else {
+                                ui.monospace(path);
+                            }
+                        }
+                    });
+                ui.collapsing(
+                    format!("Python → Rust · {}", plan.mapped(&m.id).count()),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("mapping", &m.id))
+                            .max_height(170.)
+                            .show(ui, |ui| {
+                                for row in plan.mapped(&m.id) {
+                                    ui.label(format!(
+                                        "{} → {}",
+                                        row.source_path,
+                                        row.candidate_capabilities.join(", ")
+                                    ));
+                                }
+                            });
+                    },
+                );
+            });
+        });
+        open
+    }
     pub fn dirty(&self) -> bool {
         self.tab.as_ref().is_some_and(Tab::dirty)
     }
-    pub fn receive(&mut self, result: io::Result<ResultMsg>) {
+    pub fn receive(&mut self, _grant: &OwnerDevelopmentGrant, result: io::Result<ResultMsg>) {
         self.cancel = None;
         self.failed = result.is_err();
         if let Ok(msg) = result {
@@ -162,7 +308,65 @@ enum Command {
     Check(String),
 }
 impl NativeApp {
-    pub(super) fn development(&mut self, ctx: &egui::Context, uk: bool) {
+    pub(super) fn development(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        uk: bool,
+        accent: egui::Color32,
+    ) {
+        let tr = |en: &'static str, ua: &'static str| if uk { ua } else { en };
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tr("← Editor", "← Редактор")).clicked() {
+                self.studio.open = false;
+            }
+            ui.separator();
+            ui.heading(tr("IDE modules", "Модулі IDE"));
+        });
+        ui.separator();
+        if !self.studio.open {
+            return;
+        }
+        let Some(grant) = owner_development_grant() else {
+            if let Some(cancel) = &self.studio.cancel {
+                cancel.store(true, Ordering::Release);
+            }
+            let Ok(plan) = Plan::shared() else {
+                ui.label(tr("Invalid module plan", "Помилка плану модулів"));
+                return;
+            };
+            egui::ScrollArea::vertical().id_salt("public-modules").show(ui,|ui|{
+                ui.horizontal_wrapped(|ui|{
+                    ui.colored_label(accent,egui::RichText::new(format!("{} {}  ·  {} Python",plan.modules().len(),tr("modules","модулів"),plan.mapped_count())).strong());
+                    ui.weak(tr("Architecture plan · read only","Архітектурний план · лише перегляд"));
+                });
+                ui.add_space(8.);
+                egui::Frame::group(ui.style()).show(ui,|ui|{
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui|{
+                        ui.strong(tr("OWNER · Agent changes to IDE source locked","OWNER · керування кодом IDE через агента заблоковано"));
+                        let chain=ui.button(tr("Open blockchain","Відкрити блокчейн"));
+                        #[cfg(test)]
+                        ctx.data_mut(|d|d.insert_temp(egui::Id::new("owner-chain-link"),chain.rect));
+                        if chain.clicked(){self.chain.open=true;}
+                    });
+                    ui.weak(tr("Native OWNER verification is unavailable. Connecting to a node does not grant access.","Нативна перевірка OWNER поки недоступна. Підключення до вузла не надає прав власника."));
+                });
+                ui.add_space(12.);
+                self.studio.catalog(ui,uk,plan,false);
+            });
+            return;
+        };
+        self.owner_workbench(ctx, ui, uk, &grant);
+    }
+
+    fn owner_workbench(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        uk: bool,
+        _grant: &OwnerDevelopmentGrant,
+    ) {
         let tr = |en: &'static str, ua: &'static str| if uk { ua } else { en };
         let busy = self.pending.is_some() || self.discard.is_some();
         let tool = &mut self.studio;
@@ -172,10 +376,9 @@ impl NativeApp {
             }
         }
         let shortcut = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
-        let mut visible = true;
+
         let mut command = None;
-        egui::Window::new(tr("Develop IDE","Розробка IDE")).id(egui::Id::new("M29.owner.workbench"))
-            .default_width(990.).default_height(740.).resizable(true).open(&mut visible).vscroll(true).show(ctx,|ui|{
+        egui::ScrollArea::both().id_salt("M29.owner.workbench").show(ui,|ui|{
             ui.strong(tr("Shared capabilities · development copy","Спільні функції · копія для розробки"));
             ui.weak(tr("Plan references are not runtime availability. Saving changes only the detached checkout.","План не підтверджує готовність функцій. Запис лише в окрему копію."));
             let Ok(plan)=Plan::shared()else{ui.label(tr("Invalid module plan","Помилка плану модулів"));return;};
@@ -191,40 +394,7 @@ impl NativeApp {
             if tool.failed{ui.colored_label(ui.visuals().warn_fg_color,tr("Operation refused. Check the detached checkout, revision and file.","Операцію відхилено. Перевірте робочу копію, ревізію та файл."));}
             if tool.notice{ui.label(tr("Saved with backup in the development copy","Записано з резервною копією в робочій копії"));}
             ui.separator();
-            ui.horizontal_top(|ui|{
-                ui.vertical(|ui|{
-                    ui.set_width(260.);
-                    ui.add(egui::TextEdit::singleline(&mut tool.filter).desired_width(246.).hint_text(tr("Module, capability, source…","Модуль, функція, файл…")));
-                    let query=tool.filter.trim().to_lowercase();
-                    egui::ScrollArea::vertical().id_salt("module-list").max_height(180.).show(ui,|ui|{
-                        for (i,m) in plan.modules().iter().enumerate(){
-                            if !query.is_empty()&&!m.id.to_lowercase().contains(&query)&&!m.label.to_lowercase().contains(&query)
-                                &&!m.capabilities.iter().chain(&m.paths).any(|v|v.to_lowercase().contains(&query))
-                                &&!plan.mapped(&m.id).any(|r|r.source_path.to_lowercase().contains(&query)){continue;}
-                            let label=format!("{}  {}",m.id,m.label);
-                            if ui.add(egui::Button::selectable(tool.selected==i,&label).truncate()).on_hover_text(&label).clicked(){tool.selected=i;}
-                        }
-                    });
-                });
-                ui.separator();
-                ui.vertical(|ui|{
-                    let m=&plan.modules()[tool.selected];
-                    ui.strong(format!("{} · {}",m.id,m.label));
-                    ui.monospace(m.capabilities.join("  "));
-                    ui.label(format!("{} · {}",tr("Depends on","Залежить від"),m.depends.join(" ")));
-                    ui.label(format!("{} · {}",tr("Affected modules in plan","Залежні модулі за планом"),m.consumers.join(" ")));
-                    egui::ScrollArea::vertical().id_salt(("sources",&m.id)).max_height(97.).show(ui,|ui|{
-                        for path in &m.paths{
-                            if ui.add_enabled(!busy&&!dirty&&tool.tree.is_some(),egui::Button::new(path)).clicked(){command=Some(Command::Open(path.clone()));}
-                        }
-                    });
-                    ui.collapsing(format!("Python → Rust · {}",plan.mapped(&m.id).count()),|ui|{
-                        egui::ScrollArea::vertical().max_height(135.).show(ui,|ui|{
-                            for row in plan.mapped(&m.id){ui.label(format!("{} → {}",row.source_path,row.candidate_capabilities.join(", ")));}
-                        });
-                    });
-                });
-            });
+            if let Some(path)=tool.catalog(ui,uk,plan,!busy&&!dirty&&tool.tree.is_some()) {command=Some(Command::Open(path));}
             ui.separator();
             let Some(tab)=&mut tool.tab else{return};
             ui.strong(tab.buffer.path.display().to_string());
@@ -294,7 +464,9 @@ impl NativeApp {
                 }
             }
         });
-        tool.open = visible;
+        if owner_development_grant().is_none() {
+            return;
+        }
         match command {
             Some(Command::Connect) => {
                 let path = PathBuf::from(&tool.root);
@@ -383,8 +555,56 @@ impl NativeApp {
 mod tests {
     use super::*;
     #[test]
+    fn public_catalog_navigates_without_development_rights() {
+        assert!(owner_development_grant().is_none());
+        for (width, uk) in [(440., true), (1480., false)] {
+            let mut tool = Studio::default();
+            let ctx = egui::Context::default();
+            let plan = Plan::shared().unwrap();
+            let mut frame = |events| {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 840.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            assert!(tool.catalog(ui, uk, plan, false).is_none());
+                        });
+                    },
+                );
+            };
+            for _ in 0..3 {
+                frame(vec![]);
+            }
+            let rect = ctx.data(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::new(("catalog-item", 1usize)))
+                    .unwrap()
+            });
+            assert!(rect.right() <= width);
+            let pos = rect.center();
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+            assert_eq!(tool.selected, 1);
+            assert!(tool.tree.is_none() && tool.tab.is_none() && tool.request.is_none());
+        }
+    }
+    #[test]
     #[ignore = "requires a linked detached IDE checkout"]
-    fn linked_workspace_render() {
+    fn linked_workspace_stays_locked() {
         let repo = PathBuf::from(std::env::var_os("BC_TEST_REPO").unwrap());
         let dev = PathBuf::from(std::env::var_os("BC_TEST_DEV").unwrap());
         let tree = Tree::connect(&repo, &dev).unwrap();
@@ -413,6 +633,10 @@ mod tests {
                 |ctx| app.draw(ctx),
             );
             assert!(!out.shapes.is_empty());
+            assert!(ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("owner-chain-link")))
+                .is_some());
+            assert!(app.studio.root.is_empty());
             assert!(app.studio.open && !app.studio.dirty());
         }
     }

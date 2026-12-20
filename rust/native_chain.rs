@@ -7,6 +7,12 @@ use std::{io::{Read,Write},net::{Ipv4Addr,SocketAddrV4,TcpStream},time::{Duratio
 #[cfg(windows)]
 #[path="native_chain_windows.rs"]
 mod windows;
+/// M29 needs a live native wallet OWNER proof. No issuer exists in the
+/// health/control client. In particular, a successful cabinet request is
+/// not a login. Do not deserialize grants from disk or accept a UI flag.
+pub struct OwnerDevelopmentGrant { _private: () }
+pub fn owner_development_grant() -> Option<OwnerDevelopmentGrant> { None }
+
 pub const PORT:u16=39930;
 const HEALTH:&str="blackchpok-chain-health-v1";
 #[cfg(any(windows,test))]

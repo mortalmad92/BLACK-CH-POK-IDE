@@ -1347,7 +1347,7 @@ impl NativeApp {
             self.journal.push_back((operation,t.as_secs_f64()*1000.));
         }
         match result {
-            Ok(Reply::Development(value))=>self.studio.receive(value),
+            Ok(Reply::Development(value))=>{if let Some(grant)=blackchpok_point_edit::native_chain::owner_development_grant(){self.studio.receive(&grant,value);}},
             Ok(Reply::Startup(views,listing))=>{
                 self.views.accept(ctx,views,self.elapsed);
                 if let Ok(list)=listing{self.entries=list.entries;self.limited=list.limited;}
@@ -1726,7 +1726,7 @@ impl NativeApp {
                     ui.checkbox(&mut self.show_journal,tr("Workspace journal","Журнал робочої області"));
                 });
                 ui.menu_button(tr("Tools","Інструменти"),|ui|{
-                    if ui.button(tr("Develop IDE…","Розробка IDE…")).clicked(){self.studio.open=true;ui.close();}
+                    if ui.button(tr("IDE modules","Модулі IDE")).clicked(){self.studio.open=true;ui.close();}
                     if ui.button(tr("Rust Migration…","Міграція на Rust…")).clicked(){self.migration.open=true;ui.close();}
                     ui.checkbox(&mut self.show_search,tr("Project search","Пошук у проєкті"));
                     ui.checkbox(&mut self.show_diff,tr("Changes","Зміни"));
@@ -1792,7 +1792,7 @@ impl NativeApp {
                 if ui.button("A+").clicked(){ctx.set_zoom_factor((ctx.zoom_factor()+0.1).min(2.));}
                 if ui.button(format!("{:.0}%",ctx.zoom_factor()*100.)).clicked(){ctx.set_zoom_factor(1.);}
                 ui.separator();
-                if action(ui,Glyph::Code,tr("Code","Код"),74.,36.,false,accent){self.show_files=true;self.chats=false;self.agent=false;self.show_search=false;}
+                if action(ui,Glyph::Code,tr("Code","Код"),74.,36.,false,accent){self.studio.open=false;self.show_files=true;self.chats=false;self.agent=false;self.show_search=false;}
                 if action(ui,Glyph::Bot,tr("AI agent","AI агент"),104.,36.,false,accent){self.agent=!self.agent;}
                 if action(ui,Glyph::Chats,tr("Chat","Чат"),76.,36.,false,accent){self.agent=true;self.chats=true;self.show_files=true;}
                 if action(ui,Glyph::Search,tr("Search","Пошук"),96.,36.,self.show_search,accent){self.show_search=!self.show_search;}
@@ -1903,7 +1903,7 @@ impl NativeApp {
             if previous!=self.theme{self.paint(ctx);}
         }
         if self.models.open {self.model_window(ctx);}
-        if self.studio.open{self.development(ctx,uk);}
+
         if self.support_open {
             egui::Window::new(support_title(uk))
                 .id(egui::Id::new("native-voluntary-support"))
@@ -2312,6 +2312,7 @@ impl NativeApp {
         let mut select = None;
         let mut close = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(canvas).inner_margin(14)).show(ctx, |ui| {
+            if self.studio.open && file.is_none() { self.development(ctx,ui,uk,accent); return; }
             if !self.tabs.items.is_empty(){
             egui::ScrollArea::horizontal().id_salt("native-tabs").show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -2538,7 +2539,7 @@ impl NativeApp {
             else if let Some(path)=export_file{
                 self.start(ctx,move|w|Ok(Reply::Export(ExportView::parse(&w.open(&path)?.text))));
             }
-            else if let Some(path) = file { self.open(path, ctx); }
+            else if let Some(path) = file { self.studio.open=false; self.open(path, ctx); }
             else if let Some(path) = folder { self.list(path, ctx); }
             else if refresh { self.list(self.folder.clone(), ctx); }
         }
