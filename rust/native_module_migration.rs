@@ -69,6 +69,8 @@ pub struct DeclarationReview{
 }
 #[derive(Debug,PartialEq,Eq)]
 pub struct SourceReview{
+    pub outline:crate::native_migration_parts::PlanningOutline,
+    pub unconfirmed_symbols:Vec<String>,
     pub module:Option<String>,
     pub lexical_finished:bool,
     pub declarations:Vec<DeclarationReview>,
@@ -98,6 +100,80 @@ impl ReviewCounts{
                 ReviewState::NonProductReview=>self.non_product+=1,
                 ReviewState::IncompleteScan=>self.partial+=1,
             }
+        }
+    }
+}
+/// Repository-local import candidates, never a resolved Python runtime graph.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ImportState{TrackedCandidate,Ambiguous,Unresolved,SelfReference,IncompleteScan}
+#[derive(Debug,PartialEq,Eq)]
+pub struct ImportReview{
+    pub line:usize,pub hint:String,pub state:ImportState,pub candidates:Vec<Source>,
+}
+pub struct ImportIndex<'a>{paths:BTreeMap<&'a str,&'a Source>}
+impl<'a> ImportIndex<'a>{
+    pub fn new(sources:&'a [Source])->Result<Self,&'static str>{
+        let mut paths=BTreeMap::new();
+        for s in sources{
+            if !path_ok(&s.path,".py")||!oid(&s.blob)||paths.insert(s.path.as_str(),s).is_some(){return Err(invalid());}
+        }
+        Ok(Self{paths})
+    }
+    fn candidates(&self,module:&str,out:&mut BTreeSet<String>){
+        if module.is_empty()||!module.split('.').all(ident){return;}
+        let p=module.replace('.',"/");
+        for path in [format!("{p}.py"),format!("{p}/__init__.py")]{
+            if self.paths.contains_key(path.as_str()){out.insert(path);}
+        }
+    }
+    pub fn inspect(&self,source:&Source,outline:&crate::native_migration_parts::PlanningOutline)->Vec<ImportReview>{
+        outline.import_refs.iter().map(|r|{
+            let hint=match &r.member{Some(m)=>format!("{} import {m}",r.module),None=>r.module.clone()};
+            let mut paths=BTreeSet::new();
+            let dots=r.module.bytes().take_while(|&b|b==b'.').count();
+            let base=if dots==0{Some(r.module.clone())}else{
+                let mut parent=source.path.split('/').collect::<Vec<_>>();
+                parent.pop();
+                if parent.len()<dots||!parent.iter().all(|s|ident(s)){None}else{
+                    parent.truncate(parent.len()-(dots-1));
+                    let suffix=&r.module[dots..];
+                    let mut base=parent.join(".");
+                    if !suffix.is_empty(){base.push('.');base.push_str(suffix);}
+                    Some(base)
+                }
+            };
+            if outline.lexical_scan_finished{
+                if let Some(base)=base{
+                    self.candidates(&base,&mut paths);
+                    if let Some(member)=&r.member{
+                        if ident(member){self.candidates(&format!("{base}.{member}"),&mut paths);}
+                    }
+                }
+            }
+            let candidates=paths.iter().filter_map(|p|self.paths.get(p.as_str()).map(|s|(**s).clone())).collect::<Vec<_>>();
+            let state=if !outline.lexical_scan_finished{ImportState::IncompleteScan}
+                else{match candidates.as_slice(){
+                    []=>ImportState::Unresolved,
+                    [s] if s.path==source.path=>ImportState::SelfReference,
+                    [_]=>ImportState::TrackedCandidate,
+                    _=>ImportState::Ambiguous,
+                }};
+            ImportReview{line:r.line,hint,state,candidates}
+        }).collect()
+    }
+}
+#[derive(Default,Debug,PartialEq,Eq)]
+pub struct ImportCounts{
+    pub tracked:usize,pub ambiguous:usize,pub unresolved:usize,pub self_reference:usize,pub partial:usize,
+}
+impl ImportCounts{
+    pub fn observe(&mut self,r:&ImportReview){
+        match r.state{
+            ImportState::TrackedCandidate=>self.tracked+=1,
+            ImportState::Ambiguous=>self.ambiguous+=1,
+            ImportState::Unresolved=>self.unresolved+=1,
+            ImportState::SelfReference=>self.self_reference+=1,
+            ImportState::IncompleteScan=>self.partial+=1,
         }
     }
 }
@@ -268,8 +344,10 @@ impl Plan{
                 &&matches!(d.kind,"function"|"async_function")
                 &&f.end_line as usize<=lines&&names.get(d.name.as_str())==Some(&1)
         };
-        let unconfirmed_routes=routes.functions.iter().filter(|f|
-            !outline.lexical_scan_finished||!outline.declarations.iter().any(|d|matching(f,d))).count();
+        let unconfirmed_symbols=routes.functions.iter().filter(|f|
+            !outline.lexical_scan_finished||!outline.declarations.iter().any(|d|matching(f,d)))
+            .map(|f|f.source_symbol.clone()).collect::<Vec<_>>();
+        let unconfirmed_routes=unconfirmed_symbols.len();
         let declarations=outline.declarations.iter().map(|d|{
             let state=if !outline.lexical_scan_finished{ReviewState::IncompleteScan}
                 else if names.get(d.name.as_str())!=Some(&1){ReviewState::AmbiguousSymbol}
@@ -281,7 +359,7 @@ impl Plan{
             DeclarationReview{line:d.line,name:d.name.clone(),kind:d.kind,state}
         }).collect();
         Some(SourceReview{module:map.map(|m|m.primary_module.clone()),lexical_finished:outline.lexical_scan_finished,
-            declarations,unconfirmed_routes,stale_routes:routes.stale_functions})
+            declarations,unconfirmed_routes,stale_routes:routes.stale_functions,outline,unconfirmed_symbols})
     }
     pub fn modules(&self)->&[Module]{&self.modules}
     pub fn owner(&self,capability:&str)->Option<&str>{self.owners.get(capability).map(String::as_str)}
@@ -351,6 +429,27 @@ mod tests{
         assert!(unknown.modules.is_empty()&&unknown.functions.is_empty());
         let cross=p.route(&Source{path:"blackchpok_ide/hardware.py".into(),blob:"a".repeat(40)});
         assert_eq!(cross.modules,vec!["M01","M06"]);assert!(cross.functions.is_empty());
+    }
+    #[test]
+    fn imports_are_candidates_not_runtime_dependencies(){
+        let make=|p:&str|Source{path:p.into(),blob:"a".repeat(40)};
+        let sources=vec![make("pkg/a.py"),make("pkg/b.py"),make("pkg/__init__.py"),
+            make("other.py"),make("other/__init__.py"),make("pkg/nested/c.py")];
+        let idx=ImportIndex::new(&sources).unwrap();
+        let text="from .b import value\nfrom . import b\nimport other\nimport os\nimport pkg.a\nfrom .. import b\n";
+        let o=crate::native_migration_parts::planning_outline(text);
+        let r=idx.inspect(&sources[0],&o);
+        assert_eq!(r.iter().map(|r|r.state).collect::<Vec<_>>(),vec![
+            ImportState::TrackedCandidate,ImportState::Ambiguous,ImportState::Ambiguous,
+            ImportState::Unresolved,ImportState::SelfReference,ImportState::Unresolved]);
+        assert_eq!(r[0].candidates[0].path,"pkg/b.py");
+        let o=crate::native_migration_parts::planning_outline("from ..b import x\n");
+        assert_eq!(idx.inspect(&sources[5],&o)[0].candidates[0].path,"pkg/b.py");
+        let o=crate::native_migration_parts::planning_outline("import other\nvalue = (\n");
+        assert_eq!(idx.inspect(&sources[0],&o)[0].state,ImportState::IncompleteScan);
+        assert!(idx.inspect(&sources[0],&o)[0].candidates.is_empty());
+        let mut duplicate=sources.clone();duplicate.push(sources[0].clone());
+        assert!(ImportIndex::new(&duplicate).is_err());
     }
     #[test]
     fn review_distinguishes_exact_routes_unknown_symbols_and_source_integrity(){

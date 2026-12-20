@@ -1349,7 +1349,7 @@ fn run()->Result<(),String>{
 /// Read only the exact tracked plan and inventory; never execute source,
 /// dispatch inference, create candidates or modify an existing run.
 fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
-    use blackchpok_point_edit::native_module_migration::{Plan,ReviewCounts};
+    use blackchpok_point_edit::native_module_migration::{Plan,ReviewCounts,ImportIndex,ImportCounts};
     if args.len()!=3{return Err("Usage: --migration-module-plan <trusted repository> <full commit SHA>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
     let rev=args[2].to_str().ok_or("Invalid revision")?;
@@ -1368,6 +1368,8 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
     let (mut exact_map,mut stale_map,mut missing_map)=(0,0,0);
     let (mut scanned,mut incomplete,mut unavailable,mut declarations,mut imports,mut unconfirmed_routes)=(0,0,0,0,0,0);
     let mut coverage=ReviewCounts::default();
+    let import_index=ImportIndex::new(&sources).map_err(str::to_owned)?;
+    let mut import_counts=ImportCounts::default();
     let mut modules=std::collections::BTreeMap::<String,ReviewCounts>::new();
     for source in &sources{
         // Read the pinned Git object, never a mutable working-tree file.
@@ -1383,8 +1385,13 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
                 println!("MODULE_REVIEW_TASK\t{}\t{}:{}\t{}\t{}\t{}\t{:?}\taccepted=0",source.blob,source.path,d.line,group,d.kind,d.name,d.state);
             }
         }
-        let outline=text.as_deref().map(blackchpok_point_edit::native_migration_parts::planning_outline);
-        if let Some(o)=&outline{
+        let outline=review.as_ref().map(|r|&r.outline);
+        if let Some(o)=outline{
+            for r in import_index.inspect(source,o){
+                import_counts.observe(&r);
+                let candidates=r.candidates.iter().map(|s|format!("{}@{}",s.path,s.blob)).collect::<Vec<_>>().join(",");
+                println!("MODULE_IMPORT_REVIEW\t{}\t{}:{}\t{}\t{:?}\t{}\taccepted=0",source.blob,source.path,r.line,r.hint,r.state,candidates);
+            }
             if o.lexical_scan_finished{scanned+=1;}else{incomplete+=1;}
             declarations+=o.declarations.len();imports+=o.imports.len();
             println!("MODULE_OUTLINE\t{}\t{}\tlexical_finished={}\tdeclarations={}\timport_hints={}",source.blob,source.path,o.lexical_scan_finished,o.declarations.len(),o.imports.len());
@@ -1405,8 +1412,7 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
         stale+=row.stale_functions;reviewed+=row.functions.len();
         println!("MODULE_SOURCE\t{}\t{}\t{}\t{}\tstale_functions={}",status,source.blob,source.path,row.modules.join(","),row.stale_functions);
         for f in row.functions{
-            if !outline.as_ref().is_some_and(|o|o.declarations.iter().any(|d|
-                d.line==f.start_line as usize&&d.name==f.source_symbol&&matches!(d.kind,"function"|"async_function"))){
+            if review.as_ref().is_none_or(|r|r.unconfirmed_symbols.contains(&f.source_symbol)){
                 unconfirmed_routes+=1;
                 println!("MODULE_ROUTE_DECLARATION_UNCONFIRMED\t{}\t{}:{}\t{}",source.blob,source.path,f.start_line,f.source_symbol);
             }
@@ -1420,6 +1426,8 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
         println!("MODULE_REVIEW_GROUP\t{id}\tsources={}\tdeclarations={}\treferenced={}\tneeds_route={}\tambiguous={}\tunmapped={}\tnon_product={}\tpartial={}\tincomplete={}\tunavailable={}\tunconfirmed_routes={}\tstale_routes={}\taccepted=0",
             c.sources,c.declarations,c.referenced,c.needs_route,c.ambiguous,c.unmapped,c.non_product,c.partial,c.incomplete,c.unavailable,c.unconfirmed_routes,c.stale_routes);
     }
+    println!("MODULE_IMPORT_SUMMARY\ttracked={}\tambiguous={}\tunresolved={}\tself_reference={}\tpartial={}\taccepted=0",
+        import_counts.tracked,import_counts.ambiguous,import_counts.unresolved,import_counts.self_reference,import_counts.partial);
     let c=coverage;
     println!("MODULE_REVIEW_SUMMARY\tsources={}\tdeclarations={}\treferenced={}\tneeds_route={}\tambiguous={}\tunmapped={}\tnon_product={}\tpartial={}\tincomplete={}\tunavailable={}\tunconfirmed_routes={}\tstale_routes={}\taccepted=0",
         c.sources,c.declarations,c.referenced,c.needs_route,c.ambiguous,c.unmapped,c.non_product,c.partial,c.incomplete,c.unavailable,c.unconfirmed_routes,c.stale_routes);

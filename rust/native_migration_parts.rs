@@ -64,9 +64,17 @@ pub struct Declaration {
     pub line: usize,
 }
 #[derive(Debug,PartialEq,Eq)]
+pub struct ImportRef {
+    pub line:usize,
+    pub module:String,
+    /// A from-import member might be an attribute, not a module.
+    pub member:Option<String>,
+}
+#[derive(Debug,PartialEq,Eq)]
 pub struct PlanningOutline {
     pub declarations: Vec<Declaration>,
     pub imports: Vec<(usize,String)>,
+    pub import_refs: Vec<ImportRef>,
     /// False on unsupported input or unresolved lexical state. Even true
     /// only describes this scanner, not syntactic or semantic completeness.
     pub lexical_scan_finished: bool,
@@ -83,7 +91,7 @@ fn import_name(s:&str)->bool{
 /// Strings, comments, bracket continuations and escaped line endings are
 /// excluded from header recognition. Imports are lexical hints, not edges.
 pub fn planning_outline(source:&str)->PlanningOutline{
-    let mut out=PlanningOutline{declarations:Vec::new(),imports:Vec::new(),lexical_scan_finished:false};
+    let mut out=PlanningOutline{declarations:Vec::new(),imports:Vec::new(),import_refs:Vec::new(),lexical_scan_finished:false};
     if source.len()>1024*1024||source.contains('\0'){return out;}
     let mut quote:Option<(u8,bool)>=None;
     let mut brackets=Vec::new();
@@ -148,11 +156,28 @@ pub fn planning_outline(source:&str)->PlanningOutline{
         }else if let Some(tail)=statement.strip_prefix("from "){
             if let Some(name)=tail.split_whitespace().next().filter(|s|import_name(s)){
                 out.imports.push((idx+1,name.to_owned()));
+                let members=tail.strip_prefix(name).and_then(|s|s.trim_start().strip_prefix("import "))
+                    .map(str::trim).filter(|s|!s.contains(['(',')','\\',';','*']));
+                let mut parsed=Vec::new();
+                if let Some(members)=members{
+                    for item in members.split(','){
+                        let words=item.split_whitespace().collect::<Vec<_>>();
+                        if let Some(member)=words.first().filter(|s|ascii_name(s)){
+                            if words.len()==1||(words.len()==3&&words[1]=="as"&&ascii_name(words[2])){
+                                parsed.push((*member).to_owned());continue;
+                            }
+                        }
+                        parsed.clear();break;
+                    }
+                }
+                if parsed.is_empty(){out.import_refs.push(ImportRef{line:idx+1,module:name.into(),member:None});}
+                else{for member in parsed{out.import_refs.push(ImportRef{line:idx+1,module:name.into(),member:Some(member)});}}
             }
         }else if let Some(tail)=statement.strip_prefix("import "){
             for item in tail.split(','){
                 if let Some(name)=item.split_whitespace().next().filter(|s|import_name(s)){
                     out.imports.push((idx+1,name.to_owned()));
+                    out.import_refs.push(ImportRef{line:idx+1,module:name.into(),member:None});
                 }
             }
         }
@@ -172,6 +197,8 @@ mod tests{
         assert_eq!(o.declarations.iter().map(|d|(d.kind,d.name.as_str(),d.line)).collect::<Vec<_>>(),
             vec![("class","Real",7),("async_function","Real.run",10),("function","Real.run.nested",13),("function","next",16)]);
         assert_eq!(o.imports,vec![(1,".".into()),(2,"os".into()),(2,"sys".into()),(12,"pkg.sub".into())]);
+        assert_eq!(o.import_refs[0],ImportRef{line:1,module:".".into(),member:Some("tools".into())});
+        assert_eq!(o.import_refs[3],ImportRef{line:12,module:"pkg.sub".into(),member:Some("item".into())});
     }
     #[test]
     fn outline_marks_unresolved_lexical_input_and_does_not_authorize_parts(){
