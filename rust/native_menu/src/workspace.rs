@@ -1765,7 +1765,7 @@ impl NativeApp {
                 });
                 ui.menu_button(tr("Tools","Інструменти"),|ui|{
                     if ui.button(tr("IDE modules","Модулі IDE")).clicked(){self.studio.open=true;ui.close();}
-                    if ui.button(tr("Rust Migration…","Міграція на Rust…")).clicked(){self.migration.open=true;ui.close();}
+                    if ui.button(tr("Autonomous mode / Rust migration","Автономний режим / міграція на Rust")).clicked(){self.migration.open=true;ui.close();}
                     ui.checkbox(&mut self.show_search,tr("Project search","Пошук у проєкті"));
                     ui.checkbox(&mut self.show_diff,tr("Changes","Зміни"));
                     ui.checkbox(&mut self.show_code,tr("Code cards","Блоки коду"));
@@ -1984,6 +1984,7 @@ impl NativeApp {
                     if action(ui,icon,label,104.,38.,*shown,accent){*shown=!*shown;}
                 }
                 if action(ui,Glyph::Engine,tr("Engine","Рушій"),104.,38.,self.models.open,accent)&&!locked{self.refresh_models(ctx);}
+                if ui.selectable_label(self.migration.open,tr("Autonomous","Автономний")).clicked(){self.migration.open=!self.migration.open;}
                 ui.add_space((ui.available_height()-42.).max(0.));
                 ui.horizontal(|ui|{
                     ui.add_space(30.);
@@ -1994,6 +1995,9 @@ impl NativeApp {
         if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND|egui::Modifiers::SHIFT,egui::Key::P)){self.picker=Some(2);self.lookup.clear();}
         else if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::P)){self.picker=Some(1);self.lookup.clear();}
         else if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::N)){self.picker=Some(0);self.create_directory=false;}
+        let model_idle=!self.local.active()||(self.local.ready&&self.local.waiting.is_none()&&!self.local.stopping());
+        self.migration.draw(ctx, uk, &self.workspace.root, self.discard.is_none()&&!self.local.benchmarking&&model_idle&&!self.smoke,self.local.active());
+        self.local.reserve_migration(self.migration.reserves_model());
         let layout=self.layout();
         let epoch=self.layout_epoch;
         let side_panel=|index:usize|{
@@ -2393,8 +2397,6 @@ impl NativeApp {
             });
             if let Some(p)=cards_result{self.panel_widths[3]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
         }
-        let model_idle=!self.local.active()||(self.local.ready&&self.local.waiting.is_none()&&!self.local.stopping());
-        self.migration.draw(ctx, uk, &self.workspace.root, self.discard.is_none()&&!self.local.benchmarking&&model_idle,self.local.active());
         self.local.reserve_migration(self.migration.reserves_model());
         self.chain.draw(ctx,uk,!self.smoke&&self.discard.is_none());
         super::snippet_window(ctx,&mut self.code,ctx.style().visuals.text_color());

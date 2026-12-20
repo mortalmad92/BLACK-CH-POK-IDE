@@ -968,11 +968,24 @@ impl Panel{
     }
     pub fn draw(&mut self,ctx:&egui::Context,uk:bool,root:&Path,allow_start:bool,model_loaded:bool){
         if !self.open{return;}
+        let width=ctx.content_rect().width();
+        let max_width=(width-40.).max(220.);
+        let default_width=(width*0.58).clamp(280.,980.).min(max_width);
+        egui::SidePanel::left("native-autonomous-monitor").resizable(true)
+            .default_width(default_width).min_width(180.).max_width(max_width)
+            .frame(egui::Frame::new().inner_margin(egui::Margin::same(8)))
+            .show(ctx,|ui|{
+                self.draw_body(ui,ctx,uk,root,allow_start,model_loaded);
+            });
+    }
+    pub(crate) fn draw_body(&mut self,ui:&mut egui::Ui,ctx:&egui::Context,uk:bool,root:&Path,allow_start:bool,model_loaded:bool){
         let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
-        let mut open=self.open;let running=self.running();let mut start=None;
+        let running=self.running();let mut start=None;
         let automatic=self.config.automatic_start(root);
-        egui::Window::new(tr("BlackChpok Rust Migration · Supervisor","BlackChpok · Міграція на Rust")).id(egui::Id::new("native-migration"))
-            .open(&mut open).default_width(820.).default_height(760.).resizable(true).vscroll(true).show(ctx,|ui|{
+        let palette=monitor_palette(ui);
+        egui::Frame::new().fill(palette.bg).inner_margin(egui::Margin::same(2)).show(ui,|ui|{
+        ui.set_min_size(ui.available_size());
+        egui::ScrollArea::vertical().id_salt("native-autonomous-scroll").auto_shrink([false,false]).show(ui,|ui|{
             if self.view!=SupervisorView::Monitor{ui.horizontal_wrapped(|ui|{
                 for (view,label) in [
                     (SupervisorView::Monitor,tr("Monitor","Моніторинг")),
@@ -987,9 +1000,7 @@ impl Panel{
                 if ui.add_enabled(running,egui::Button::new(tr("□ Stop","□ Зупинити"))).clicked(){for j in [&self.local,&self.discovery].into_iter().flatten(){if j.running()&&j.can_stop{j.stop.store(true,Ordering::Release);}}}
             });
             }
-            if automatic&&!self.config.approved{
-                ui.small(tr("Ready to start with detected model and verified launcher settings. Start confirms these settings.","Модель і параметри визначено автоматично. Натискання «Запустити» підтверджує їх."));
-            }else if !self.config.approved{
+            if !automatic&&!self.config.approved&&self.view!=SupervisorView::Monitor{
                 ui.horizontal_wrapped(|ui|{
                     ui.label(tr("Review the configured binary and settings before starting.","Перед запуском перевірте збірку та налаштування."));
                     if ui.small_button(tr("Review settings","Перевірити налаштування")).clicked(){self.view=SupervisorView::Settings;}
@@ -1030,6 +1041,12 @@ impl Panel{
                         progress_panel(ui,Some(&s),Some(s.elapsed.unwrap_or_else(||job.started.elapsed())),uk,project,&mode,buttons);
                         if let Some(note)=&s.outcome{ui.label(note);}
                     }else{progress_panel(ui,None,None,uk,project,tr("Ready","Готовий до запуску"),buttons);}
+                    if !automatic&&!self.config.approved&&!running{
+                        ui.horizontal_wrapped(|ui|{
+                            ui.small(tr("Native launch preparation required","Потрібна підготовка нативного запуску"));
+                            if monitor_link(ui,tr("Details","Деталі")).clicked(){self.view=SupervisorView::Settings;}
+                        });
+                    }
                     ui.separator();
                     if let Some(job)=&self.local{let s=lock(&job.state);monitor_activity(ui,Some(&s),uk);}else{monitor_activity(ui,None,uk);}
                     ui.add_space(8.);
@@ -1118,6 +1135,7 @@ impl Panel{
                     ui.horizontal_wrapped(|ui|{
                         ui.small(if running{tr("Autonomous mode is running","Автономний режим уже працює")}else{tr("Autonomous mode stopped","Автономний режим зупинено")});
                         if monitor_link(ui,tr("Settings","Налаштування")).clicked(){self.view=SupervisorView::Settings;}
+                        if monitor_link(ui,tr("Hide panel","Сховати панель")).clicked(){self.open=false;}
                     });
                 },
                 SupervisorView::Settings=>{
@@ -1393,7 +1411,8 @@ impl Panel{
             ui.small(tr("Stop is cooperative; inspect and manually remove stop files before restarting. IDE close waits for workers.",
                 "Зупинка кооперативна; перевірте та видаліть стоп-файли перед повторним запуском. IDE не закривається під час роботи."));
         });
-        self.open=open;if let Some(mode)=start{self.start(root,mode,ctx);}
+        });
+        if let Some(mode)=start{self.start(root,mode,ctx);}
     }
 }
 #[cfg(test)]
