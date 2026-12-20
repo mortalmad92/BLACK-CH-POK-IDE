@@ -625,6 +625,30 @@ fn migration_snapshot(store:&blackchpok_point_edit::native_migration_drafts::Sto
         Err(e)=>{eprintln!("Local handoff incomplete: {e}");false}
     }
 }
+fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts::Store,
+    compiler:&mut impl blackchpok_point_edit::native_migration_pipeline::Compiler,stop:&impl Fn()->bool)->Result<(),String>{
+    use blackchpok_point_edit::native_migration_drafts::Screen;
+    use blackchpok_point_edit::native_migration_contract as contract;
+    let mut counts=[0usize;4];
+    for (i,s) in store.sources().iter().enumerate(){
+        if stop(){break;}
+        // Only the existing exact reviewed contract is executable as a
+        // compile-time screen. Do not claim parity on all other files.
+        if s.path!=contract::PATH||s.blob!=contract::BLOB{continue;}
+        match store.screen_compiled(i,compiler){
+            Ok(Some(status))=>{
+                let slot=match status{Screen::Passed=>0,Screen::Failed=>1,Screen::Pending=>2,Screen::Unsupported=>3};
+                counts[slot]+=1;
+                println!("MIGRATION_CONTRACT\t{}\t{status:?}\tcases={}\taccepted=0",s.path,contract::CASES);
+            },
+            Ok(None)=>(),
+            Err(e) if e.kind()==std::io::ErrorKind::InvalidData=>{counts[3]+=1;eprintln!("Contract evidence held: {}",s.path);},
+            Err(e)=>return Err(e.to_string()),
+        }
+    }
+    println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);
+    Ok(())
+}
 fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
         native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
@@ -891,6 +915,9 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 let report=pipeline::run_ready_round_ordered(&store,&schedule,&local,compiler,next,&read,&stop,&emit)
                     .map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))?;
                 println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",report.metadata_ready,report.held,report.failed);
+                if !report.stopped&&!stop(){
+                    screen_local_candidates(&store,compiler,&stop)?;
+                }
                 if report.complete()||report.stopped||stop(){break Ok(report);}
                 next=store.advance_round(pipeline::Compiler::image(compiler),next).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
                 // Failed/held work remains inspectable. Retry only through
@@ -909,7 +936,9 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             }
         }else{
             let mut isolated=Isolated{compiler:compiler.take().ok_or("Compiler unavailable")?,cancel:&cancel};
-            pipeline::run_ordered(&store,&schedule,&local,&mut isolated,attempt,read,stop,emit)
+            let report=pipeline::run_ordered(&store,&schedule,&local,&mut isolated,attempt,read,&stop,emit);
+            if report.as_ref().is_ok_and(|r|!r.stopped)&&!stop(){screen_local_candidates(&store,&mut isolated,&stop)?;}
+            report
         };
         result.map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))
     });

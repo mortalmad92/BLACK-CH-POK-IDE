@@ -41,6 +41,16 @@ fn create_directory(path:&Path)->io::Result<()>{
     }
     directory(path)
 }
+/// A bounded independent screen, never full semantic acceptance.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Screen{Unsupported,Pending,Passed,Failed}
+fn screen_state(receipt:&crate::native_migration_compiler::Receipt)->io::Result<Screen>{
+    use crate::native_migration_compiler::State;
+    match receipt.state{State::Compiled=>Ok(Screen::Passed),State::Failed=>Ok(Screen::Failed),State::Blocked=>Err(invalid())}
+}
+fn screen_probe(source:&Source,code:&str)->Option<String>{
+    crate::native_migration_contract::probe_source(&source.path,&source.blob,code)
+}
 /// Read-only handoff validation against the trusted exact Git inventory.
 /// Does not trust a manifest alone or authenticate claimed compiler execution.
 /// Never executes the exported code or follows manifest-supplied paths.
@@ -59,9 +69,11 @@ pub fn verify_handoff(path:&Path,revision:&str,sources:&[Source],image:&str)->io
     let manifest=std::str::from_utf8(&bytes).map_err(|_|invalid())?;
     // V1 retains inert .rs.txt names; V2 exports real Rust source files.
     // Both versions carry metadata-only evidence and zero acceptance.
-    let (body,extension)=if let Some(body)=manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-2\n{image}\n")){
-        (body,"rs")
-    }else{(manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-1\n{image}\n")).ok_or_else(invalid)?,"rs.txt")};
+    let (body,extension,screened)=if let Some(body)=manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-3\n{image}\n")){
+        (body,"rs",true)
+    }else if let Some(body)=manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-2\n{image}\n")){
+        (body,"rs",false)
+    }else{(manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-1\n{image}\n")).ok_or_else(invalid)?,"rs.txt",false)};
     let mut lines=body.strip_suffix('\n').ok_or_else(invalid)?.split('\n');
     let mut count=0usize;
     let mut previous=None;
@@ -73,7 +85,7 @@ pub fn verify_handoff(path:&Path,revision:&str,sources:&[Source],image:&str)->io
             break;
         }
         let parts:Vec<_>=row.split('\t').collect();
-        if parts.len()!=6{return Err(invalid());}
+        if parts.len()!=if screened{7}else{6}{return Err(invalid());}
         let index=parts[0].parse::<usize>().map_err(|_|invalid())?;
         let s=sources.get(index).ok_or_else(invalid)?;
         if index.to_string()!=parts[0]||previous.is_some_and(|p|p>=index)||parts[1]!=s.blob||parts[2]!=s.path{return Err(invalid());}
@@ -88,6 +100,20 @@ pub fn verify_handoff(path:&Path,revision:&str,sources:&[Source],image:&str)->io
         let receipt=read(&path.join(&receipt_name),65536)?.ok_or_else(invalid)?;
         let decoded=Receipt::decode(&receipt,code,image).map_err(|_|invalid())?;
         if decoded.state!=State::Compiled||decoded.sha256!=parts[3]{return Err(invalid());}
+        if screened{
+            let probe=screen_probe(s,code);
+            match (parts[6],probe){
+                ("Unsupported",None)|("Pending",Some(_))=>(),
+                (status @ ("Passed"|"Failed"),Some(probe))=>{
+                    let name=format!("{name}.contract");
+                    let bytes=read(&path.join(&name),65536)?.ok_or_else(invalid)?;
+                    let r=Receipt::decode(&bytes,&probe,image).map_err(|_|invalid())?;
+                    if format!("{:?}",screen_state(&r)?)!=status{return Err(invalid());}
+                    expected.insert(name);
+                },
+                _=>return Err(invalid()),
+            }
+        }
         expected.insert(name);expected.insert(receipt_name);
         previous=Some(index);count+=1;
     }
@@ -293,6 +319,46 @@ impl Store{
         Receipt::decode(receipt.encode().as_bytes(),&text,image).map_err(|_|invalid())?;
         Ok(Some((text,receipt,Some(attempt))))
     }
+    fn screen_path(&self,image:&str,probe:&str)->io::Result<PathBuf>{
+        use crate::native_migration_compiler::sha256;
+        let image=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
+        Ok(self.root.join(format!("contract-{image}-{}.receipt",sha256(probe.as_bytes()))))
+    }
+    fn screen_evidence(&self,source:&Source,code:&str,image:&str)->io::Result<(Screen,Option<Vec<u8>>)>{
+        use crate::native_migration_compiler::Receipt;
+        let Some(probe)=screen_probe(source,code)else{return Ok((Screen::Unsupported,None));};
+        let Some(bytes)=read(&self.screen_path(image,&probe)?,65536)?else{return Ok((Screen::Pending,None));};
+        let receipt=Receipt::decode(&bytes,&probe,image).map_err(|_|invalid())?;
+        Ok((screen_state(&receipt)?,Some(bytes)))
+    }
+    /// Screen the exact compiled candidate with the reviewed oracle. The
+    /// metadata compiler never executes candidate code. Cached evidence
+    /// binds the combined probe bytes and image; the original is immutable.
+    pub fn screen_compiled(&self,index:usize,compiler:&mut impl crate::native_migration_pipeline::Compiler)->io::Result<Option<Screen>>{
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        let image=compiler.image().to_owned();
+        let Some((code,_,_))=self.compiled_candidate(index,&image)?else{return Ok(None);};
+        let source=self.sources.get(index).ok_or_else(invalid)?;
+        let (status,_)=self.screen_evidence(source,&code,&image)?;
+        if status!=Screen::Pending{return Ok(Some(status));}
+        let probe=screen_probe(source,&code).ok_or_else(invalid)?;
+        let r=match compiler.check(&probe){
+            Ok(r) if r.state!=State::Blocked=>r,
+            Ok(_)|Err(Error::Policy|Error::CandidateIncomplete)=>return Ok(Some(Screen::Pending)),
+            Err(e)=>return Err(io::Error::other(format!("Contract compiler stopped: {e:?}"))),
+        };
+        let bytes=r.encode();
+        Receipt::decode(bytes.as_bytes(),&probe,&image).map_err(|_|invalid())?;
+        let target=self.screen_path(&image,&probe)?;
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|invalid())?.as_nanos();
+        let temp=self.root.join(format!(".contract-{}-{stamp}.tmp",std::process::id()));
+        write_new(&temp,bytes.as_bytes())?;
+        crate::native_durable::publish_staged(&temp,&target,false)?;
+        // Unix publication links the temp; Windows moves it.
+        if plain_file(&temp)?{fs::remove_file(&temp)?;}
+        sync_directory(&self.root)?;
+        Ok(Some(self.screen_evidence(source,&code,&image)?.0))
+    }
     /// Write an inert local handoff into a NEW directory within this private
     /// pinned-revision store. Manifest written last; incomplete exports remain
     /// inspectable but must not be consumed. No network or Git mutation.
@@ -309,7 +375,7 @@ impl Store{
         sync_directory(&self.root)?;
         let inventory=read(&self.root.join("inventory.tsv"),MAX_MANIFEST)?.ok_or_else(invalid)?;
         write_new(&path.join("inventory.tsv"),&inventory)?;
-        let mut manifest=format!("BC-LOCAL-HANDOFF-2\n{image}\n");
+        let mut manifest=format!("BC-LOCAL-HANDOFF-3\n{image}\n");
         let mut count=0;let mut invalid_count=0;
         for (index,s) in self.sources.iter().enumerate(){
             let candidate=match self.compiled_candidate(index,image){
@@ -318,10 +384,16 @@ impl Store{
                 Err(e)=>return Err(e),
             };
             if let Some((code,receipt,attempt))=candidate{
+                let (screen,evidence)=match self.screen_evidence(s,&code,image){
+                    Ok(v)=>v,
+                    Err(e) if e.kind()==io::ErrorKind::InvalidData=>{invalid_count+=1;continue;},
+                    Err(e)=>return Err(e),
+                };
                 let filename=format!("{index:06}-{}.rs",s.blob);
+                if let Some(bytes)=evidence{write_new(&path.join(format!("{filename}.contract")),&bytes)?;}
                 write_new(&path.join(&filename),code.as_bytes())?;
                 write_new(&path.join(format!("{filename}.receipt")),receipt.encode().as_bytes())?;
-                manifest.push_str(&format!("{index}\t{}\t{}\t{}\t{}\t{}\n",s.blob,s.path,
+                manifest.push_str(&format!("{index}\t{}\t{}\t{}\t{}\t{}\t{screen:?}\n",s.blob,s.path,
                     receipt.sha256,attempt.unwrap_or(0),filename));
                 if manifest.len()>MAX_MANIFEST{return Err(invalid());}
                 count+=1;
@@ -578,6 +650,41 @@ mod tests{
     impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     fn sources()->Vec<Source>{vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}]}
     #[test]
+    fn exact_contract_evidence_is_cached_exported_and_verified_without_acceptance(){
+        use crate::native_migration_compiler::{Receipt,State,Error,sha256};
+        use crate::native_migration_pipeline::Compiler;
+        use crate::native_migration_contract::{PATH,BLOB};
+        struct Check{image:String,calls:usize,state:State}
+        impl Compiler for Check{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,Error>{
+                self.calls+=1;
+                assert!(code.contains("migration_retention(mode,intent,steps[i],flags)"));
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:self.state,
+                    codes:if self.state==State::Failed{vec!["E0080".into()]}else{vec![]},locations:vec![],suggestions:vec![]})
+            }
+        }
+        for state in [State::Compiled,State::Failed]{
+            let p=Temp::new();let rev="c".repeat(40);let src=vec![Source{path:PATH.into(),blob:BLOB.into()}];
+            let s=Store::open(&p.0,&rev,&src).unwrap();let image=format!("sha256:{}","a".repeat(64));
+            let code="pub const fn migration_retention(_:u32,_:u32,_:i32,_:u32)->u32{1}";
+            s.begin(0).unwrap();s.finish(0,&Completion{text:code.into(),prompt_tokens:10,generated_tokens:20,output_budget:100}).unwrap();
+            s.save_compile_receipt(0,&Receipt{sha256:sha256(code.as_bytes()),image:image.clone(),state:State::Compiled,codes:vec![],locations:vec![],suggestions:vec![]}).unwrap();
+            let mut checker=Check{image:image.clone(),calls:0,state};
+            let expected=if state==State::Compiled{Screen::Passed}else{Screen::Failed};
+            assert_eq!(s.screen_evidence(&src[0],code,&image).unwrap().0,Screen::Pending);
+            assert_eq!(s.screen_compiled(0,&mut checker).unwrap(),Some(expected));
+            assert_eq!(s.screen_compiled(0,&mut checker).unwrap(),Some(expected));assert_eq!(checker.calls,1);
+            let (out,n,invalid)=s.export_compiled(&image,"screen").unwrap();assert_eq!((n,invalid),(1,0));
+            assert_eq!(verify_handoff(&out,&rev,&src,&image).unwrap(),1);
+            let manifest=fs::read_to_string(out.join("handoff.tsv")).unwrap();
+            assert!(manifest.contains(&format!("\t{expected:?}\n")));assert!(manifest.ends_with("accepted=0\n"));
+            fs::write(out.join(format!("000000-{BLOB}.rs.contract")),b"tampered").unwrap();
+            assert!(verify_handoff(&out,&rev,&src,&image).is_err());
+            assert_eq!(s.verified_draft(0).unwrap(),code);
+        }
+    }
+    #[test]
     fn round_checkpoint_is_image_bound_monotonic_and_recovers_after_reopen(){
         let p=Temp::new();let rev="c".repeat(40);let src=sources();
         let image=format!("sha256:{}","a".repeat(64));
@@ -688,7 +795,10 @@ mod tests{
         let name=format!("000000-{}.rs","a".repeat(40));
         let legacy=format!("{name}.txt");
         let v2=fs::read_to_string(out.join("handoff.tsv")).unwrap();
-        assert!(v2.starts_with("BC-LOCAL-HANDOFF-2\n"));
+        assert!(v2.starts_with("BC-LOCAL-HANDOFF-3\n"));
+        let v2=v2.replace("BC-LOCAL-HANDOFF-3","BC-LOCAL-HANDOFF-2").replace("\tUnsupported\n","\n");
+        fs::write(out.join("handoff.tsv"),&v2).unwrap();
+        assert_eq!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).unwrap(),1);
         fs::rename(out.join(&name),out.join(&legacy)).unwrap();
         fs::rename(out.join(format!("{name}.receipt")),out.join(format!("{legacy}.receipt"))).unwrap();
         fs::write(out.join("handoff.tsv"),v2.replace("BC-LOCAL-HANDOFF-2","BC-LOCAL-HANDOFF-1").replace(&name,&legacy)).unwrap();
