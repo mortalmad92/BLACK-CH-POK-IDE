@@ -152,8 +152,22 @@ pub(crate) fn model_route_hint(source:&str,path:Option<&str>)->String{
         else{let mut matches=plan.source_map.values().filter(|r|r.source_blob==blob);
             let first=matches.next();if matches.next().is_some(){None}else{first}};
     let Some(row)=row else{return String::new();};
-    format!("Target planning hint: {} ({}). Review {}; reuse existing shared behavior. Standalone candidate only; integration and function boundaries require review.",
-        row.submodule,row.disposition,row.candidate_capabilities.join(", "))
+    let mut hint=format!("Target planning hint: {} ({}). Review {}; reuse existing shared behavior. Standalone candidate only; integration and function boundaries require review.",
+        row.submodule,row.disposition,row.candidate_capabilities.join(", "));
+    // Only embedded, reviewed public metadata bound to the exact source
+    // blob. Never send arbitrary extracted source names or private context.
+    let routes=plan.reviewed.get(&row.source_path).map(Vec::as_slice).unwrap_or(&[]);
+    let exact=routes.iter().filter(|f|f.source_blob==blob);
+    for f in exact.take(8){
+        use std::fmt::Write;
+        let _=write!(hint,"\nReview reference: {} lines {}-{} -> {}::{} [{}; {}].",
+            f.source_symbol,f.start_line,f.end_line,f.target_path,f.target_symbol,f.capability,f.action);
+    }
+    if routes.iter().filter(|f|f.source_blob==blob).count()>8{
+        hint.push_str("\nAdditional reviewed references require local review.");
+    }
+    if !routes.is_empty(){hint.push_str("\nReferences are not proven parity. Preserve standalone compilation; do not invent imports or bypass Guardian.");}
+    hint
 }
 #[cfg(test)]
 mod tests{
@@ -180,7 +194,11 @@ mod tests{
         let source=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
         let s=Source{path:"blackchpok_ide/context_policy.py".into(),blob:crate::native_public_migration::git_blob(source.as_bytes())};
         assert_eq!(p.mapped_source(&s).unwrap().primary_module,"M11");
-        assert!(model_route_hint(&source,None).contains("M11.context_policy"));
+        let hint=model_route_hint(&source,None);
+        assert!(hint.contains("M11.context_policy"));
+        assert!(hint.contains("retention lines 18-46 -> rust/context_policy.rs::select_retention"));
+        assert!(hint.contains("not proven parity"));
+        assert_eq!(hint,model_route_hint(&source,Some("blackchpok_ide/context_policy.py")));
         assert!(model_route_hint(&source,Some("wrong.py")).is_empty());
         assert!(model_route_hint(&(source+"# changed"),None).is_empty());
         let stale=Source{blob:"0".repeat(40),..s};
