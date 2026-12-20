@@ -48,9 +48,32 @@ impl HostCpu {
             threads: std::thread::available_parallelism().ok().map(|v| v.get()), avx2, avx512f, neon }
     }
 }
+/// Optional server-reported timings, separate from client wall-clock measurements.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackendTimings {
+    pub prompt_processed: u32, pub prompt_cached: u32,
+    pub prefill_ms: f64, pub decode_ms: f64, pub decode_tokens_per_second: f64,
+}
+fn backend_timings(reply: &Json, used: u32, predicted: u32) -> Option<BackendTimings> {
+    let t = reply.field("timings")?;
+    let n = |k: &str| t.field(k).and_then(number);
+    let ms = |k: &str| match t.field(k)? {
+        Json::Number(s) => s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0),
+        _ => None,
+    };
+    let (processed, cached) = (n("prompt_n")?, n("cache_n")?);
+    if processed.checked_add(cached)? > used || n("predicted_n")? != predicted { return None; }
+    let (prefill_ms, decode_ms) = (ms("prompt_ms")?, ms("predicted_ms")?);
+    if decode_ms <= 0.0 { return None; }
+    let rate = f64::from(predicted) * 1000.0 / decode_ms;
+    if !rate.is_finite() { return None; }
+    Some(BackendTimings { prompt_processed:processed, prompt_cached:cached,
+        prefill_ms, decode_ms, decode_tokens_per_second:rate })
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GenerationMetrics {
     pub prompt_tokens: u32, pub generated_tokens: u32, pub request_elapsed: Duration,
+    pub backend: Option<BackendTimings>,
 }
 impl GenerationMetrics {
     /// End-to-end completion request rate (includes prefill and transport), not
@@ -166,7 +189,7 @@ impl Client{
         let content=text(&reply,"content")?;
         if content.trim().is_empty()||content.contains('\0'){return Err(Error::InvalidResponse);}
         if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
-        if let Ok(mut metrics)=self.metrics.lock(){*metrics=Some(GenerationMetrics{prompt_tokens:used,generated_tokens:predicted,request_elapsed});}
+        if let Ok(mut metrics)=self.metrics.lock(){*metrics=Some(GenerationMetrics{prompt_tokens:used,generated_tokens:predicted,request_elapsed,backend:backend_timings(&reply,used,predicted)});}
         Ok(Completion{text:content.to_owned(),prompt_tokens:used,generated_tokens:predicted,output_budget:max})
     }
     /// Local translation candidate only. No compiler or publication.
@@ -285,13 +308,23 @@ mod tests{
     use super::*;
     use std::{net::TcpListener,thread};
     #[test]
+    fn optional_backend_metrics_fail_closed_without_breaking_completion() {
+        let good=json(br#"{"timings":{"prompt_n":2,"cache_n":1,"predicted_n":5,"prompt_ms":10,"predicted_ms":250}}"#).unwrap();
+        assert_eq!(backend_timings(&good,3,5).unwrap().decode_tokens_per_second,20.0);
+        assert!(backend_timings(&good,2,5).is_none());
+        assert!(backend_timings(&good,3,4).is_none());
+        let bad=json(br#"{"timings":{"prompt_n":2,"cache_n":1,"predicted_n":5,"prompt_ms":10,"predicted_ms":0}}"#).unwrap();
+        assert!(backend_timings(&bad,3,5).is_none());
+        assert!(backend_timings(&json(b"{}").unwrap(),3,5).is_none());
+    }
+    #[test]
     fn cpu_probe_and_rate_are_portable() {
         let cpu=HostCpu::detect();
         assert_eq!(cpu.os,std::env::consts::OS);
         assert!(cpu.threads.is_none_or(|v|v>0));
         if !cfg!(any(target_arch="x86",target_arch="x86_64")) { assert!(!cpu.avx2&&!cpu.avx512f); }
         if !cfg!(target_arch="aarch64") { assert!(!cpu.neon); }
-        let m=GenerationMetrics{prompt_tokens:10,generated_tokens:20,request_elapsed:Duration::from_secs(2)};
+        let m=GenerationMetrics{prompt_tokens:10,generated_tokens:20,request_elapsed:Duration::from_secs(2),backend:None};
         assert_eq!(m.output_tokens_per_second(),Some(10.0));
         assert_eq!(GenerationMetrics{request_elapsed:Duration::ZERO,..m}.output_tokens_per_second(),None);
     }
@@ -325,7 +358,7 @@ mod tests{
                 else if h.starts_with("POST /apply-template "){assert!(body.contains("Python"));r#"{"prompt":"template"}"#}
                 else if h.starts_with("POST /tokenize "){assert!(body.contains("template"));r#"{"tokens":[1,2,3]}"#}
                 else{assert!(h.starts_with("POST /completion "));assert!(body.contains("\"prompt\":[1,2,3]"));assert!(body.contains("\"n_predict\":100"));
-                    r#"{"model":"fixture","content":"fn f() {}","stop_type":"eos","truncated":false,"tokens_predicted":5}"#};
+                    r#"{"model":"fixture","content":"fn f() {}","stop_type":"eos","truncated":false,"tokens_predicted":5,"timings":{"prompt_n":3,"cache_n":0,"predicted_n":5,"prompt_ms":12.0,"predicted_ms":250.0}}"#};
                 write!(stream,"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",response.len(),response).unwrap();
             }
         });
@@ -336,6 +369,7 @@ mod tests{
         assert_eq!(out.text,"fn f() {}");
         let metrics=c.last_generation_metrics().unwrap();
         assert_eq!((metrics.prompt_tokens,metrics.generated_tokens),(3,5));
+        let backend=metrics.backend.unwrap();assert_eq!(backend.decode_tokens_per_second,20.0);assert_eq!(backend.prompt_processed,3);
         assert!(metrics.output_tokens_per_second().is_some_and(|v|v.is_finite()&&v>0.0));
         assert_eq!(c.host_cpu().arch,std::env::consts::ARCH);
         stop.store(true,Ordering::Release);

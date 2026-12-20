@@ -436,6 +436,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         fn report_metrics(&self){
             if let Some(m)=self.client.last_generation_metrics(){
                 println!("LOCAL_INFERENCE prompt_tokens={} output_tokens={} completion_request_ms={} output_tokens_per_second={:?}",m.prompt_tokens,m.generated_tokens,m.request_elapsed.as_millis(),m.output_tokens_per_second());
+                if let Some(t)=m.backend {println!("LOCAL_BACKEND_TIMINGS prompt_processed={} prompt_cached={} prefill_ms={} decode_ms={} decode_tokens_per_second={}",t.prompt_processed,t.prompt_cached,t.prefill_ms,t.decode_ms,t.decode_tokens_per_second);}
             }
         }
     }
