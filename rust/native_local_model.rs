@@ -83,6 +83,48 @@ impl GenerationMetrics {
         if elapsed > 0.0 { Some(f64::from(self.generated_tokens) / elapsed) } else { None }
     }
 }
+/// Advertised server properties, not verified startup flags or hardware support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimeInfo {
+    pub context_window:u32, pub total_slots:Option<u32>,
+    pub speculative:Option<bool>, pub processing:Option<bool>, pub slot:Option<u32>,
+}
+fn optional_bool(j:&Json,k:&str)->Option<bool>{
+    match j.field(k){Some(Json::Bool(b))=>Some(*b),_=>None}
+}
+fn runtime_info(props:&Json)->Result<RuntimeInfo,Error>{
+    let defaults=props.field("default_generation_settings").ok_or(Error::InvalidResponse)?;
+    let context_window=defaults.field("n_ctx").and_then(number).filter(|n|*n>=256).ok_or(Error::InvalidResponse)?;
+    Ok(RuntimeInfo{context_window,total_slots:props.field("total_slots").and_then(number).filter(|n|*n>0),
+        speculative:optional_bool(defaults,"speculative"),processing:optional_bool(defaults,"is_processing"),
+        slot:defaults.field("id").and_then(number)})
+}
+impl RuntimeInfo{
+    fn dedicated_idle(self)->bool{self.total_slots==Some(1)&&self.slot==Some(0)&&self.processing==Some(false)}
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CacheProbe {
+    pub cold:GenerationMetrics, pub warm:GenerationMetrics, pub repeated:GenerationMetrics,
+    pub identical_output_tokens:bool,
+}
+impl CacheProbe {
+    /// Narrow evidence of actual reuse on this synthetic workload. Timing gains
+    /// are reported separately; this is not authorization to cache private data.
+    pub fn reuse_observed(self)->bool{
+        let Some(c)=self.cold.backend else{return false};
+        let Some(w)=self.warm.backend else{return false};
+        let Some(r)=self.repeated.backend else{return false};
+        self.identical_output_tokens && c.prompt_cached==0 &&
+            [w,r].iter().all(|t|t.prompt_cached>0 && t.prompt_processed<c.prompt_processed &&
+                t.prompt_processed.checked_add(t.prompt_cached)==Some(self.cold.prompt_tokens))
+            && c.prompt_processed==self.cold.prompt_tokens
+    }
+    pub fn faster_prefill_observed(self)->bool{
+        if !self.reuse_observed(){return false;}
+        let (c,w,r)=(self.cold.backend.unwrap(),self.warm.backend.unwrap(),self.repeated.backend.unwrap());
+        c.prefill_ms>0.0 && w.prefill_ms<c.prefill_ms && r.prefill_ms<c.prefill_ms
+    }
+}
 /// No arbitrary URL or request path is accepted by public callers.
 pub struct Client {
     port:u16, key:String, model:String, timeout:Duration, window:u32,
@@ -149,13 +191,18 @@ impl Client{
         if length.is_some_and(|n|raw.len()!=offset+n)||raw.len()-offset>MAX_BODY{return Err(Error::InvalidResponse);}
         Ok(raw.split_off(offset))
     }
-    fn readiness(&self,stop:&AtomicBool)->Result<u32,Error>{
+    fn readiness(&self,stop:&AtomicBool)->Result<u32,Error>{Ok(self.read_runtime(stop)?.context_window)}
+    pub fn runtime_properties(&self,stop:&AtomicBool)->Result<RuntimeInfo,Error>{
+        let info=self.read_runtime(stop)?;
+        if info.context_window!=self.window{return Err(Error::WrongModel);}
+        Ok(info)
+    }
+    fn read_runtime(&self,stop:&AtomicBool)->Result<RuntimeInfo,Error>{
         let models=json(&self.request("/v1/models",None,stop)?)?;
         let rows=models.field("data").and_then(Json::rows).ok_or(Error::InvalidResponse)?;
         if rows.len()!=1||text(&rows[0],"id")?!=self.model{return Err(Error::WrongModel);}
         let props=json(&self.request("/props",None,stop)?)?;
-        props.field("default_generation_settings").and_then(|v|v.field("n_ctx")).and_then(number)
-            .filter(|n|*n>=256).ok_or(Error::InvalidResponse)
+        runtime_info(&props)
     }
     fn prepare(&self,system:&str,user:&str,stop:&AtomicBool)->Result<Vec<u32>,Error>{
         if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
@@ -191,6 +238,43 @@ impl Client{
         if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
         if let Ok(mut metrics)=self.metrics.lock(){*metrics=Some(GenerationMetrics{prompt_tokens:used,generated_tokens:predicted,request_elapsed,backend:backend_timings(&reply,used,predicted)});}
         Ok(Completion{text:content.to_owned(),prompt_tokens:used,generated_tokens:predicted,output_budget:max})
+    }
+    /// Explicit opt-in synthetic-only experiment on a dedicated single-user,
+    /// single-slot server. Never call on a live migration/agent server. The
+    /// operator must guarantee exclusive use and no private cache persistence.
+    /// The advertised slot state is a check, not proof of that isolation.
+    /// No private prompts, caller-controlled text, cache files or profile changes.
+    pub fn probe_prompt_cache(&mut self,stop:&AtomicBool)->Result<CacheProbe,Error>{
+        if !self.runtime_properties(stop)?.dedicated_idle(){return Err(Error::InvalidConfig);}
+        let user=format!("{}Answer with the word READY.", "This is a public synthetic benchmark sentence. ".repeat(16));
+        let ids=self.prepare("Follow the requested short output format.",&user,stop)?;
+        let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
+        if used<16||bounded_output_tokens(self.window,used,8,None).map_err(|_|Error::ContextFull)?!=8{
+            return Err(Error::ContextFull);
+        }
+        let (cold,a)=self.cache_sample(&ids,false,stop)?;
+        let (warm,b)=self.cache_sample(&ids,true,stop)?;
+        let (repeated,c)=self.cache_sample(&ids,true,stop)?;
+        Ok(CacheProbe{cold,warm,repeated,identical_output_tokens:a==b&&b==c})
+    }
+    fn cache_sample(&self,ids:&[u32],cache:bool,stop:&AtomicBool)->Result<(GenerationMetrics,Vec<u32>),Error>{
+        if !self.runtime_properties(stop)?.dedicated_idle(){return Err(Error::InvalidConfig);}
+        let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
+        let prompt=ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        let body=format!(r#"{{"prompt":[{prompt}],"n_predict":8,"stream":false,"cache_prompt":{cache},"id_slot":0,"temperature":0.0,"seed":42,"return_tokens":true}}"#);
+        let start=Instant::now();
+        let reply=json(&self.request("/completion",Some(&body),stop)?)?;
+        let request_elapsed=start.elapsed();
+        if text(&reply,"model")?!=self.model{return Err(Error::WrongModel);}
+        if reply.field("truncated")!=Some(&Json::Bool(false))||
+            !matches!(text(&reply,"stop_type")?,"eos"|"word"|"limit"){return Err(Error::InvalidResponse);}
+        let predicted=reply.field("tokens_predicted").and_then(number).filter(|n|*n>0&&*n<=8).ok_or(Error::InvalidResponse)?;
+        let tokens=reply.field("tokens").and_then(Json::rows).ok_or(Error::InvalidResponse)?
+            .iter().map(|v|number(v).ok_or(Error::InvalidResponse)).collect::<Result<Vec<_>,_>>()?;
+        if tokens.is_empty()||tokens.len()>predicted as usize{return Err(Error::InvalidResponse);}
+        if !self.runtime_properties(stop)?.dedicated_idle(){return Err(Error::InvalidConfig);}
+        let backend=backend_timings(&reply,used,predicted);
+        Ok((GenerationMetrics{prompt_tokens:used,generated_tokens:predicted,request_elapsed,backend},tokens))
     }
     /// Local translation candidate only. No compiler or publication.
     pub fn translate(&self,source:&str,requested:u32,stop:&AtomicBool)->Result<Completion,Error>{
@@ -316,6 +400,60 @@ mod tests{
         let bad=json(br#"{"timings":{"prompt_n":2,"cache_n":1,"predicted_n":5,"prompt_ms":10,"predicted_ms":0}}"#).unwrap();
         assert!(backend_timings(&bad,3,5).is_none());
         assert!(backend_timings(&json(b"{}").unwrap(),3,5).is_none());
+    }
+    #[test]
+    fn cache_evidence_requires_consistent_counters_and_output() {
+        let make=|cached,processed,prefill|GenerationMetrics{prompt_tokens:64,generated_tokens:2,
+            request_elapsed:Duration::from_millis(100),backend:Some(BackendTimings{
+                prompt_processed:processed,prompt_cached:cached,prefill_ms:prefill,decode_ms:20.,decode_tokens_per_second:100.})};
+        let p=CacheProbe{cold:make(0,64,80.),warm:make(63,1,3.),repeated:make(63,1,4.),identical_output_tokens:true};
+        assert!(p.reuse_observed()&&p.faster_prefill_observed());
+        assert!(!CacheProbe{identical_output_tokens:false,..p}.reuse_observed());
+        assert!(!CacheProbe{cold:make(1,63,80.),..p}.reuse_observed());
+        assert!(!CacheProbe{warm:make(62,1,3.),..p}.reuse_observed());
+        assert!(!CacheProbe{warm:GenerationMetrics{backend:None,..p.warm},..p}.reuse_observed());
+        let slow=CacheProbe{warm:make(63,1,100.),..p};
+        assert!(slow.reuse_observed()&&!slow.faster_prefill_observed());
+        let old=json(br#"{"default_generation_settings":{"n_ctx":2048}}"#).unwrap();
+        assert!(!runtime_info(&old).unwrap().dedicated_idle());
+    }
+    #[test]
+    fn synthetic_cache_probe_sends_three_real_protocol_requests() {
+        let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+        let port=listener.local_addr().unwrap().port();
+        let server=thread::spawn(move||{
+            let mut count=0;
+            // connect 2, initial properties 2, prepare 4, then 3*(2+1+2).
+            for _ in 0..23{
+                let (mut stream,_)=listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut raw=Vec::new();let mut b=[0u8;1];
+                while !raw.ends_with(b"\r\n\r\n"){stream.read_exact(&mut b).unwrap();raw.push(b[0]);}
+                let h=String::from_utf8(raw).unwrap();
+                let n=h.lines().find_map(|l|l.strip_prefix("Content-Length: ")).map(|v|v.parse::<usize>().unwrap()).unwrap_or(0);
+                let mut body=vec![0;n];stream.read_exact(&mut body).unwrap();
+                let body=String::from_utf8(body).unwrap();
+                let response=if h.starts_with("GET /v1/models "){r#"{"data":[{"id":"fixture"}]}"#.to_owned()}
+                else if h.starts_with("GET /props "){r#"{"total_slots":1,"default_generation_settings":{"id":0,"n_ctx":2048,"is_processing":false,"speculative":false}}"#.to_owned()}
+                else if h.starts_with("POST /apply-template "){assert!(body.contains("public synthetic"));r#"{"prompt":"template"}"#.to_owned()}
+                else if h.starts_with("POST /tokenize "){r#"{"tokens":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]}"#.to_owned()}
+                else{
+                    assert!(h.starts_with("POST /completion "));
+                    assert!(body.contains("\"id_slot\":0")&&body.contains("\"return_tokens\":true")&&body.contains("\"n_predict\":8"));
+                    assert!(body.contains(if count==0{"\"cache_prompt\":false"}else{"\"cache_prompt\":true"}));
+                    let (cached,processed,ms)=if count==0{(0,16,30)}else{(15,1,2)};count+=1;
+                    format!(r#"{{"model":"fixture","content":"READY","tokens":[42],"stop_type":"eos","truncated":false,"tokens_predicted":2,"timings":{{"prompt_n":{processed},"cache_n":{cached},"predicted_n":2,"prompt_ms":{ms},"predicted_ms":20}}}}"#)
+                };
+                write!(stream,"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",response.len(),response).unwrap();
+            }
+            assert_eq!(count,3);
+        });
+        let stop=AtomicBool::new(false);
+        let mut c=Client::connect(port,String::new(),"fixture".into(),Duration::from_secs(3),&stop).unwrap();
+        let probe=c.probe_prompt_cache(&stop).unwrap();
+        assert!(probe.reuse_observed()&&probe.faster_prefill_observed());
+        assert!(c.last_generation_metrics().is_none());
+        server.join().unwrap();
     }
     #[test]
     fn cpu_probe_and_rate_are_portable() {

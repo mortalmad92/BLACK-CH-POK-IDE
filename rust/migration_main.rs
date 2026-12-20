@@ -581,6 +581,26 @@ fn adaptive_placement(args:&[std::ffi::OsString])->Result<(),String>{
     println!("ADAPTIVE_PLACEMENT {plan:?}; byte feasibility only, no tensor placement or allocation");
     Ok(())
 }
+fn adaptive_runtime(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::native_local_model::Client;
+    use std::{sync::atomic::AtomicBool,time::Duration};
+    let probe=args[0]=="--adaptive-cache-probe";
+    if (!probe&&args.len()!=3)||(probe&&(args.len()!=4||args[3]!="--dedicated-synthetic-server")){
+        return Err("Usage: --adaptive-runtime <loopback port> <exact model id> OR --adaptive-cache-probe <loopback port> <exact model id> --dedicated-synthetic-server (exclusive, synthetic-only server; no private cache persistence)".into());
+    }
+    let port=args[1].to_str().and_then(|v|v.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?;
+    let model=args[2].to_str().ok_or("Invalid model id")?.to_owned();
+    let stop=AtomicBool::new(false);
+    let mut client=Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,Duration::from_secs(120),&stop)
+        .map_err(|e|format!("Local model unavailable: {e:?}"))?;
+    if probe{
+        let p=client.probe_prompt_cache(&stop).map_err(|e|format!("Synthetic cache probe inconclusive: {e:?}"))?;
+        println!("ADAPTIVE_CACHE cold={:?} warm={:?} repeated={:?} identical_output_tokens={} reuse_observed={} faster_prefill_observed={}; synthetic-only, no profile activation",p.cold,p.warm,p.repeated,p.identical_output_tokens,p.reuse_observed(),p.faster_prefill_observed());
+    }else{
+        println!("ADAPTIVE_RUNTIME {:?}; advertised properties, no backend activation",client.runtime_properties(&stop).map_err(|e|format!("Runtime properties unavailable: {e:?}"))?);
+    }
+    Ok(())
+}
 fn adaptive_model(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_gguf,context_policy::{estimate_kv,KvFormat}};
     if !matches!(args.len(),2|7){return Err("Usage: --adaptive-model <trusted local GGUF> [slots context remaining-KV-bytes key-format value-format]".into());}
@@ -616,6 +636,7 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--adaptive-placement"){return adaptive_placement(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-storage"){return adaptive_storage(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-model"){return adaptive_model(&args);}
+    if args.first().is_some_and(|a|a=="--adaptive-runtime"||a=="--adaptive-cache-probe"){return adaptive_runtime(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}
