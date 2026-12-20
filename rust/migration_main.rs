@@ -900,9 +900,17 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         }
         let local=Local{client:std::cell::RefCell::new(None),tokens,cancel:&cancel,repeated,port,
             key:env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,profile:&profile,reserve,load:&load};
-        if !repeated{
-            let client=local.connect().map_err(|e|format!("Local model unavailable: {e:?}"))?;
+        if !repeated||embedded{
+            if embedded&&image.is_none(){return Err("Direct native launch requires the existing approved Guardian configuration; no queue started".into());}
+            let client=local.connect().map_err(|e|format!("Local model unavailable: {e:?}; no queue started"))?;
             Local::report_connection(&client);
+            if embedded{
+                println!("NATIVE_PREFLIGHT\tgeneration=starting");
+                let answer=client.translate("def add(a: int, b: int) -> int:\n    return a + b\n",256,&cancel)
+                    .map_err(|e|format!("Direct native inference preflight failed: {e:?}; no queue started"))?;
+                println!("NATIVE_PREFLIGHT\tgeneration=completed\tprompt_tokens={}\toutput_tokens={}\taccepted=0",answer.prompt_tokens,answer.generated_tokens);
+                Local::report_metrics(&client);
+            }
             *local.client.borrow_mut()=Some(client);
         }
         let read=|s:&blackchpok_point_edit::native_migration::Source|
@@ -1453,7 +1461,7 @@ fn run()->Result<(),String>{
     }
     let enabled=env::var("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE").as_deref()==Ok("1");
     let eligible=args.first().and_then(|a|a.to_str()).is_some_and(|a|matches!(a,
-        "--local-draft"|"--local-pass"|"--repair-pass"|"--pipeline-pass"|"--pipeline-watch"|
+        "--local-draft"|"--local-pass"|"--repair-pass"|"--pipeline-pass"|"--pipeline-watch"|"--pipeline-native-watch"|
         "--public-pass"|"--public-local-repair"|"--knowledge-once"|"--migration-live-test"));
     if !enabled||!eligible{return dispatch(&args);}
     let curl=match args.first().and_then(|a|a.to_str()){
