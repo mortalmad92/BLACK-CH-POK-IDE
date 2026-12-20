@@ -7,6 +7,8 @@ use eframe::egui;
 #[path = "../../point_edit.rs"]
 #[allow(dead_code)]
 mod point_edit;
+#[path="live_view.rs"]
+pub(crate) mod live_view;
 use egui::text::{CCursor, CCursorRange};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
@@ -469,7 +471,7 @@ impl Tab {
             ui.horizontal_top(|ui|{
                 ui.add_space(gutter);
                 let lang=self.buffer.path.extension().and_then(|v|v.to_str()).unwrap_or("");
-                let mut syntax=|ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32|super::highlight_sized(ui,text,width,prefs.size as f32,lang);
+                let mut syntax=|ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32|super::highlight_style(ui,text,width,prefs.size as f32,lang,live_view::style(ui.ctx(),live_view::EDITOR));
                 let edit=egui::TextEdit::multiline(&mut self.draft)
                     .code_editor().id(id).char_limit(MAX_FILE).desired_width(f32::INFINITY)
                     .desired_rows(26).layouter(&mut syntax);
@@ -654,12 +656,15 @@ fn session_path(path: &Path) -> bool {
 }
 
 impl Workspace {
-    fn session_file(&self) -> io::Result<PathBuf> {
+    fn state_file(&self,name:&str) -> io::Result<PathBuf> {
         self.checked(Path::new(""))?;
-        Ok(self.root.join(SESSION_NAME))
+        Ok(self.root.join(name))
     }
     fn read_session_bytes(&self) -> io::Result<Option<Vec<u8>>> {
-        let path = self.session_file()?;
+        self.read_state_bytes(SESSION_NAME)
+    }
+    fn read_state_bytes(&self,name:&str)->io::Result<Option<Vec<u8>>>{
+        let path = self.state_file(name)?;
         let before = match fs::symlink_metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -677,22 +682,25 @@ impl Workspace {
         (&f).take(MAX_SESSION as u64+1).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_SESSION || bytes.len() as u64 != opened.len()
             || !same_revision(&opened, &f.metadata()?)
-            || !same_revision(&opened, &fs::symlink_metadata(self.session_file()?)?) {
+            || !same_revision(&opened, &fs::symlink_metadata(self.state_file(name)?)?) {
             return Err(invalid("Session changed"));
         }
         Ok(Some(bytes))
     }
     fn save_session(&self, session: &Session) -> io::Result<()> {
         let bytes = session.encode()?;
-        let destination = self.session_file()?;
         let previous = self.read_session_bytes()?;
         // Refuse to overwrite a foreign or corrupted file.
         if let Some(raw) = &previous { Session::decode(raw)?; }
+        self.publish_state(SESSION_NAME,&bytes,previous)
+    }
+    fn publish_state(&self,name:&str,bytes:&[u8],previous:Option<Vec<u8>>)->io::Result<()>{
+        let destination=self.state_file(name)?;
         let mut stage = Staged::create(&self.root, "session")?;
         stage.file.as_mut().unwrap().write_all(&bytes)?;
         stage.file.as_ref().unwrap().sync_all()?;
         stage.close_file();
-        if self.read_session_bytes()? != previous { return Err(invalid("Session changed")); }
+        if self.read_state_bytes(name)? != previous { return Err(invalid("Session changed")); }
         if previous.is_none() {
             fs::hard_link(&stage.path, &destination)?;
             fs::remove_file(&stage.path)?;
@@ -702,7 +710,7 @@ impl Workspace {
         stage.keep = true;
         #[cfg(unix)]
         File::open(&self.root)?.sync_all()?;
-        if self.read_session_bytes()?.as_deref() != Some(bytes.as_slice()) {
+        if self.read_state_bytes(name)?.as_deref() != Some(bytes) {
             return Err(invalid("Session verification failed"));
         }
         Ok(())
@@ -796,6 +804,8 @@ impl Workspace {
 }
 
 enum Reply {
+    Views(io::Result<live_view::Snapshot>),
+    Startup(io::Result<live_view::Snapshot>,io::Result<Listing>),
     Models(io::Result<Listing>,HardwareSnapshot),
     Metadata(PathBuf,io::Result<ModelReport>),
     Export(Option<ExportView>),
@@ -1062,6 +1072,7 @@ impl ExportView {
 }
 
 struct NativeApp {
+    views:live_view::Live,
     workspace: Workspace,
     migration: super::migration_panel::Panel,
     chain: super::chain_panel::Panel,
@@ -1111,6 +1122,7 @@ impl NativeApp {
     fn new(workspace: Workspace, ctx: &egui::Context, smoke: bool,
            smoke_ok: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         let mut app = Self {
+            views:Default::default(),
             migration: super::migration_panel::Panel::new(&workspace.root),
             chain: Default::default(),
             workspace, folder: PathBuf::new(), entries: Vec::new(), limited: false,
@@ -1149,7 +1161,7 @@ impl NativeApp {
         ctx.set_fonts(fonts);
         app.paint(ctx);
         if smoke { app.open(PathBuf::from("smoke.txt"), ctx); }
-        else { app.list(PathBuf::new(), ctx); }
+        else { app.start(ctx,|w|Ok(Reply::Startup(w.view_snapshot(Default::default(),live_view::Action::Recover),w.list(Path::new(""))))); }
         app
     }
 
@@ -1310,7 +1322,9 @@ impl NativeApp {
         self.pending = None;
         self.elapsed=self.job_start.take().map(|t|t.elapsed());
         let operation=match &result{
-            Ok(Reply::List(..))=>self.tr("Read folder","Читання теки"),
+            Ok(Reply::Views(Err(_)))=>self.tr("View update rejected","Оновлення вигляду відхилено"),
+            Ok(Reply::Views(Ok(_)))=>self.tr("View settings","Параметри вигляду"),
+            Ok(Reply::Startup(..))|Ok(Reply::List(..))=>self.tr("Read folder","Читання теки"),
             Ok(Reply::Models(Err(_),_)|Reply::Metadata(_,Err(_)))=>self.tr("Model inspection failed","Помилка перевірки моделі"),
             Ok(Reply::Models(..))=>self.tr("Local models","Локальні моделі"),
             Ok(Reply::Metadata(..))=>self.tr("Read GGUF metadata","Читання метаданих GGUF"),
@@ -1329,6 +1343,12 @@ impl NativeApp {
             self.journal.push_back((operation,t.as_secs_f64()*1000.));
         }
         match result {
+            Ok(Reply::Startup(views,listing))=>{
+                self.views.accept(ctx,views,self.elapsed);
+                if let Ok(list)=listing{self.entries=list.entries;self.limited=list.limited;}
+                else{self.status=self.tr("Cannot list workspace","Не вдалося прочитати робочу область").into();}
+            }
+            Ok(Reply::Views(result))=>self.views.accept(ctx,result,self.elapsed),
             Ok(Reply::List(folder, listing)) => {
                 self.folder = folder;
                 self.entries = listing.entries;
@@ -1675,6 +1695,7 @@ impl NativeApp {
                     if ui.button(tr("Project search","Пошук у проєкті")).clicked(){self.show_search=true;ui.close();}
                 });
                 ui.menu_button(tr("View","Вигляд"),|ui|{
+                    if ui.button(tr("Live appearance…","Вигляд наживо…")).clicked(){self.settings_page=3;self.settings_open=true;ui.close();}
                     if ui.button(tr("Settings…","Налаштування…")).clicked(){self.settings_open=true;ui.close();}
                     ui.checkbox(&mut self.show_files,tr("Files","Файли"));
                     ui.checkbox(&mut self.show_code,tr("Code cards","Блоки коду"));
@@ -1831,7 +1852,7 @@ impl NativeApp {
                     ui.horizontal_top(|ui|{
                         ui.vertical(|ui|{
                             ui.set_width(155.);
-                            for (idx,title) in [tr("Editor","Редактор"),tr("Workspace","Робоча область"),support_title(uk)].into_iter().enumerate(){
+                            for (idx,title) in [tr("Editor","Редактор"),tr("Workspace","Робоча область"),support_title(uk),tr("Live appearance","Вигляд наживо")].into_iter().enumerate(){
                                 ui.selectable_value(&mut self.settings_page,idx,title);
                             }
                         });
@@ -1849,6 +1870,10 @@ impl NativeApp {
                                 ui.checkbox(&mut self.editor.active_line,tr("Highlight current line","Підсвічувати поточний рядок"));
                                 ui.label(egui::RichText::new("fn main() {}").monospace().size(self.editor.size as f32));
                                 if ui.button(tr("Reset editor","Скинути параметри редактора")).clicked(){self.editor=EditorPrefs::default();}
+                            }else if self.settings_page==3{
+                                if let Some((expected,action))=self.views.panel(ui,uk,self.pending.is_some()){
+                                    self.start(ctx,move|w|Ok(Reply::Views(w.view_snapshot(expected,action))));
+                                }
                             }else if self.settings_page==2{
                                 egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
                                     support_content(ui, uk);
@@ -1863,8 +1888,10 @@ impl NativeApp {
                         });
                     });
                     ui.separator();
+                    if self.settings_page!=3{
                     ui.label(tr("Changes apply immediately. Save session keeps editor preferences, layout, theme and language.","Зміни діють одразу. Сеанс зберігає параметри редактора, розкладку, тему й мову."));
                     save_session|=ui.add_enabled(!locked&&!dirty,egui::Button::new(tr("Save session","Зберегти сеанс"))).clicked();
+                    }
                 });
             self.settings_open=opened;
             if previous!=self.theme{self.paint(ctx);}

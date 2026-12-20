@@ -629,16 +629,31 @@ fn tokens_preserve_unicode_comments_escapes_and_lifetimes(){
 }
 
 fn highlight_sized(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32,lang:&str)->Arc<egui::Galley>{
-    let mut job = egui::text::LayoutJob::default();
-    let dark = ui.visuals().dark_mode;
-    let accent = if dark {
-        egui::Color32::from_rgb(105, 211, 204)
-    } else {
-        egui::Color32::from_rgb(0, 105, 112)
-    };
-    let mut remaining=text.as_str();
+    highlight_style(ui,text,width,size,lang,Default::default())
+}
+fn highlight_style(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32,lang:&str,style:workspace::live_view::Style)->Arc<egui::Galley>{
+    let dark=ui.visuals().dark_mode;
+    let key=(text.as_str(),lang,size.to_bits(),dark,ui.visuals().text_color(),style.accent(dark));
+    // Cache token colors only. Wrapping, DPI and font atlas remain egui's responsibility.
+    let cached=ui.ctx().memory_mut(|m|m.caches.cache::<SyntaxCache>().get(key));
+    let mut job=if cached.text==key.0{(*cached).clone()}else{syntax_job(key)};
+    job.wrap.max_width=width;
+    ui.fonts_mut(|f|f.layout_job(job))
+}
+
+type SyntaxKey<'a>=(&'a str,&'a str,u32,bool,egui::Color32,egui::Color32);
+type SyntaxCache=egui::cache::FrameCache<Arc<egui::text::LayoutJob>,SyntaxComputer>;
+#[derive(Default)]
+struct SyntaxComputer;
+impl egui::cache::ComputerMut<SyntaxKey<'_>,Arc<egui::text::LayoutJob>> for SyntaxComputer{
+    fn compute(&mut self,key:SyntaxKey<'_>)->Arc<egui::text::LayoutJob>{Arc::new(syntax_job(key))}
+}
+fn syntax_job((source,lang,size,dark,base,accent):SyntaxKey<'_>)->egui::text::LayoutJob{
+    let size=f32::from_bits(size);
+    let mut job=egui::text::LayoutJob::default();
+    let mut remaining=source;
     let mut start=0;
-    let mut previous=ui.visuals().text_color();
+    let mut previous=base;
     let mut offset=0;
     let lang=lang.to_ascii_lowercase();
     let rgb=egui::Color32::from_rgb;
@@ -669,11 +684,11 @@ fn highlight_sized(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32,la
                 }
             }
             _ if kind==Token::Call=>if dark{rgb(125,187,255)}else{rgb(22,91,161)},
-            _ => ui.visuals().text_color(),
+            _ => base,
         };
         if color!=previous{
             if offset>start{
-                job.append(&text.as_str()[start..offset],0.,egui::TextFormat::simple(egui::FontId::monospace(size),previous));
+                job.append(&source[start..offset],0.,egui::TextFormat::simple(egui::FontId::monospace(size),previous));
             }
             start=offset;
             previous=color;
@@ -682,11 +697,25 @@ fn highlight_sized(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32,la
         remaining=&remaining[word.len()..];
     }
     if start<offset{
-        job.append(&text.as_str()[start..offset],0.,egui::TextFormat::simple(egui::FontId::monospace(size),previous));
+        job.append(&source[start..offset],0.,egui::TextFormat::simple(egui::FontId::monospace(size),previous));
     }
-    job.wrap.max_width = width;
-    ui.fonts_mut(|f| f.layout_job(job))
+    job
 }
+
+#[test]
+fn syntax_cache_reuses_unchanged_consumers(){
+    let mut cache=SyntaxCache::default();
+    let key=("fn run() {}","rs",15f32.to_bits(),true,egui::Color32::WHITE,egui::Color32::GREEN);
+    let first=cache.get(key);
+    let mut changed=key;
+    changed.5=egui::Color32::YELLOW;
+    let next=cache.get(changed);
+    assert_ne!(first.sections[0].format.color,next.sections[0].format.color);
+    assert!(Arc::ptr_eq(&first,&cache.get(key)));
+    changed.0="fn next() {}";
+    assert_eq!(cache.get(changed).text,changed.0);
+}
+
 fn request(out: &mpsc::SyncSender<Frame>, tag: u8, value: &str) -> bool {
     value.len() <= MAX_WIRE
         && !value.contains('\0')
@@ -2041,6 +2070,9 @@ fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lila
     let uk = s.uk;
     for index in indices {
         let Some(card)=s.chat.get(index) else {continue};
+        use workspace::live_view;
+        let style=live_view::style(ui.ctx(),if card.role==0{live_view::CODE}else{live_view::CHAT});
+        let mint=if style.palette==0{mint}else{style.accent(ui.visuals().dark_mode)};
         let mine=card.role==1;
         let bg=if ui.visuals().dark_mode && s.theme!="black" {
             if mine{egui::Color32::from_rgb(40,48,59)}else{egui::Color32::from_rgb(34,40,50)}
@@ -2095,7 +2127,7 @@ fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lila
                 for (part, block) in card.blocks.iter().enumerate() {
                     if !block.code {
                         ui.add(
-                            egui::Label::new(egui::RichText::new(block.body.trim()).size(15.))
+                            egui::Label::new(egui::RichText::new(block.body.trim()).size(style.size as f32))
                                 .wrap()
                                 .selectable(true),
                         );
@@ -2104,7 +2136,7 @@ fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lila
                     ui.push_id((index, part), |ui| {
                         egui::Frame::new()
                             .fill(ui.visuals().extreme_bg_color)
-                            .inner_margin(8)
+                            .inner_margin(3+style.gap as i8)
                             .corner_radius(7.)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
@@ -2148,7 +2180,7 @@ fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lila
                                     .max_height(300.)
                                     .auto_shrink([false, true])
                                     .show(ui, |ui| {
-                                        let galley = highlight_sized(ui, &block.body, f32::INFINITY,15.,&block.language);
+                                        let galley = highlight_style(ui, &block.body, f32::INFINITY,style.size as f32,&block.language,style);
                                         ui.add(egui::Label::new(galley).selectable(true));
                                     });
                             });
@@ -2157,7 +2189,7 @@ fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lila
                 });
                 });
             });
-        ui.add_space(5.);
+        ui.add_space(style.gap as f32);
     }
 }
 
