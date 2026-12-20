@@ -1290,7 +1290,7 @@
         "M27",
         "M28"
       ],
-      "native_reference_paths": [],
+      "native_reference_paths": ["rust/native_menu/src/studio.rs"],
       "python_reference_paths": [
         "blackchpok_ide/autonomous.py",
         "blackchpok_ide/selfrepair.py",

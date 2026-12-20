@@ -22,7 +22,19 @@ pub struct MapEntry{
     pub submodule:String,pub candidate_capabilities:Vec<String>,
     pub secondary_modules:Vec<String>,pub disposition:String,
 }
+/// One module owns each proposed capability. Source paths are review hints,
+/// not authority to execute code, change a route or grant permissions.
+pub struct Module{
+    pub id:String,
+    pub label:String,
+    pub capabilities:Vec<String>,
+    pub paths:Vec<String>,
+    pub depends:Vec<String>,
+    pub consumers:Vec<String>,
+}
 pub struct Plan{
+    modules:Vec<Module>,
+    owners:BTreeMap<String,String>,
     hints:BTreeMap<String,Vec<String>>,
     reviewed:BTreeMap<String,Vec<FunctionRoute>>,
     source_map:BTreeMap<String,MapEntry>,
@@ -127,7 +139,38 @@ impl Plan{
             if source_map.insert(path.to_owned(),entry).is_some(){return Err(invalid());}
         }
         if source_map.is_empty()||source_map.len()!=number(map,"inventory_count")? as usize{return Err(invalid());}
-        Ok(Self{hints,reviewed,source_map})
+        let names=modules.iter().map(|m|field(m,"id")).collect::<Result<Vec<_>,_>>()?;
+        let mut catalog=Vec::new();
+        for (index,m) in modules.iter().enumerate(){
+            let id=names[index];
+            let mut impact=BTreeSet::from([index]);
+            loop{
+                let before=impact.len();
+                for (i,edges) in deps.iter().enumerate(){
+                    if edges.iter().any(|n|impact.contains(n)){impact.insert(i);}
+                }
+                if before==impact.len(){break;}
+            }
+            impact.remove(&index);
+            catalog.push(Module{
+                id:id.into(),label:field(m,"label")?.into(),
+                capabilities:caps.iter().filter(|(_,owner)|owner.as_str()==id).map(|(c,_)|c.clone()).collect(),
+                paths:targets[id].iter().cloned().collect(),
+                depends:deps[index].iter().map(|&i|names[i].to_owned()).collect(),
+                consumers:impact.into_iter().map(|i|names[i].to_owned()).collect(),
+            });
+        }
+        Ok(Self{hints,reviewed,source_map,modules:catalog,owners:caps})
+    }
+    pub fn modules(&self)->&[Module]{&self.modules}
+    pub fn owner(&self,capability:&str)->Option<&str>{self.owners.get(capability).map(String::as_str)}
+    pub fn mapped(&self,id:&str)->impl Iterator<Item=&MapEntry>{
+        let id=id.to_owned();
+        self.source_map.values().filter(move |r|r.primary_module==id)
+    }
+    pub fn shared()->Result<&'static Plan,&'static str>{
+        static PLAN:std::sync::OnceLock<Result<Plan,&'static str>>=std::sync::OnceLock::new();
+        PLAN.get_or_init(||Plan::parse(include_bytes!("../docs/NATIVE_MODULE_PLAN.json"))).as_ref().map_err(|e|*e)
     }
     pub fn mapped_source(&self,source:&Source)->Option<&MapEntry>{
         self.source_map.get(&source.path).filter(|m|m.source_blob==source.blob)
@@ -145,8 +188,7 @@ impl Plan{
 /// exact Git blob. This cannot authorize generation or source export.
 pub(crate) fn model_route_hint(source:&str,path:Option<&str>)->String{
     if source.len()>1024*1024{return String::new();}
-    static PLAN:std::sync::OnceLock<Result<Plan,&'static str>>=std::sync::OnceLock::new();
-    let Ok(plan)=PLAN.get_or_init(||Plan::parse(include_bytes!("../docs/NATIVE_MODULE_PLAN.json")))else{return String::new();};
+    let Ok(plan)=Plan::shared()else{return String::new();};
     let blob=crate::native_public_migration::git_blob(source.as_bytes());
     let row=if let Some(path)=path{plan.source_map.get(path).filter(|r|r.source_blob==blob)}
         else{let mut matches=plan.source_map.values().filter(|r|r.source_blob==blob);
@@ -173,6 +215,23 @@ mod tests{
         assert!(unknown.modules.is_empty()&&unknown.functions.is_empty());
         let cross=p.route(&Source{path:"blackchpok_ide/hardware.py".into(),blob:"a".repeat(40)});
         assert_eq!(cross.modules,vec!["M01","M06"]);assert!(cross.functions.is_empty());
+    }
+    #[test]
+    fn shared_catalog_has_unique_owners_and_reverse_closure(){
+        let plan=Plan::shared().unwrap();
+        assert!(std::ptr::eq(plan,Plan::shared().unwrap()));
+        assert_eq!(plan.owner("ui.action"),Some("M28"));
+        assert_eq!(plan.owner("context.select"),Some("M11"));
+        assert_eq!(plan.owner("unknown.action"),None);
+        for module in plan.modules(){
+            assert!(!module.consumers.contains(&module.id));
+            for dep in &module.depends {
+                let parent=plan.modules().iter().find(|m|&m.id==dep).unwrap();
+                assert!(parent.consumers.contains(&module.id));
+                assert!(module.consumers.iter().all(|c|parent.consumers.contains(c)));
+            }
+        }
+        assert_eq!(plan.modules().iter().map(|m|plan.mapped(&m.id).count()).sum::<usize>(),plan.mapped_count());
     }
     #[test]
     fn full_inventory_map_requires_exact_blob(){

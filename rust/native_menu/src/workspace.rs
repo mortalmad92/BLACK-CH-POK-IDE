@@ -4,9 +4,9 @@
 #![forbid(unsafe_code)]
 
 use eframe::egui;
-#[path = "../../point_edit.rs"]
-#[allow(dead_code)]
-mod point_edit;
+use blackchpok_point_edit as point_edit;
+#[path="studio.rs"]
+mod studio;
 #[path="live_view.rs"]
 pub(crate) mod live_view;
 use egui::text::{CCursor, CCursorRange};
@@ -804,6 +804,7 @@ impl Workspace {
 }
 
 enum Reply {
+    Development(io::Result<studio::ResultMsg>),
     Views(io::Result<live_view::Snapshot>),
     Startup(io::Result<live_view::Snapshot>,io::Result<Listing>),
     Models(io::Result<Listing>,HardwareSnapshot),
@@ -1072,6 +1073,7 @@ impl ExportView {
 }
 
 struct NativeApp {
+    studio:studio::Studio,
     views:live_view::Live,
     workspace: Workspace,
     migration: super::migration_panel::Panel,
@@ -1122,6 +1124,7 @@ impl NativeApp {
     fn new(workspace: Workspace, ctx: &egui::Context, smoke: bool,
            smoke_ok: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         let mut app = Self {
+            studio:Default::default(),
             views:Default::default(),
             migration: super::migration_panel::Panel::new(&workspace.root),
             chain: Default::default(),
@@ -1322,6 +1325,7 @@ impl NativeApp {
         self.pending = None;
         self.elapsed=self.job_start.take().map(|t|t.elapsed());
         let operation=match &result{
+            Ok(Reply::Development(_))=>self.tr("IDE development","Розробка IDE"),
             Ok(Reply::Views(Err(_)))=>self.tr("View update rejected","Оновлення вигляду відхилено"),
             Ok(Reply::Views(Ok(_)))=>self.tr("View settings","Параметри вигляду"),
             Ok(Reply::Startup(..))|Ok(Reply::List(..))=>self.tr("Read folder","Читання теки"),
@@ -1343,6 +1347,7 @@ impl NativeApp {
             self.journal.push_back((operation,t.as_secs_f64()*1000.));
         }
         match result {
+            Ok(Reply::Development(value))=>self.studio.receive(value),
             Ok(Reply::Startup(views,listing))=>{
                 self.views.accept(ctx,views,self.elapsed);
                 if let Ok(list)=listing{self.entries=list.entries;self.limited=list.limited;}
@@ -1649,11 +1654,11 @@ impl NativeApp {
         let dirty = self.dirty();
         let active_dirty = self.tabs.current().is_some_and(Tab::dirty);
         let locked = busy || self.discard.is_some();
-        if !self.migration.running() && ctx.input(|i| i.viewport().close_requested()) && !changed_copy && (busy || dirty || !self.local.cards.is_empty() || self.messages.iter().any(|m|!m.is_empty())) {
+        if !self.migration.running() && ctx.input(|i| i.viewport().close_requested()) && !changed_copy && (busy || dirty || self.studio.dirty() || !self.local.cards.is_empty() || self.messages.iter().any(|m|!m.is_empty())) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if !busy { self.discard = Some(Discard::Exit); }
         }
-        let mut save = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
+        let mut save = !self.studio.open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         let mut refresh = false;
         let mut save_session = false;
         let mut restore_session = false;
@@ -1721,6 +1726,7 @@ impl NativeApp {
                     ui.checkbox(&mut self.show_journal,tr("Workspace journal","Журнал робочої області"));
                 });
                 ui.menu_button(tr("Tools","Інструменти"),|ui|{
+                    if ui.button(tr("Develop IDE…","Розробка IDE…")).clicked(){self.studio.open=true;ui.close();}
                     if ui.button(tr("Rust Migration…","Міграція на Rust…")).clicked(){self.migration.open=true;ui.close();}
                     ui.checkbox(&mut self.show_search,tr("Project search","Пошук у проєкті"));
                     ui.checkbox(&mut self.show_diff,tr("Changes","Зміни"));
@@ -1897,6 +1903,7 @@ impl NativeApp {
             if previous!=self.theme{self.paint(ctx);}
         }
         if self.models.open {self.model_window(ctx);}
+        if self.studio.open{self.development(ctx,uk);}
         if self.support_open {
             egui::Window::new(support_title(uk))
                 .id(egui::Id::new("native-voluntary-support"))
@@ -2553,7 +2560,7 @@ impl NativeApp {
                         tab.id = NONCE.fetch_add(1, Ordering::Relaxed);
                     },
                     Some(Discard::Tab(i)) => self.tabs.remove(i),
-                    Some(Discard::Exit) => { self.local.stop(); self.local.cards.clear(); self.messages.iter_mut().for_each(String::clear);
+                    Some(Discard::Exit) => { self.studio=Default::default(); self.local.stop(); self.local.cards.clear(); self.messages.iter_mut().for_each(String::clear);
                         self.tabs = Tabs::default();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
