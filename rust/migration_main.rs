@@ -1086,9 +1086,10 @@ fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
 fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_public_migration::{Manifest,Work},native_discovery::{self,Event},
         native_discovery_state::{self,WatchEvent}};
+    let continuous=args[0]=="--public-watch";
     let repair=args[0]=="--public-local-repair";
     let compile=args[0]=="--public-compile"||repair;
-    if args.len()!=if repair{7}else if compile{4}else{7}{return Err("Usage: --public-pass <trusted repository> <full commit SHA> <private profile> <trusted absolute curl> <approved routes.tsv> <refresh seconds> OR --public-compile <repository> <SHA> <profile> OR --public-local-repair <repository> <SHA> <profile> <loopback port> <exact model ID> <output tokens>".into());}
+    if args.len()!=if repair{7}else if compile{4}else{7}{return Err("Usage: --public-pass|--public-watch <trusted repository> <full commit SHA> <private profile> <trusted absolute curl> <approved routes.tsv> <refresh seconds> OR --public-compile <repository> <SHA> <profile> OR --public-local-repair <repository> <SHA> <profile> <loopback port> <exact model ID> <output tokens>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
     let revision=args[2].to_str().ok_or("Invalid revision")?;
     if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
@@ -1159,13 +1160,18 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let refresh=args[6].to_str().and_then(|s|s.parse::<u64>().ok()).and_then(|n|n.checked_mul(1000))
         .filter(|n|*n>0).ok_or("Provider-authorized refresh required")?;
     let saved=std::sync::atomic::AtomicUsize::new(0);
-    native_discovery_state::watch_public(&profile,&routes,refresh,&Curl(curl),|e|{
+    let emit=|e|{
         if matches!(&e,WatchEvent::Probe(Event::PublicSaved{..})){saved.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
         println!("PUBLIC_MIGRATION\t{e:?}");
-    },stop,&work).map_err(|e|format!("Public pass incomplete: {e}"))?;
+    };
+    if continuous{
+        native_discovery_state::watch_public_continuous(&profile,&routes,refresh,&Curl(curl),emit,stop,&work)
+    }else{
+        native_discovery_state::watch_public(&profile,&routes,refresh,&Curl(curl),emit,stop,&work)
+    }.map_err(|e|format!("Public pass incomplete: {e}"))?;
     let count=saved.load(std::sync::atomic::Ordering::Relaxed);
     println!("PUBLIC_PASS\tsaved={count}\taccepted=0; inert alternatives only; no automatic integration");
-    if count==0{return Err("No new public draft saved; inspect quotas, permissions and existing evidence".into());}
+    if count==0&&!continuous{return Err("No new public draft saved; inspect quotas, permissions and existing evidence".into());}
     Ok(())
 }
 fn adaptive_hardware(){
@@ -1515,7 +1521,7 @@ fn dispatch(args:&[std::ffi::OsString])->Result<(),String>{
     if args.first().is_some_and(|a|a=="--migration-model-quality"){return migration_model_quality(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-runtime"||a=="--adaptive-cache-probe"){return adaptive_runtime(&args);}
     if args.first().is_some_and(|a|a=="--migration-live-test"){return real_migration_trial(&args);}
-    if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"||a=="--public-local-repair"){return public_pass(&args);}
+    if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-watch"||a=="--public-compile"||a=="--public-local-repair"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--migration-export"){return export_migration(&args);}
     if args.first().is_some_and(|a|a=="--migration-verify-handoff"){return verify_migration_handoff(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}

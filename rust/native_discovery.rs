@@ -234,7 +234,7 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
                     .map_err(|_|AuditError::Worker)?;
                 s.summary.verified+=1;
                 emit(Event::Verified{endpoint:endpoint.clone(),model:key.model.clone(),latency_ms:elapsed});
-                if public&&kind==ProbeKind::Health{s.pending.push_front((key,true));}
+                if public&&kind==ProbeKind::Health{s.pending.push_back((key,true));}
             }
         }
     };

@@ -197,6 +197,12 @@ pub fn watch_public(profile:&Path,routes:&[Route],refresh_ms:u64,transport:&impl
     emit:impl Fn(WatchEvent)+Sync,stop:impl Fn()->bool+Sync,work:&impl PublicWork)->io::Result<Vec<History>>{
     watch_work(profile,routes,refresh_ms,true,transport,emit,stop,ProbeKind::Health,work,true)
 }
+/// Continuous approved public work with independent provider refresh and
+/// the existing durable quota history. No duplicate request identities.
+pub fn watch_public_continuous(profile:&Path,routes:&[Route],refresh_ms:u64,transport:&impl Transport,
+    emit:impl Fn(WatchEvent)+Sync,stop:impl Fn()->bool+Sync,work:&impl PublicWork)->io::Result<Vec<History>>{
+    watch_work(profile,routes,refresh_ms,false,transport,emit,stop,ProbeKind::Health,work,true)
+}
 fn watch_work(profile:&Path,routes:&[Route],refresh_ms:u64,once:bool,transport:&impl Transport,
              emit:impl Fn(WatchEvent)+Sync,stop:impl Fn()->bool+Sync,kind:ProbeKind,work:&impl PublicWork,public:bool)->io::Result<Vec<History>>{
     if routes.is_empty()||refresh_ms==0{return Err(invalid());}
@@ -254,6 +260,23 @@ mod tests{
         }
     }
     fn routes()->Vec<Route>{parse_manifest(b"https://example.org/v1\tanonymous\t1\t0").unwrap()}
+    #[test]
+    fn public_watch_refreshes_without_a_cycle_ceiling_and_stops_cooperatively(){
+        struct Work(AtomicUsize);
+        impl PublicWork for Work{
+            fn allowed(&self,_:&Endpoint)->bool{true}
+            fn run(&self,_:&Endpoint,_:&str,_:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{
+                self.0.fetch_add(1,Ordering::SeqCst);Ok(false)
+            }
+        }
+        let p=Temp::new();let r=routes();let f=Fixture{calls:AtomicUsize::new(0),quota:false};
+        let work=Work(AtomicUsize::new(0));
+        let out=watch_public_continuous(&p.0,&r,1,&f,|_|{},||work.0.load(Ordering::SeqCst)>=3,&work).unwrap();
+        assert_eq!((out[0].cycles,out[0].verified),(3,3));
+        assert_eq!(work.0.load(Ordering::SeqCst),3);
+        assert!(!out[0].in_flight);
+        assert_eq!(inspect(&p.0,&r[0].endpoint).unwrap(),out[0]);
+    }
     #[test]
     fn history_survives_reopen_and_due_time_does_not_restore_admission(){
         let p=Temp::new();let r=routes();let f=Fixture{calls:AtomicUsize::new(0),quota:false};

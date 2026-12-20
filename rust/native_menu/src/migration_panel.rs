@@ -26,11 +26,11 @@ fn positive<T:std::str::FromStr+PartialOrd+Default>(s:&str)->io::Result<T>{
     s.parse::<T>().ok().filter(|n|*n>T::default()).ok_or_else(||invalid("Positive numeric value required"))
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Mode{Inventory,ModulePlan,Local,Compile,Repair,Pipeline,Continuous,Probe,Watch,Knowledge,Public,PublicCompile,PublicRepair,LiveTest}
+enum Mode{Inventory,ModulePlan,Local,Compile,Repair,Pipeline,Continuous,Probe,Watch,Knowledge,Public,PublicWatch,PublicCompile,PublicRepair,LiveTest}
 impl Mode{
     fn flag(self)->&'static str{match self{Self::Inventory=>"--inventory",Self::ModulePlan=>"--migration-module-plan",Self::Local=>"--local-pass",
-        Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Pipeline=>"--pipeline-pass",Self::Continuous=>"--pipeline-watch",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool",Self::Knowledge=>"--knowledge-once",Self::Public=>"--public-pass",Self::PublicCompile=>"--public-compile",Self::PublicRepair=>"--public-local-repair",Self::LiveTest=>"--migration-live-test"}}
-    fn discovery(self)->bool{matches!(self,Self::Probe|Self::Watch|Self::Knowledge|Self::Public)}
+        Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Pipeline=>"--pipeline-pass",Self::Continuous=>"--pipeline-watch",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool",Self::Knowledge=>"--knowledge-once",Self::Public=>"--public-pass",Self::PublicWatch=>"--public-watch",Self::PublicCompile=>"--public-compile",Self::PublicRepair=>"--public-local-repair",Self::LiveTest=>"--migration-live-test"}}
+    fn discovery(self)->bool{matches!(self,Self::Probe|Self::Watch|Self::Knowledge|Self::Public|Self::PublicWatch)}
     fn marker(self)->Option<&'static str>{if self.discovery(){Some("STOP-DISCOVERY")}else if matches!(self,Self::Inventory|Self::ModulePlan){None}else{Some("STOP-MIGRATION")}}
     fn title(self,uk:bool)->&'static str{match (self,uk){
         (Self::Inventory,false)=>"Inventory",(Self::Inventory,true)=>"Інвентаризація",
@@ -44,6 +44,7 @@ impl Mode{
         (Self::Watch,false)=>"Discovery continuous",(Self::Watch,true)=>"Безперервний Discovery",
         (Self::Knowledge,false)=>"Knowledge exercise",(Self::Knowledge,true)=>"Перевірка знань ШІ",
         (Self::Public,false)=>"Translate public code",(Self::Public,true)=>"Хмарна генерація публічного коду",
+        (Self::PublicWatch,false)=>"Public cloud 24/7",(Self::PublicWatch,true)=>"Публічні хмарні ШІ 24/7",
         (Self::PublicCompile,false)=>"Compile cloud drafts",(Self::PublicCompile,true)=>"Компіляція хмарних чернеток",
         (Self::PublicRepair,false)=>"Repair cloud drafts locally",(Self::PublicRepair,true)=>"Локальний ремонт хмарних чернеток",
         (Self::LiveTest,false)=>"Real-file migration test",(Self::LiveTest,true)=>"Реальний тест перенесення файлів",
@@ -51,7 +52,7 @@ impl Mode{
 }
 fn binary_name()->&'static str{if cfg!(windows){"blackchpok-migration.exe"}else{"blackchpok-migration"}}
 struct Config{exe:String,profile:String,revision:String,port:String,model:String,tokens:String,attempt:String,
-    curl:String,routes:String,refresh:String,approved:bool,online_knowledge:bool}
+    curl:String,routes:String,refresh:String,approved:bool,online_knowledge:bool,cloud_with_continuous:bool}
 impl Config{
     fn new(root:&Path)->Self{
         let exe=env("BLACKCHPOK_MIGRATION_BINARY");
@@ -60,7 +61,7 @@ impl Config{
             port:"8080".into(),model:env("BLACKCHPOK_MIGRATION_MODEL"),tokens:"4096".into(),attempt:"1".into(),
             curl:env("BLACKCHPOK_MIGRATION_CURL"),routes:env("BLACKCHPOK_MIGRATION_ROUTES"),
             refresh:env("BLACKCHPOK_MIGRATION_REFRESH_SECONDS"),approved:false,
-            online_knowledge:env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")=="1"}
+            online_knowledge:env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")=="1",cloud_with_continuous:env("BLACKCHPOK_MIGRATION_CLOUD_24_7")=="1"}
     }
     fn plan(&self,root:&Path,mode:Mode)->io::Result<Plan>{
         if !self.approved{return Err(invalid("Approve the trusted locally built binary and settings first"));}
@@ -76,7 +77,7 @@ impl Config{
             let refresh=positive::<u64>(&self.refresh)?;
             if refresh.checked_mul(1000).is_none(){return Err(invalid("Refresh interval overflow"));}
             let private=marker.as_ref().unwrap().parent().unwrap().as_os_str().to_owned();
-            if mode==Mode::Public{
+            if matches!(mode,Mode::Public|Mode::PublicWatch){
                 if !revision(&self.revision){return Err(invalid("Full pinned Git SHA required"));}
                 args.extend([root.clone().into_os_string(),self.revision.clone().into(),private,
                     executable(&self.curl)?.into_os_string(),executable(&self.routes)?.into_os_string(),refresh.to_string().into()]);
@@ -99,7 +100,7 @@ impl Config{
             }
             if matches!(mode,Mode::Repair|Mode::Pipeline|Mode::Continuous){args.push(positive::<u64>(&self.attempt)?.to_string().into());}
         }
-        let knowledge_curl=if self.online_knowledge&&matches!(mode,Mode::Local|Mode::Repair|Mode::Pipeline|Mode::Continuous|Mode::Public|Mode::PublicRepair|Mode::Knowledge|Mode::LiveTest){
+        let knowledge_curl=if self.online_knowledge&&matches!(mode,Mode::Local|Mode::Repair|Mode::Pipeline|Mode::Continuous|Mode::Public|Mode::PublicWatch|Mode::PublicRepair|Mode::Knowledge|Mode::LiveTest){
             Some(executable(&self.curl)?)
         }else{None};
         Ok(Plan{exe,root,args,marker,mode,knowledge_curl})
@@ -301,7 +302,18 @@ impl Panel{
     fn start(&mut self,root:&Path,mode:Mode,ctx:&egui::Context){
         if !self.can_start(mode){return;}
         match self.config.plan(root,mode).and_then(|p|launch(p,ctx)){
-            Ok(j)=>{if mode.discovery(){self.discovery=Some(j);}else{self.local=Some(j);}self.message.clear();},
+            Ok(j)=>{
+                if mode.discovery(){self.discovery=Some(j);}else{self.local=Some(j);}
+                self.message.clear();
+                // Local generation starts first and remains independent of
+                // optional cloud configuration or provider failures.
+                if mode==Mode::Continuous&&self.config.cloud_with_continuous&&!self.lane_running(Mode::PublicWatch){
+                    match self.config.plan(root,Mode::PublicWatch).and_then(|p|launch(p,ctx)){
+                        Ok(j)=>self.discovery=Some(j),
+                        Err(e)=>self.message=format!("Local running; cloud lane unavailable: {e}"),
+                    }
+                }
+            },
             Err(e)=>self.message=e.to_string(),
         }
     }
@@ -332,13 +344,14 @@ impl Panel{
                         }
                     });
                     changed|=ui.checkbox(&mut self.config.online_knowledge,tr("Refresh public Rust knowledge online","Оновлювати публічні знання Rust з інтернету")).changed();
+                    changed|=ui.checkbox(&mut self.config.cloud_with_continuous,tr("Start approved public cloud lane with 24/7 migration","Запускати дозволені публічні хмарні ШІ разом із 24/7")).changed();
                     if changed{self.config.approved=false;}
                     ui.checkbox(&mut self.config.approved,tr("Trust this binary and settings","Довіряю збірці та налаштуванням"));
                 });
                 ui.small(tr("Existing model and Guardian environment is inherited. No keys entered here.","Використовується наявне середовище моделі та Guardian. Ключі тут не вводяться."));
             });
             ui.horizontal_wrapped(|ui|{
-                for mode in [Mode::Inventory,Mode::ModulePlan,Mode::Pipeline,Mode::Continuous,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge,Mode::Public,Mode::PublicCompile,Mode::PublicRepair,Mode::LiveTest]{
+                for mode in [Mode::Inventory,Mode::ModulePlan,Mode::Pipeline,Mode::Continuous,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge,Mode::Public,Mode::PublicWatch,Mode::PublicCompile,Mode::PublicRepair,Mode::LiveTest]{
                     if ui.add_enabled(allow_start&&self.config.approved&&self.can_start(mode),egui::Button::new(mode.title(uk))).clicked(){start=Some(mode);}
                 }
             });
@@ -434,7 +447,7 @@ mod tests{
     fn fixed_modes_bounded_log(){
         assert!(revision(&"a".repeat(40)));assert!(!revision("HEAD"));
         assert!(positive::<u16>("65536").is_err());
-        assert_eq!(Mode::Repair.flag(),"--repair-pass");assert_eq!(Mode::Pipeline.flag(),"--pipeline-pass");assert_eq!(Mode::Continuous.flag(),"--pipeline-watch");assert_eq!(Mode::Watch.marker(),Some("STOP-DISCOVERY"));assert_eq!(Mode::Public.flag(),"--public-pass");assert_eq!(Mode::PublicCompile.flag(),"--public-compile");assert_eq!(Mode::PublicRepair.flag(),"--public-local-repair");assert!(!Mode::PublicRepair.discovery());assert_eq!(Mode::LiveTest.flag(),"--migration-live-test");assert_eq!(Mode::LiveTest.marker(),Some("STOP-MIGRATION"));
+        assert_eq!(Mode::Repair.flag(),"--repair-pass");assert_eq!(Mode::Pipeline.flag(),"--pipeline-pass");assert_eq!(Mode::Continuous.flag(),"--pipeline-watch");assert_eq!(Mode::Watch.marker(),Some("STOP-DISCOVERY"));assert_eq!(Mode::Public.flag(),"--public-pass");assert_eq!(Mode::PublicWatch.flag(),"--public-watch");assert!(Mode::PublicWatch.discovery());assert_eq!(Mode::PublicWatch.marker(),Some("STOP-DISCOVERY"));assert_eq!(Mode::PublicCompile.flag(),"--public-compile");assert_eq!(Mode::PublicRepair.flag(),"--public-local-repair");assert!(!Mode::PublicRepair.discovery());assert_eq!(Mode::LiveTest.flag(),"--migration-live-test");assert_eq!(Mode::LiveTest.marker(),Some("STOP-MIGRATION"));
         let ctx=egui::Context::default();let s=Mutex::new(Snapshot::default());
         let raw=format!("Eligible Python source files: 369\nLOCAL_DRAFT\t1\ta.py\t10\t20\nDISCOVERY\tVerified {{ model: \"m\" }}\n{}\n","x".repeat(10000));
         drain(raw.as_bytes(),&s,false,&ctx);
