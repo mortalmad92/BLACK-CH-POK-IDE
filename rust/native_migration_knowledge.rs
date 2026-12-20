@@ -36,11 +36,17 @@ const CARDS:&[Card]=&[
 /// Short, deterministic local retrieval. Error-code cards outrank source
 /// hints. Only the static selected advice is returned, never source text.
 pub fn local_advice(source:&str,codes:&[String])->String{
+    targeted_advice(source,codes,None)
+}
+// A weakness raises priority only for an already relevant card. Never add
+// irrelevant context or remove the stable core because a quiz was passed.
+pub fn targeted_advice(source:&str,codes:&[String],knowledge:Option<KnowledgeScore>)->String{
     let mut ranked:Vec<_>=CARDS.iter().enumerate().filter_map(|(index,c)|{
         let errors=c.codes.iter().filter(|code|codes.iter().any(|s|s==**code)).count();
         let hints=c.hints.iter().filter(|hint|source.contains(**hint)).count();
-        let score=errors*100+hints;
-        (score!=0).then_some((std::cmp::Reverse(score),index,c))
+        if errors==0&&hints==0{return None;}
+        let weak=knowledge.is_some_and(|k|k.valid()&&k.missed&card_mask(c.id)!=0);
+        Some((std::cmp::Reverse((errors,weak,hints)),index,c))
     }).collect();
     ranked.sort_by_key(|(score,index,_)|(*score,*index));
     let mut out=format!("Migration knowledge {VERSION}\n{CORE}");
@@ -170,9 +176,23 @@ pub const MIGRATION_QUALITY_CASES:[(&str,&str);10]=[
 ];
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub struct KnowledgeScore{pub passed:usize,pub total:usize}
+pub struct KnowledgeScore{pub passed:usize,pub total:usize,pub missed:u16}
 impl KnowledgeScore{
-    pub fn all_passed(self)->bool{self.total==MIGRATION_QUALITY_CASES.len()&&self.passed==self.total}
+    pub fn valid(self)->bool{
+        self.total==MIGRATION_QUALITY_CASES.len()&&self.missed<1u16<<MIGRATION_QUALITY_CASES.len()&&
+        self.passed+self.missed.count_ones() as usize==self.total
+    }
+    pub fn all_passed(self)->bool{self.valid()&&self.passed==self.total}
+    pub fn weak_topics(self)->Vec<&'static str>{
+        if !self.valid(){return vec![];}
+        QUALITY_TOPICS.iter().enumerate().filter_map(|(i,t)|(self.missed&(1<<i)!=0).then_some(*t)).collect()
+    }
+}
+const QUALITY_TOPICS:[&str;10]=["floor division","Unicode","collection order","optional values","ownership","cleanup","shared mutation","integer range","no-replace publication","behavioral parity"];
+fn card_mask(id:&str)->u16{
+    match id{"numeric"=>(1<<0)|(1<<7),"text"=>1<<1,"collections"=>1<<2,
+        "types"=>1<<3,"ownership"|"lifetimes"=>(1<<4)|(1<<6),"errors"=>(1<<5)|(1<<9),
+        "filesystem"=>1<<8,_=>0}
 }
 pub fn quality_prompt()->String{
     use std::fmt::Write;
@@ -183,8 +203,85 @@ pub fn quality_prompt()->String{
 pub fn score_quality(reply:&str)->Option<KnowledgeScore>{
     let answer=reply.trim().as_bytes();
     if answer.len()!=MIGRATION_QUALITY_CASES.len()||!answer.iter().all(|b|matches!(b,b'A'|b'B'|b'C')){return None;}
-    let passed=answer.iter().zip(MIGRATION_QUALITY_CASES.iter()).filter(|(a,(_,expected))|**a==expected.as_bytes()[0]).count();
-    Some(KnowledgeScore{passed,total:MIGRATION_QUALITY_CASES.len()})
+    let mut missed=0u16;
+    for (i,(a,(_,expected))) in answer.iter().zip(MIGRATION_QUALITY_CASES.iter()).enumerate(){
+        if *a!=expected.as_bytes()[0]{missed|=1<<i;}
+    }
+    Some(KnowledgeScore{passed:MIGRATION_QUALITY_CASES.len()-missed.count_ones() as usize,total:MIGRATION_QUALITY_CASES.len(),missed})
+}
+// Private, advisory score cache. Separate lane identities; no raw model
+// answers, prompts, IPs, keys or workspace data are stored.
+pub struct KnowledgeIdentity(String);
+impl KnowledgeIdentity{
+    pub fn local(port:u16,model:&str,window:u32)->Self{
+        Self::new("local-loopback",&format!("{port}:{window}"),model)
+    }
+    pub fn cloud(endpoint:&str,model:&str)->Self{Self::new("cloud",endpoint,model)}
+    fn new(lane:&str,route:&str,model:&str)->Self{
+        let raw=format!("{QUALITY_VERSION}\n{lane}\n{}:{route}\n{}:{model}",route.len(),model.len());
+        Self(crate::native_migration_compiler::sha256(raw.as_bytes()))
+    }
+}
+const SCORE_TTL:u64=24*3600;
+fn unix_now()->std::io::Result<u64>{
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t|t.as_secs()).map_err(std::io::Error::other)
+}
+fn score_error()->std::io::Error{std::io::Error::new(std::io::ErrorKind::InvalidData,"Knowledge profile evidence refused")}
+fn score_read(path:&std::path::Path)->std::io::Result<Option<Vec<u8>>>{
+    use std::io::Read;
+    if !crate::native_queue::plain_file(path)?{return Ok(None);}
+    let mut raw=Vec::new();std::fs::File::open(path)?.take(1025).read_to_end(&mut raw)?;
+    if raw.len()>1024{return Err(score_error());}Ok(Some(raw))
+}
+fn encode_score(id:&KnowledgeIdentity,score:KnowledgeScore,at:u64)->Vec<u8>{
+    let body=format!("BC-KNOWLEDGE-1\n{QUALITY_VERSION}\n{}\n{at}\n{}\n",id.0,score.missed);
+    format!("{body}{}\n",crate::native_migration_compiler::sha256(body.as_bytes())).into_bytes()
+}
+fn decode_score(id:&KnowledgeIdentity,raw:&[u8],now:u64)->std::io::Result<Option<KnowledgeScore>>{
+    let s=std::str::from_utf8(raw).map_err(|_|score_error())?;
+    let rows=s.lines().collect::<Vec<_>>();
+    if rows.len()!=6||rows[0]!="BC-KNOWLEDGE-1"||rows[1]!=QUALITY_VERSION||rows[2]!=id.0{return Err(score_error());}
+    let at=rows[3].parse::<u64>().map_err(|_|score_error())?;
+    let missed=rows[4].parse::<u16>().map_err(|_|score_error())?;
+    let total=MIGRATION_QUALITY_CASES.len();
+    let score=KnowledgeScore{passed:total.checked_sub(missed.count_ones() as usize).ok_or_else(score_error)?,total,missed};
+    if !score.valid()||encode_score(id,score,at)!=raw||now<at{return Err(score_error());}
+    Ok((now-at<SCORE_TTL).then_some(score))
+}
+fn score_paths(profile:&std::path::Path,id:&KnowledgeIdentity)->std::io::Result<(std::path::PathBuf,std::path::PathBuf,std::path::PathBuf,String)>{
+    let root=std::fs::canonicalize(profile)?;
+    if !root.is_dir(){return Err(score_error());}
+    let name=format!("native-knowledge-{}",id.0);
+    let path=root.join(format!("{name}.state"));let stage=root.join(format!("{name}.stage"));
+    Ok((root,path,stage,format!("{name}.writer")))
+}
+pub fn load_score(profile:&std::path::Path,id:&KnowledgeIdentity)->std::io::Result<Option<KnowledgeScore>>{
+    let (root,path,stage,lock)=score_paths(profile,id)?;
+    // Missing history is unknown, not zero. Do not create a lock for an
+    // untested model in every generation.
+    if crate::native_queue::plain_file(&stage)?{return Err(score_error());}
+    if !crate::native_queue::plain_file(&path)?{return Ok(None);}
+    let _lease=crate::native_queue::WriterLease::acquire_named(&root,&lock)?;
+    if crate::native_queue::plain_file(&stage)?{return Err(score_error());}
+    match score_read(&path)?{Some(raw)=>decode_score(id,&raw,unix_now()?),None=>Ok(None)}
+}
+pub fn save_score(profile:&std::path::Path,id:&KnowledgeIdentity,score:KnowledgeScore)->std::io::Result<()>{
+    use std::io::Write;
+    if !score.valid(){return Err(score_error());}
+    let (root,path,stage,lock)=score_paths(profile,id)?;
+    let _lease=crate::native_queue::WriterLease::acquire_named(&root,&lock)?;
+    if crate::native_queue::plain_file(&stage)?{return Err(score_error());}
+    let now=unix_now()?;let prior=score_read(&path)?;
+    if let Some(raw)=&prior{decode_score(id,raw,now)?;}
+    let raw=encode_score(id,score,now);
+    let mut opts=std::fs::OpenOptions::new();opts.write(true).create_new(true);
+    #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+    let mut f=opts.open(&stage)?;f.write_all(&raw)?;f.sync_all()?;drop(f);
+    if score_read(&path)?!=prior{return Err(score_error());}
+    crate::native_durable::publish_replace(&stage,&path)?;
+    if score_read(&path)?.as_deref()!=Some(raw.as_slice()){return Err(score_error());}
+    std::fs::OpenOptions::new().write(true).open(&path)?.sync_all()?;
+    crate::native_durable::sync_directory(&root)
 }
 pub fn cloud_advice()->String{
     format!("Migration knowledge {VERSION}\n{CORE}\n{}",CARDS.iter().find(|c|c.id=="numeric").unwrap().text)
@@ -197,12 +294,33 @@ mod tests{
         let correct=MIGRATION_QUALITY_CASES.iter().map(|(_,a)|*a).collect::<Vec<_>>().join("");
         assert!(score_quality(&correct).unwrap().all_passed());
         let partial=format!("C{}",&correct[1..]);
-        assert_eq!(score_quality(&partial),Some(KnowledgeScore{passed:9,total:10}));
+        assert_eq!(score_quality(&partial),Some(KnowledgeScore{passed:9,total:10,missed:1}));
         assert_eq!(score_quality("CCCCCCCCCC").unwrap().passed,0);
         for bad in ["CHPOK_OK","BC_RUST_B","AB","BBBBBBBBBBB","B A B A B B B B B B","bbbbbbbbbb"]{assert!(score_quality(bad).is_none());}
         let prompt=quality_prompt();
         assert!(prompt.contains(QUALITY_VERSION)&&prompt.contains("10."));
         assert!(!prompt.contains(&correct)&&!prompt.contains("private-marker-123"));
+    }
+    #[test]
+    fn verified_weakness_reorders_only_relevant_cards_and_profiles_are_bound(){
+        let score=score_quality("CACABBBBBB").unwrap();
+        assert_eq!(score.weak_topics(),vec!["floor division","collection order"]);
+        let source="x = len(a)\ny = a.encode()\nz = -7 // 3\nprivate-marker";
+        let before=local_advice(source,&[]);
+        let after=targeted_advice(source,&[],Some(score));
+        assert!(before.find("Text:").unwrap()<before.find("Numbers:").unwrap());
+        assert!(after.find("Numbers:").unwrap()<after.find("Text:").unwrap());
+        assert!(!after.contains("Collections:")&&!after.contains("private-marker"));
+        assert!(targeted_advice(source,&["E0277".into()],Some(score)).contains(CORE));
+        let local=KnowledgeIdentity::local(8080,"m",4096);
+        let cloud=KnowledgeIdentity::cloud("https://example.org/v1","m");
+        let raw=encode_score(&local,score,100);
+        assert_eq!(decode_score(&local,&raw,101).unwrap(),Some(score));
+        assert_eq!(decode_score(&local,&raw,100+SCORE_TTL).unwrap(),None);
+        assert!(decode_score(&local,&raw,99).is_err());
+        assert!(decode_score(&cloud,&raw,101).is_err());
+        assert!(decode_score(&KnowledgeIdentity::local(8080,"m",8192),&raw,101).is_err());
+        let mut bad=raw.clone();bad[0]=b'X';assert!(decode_score(&local,&bad,101).is_err());
     }
     #[test]
     fn compiler_codes_prioritize_relevant_cards_and_never_copy_source(){

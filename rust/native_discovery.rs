@@ -48,7 +48,7 @@ pub enum Event {
     Catalog{endpoint:String,models:usize},
     Started{endpoint:String,model:String},
     Verified{endpoint:String,model:String,latency_ms:u64},
-    KnowledgeScore{endpoint:String,model:String,passed:usize,total:usize,latency_ms:u64},
+    KnowledgeScore{endpoint:String,model:String,passed:usize,total:usize,missed:u16,latency_ms:u64},
     Failed{endpoint:String,model:Option<String>,reason:Failure},
     Held{endpoint:String,model:String},
     PublicSaved{endpoint:String,model:String},
@@ -208,7 +208,7 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
                 .and_then(|raw|match kind{
                     ProbeKind::Health=>verify_synthetic_reply(&raw,&key.model),
                     ProbeKind::Knowledge=>score_knowledge_reply(&raw,&key.model).and_then(|score|{
-                        emit(Event::KnowledgeScore{endpoint:endpoint.clone(),model:key.model.clone(),passed:score.passed,total:score.total,latency_ms:millis(began)});
+                        emit(Event::KnowledgeScore{endpoint:endpoint.clone(),model:key.model.clone(),passed:score.passed,total:score.total,missed:score.missed,latency_ms:millis(began)});
                         if score.all_passed(){Ok(())}else{Err(crate::native_migration::Error::InvalidResponse)}
                     }),
                 }.map_err(|_|Failure::Rejected));

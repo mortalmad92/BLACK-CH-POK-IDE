@@ -143,7 +143,7 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
             Event::Catalog{endpoint,models}=>println!("CATALOG\t{endpoint}\t{models}"),
             Event::Started{endpoint,model}=>println!("PROBE\t{endpoint}\t{model}"),
             Event::Verified{endpoint,model,latency_ms}=>println!("VERIFIED_SYNTHETIC\t{endpoint}\t{model}\t{latency_ms}ms"),
-            Event::KnowledgeScore{endpoint,model,passed,total,latency_ms}=>println!("KNOWLEDGE_SCORE\t{endpoint}\t{model}\t{passed}/{total}\t{latency_ms}ms"),
+            Event::KnowledgeScore{endpoint,model,passed,total,missed,latency_ms}=>println!("KNOWLEDGE_SCORE\t{endpoint}\t{model}\t{passed}/{total}\tmissed={missed}\t{latency_ms}ms"),
             Event::Failed{endpoint,model,reason}=>println!("FAILED\t{endpoint}\t{}\t{reason:?}",model.as_deref().unwrap_or("-")),
             Event::Held{endpoint,model}=>println!("HELD\t{endpoint}\t{model}"),
             Event::PublicSaved{endpoint,model}=>println!("PUBLIC_DRAFT\t{endpoint}\t{model}"),
@@ -179,7 +179,19 @@ fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
     if knowledge{println!("KNOWLEDGE_VERSION\t{}",blackchpok_point_edit::native_migration_knowledge::QUALITY_VERSION);}
     let histories=native_discovery_state::watch_kind(&profile,&routes,refresh,once,&Curl(curl),|e|{
         match e{
-            WatchEvent::Probe(event)=>println!("{}\t{event:?}",if knowledge{"KNOWLEDGE"}else{"DISCOVERY"}),
+            WatchEvent::Probe(event)=>{
+                if knowledge{
+                    if let native_discovery::Event::KnowledgeScore{endpoint,model,passed,total,missed,..}=&event{
+                        use blackchpok_point_edit::native_migration_knowledge::{KnowledgeIdentity,KnowledgeScore,save_score};
+                        let score=KnowledgeScore{passed:*passed,total:*total,missed:*missed};
+                        match save_score(&profile,&KnowledgeIdentity::cloud(endpoint,model),score){
+                            Ok(())=>println!("KNOWLEDGE_PROFILE_SAVED\t{endpoint}\t{model}\tweak={:?}",score.weak_topics()),
+                            Err(e)=>eprintln!("KNOWLEDGE_PROFILE_HELD\t{endpoint}\t{model}\t{e}"),
+                        }
+                    }
+                }
+                println!("{}\t{event:?}",if knowledge{"KNOWLEDGE"}else{"DISCOVERY"});
+            },
             WatchEvent::History(h)=>println!("HISTORY\t{h:?}"),
             WatchEvent::ReviewRequired{endpoint,hold}=>println!("REVIEW_REQUIRED\t{endpoint}\t{hold:?}"),
             WatchEvent::StorageFault{endpoint}=>eprintln!("STORAGE_FAULT\t{endpoint}"),
@@ -264,7 +276,7 @@ fn local_pass(args:&[std::ffi::OsString])->Result<(),String>{
     if stopping(){return Err("STOP-MIGRATION is present".into());}
     let stop=AtomicBool::new(false);
     let key=env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default();
-    let client=Client::connect(port,key,model,Duration::from_secs(900),&stop).map_err(|e|format!("Local model unavailable: {e:?}"))?;
+    let client=Client::connect(port,key,model,Duration::from_secs(900),&stop).map_err(|e|format!("Local model unavailable: {e:?}"))?.with_knowledge_profile(&profile);
     let (mut retained,mut created,mut review,mut failed)=(0usize,0usize,0usize,0usize);
     for (i,s) in sources.iter().enumerate(){
         if stopping(){break;}
@@ -365,7 +377,7 @@ fn repair_pass(args:&[std::ffi::OsString])->Result<(),String>{
     if stop(){return Err("STOP-MIGRATION present".into());}
     let cancel=AtomicBool::new(false);
     let client=Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,Duration::from_secs(900),&cancel)
-        .map_err(|e|format!("Local model unavailable: {e:?}"))?;
+        .map_err(|e|format!("Local model unavailable: {e:?}"))?.with_knowledge_profile(&profile);
     let (mut checked,mut compiled,mut held)=(0,0,0);
     for (i,s) in sources.iter().enumerate(){
         if stop(){break;}
@@ -654,6 +666,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     impl Local<'_>{
         fn connect(&self)->Result<Client,ModelError>{
             Client::connect(self.port,self.key.clone(),self.model.clone(),Duration::from_secs(900),self.cancel)
+                .map(|c|c.with_knowledge_profile(self.profile))
         }
         fn infer(&self,mut op:impl FnMut(&Client)->Result<Completion,ModelError>)->Result<Completion,ModelError>{
             retry_local(self.repeated,self.cancel,||{
@@ -1053,7 +1066,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 });
                 checker.compiler.verify_environment(&stop).map_err(|e|format!("Guardian preflight failed: {e:?}"))?;
                 let client=retry_local(true,&cancel,||Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),
-                    model.clone(),std::time::Duration::from_secs(900),&cancel)).map_err(|e|format!("Local model unavailable: {e:?}"))?;
+                    model.clone(),std::time::Duration::from_secs(900),&cancel)).map_err(|e|format!("Local model unavailable: {e:?}"))?.with_knowledge_profile(&profile);
                 let local=Local{client,tokens,cancel:&cancel};
                 work.compile_and_repair(&mut checker,Some(&local),&stop,|path,state|println!("PUBLIC_METADATA\t{path}\t{state:?}")).map_err(|e|e.to_string())
             })?
@@ -1150,8 +1163,8 @@ fn adaptive_compare(args:&[std::ffi::OsString])->Result<(),String>{
 fn migration_model_quality(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::native_local_model::Client;
     use std::{sync::atomic::AtomicBool,time::Duration};
-    if args.len()!=4||args[3]!="--dedicated-synthetic-server"{
-        return Err("Usage: --migration-model-quality <loopback port> <exact model id> --dedicated-synthetic-server".into());
+    if !matches!(args.len(),4|5)||args[3]!="--dedicated-synthetic-server"{
+        return Err("Usage: --migration-model-quality <loopback port> <exact model id> --dedicated-synthetic-server [existing private profile]".into());
     }
     let port=args[1].to_str().and_then(|v|v.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?;
     let model=args[2].to_str().ok_or("Invalid model id")?.to_owned();
@@ -1159,7 +1172,11 @@ fn migration_model_quality(args:&[std::ffi::OsString])->Result<(),String>{
     let client=Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,Duration::from_secs(120),&stop)
         .map_err(|e|format!("Local model unavailable: {e:?}"))?;
     let quality=client.probe_migration_quality(&stop).map_err(|e|format!("Migration reasoning probe incomplete: {e:?}"))?;
-    println!("MIGRATION_MODEL_QUALITY\tpassed={}\ttotal={}\tcontext={}\tsynthetic_reasoning_only",quality.passed,quality.total,client.context_window());
+    println!("MIGRATION_MODEL_QUALITY\tpassed={}\ttotal={}\tcontext={}\tweak={:?}\tsynthetic_reasoning_only",quality.passed,quality.total,client.context_window(),quality.weak_topics());
+    if let Some(profile)=args.get(4){
+        client.save_knowledge_score(Path::new(profile),quality).map_err(|e|format!("Private knowledge profile save refused: {e}"))?;
+        println!("KNOWLEDGE_PROFILE_SAVED\tlocal");
+    }
     if quality.passed!=quality.total{return Err("Migration reasoning smoke checks incomplete; no migration acceptance".into());}
     Ok(())
 }
