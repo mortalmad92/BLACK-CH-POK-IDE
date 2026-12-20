@@ -25,13 +25,49 @@ if(@(Get-Process -Name 'llama-server','blackchpok-menu','blackchpok-migration' -
 $roots=@()
 if($env:BLACKCHPOK_HOME){$roots+=$env:BLACKCHPOK_HOME}
 $roots+=@(Join-Path $env:APPDATA 'BlackChpokIDE'),(Join-Path $repo 'userdata'),$repo
+function Read-RuntimeMarker([string]$folder,[string]$name){
+    $p=Join-Path $folder $name
+    if(!(Test-Path -LiteralPath $p)){return ''}
+    $p=PlainFile $p
+    ([string](Get-Content -LiteralPath $p -Raw)).Trim()
+}
+function Get-RuntimeEvidence([string]$folder){
+    # Portable/manual installs need not contain the installer's marker files.
+    # A marker is advisory; the pinned archive and installed core DLL hashes
+    # are mandatory later, even for a marked runtime.
+    $tag=Read-RuntimeMarker $folder 'version.txt'
+    if($tag -and $tag -cne 'b12129'){throw "Installed runtime is $tag; this reviewed adapter bootstrap is pinned to b12129. Do not mix headers."}
+    $backend=(Read-RuntimeMarker $folder 'backend.txt').ToLowerInvariant()
+    $dlls=@(Get-ChildItem -LiteralPath $folder -File -Filter '*.dll' | ForEach-Object {$_.Name})
+    $cuda=@($dlls|Where-Object {$_ -match '^ggml-cuda(?:[-_.].*)?\.dll$|^cudart64_|^cublas(?:Lt)?64_'}).Count -gt 0
+    $other=@($dlls|Where-Object {$_ -match '^ggml-(vulkan|hip|rocm|sycl|opencl|kompute|musa|rpc|webgpu|metal)(?:[-_.].*)?\.dll$'}).Count -gt 0
+    if(!$backend){
+        if($other){throw "Unmarked runtime has an unsupported or mixed backend: $folder"}
+        if($cuda){$backend='cuda'}
+        elseif(@($dlls|Where-Object {$_ -match '^ggml-cpu(?:[-_.].*)?\.dll$'}).Count){$backend='cpu'}
+        else{throw "Cannot identify backend of unmarked runtime: $folder"}
+        Write-Host "Missing backend.txt; inferred candidate backend from DLL names: $backend (not yet verified)"
+    }
+    if($backend -notin @('cpu','cuda') -or ($backend -eq 'cpu' -and $cuda)){throw "Unsupported or inconsistent runtime backend '$backend': $folder"}
+    $major=0
+    if($backend -eq 'cuda'){
+        $has12=@($dlls|Where-Object {$_ -match '^(cudart64_|cublas(?:Lt)?64_)12\.dll$'}).Count -gt 0
+        $has13=@($dlls|Where-Object {$_ -match '^(cudart64_|cublas(?:Lt)?64_)13\.dll$'}).Count -gt 0
+        if($has12 -eq $has13){throw "Cannot identify exact installed CUDA runtime (12 vs 13) in $folder; refusing guessed ABI bundle"}
+        if($has12){$major=12}else{$major=13}
+    }
+    if(!$tag){Write-Host 'Missing version.txt; verifying actual core DLLs against pinned b12129 archive; no marker will be created'}
+    [pscustomobject]@{Backend=$backend;CudaMajor=$major}
+}
 if(!$RuntimeDir){
-    $RuntimeDir=@($roots|ForEach-Object {Join-Path $_ 'runtime'}|Where-Object {Test-Path -LiteralPath (Join-Path $_ 'llama.dll') -PathType Leaf}|Select-Object -First 1)[0]
+    $candidates=@($roots|ForEach-Object {Join-Path $_ 'runtime'}|Where-Object {Test-Path -LiteralPath (Join-Path $_ 'llama.dll') -PathType Leaf}|Select-Object -First 1)
+    if($candidates.Count){$RuntimeDir=$candidates[0]}
 }
 if(!$RuntimeDir){throw 'Existing native llama.dll runtime not found; supply -RuntimeDir'}
 $RuntimeDir=(Resolve-Path -LiteralPath $RuntimeDir).Path
-$tag=(Get-Content -LiteralPath (Join-Path $RuntimeDir 'version.txt') -Raw).Trim()
-if($tag -ne 'b12129'){throw "Installed runtime is $tag; this reviewed adapter bootstrap is pinned to b12129. Do not mix headers."}
+foreach($name in @('llama.dll','ggml.dll','ggml-base.dll')){$null=PlainFile (Join-Path $RuntimeDir $name)}
+Write-Host "Selected existing native runtime: $RuntimeDir"
+$evidence=Get-RuntimeEvidence $RuntimeDir
 if(!$ModelPath){
     $models=@($roots|ForEach-Object {Join-Path $_ 'models'}|Where-Object {Test-Path -LiteralPath $_ -PathType Container}|ForEach-Object {
         Get-ChildItem -LiteralPath $_ -File -Filter '*.gguf' -ErrorAction Stop
@@ -63,14 +99,11 @@ if($env:BLACKCHPOK_MIGRATION_PROFILE){$profile=Guard-Directory $env:BLACKCHPOK_M
 if(Test-Path -LiteralPath (Join-Path $profile 'STOP-MIGRATION')){throw 'STOP-MIGRATION present; inspect previous run before removing it'}
 $lock=[IO.File]::Open((Join-Path $base 'native-bootstrap.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
 try{
-    $backend=(Get-Content -LiteralPath (Join-Path $RuntimeDir 'backend.txt') -Raw).Trim().ToLowerInvariant()
+    $backend=$evidence.Backend
     $assets=@()
     switch($backend){
         'cuda' {
-            $has12=Test-Path -LiteralPath (Join-Path $RuntimeDir 'cudart64_12.dll')
-            $has13=Test-Path -LiteralPath (Join-Path $RuntimeDir 'cudart64_13.dll')
-            if($has12 -eq $has13){throw 'Cannot identify exact installed CUDA runtime (12 vs 13); refusing guessed ABI bundle'}
-            if($has12){
+            if($evidence.CudaMajor -eq 12){
                 $assets+=@{name='llama-b12129-bin-win-cuda-12.4-x64.zip';sha='c3e157e6262f077771c13081180fd5b9e258603ceaae2477fc15a67918614cac'}
                 $assets+=@{name='cudart-llama-bin-win-cuda-12.4-x64.zip';sha='8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6'}
             }else{
@@ -113,8 +146,9 @@ try{
     foreach($name in @('llama.dll','ggml.dll','ggml-base.dll')){
         $installed=PlainFile (Join-Path $RuntimeDir $name)
         $verified=PlainFile (Join-Path $stage $name)
-        if((Hash $installed) -cne (Hash $verified)){throw "Installed $name differs from pinned official b12129 asset"}
+        if((Hash $installed) -cne (Hash $verified)){throw "Installed $name differs from pinned official b12129 asset (runtime: $RuntimeDir); existing files preserved"}
     }
+    Write-Host "Verified installed core DLL SHA-256 against b12129 ($backend); using only verified staged runtime DLLs"
     # Header blobs are pinned to the exact reviewed source commit, not a moving master.
     $upstream='3259ab6e5dd86fad1931962d784702cb53c7877b'
     $headers=[ordered]@{
