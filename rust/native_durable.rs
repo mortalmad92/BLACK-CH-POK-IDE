@@ -77,6 +77,24 @@ pub(crate) fn publish_replace(source: &Path, destination: &Path) -> io::Result<(
     if source.parent() != destination.parent() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Same-directory publication required"));
     }
+    publish_same_parent(source,destination,true)
+}
+
+/// Python durable_io.publish_staged reference, restricted to trusted
+/// directories. Resolve parent identities before publication; caller owns
+/// the source flush, directory sync and effect reconciliation.
+pub(crate) fn publish_staged(source:&Path,destination:&Path,replace:bool)->io::Result<()>{
+    fn parent(path:&Path)->io::Result<std::path::PathBuf>{
+        let parent=path.parent().ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"Publication parent required"))?;
+        fs::canonicalize(if parent.as_os_str().is_empty(){Path::new(".")}else{parent})
+    }
+    if parent(source)?!=parent(destination)?{
+        return Err(io::Error::new(io::ErrorKind::InvalidInput,"Same-directory durable publication required"));
+    }
+    publish_same_parent(source,destination,replace)
+}
+
+fn publish_same_parent(source:&Path,destination:&Path,replace:bool)->io::Result<()>{
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -99,14 +117,18 @@ pub(crate) fn publish_replace(source: &Path, destination: &Path) -> io::Result<(
         // SAFETY: both buffers contain valid NUL-terminated UTF-16 paths
         // and remain alive until the synchronous Win32 call returns.
         if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } == 0
+            MOVEFILE_WRITE_THROUGH | if replace { MOVEFILE_REPLACE_EXISTING } else { 0 }) } == 0
         {
-            return Err(io::Error::last_os_error());
+            let error=io::Error::last_os_error();
+            if !replace&&matches!(error.raw_os_error(),Some(80|183)){
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists,error));
+            }
+            return Err(error);
         }
         Ok(())
     }
     #[cfg(not(windows))]
-    { fs::rename(source, destination) }
+    { if replace { fs::rename(source, destination) } else { fs::hard_link(source,destination) } }
 }
 
 pub(crate) fn sync_directory(root: &Path) -> io::Result<()> {
@@ -153,4 +175,33 @@ pub(crate) fn publish_existing_edit(source: &Path, destination: &Path) -> io::Re
     }
     #[cfg(not(windows))]
     { fs::rename(source, destination) }
+}
+
+#[cfg(test)]
+mod staged_publication_tests{
+    use super::*;
+    #[test]
+    fn no_replace_preserves_existing_and_platform_source_semantics(){
+        let dir=std::env::temp_dir().join(format!("chpok-publish-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _guard=Cleanup(dir.clone());
+        let source=dir.join("stage");let dest=dir.join("active");
+        fs::write(&source,b"new").unwrap();fs::write(&dest,b"old").unwrap();
+        assert_eq!(publish_staged(&source,&dest,false).unwrap_err().kind(),io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&dest).unwrap(),b"old");
+        assert_eq!(fs::read(&source).unwrap(),b"new");
+        fs::remove_file(&dest).unwrap();
+        publish_staged(&source,&dest,false).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(),b"new");
+        #[cfg(unix)] assert!(source.is_file());
+        #[cfg(windows)] assert!(!source.exists());
+        let other=dir.join("other");fs::create_dir(&other).unwrap();
+        let staged=dir.join("second");fs::write(&staged,b"second").unwrap();
+        assert_eq!(publish_staged(&staged,&other.join("wrong"),true).unwrap_err().kind(),io::ErrorKind::InvalidInput);
+        publish_replace(&staged,&dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(),b"second");
+    }
 }

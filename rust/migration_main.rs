@@ -1337,7 +1337,36 @@ fn run()->Result<(),String>{
         dispatch(&args)
     })
 }
+/// Read only the exact tracked plan and inventory; never execute source,
+/// dispatch inference, create candidates or modify an existing run.
+fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::native_module_migration::Plan;
+    if args.len()!=3{return Err("Usage: --migration-module-plan <trusted repository> <full commit SHA>".into());}
+    let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
+    let rev=args[2].to_str().ok_or("Invalid revision")?;
+    if !matches!(rev.len(),40|64)||!rev.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
+    let reference=format!("{rev}^{{commit}}");
+    if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&reference],128)?).map_err(|_|"Invalid commit")?.trim()!=rev{return Err("Not an exact commit".into());}
+    let plan_ref=format!("{rev}:docs/NATIVE_MODULE_PLAN.json");
+    let raw=git_bytes(&root,&["cat-file","blob",&plan_ref],4*1024*1024)?;
+    let plan=Plan::parse(&raw).map_err(str::to_owned)?;
+    let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",rev],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
+    let (mut mapped,mut ambiguous,mut unmapped,mut reviewed,mut stale)=(0,0,0,0,0);
+    for source in &sources{
+        let row=plan.route(source);
+        let status=match row.modules.len(){0=>{unmapped+=1;"UNASSIGNED"},1=>{mapped+=1;"FAMILY_HINT"},_=>{ambiguous+=1;"SPLIT_REVIEW"}};
+        stale+=row.stale_functions;reviewed+=row.functions.len();
+        println!("MODULE_SOURCE\t{}\t{}\t{}\t{}\tstale_functions={}",status,source.blob,source.path,row.modules.join(","),row.stale_functions);
+        for f in row.functions{
+            println!("MODULE_FUNCTION\t{}\t{}\t{}:{}-{}\t{}\t{}\t{}::{}",f.action,source.blob,source.path,f.start_line,f.end_line,f.source_symbol,f.capability,f.target_path,f.target_symbol);
+        }
+    }
+    println!("MODULE_PLAN_SUMMARY\trevision={rev}\tinventory={}\tfamily_hint={mapped}\tsplit_review={ambiguous}\tunassigned={unmapped}\treviewed_routes={reviewed}\tstale_routes={stale}\taccepted=0",sources.len());
+    Ok(())
+}
+
 fn dispatch(args:&[std::ffi::OsString])->Result<(),String>{
+    if args.first().is_some_and(|a|a=="--migration-module-plan"){return module_migration_plan(args);}
     if args.len()==1&&args[0]=="--adaptive-hardware"{adaptive_hardware();return Ok(());}
     if args.first().is_some_and(|a|a=="--adaptive-kv-plan"){return adaptive_kv(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-placement"){return adaptive_placement(&args);}

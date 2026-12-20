@@ -344,3 +344,18 @@ fn optional_knowledge_uses_measured_delta_and_keeps_reply_room(){
     assert!(!optional_knowledge_fits(4096,3900,3901,1024));
     assert!(!optional_knowledge_fits(4096,1000,1000,0));
 }
+
+// Compare the existing shared implementation, not a separately generated
+// migration shim, with the independently reviewed normalized source oracle.
+#[cfg(test)]
+#[test]
+fn normalized_python_retention_contract_on_canonical_module(){
+    for mode in 0..3{for intent in [0,2]{for steps in [i32::MIN,-1,0,1,5,6,7,i32::MAX]{
+        for flags in 0..16{
+            let expected=if mode==1{1}else if mode==2{3}
+                else if steps<0||steps>=6||flags&3!=0{3}
+                else if flags&4!=0||flags&8==0||intent==2{2}else{1};
+            assert_eq!(retention(mode,intent,steps,flags),expected);
+        }
+    }}}
+}

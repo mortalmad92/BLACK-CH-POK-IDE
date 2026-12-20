@@ -45,6 +45,8 @@ pub mod native_migration_point;
 pub mod native_migration_contract;
 #[path = "native_migration_parts.rs"]
 pub mod native_migration_parts;
+#[path = "native_module_migration.rs"]
+pub mod native_module_migration;
 #[path = "native_migration_knowledge.rs"]
 pub mod native_migration_knowledge;
 #[path = "native_public_migration.rs"]
