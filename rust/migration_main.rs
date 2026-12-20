@@ -1349,7 +1349,7 @@ fn run()->Result<(),String>{
 /// Read only the exact tracked plan and inventory; never execute source,
 /// dispatch inference, create candidates or modify an existing run.
 fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
-    use blackchpok_point_edit::native_module_migration::Plan;
+    use blackchpok_point_edit::native_module_migration::{Plan,ReviewCounts};
     if args.len()!=3{return Err("Usage: --migration-module-plan <trusted repository> <full commit SHA>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
     let rev=args[2].to_str().ok_or("Invalid revision")?;
@@ -1367,12 +1367,23 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
     let (mut mapped,mut ambiguous,mut unmapped,mut reviewed,mut stale)=(0,0,0,0,0);
     let (mut exact_map,mut stale_map,mut missing_map)=(0,0,0);
     let (mut scanned,mut incomplete,mut unavailable,mut declarations,mut imports,mut unconfirmed_routes)=(0,0,0,0,0,0);
+    let mut coverage=ReviewCounts::default();
+    let mut modules=std::collections::BTreeMap::<String,ReviewCounts>::new();
     for source in &sources{
         // Read the pinned Git object, never a mutable working-tree file.
         // A planning failure stays visible and cannot authorize generation.
-        let outline=git_bytes(&root,&["cat-file","blob",&source.blob],1024*1024)
-            .ok().and_then(|raw|String::from_utf8(raw).ok())
-            .map(|s|blackchpok_point_edit::native_migration_parts::planning_outline(&s));
+        let text=git_bytes(&root,&["cat-file","blob",&source.blob],1024*1024)
+            .ok().and_then(|raw|String::from_utf8(raw).ok());
+        let review=text.as_deref().and_then(|s|plan.review_source(source,s));
+        coverage.observe(review.as_ref());
+        let group=plan.mapped_source(source).map(|m|m.primary_module.as_str()).unwrap_or("UNASSIGNED");
+        modules.entry(group.to_owned()).or_default().observe(review.as_ref());
+        if let Some(row)=&review{
+            for d in &row.declarations{
+                println!("MODULE_REVIEW_TASK\t{}\t{}:{}\t{}\t{}\t{}\t{:?}\taccepted=0",source.blob,source.path,d.line,group,d.kind,d.name,d.state);
+            }
+        }
+        let outline=text.as_deref().map(blackchpok_point_edit::native_migration_parts::planning_outline);
         if let Some(o)=&outline{
             if o.lexical_scan_finished{scanned+=1;}else{incomplete+=1;}
             declarations+=o.declarations.len();imports+=o.imports.len();
@@ -1405,6 +1416,13 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
     println!("MODULE_PLAN_SUMMARY\trevision={rev}\tinventory={}\tfamily_hint={mapped}\tsplit_review={ambiguous}\tunassigned={unmapped}\treviewed_routes={reviewed}\tstale_routes={stale}\taccepted=0",sources.len());
     println!("MODULE_MAP_SUMMARY\texact={exact_map}\tstale={stale_map}\tmissing={missing_map}\tmap_rows={}\taccepted=0",plan.mapped_count());
     println!("MODULE_OUTLINE_SUMMARY\tlexical_finished={scanned}\tincomplete={incomplete}\tunavailable={unavailable}\tdeclaration_candidates={declarations}\tunresolved_import_hints={imports}\tunconfirmed_route_declarations={unconfirmed_routes}\taccepted=0");
+    for (id,c) in modules{
+        println!("MODULE_REVIEW_GROUP\t{id}\tsources={}\tdeclarations={}\treferenced={}\tneeds_route={}\tambiguous={}\tunmapped={}\tnon_product={}\tpartial={}\tincomplete={}\tunavailable={}\tunconfirmed_routes={}\tstale_routes={}\taccepted=0",
+            c.sources,c.declarations,c.referenced,c.needs_route,c.ambiguous,c.unmapped,c.non_product,c.partial,c.incomplete,c.unavailable,c.unconfirmed_routes,c.stale_routes);
+    }
+    let c=coverage;
+    println!("MODULE_REVIEW_SUMMARY\tsources={}\tdeclarations={}\treferenced={}\tneeds_route={}\tambiguous={}\tunmapped={}\tnon_product={}\tpartial={}\tincomplete={}\tunavailable={}\tunconfirmed_routes={}\tstale_routes={}\taccepted=0",
+        c.sources,c.declarations,c.referenced,c.needs_route,c.ambiguous,c.unmapped,c.non_product,c.partial,c.incomplete,c.unavailable,c.unconfirmed_routes,c.stale_routes);
     Ok(())
 }
 

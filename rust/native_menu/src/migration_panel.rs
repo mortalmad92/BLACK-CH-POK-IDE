@@ -26,14 +26,15 @@ fn positive<T:std::str::FromStr+PartialOrd+Default>(s:&str)->io::Result<T>{
     s.parse::<T>().ok().filter(|n|*n>T::default()).ok_or_else(||invalid("Positive numeric value required"))
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Mode{Inventory,Local,Compile,Repair,Pipeline,Continuous,Probe,Watch,Knowledge,Public,PublicCompile,PublicRepair,LiveTest}
+enum Mode{Inventory,ModulePlan,Local,Compile,Repair,Pipeline,Continuous,Probe,Watch,Knowledge,Public,PublicCompile,PublicRepair,LiveTest}
 impl Mode{
-    fn flag(self)->&'static str{match self{Self::Inventory=>"--inventory",Self::Local=>"--local-pass",
+    fn flag(self)->&'static str{match self{Self::Inventory=>"--inventory",Self::ModulePlan=>"--migration-module-plan",Self::Local=>"--local-pass",
         Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Pipeline=>"--pipeline-pass",Self::Continuous=>"--pipeline-watch",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool",Self::Knowledge=>"--knowledge-once",Self::Public=>"--public-pass",Self::PublicCompile=>"--public-compile",Self::PublicRepair=>"--public-local-repair",Self::LiveTest=>"--migration-live-test"}}
     fn discovery(self)->bool{matches!(self,Self::Probe|Self::Watch|Self::Knowledge|Self::Public)}
-    fn marker(self)->Option<&'static str>{if self.discovery(){Some("STOP-DISCOVERY")}else if self==Self::Inventory{None}else{Some("STOP-MIGRATION")}}
+    fn marker(self)->Option<&'static str>{if self.discovery(){Some("STOP-DISCOVERY")}else if matches!(self,Self::Inventory|Self::ModulePlan){None}else{Some("STOP-MIGRATION")}}
     fn title(self,uk:bool)->&'static str{match (self,uk){
         (Self::Inventory,false)=>"Inventory",(Self::Inventory,true)=>"Інвентаризація",
+        (Self::ModulePlan,false)=>"Module review",(Self::ModulePlan,true)=>"Аналіз модулів",
         (Self::Local,false)=>"Local generation",(Self::Local,true)=>"Локальна генерація",
         (Self::Compile,false)=>"Compile",(Self::Compile,true)=>"Компіляція",
         (Self::Repair,false)=>"Repair attempt",(Self::Repair,true)=>"Виправлення",
@@ -107,7 +108,7 @@ impl Config{
 struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>}
 #[derive(Default)]
 struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
-    inventory:Option<usize>,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    inventory:Option<usize>,review:Option<[usize;12]>,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         let raw=String::from_utf8_lossy(bytes);
@@ -118,6 +119,20 @@ impl Snapshot{
                 self.knowledge_available=row.split('\t').find_map(|s|s.strip_prefix("available=").and_then(|n|n.parse().ok()));
             }
             if let Some(n)=text.strip_prefix("Eligible Python source files: ").and_then(|v|v.parse().ok()){self.inventory=Some(n);}
+            if let Some(row)=text.strip_prefix("MODULE_REVIEW_SUMMARY\t"){
+                let keys=["sources=","declarations=","referenced=","needs_route=","ambiguous=","unmapped=","non_product=","partial=","incomplete=","unavailable=","unconfirmed_routes=","stale_routes="];
+                let mut parts=row.split('\t');
+                let mut values=[0usize;12];let mut valid=true;
+                for (slot,key) in values.iter_mut().zip(keys){
+                    if let Some(n)=parts.next().and_then(|v|v.strip_prefix(key)).and_then(|n|n.parse().ok()){*slot=n;}
+                    else{valid=false;break;}
+                }
+                if valid&&parts.next()==Some("accepted=0")&&parts.next().is_none()
+                    &&values[2..8].iter().try_fold(0usize,|a,&b|a.checked_add(b))==Some(values[1])
+                    &&values[8].checked_add(values[9]).is_some_and(|n|n<=values[0]){
+                    self.review=Some(values);
+                }
+            }
             if let Some(row)=text.strip_prefix("MIGRATION_SCHEDULE\t"){
                 let mut fields=row.split('\t');
                 let exact=fields.next().and_then(|v|v.strip_prefix("exact=")).and_then(|n|n.parse::<usize>().ok());
@@ -293,7 +308,7 @@ impl Panel{
                 ui.small(tr("Existing model and Guardian environment is inherited. No keys entered here.","Використовується наявне середовище моделі та Guardian. Ключі тут не вводяться."));
             });
             ui.horizontal_wrapped(|ui|{
-                for mode in [Mode::Inventory,Mode::Pipeline,Mode::Continuous,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge,Mode::Public,Mode::PublicCompile,Mode::PublicRepair,Mode::LiveTest]{
+                for mode in [Mode::Inventory,Mode::ModulePlan,Mode::Pipeline,Mode::Continuous,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge,Mode::Public,Mode::PublicCompile,Mode::PublicRepair,Mode::LiveTest]{
                     if ui.add_enabled(allow_start&&self.config.approved&&self.can_start(mode),egui::Button::new(mode.title(uk))).clicked(){start=Some(mode);}
                 }
             });
@@ -342,6 +357,12 @@ impl Panel{
                     ui.label(format!("{}: {}",tr("Compiler events","Події компілятора"),s.compiler));
                     ui.label(format!("{}: {}",tr("Failure events","Події помилок"),s.failures));
                 });
+                if let Some(v)=s.review{
+                    ui.label(format!("{}: {} · {}: {}",tr("Sources inspected","Джерела в огляді"),v[0],tr("Declaration candidates","Кандидати оголошень"),v[1]));
+                    ui.label(format!("{}: {} · {}: {}",tr("Reviewed references, not parity","Перевірені маршрути, не еквівалентність"),v[2],tr("Need route review","Потребують маршруту"),v[3]));
+                    ui.label(format!("{}: {} / {} / {} / {}",tr("Ambiguous / unmapped / non-product / partial","Неоднозначні / без карти / непродуктові / часткові"),v[4],v[5],v[6],v[7]));
+                    ui.label(format!("{}: {} / {} · {}: {} / {}",tr("Incomplete / unavailable sources","Неповні / недоступні джерела"),v[8],v[9],tr("Unconfirmed / stale references","Непідтверджені / застарілі маршрути"),v[10],v[11]));
+                }
                 if let (Some(n),Some(total))=(s.metadata_ready,s.inventory){
                     if total>0&&n<=total{
                         ui.add(egui::ProgressBar::new(n as f32/total as f32).text(format!("{}: {n}/{total}",tr("Metadata compiled, not accepted","Метадані скомпільовано, не прийнято"))));
@@ -383,6 +404,12 @@ mod tests{
         assert_eq!((s.knowledge_fresh,s.knowledge_available),(Some(2),Some(5)));
         s.line(b"PIPELINE_ROUND\tattempt=1\tmetadata_ready=5\theld=1\tfailed=0\taccepted=0",false,false);
         assert_eq!(s.metadata_ready,Some(5));
+        assert_eq!(Mode::ModulePlan.flag(),"--migration-module-plan");
+        assert_eq!(Mode::ModulePlan.marker(),None);
+        s.line(b"MODULE_REVIEW_SUMMARY\tsources=3\tdeclarations=10\treferenced=2\tneeds_route=3\tambiguous=1\tunmapped=1\tnon_product=2\tpartial=1\tincomplete=1\tunavailable=1\tunconfirmed_routes=0\tstale_routes=0\taccepted=0",false,false);
+        assert_eq!(s.review,Some([3,10,2,3,1,1,2,1,1,1,0,0]));
+        s.line(b"MODULE_REVIEW_SUMMARY\tsources=3\tdeclarations=11\treferenced=2\tneeds_route=3\tambiguous=1\tunmapped=1\tnon_product=2\tpartial=1\tincomplete=1\tunavailable=1\tunconfirmed_routes=0\tstale_routes=0\taccepted=0",false,false);
+        assert_eq!(s.review,Some([3,10,2,3,1,1,2,1,1,1,0,0]));
         s.line(b"MIGRATION_SCHEDULE\texact=367\tstale=0\tunknown=0\tfallback=false\tindex=inventory_slot\taccepted=0",false,false);
         assert_eq!(s.schedule,Some((367,0,0,false)));
         s.line(b"MIGRATION_SCHEDULE\texact=1\tstale=0\tunknown=0\tfallback=true\tindex=inventory_slot\taccepted=0",false,false);
