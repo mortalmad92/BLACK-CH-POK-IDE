@@ -419,7 +419,7 @@ impl Work{
             }
             if let (Some((model,round)),Some((key,code,receipt,_)))=(repair,failed){
                 if stop(){break;}
-                match self.repair_assembly_round(&key,f,&code,&receipt,compiler,model,round,&stop){
+                match self.repair_candidate_round("assembly",&key,f,&code,&receipt,compiler,model,round,&stop){
                     Ok(State::Compiled)=>out.repaired+=1,
                     Ok(State::Failed)=>out.repair_failed+=1,
                     Ok(State::Blocked)=>out.repair_held+=1,
@@ -432,7 +432,7 @@ impl Work{
     }
     /// Keep all proposals inert and exact-base/image/round-bound. A new
     /// round changes the strategy; identical bytes reuse the same receipt.
-    fn repair_assembly_round(&self,base:&str,f:&Fragment,original:&str,receipt:&crate::native_migration_compiler::Receipt,
+    fn repair_candidate_round(&self,kind:&str,base:&str,f:&Fragment,original:&str,receipt:&crate::native_migration_compiler::Receipt,
         compiler:&mut impl crate::native_migration_pipeline::Compiler,model:&dyn crate::native_migration_pipeline::Model,
         round:u64,stop:&impl Fn()->bool)->io::Result<crate::native_migration_compiler::State>{
         use crate::native_migration_compiler::{Receipt,State,Error};
@@ -441,7 +441,7 @@ impl Work{
         let image=compiler.image().to_owned();
         let image_id=image.strip_prefix("sha256:").filter(|s|hex(s,64)).ok_or_else(invalid)?;
         if receipt.state!=State::Failed||Receipt::decode(receipt.encode().as_bytes(),original,&image).is_err(){return Err(invalid());}
-        let prefix=format!("assembly-{base}-{image_id}");
+        let prefix=format!("{kind}-{base}-{image_id}");
         let winner=self.root.join(format!("{prefix}.repair-compiled"));
         let check_candidate=|digest:&str|->io::Result<(String,Receipt)>{
             if !hex(digest,64){return Err(invalid());}
@@ -525,15 +525,35 @@ impl Work{
     /// their source and receipt. It cannot confer acceptance.
     pub fn compile_with_observer<C:crate::native_migration_pipeline::Compiler>(&self,compiler:&mut C,
         repair:Option<&dyn crate::native_migration_pipeline::Model>,
+        stop:impl Fn()->bool,emit:impl FnMut(&str,crate::native_migration_compiler::State),
+        observe:impl FnMut(&str,&str,&str,&crate::native_migration_compiler::Receipt,&mut C)->io::Result<()>)
+        ->io::Result<CompileSummary>{
+        self.compile_with_mode(compiler,repair,None,stop,emit,observe)
+    }
+    /// Recurring whole-module alternatives use the same local repair
+    /// mechanism as point assemblies. No cloud request from this lane.
+    pub fn compile_saved_round<C:crate::native_migration_pipeline::Compiler>(&self,compiler:&mut C,
+        model:&dyn crate::native_migration_pipeline::Model,round:u64,stop:impl Fn()->bool,
+        emit:impl FnMut(&str,crate::native_migration_compiler::State))->io::Result<CompileSummary>{
+        if round==0{return Err(invalid());}
+        self.compile_with_mode(compiler,None,Some((model,round)),stop,emit,|_,_,_,_,_|Ok(()))
+    }
+    fn compile_with_mode<C:crate::native_migration_pipeline::Compiler>(&self,compiler:&mut C,
+        repair:Option<&dyn crate::native_migration_pipeline::Model>,round:Option<(&dyn crate::native_migration_pipeline::Model,u64)>,
         stop:impl Fn()->bool,mut emit:impl FnMut(&str,crate::native_migration_compiler::State),
         mut observe:impl FnMut(&str,&str,&str,&crate::native_migration_compiler::Receipt,&mut C)->io::Result<()>)
         ->io::Result<CompileSummary>{
         use crate::native_migration_compiler::{Receipt,State,Error};
+        let _lease=crate::native_queue::WriterLease::acquire_named(&self.root,"native-public-compile.writer")?;
+        let mut compiled_this_round=std::collections::BTreeSet::new();
+        let mut repaired_this_round=std::collections::BTreeSet::new();
         let image=compiler.image().to_owned();
         let image_id=image.strip_prefix("sha256:").filter(|s|hex(s,64)).ok_or_else(invalid)?;
         let mut out=CompileSummary::default();
         let mut files=fs::read_dir(&self.root)?.collect::<Result<Vec<_>,_>>()?;
-        files.sort_by_key(|e|e.file_name());
+        if let Some((_,n))=round{
+            files.sort_by_key(|e|sha256(format!("{n}\n{}",e.file_name().to_string_lossy()).as_bytes()));
+        }else{files.sort_by_key(|e|e.file_name());}
         for entry in files{
             if stop(){out.stopped=true;break;}
             let name=entry.file_name();
@@ -559,6 +579,7 @@ impl Work{
             let r=if plain_file(&path)?{
                 Receipt::decode(&read(&path,65536)?,source,&image).map_err(|_|invalid())?
             }else{
+                if round.is_some()&&!compiled_this_round.insert(f.path.clone()){continue;}
                 match compiler.check(source){
                     Ok(r) if r.state!=State::Blocked=>{
                         let encoded=r.encode();
@@ -571,7 +592,15 @@ impl Work{
             };
             if r.state==State::Compiled{observe(&f.path,&f.blob,source,&r,compiler)?;}
             let state=if r.state==State::Failed{
-                if let Some(model)=repair{
+                if let Some((model,n))=round{
+                    if repaired_this_round.insert(f.path.clone()){
+                        match self.repair_candidate_round("whole",base,f,source,&r,compiler,model,n,&stop){
+                            Ok(state)=>{if state==State::Compiled{out.repaired+=1;}state},
+                            Err(e) if e.kind()==io::ErrorKind::InvalidData=>State::Blocked,
+                            Err(e)=>return Err(e),
+                        }
+                    }else{r.state}
+                }else if let Some(model)=repair{
                     match self.repair_local(base,f,source,&r,compiler,model,&stop){
                         Ok((state,repaired))=>{if repaired{out.repaired+=1;}state},
                         Err(e) if e.kind()==io::ErrorKind::InvalidData=>State::Blocked,

@@ -919,7 +919,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             println!("MIGRATION_ROUND_RESUME\tattempt={next}");
             let mut idle=30u64;
             let mut previous_ready=0usize;
-            loop{
+            'rounds:loop{
                 let staged=pipeline::stage_originals_ordered_with_strategy(&store,&schedule,&local,isolated.as_mut(),
                     blackchpok_point_edit::native_migration_point::GenerationStrategy::for_attempt(next),&read,&stop,&emit)
                     .map_err(|e|format!("Generation stage stopped: {e:?}; evidence retained"))?;
@@ -935,6 +935,10 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 if !report.stopped&&!stop(){
                     screen_local_candidates(&store,compiler,&stop)?;
                     if let Some(work)=&cloud_work{
+                        match work.compile_saved_round(compiler,&local,next,&stop,|path,state|println!("PUBLIC_WHOLE\t{path}\t{state:?}\taccepted=0")){
+                            Ok(s)=>println!("PUBLIC_WHOLE_SUMMARY\tcompiled={}\tfailed={}\theld={}\trepaired={}\taccepted=0",s.compiled,s.failed,s.held,s.repaired),
+                            Err(e)=>eprintln!("Cloud whole-module check deferred; local evidence retained: {e}"),
+                        }
                         match work.assemble_and_repair_round(compiler,Some((&local,next)),&stop,|path,state|println!("PUBLIC_ASSEMBLY\t{path}\t{state:?}\taccepted=0")){
                             Ok(s)=>{
                                 println!("PUBLIC_ASSEMBLY_SUMMARY\tcompiled={}\tfailed={}\theld={}\tincomplete={}\treused={}\taccepted=0",
@@ -945,7 +949,10 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                         }
                     }
                 }
-                if report.complete()||report.stopped||stop(){break Ok(report);}
+                if report.stopped||stop(){break Ok(report);}
+                if report.complete(){
+                    println!("MIGRATION_IDLE_WATCH\tlocal_metadata_complete=1\taccepted=0");
+                }
                 next=store.advance_round(pipeline::Compiler::image(compiler),next).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
                 // Failed/held work remains inspectable. Retry only through
                 // existing evidence gates, never erase or replay uncertainty.
@@ -955,7 +962,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                     println!("MIGRATION_RETRY_WAIT\tseconds={idle}");
                     let until=std::time::Instant::now()+Duration::from_secs(idle);
                     while std::time::Instant::now()<until{
-                        if stop(){return Err("Stopped; durable originals retained".into());}
+                        if stop(){break 'rounds Ok(report);}
                         std::thread::sleep(Duration::from_millis(100));
                     }
                     idle=(idle*2).min(300);
