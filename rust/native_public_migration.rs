@@ -74,6 +74,8 @@ impl Fragment{
         if !model_ok(model){return Err(Failure::Rejected);}
         let mut system=format!("Migration knowledge {VERSION}\n{MIGRATION_RULES}\n{}",crate::native_migration_contract::hint(&self.text));
         if let Some(card)=focused_advice(&self.text,&[],score){system.push('\n');system.push_str(card);}
+        let visual=crate::native_migration_knowledge::visual_parity_advice(&self.text);
+        if !visual.is_empty(){system.push('\n');system.push_str(visual);}
         // Existing exact public admission is unchanged; only public IDs.
         let route=crate::native_module_migration::model_route_hint(&self.text,Some(&self.path));
         if !route.is_empty(){system.push('\n');system.push_str(&route);}
@@ -290,6 +292,8 @@ impl Work{
                 continue;
             }
             let mut system=format!("Migration knowledge {VERSION}\n{MIGRATION_RULES}");
+            let visual=crate::native_migration_knowledge::visual_parity_advice(&parent.text);
+            if !visual.is_empty(){system.push('\n');system.push_str(visual);}
             if let Some(card)=focused_advice(text,&[],score){system.push('\n');system.push_str(card);}
             let user=format!("Translate only this exact public Python function slice into Rust. Other functions are assigned separately. Preserve its contract and dependencies; do not invent missing definitions. Return only JSON {{\"base_sha256\":\"{}\",\"edits\":[{{\"old\":\"unique exact Python text\",\"new\":\"Rust source\"}}]}}. No tool calls, external actions or unrelated edits. This is a partial proposal, not a whole module. Source data: {}",
                 part.digest,quote(text));
@@ -942,6 +946,7 @@ mod tests{
             fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(br#"{"data":[{"id":"m"}]}"#.to_vec())}
             fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
                 let answer=if body.contains("exact source replacements"){
+                    assert!(body.contains("exact Python UI appearance"));
                     self.calls.fetch_add(1,Ordering::SeqCst);
                     if body.contains("def publish_staged"){ "not valid JSON".to_owned() }
                     else{
@@ -973,6 +978,19 @@ mod tests{
         assert_eq!(work.run_step(e,"m",&t,&||false),Ok(PublicStep::Exhausted));
         assert_eq!(t.calls.load(Ordering::SeqCst),2);
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn cloud_ui_role_payload_preserves_layout_without_extra_source_disclosure(){
+        let text="def panel(root):\n    button = ttk.Button(root, text='Start')\n    button.grid(row=1,column=2)\n";
+        let f=Fragment{path:"fixture.py".into(),blob:git_blob(text.as_bytes()),digest:sha256(text.as_bytes()),text:text.into()};
+        let payload=f.payload("m").unwrap();
+        let j=decode_json(payload.as_bytes()).unwrap();
+        let rows=j.field("messages").and_then(Json::rows).unwrap();
+        let system=rows[0].field("content").and_then(Json::text).unwrap();
+        assert!(system.contains(MIGRATION_RULES));
+        assert!(system.contains(crate::native_migration_knowledge::VISUAL_PARITY_RULES));
+        assert!(!system.contains("button.grid(row=1,column=2)"));
+        assert!(rows[1].field("content").and_then(Json::text).unwrap().contains("button.grid(row=1,column=2)"));
     }
     #[test]
     fn size_is_initial_hint_and_observed_score_overrides_it(){

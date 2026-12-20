@@ -58,7 +58,20 @@ fn ranked_cards(source:&str,codes:&[String],knowledge:Option<KnowledgeScore>)->V
 }
 /// Small invariant floor, not the stored handbook. Keep mandatory semantic,
 /// permission and compiler boundaries even when no optional reference fits.
-pub const MIGRATION_RULES:&str="Preserve Python API, observable behavior, types, ordering, side effects, errors, persistence and cancellation, including boundary values. Use stable Rust 1.85.1 and approved dependencies; no unsafe, invented APIs, stubs, silent defaults or fake success. Private data stays local. Compilation alone is not behavioral parity.";
+pub const MIGRATION_RULES:&str="Preserve Python API, observable behavior, types, ordering, side effects, errors, persistence and cancellation, including boundary values. Use stable Rust 1.85.1 and approved dependencies; no unsafe, invented APIs, stubs, silent defaults or fake success. Private data stays local. Compilation alone is not behavioral parity. Preserve every user-visible feature and its exact Python UI appearance, layout, controls, interaction and automation; no redesign, omissions or manual substitutes.";
+/// Additional mandatory UI-specific fidelity guidance. The general invariant
+/// above applies even to source fragments with no recognizable widget names.
+pub const VISUAL_PARITY_RULES:&str="Keep every original widget, label, icon, position, size, spacing, alignment, color, theme, font, state, visibility, shortcut, event binding and responsive behavior. Preserve navigation, defaults, automatic workflows, errors and data binding. Reuse existing Rust UI components where equivalent; do not replace the interface with a settings form, dummy controls or a simplified redesign. Compare trusted Python screenshots and interaction traces at matching viewport, DPI, locale, theme and state before acceptance.";
+pub fn visual_parity_advice(source:&str)->&'static str{
+    // A hint, not an authoritative UI classifier or exemption.
+    // Return only reviewed static instructions, never private source text.
+    if ["tkinter","customtkinter","ttk.","CTk","QWidget","PySide","PyQt","wx.",
+        ".grid(",".pack(",".place(",".bind(",".configure(",".config(",".after(",
+        "create_window(","create_rectangle(","create_text(","<Button","<Key",
+        "Treeview(","Progressbar(","Notebook(","Canvas(","Button(","Label(",
+        "Menu(","Checkbutton(","Scrollbar(","Combobox(","Entry("]
+        .iter().any(|hint|source.contains(*hint)){VISUAL_PARITY_RULES}else{""}
+}
 /// One relevant English reference, or none. A reviewed exact source contract
 /// already supplies specific guidance; do not stack generic cards onto it.
 pub fn focused_advice(source:&str,codes:&[String],knowledge:Option<KnowledgeScore>)->Option<&'static str>{
@@ -540,6 +553,17 @@ mod tests{
         assert_eq!(decode_history(&id,&encoded,100+SCORE_TTL).unwrap(),next);
         assert!(decode_history(&id,&encoded,100).is_err());
         let mut bad=encoded.clone();bad[0]=b'X';assert!(decode_history(&id,&bad,100+SCORE_TTL).is_err());
+    }
+    #[test]
+    fn visual_fidelity_floor_covers_fragments_and_static_guidance_has_no_private_text(){
+        assert!(MIGRATION_RULES.contains("exact Python UI appearance"));
+        assert!(MIGRATION_RULES.contains("no redesign"));
+        let ui=include_str!("../blackchpok_ide/autonomous_panel.py");
+        assert_eq!(visual_parity_advice(ui),VISUAL_PARITY_RULES);
+        assert_eq!(visual_parity_advice("private-marker\nwidget.grid(row=1,column=2)"),VISUAL_PARITY_RULES);
+        assert!(!VISUAL_PARITY_RULES.contains("private-marker"));
+        assert_eq!(visual_parity_advice("def f(x): return x+1"),"");
+        assert!(VISUAL_PARITY_RULES.contains("interaction traces"));
     }
     #[test]
     fn focused_migration_reference_is_lazy_and_never_copies_source(){
