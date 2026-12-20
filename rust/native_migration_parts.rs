@@ -54,9 +54,137 @@ pub fn function_parts(source:&str)->Option<Vec<Range<usize>>>{
     starts.push(source.len());
     Some(starts.windows(2).map(|w|w[0]..w[1]).collect())
 }
+
+/// Lexical planning evidence only. A declaration is not an implementation
+/// task, an AST, a resolved import, a body boundary or an accepted route.
+#[derive(Debug,PartialEq,Eq)]
+pub struct Declaration {
+    pub kind: &'static str,
+    pub name: String,
+    pub line: usize,
+}
+#[derive(Debug,PartialEq,Eq)]
+pub struct PlanningOutline {
+    pub declarations: Vec<Declaration>,
+    pub imports: Vec<(usize,String)>,
+    /// False on unsupported input or unresolved lexical state. Even true
+    /// only describes this scanner, not syntactic or semantic completeness.
+    pub lexical_scan_finished: bool,
+}
+fn ascii_name(s:&str)->bool{
+    let mut b=s.bytes();
+    b.next().is_some_and(|x|x==b'_'||x.is_ascii_alphabetic())
+        &&b.all(|x|x==b'_'||x.is_ascii_alphanumeric())
+}
+fn import_name(s:&str)->bool{
+    !s.is_empty()&&s.len()<=256&&s.bytes().all(|x|x==b'.'||x==b'_'||x.is_ascii_alphanumeric())
+}
+/// Walk physical lines without executing Python or installing dependencies.
+/// Strings, comments, bracket continuations and escaped line endings are
+/// excluded from header recognition. Imports are lexical hints, not edges.
+pub fn planning_outline(source:&str)->PlanningOutline{
+    let mut out=PlanningOutline{declarations:Vec::new(),imports:Vec::new(),lexical_scan_finished:false};
+    if source.len()>1024*1024||source.contains('\0'){return out;}
+    let mut quote:Option<(u8,bool)>=None;
+    let mut brackets=Vec::new();
+    let mut continued=false;
+    let mut scopes:Vec<(usize,String)>=Vec::new();
+    for (idx,raw) in source.lines().enumerate(){
+        let ongoing=quote.is_some()||!brackets.is_empty()||continued;
+        let bytes=raw.as_bytes();
+        let mut code=Vec::with_capacity(bytes.len());
+        let mut i=0;
+        let mut escaped_newline=false;
+        while i<bytes.len(){
+            let b=bytes[i];
+            if let Some((q,triple))=quote{
+                if b==b'\\'{
+                    let n=(bytes.len()-i).min(2);
+                    escaped_newline=n==1;
+                    code.extend(std::iter::repeat(b' ').take(n));i+=n;continue;
+                }
+                let n=if b==q&&triple&&bytes.get(i..i+3)==Some(&[q,q,q][..]){3}
+                    else if b==q&&!triple{1}else{0};
+                if n!=0{quote=None;code.extend(std::iter::repeat(b' ').take(n));i+=n;}
+                else{code.push(b' ');i+=1;}
+                continue;
+            }
+            match b{
+                b'#'=>break,
+                b'\''|b'"'=>{
+                    let triple=bytes.get(i..i+3)==Some(&[b,b,b][..]);
+                    let n=if triple{3}else{1};quote=Some((b,triple));
+                    code.extend(std::iter::repeat(b' ').take(n));i+=n;continue;
+                },
+                b'('|b'['|b'{'=>brackets.push(b),
+                b')'|b']'|b'}'=>{
+                    let expected=match b{b')'=>b'(',b']'=>b'[',_=>b'{'};
+                    if brackets.pop()!=Some(expected){return out;}
+                },
+                _=>(),
+            }
+            code.push(b);i+=1;
+        }
+        if quote.is_some_and(|(_,triple)|!triple)&&!escaped_newline{return out;}
+        let Ok(code)=std::str::from_utf8(&code)else{return out;};
+        continued=quote.is_none()&&code.trim_end().ends_with('\\');
+        if ongoing{continue;}
+        let statement=code.trim_start_matches(' ');
+        if statement.starts_with(['\t','\x0c']){return out;}
+        let statement=statement.trim_end();
+        if statement.is_empty(){continue;}
+        let indent=code.len()-code.trim_start_matches(' ').len();
+        while scopes.last().is_some_and(|(depth,_)|*depth>=indent){scopes.pop();}
+        let header=statement.strip_prefix("async def ").map(|s|("async_function",s))
+            .or_else(||statement.strip_prefix("def ").map(|s|("function",s)))
+            .or_else(||statement.strip_prefix("class ").map(|s|("class",s)));
+        if let Some((kind,tail))=header{
+            let name=tail.split(|c:char|c.is_whitespace()||matches!(c,'('|':'|'[')).next().unwrap_or("");
+            if !ascii_name(name)||name.len()>256{return out;}
+            let qualified=if let Some((_,parent))=scopes.last(){format!("{parent}.{name}")}else{name.to_owned()};
+            if qualified.len()>1024{return out;}
+            out.declarations.push(Declaration{kind,name:qualified.clone(),line:idx+1});
+            scopes.push((indent,qualified));
+        }else if let Some(tail)=statement.strip_prefix("from "){
+            if let Some(name)=tail.split_whitespace().next().filter(|s|import_name(s)){
+                out.imports.push((idx+1,name.to_owned()));
+            }
+        }else if let Some(tail)=statement.strip_prefix("import "){
+            for item in tail.split(','){
+                if let Some(name)=item.split_whitespace().next().filter(|s|import_name(s)){
+                    out.imports.push((idx+1,name.to_owned()));
+                }
+            }
+        }
+    }
+    out.lexical_scan_finished=quote.is_none()&&brackets.is_empty()&&!continued;
+    out
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn outline_ignores_strings_and_continuations_and_qualifies_declarations(){
+        let s="from . import tools\nimport os, sys as system\n\"\"\"doc\nclass Fake:\n    def fake(): pass\n\"\"\"\nclass Real:\n    @decorator(\n        'def bogus(): pass')\n    async def run(self,\n                  value):\n        from pkg.sub import item\n        def nested(): pass\n        return value\n\ndef next():\n    return 'def ghost():'\n";
+        let o=planning_outline(s);
+        assert!(o.lexical_scan_finished);
+        assert_eq!(o.declarations.iter().map(|d|(d.kind,d.name.as_str(),d.line)).collect::<Vec<_>>(),
+            vec![("class","Real",7),("async_function","Real.run",10),("function","Real.run.nested",13),("function","next",16)]);
+        assert_eq!(o.imports,vec![(1,".".into()),(2,"os".into()),(2,"sys".into()),(12,"pkg.sub".into())]);
+    }
+    #[test]
+    fn outline_marks_unresolved_lexical_input_and_does_not_authorize_parts(){
+        let s="def first():\n    return 1\nvalue = '''\ndef fake(): pass\n";
+        let o=planning_outline(s);
+        assert!(!o.lexical_scan_finished);
+        assert_eq!(o.declarations.len(),1);
+        assert!(function_parts(s).is_none());
+        assert!(!planning_outline("def one():\n\tpass\n").lexical_scan_finished);
+        assert!(!planning_outline("value = ]\ndef fake(): pass\n").lexical_scan_finished);
+        assert!(!planning_outline("value = (\n").lexical_scan_finished);
+        assert!(planning_outline("").lexical_scan_finished);
+    }
     #[test]
     fn exact_order_and_crlf_preserved(){
         let s="# header\r\ndef one(x):\r\n    return x + 1\r\n\r\ndef two(x):\r\n    return one(x)\r\n";
