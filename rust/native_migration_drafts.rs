@@ -41,6 +41,61 @@ fn create_directory(path:&Path)->io::Result<()>{
     }
     directory(path)
 }
+/// Read-only handoff validation against the trusted exact Git inventory.
+/// Does not trust a manifest alone or authenticate claimed compiler execution.
+/// Never executes the exported code or follows manifest-supplied paths.
+pub fn verify_handoff(path:&Path,revision:&str,sources:&[Source],image:&str)->io::Result<usize>{
+    use crate::native_migration_compiler::{Receipt,State};
+    if !oid(revision)||sources.is_empty()||!image.strip_prefix("sha256:").is_some_and(|s|s.len()==64&&oid(s)){return Err(invalid());}
+    directory(path)?;
+    let mut expected_inventory=format!("BC-DRAFTS-1\n{revision}\n");
+    for s in sources{
+        if !oid(&s.blob)||s.blob.len()!=revision.len()||s.path.is_empty()||s.path.chars().any(char::is_control){return Err(invalid());}
+        expected_inventory.push_str(&format!("{}\t{}\n",s.blob,s.path));
+        if expected_inventory.len()>MAX_MANIFEST{return Err(invalid());}
+    }
+    if read(&path.join("inventory.tsv"),MAX_MANIFEST)?.as_deref()!=Some(expected_inventory.as_bytes()){return Err(invalid());}
+    let bytes=read(&path.join("handoff.tsv"),MAX_MANIFEST)?.ok_or_else(invalid)?;
+    let manifest=std::str::from_utf8(&bytes).map_err(|_|invalid())?;
+    let mut lines=manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-1\n{image}\n")).ok_or_else(invalid)?
+        .strip_suffix('\n').ok_or_else(invalid)?.split('\n');
+    let mut count=0usize;
+    let mut previous=None;
+    let mut expected=std::collections::BTreeSet::from(["inventory.tsv".to_owned(),"handoff.tsv".to_owned()]);
+    loop{
+        let row=lines.next().ok_or_else(invalid)?;
+        if row.starts_with("COMPLETE\t"){
+            if row!=format!("COMPLETE\t{count}\taccepted=0")||lines.next().is_some(){return Err(invalid());}
+            break;
+        }
+        let parts:Vec<_>=row.split('\t').collect();
+        if parts.len()!=6{return Err(invalid());}
+        let index=parts[0].parse::<usize>().map_err(|_|invalid())?;
+        let s=sources.get(index).ok_or_else(invalid)?;
+        if index.to_string()!=parts[0]||previous.is_some_and(|p|p>=index)||parts[1]!=s.blob||parts[2]!=s.path{return Err(invalid());}
+        let attempt=parts[4].parse::<u64>().map_err(|_|invalid())?;
+        if attempt.to_string()!=parts[4]{return Err(invalid());}
+        let name=format!("{index:06}-{}.rs.txt",s.blob);
+        if parts[5]!=name{return Err(invalid());}
+        let receipt_name=format!("{name}.receipt");
+        let raw=read(&path.join(&name),MAX_DRAFT)?.ok_or_else(invalid)?;
+        let code=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+        if code.trim().is_empty()||code.contains('\0'){return Err(invalid());}
+        let receipt=read(&path.join(&receipt_name),65536)?.ok_or_else(invalid)?;
+        let decoded=Receipt::decode(&receipt,code,image).map_err(|_|invalid())?;
+        if decoded.state!=State::Compiled||decoded.sha256!=parts[3]{return Err(invalid());}
+        expected.insert(name);expected.insert(receipt_name);
+        previous=Some(index);count+=1;
+    }
+    // Reject unexpected entries (including subdirectories) rather than
+    // accidentally treating extra local data as part of a shareable handoff.
+    for entry in fs::read_dir(path)?{
+        let name=entry?.file_name().into_string().map_err(|_|invalid())?;
+        if !expected.remove(&name){return Err(invalid());}
+    }
+    if !expected.is_empty(){return Err(invalid());}
+    Ok(count)
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Status{Pending,VerifiedDraft,ReviewRequired}
 pub struct Store{root:PathBuf,sources:Vec<Source>,_lease:WriterLease}
@@ -222,6 +277,8 @@ impl Store{
         }
         manifest.push_str(&format!("COMPLETE\t{count}\taccepted=0\n"));
         write_new(&path.join("handoff.tsv"),manifest.as_bytes())?;
+        let revision=self.root.file_name().and_then(|n|n.to_str()).and_then(|n|n.strip_prefix("native-drafts-")).ok_or_else(invalid)?;
+        if verify_handoff(&path,revision,&self.sources,image)?!=count{return Err(invalid());}
         Ok((path,count))
     }
     /// Look only at actually persisted repair receipts for this source and
@@ -425,6 +482,19 @@ mod tests{
         assert_eq!((code.as_str(),receipt,attempt),(fixed,checked.clone(),Some(1)));
         let (out,n)=s.export_compiled(&image,"test").unwrap();
         assert_eq!(n,1);
+        assert_eq!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).unwrap(),1);
+        assert!(verify_handoff(&out,&"d".repeat(40),&sources(),&image).is_err());
+        fs::write(out.join("extra.txt"),b"extra").unwrap();
+        assert!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).is_err());
+        fs::remove_file(out.join("extra.txt")).unwrap();
+        let manifest=fs::read_to_string(out.join("handoff.tsv")).unwrap();
+        fs::write(out.join("handoff.tsv"),manifest.replace("COMPLETE\t1","COMPLETE\t2")).unwrap();
+        assert!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).is_err());
+        fs::write(out.join("handoff.tsv"),&manifest).unwrap();
+        let code_path=out.join(format!("000000-{}.rs.txt","a".repeat(40)));
+        fs::write(&code_path,b"changed").unwrap();
+        assert!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).is_err());
+        fs::write(&code_path,fixed).unwrap();
         assert!(fs::read_to_string(out.join("handoff.tsv")).unwrap().ends_with("COMPLETE\t1\taccepted=0\n"));
         assert_eq!(fs::read_to_string(out.join(format!("000000-{}.rs.txt","a".repeat(40)))).unwrap(),fixed);
         assert!(s.export_compiled(&image,"test").is_err());

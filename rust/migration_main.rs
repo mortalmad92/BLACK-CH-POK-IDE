@@ -411,6 +411,19 @@ fn export_migration(args:&[std::ffi::OsString])->Result<(),String>{
     println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display());
     Ok(())
 }
+fn verify_migration_handoff(args:&[std::ffi::OsString])->Result<(),String>{
+    if args.len()!=5{return Err("Usage: --migration-verify-handoff <trusted repository> <full commit SHA> <handoff directory> <expected compiler image sha256:...>".into());}
+    let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
+    let revision=args[2].to_str().ok_or("Invalid revision")?;
+    if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
+    let commit_ref=format!("{revision}^{{commit}}");
+    if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
+    let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
+    let count=blackchpok_point_edit::native_migration_drafts::verify_handoff(Path::new(&args[3]),revision,&sources,args[4].to_str().ok_or("Invalid image")?)
+        .map_err(|e|format!("Handoff verification refused: {e}"))?;
+    println!("MIGRATION_HANDOFF_VERIFIED\tmetadata_compiled={count}\taccepted=0; integrity only, independent compiler and parity acceptance required");
+    Ok(())
+}
 // Retrying local read-only inference is safe; never retry uncertain
 // compiler effects. Explicit continuous mode only, stop remains responsive.
 fn retry_local<T>(repeated:bool,stop:&std::sync::atomic::AtomicBool,
@@ -800,6 +813,7 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--adaptive-runtime"||a=="--adaptive-cache-probe"){return adaptive_runtime(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--migration-export"){return export_migration(&args);}
+    if args.first().is_some_and(|a|a=="--migration-verify-handoff"){return verify_migration_handoff(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
