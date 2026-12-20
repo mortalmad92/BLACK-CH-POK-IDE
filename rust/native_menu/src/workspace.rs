@@ -732,7 +732,41 @@ fn changed_range<'a>(old: &'a str, new: &'a str) -> (usize, Vec<&'a str>, Vec<&'
     (prefix+1, a[prefix..a.len()-suffix].to_vec(), b[prefix..b.len()-suffix].to_vec())
 }
 
+struct ModelPanel {
+    open:bool,
+    files:Vec<PathBuf>,
+    limited:bool,
+    selection:Option<(PathBuf,crate::native_gguf::ModelMetadata)>,
+    tokens:u32,
+    slots:u32,
+    budget_mib:u32,
+    failed:bool,
+}
+
+impl Default for ModelPanel {
+    fn default()->Self{
+        Self{open:false,files:Vec::new(),limited:false,selection:None,
+            tokens:4096,slots:1,budget_mib:0,failed:false}
+    }
+}
+
+impl Workspace {
+    fn model_list(&self)->io::Result<Listing>{
+        let mut list=self.list(Path::new("models"))?;
+        list.entries.retain(|f|!f.directory && f.path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("gguf")));
+        Ok(list)
+    }
+    fn inspect_model(&self,path:&Path)->io::Result<crate::native_gguf::ModelMetadata>{
+        if path.parent()!=Some(Path::new("models")) || !path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("gguf")){
+            return Err(invalid("Invalid model path"));
+        }
+        crate::native_gguf::inspect(&self.checked(path)?)
+    }
+}
+
 enum Reply {
+    Models(io::Result<Listing>),
+    Metadata(PathBuf,io::Result<crate::native_gguf::ModelMetadata>),
     Export(Option<ExportView>),
     List(PathBuf, Listing),
     Open(Buffer),
@@ -1018,6 +1052,7 @@ struct NativeApp {
     filter:String, picker:Option<usize>, lookup:String,
     show_files:bool,
     editor:EditorPrefs,settings_open:bool,settings_page:usize,
+    models:ModelPanel,
     support_open: bool,
     show_code:bool,
     code:super::DeskState,
@@ -1051,6 +1086,7 @@ impl NativeApp {
             journal:Default::default(),show_journal:false,panel_widths:[0;4],panel_sides:0,layout_epoch:0,composer_height:None,exports:Default::default(),archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
             filter:String::new(),picker:None,lookup:String::new(),
             editor:EditorPrefs::default(),settings_open:false,settings_page:0,
+            models:ModelPanel::default(),
             support_open: false,
             show_files:true,show_code:false,code:super::DeskState::default(),reverse:false,
             copy_name:None,started:std::time::Instant::now(),job_start:None,elapsed:None,
@@ -1240,6 +1276,9 @@ impl NativeApp {
         self.elapsed=self.job_start.take().map(|t|t.elapsed());
         let operation=match &result{
             Ok(Reply::List(..))=>self.tr("Read folder","Читання теки"),
+            Ok(Reply::Models(Err(_))|Reply::Metadata(_,Err(_)))=>self.tr("Model inspection failed","Помилка перевірки моделі"),
+            Ok(Reply::Models(_))=>self.tr("Local models","Локальні моделі"),
+            Ok(Reply::Metadata(..))=>self.tr("Read GGUF metadata","Читання метаданих GGUF"),
             Ok(Reply::Export(_))=>self.tr("Read chat export","Читання експорту чату"),
             Ok(Reply::Open(..))=>self.tr("Open file","Відкриття файлу"),
             Ok(Reply::Copy(..))=>self.tr("Save as","Збереження копії"),
@@ -1260,6 +1299,12 @@ impl NativeApp {
                 self.entries = listing.entries;
                 self.limited = listing.limited;
             }
+            Ok(Reply::Models(Ok(list)))=>{
+                self.models.limited=list.limited;
+                self.models.files=list.entries.into_iter().map(|f|f.path).collect();
+            }
+            Ok(Reply::Metadata(path,Ok(meta)))=>self.models.selection=Some((path,meta)),
+            Ok(Reply::Models(Err(_))|Reply::Metadata(_,Err(_)))=>self.models.failed=true,
             Ok(Reply::Export(view))=>self.show_export(view),
             Ok(Reply::Open(buffer)) => self.tabs.insert(buffer),
             Ok(Reply::Copy(buffer))=>{
@@ -1301,6 +1346,103 @@ impl NativeApp {
                     self.tr("Unavailable", "Недоступні"));
             }
             Err(error) => self.status = format!("{}: {error}", self.tr("Operation refused", "Операцію відхилено")),
+        }
+    }
+
+    fn refresh_models(&mut self,ctx:&egui::Context){
+        self.models.open=true;
+        self.models.files.clear();
+        self.models.limited=false;
+        self.models.selection=None;
+        self.models.failed=false;
+        self.start(ctx,|w|Ok(Reply::Models(w.model_list())));
+    }
+
+    fn model_window(&mut self,ctx:&egui::Context){
+        use crate::context_policy::{estimate_kv,KvFormat};
+        let uk=self.uk;
+        let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+        let busy=self.pending.is_some();
+        let mut open=true;
+        let mut refresh=false;
+        let mut selected=None;
+        let panel=&mut self.models;
+        egui::Window::new(tr("Local models · GGUF","Локальні моделі · GGUF"))
+            .id(egui::Id::new("local-models")).open(&mut open).default_width(560.).vscroll(true).show(ctx,|ui|{
+            ui.horizontal(|ui|{
+                ui.strong("models/");
+                refresh=ui.add_enabled(!busy,egui::Button::new(tr("Refresh","Оновити"))).clicked();
+                if busy{ui.spinner();}
+            });
+            ui.weak(tr("Header inspection only. No model is loaded by this panel.","Лише перевірка заголовка. Панель не завантажує модель."));
+            if panel.failed{
+                ui.colored_label(ui.visuals().error_fg_color,tr("Cannot read models/ or the selected GGUF header.","Не вдалося прочитати models/ або заголовок GGUF."));
+            }else if panel.files.is_empty() && !busy{
+                ui.label(tr("No GGUF files in models/","У models/ немає файлів GGUF"));
+            }
+            if panel.limited{ui.label(tr("Directory listing truncated","Список файлів обмежено"));}
+            egui::ScrollArea::vertical().max_height(145.).id_salt("gguf-files").show(ui,|ui|{
+                ui.add_enabled_ui(!busy,|ui|{
+                    for path in &panel.files{
+                        let active=panel.selection.as_ref().is_some_and(|(p,_)|p==path);
+                        if ui.selectable_label(active,path.file_name().unwrap_or_default().to_string_lossy()).clicked(){
+                            selected=Some(path.clone());
+                        }
+                    }
+                });
+            });
+            let Some((_,m))=&panel.selection else{return};
+            ui.separator();
+            ui.heading(format!("{}   ·   GGUF v{}   ·   {:.2} GiB",m.architecture,m.version,m.file_bytes as f64/1073741824.));
+            egui::Grid::new("gguf-geometry").striped(true).show(ui,|ui|{
+                for (name,value) in [
+                    (tr("Tensors","Тензори"),Some(m.tensor_count)),
+                    (tr("Layers","Шари"),m.layers.map(u64::from)),
+                    (tr("Model context","Контекст моделі"),m.context_length.map(u64::from)),
+                    (tr("Attention heads","Голови уваги"),m.heads.map(u64::from)),
+                    (tr("KV heads","Голови KV"),m.kv_heads.map(u64::from)),
+                    (tr("GGUF parts","Частини GGUF"),m.split_count.map(u64::from))]{
+                    if let Some(v)=value{ui.label(name);ui.monospace(v.to_string());ui.end_row();}
+                }
+            });
+            ui.separator();
+            ui.strong(tr("KV cache estimate","Оцінка KV-кешу"));
+            ui.horizontal_wrapped(|ui|{
+                ui.label(tr("Tokens per slot","Токенів на слот"));
+                ui.add(egui::DragValue::new(&mut panel.tokens).range(1..=u32::MAX));
+                ui.label(tr("Slots","Слоти"));
+                ui.add(egui::DragValue::new(&mut panel.slots).range(1..=u32::MAX));
+            });
+            if m.context_length.is_some_and(|limit|panel.tokens>limit){
+                ui.colored_label(ui.visuals().warn_fg_color,tr("Above model context","Перевищено контекст моделі"));
+            }
+            ui.horizontal_wrapped(|ui|{
+                ui.label(tr("KV budget in MiB (0 = unset)","Бюджет KV у MiB (0 = не задано)"));
+                ui.add(egui::DragValue::new(&mut panel.budget_mib));
+            });
+            ui.weak(tr("Payload only. Excludes weights, buffers and overhead. Formats are estimates, not runtime support.","Лише дані кешу без ваг, буферів і накладних витрат. Підтримка форматів не перевірена."));
+            let Some(shape)=m.uniform_kv_shape(panel.slots) else{
+                ui.label(tr("No uniform KV estimate for this architecture.","Для цієї архітектури немає оцінки однорідного KV."));return;
+            };
+            egui::Grid::new("kv-formats").striped(true).show(ui,|ui|{
+                for (name,format) in [("F16",KvFormat::F16),("Q8_0",KvFormat::Q8_0),("Q4_0",KvFormat::Q4_0)]{
+                    ui.strong(name);
+                    if let Some(kv)=estimate_kv(shape,format,format,panel.tokens,u64::from(panel.budget_mib)*1048576){
+                        ui.monospace(format!("{:.2} MiB",kv.payload_bytes as f64/1048576.));
+                        if panel.budget_mib>0{
+                            ui.label(if kv.fits_payload_budget{tr("Within budget","У межах бюджету")}else{tr("Over budget","Понад бюджет")});
+                        }
+                    }else{ui.label(tr("Unavailable","Недоступно"));}
+                    ui.end_row();
+                }
+            });
+        });
+        self.models.open=open;
+        if refresh{self.refresh_models(ctx);}
+        else if let Some(path)=selected{
+            self.models.failed=false;
+            self.models.selection=None;
+            self.start(ctx,move|w|Ok(Reply::Metadata(path.clone(),w.inspect_model(&path))));
         }
     }
 
@@ -1414,6 +1556,12 @@ impl NativeApp {
                     ui.checkbox(&mut self.show_search,tr("Project search","Пошук у проєкті"));
                     ui.checkbox(&mut self.show_diff,tr("Changes","Зміни"));
                     ui.checkbox(&mut self.show_code,tr("Code cards","Блоки коду"));
+                });
+                ui.menu_button(tr("Model","Модель"),|ui|{
+                    if ui.add_enabled(!busy,egui::Button::new(tr("Local models · GGUF","Локальні моделі · GGUF"))).clicked(){
+                        self.refresh_models(ctx);
+                        ui.close();
+                    }
                 });
                 ui.menu_button(tr("Help","Довідка"),|ui|{
                     if ui.button(tr("Support Development","Підтримати розробку")).clicked() {
@@ -1567,6 +1715,7 @@ impl NativeApp {
             self.settings_open=opened;
             if previous!=self.theme{self.paint(ctx);}
         }
+        if self.models.open {self.model_window(ctx);}
         if self.support_open {
             egui::Window::new(support_title(uk))
                 .id(egui::Id::new("native-voluntary-support"))
@@ -2319,6 +2468,37 @@ mod tests {
         assert!(session.encode().is_err());
         bytes[11]=255;
         assert!(Session::decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn local_model_list_is_scoped_and_rejects_invalid_metadata(){
+        let f=Fixture::new();
+        let w=Workspace::new(&f.0).unwrap();
+        assert!(w.model_list().is_err());
+        fs::create_dir(f.0.join("models")).unwrap();
+        fs::create_dir(f.0.join("models/dir.gguf")).unwrap();
+        fs::write(f.0.join("models/readme.md"),"data").unwrap();
+        fs::write(f.0.join("models/model.GGUF"),"bad").unwrap();
+        let list=w.model_list().unwrap();
+        assert_eq!(list.entries.len(),1);
+        assert!(w.inspect_model(&list.entries[0].path).is_err());
+        assert!(w.inspect_model(Path::new("models/../outside.gguf")).is_err());
+    }
+
+    #[test]
+    #[ignore="requires an explicit local workspace containing GGUF files"]
+    fn inspect_local_models_smoke(){
+        let root=PathBuf::from(std::env::var_os("BLACKCHPOK_MODEL_TEST_ROOT").unwrap());
+        let w=Workspace::new(&root).unwrap();
+        let files=w.model_list().unwrap();
+        assert!(!files.entries.is_empty());
+        for file in files.entries{
+            let m=w.inspect_model(&file.path).unwrap();
+            use crate::context_policy::{estimate_kv,KvFormat};
+            let mib=m.uniform_kv_shape(1).and_then(|s|estimate_kv(s,KvFormat::F16,KvFormat::F16,4096,0))
+                .map(|v|v.payload_bytes/1048576);
+            println!("{} layers={:?} context={:?} F16 MiB={:?}",m.architecture,m.layers,m.context_length,mib);
+        }
     }
 
     #[test]
