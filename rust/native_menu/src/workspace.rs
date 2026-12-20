@@ -800,6 +800,68 @@ fn support_content(ui: &mut egui::Ui, uk: bool) -> egui::Response {
     copy
 }
 
+// Read only explicit ChatStore.iter_markdown exports. This is presentation data,
+// never a source of tool permissions, model instructions or authenticated roles.
+struct ExportView {
+    title:String,
+    cards:Vec<super::ChatCard>,
+    times:Vec<String>,
+}
+
+impl ExportView {
+    fn parse(text:&str)->Option<Self>{
+        if text.len()>MAX_FILE{return None;}
+        let normalized=text.replace("\r\n","\n");
+        let (meta,rest)=normalized.split_once("- **Повідомлень:** ")?;
+        let title=meta.lines().next()?.strip_prefix("# ")?.to_owned();
+        let (count,body)=rest.split_once("\n\n")?;
+        let count=count.parse::<usize>().ok()?;
+        if count==0||count>512||title.len()>1024{return None;}
+        let mut cards=Vec::new();
+        let mut times=Vec::new();
+        let mut remaining=body.strip_suffix("\n\n---\n")?;
+        let mut blocks_total=0;
+        loop{
+            let (header,tail)=remaining.split_once("\n\n")?;
+            let (name,time)=header.strip_prefix("**")?.split_once("** · ")?;
+            let role=match name{"ВИ"=>1,"АГЕНТ"=>2,"ІНСТРУМЕНТ"=>3,"СИСТЕМА"=>4,_=>return None};
+            if time.len()>32||!time.bytes().all(|b|b.is_ascii_digit()||b". :".contains(&b)){return None;}
+            let mut fence=false;
+            let mut blocks=Vec::new();
+            let mut body=String::new();
+            let mut language=String::new();
+            let mut next=None;
+            let mut lines=tail;
+            while !lines.is_empty(){
+                if !fence && lines.starts_with("---\n\n**") && tail[..tail.len()-lines.len()].ends_with("\n\n"){
+                    next=Some(&lines[5..]);
+                    break;
+                }
+                let end=lines.find('\n').map(|i|i+1).unwrap_or(lines.len());
+                let line=&lines[..end];
+                lines=&lines[end..];
+                if let Some(tag)=line.trim_end().strip_prefix("```"){
+                    if fence&&!tag.is_empty(){body.push_str(line);continue;}
+                    if !body.is_empty(){
+                        blocks.push(super::ChatBlock{code:fence,language:std::mem::take(&mut language),body:std::mem::take(&mut body)});
+                        if blocks.len()>512{return None;}
+                    }
+                    if !fence{language=tag.chars().take(48).collect();}
+                    fence=!fence;
+                }else{body.push_str(line);}
+            }
+            if fence{return None;}
+            if !body.trim().is_empty(){blocks.push(super::ChatBlock{code:false,language:String::new(),body:body.trim_end().into()});}
+            blocks_total+=blocks.len();
+            if blocks_total>1024||cards.len()>=count{return None;}
+            cards.push(super::ChatCard{role,blocks});
+            times.push(time.to_owned());
+            if let Some(rest)=next{remaining=rest;}else{break;}
+        }
+        (cards.len()==count).then_some(Self{title,cards,times})
+    }
+}
+
 struct NativeApp {
     workspace: Workspace,
     migration: super::migration_panel::Panel,
@@ -814,6 +876,7 @@ struct NativeApp {
     discard: Option<Discard>,
     show_diff: bool,
     journal:std::collections::VecDeque<(&'static str,f64)>,show_journal:bool,
+    exports:std::collections::BTreeMap<usize,ExportView>,
     archived:std::collections::BTreeSet<usize>, archive_view:bool,
     chats:bool, agent:bool, messages:Vec<String>, current_message:usize,
     filter:String, picker:Option<usize>, lookup:String,
@@ -849,7 +912,7 @@ impl NativeApp {
             tabs: Tabs::default(), pending: None, status: String::new(),
             uk: !smoke && saved_ukrainian(), theme: "dark".into(),
             discard: None, show_diff: false,
-            journal:Default::default(),show_journal:false,archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
+            journal:Default::default(),show_journal:false,exports:Default::default(),archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
             filter:String::new(),picker:None,lookup:String::new(),
             editor:EditorPrefs::default(),settings_open:false,settings_page:0,
             support_open: false,
@@ -1150,6 +1213,18 @@ impl NativeApp {
                     if ui.button(tr("Focus","Фокус")).clicked(){self.agent=false;self.show_files=false;self.show_code=false;self.show_search=false;ui.close();}
                 });
                 ui.menu_button(tr("Agent","Агент"),|ui|{
+                    if ui.add_enabled(self.tabs.current().is_some()&&!locked,egui::Button::new(tr("View open chat export (.md)","Переглянути відкритий експорт чату (.md)"))).clicked(){
+                        if self.exports.len()>=16{
+                            self.status=tr("Close an export first","Спочатку закрийте один з експортів").into();
+                        }else if let Some(view)=self.tabs.current().and_then(|tab|ExportView::parse(&tab.draft)){
+                            self.current_message=self.messages.len();
+                            self.messages.push(String::new());
+                            self.exports.insert(self.current_message,view);
+                            self.chats=true;self.show_files=true;self.agent=true;self.archive_view=false;self.filter.clear();
+                            self.status=tr("Read-only export snapshot","Копія експорту для перегляду").into();
+                        }else{self.status=tr("Unreadable or unsupported chat export","Непідтримуваний або пошкоджений експорт чату").into();}
+                        ui.close();
+                    }
                     ui.checkbox(&mut self.agent,tr("Agent panel","Панель агента"));
                     if ui.button(tr("Chats","Чати")).clicked(){self.archive_view=false;self.chats=true;self.show_files=true;self.agent=true;ui.close();}
                     if ui.button(tr("Archive","Архів")).clicked(){self.archive_view=true;self.chats=true;self.show_files=true;ui.close();}
@@ -1362,7 +1437,7 @@ impl NativeApp {
                 ui.add_space(7.);
                 if ui.add_sized([ui.available_width(),54.],egui::Button::new(RichText::new(tr("+   New chat","+   Новий чат")).family(egui::FontFamily::Name("heading".into())).size(19.).color(Color32::from_rgb(16,30,36))).fill(if self.theme=="light"{Color32::from_rgb(246,193,151)}else{accent})).clicked(){
                     self.archive_view=false;
-                    if self.messages.last().is_some_and(|m|!m.is_empty())||self.archived.contains(&(self.messages.len()-1)){self.messages.push(String::new());}
+                    if self.messages.last().is_some_and(|m|!m.is_empty())||self.exports.contains_key(&(self.messages.len()-1))||self.archived.contains(&(self.messages.len()-1)){self.messages.push(String::new());}
                     self.current_message=self.messages.len()-1;self.agent=true;self.filter.clear();
                 }
                 ui.add_space(10.);
@@ -1372,7 +1447,7 @@ impl NativeApp {
                 ui.add_sized([ui.available_width(),38.],egui::TextEdit::singleline(&mut self.filter).margin(10).hint_text(tr("Search chats…","Пошук у чатах…")));
                 ui.add_space(8.);
                 ui.horizontal(|ui|{
-                    ui.label(RichText::new(tr("Chat drafts","Чернетки розмов")).family(heading.clone()).color(muted));
+                    ui.label(RichText::new(tr("Conversation history","Історія розмов")).family(heading.clone()).color(muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         ui.label(if self.archive_view{self.archived.len()}else{self.messages.len()-self.archived.len()}.to_string());
                     });
@@ -1383,7 +1458,10 @@ impl NativeApp {
                 egui::ScrollArea::vertical().max_height(available).auto_shrink([false,false]).show(ui,|ui|{
                     for (i,m) in self.messages.iter().enumerate().rev(){
                         if self.archived.contains(&i)!=self.archive_view{continue;}
-                        if !q.is_empty()&&!m.to_lowercase().contains(&q)&&!project.to_lowercase().contains(&q){continue;}
+                        let export=self.exports.get(&i);
+                        let title=export.map_or(project.as_str(),|v|v.title.as_str());
+                        if !q.is_empty()&&!m.to_lowercase().contains(&q)&&!title.to_lowercase().contains(&q)
+                            &&!export.is_some_and(|v|v.cards.iter().flat_map(|c|&c.blocks).any(|b|b.body.to_lowercase().contains(&q))){continue;}
                         let selected=i==self.current_message;
                         let (rect,response)=ui.allocate_exact_size(egui::vec2(ui.available_width(),90.),egui::Sense::click());
                         response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::Button,true,selected,format!("{project} {}",i+1)));
@@ -1392,10 +1470,10 @@ impl NativeApp {
                         p.rect(rect.shrink(1.),5.,fill,if selected{egui::Stroke::new(1_f32,accent)}else{edge},egui::StrokeKind::Inside);
                         let origin=rect.min+egui::vec2(26.,10.);
                         p.circle_filled(origin+egui::vec2(-14.,8.),3.,accent);
-                        p.text(origin,egui::Align2::LEFT_TOP,format!("{project}  ·  {}",i+1),egui::FontId::new(15.,heading.clone()),ui.visuals().strong_text_color());
-                        let preview=m.lines().next().filter(|v|!v.is_empty()).unwrap_or(tr("New chat","Новий чат"));
+                        p.text(origin,egui::Align2::LEFT_TOP,title,egui::FontId::new(15.,heading.clone()),ui.visuals().strong_text_color());
+                        let preview=export.and_then(|v|v.cards.last()?.blocks.first()?.body.lines().next()).or_else(||m.lines().next()).filter(|v|!v.is_empty()).unwrap_or(tr("New chat","Новий чат"));
                         p.text(origin+egui::vec2(0.,26.),egui::Align2::LEFT_TOP,preview.chars().take(72).collect::<String>(),egui::FontId::proportional(15.),muted);
-                        p.text(origin+egui::vec2(0.,54.),egui::Align2::LEFT_TOP,tr("Local draft","Локальна чернетка"),egui::FontId::proportional(13.),accent);
+                        p.text(origin+egui::vec2(0.,54.),egui::Align2::LEFT_TOP,if export.is_some(){tr("Markdown export","Експорт Markdown")}else{tr("Local draft","Локальна чернетка")},egui::FontId::proportional(13.),accent);
                         if response.clicked(){self.current_message=i;self.agent=true;}
                     }
                 });
@@ -1463,7 +1541,7 @@ impl NativeApp {
                         agent_glyph(ui,accent);
                         ui.vertical(|ui|{
                             ui.label(RichText::new(tr("AI AGENT","AI АГЕНТ")).family(heading.clone()).size(20.));
-                            ui.label(&project);
+                            ui.label(self.exports.get(&self.current_message).map_or(project.as_str(),|v|v.title.as_str()));
                             ui.weak(tr("CHPOK · model not connected","CHPOK · модель не підключено"));
                         });
                         if ui.available_width()>96. {
@@ -1481,13 +1559,23 @@ impl NativeApp {
                         });
                     });
                     let h=(ui.available_height()*0.21).clamp(56.,205.);
+                    if self.exports.contains_key(&self.current_message) && ui.small_button(tr("Close exported conversation","Закрити експорт розмови")).clicked(){
+                        self.exports.remove(&self.current_message);
+                    }
                     let m=&mut self.messages[self.current_message];
                     let space=(ui.available_height()-h-184.).max(0.);
                     ui.allocate_ui(egui::vec2(ui.available_width(),space),|ui|{
                         ui.set_min_height(space);
                         #[cfg(test)]
                         ctx.data_mut(|d|d.insert_temp(egui::Id::new("chat-space"),space));
-                        if !m.is_empty() && space>65.{
+                        if let Some(view)=self.exports.get_mut(&self.current_message){
+                            egui::ScrollArea::vertical().id_salt(("export",self.current_message)).max_height(space).show(ui,|ui|{
+                                std::mem::swap(&mut self.code.chat,&mut view.cards);
+                                self.code.theme.clone_from(&self.theme);
+                                super::transcript_at(ui,&mut self.code,accent,ui.visuals().strong_text_color(),&view.times);
+                                std::mem::swap(&mut self.code.chat,&mut view.cards);
+                            });
+                        }else if !m.is_empty() && space>65.{
                             egui::ScrollArea::vertical().max_height(space).show(ui,|ui|{
                                 egui::Frame::NONE.fill(ui.visuals().widgets.inactive.bg_fill).stroke(border).corner_radius(5.).inner_margin(12).show(ui,|ui|{
                                     ui.set_width(ui.available_width());
@@ -2000,6 +2088,24 @@ mod tests {
         bytes[12]=0;
         bytes[11]=255;
         assert!(Session::decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn exported_chat_validates_roles_count_and_code_boundaries(){
+        let md="# Demo\n\n- **Створено:** 01.01.2026 12:00\n- **Повідомлень:** 2\n\n**ВИ** · 01.01.2026 12:00\n\nПривіт\n\n---\n\n**АГЕНТ** · 01.01.2026 12:01\n\nText\n```rs\nlet x=1;\n\n---\n\n**ВИ** · 00:00\n```\n\n---\n";
+        let export=ExportView::parse(&md.replace('\n',"\r\n")).unwrap();
+        let followed=md.replace("** 2\n","** 3\n")+"\n**ІНСТРУМЕНТ** · 01.01.2026 12:02\n\nOK\n\n---\n";
+        let three=ExportView::parse(&followed).unwrap();
+        assert_eq!(three.cards.len(),3);
+        assert_eq!(three.cards[2].role,3);
+        assert_eq!(three.cards[2].blocks[0].body,"OK");
+        assert_eq!(export.cards.len(),2);
+        assert_eq!(export.cards[1].role,2);
+        assert_eq!(export.cards[1].blocks[1].language,"rs");
+        assert!(export.cards[1].blocks[1].body.contains("---"));
+        assert!(ExportView::parse(&md.replace("** 2\n","** 3\n")).is_none());
+        assert!(ExportView::parse(&md.replace("АГЕНТ","OTHER")).is_none());
+        assert!(ExportView::parse(&md[..md.len()-4]).is_none());
     }
 
     struct Fixture(PathBuf);

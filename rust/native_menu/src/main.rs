@@ -1906,27 +1906,56 @@ fn code_action(
 }
 
 fn transcript(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lilac: egui::Color32) {
+    transcript_at(ui,s,mint,lilac,&[]);
+}
+
+fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lilac: egui::Color32, times:&[String]) {
     let uk = s.uk;
     for (index, card) in s.chat.iter().enumerate() {
-        let bg = ui.visuals().widgets.inactive.bg_fill;
+        let mine=card.role==1;
+        let bg=if ui.visuals().dark_mode && s.theme!="black" {
+            if mine{egui::Color32::from_rgb(40,48,59)}else{egui::Color32::from_rgb(34,40,50)}
+        }else{ui.visuals().widgets.inactive.bg_fill};
         egui::Frame::new()
             .inner_margin(10)
-            .corner_radius(10.)
+            .corner_radius(5.)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
             .fill(bg)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if card.role != 0 {
-                    let mine = card.role == 1;
-                    let title = match (mine, uk) {
-                        (true, true) => "ВИ",
-                        (true, false) => "YOU",
-                        (false, true) => "АГЕНТ",
-                        _ => "AGENT",
+                    let title = match (card.role, uk) {
+                        (1,true)=>"Ви",(1,false)=>"You",
+                        (3,true)=>"Інструмент",(3,false)=>"Tool",
+                        (4,true)=>"Система",(4,false)=>"System",
+                        (_,true)=>"Агент",(_,false)=>"Agent",
                     };
-                    ui.colored_label(
-                        if mine { lilac } else { mint },
-                        egui::RichText::new(title).strong().size(11.),
-                    );
+                    ui.horizontal(|ui|{
+                        let (rect,_)=ui.allocate_exact_size(egui::vec2(28.,28.),egui::Sense::hover());
+                        let p=ui.painter();
+                        let center=rect.center();
+                        let at=|x,y|center+egui::vec2(x,y);
+                        let ink=if mine{ui.visuals().strong_text_color()}else{mint};
+                        let pen=egui::Stroke::new(1.4_f32,ink);
+                        p.circle_filled(center,14.,mint.gamma_multiply(0.14));
+                        if mine{
+                            p.circle_stroke(at(0.,-3.),3.5,pen);
+                            p.add(egui::Shape::line(vec![at(-7.,6.),at(-5.,3.),at(0.,2.),at(5.,3.),at(7.,6.)],pen));
+                        }else{
+                            p.rect_stroke(egui::Rect::from_min_max(at(-7.,-5.),at(7.,6.)),2.,pen,egui::StrokeKind::Inside);
+                            p.line_segment([at(0.,-5.),at(0.,-8.)],pen);
+                            for x in [-3.,3.]{p.circle_filled(at(x,0.),1.2,ink);}
+                        }
+                        ui.colored_label(if mine{lilac}else{mint},egui::RichText::new(title).strong().size(15.));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                            if ui.small_button(if uk{"Копіювати"}else{"Copy"}).clicked(){
+                                ui.ctx().copy_text(card.blocks.iter().map(|b|b.body.as_str()).collect::<Vec<_>>().join("\n"));
+                            }
+                            if let Some(stamp)=times.get(index){
+                                ui.weak(stamp.rsplit(' ').next().unwrap_or("")).on_hover_text(stamp);
+                            }
+                        });
+                    });
                 }
                 for (part, block) in card.blocks.iter().enumerate() {
                     if !block.code {
