@@ -122,6 +122,7 @@ pub const DIRECTORY_SOURCES:[(&str,&str);2]=[
 ];
 pub fn directory_candidates(host:&str,raw:&[u8])->Result<Vec<String>,AuditError>{
     use crate::native_migration::{decode_json,Json};
+    if !matches!(host,"llms.free"|"freeinference.dev"){return Err(AuditError::InvalidManifest);}
     let data=decode_json(raw).map_err(|_|AuditError::InvalidManifest)?;
     let rows=data.field("providers").and_then(|v|v.rows()).ok_or(AuditError::InvalidManifest)?;
     let mut found=BTreeSet::new();

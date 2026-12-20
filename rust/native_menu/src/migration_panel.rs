@@ -575,9 +575,9 @@ fn provider_snapshot(root:&Path,profile_text:&str,routes_text:&str,change:Option
     }).collect())
 }
 
-pub struct Panel{pub open:bool,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_reviewed:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String}
+pub struct Panel{pub open:bool,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_reviewed:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String}
 impl Panel{
-    pub fn new(root:&Path)->Self{Self{open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_reviewed:false,route_rx:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new()}}
+    pub fn new(root:&Path)->Self{Self{open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_reviewed:false,route_rx:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new()}}
     fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
     fn can_start(&self,mode:Mode)->bool{
         let trial_running=self.local.as_ref().is_some_and(|j|j.mode==Mode::LiveTest&&j.running());
@@ -593,7 +593,9 @@ impl Panel{
         match self.directory_rx.as_ref().map(|rx|rx.try_recv()){
             Some(Ok(result))=>{
                 self.directory_rx=None;
-                match result{Ok((rows,status))=>{self.directory_hints.extend(rows);self.directory_status=status;},Err(e)=>self.directory_status=e.to_string()}
+                if self.directory_identity.as_deref()==Some(self.config.profile.as_str()){
+                    match result{Ok((rows,status))=>{self.directory_hints.extend(rows);self.directory_status=status;},Err(e)=>self.directory_status=e.to_string()}
+                }
             },
             Some(Err(mpsc::TryRecvError::Disconnected))=>{self.directory_rx=None;self.directory_status="Directory worker disconnected".into();},
             _=>(),
@@ -635,8 +637,18 @@ impl Panel{
             Ok(_)=>self.provider_rx=Some(rx),Err(e)=>self.provider_error=e.to_string()
         }
     }
-    fn scan_directories(&mut self,ctx:&egui::Context){
+    fn scan_directories(&mut self,root:&Path,ctx:&egui::Context,fetch:bool){
         if self.directory_rx.is_some()||!self.config.approved{return;}
+        let private=match profile(root,&self.config.profile){Ok(p)=>p,Err(e)=>{self.directory_status=e.to_string();return;}};
+        self.directory_identity=Some(self.config.profile.clone());
+        if !fetch{
+            let (tx,rx)=mpsc::channel();let gui=ctx.clone();
+            match thread::Builder::new().name("native-directory-history".into()).spawn(move||{
+                let result=blackchpok_point_edit::native_discovery_state::directory_hints(&private).map(|rows|(rows.into_iter().collect(),"Saved unreviewed hints".into()));
+                let _=tx.send(result);gui.request_repaint();
+            }){Ok(_)=>self.directory_rx=Some(rx),Err(e)=>self.directory_status=e.to_string()}
+            return;
+        }
         self.directory_at=Some(Instant::now());
         let paths=executable(&self.config.exe).and_then(|exe|{
             if exe.file_name().and_then(|n|n.to_str())!=Some(binary_name()){return Err(invalid("Wrong supervisor binary name"));}
@@ -658,7 +670,10 @@ impl Panel{
                     }else if line.starts_with("DIRECTORY_SCAN\t"){status.push(line.to_owned());}
                 }
                 if !output.status.success(){status.push("Directory scan incomplete; previous hints retained".into());}
-                Ok((hints,status.join("\n")))
+                match blackchpok_point_edit::native_discovery_state::merge_directory_hints(&private,&hints){
+                    Ok(rows)=>Ok((rows.into_iter().collect(),status.join("\n"))),
+                    Err(e)=>{status.push(format!("Hint storage unavailable: {e}"));Ok((hints,status.join("\n")))}
+                }
             })();
             let _=tx.send(result);gui.request_repaint();
         }){Ok(_)=>self.directory_rx=Some(rx),Err(e)=>self.directory_status=e.to_string()}
@@ -746,6 +761,13 @@ impl Panel{
             ui.small(tr("Direct native mode is experimental and needs the matching approved ABI adapter. No server or automatic fallback.","Прямий нативний режим експериментальний і потребує відповідного схваленого ABI-адаптера. Без сервера й автоматичного відкату на HTTP."));
             ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));ui.text_edit_singleline(&mut self.model_filter);});
             ui.checkbox(&mut self.follow_log,tr("Follow activity log","Стежити за журналом"));
+            if self.directory_rx.is_none()&&self.directory_identity.as_deref()!=Some(self.config.profile.as_str()){
+                self.directory_hints.clear();self.directory_at=None;self.directory_identity=None;
+                if self.config.approved{self.scan_directories(root,ctx,false);}
+            }
+            if self.directory_auto&&self.config.approved&&self.directory_rx.is_none()&&self.directory_identity.as_deref()==Some(self.config.profile.as_str())&&self.directory_at.is_none_or(|t|t.elapsed()>=Duration::from_secs(900)){
+                self.scan_directories(root,ctx,true);
+            }
             egui::CollapsingHeader::new(tr("Discovery · route setup","Discovery · налаштування API")).default_open(self.config.routes.is_empty()).show(ui,|ui|{
                 ui.small(tr("Reference candidates only. Verify current provider terms, anonymous access and quotas before approving. No automatic calls or keys.","Лише кандидати з довідника. Перед дозволом перевірте чинні умови, анонімний доступ та квоти. Без автоматичних запитів або ключів."));
                 let editable=!running&&self.route_rx.is_none()&&self.provider_rx.is_none();
@@ -762,13 +784,13 @@ impl Panel{
                 }
                 ui.separator();
                 ui.add_enabled(self.config.approved,egui::Checkbox::new(&mut self.directory_auto,tr("Automatically refresh public directory hints","Автоматично оновлювати підказки публічних каталогів")));
-                if ui.add_enabled(self.config.approved&&self.directory_rx.is_none(),egui::Button::new(tr("Scan public directories","Пошук у публічних каталогах"))).clicked(){self.scan_directories(ctx);}
-                if self.directory_auto&&self.config.approved&&self.directory_rx.is_none()&&self.directory_at.is_none_or(|t|t.elapsed()>=Duration::from_secs(900)){self.scan_directories(ctx);}
+                if ui.add_enabled(self.config.approved&&self.directory_rx.is_none(),egui::Button::new(tr("Scan public directories","Пошук у публічних каталогах"))).clicked(){self.scan_directories(root,ctx,true);}
                 if self.directory_rx.is_some(){ui.spinner();}
                 if !self.directory_status.is_empty(){ui.small(&self.directory_status);}
-                ui.small(tr("Unreviewed hints only; no provider call or quota assumed.","Неперевірені підказки: без запитів до API та припущень про квоти."));
+                ui.small(tr("Saved hints are unreviewed, not live availability or permission. Scans continue while this panel is open, even with setup collapsed.","Збережені підказки не є дозволом або доказом доступності. Пошук триває, поки панель відкрита, навіть зі згорнутими налаштуваннями."));
                 egui::ScrollArea::vertical().id_salt("directory-hints").max_height(160.).show(ui,|ui|{
                     for endpoint in &self.directory_hints{
+                        if self.directory_identity.as_deref()!=Some(self.config.profile.as_str())||(!self.model_filter.is_empty()&&!endpoint.to_lowercase().contains(&self.model_filter.to_lowercase())){continue;}
                         ui.horizontal_wrapped(|ui|{
                             ui.label(endpoint);
                             if ui.add_enabled(editable,egui::Button::new(tr("Add to draft","Додати до чернетки"))).clicked(){

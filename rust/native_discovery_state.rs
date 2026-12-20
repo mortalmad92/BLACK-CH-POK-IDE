@@ -131,6 +131,65 @@ impl Record{
 fn root(path:&Path)->io::Result<PathBuf>{
     let p=fs::canonicalize(path)?;if !p.is_dir(){return Err(invalid());}Ok(p)
 }
+// Separate unreviewed discovery inventory. A stored hint is not a route,
+// a permission, verified model, quota or evidence of current availability.
+const HINT_BYTES:usize=4*1024*1024;
+const HINT_MARKER:&str="BC-DIRECTORY-HINTS-1\n";
+fn valid_hint(url:&str)->bool{
+    Endpoint::parse(url).is_ok_and(|e|!e.horde()&&e.url()==url)
+}
+fn encode_hints(rows:&BTreeSet<String>)->io::Result<Vec<u8>>{
+    let mut raw=HINT_MARKER.to_owned();
+    for url in rows{
+        if !valid_hint(url)||raw.len().checked_add(url.len()+18).is_none_or(|n|n>HINT_BYTES){return Err(invalid());}
+        raw.push_str(url);raw.push('\n');
+    }
+    let hash=checksum(raw.as_bytes());raw.push_str(&format!("{hash:016x}\n"));
+    if raw.len()>HINT_BYTES{return Err(invalid());}
+    Ok(raw.into_bytes())
+}
+fn decode_hints(raw:&[u8])->io::Result<BTreeSet<String>>{
+    if raw.len()>HINT_BYTES{return Err(invalid());}
+    let text=std::str::from_utf8(raw).map_err(|_|invalid())?;
+    let text=text.strip_suffix('\n').ok_or_else(invalid)?;
+    let (body,_)=text.rsplit_once('\n').ok_or_else(invalid)?;
+    let full=format!("{body}\n");
+    let mut rows=BTreeSet::new();
+    for url in full.strip_prefix(HINT_MARKER).ok_or_else(invalid)?.lines(){
+        if !valid_hint(url)||!rows.insert(url.to_owned()){return Err(invalid());}
+    }
+    if encode_hints(&rows)?!=raw{return Err(invalid());}
+    Ok(rows)
+}
+/// Read only committed display metadata, never change provider admission.
+pub fn directory_hints(profile:&Path)->io::Result<BTreeSet<String>>{
+    let path=root(profile)?.join("native-directory-hints.state");
+    if !plain_file(&path)?{return Ok(BTreeSet::new());}
+    let mut raw=Vec::new();
+    File::open(path)?.take((HINT_BYTES+1)as u64).read_to_end(&mut raw)?;
+    decode_hints(&raw)
+}
+/// Merge under a separate writer lease. Preserve previous evidence on
+/// malformed input, oversize storage, or an unexpected interrupted stage.
+pub fn merge_directory_hints(profile:&Path,hints:&[String])->io::Result<BTreeSet<String>>{
+    let p=root(profile)?;
+    let _lease=WriterLease::acquire_named(&p,"native-directory-hints.writer")?;
+    let path=p.join("native-directory-hints.state");
+    let stage=p.join("native-directory-hints.stage");
+    if plain_file(&stage)?{return Err(invalid());}
+    let mut rows=directory_hints(&p)?;
+    let before=rows.len();
+    for url in hints{if !valid_hint(url){return Err(invalid());}rows.insert(url.clone());}
+    if rows.len()==before{return Ok(rows);}
+    let raw=encode_hints(&rows)?;
+    let mut opts=OpenOptions::new();opts.write(true).create_new(true);
+    #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+    let mut file=opts.open(&stage)?;file.write_all(&raw)?;file.sync_all()?;drop(file);
+    publish_replace(&stage,&path)?;sync_directory(&p)?;
+    if directory_hints(&p)?!=rows{return Err(invalid());}
+    Ok(rows)
+}
+
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub enum WatchEvent{
     Probe(Event),
@@ -401,6 +460,27 @@ mod tests{
         assert_eq!(work.0.load(Ordering::SeqCst),3);
         assert!(!out[0].in_flight);
         assert_eq!(inspect(&p.0,&r[0].endpoint).unwrap(),out[0]);
+    }
+    #[test]
+    fn directory_hint_roles_restart_and_corrupt_storage_are_not_admission(){
+        let p=Temp::new();
+        let a="https://a.example.org/v1".to_owned();let b="https://b.example.org/api/v1".to_owned();
+        assert!(directory_hints(&p.0).unwrap().is_empty());
+        assert_eq!(merge_directory_hints(&p.0,&[a.clone(),a.clone()]).unwrap().len(),1);
+        assert_eq!(merge_directory_hints(&p.0,&[b.clone()]).unwrap(),BTreeSet::from([a.clone(),b.clone()]));
+        assert_eq!(directory_hints(&p.0).unwrap(),BTreeSet::from([a.clone(),b.clone()]));
+        let path=p.0.join("native-directory-hints.state");
+        let before=fs::read(&path).unwrap();
+        assert!(merge_directory_hints(&p.0,&["http://bad.example/v1".into()]).is_err());
+        assert_eq!(fs::read(&path).unwrap(),before);
+        assert!(crate::native_discovery::parse_manifest(format!("{a}\n{b}\n").as_bytes()).is_err());
+        assert!(historical_snapshot(&p.0,&Endpoint::parse(&a).unwrap()).unwrap().is_none());
+        let stage=p.0.join("native-directory-hints.stage");fs::write(&stage,b"interrupted").unwrap();
+        assert!(merge_directory_hints(&p.0,&[]).is_err());
+        assert_eq!(fs::read(&path).unwrap(),before);fs::remove_file(stage).unwrap();
+        let mut damaged=before;damaged[0]^=1;fs::write(&path,&damaged).unwrap();
+        assert!(directory_hints(&p.0).is_err());assert!(merge_directory_hints(&p.0,&[a]).is_err());
+        assert_eq!(fs::read(&path).unwrap(),damaged);
     }
     #[test]
     fn history_survives_reopen_and_due_time_does_not_restore_admission(){
