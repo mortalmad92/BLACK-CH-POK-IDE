@@ -57,6 +57,15 @@ pub fn local_project_advice(source:&str)->&'static str{
         "Existing Rust project interface: rust/context_policy.rs exposes RetentionMode, Retention, TaskFacts, select_retention and retention. Reuse reviewed behavior in integration; stand-alone metadata verification cannot link this crate. Preserve the actual Python behavior and normalized probe contract, not a separate test-only shim."
     }else{""}
 }
+/// Compact model-specific migration scaffold, not a claim of training or
+/// knowledge measured on the target GGUF. The original source stays intact.
+pub fn qwen14_migration_advice(repair:bool)->&'static str{
+    if repair{
+        "Qwen migration checklist: match the compiler error to its exact Rust expression; compare the relevant Python branch and types; choose the smallest unique original substring; preserve error paths, ownership and side effects; verify every old string against the unchanged draft. Return only the required JSON, without reasoning or Markdown."
+    }else{
+        "Qwen migration checklist: identify each public function, input/output type, mutation, error path and platform effect before translating. Map Python semantics to Rust deliberately, not line by line. Keep all branches and observable behavior; use existing approved interfaces only. Check negative/empty/boundary inputs and Unicode where relevant. Return only complete Rust source, not your analysis or Markdown."
+    }
+}
 // Fixed official upstream references. No model URL, private search term,
 // workspace file, log, key or generated source can enter the fetch callback.
 // Upstream main may describe newer Rust: pinned 1.85.1 rules still win.

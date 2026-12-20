@@ -1146,6 +1146,22 @@ fn adaptive_compare(args:&[std::ffi::OsString])->Result<(),String>{
         b.median_request_ms(),c.median_request_ms(),compare_profiles(&b,&c));
     Ok(())
 }
+fn migration_model_quality(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::native_local_model::Client;
+    use std::{sync::atomic::AtomicBool,time::Duration};
+    if args.len()!=4||args[3]!="--dedicated-synthetic-server"{
+        return Err("Usage: --migration-model-quality <loopback port> <exact model id> --dedicated-synthetic-server".into());
+    }
+    let port=args[1].to_str().and_then(|v|v.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?;
+    let model=args[2].to_str().ok_or("Invalid model id")?.to_owned();
+    let stop=AtomicBool::new(false);
+    let client=Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,Duration::from_secs(120),&stop)
+        .map_err(|e|format!("Local model unavailable: {e:?}"))?;
+    let quality=client.probe_migration_quality(&stop).map_err(|e|format!("Migration reasoning probe incomplete: {e:?}"))?;
+    println!("MIGRATION_MODEL_QUALITY\tpassed={}\ttotal={}\tcontext={}\tsynthetic_reasoning_only",quality.passed,quality.total,client.context_window());
+    if quality.passed!=quality.total{return Err("Migration reasoning smoke checks incomplete; no migration acceptance".into());}
+    Ok(())
+}
 fn adaptive_runtime(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::native_local_model::Client;
     use std::{sync::atomic::AtomicBool,time::Duration};
@@ -1310,6 +1326,7 @@ fn dispatch(args:&[std::ffi::OsString])->Result<(),String>{
     if args.first().is_some_and(|a|a=="--adaptive-layout"){return adaptive_layout(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-profile"||a=="--adaptive-profile-catalog"){return adaptive_profile(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-compare"){return adaptive_compare(&args);}
+    if args.first().is_some_and(|a|a=="--migration-model-quality"){return migration_model_quality(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-runtime"||a=="--adaptive-cache-probe"){return adaptive_runtime(&args);}
     if args.first().is_some_and(|a|a=="--migration-live-test"){return real_migration_trial(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"||a=="--public-local-repair"){return public_pass(&args);}
