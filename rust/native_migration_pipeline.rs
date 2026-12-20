@@ -336,6 +336,13 @@ pub fn run_repeated(store:&Store,model:&impl Model,compiler:&mut impl Compiler,a
     emit:impl FnMut(Event),round:impl FnMut(u64,&Report))->Result<Report,Error>{
     repeated_mode(store,&SourceSchedule::inventory(store.sources()),model,compiler,attempt,source,stop,emit,round,true)
 }
+/// One recoverable repair sweep; the continuous host owns pacing and
+/// original retry admission. No changes to durable inventory identities.
+pub fn run_ready_round_ordered(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
+    source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
+    emit:impl FnMut(Event))->Result<Report,Error>{
+    run_mode(store,schedule,model,compiler,attempt,source,stop,emit,true,false)
+}
 /// Do not regenerate held originals immediately after the producer sweep.
 /// Repairs use the same verified store and exact compiler receipts.
 pub fn run_ready_repeated(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
@@ -394,6 +401,21 @@ mod tests{
     fn sources()->Vec<Source>{vec![Source{path:"a.py".into(),blob:"a".repeat(40)}]}
     fn checker()->Checker{Checker{image:format!("sha256:{}","a".repeat(64)),calls:0}}
     fn read(_: &Source)->io::Result<String>{Ok("def f(): return 1".into())}
+    #[test]
+    fn continuous_round_reuses_originals_and_advances_failed_repair(){
+        let p=Temp::new();let src=sources();
+        let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let bad=Fixture{calls:Cell::new(0),fail:true};
+        let good=Fixture{calls:Cell::new(0),fail:false};
+        let mut compiler=checker();
+        stage_originals_ordered(&store,&schedule,&bad,Some(&mut compiler),read,&||false,&|_|{}).unwrap();
+        let first=run_ready_round_ordered(&store,&schedule,&bad,&mut compiler,1,read,||false,|_|{}).unwrap();
+        assert_eq!(first.failed,1);
+        let second=run_ready_round_ordered(&store,&schedule,&good,&mut compiler,2,read,||false,|_|{}).unwrap();
+        assert!(second.complete());
+        assert_eq!((bad.calls.get(),good.calls.get(),compiler.calls),(2,1,3));
+    }
     #[test]
     fn ordered_pipeline_preserves_durable_slots_and_restart_receipts(){
         let plan=crate::native_module_migration::Plan::shared().unwrap();

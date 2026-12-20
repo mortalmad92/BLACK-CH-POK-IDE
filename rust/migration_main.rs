@@ -610,6 +610,21 @@ impl MigrationLoad{
         !cancel.load(Ordering::Acquire)
     }
 }
+/// Export inert candidate evidence with the existing store and manifest
+/// verifier. A concurrent unfinished receipt is never counted as compiled.
+fn migration_snapshot(store:&blackchpok_point_edit::native_migration_drafts::Store,image:&str,kind:&str)->bool{
+    let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d|d.as_nanos()).unwrap_or(0);
+    let name=format!("{kind}-{}-{stamp}",std::process::id());
+    match store.export_compiled(image,&name){
+        Ok((path,n,invalid))=>{
+            println!("MIGRATION_HANDOFF_HELD\tinvalid_evidence={invalid}");
+            println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display());
+            true
+        },
+        Err(e)=>{eprintln!("Local handoff incomplete: {e}");false}
+    }
+}
 fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
         native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
@@ -752,8 +767,33 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let _awake=repeated.then(Awake::start);
     #[cfg(not(windows))]
     if repeated{println!("MIGRATION_POWER\tidle_sleep_inhibited=unknown");}
+    let snapshot_slots=std::sync::Mutex::new(std::collections::BTreeSet::<usize>::new());
     let result=std::thread::scope(|scope|->Result<pipeline::Report,String>{
         let _done=Done(&done);
+        if let (true,Some(image))=(repeated,image.as_ref()){
+            let store=&store;let done=&done;let cancel=&cancel;
+            let profile=&profile;let slots=&snapshot_slots;
+            scope.spawn(move||{
+                use std::time::Instant;
+                let mut last_count=None;let mut last_export=None;
+                let extra=(store.sources().len() as u64).saturating_mul(4*1024*1024+65536)
+                    .saturating_add(64*1024*1024);
+                while !done.load(Ordering::Acquire)&&!cancel.load(Ordering::Acquire){
+                    let n=slots.lock().unwrap_or_else(|e|e.into_inner()).len();
+                    if last_count!=Some(n)&&last_export.is_none_or(|t:Instant|t.elapsed()>=Duration::from_secs(300)){
+                        if blackchpok_point_edit::native_resources::storage_below_reserve(
+                            blackchpok_point_edit::native_resources::profile_storage(profile),reserve.saturating_add(extra))!=Some(true){
+                            if migration_snapshot(store,image,"live"){last_count=Some(n);}
+                        }else{println!("MIGRATION_HANDOFF_DEFERRED\tstorage_reserve");}
+                        last_export=Some(Instant::now());
+                    }
+                    for _ in 0..10{
+                        if done.load(Ordering::Acquire)||cancel.load(Ordering::Acquire){return;}
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            });
+        }
         scope.spawn(||{
             while !done.load(Ordering::Acquire){
                 if stopping(){cancel.store(true,Ordering::Release);break;}
@@ -817,19 +857,45 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             String::from_utf8(git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?)
                 .map_err(std::io::Error::other);
         let stop=||cancel.load(Ordering::Acquire)||stopping();
-        let emit=|e:pipeline::Event|println!("PIPELINE\t{:?}\t{}/{}\t{}",e.phase,e.index,e.total,e.path);
+        let emit=|e:pipeline::Event|{
+            if e.phase==pipeline::Phase::MetadataReady{
+                snapshot_slots.lock().unwrap_or_else(|err|err.into_inner()).insert(e.index);
+            }
+            println!("PIPELINE\t{:?}\t{}/{}\t{}",e.phase,e.index,e.total,e.path);
+        };
         let result=if repeated{
             let mut isolated=image.as_ref().map(|id|Recovering{compiler:None,profile:&profile,image:id.clone(),cancel:&cancel,reserve,load:&load});
-            let staged=pipeline::stage_originals_ordered(&store,&schedule,&local,isolated.as_mut(),&read,&stop,&emit)
-                .map_err(|e|format!("Generation stage stopped: {e:?}; evidence retained"))?;
-            println!("MIGRATION_STAGE\tgenerated={}\tqueued={}\theld={}\tcompiler_error={:?}",staged.generated,staged.queued,staged.held,staged.compiler_error);
-            if staged.stopped||stop(){return Err("Stopped; durable originals retained".into());}
-            if let Some(e)=staged.compiler_error{
-                return Err(format!("Compiler requires review: {e:?}; completed drafts retained"));
+            let mut next=attempt;
+            let mut idle=30u64;
+            let mut previous_ready=0usize;
+            loop{
+                let staged=pipeline::stage_originals_ordered(&store,&schedule,&local,isolated.as_mut(),&read,&stop,&emit)
+                    .map_err(|e|format!("Generation stage stopped: {e:?}; evidence retained"))?;
+                println!("MIGRATION_STAGE\tgenerated={}\tqueued={}\theld={}\tcompiler_error={:?}",staged.generated,staged.queued,staged.held,staged.compiler_error);
+                if staged.stopped||stop(){return Err("Stopped; durable originals retained".into());}
+                if let Some(e)=staged.compiler_error{
+                    return Err(format!("Compiler requires review: {e:?}; completed drafts retained"));
+                }
+                let compiler=isolated.as_mut().ok_or("Compiler approval missing; durable originals retained")?;
+                let report=pipeline::run_ready_round_ordered(&store,&schedule,&local,compiler,next,&read,&stop,&emit)
+                    .map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))?;
+                println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",report.metadata_ready,report.held,report.failed);
+                if report.complete()||report.stopped||stop(){break Ok(report);}
+                next=next.checked_add(1).ok_or("Repair attempt identity exhausted")?;
+                // Failed/held work remains inspectable. Retry only through
+                // existing evidence gates, never erase or replay uncertainty.
+                if staged.generated>0||report.metadata_ready>previous_ready{idle=30;}
+                previous_ready=report.metadata_ready;
+                if report.failed==0{
+                    println!("MIGRATION_RETRY_WAIT\tseconds={idle}");
+                    let until=std::time::Instant::now()+Duration::from_secs(idle);
+                    while std::time::Instant::now()<until{
+                        if stop(){return Err("Stopped; durable originals retained".into());}
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    idle=(idle*2).min(300);
+                }
             }
-            let mut isolated=isolated.ok_or("Compiler approval missing; durable originals retained")?;
-            pipeline::run_ready_repeated_ordered(&store,&schedule,&local,&mut isolated,attempt,read,stop,emit,
-                |n,r|println!("PIPELINE_ROUND\tattempt={n}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",r.metadata_ready,r.held,r.failed))
         }else{
             let mut isolated=Isolated{compiler:compiler.take().ok_or("Compiler unavailable")?,cancel:&cancel};
             pipeline::run_ordered(&store,&schedule,&local,&mut isolated,attempt,read,stop,emit)
@@ -839,16 +905,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     // Always try to produce a local handoff at continuous-mode exit, even
     // after cancellation or a failed adapter. No uploads or source changes.
     if let (true,Some(image))=(repeated,image.as_ref()){
-        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .map(|d|d.as_nanos()).unwrap_or(0);
-        let name=format!("{}-{stamp}",std::process::id());
-        match store.export_compiled(image,&name){
-            Ok((path,n,invalid))=>{
-                println!("MIGRATION_HANDOFF_HELD\tinvalid_evidence={invalid}");
-                println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display());
-            },
-            Err(e)=>eprintln!("Local handoff incomplete: {e}"),
-        }
+        migration_snapshot(&store,image,"exit");
     }
     let result=result?;
     println!("PIPELINE_SUMMARY\tinventory={}\tvisited={}\tnew={}\tmetadata_ready={}\trepaired={}\theld={}\tfailed={}\taccepted=0",
