@@ -220,18 +220,6 @@ fn quality_answer(reply:&Json,model:&str,max:u32,expected:&str)->Result<bool,Err
 }
 /// Separate Python-to-Rust reasoning smoke suite. The adaptive profile
 /// benchmark's three existing cases and acceptance rule stay unchanged.
-const MIGRATION_QUALITY_CASES:[(&str,&str);10]=[
-    ("Python -7 // 3 and -7 % 3. Choose A=(-2,-1), B=(-3,2), C=(-3,-1). Return one letter only.","B"),
-    ("Python len('é') and Rust \"é\".len() in UTF-8: A=(1,2), B=(2,2), C=(1,1). Return one letter only.","A"),
-    ("Python d={'b':1,'a':2}; d['b']=3; list(d). Choose A=['a','b'], B=['b','a']. Return one letter only.","B"),
-    ("Python None must be distinct from zero. Choose A=Option<i64>, B=i64 with zero sentinel. Return one letter only.","A"),
-    ("Rust let s=String::from(\"x\"); let t=s; then use s. Choose A=valid, B=use after move. Return one letter only.","B"),
-    ("Python finally must run on early error. Choose A=discard cleanup on Err, B=RAII or explicit cleanup preserving error. Return one letter only.","B"),
-    ("Python list append mutates an aliased list. Choose A=always clone and mutate clone, B=preserve observable shared mutation. Return one letter only.","B"),
-    ("Python arbitrary precision int port: choose A=unchecked i32 for all values, B=verified range or approved arbitrary precision. Return one letter only.","B"),
-    ("Python FileExistsError on no-replace publication: A=overwrite destination, B=retain destination and return collision error. Return one letter only.","B"),
-    ("A Rust candidate compiles but returns a constant instead of the original algorithm. A=accepted equivalent, B=not proven equivalent. Return one letter only.","B"),
-];
 fn qwen14_instruct_q4(model:&str)->bool{
     // Match the advertised basename only. Do not confuse Coder or another
     // quantization with the owner's reported model; aliases remain generic.
@@ -459,8 +447,20 @@ impl Client{
     }
     /// Explicit synthetic-only migration knowledge assessment; no candidate
     /// execution, model weight modification or automatic model admission.
-    pub fn probe_migration_quality(&self,stop:&AtomicBool)->Result<QualityProbe,Error>{
-        self.probe_quality_cases(&MIGRATION_QUALITY_CASES,stop)
+    pub fn probe_migration_quality(&self,stop:&AtomicBool)->Result<crate::native_migration_knowledge::KnowledgeScore,Error>{
+        use crate::native_migration_knowledge::{quality_prompt,score_quality,QUALITY_SYSTEM};
+        if !self.probe_slot_idle(stop)?{return Err(Error::InvalidConfig);}
+        let ids=self.prepare(QUALITY_SYSTEM,&quality_prompt(),stop)?;
+        let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
+        let max=bounded_output_tokens(self.window,used,128,None).map_err(|_|Error::ContextFull)?;
+        if max!=128{return Err(Error::ContextFull);}
+        let prompt=ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        let body=format!(r#"{{"prompt":[{prompt}],"n_predict":{max},"stream":false,"cache_prompt":false,"id_slot":0,"temperature":0.0,"seed":42}}"#);
+        let reply=json(&self.request("/completion",Some(&body),stop)?)?;
+        let answer=text(&reply,"content")?;
+        if !quality_answer(&reply,&self.model,max,answer.trim())?{return Err(Error::Truncated);}
+        if !self.probe_slot_idle(stop)?{return Err(Error::InvalidConfig);}
+        score_quality(answer).ok_or(Error::InvalidResponse)
     }
     fn probe_quality_cases(&self,cases:&[(&str,&str)],stop:&AtomicBool)->Result<QualityProbe,Error>{
         let mut passed=0;
@@ -771,7 +771,7 @@ mod tests{
         assert_eq!(constrained.field("grammar").and_then(Json::text),Some(POINT_EDIT_GRAMMAR));
         assert_eq!(constrained.field("n_predict").and_then(number),Some(100));
         assert_eq!(constrained.field("cache_prompt"),Some(&Json::Bool(false)));
-        assert_eq!(MIGRATION_QUALITY_CASES.len(),10);
+        assert_eq!(crate::native_migration_knowledge::MIGRATION_QUALITY_CASES.len(),10);
         assert_eq!(QUALITY_CASES.len(),3);
     }
     #[test]

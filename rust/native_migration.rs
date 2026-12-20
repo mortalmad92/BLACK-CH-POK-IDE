@@ -410,18 +410,22 @@ pub fn synthetic_probe_payload(model:&str)->Result<String,Error>{
 /// fast health probe. This payload cannot carry any workspace content.
 pub fn knowledge_probe_payload(model:&str)->Result<String,Error>{
     if !model_id(model){return Err(Error::InvalidRoute);}
-    use crate::{native_local_model::quote,native_migration_knowledge::{cloud_advice,EXERCISE}};
-    let reference=crate::native_migration_knowledge::online_reference("",&["E0308".into()]);
-    let user=format!("{EXERCISE}{reference}");
-    Ok(format!(r#"{{"model":"{model}","messages":[{{"role":"system","content":{}}},{{"role":"user","content":{}}}],"max_tokens":128,"stream":false}}"#,quote(&cloud_advice()),quote(&user)))
+    use crate::{native_local_model::quote,native_migration_knowledge::{quality_prompt,QUALITY_SYSTEM}};
+    Ok(format!(r#"{{"model":"{model}","messages":[{{"role":"system","content":{}}},{{"role":"user","content":{}}}],"max_tokens":128,"stream":false}}"#,quote(QUALITY_SYSTEM),quote(&quality_prompt())))
+}
+pub fn score_knowledge_reply(raw:&[u8],model:&str)->Result<crate::native_migration_knowledge::KnowledgeScore,Error>{
+    crate::native_migration_knowledge::score_quality(&verified_reply_text(raw,model)?).ok_or(Error::InvalidResponse)
 }
 pub fn verify_knowledge_reply(raw:&[u8],model:&str)->Result<(),Error>{
-    verify_exact_reply(raw,model,crate::native_migration_knowledge::EXPECTED)
+    if score_knowledge_reply(raw,model)?.all_passed(){Ok(())}else{Err(Error::InvalidResponse)}
 }
 pub fn verify_synthetic_reply(raw:&[u8],model:&str)->Result<(),Error>{
     verify_exact_reply(raw,model,"CHPOK_OK")
 }
 fn verify_exact_reply(raw:&[u8],model:&str,expected:&str)->Result<(),Error>{
+    if verified_reply_text(raw,model)?.trim()==expected{Ok(())}else{Err(Error::InvalidResponse)}
+}
+fn verified_reply_text(raw:&[u8],model:&str)->Result<String,Error>{
     if !model_id(model){return Err(Error::InvalidRoute);}
     let doc=decode_json(raw)?;
     let choices=doc.field("choices").and_then(Json::rows).ok_or(Error::InvalidResponse)?;
@@ -430,11 +434,10 @@ fn verify_exact_reply(raw:&[u8],model:&str,expected:&str)->Result<(),Error>{
     let no_calls=matches!(m.field("tool_calls"),None|Some(Json::Null))
         ||m.field("tool_calls").and_then(Json::rows).is_some_and(|v|v.is_empty());
     if c.field("finish_reason").and_then(Json::text)!=Some("stop")||!no_calls
-        ||!matches!(m.field("function_call"),None|Some(Json::Null))
-        ||m.field("content").and_then(Json::text).map(str::trim)!=Some(expected){
+        ||!matches!(m.field("function_call"),None|Some(Json::Null)){
         return Err(Error::InvalidResponse);
     }
-    Ok(())
+    m.field("content").and_then(Json::text).map(str::to_owned).ok_or(Error::InvalidResponse)
 }
 
 #[cfg(test)]

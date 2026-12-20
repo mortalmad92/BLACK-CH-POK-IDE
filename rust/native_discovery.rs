@@ -5,7 +5,7 @@
 //! endpoint for the remainder of this audit, not other providers.
 #![forbid(unsafe_code)]
 use crate::native_migration::{Endpoint,CatalogRule,Pool,ModelKey,Lane,Admission,
-    catalog_models,synthetic_probe_payload,verify_synthetic_reply,knowledge_probe_payload,verify_knowledge_reply};
+    catalog_models,synthetic_probe_payload,verify_synthetic_reply,knowledge_probe_payload,score_knowledge_reply};
 use std::{collections::{BTreeSet,VecDeque},sync::{Mutex,Condvar},thread,time::{Instant,Duration}};
 
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -48,6 +48,7 @@ pub enum Event {
     Catalog{endpoint:String,models:usize},
     Started{endpoint:String,model:String},
     Verified{endpoint:String,model:String,latency_ms:u64},
+    KnowledgeScore{endpoint:String,model:String,passed:usize,total:usize,latency_ms:u64},
     Failed{endpoint:String,model:Option<String>,reason:Failure},
     Held{endpoint:String,model:String},
     PublicSaved{endpoint:String,model:String},
@@ -204,8 +205,13 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
             let payload=match kind{ProbeKind::Health=>synthetic_probe_payload(&key.model),ProbeKind::Knowledge=>knowledge_probe_payload(&key.model)};
             let result=payload.map_err(|_|Failure::Rejected)
                 .and_then(|body|transport.probe(&route.endpoint,&body))
-                .and_then(|raw|match kind{ProbeKind::Health=>verify_synthetic_reply(&raw,&key.model),
-                    ProbeKind::Knowledge=>verify_knowledge_reply(&raw,&key.model)}.map_err(|_|Failure::Rejected));
+                .and_then(|raw|match kind{
+                    ProbeKind::Health=>verify_synthetic_reply(&raw,&key.model),
+                    ProbeKind::Knowledge=>score_knowledge_reply(&raw,&key.model).and_then(|score|{
+                        emit(Event::KnowledgeScore{endpoint:endpoint.clone(),model:key.model.clone(),passed:score.passed,total:score.total,latency_ms:millis(began)});
+                        if score.all_passed(){Ok(())}else{Err(crate::native_migration::Error::InvalidResponse)}
+                    }),
+                }.map_err(|_|Failure::Rejected));
             let elapsed=millis(began);
             let mut s=state.lock().map_err(|_|AuditError::Worker)?;
             // A simultaneous late success is still a real response, but it
@@ -371,9 +377,9 @@ mod tests{
         impl Transport for KnowledgeFixture{
             fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(br#"{"data":[{"id":"good"},{"id":"marker"}]}"#.to_vec())}
             fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
-                assert!(body.contains("python-rust-v1")&&body.contains("Synthetic exercise"));
+                assert!(body.contains("migration-reasoning-v2")&&body.contains("Synthetic exercise"));
                 let model=body.split('"').nth(3).unwrap();
-                let answer=if model=="good"{"BC_RUST_B"}else{"CHPOK_OK"};
+                let answer=if model=="good"{"BABABBBBBB"}else{"CHPOK_OK"};
                 Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":"{answer}"}}}}]}}"#).into_bytes())
             }
         }

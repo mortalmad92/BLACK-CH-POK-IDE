@@ -152,16 +152,58 @@ pub fn handbook()->String{
     for c in CARDS{out.push_str(c.id);out.push_str(": ");out.push_str(c.text);out.push('\n');}
     out
 }
-/// A real synthetic reasoning exercise, not a health marker or proof of
-/// translation ability. No caller-supplied source, logs, memory or keys.
-pub const EXERCISE:&str="Synthetic exercise: for Python -7 // 3 and -7 % 3, which result is equivalent? A: (-2,-1), B: (-3,2), C: (-3,-1). Python floors the quotient; remainder follows the divisor. Return exactly BC_RUST_B if B is correct, BC_RUST_A if A, or BC_RUST_C if C. No explanation.";
-pub const EXPECTED:&str="BC_RUST_B";
+/// Versioned shared baseline, independent of model names and parameter
+/// counts. No answer key, live references or private data in the prompt.
+pub const QUALITY_VERSION:&str="migration-reasoning-v2";
+pub const QUALITY_SYSTEM:&str="Answer the numbered synthetic questions independently. Follow the exact response format. No explanations or tools.";
+pub const MIGRATION_QUALITY_CASES:[(&str,&str);10]=[
+    ("Python -7 // 3 and -7 % 3. Choose A=(-2,-1), B=(-3,2), C=(-3,-1). Return one letter only.","B"),
+    ("Python len('é') and Rust \"é\".len() in UTF-8: A=(1,2), B=(2,2), C=(1,1). Return one letter only.","A"),
+    ("Python d={'b':1,'a':2}; d['b']=3; list(d). Choose A=['a','b'], B=['b','a']. Return one letter only.","B"),
+    ("Python None must be distinct from zero. Choose A=Option<i64>, B=i64 with zero sentinel. Return one letter only.","A"),
+    ("Rust let s=String::from(\"x\"); let t=s; then use s. Choose A=valid, B=use after move. Return one letter only.","B"),
+    ("Python finally must run on early error. Choose A=discard cleanup on Err, B=RAII or explicit cleanup preserving error. Return one letter only.","B"),
+    ("Python list append mutates an aliased list. Choose A=always clone and mutate clone, B=preserve observable shared mutation. Return one letter only.","B"),
+    ("Python arbitrary precision int port: choose A=unchecked i32 for all values, B=verified range or approved arbitrary precision. Return one letter only.","B"),
+    ("Python FileExistsError on no-replace publication: A=overwrite destination, B=retain destination and return collision error. Return one letter only.","B"),
+    ("A Rust candidate compiles but returns a constant instead of the original algorithm. A=accepted equivalent, B=not proven equivalent. Return one letter only.","B"),
+];
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct KnowledgeScore{pub passed:usize,pub total:usize}
+impl KnowledgeScore{
+    pub fn all_passed(self)->bool{self.total==MIGRATION_QUALITY_CASES.len()&&self.passed==self.total}
+}
+pub fn quality_prompt()->String{
+    use std::fmt::Write;
+    let mut out=format!("Synthetic exercise {QUALITY_VERSION}: answer all {} numbered questions. Return exactly {} uppercase letters A, B or C in question order, without spaces, punctuation or explanations. Individual questions say one letter; concatenate those letters into one answer.\n",MIGRATION_QUALITY_CASES.len(),MIGRATION_QUALITY_CASES.len());
+    for (i,(question,_)) in MIGRATION_QUALITY_CASES.iter().enumerate(){let _=writeln!(out,"{}. {}",i+1,question);}
+    out
+}
+pub fn score_quality(reply:&str)->Option<KnowledgeScore>{
+    let answer=reply.trim().as_bytes();
+    if answer.len()!=MIGRATION_QUALITY_CASES.len()||!answer.iter().all(|b|matches!(b,b'A'|b'B'|b'C')){return None;}
+    let passed=answer.iter().zip(MIGRATION_QUALITY_CASES.iter()).filter(|(a,(_,expected))|**a==expected.as_bytes()[0]).count();
+    Some(KnowledgeScore{passed,total:MIGRATION_QUALITY_CASES.len()})
+}
 pub fn cloud_advice()->String{
     format!("Migration knowledge {VERSION}\n{CORE}\n{}",CARDS.iter().find(|c|c.id=="numeric").unwrap().text)
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn shared_knowledge_suite_scores_partial_and_refuses_invalid_format(){
+        let correct=MIGRATION_QUALITY_CASES.iter().map(|(_,a)|*a).collect::<Vec<_>>().join("");
+        assert!(score_quality(&correct).unwrap().all_passed());
+        let partial=format!("C{}",&correct[1..]);
+        assert_eq!(score_quality(&partial),Some(KnowledgeScore{passed:9,total:10}));
+        assert_eq!(score_quality("CCCCCCCCCC").unwrap().passed,0);
+        for bad in ["CHPOK_OK","BC_RUST_B","AB","BBBBBBBBBBB","B A B A B B B B B B","bbbbbbbbbb"]{assert!(score_quality(bad).is_none());}
+        let prompt=quality_prompt();
+        assert!(prompt.contains(QUALITY_VERSION)&&prompt.contains("10."));
+        assert!(!prompt.contains(&correct)&&!prompt.contains("private-marker-123"));
+    }
     #[test]
     fn compiler_codes_prioritize_relevant_cards_and_never_copy_source(){
         let s="private-marker-123\nimport json\nx = -7 // 3";

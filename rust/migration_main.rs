@@ -143,6 +143,7 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
             Event::Catalog{endpoint,models}=>println!("CATALOG\t{endpoint}\t{models}"),
             Event::Started{endpoint,model}=>println!("PROBE\t{endpoint}\t{model}"),
             Event::Verified{endpoint,model,latency_ms}=>println!("VERIFIED_SYNTHETIC\t{endpoint}\t{model}\t{latency_ms}ms"),
+            Event::KnowledgeScore{endpoint,model,passed,total,latency_ms}=>println!("KNOWLEDGE_SCORE\t{endpoint}\t{model}\t{passed}/{total}\t{latency_ms}ms"),
             Event::Failed{endpoint,model,reason}=>println!("FAILED\t{endpoint}\t{}\t{reason:?}",model.as_deref().unwrap_or("-")),
             Event::Held{endpoint,model}=>println!("HELD\t{endpoint}\t{model}"),
             Event::PublicSaved{endpoint,model}=>println!("PUBLIC_DRAFT\t{endpoint}\t{model}"),
@@ -175,7 +176,7 @@ fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
     let stop_path=profile.join("STOP-DISCOVERY");
     let stop=||match std::fs::symlink_metadata(&stop_path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,_=>true};
     let kind=if knowledge{native_discovery::ProbeKind::Knowledge}else{native_discovery::ProbeKind::Health};
-    if knowledge{println!("KNOWLEDGE_VERSION\t{}",blackchpok_point_edit::native_migration_knowledge::VERSION);}
+    if knowledge{println!("KNOWLEDGE_VERSION\t{}",blackchpok_point_edit::native_migration_knowledge::QUALITY_VERSION);}
     let histories=native_discovery_state::watch_kind(&profile,&routes,refresh,once,&Curl(curl),|e|{
         match e{
             WatchEvent::Probe(event)=>println!("{}\t{event:?}",if knowledge{"KNOWLEDGE"}else{"DISCOVERY"}),
@@ -1292,9 +1293,11 @@ fn run()->Result<(),String>{
         println!("KNOWLEDGE_OFFLINE\ttrusted curl unavailable; static knowledge retained");
         return dispatch(&args);
     };
-    // Cloud one-shot exercise/public pass primes the shared public context
-    // before dispatch; continuous local inference starts immediately.
-    if args[0]=="--knowledge-once"||args[0]=="--public-pass"{
+    // Baseline knowledge assessment never receives coached online hints.
+    if args[0]=="--knowledge-once"{return dispatch(&args);}
+    // Cloud public pass primes public context before dispatch; continuous
+    // local inference starts immediately.
+    if args[0]=="--public-pass"{
         refresh_knowledge(&curl,&||false);
         return dispatch(&args);
     }
