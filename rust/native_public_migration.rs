@@ -192,7 +192,7 @@ fn point_jobs(fragments:&[Fragment])->Vec<PointJob>{
     jobs
 }
 #[derive(Default,Debug,PartialEq,Eq)]
-pub struct AssemblySummary{pub compiled:usize,pub failed:usize,pub held:usize,pub incomplete:usize,pub reused:usize}
+pub struct AssemblySummary{pub compiled:usize,pub failed:usize,pub held:usize,pub incomplete:usize,pub reused:usize,pub repaired:usize,pub repair_failed:usize,pub repair_held:usize}
 #[derive(Clone)]
 struct PointAlternative{key:String,code:String}
 impl Work{
@@ -338,8 +338,16 @@ impl Work{
     /// Each sweep checks at most one previously unchecked combination per
     /// source to keep local work responsive. No total attempt ceiling.
     pub fn compile_point_assemblies(&self,compiler:&mut impl crate::native_migration_pipeline::Compiler,
+        stop:impl Fn()->bool,emit:impl FnMut(&str,crate::native_migration_compiler::State))->io::Result<AssemblySummary>{
+        self.assemble_and_repair_round(compiler,None,stop,emit)
+    }
+    /// One new assembly compile and at most one local repair per source
+    /// per durable sweep. No fixed total attempt ceiling.
+    pub fn assemble_and_repair_round(&self,compiler:&mut impl crate::native_migration_pipeline::Compiler,
+        repair:Option<(&dyn crate::native_migration_pipeline::Model,u64)>,
         stop:impl Fn()->bool,mut emit:impl FnMut(&str,crate::native_migration_compiler::State))->io::Result<AssemblySummary>{
         use crate::native_migration_compiler::{Receipt,State,Error};
+        if repair.is_some_and(|(_,n)|n==0){return Err(invalid());}
         let _lease=crate::native_queue::WriterLease::acquire_named(&self.root,"native-point-assembly.writer")?;
         let image=compiler.image().to_owned();
         let image_id=image.strip_prefix("sha256:").filter(|s|hex(s,64)).ok_or_else(invalid)?;
@@ -352,6 +360,7 @@ impl Work{
                 out.incomplete+=1;continue;
             };
             let mut indices=vec![0usize;groups.len()];
+            let mut failed:Option<(String,String,Receipt,String)>=None;
             loop{
                 if stop(){return Ok(out);}
                 let mut code=String::new();
@@ -374,8 +383,16 @@ impl Work{
                     }else{write_new(path,expected)?;}
                 }
                 if plain_file(&checked)?{
-                    Receipt::decode(&read(&checked,65536)?,&code,&image).map_err(|_|invalid())?;
+                    let receipt=Receipt::decode(&read(&checked,65536)?,&code,&image).map_err(|_|invalid())?;
                     out.reused+=1;
+                    if let Some((_,round))=repair{
+                        if receipt.state==State::Failed{
+                            let rank=sha256(format!("{round}\n{key}").as_bytes());
+                            if failed.as_ref().is_none_or(|(_,_,_,old)|rank.as_str()<old.as_str()){
+                                failed=Some((key,code,receipt,rank));
+                            }
+                        }
+                    }
                 }else{
                     match compiler.check(&code){
                         Ok(r) if r.state!=State::Blocked=>{
@@ -383,7 +400,9 @@ impl Work{
                             Receipt::decode(raw.as_bytes(),&code,&image).map_err(|_|invalid())?;
                             write_new(&checked,raw.as_bytes())?;
                             match r.state{State::Compiled=>out.compiled+=1,State::Failed=>out.failed+=1,_=>()}
-                            emit(&f.path,r.state);break;
+                            emit(&f.path,r.state);
+                            if repair.is_some()&&r.state==State::Failed{failed=Some((key,code,r,String::new()));}
+                            break;
                         },
                         Ok(_)|Err(Error::Policy|Error::CandidateIncomplete)=>{out.held+=1;emit(&f.path,State::Blocked);break;},
                         Err(e)=>return Err(io::Error::other(format!("Point assembly compiler stopped: {e:?}"))),
@@ -398,8 +417,92 @@ impl Work{
                 }
                 if carry{break;}
             }
+            if let (Some((model,round)),Some((key,code,receipt,_)))=(repair,failed){
+                if stop(){break;}
+                match self.repair_assembly_round(&key,f,&code,&receipt,compiler,model,round,&stop){
+                    Ok(State::Compiled)=>out.repaired+=1,
+                    Ok(State::Failed)=>out.repair_failed+=1,
+                    Ok(State::Blocked)=>out.repair_held+=1,
+                    Err(e) if e.kind()==io::ErrorKind::InvalidData=>out.repair_held+=1,
+                    Err(e)=>return Err(e),
+                }
+            }
         }
         Ok(out)
+    }
+    /// Keep all proposals inert and exact-base/image/round-bound. A new
+    /// round changes the strategy; identical bytes reuse the same receipt.
+    fn repair_assembly_round(&self,base:&str,f:&Fragment,original:&str,receipt:&crate::native_migration_compiler::Receipt,
+        compiler:&mut impl crate::native_migration_pipeline::Compiler,model:&dyn crate::native_migration_pipeline::Model,
+        round:u64,stop:&impl Fn()->bool)->io::Result<crate::native_migration_compiler::State>{
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        use crate::native_migration_point::RepairStrategy;
+        use crate::native_local_model::Error as ModelError;
+        let image=compiler.image().to_owned();
+        let image_id=image.strip_prefix("sha256:").filter(|s|hex(s,64)).ok_or_else(invalid)?;
+        if receipt.state!=State::Failed||Receipt::decode(receipt.encode().as_bytes(),original,&image).is_err(){return Err(invalid());}
+        let prefix=format!("assembly-{base}-{image_id}");
+        let winner=self.root.join(format!("{prefix}.repair-compiled"));
+        let check_candidate=|digest:&str|->io::Result<(String,Receipt)>{
+            if !hex(digest,64){return Err(invalid());}
+            let code=String::from_utf8(read(&self.root.join(format!("{prefix}-repair-{digest}.rs")),65536)?).map_err(|_|invalid())?;
+            if sha256(code.as_bytes())!=digest||code.trim().is_empty()||code.contains('\0'){return Err(invalid());}
+            let checked=Receipt::decode(&read(&self.root.join(format!("{prefix}-repair-{digest}.checked")),65536)?,&code,&image).map_err(|_|invalid())?;
+            Ok((code,checked))
+        };
+        if plain_file(&winner)?{
+            let digest=String::from_utf8(read(&winner,64)?).map_err(|_|invalid())?;
+            if check_candidate(&digest)?.1.state!=State::Compiled{return Err(invalid());}
+            return Ok(State::Compiled);
+        }
+        if stop(){return Ok(State::Blocked);}
+        let strategy=RepairStrategy::for_attempt(round);
+        let identity=format!("BC-ASSEMBLY-REPAIR-1\n{base}\n{}\n{}\n{image}\n{round}\n{}\n{strategy:?}\n",f.blob,f.digest,receipt.sha256);
+        let request=self.root.join(format!("{prefix}-round-{round}.repair-evidence"));
+        let digest=if plain_file(&request)?{
+            let record=String::from_utf8(read(&request,8192)?).map_err(|_|invalid())?;
+            let digest=record.strip_prefix(&identity).ok_or_else(invalid)?;
+            if !hex(digest,64){return Err(invalid());}
+            digest.to_owned()
+        }else{
+            let c=match model.repair_with_strategy(&f.text,original,receipt,strategy){
+                Ok(c)=>c,
+                Err(ModelError::Unavailable|ModelError::WrongModel|ModelError::InvalidConfig|ModelError::Cancelled)=>return Ok(State::Blocked),
+                Err(_)=>return Ok(State::Blocked),
+            };
+            if c.text.trim().is_empty()||c.text.contains('\0')||c.text.len()>65536||
+                c.prompt_tokens==0||c.generated_tokens==0||c.generated_tokens>c.output_budget{return Ok(State::Blocked);}
+            let digest=sha256(c.text.as_bytes());
+            if digest==receipt.sha256{
+                write_new(&request,format!("{identity}{digest}").as_bytes())?;
+                return Ok(State::Failed);
+            }
+            let path=self.root.join(format!("{prefix}-repair-{digest}.rs"));
+            if plain_file(&path)?{
+                if read(&path,65536)?!=c.text.as_bytes(){return Err(invalid());}
+            }else{write_new(&path,c.text.as_bytes())?;}
+            write_new(&request,format!("{identity}{digest}").as_bytes())?;
+            digest
+        };
+        if digest==receipt.sha256{return Ok(State::Failed);}
+        let path=self.root.join(format!("{prefix}-repair-{digest}.rs"));
+        let code=String::from_utf8(read(&path,65536)?).map_err(|_|invalid())?;
+        if sha256(code.as_bytes())!=digest||code.trim().is_empty()||code.contains('\0'){return Err(invalid());}
+        if stop(){return Ok(State::Blocked);}
+        let checked=self.root.join(format!("{prefix}-repair-{digest}.checked"));
+        let result=if plain_file(&checked)?{check_candidate(&digest)?.1}else{
+            match compiler.check(&code){
+                Ok(r) if r.state!=State::Blocked=>{
+                    let encoded=r.encode();
+                    Receipt::decode(encoded.as_bytes(),&code,&image).map_err(|_|invalid())?;
+                    write_new(&checked,encoded.as_bytes())?;r
+                },
+                Ok(_)|Err(Error::Policy|Error::CandidateIncomplete)=>return Ok(State::Blocked),
+                Err(e)=>return Err(io::Error::other(format!("Assembly repair compiler stopped: {e:?}"))),
+            }
+        };
+        if result.state==State::Compiled{write_new(&winner,digest.as_bytes())?;}
+        Ok(result.state)
     }
     /// Compile exact saved alternatives, not unverified text or arbitrary
     /// paths. Every receipt stays distinct from local drafts. The caller
@@ -510,7 +613,8 @@ impl Work{
                 // Local inference has no external side effect. A torn file
                 // remains fenced; no retry of any uncertain cloud request.
                 if plain_file(&checked)?{return Err(invalid());}
-                let c=match model.repair(&f.text,&draft,&previous){
+                let strategy=crate::native_migration_point::RepairStrategy::for_attempt(attempt);
+                let c=match model.repair_with_strategy(&f.text,&draft,&previous,strategy){
                     Ok(c)=>c,
                     Err(ModelError::Unavailable|ModelError::WrongModel|ModelError::InvalidConfig|ModelError::Cancelled)=>
                         return Err(io::Error::other("Local repair stopped; previous evidence retained")),
@@ -833,6 +937,34 @@ mod tests{
         assert_eq!((out.failed,out.compiled,out.held),(1,0,0));
         assert_eq!(work.compile_point_assemblies(&mut check,||false,|_,_|{}).unwrap().reused,1);
         assert_eq!(check.calls,1);
+        // The same failed assembly is revisited with a different strategy.
+        struct Repair{calls:std::cell::RefCell<Vec<crate::native_migration_point::RepairStrategy>>}
+        impl crate::native_migration_pipeline::Model for Repair{
+            fn translate(&self,_:&str)->Result<crate::native_local_model::Completion,crate::native_local_model::Error>{unreachable!()}
+            fn repair(&self,_:&str,_:&str,_:&crate::native_migration_compiler::Receipt)->Result<crate::native_local_model::Completion,crate::native_local_model::Error>{unreachable!()}
+            fn repair_with_strategy(&self,_:&str,d:&str,_:&crate::native_migration_compiler::Receipt,s:crate::native_migration_point::RepairStrategy)->Result<crate::native_local_model::Completion,crate::native_local_model::Error>{
+                self.calls.borrow_mut().push(s);
+                Ok(crate::native_local_model::Completion{text:if self.calls.borrow().len()==1{d.into()}else{"fn a()->i32{1}\nfn b()->i32{2}\n".into()},prompt_tokens:10,generated_tokens:20,output_budget:100})
+            }
+        }
+        struct RepairCheck{calls:usize,image:String}
+        impl crate::native_migration_pipeline::Compiler for RepairCheck{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<crate::native_migration_compiler::Receipt,crate::native_migration_compiler::Error>{
+                use crate::native_migration_compiler::{Receipt,State};
+                self.calls+=1;assert!(code.contains("fn a()")&&code.contains("fn b()"));
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:State::Compiled,codes:vec![],locations:vec![],suggestions:vec![]})
+            }
+        }
+        let model=Repair{calls:std::cell::RefCell::new(vec![])};
+        let mut repaired=RepairCheck{calls:0,image:check.image.clone()};
+        let first=work.assemble_and_repair_round(&mut repaired,Some((&model,1)),||false,|_,_|{}).unwrap();
+        assert_eq!((first.repair_failed,repaired.calls),(1,0));
+        let second=work.assemble_and_repair_round(&mut repaired,Some((&model,2)),||false,|_,_|{}).unwrap();
+        assert_eq!((second.repaired,repaired.calls),(1,1));
+        let third=work.assemble_and_repair_round(&mut repaired,Some((&model,3)),||false,|_,_|{}).unwrap();
+        assert_eq!((third.repaired,repaired.calls),(1,1));
+        assert_eq!(model.calls.borrow().as_slice(),&[crate::native_migration_point::RepairStrategy::Focused,crate::native_migration_point::RepairStrategy::TraceContract]);
         // Corrupt one proposal: no new assembly, and the previous result
         // is not silently relabeled as valid or overwritten.
         let receipt=files.iter().find(|n|n.ends_with(".point.evidence")).unwrap();

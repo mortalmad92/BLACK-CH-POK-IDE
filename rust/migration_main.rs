@@ -935,9 +935,12 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 if !report.stopped&&!stop(){
                     screen_local_candidates(&store,compiler,&stop)?;
                     if let Some(work)=&cloud_work{
-                        match work.compile_point_assemblies(compiler,&stop,|path,state|println!("PUBLIC_ASSEMBLY\t{path}\t{state:?}\taccepted=0")){
-                            Ok(s)=>println!("PUBLIC_ASSEMBLY_SUMMARY\tcompiled={}\tfailed={}\theld={}\tincomplete={}\treused={}\taccepted=0",
-                                s.compiled,s.failed,s.held,s.incomplete,s.reused),
+                        match work.assemble_and_repair_round(compiler,Some((&local,next)),&stop,|path,state|println!("PUBLIC_ASSEMBLY\t{path}\t{state:?}\taccepted=0")){
+                            Ok(s)=>{
+                                println!("PUBLIC_ASSEMBLY_SUMMARY\tcompiled={}\tfailed={}\theld={}\tincomplete={}\treused={}\taccepted=0",
+                                    s.compiled,s.failed,s.held,s.incomplete,s.reused);
+                                println!("PUBLIC_ASSEMBLY_REPAIR\tcompiled={}\tfailed={}\theld={}\taccepted=0",s.repaired,s.repair_failed,s.repair_held);
+                            },
                             Err(e)=>eprintln!("Cloud assembly deferred; local evidence retained: {e}"),
                         }
                     }
