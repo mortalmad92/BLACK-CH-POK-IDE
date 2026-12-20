@@ -52,6 +52,8 @@ pub enum Event {
     Failed{endpoint:String,model:Option<String>,reason:Failure},
     Held{endpoint:String,model:String},
     PublicSaved{endpoint:String,model:String},
+    PublicPointSaved{endpoint:String,model:String},
+    PublicCalibrated{endpoint:String,model:String,score:Option<crate::native_migration_knowledge::KnowledgeScore>},
     PublicFailed{endpoint:String,model:String,reason:Failure},
     Finished(Summary),
 }
@@ -93,7 +95,7 @@ pub fn parse_manifest(raw:&[u8])->Result<Vec<Route>,AuditError>{
 /// RejectedCompleted consumes a distinct immutable request identity but
 /// produced no candidate. It permits scheduling another source, never replay.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum PublicStep{Saved,Exhausted,RejectedCompleted}
+pub enum PublicStep{Saved,PointSaved,Calibrated(Option<crate::native_migration_knowledge::KnowledgeScore>),Exhausted,RejectedCompleted}
 pub trait PublicWork:Sync{
     fn allowed(&self,e:&Endpoint)->bool;
     fn run(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<bool,Failure>;
@@ -184,6 +186,14 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
                         // Finite distinct source/model identities are
                         // consumed one at a time; no arbitrary task ceiling.
                         // Queue at the tail so other models get their turn.
+                        s.pending.push_back((key,true));
+                    },
+                    Ok(PublicStep::PointSaved)=>{
+                        emit(Event::PublicPointSaved{endpoint:endpoint.clone(),model:key.model.clone()});
+                        s.pending.push_back((key,true));
+                    },
+                    Ok(PublicStep::Calibrated(score))=>{
+                        emit(Event::PublicCalibrated{endpoint:endpoint.clone(),model:key.model.clone(),score});
                         s.pending.push_back((key,true));
                     },
                     Ok(PublicStep::Exhausted)=>(),

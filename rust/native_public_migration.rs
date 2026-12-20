@@ -5,7 +5,7 @@ use crate::{native_migration::{Source,Endpoint,decode_json,Json},native_migratio
     native_local_model::quote,native_migration_knowledge::{focused_advice,KnowledgeScore,KnowledgeIdentity,load_score,MIGRATION_RULES,VERSION},native_queue::plain_file,
     native_durable::sync_directory,native_discovery::{Failure,Transport,PublicWork,PublicStep}};
 use std::{collections::BTreeMap,fs::{self,File,OpenOptions},io::{self,Read,Write},
-    path::{Path,PathBuf},sync::atomic::{AtomicUsize,Ordering}};
+    path::{Path,PathBuf},sync::{Mutex,atomic::{AtomicUsize,Ordering}},time::{Instant,Duration}};
 const MANIFEST:&str=include_str!("../docs/rust_public_sources.json");
 const MAX_SOURCE:usize=3600;
 const MAX_DRAFT:usize=12000;
@@ -151,7 +151,39 @@ fn permitted(profile:&Path,e:&Endpoint)->bool{
 /// Each freshly verified model drains its eligible distinct jobs under the
 /// shared provider quota. Rotate modules, retain alternatives, never repeat
 /// an uncertain request.
-pub struct Work{profile:PathBuf,root:PathBuf,fragments:Vec<Fragment>,cursor:AtomicUsize}
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+struct PointJob{fragment:usize,start:usize,end:usize}
+pub struct Work{profile:PathBuf,root:PathBuf,fragments:Vec<Fragment>,cursor:AtomicUsize,
+    specialized:bool,points:Vec<PointJob>,point_cursor:AtomicUsize,
+    calibration:Mutex<BTreeMap<(String,String),Instant>>}
+/// Score is only a routing hint, never authorization or code acceptance.
+fn whole_preferred(score:Option<KnowledgeScore>)->bool{score.is_some_and(KnowledgeScore::all_passed)}
+fn point_jobs(fragments:&[Fragment])->Vec<PointJob>{
+    let mut jobs=Vec::new();
+    for (fragment,f) in fragments.iter().enumerate(){
+        let mut ranges=std::collections::BTreeSet::new();
+        if let Some(parts)=crate::native_migration_parts::function_parts(&f.text){
+            ranges.extend(parts.into_iter().map(|r|(r.start,r.end)));
+        }else if let Ok(plan)=crate::native_module_migration::Plan::shared(){
+            let source=Source{path:f.path.clone(),blob:f.blob.clone()};
+            if let Some(review)=plan.review_source(&source,&f.text){
+                let mut boundaries=vec![0usize];
+                for line in f.text.split_inclusive('\n'){boundaries.push(boundaries.last().copied().unwrap_or(0)+line.len());}
+                for route in plan.route(&source).functions{
+                    if review.declarations.iter().any(|d|d.name==route.source_symbol&&d.line==route.start_line as usize&&
+                        d.state==crate::native_module_migration::ReviewState::ReviewedReference){
+                        if let (Some(&a),Some(&b))=(boundaries.get(route.start_line.saturating_sub(1) as usize),boundaries.get(route.end_line as usize)){
+                            if a<b&&f.text.get(a..b).is_some(){ranges.insert((a,b));}
+                        }
+                    }
+                }
+            }
+        }
+        jobs.extend(ranges.into_iter().filter(|&(a,b)|a<b&&f.text.get(a..b).is_some_and(|s|!s.trim().is_empty()))
+            .map(|(start,end)|PointJob{fragment,start,end}));
+    }
+    jobs
+}
 impl Work{
     pub fn open(profile:&Path,fragments:Vec<Fragment>)->io::Result<Self>{
         if fragments.is_empty(){return Err(invalid());}
@@ -174,7 +206,8 @@ impl Work{
         let meta=fs::symlink_metadata(&root)?;
         if !meta.is_dir()||meta.file_type().is_symlink(){return Err(invalid());}
         #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err(invalid());}}
-        Ok(Self{profile,root,fragments,cursor:AtomicUsize::new(0)})
+        Ok(Self{profile,root,fragments,cursor:AtomicUsize::new(0),specialized:false,points:vec![],
+            point_cursor:AtomicUsize::new(0),calibration:Mutex::new(BTreeMap::new())})
     }
     fn identity(f:&Fragment,e:&Endpoint,model:&str)->String{
         format!("BC-PUBLIC-DRAFT-1\n{}\n{}\n{}\n{}\n{}\n",e.url(),model,f.path,f.blob,f.digest)
@@ -183,7 +216,66 @@ impl Work{
         let base=sha256(identity.as_bytes());
         (self.root.join(format!("{base}.pending")),self.root.join(format!("{base}.rs.txt")),self.root.join(format!("{base}.receipt")))
     }
+    /// Opt in for the recurring lane; legacy finite runs stay compatible.
+    pub fn with_specialization(mut self)->Self{
+        self.points=point_jobs(&self.fragments);self.specialized=true;self
+    }
     pub fn count(&self)->usize{self.fragments.len()}
+    pub fn point_count(&self)->usize{self.points.len()}
+    fn calibration_due(&self,e:&Endpoint,model:&str)->Result<bool,Failure>{
+        let mut history=self.calibration.lock().map_err(|_|Failure::Worker)?;
+        let key=(e.url(),model.to_owned());
+        if history.get(&key).is_some_and(|at|at.elapsed()<Duration::from_secs(900)){return Ok(false);}
+        history.insert(key,Instant::now());Ok(true)
+    }
+    fn run_point(&self,e:&Endpoint,model:&str,score:Option<KnowledgeScore>,transport:&impl Transport,
+        stop:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
+        if self.points.is_empty(){return Ok(PublicStep::Exhausted);}
+        // Shared rotation spreads independent point tasks across workers.
+        // Identity also includes model, allowing independent alternatives.
+        let start=self.point_cursor.fetch_add(1,Ordering::Relaxed)%self.points.len();
+        for offset in 0..self.points.len(){
+            let job=&self.points[(start+offset)%self.points.len()];
+            let parent=&self.fragments[job.fragment];
+            let text=parent.text.get(job.start..job.end).ok_or(Failure::Worker)?;
+            let part=Fragment{path:parent.path.clone(),blob:parent.blob.clone(),digest:sha256(text.as_bytes()),text:text.to_owned()};
+            let identity=format!("BC-PUBLIC-POINT-1\n{}\n{model}\n{}\n{}\n{}\n{}\t{}\n{}\n",
+                e.url(),parent.path,parent.blob,parent.digest,job.start,job.end,part.digest);
+            let key=sha256(identity.as_bytes());
+            let intent=self.root.join(format!("{key}.point.pending"));
+            let draft=self.root.join(format!("{key}.point.rs"));
+            let receipt=self.root.join(format!("{key}.point.evidence"));
+            let present=(exists(&intent)?,exists(&draft)?,exists(&receipt)?);
+            if present!=(false,false,false){
+                if present==(true,true,true){
+                    let raw=read(&draft,MAX_DRAFT).map_err(|_|Failure::Worker)?;
+                    if read(&intent,8192).map_err(|_|Failure::Worker)?!=identity.as_bytes()||
+                        read(&receipt,8192).map_err(|_|Failure::Worker)?!=format!("{identity}{}\t{}\n",raw.len(),sha256(&raw)).as_bytes(){
+                        return Err(Failure::Worker);
+                    }
+                }
+                continue;
+            }
+            let mut system=format!("Migration knowledge {VERSION}\n{MIGRATION_RULES}");
+            if let Some(card)=focused_advice(text,&[],score){system.push('\n');system.push_str(card);}
+            let user=format!("Translate only this exact public Python function slice into Rust. Other functions are assigned separately. Preserve its contract and dependencies; do not invent missing definitions. Return only JSON {{\"base_sha256\":\"{}\",\"edits\":[{{\"old\":\"unique exact Python text\",\"new\":\"Rust source\"}}]}}. No tool calls, external actions or unrelated edits. This is a partial proposal, not a whole module. Source data: {}",
+                part.digest,quote(text));
+            let payload=format!(r#"{{"model":"{model}","messages":[{{"role":"system","content":{}}},{{"role":"user","content":{}}}],"max_tokens":4096,"stream":false}}"#,quote(&system),quote(&user));
+            if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
+            write_new(&intent,identity.as_bytes()).map_err(|_|Failure::Worker)?;
+            if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
+            let raw=transport.probe(e,&payload)?;
+            let result=match answer(&raw,model).and_then(|patch|point_translation(&part,&patch)){
+                Ok(code)=>code,Err(Failure::Rejected)=>return Ok(PublicStep::RejectedCompleted),Err(e)=>return Err(e),
+            };
+            if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
+            write_new(&draft,result.as_bytes()).map_err(|_|Failure::Worker)?;
+            if read(&draft,MAX_DRAFT).map_err(|_|Failure::Worker)?!=result.as_bytes(){return Err(Failure::Worker);}
+            write_new(&receipt,format!("{identity}{}\t{}\n",result.len(),sha256(result.as_bytes())).as_bytes()).map_err(|_|Failure::Worker)?;
+            return Ok(PublicStep::PointSaved);
+        }
+        Ok(PublicStep::Exhausted)
+    }
     /// Compile exact saved alternatives, not unverified text or arbitrary
     /// paths. Every receipt stays distinct from local drafts. The caller
     /// supplies the existing approved, isolated metadata compiler.
@@ -339,15 +431,36 @@ impl PublicWork for Work{
     fn allowed(&self,e:&Endpoint)->bool{!e.horde()&&permitted(&self.profile,e)}
     fn run(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<bool,Failure>{
         match self.run_step(e,model,transport,stop)?{
-            PublicStep::Saved=>Ok(true),PublicStep::Exhausted=>Ok(false),
+            PublicStep::Saved|PublicStep::PointSaved=>Ok(true),PublicStep::Exhausted|PublicStep::Calibrated(_)=>Ok(false),
             PublicStep::RejectedCompleted=>Err(Failure::Rejected),
         }
     }
     fn run_step(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
         if !self.allowed(e)||stop()||!model_ok(model){return Ok(PublicStep::Exhausted);}
+        let identity=KnowledgeIdentity::cloud(&e.url(),model);
+        let score=load_score(&self.profile,&identity).ok().flatten();
+        if self.specialized&&score.is_none()&&self.calibration_due(e,model)?{
+            // A separate scheduler turn, so calibration shares provider
+            // pacing and quota fences. No project bytes in this exercise.
+            if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
+            let payload=crate::native_migration::knowledge_probe_payload(model).map_err(|_|Failure::Rejected)?;
+            let raw=transport.probe(e,&payload)?;
+            let score=crate::native_migration::score_knowledge_reply(&raw,model).ok();
+            let saved=score.filter(|s|crate::native_migration_knowledge::save_score(&self.profile,&identity,*s).is_ok());
+            return Ok(PublicStep::Calibrated(saved));
+        }
+        let point_first=self.specialized&&!whole_preferred(score);
+        if point_first{
+            let step=self.run_point(e,model,score,transport,stop)?;
+            if step!=PublicStep::Exhausted{return Ok(step);}
+        }
         let start=self.cursor.fetch_add(1,Ordering::Relaxed)%self.fragments.len();
         for offset in 0..self.fragments.len(){
-            let f=&self.fragments[(start+offset)%self.fragments.len()];
+            let index=(start+offset)%self.fragments.len();
+            // Small indivisible approved modules remain useful fallback
+            // work; do not guess function boundaries or drop a model.
+            if point_first&&self.points.iter().any(|p|p.fragment==index){continue;}
+            let f=&self.fragments[index];
             let identity=Self::identity(f,e,model);
             let (intent,draft,receipt)=self.paths(&identity);
             let present=(exists(&intent)?,exists(&draft)?,exists(&receipt)?);
@@ -361,7 +474,6 @@ impl PublicWork for Work{
                 }
                 continue;
             }
-            let score=load_score(&self.profile,&KnowledgeIdentity::cloud(&e.url(),model)).ok().flatten();
             let payload=f.payload_with_score(model,score)?;
             if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
             write_new(&intent,identity.as_bytes()).map_err(|_|Failure::Worker)?;
@@ -524,6 +636,49 @@ mod tests{
         assert_eq!(fs::read_to_string(draft).unwrap(),CANDIDATE);assert!(receipt.is_file());
         assert_eq!(work.run_step(e,"m",&t,&||false),Ok(PublicStep::Exhausted));
         assert_eq!(t.calls.load(Ordering::SeqCst),2);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn specialized_models_calibrate_then_generate_distinct_point_and_whole_candidates(){
+        let raw=b"def a():\n    return 1\ndef b():\n    return 2\n";
+        let s=Source{path:"blackchpok_ide/example.py".into(),blob:git_blob(raw)};
+        let m=Manifest{blobs:BTreeMap::from([(s.path.clone(),s.blob.clone())])};
+        let f=m.admit(&s,raw).unwrap();
+        struct T{calls:Mutex<Vec<(String,String)>>}
+        impl Transport for T{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{unreachable!()}
+            fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                let model=body.split('"').nth(3).unwrap();
+                let content=if body.contains("Synthetic exercise"){
+                    self.calls.lock().unwrap().push((model.into(),"calibration".into()));
+                    if model=="strong"{"BABABBBBBB".into()}else{"CCCCCCCCCC".into()}
+                }else{
+                    let old=if body.contains("only this exact public Python function slice"){
+                        if body.contains("def a()"){"def a():\n    return 1\n"}else{"def b():\n    return 2\n"}
+                    }else{"def a():\n    return 1\ndef b():\n    return 2\n"};
+                    self.calls.lock().unwrap().push((model.into(),old.into()));
+                    format!(r#"{{"base_sha256":"{}","edits":[{{"old":{},"new":"fn f() -> i32 {{ 1 }}"}}]}}"#,sha256(old.as_bytes()),quote(old))
+                };
+                Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":{}}}}}]}}"#,quote(&content)).into_bytes())
+            }
+        }
+        let root=std::env::temp_dir().join(format!("bc-specialized-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let work=Work::open(&root,vec![f]).unwrap().with_specialization();
+        assert_eq!(work.point_count(),2);
+        let e=Endpoint::parse("https://example.org/v1").unwrap();let t=T{calls:Mutex::new(vec![])};
+        for model in ["weak-a","weak-b","strong"]{
+            assert!(matches!(work.run_step(&e,model,&t,&||false),Ok(PublicStep::Calibrated(Some(_)))));
+        }
+        assert_eq!(work.run_step(&e,"weak-a",&t,&||false),Ok(PublicStep::PointSaved));
+        assert_eq!(work.run_step(&e,"weak-b",&t,&||false),Ok(PublicStep::PointSaved));
+        assert_eq!(work.run_step(&e,"strong",&t,&||false),Ok(PublicStep::Saved));
+        let calls=t.calls.lock().unwrap();assert!(calls[3].1.contains("def a"));assert!(!calls[3].1.contains("def b"));
+        assert!(calls[4].1.contains("def b"));assert!(!calls[4].1.contains("def a"));
+        assert!(calls[5].1.contains("def a")&&calls[5].1.contains("def b"));
+        let files=fs::read_dir(&work.root).unwrap().map(|e|e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(files.iter().filter(|n|n.ends_with(".point.rs")).count(),2);
+        assert_eq!(files.iter().filter(|n|n.ends_with(".receipt")).count(),1);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

@@ -150,6 +150,8 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
             Event::Failed{endpoint,model,reason}=>println!("FAILED\t{endpoint}\t{}\t{reason:?}",model.as_deref().unwrap_or("-")),
             Event::Held{endpoint,model}=>println!("HELD\t{endpoint}\t{model}"),
             Event::PublicSaved{endpoint,model}=>println!("PUBLIC_DRAFT\t{endpoint}\t{model}"),
+            Event::PublicPointSaved{endpoint,model}=>println!("PUBLIC_POINT\t{endpoint}\t{model}"),
+            Event::PublicCalibrated{endpoint,model,score}=>println!("PUBLIC_CALIBRATION\t{endpoint}\t{model}\t{score:?}"),
             Event::PublicFailed{endpoint,model,reason}=>println!("PUBLIC_FAILED\t{endpoint}\t{model}\t{reason:?}"),
             Event::Finished(s)=>println!("ENDPOINT\t{}\teligible={}\tattempted={}\tverified={}\tavailable={}\trejected={}\theld={}\tfence={:?}",
                 s.endpoint,s.eligible,s.attempted,s.verified,s.available,s.rejected,s.held,s.fenced),
@@ -1139,7 +1141,9 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     }
     if fragments.is_empty(){return Err("No exact public whole-module source eligible".into());}
     let work=Work::open(&profile,fragments).map_err(|e|format!("Public draft store refused: {e}"))?;
+    let work=if continuous{work.with_specialization()}else{work};
     println!("PUBLIC_ELIGIBLE\t{}\twhole small published modules; private files remain local",work.count());
+    if continuous{println!("PUBLIC_SPECIALIZATION\tpoint_tasks={}\twhole_tasks={}\taccepted=0",work.point_count(),work.count());}
     let stop=||["STOP-DISCOVERY","STOP-MIGRATION"].iter().any(|name|
         !matches!(std::fs::symlink_metadata(profile.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound));
     if stop(){return Err("Stop marker present".into());}
