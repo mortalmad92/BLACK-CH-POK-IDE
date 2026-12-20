@@ -407,7 +407,8 @@ fn export_migration(args:&[std::ffi::OsString])->Result<(),String>{
     let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
     if !profile.join(format!("native-drafts-{revision}")).is_dir(){return Err("Existing native migration run required".into());}
     let store=Store::open(&profile,revision,&sources).map_err(|e|e.to_string())?;
-    let (path,n)=store.export_compiled(args[4].to_str().ok_or("Invalid compiler image")?,args[5].to_str().ok_or("Invalid export name")?).map_err(|e|e.to_string())?;
+    let (path,n,invalid)=store.export_compiled(args[4].to_str().ok_or("Invalid compiler image")?,args[5].to_str().ok_or("Invalid export name")?).map_err(|e|e.to_string())?;
+    println!("MIGRATION_HANDOFF_HELD\tinvalid_evidence={invalid}");
     println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display());
     Ok(())
 }
@@ -576,7 +577,10 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             .map(|d|d.as_nanos()).unwrap_or(0);
         let name=format!("{}-{stamp}",std::process::id());
         match store.export_compiled(&image,&name){
-            Ok((path,n))=>println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display()),
+            Ok((path,n,invalid))=>{
+                println!("MIGRATION_HANDOFF_HELD\tinvalid_evidence={invalid}");
+                println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display());
+            },
             Err(e)=>eprintln!("Local handoff incomplete: {e}"),
         }
     }

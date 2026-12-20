@@ -249,7 +249,7 @@ impl Store{
     /// Write an inert local handoff into a NEW directory within this private
     /// pinned-revision store. Manifest written last; incomplete exports remain
     /// inspectable but must not be consumed. No network or Git mutation.
-    pub fn export_compiled(&self,image:&str,name:&str)->io::Result<(PathBuf,usize)>{
+    pub fn export_compiled(&self,image:&str,name:&str)->io::Result<(PathBuf,usize,usize)>{
         if name.is_empty()||name.len()>64||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){
             return Err(invalid());
         }
@@ -263,9 +263,14 @@ impl Store{
         let inventory=read(&self.root.join("inventory.tsv"),MAX_MANIFEST)?.ok_or_else(invalid)?;
         write_new(&path.join("inventory.tsv"),&inventory)?;
         let mut manifest=format!("BC-LOCAL-HANDOFF-1\n{image}\n");
-        let mut count=0;
+        let mut count=0;let mut invalid_count=0;
         for (index,s) in self.sources.iter().enumerate(){
-            if let Some((code,receipt,attempt))=self.compiled_candidate(index,image)?{
+            let candidate=match self.compiled_candidate(index,image){
+                Ok(c)=>c,
+                Err(e) if e.kind()==io::ErrorKind::InvalidData=>{invalid_count+=1;continue;},
+                Err(e)=>return Err(e),
+            };
+            if let Some((code,receipt,attempt))=candidate{
                 let filename=format!("{index:06}-{}.rs.txt",s.blob);
                 write_new(&path.join(&filename),code.as_bytes())?;
                 write_new(&path.join(format!("{filename}.receipt")),receipt.encode().as_bytes())?;
@@ -279,7 +284,7 @@ impl Store{
         write_new(&path.join("handoff.tsv"),manifest.as_bytes())?;
         let revision=self.root.file_name().and_then(|n|n.to_str()).and_then(|n|n.strip_prefix("native-drafts-")).ok_or_else(invalid)?;
         if verify_handoff(&path,revision,&self.sources,image)?!=count{return Err(invalid());}
-        Ok((path,count))
+        Ok((path,count,invalid_count))
     }
     /// Look only at actually persisted repair receipts for this source and
     /// image. No iteration over a potentially enormous attempt number.
@@ -532,8 +537,8 @@ mod tests{
         assert_eq!(s.compiled_repair(0,&image).unwrap(),Some(1));
         let (code,receipt,attempt)=s.compiled_candidate(0,&image).unwrap().unwrap();
         assert_eq!((code.as_str(),receipt,attempt),(fixed,checked.clone(),Some(1)));
-        let (out,n)=s.export_compiled(&image,"test").unwrap();
-        assert_eq!(n,1);
+        let (out,n,invalid)=s.export_compiled(&image,"test").unwrap();
+        assert_eq!((n,invalid),(1,0));
         assert_eq!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).unwrap(),1);
         assert!(verify_handoff(&out,&"d".repeat(40),&sources(),&image).is_err());
         fs::write(out.join("extra.txt"),b"extra").unwrap();

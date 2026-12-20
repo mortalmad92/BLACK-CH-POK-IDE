@@ -7,7 +7,7 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
     native_migration_compiler::{Receipt,State,Error as CompilerError}};
 use std::io;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, Compiling, Repairing, RepairDrafted, MetadataReady, Held, Failed, DuplicateRepair }
+pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, Compiling, Repairing, RepairDrafted, MetadataReady, Held, EvidenceHeld, Failed, DuplicateRepair }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub index:usize,pub total:usize,pub path:String,pub phase:Phase }
 #[derive(Default,Clone,Debug,PartialEq,Eq)]
@@ -88,9 +88,20 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
         if stop(){report.stopped=true;break;}
         report.visited+=1;
         let mut event=|phase|emit(Event{index:i+1,total:store.sources().len(),path:s.path.clone(),phase});
+        // Invalid per-file evidence is quarantined without discarding other
+        // source work. Permission, lease, and physical I/O errors remain fatal.
+        macro_rules! evidence {
+            ($read:expr) => {match $read{
+                Ok(v)=>v,
+                Err(e) if e.kind()==io::ErrorKind::InvalidData=>{
+                    report.held+=1;event(Phase::EvidenceHeld);continue;
+                },
+                Err(e)=>return Err(Error::Storage(e)),
+            }};
+        }
         let mut original=None;
-        let status=store.status(i)?;
-        let resume=recover&&status==Status::ReviewRequired&&store.retryable_intent(i)?;
+        let status=evidence!(store.status(i));
+        let resume=recover&&status==Status::ReviewRequired&&evidence!(store.retryable_intent(i));
         match status{
             Status::ReviewRequired if !resume=>{report.held+=1;event(Phase::Held);continue;},
             Status::VerifiedDraft=>(),
@@ -108,15 +119,15 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
                     Ok(None)=>{report.held+=1;event(Phase::Held);continue;},
                     // A torn part is confined to this file, not a reason to
                     // lose all other work. Real I/O failure remains fatal.
-                    Err(Error::Storage(e)) if e.kind()==io::ErrorKind::InvalidData=>{report.held+=1;event(Phase::Held);continue;},
+                    Err(Error::Storage(e)) if e.kind()==io::ErrorKind::InvalidData=>{report.held+=1;event(Phase::EvidenceHeld);continue;},
                     Err(e)=>return Err(e),
                 }
                 original=Some(code);
             }
         }
         if stop(){report.stopped=true;break;}
-        let draft=store.verified_draft(i)?;
-        let receipt=match store.compile_receipt(i,&image)?{
+        let draft=evidence!(store.verified_draft(i));
+        let receipt=match evidence!(store.compile_receipt(i,&image)){
             Some(r)=>r,
             None=>{
                 event(Phase::Compiling);
@@ -132,12 +143,12 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
             State::Blocked=>{report.held+=1;event(Phase::Held);continue;},
             State::Failed=>(),
         }
-        if store.compiled_repair(i,&image)?.is_some(){
+        if evidence!(store.compiled_repair(i,&image)).is_some(){
             report.metadata_ready+=1;report.repaired+=1;event(Phase::MetadataReady);continue;
         }
-        let status=store.repair_status(i,&image,attempt)?;
-        let saved=if recover&&status==Status::ReviewRequired{store.recoverable_repair(i,&image,attempt)?}else{None};
-        let resume=recover&&status==Status::ReviewRequired&&store.retryable_repair_intent(i,&image,attempt)?;
+        let status=evidence!(store.repair_status(i,&image,attempt));
+        let saved=if recover&&status==Status::ReviewRequired{evidence!(store.recoverable_repair(i,&image,attempt))}else{None};
+        let resume=recover&&status==Status::ReviewRequired&&evidence!(store.retryable_repair_intent(i,&image,attempt));
         match status{
             Status::VerifiedDraft=>{report.failed+=1;event(Phase::Failed);continue;},
             Status::ReviewRequired if !resume&&saved.is_none()=>{report.held+=1;event(Phase::Held);continue;},
@@ -155,7 +166,7 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
                 },
             };
             if stop(){report.stopped=true;break;}
-            let (repair_input,repair_evidence)=store.previous_failed_repair(i,&image,attempt)?
+            let (repair_input,repair_evidence)=evidence!(store.previous_failed_repair(i,&image,attempt))
                 .unwrap_or((draft,receipt));
             if !resume{store.begin_repair(i,&image,attempt)?;}
             event(Phase::Repairing);
@@ -168,7 +179,7 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
             event(Phase::RepairDrafted);
             repaired.text
         };
-        if let Some(previous)=store.known_failure(i,&image,&repaired)?{
+        if let Some(previous)=evidence!(store.known_failure(i,&image,&repaired)){
             // Same candidate + same compiler image + verified failed
             // receipt: do not burn another compile on identical bytes.
             store.finish_repair(i,&image,attempt,&previous)?;
@@ -298,6 +309,26 @@ mod tests{
         let next=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
         assert!(next.complete());assert_eq!((model.calls.get(),compiler.calls),(2,2));
         assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { false }");
+    }
+    #[test]
+    fn corrupt_compiler_receipt_holds_one_file_and_keeps_working(){
+        let p=Temp::new();let revision="c".repeat(40);
+        let src=vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}];
+        let store=Store::open(&p.0,&revision,&src).unwrap();
+        let model=Fixture{calls:Cell::new(0),fail:false};let mut compiler=checker();
+        let code="fn f()->i32 { 1 }";
+        store.begin(0).unwrap();store.finish(0,&completion(code)).unwrap();
+        let receipt=compiler.check(code).unwrap();store.save_compile_receipt(0,&receipt).unwrap();
+        let receipt_path=store.root().join(format!("000000-{}.rs.compile-{}.receipt","a".repeat(40),"a".repeat(64)));
+        assert!(receipt_path.is_file());fs::write(receipt_path,b"corrupt").unwrap();
+        let mut events=Vec::new();
+        let r=run_repeated(&store,&model,&mut compiler,1,read,||false,|e|events.push(e),|_,_|{}).unwrap();
+        assert_eq!((r.held,r.metadata_ready,r.visited),(1,1,2));
+        assert!(events.iter().any(|e|e.index==1&&e.phase==Phase::EvidenceHeld));
+        assert!(events.iter().any(|e|e.index==2&&e.phase==Phase::MetadataReady));
+        let (out,count,invalid)=store.export_compiled(&compiler.image,"salvage").unwrap();
+        assert_eq!((count,invalid),(1,1));
+        assert_eq!(crate::native_migration_drafts::verify_handoff(&out,&revision,&src,&compiler.image).unwrap(),1);
     }
     #[test]
     fn context_overflow_splits_and_resumes_completed_part(){

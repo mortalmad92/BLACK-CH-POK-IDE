@@ -96,7 +96,7 @@ impl Config{
 struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode}
 #[derive(Default)]
 struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,
-    inventory:Option<usize>,metadata_ready:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    inventory:Option<usize>,metadata_ready:Option<usize>,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         let raw=String::from_utf8_lossy(bytes);
@@ -106,6 +106,9 @@ impl Snapshot{
             if text.starts_with("PIPELINE_ROUND\t")||text.starts_with("PIPELINE_SUMMARY\t"){
                 self.metadata_ready=text.split('\t').find_map(|v|v.strip_prefix("metadata_ready=").and_then(|n|n.parse().ok()));
             }
+            if text.starts_with("PIPELINE\tChunkSaved\t"){self.parts_saved=self.parts_saved.saturating_add(1);}
+            if text.starts_with("PIPELINE\tEvidenceHeld\t"){self.evidence_held=self.evidence_held.saturating_add(1);}
+            if let Some(n)=text.strip_prefix("MIGRATION_HANDOFF_HELD\tinvalid_evidence=").and_then(|n|n.parse().ok()){self.handoff_invalid=Some(n);}
             if let Some(row)=text.strip_prefix("MIGRATION_HANDOFF\t"){
                 let mut fields=row.splitn(3,'\t');
                 if let (Some(n),Some("accepted=0"),Some(path))=(fields.next(),fields.next(),fields.next()){
@@ -236,6 +239,8 @@ impl Panel{
                 ui.horizontal_wrapped(|ui|{
                     if let Some(n)=s.inventory{ui.label(format!("{}: {n}",tr("Files","Файли")));}
                     ui.label(format!("{}: {}",tr("New drafts","Нові чернетки"),s.drafts));
+                    if s.parts_saved>0{ui.label(format!("{}: {}",tr("New saved parts","Нові збережені частини"),s.parts_saved));}
+                    if s.evidence_held>0{ui.label(format!("{}: {}",tr("Invalid evidence events","Події пошкоджених доказів"),s.evidence_held));}
                     ui.label(format!("{}: {}",tr("Synthetic replies","Тестові відповіді"),s.replies));
                     ui.label(format!("{}: {}",tr("Compiler events","Події компілятора"),s.compiler));
                     ui.label(format!("{}: {}",tr("Failure events","Події помилок"),s.failures));
@@ -245,6 +250,7 @@ impl Panel{
                         ui.add(egui::ProgressBar::new(n as f32/total as f32).text(format!("{}: {n}/{total}",tr("Metadata compiled, not accepted","Метадані скомпільовано, не прийнято"))));
                     }
                 }
+                if let Some(n)=s.handoff_invalid{ui.label(format!("{}: {n}",tr("Invalid evidence excluded from handoff","Пошкоджені докази виключено з пакета")));}
                 if let Some(path)=&s.handoff{
                     ui.label(tr("Local candidate handoff (review before sharing)","Локальний пакет кандидатів (перевірте перед передаванням)"));
                     ui.label(path);
@@ -278,6 +284,10 @@ mod tests{
         assert!(s.rows.back().unwrap().ends_with("[truncated]"));
         s.line(b"PIPELINE_ROUND\tattempt=1\tmetadata_ready=5\theld=1\tfailed=0\taccepted=0",false,false);
         assert_eq!(s.metadata_ready,Some(5));
+        s.line(b"PIPELINE\tChunkSaved\t1/7\ta.py",false,false);
+        s.line(b"PIPELINE\tEvidenceHeld\t2/7\tb.py",false,false);
+        s.line(b"MIGRATION_HANDOFF_HELD\tinvalid_evidence=1",false,false);
+        assert_eq!((s.parts_saved,s.evidence_held,s.handoff_invalid),(1,1,Some(1)));
         s.line(b"MIGRATION_HANDOFF\tmetadata_compiled=5\taccepted=0\tprivate/path",false,false);
         assert_eq!(s.handoff.as_deref(),Some("private/path"));
         for _ in 0..500{s.line(b"event",false,false);}assert_eq!(s.rows.len(),ROWS);
