@@ -93,32 +93,39 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
             report.metadata_ready+=1;report.repaired+=1;event(Phase::MetadataReady);continue;
         }
         let status=store.repair_status(i,&image,attempt)?;
+        let saved=if recover&&status==Status::ReviewRequired{store.recoverable_repair(i,&image,attempt)?}else{None};
         let resume=recover&&status==Status::ReviewRequired&&store.retryable_repair_intent(i,&image,attempt)?;
         match status{
             Status::VerifiedDraft=>{report.failed+=1;event(Phase::Failed);continue;},
-            Status::ReviewRequired if !resume=>{report.held+=1;event(Phase::Held);continue;},
+            Status::ReviewRequired if !resume&&saved.is_none()=>{report.held+=1;event(Phase::Held);continue;},
             Status::Pending|Status::ReviewRequired=>(),
         }
-        let code=match original{
-            Some(c)=>c,
-            None=>match source(s){
-                Ok(c) if !c.trim().is_empty()&&!c.contains('\0')=>c,
-                _=>{report.held+=1;event(Phase::Held);continue;},
-            },
+        let repaired=if let Some(text)=saved{
+            event(Phase::RepairDrafted);
+            text
+        }else{
+            let code=match original{
+                Some(c)=>c,
+                None=>match source(s){
+                    Ok(c) if !c.trim().is_empty()&&!c.contains('\0')=>c,
+                    _=>{report.held+=1;event(Phase::Held);continue;},
+                },
+            };
+            if stop(){report.stopped=true;break;}
+            let (repair_input,repair_evidence)=store.previous_failed_repair(i,&image,attempt)?
+                .unwrap_or((draft,receipt));
+            if !resume{store.begin_repair(i,&image,attempt)?;}
+            event(Phase::Repairing);
+            let repaired=match model.repair(&code,&repair_input,&repair_evidence){
+                Ok(r)=>r,
+                Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
+                Err(_)=>{report.held+=1;event(Phase::Held);continue;},
+            };
+            store.save_repair_draft(i,&image,attempt,&repaired)?;
+            event(Phase::RepairDrafted);
+            repaired.text
         };
-        if stop(){report.stopped=true;break;}
-        let (repair_input,repair_evidence)=store.previous_failed_repair(i,&image,attempt)?
-            .unwrap_or((draft,receipt));
-        if !resume{store.begin_repair(i,&image,attempt)?;}
-        event(Phase::Repairing);
-        let repaired=match model.repair(&code,&repair_input,&repair_evidence){
-            Ok(r)=>r,
-            Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
-            Err(_)=>{report.held+=1;event(Phase::Held);continue;},
-        };
-        store.save_repair_draft(i,&image,attempt,&repaired)?;
-        event(Phase::RepairDrafted);
-        if let Some(previous)=store.known_failure(i,&image,&repaired.text)?{
+        if let Some(previous)=store.known_failure(i,&image,&repaired)?{
             // Same candidate + same compiler image + verified failed
             // receipt: do not burn another compile on identical bytes.
             store.finish_repair(i,&image,attempt,&previous)?;
@@ -126,7 +133,7 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
         }
         if stop(){report.stopped=true;break;}
         event(Phase::Compiling);
-        match compiler.check(&repaired.text){
+        match compiler.check(&repaired){
             Ok(r) if r.state!=State::Blocked=>{
                 store.finish_repair(i,&image,attempt,&r)?;
                 if r.state==State::Compiled{report.repaired+=1;report.metadata_ready+=1;event(Phase::MetadataReady);}
@@ -233,6 +240,21 @@ mod tests{
         store.save_compile_receipt(0,&failed).unwrap();store.begin_repair(0,&compiler.image,1).unwrap();
         let r=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
         assert!(r.complete());assert_eq!(model.calls.get(),3);
+    }
+    #[test]
+    fn continuous_restart_compiles_verified_saved_repair_without_model_call(){
+        let p=Temp::new();let revision="c".repeat(40);
+        let store=Store::open(&p.0,&revision,&sources()).unwrap();
+        let model=Fixture{calls:Cell::new(0),fail:false};let mut compiler=checker();
+        let cancel=Cell::new(false);
+        let first=run_repeated(&store,&model,&mut compiler,1,read,||cancel.get(),
+            |e|if e.phase==Phase::RepairDrafted{cancel.set(true)},|_,_|{}).unwrap();
+        assert!(first.stopped);assert_eq!((model.calls.get(),compiler.calls),(2,1));
+        drop(store);
+        let store=Store::open(&p.0,&revision,&sources()).unwrap();
+        let next=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
+        assert!(next.complete());assert_eq!((model.calls.get(),compiler.calls),(2,2));
+        assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { false }");
     }
     #[test]
     fn continuous_repair_uses_latest_failure_and_converges_without_regenerating_original(){

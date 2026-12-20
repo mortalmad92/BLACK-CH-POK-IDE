@@ -276,6 +276,29 @@ impl Store{
         let (intent,_,_)=self.repair_paths(index,image,attempt)?;
         write_new(&intent,self.repair_identity(index,image,attempt)?.as_bytes())
     }
+    fn generated_path(&self,index:usize,image:&str,attempt:u64)->io::Result<PathBuf>{
+        let (_,_,receipt)=self.repair_paths(index,image,attempt)?;
+        Ok(receipt.with_extension("generated"))
+    }
+    /// A complete generation proof is separate from a compiler receipt.
+    /// Old/partial attempts lacking this proof stay held. The real compiler
+    /// must independently clear its environment/uncertain-effect fence.
+    pub fn recoverable_repair(&self,index:usize,image:&str,attempt:u64)->io::Result<Option<String>>{
+        let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
+        if plain_file(&evidence)?{return Ok(None);}
+        let identity=self.repair_identity(index,image,attempt)?;
+        if read(&intent,65536)?.as_deref()!=Some(identity.as_bytes()){return Ok(None);}
+        let Some(raw)=read(&draft,MAX_DRAFT)?else{return Ok(None);};
+        let Some(proof)=read(&self.generated_path(index,image,attempt)?,65536)?else{return Ok(None);};
+        let prefix=format!("BC-REPAIR-GENERATED-1\n{identity}{}\t{}\t",raw.len(),crate::native_migration_compiler::sha256(&raw));
+        let Some(tail)=std::str::from_utf8(&proof).ok().and_then(|s|s.strip_prefix(&prefix)).and_then(|s|s.strip_suffix('\n'))else{return Ok(None);};
+        let numbers=tail.split('\t').map(str::parse::<u32>).collect::<Result<Vec<_>,_>>();
+        let Ok(n)=numbers else{return Ok(None);};
+        if n.len()!=3||n.iter().any(|x|*x==0)||n[1]>n[2]{return Ok(None);}
+        let Ok(text)=String::from_utf8(raw)else{return Ok(None);};
+        if text.trim().is_empty()||text.contains('\0'){return Ok(None);}
+        Ok(Some(text))
+    }
     /// Persist the proposed repair before compilation. Preserve failed and
     /// interrupted attempts for review; a new explicit attempt never
     /// overwrites the original or a prior alternative.
@@ -283,10 +306,17 @@ impl Store{
         let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
         let identity=self.repair_identity(index,image,attempt)?;
         if read(&intent,65536)?.as_deref()!=Some(identity.as_bytes())
-            ||plain_file(&draft)?||plain_file(&evidence)?||result.text.trim().is_empty()
+            ||plain_file(&draft)?||plain_file(&evidence)?||plain_file(&self.generated_path(index,image,attempt)?)?||result.text.trim().is_empty()
             ||result.text.contains('\0')||result.text.len()>MAX_DRAFT||result.prompt_tokens==0
             ||result.generated_tokens==0||result.generated_tokens>result.output_budget{return Err(invalid());}
-        write_new(&draft,result.text.as_bytes())
+        write_new(&draft,result.text.as_bytes())?;
+        if read(&draft,MAX_DRAFT)?.as_deref()!=Some(result.text.as_bytes()){return Err(invalid());}
+        let proof=format!("BC-REPAIR-GENERATED-1\n{identity}{}\t{}\t{}\t{}\t{}\n",
+            result.text.len(),crate::native_migration_compiler::sha256(result.text.as_bytes()),
+            result.prompt_tokens,result.generated_tokens,result.output_budget);
+        write_new(&self.generated_path(index,image,attempt)?,proof.as_bytes())?;
+        if self.recoverable_repair(index,image,attempt)?.as_deref()!=Some(result.text.as_str()){return Err(invalid());}
+        Ok(())
     }
     pub fn finish_repair(&self,index:usize,image:&str,attempt:u64,receipt:&crate::native_migration_compiler::Receipt)->io::Result<()>{
         use crate::native_migration_compiler::{Receipt,State};
@@ -311,7 +341,7 @@ impl Store{
     pub fn retryable_repair_intent(&self,index:usize,image:&str,attempt:u64)->io::Result<bool>{
         let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
         Ok(read(&intent,65536)?.as_deref()==Some(self.repair_identity(index,image,attempt)?.as_bytes())
-            && !plain_file(&draft)? && !plain_file(&evidence)?)
+            && !plain_file(&draft)? && !plain_file(&evidence)? && !plain_file(&self.generated_path(index,image,attempt)?)?)
     }
     /// Persist intent before inference. An interrupted task is not
     /// automatically retried or mistaken for a verified draft.
@@ -385,6 +415,7 @@ mod tests{
         s.begin_repair(0,&image,1).unwrap();
         s.save_repair_draft(0,&image,1,&completion(fixed)).unwrap();
         assert_eq!(s.repair_status(0,&image,1).unwrap(),Status::ReviewRequired);
+        assert_eq!(s.recoverable_repair(0,&image,1).unwrap().as_deref(),Some(fixed));
         let checked=Receipt{sha256:sha256(fixed.as_bytes()),image:image.clone(),state:State::Compiled,codes:vec![]};
         s.finish_repair(0,&image,1,&checked).unwrap();
         assert_eq!(s.repair_status(0,&image,1).unwrap(),Status::VerifiedDraft);
@@ -403,6 +434,26 @@ mod tests{
         assert_eq!(s.repair_status(0,&image,2).unwrap(),Status::Pending);
         let (_,draft,_)=s.repair_paths(0,&image,1).unwrap();fs::write(draft,b"changed").unwrap();
         assert_eq!(s.repair_status(0,&image,1).unwrap(),Status::ReviewRequired);
+    }
+    #[test]
+    fn recovery_proof_rejects_partial_legacy_or_modified_repair(){
+        use crate::native_migration_compiler::{Receipt,State,sha256};
+        let p=Temp::new();let s=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();
+        let original="fn f()->i32 { false }";
+        let image=format!("sha256:{}","a".repeat(64));
+        let c=|text:&str|Completion{text:text.into(),prompt_tokens:20,generated_tokens:10,output_budget:100};
+        s.begin(0).unwrap();s.finish(0,&c(original)).unwrap();
+        s.save_compile_receipt(0,&Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,codes:vec!["E0308".into()]}).unwrap();
+        s.begin_repair(0,&image,1).unwrap();
+        let (_,draft,_)=s.repair_paths(0,&image,1).unwrap();
+        fs::write(draft,b"fn f()->i32 { 1 }").unwrap();
+        assert_eq!(s.recoverable_repair(0,&image,1).unwrap(),None);
+        s.begin_repair(0,&image,2).unwrap();
+        s.save_repair_draft(0,&image,2,&c("fn f()->i32 { 1 }")).unwrap();
+        let (_,draft,_)=s.repair_paths(0,&image,2).unwrap();
+        fs::write(draft,b"fn f()->i32 { 2 }").unwrap();
+        assert_eq!(s.recoverable_repair(0,&image,2).unwrap(),None);
+        assert!(!s.retryable_repair_intent(0,&image,2).unwrap());
     }
     #[test]
     fn inventory_mismatch_and_orphan_directory_are_refused(){
