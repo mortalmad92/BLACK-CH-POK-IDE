@@ -100,6 +100,14 @@ fn runtime_info(props:&Json)->Result<RuntimeInfo,Error>{
         slot:defaults.field("id").and_then(number)})
 }
 impl RuntimeInfo{
+    fn matches_idle_slot(self,slots:&Json)->bool{
+        let Some([slot])=slots.rows() else{return false};
+        self.total_slots==Some(1) && self.slot.is_none_or(|id|id==0)
+            && self.processing!=Some(true)
+            && slot.field("id").and_then(number)==Some(0)
+            && slot.field("n_ctx").and_then(number)==Some(self.context_window)
+            && optional_bool(slot,"is_processing")==Some(false)
+    }
     fn dedicated_idle(self)->bool{self.total_slots==Some(1)&&self.slot==Some(0)&&self.processing==Some(false)}
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,6 +205,17 @@ impl Client{
         if info.context_window!=self.window{return Err(Error::WrongModel);}
         Ok(info)
     }
+    // Newer llama-server builds split live slot state from static /props.
+    // Only the explicit synthetic probe requests /slots, never normal chat.
+    fn probe_slot_idle(&self,stop:&AtomicBool)->Result<bool,Error>{
+        let info=self.runtime_properties(stop)?;
+        if info.total_slots!=Some(1)||info.processing==Some(true)||info.slot.is_some_and(|id|id!=0){
+            return Ok(false);
+        }
+        if info.dedicated_idle(){return Ok(true);}
+        let slots=json(&self.request("/slots",None,stop)?)?;
+        Ok(info.matches_idle_slot(&slots))
+    }
     fn read_runtime(&self,stop:&AtomicBool)->Result<RuntimeInfo,Error>{
         let models=json(&self.request("/v1/models",None,stop)?)?;
         let rows=models.field("data").and_then(Json::rows).ok_or(Error::InvalidResponse)?;
@@ -245,7 +264,7 @@ impl Client{
     /// The advertised slot state is a check, not proof of that isolation.
     /// No private prompts, caller-controlled text, cache files or profile changes.
     pub fn probe_prompt_cache(&mut self,stop:&AtomicBool)->Result<CacheProbe,Error>{
-        if !self.runtime_properties(stop)?.dedicated_idle(){return Err(Error::InvalidConfig);}
+        if !self.probe_slot_idle(stop)?{return Err(Error::InvalidConfig);}
         let user=format!("{}Answer with the word READY.", "This is a public synthetic benchmark sentence. ".repeat(16));
         let ids=self.prepare("Follow the requested short output format.",&user,stop)?;
         let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
@@ -258,7 +277,7 @@ impl Client{
         Ok(CacheProbe{cold,warm,repeated,identical_output_tokens:a==b&&b==c})
     }
     fn cache_sample(&self,ids:&[u32],cache:bool,stop:&AtomicBool)->Result<(GenerationMetrics,Vec<u32>),Error>{
-        if !self.runtime_properties(stop)?.dedicated_idle(){return Err(Error::InvalidConfig);}
+        if !self.probe_slot_idle(stop)?{return Err(Error::InvalidConfig);}
         let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
         let prompt=ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         let body=format!(r#"{{"prompt":[{prompt}],"n_predict":8,"stream":false,"cache_prompt":{cache},"id_slot":0,"temperature":0.0,"seed":42,"return_tokens":true}}"#);
@@ -272,7 +291,7 @@ impl Client{
         let tokens=reply.field("tokens").and_then(Json::rows).ok_or(Error::InvalidResponse)?
             .iter().map(|v|number(v).ok_or(Error::InvalidResponse)).collect::<Result<Vec<_>,_>>()?;
         if tokens.is_empty()||tokens.len()>predicted as usize{return Err(Error::InvalidResponse);}
-        if !self.runtime_properties(stop)?.dedicated_idle(){return Err(Error::InvalidConfig);}
+        if !self.probe_slot_idle(stop)?{return Err(Error::InvalidConfig);}
         let backend=backend_timings(&reply,used,predicted);
         Ok((GenerationMetrics{prompt_tokens:used,generated_tokens:predicted,request_elapsed,backend},tokens))
     }
@@ -416,6 +435,17 @@ mod tests{
         assert!(slow.reuse_observed()&&!slow.faster_prefill_observed());
         let old=json(br#"{"default_generation_settings":{"n_ctx":2048}}"#).unwrap();
         assert!(!runtime_info(&old).unwrap().dedicated_idle());
+    }
+    #[test]
+    fn split_slot_state_requires_one_matching_idle_slot(){
+        let info=runtime_info(&json(br#"{"total_slots":1,"default_generation_settings":{"n_ctx":4096}}"#).unwrap()).unwrap();
+        let row=r#"{"id":0,"n_ctx":4096,"is_processing":false}"#;
+        let valid=format!("[{row}]");
+        assert!(info.matches_idle_slot(&json(valid.as_bytes()).unwrap()));
+        for bad in [format!("[{row},{row}]"),valid.replace("false","true"),valid.replace("4096","512"),
+            valid.replace(":0",":1"),valid.replace("is_processing","missing"),"[]".to_owned()]{
+            assert!(!info.matches_idle_slot(&json(bad.as_bytes()).unwrap()));
+        }
     }
     #[test]
     fn synthetic_cache_probe_sends_three_real_protocol_requests() {
