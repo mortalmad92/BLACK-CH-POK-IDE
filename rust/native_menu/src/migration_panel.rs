@@ -107,7 +107,7 @@ impl Config{
 struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>}
 #[derive(Default)]
 struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
-    inventory:Option<usize>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    inventory:Option<usize>,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         let raw=String::from_utf8_lossy(bytes);
@@ -118,6 +118,20 @@ impl Snapshot{
                 self.knowledge_available=row.split('\t').find_map(|s|s.strip_prefix("available=").and_then(|n|n.parse().ok()));
             }
             if let Some(n)=text.strip_prefix("Eligible Python source files: ").and_then(|v|v.parse().ok()){self.inventory=Some(n);}
+            if let Some(row)=text.strip_prefix("MIGRATION_SCHEDULE\t"){
+                let mut fields=row.split('\t');
+                let exact=fields.next().and_then(|v|v.strip_prefix("exact=")).and_then(|n|n.parse::<usize>().ok());
+                let stale=fields.next().and_then(|v|v.strip_prefix("stale=")).and_then(|n|n.parse::<usize>().ok());
+                let unknown=fields.next().and_then(|v|v.strip_prefix("unknown=")).and_then(|n|n.parse::<usize>().ok());
+                let fallback=fields.next().and_then(|v|v.strip_prefix("fallback=")).and_then(|n|n.parse::<bool>().ok());
+                if let (Some(exact),Some(stale),Some(unknown),Some(fallback))=(exact,stale,unknown,fallback){
+                    if fields.next()==Some("index=inventory_slot")&&fields.next()==Some("accepted=0")&&fields.next().is_none()
+                        &&exact.checked_add(stale).and_then(|n|n.checked_add(unknown)).is_some()
+                        &&(!fallback||(exact==0&&stale==0&&unknown==0)){
+                        self.schedule=Some((exact,stale,unknown,fallback));
+                    }
+                }
+            }
             if text.starts_with("PIPELINE_ROUND\t")||text.starts_with("PIPELINE_SUMMARY\t"){
                 self.metadata_ready=text.split('\t').find_map(|v|v.strip_prefix("metadata_ready=").and_then(|n|n.parse().ok()));
             }
@@ -292,6 +306,14 @@ impl Panel{
                 });
                 ui.horizontal_wrapped(|ui|{
                     if let Some(n)=s.inventory{ui.label(format!("{}: {n}",tr("Files","Файли")));}
+                    if let Some((exact,stale,unknown,fallback))=s.schedule{
+                        if fallback{
+                            ui.label(tr("Plan unavailable: inventory order","Карта недоступна: порядок інвентарю"));
+                        }else{
+                            ui.label(tr("Module dependency order (advisory)","Порядок залежностей модулів (рекомендаційний)"));
+                            ui.label(format!("{}: {exact} / {stale} / {unknown}",tr("Exact / stale / unknown routes","Точні / застарілі / невідомі маршрути")));
+                        }
+                    }
                     ui.label(format!("{}: {}",tr("New drafts","Нові чернетки"),s.drafts));
                     if let Some(n)=s.stage_queued{ui.label(format!("{}: {n}",tr("Staged originals","Збережені оригінальні чернетки")));}
                     if let Some(state)=s.memory_pressure.as_deref(){
@@ -360,6 +382,15 @@ mod tests{
         s.line(b"KNOWLEDGE_REFRESH\tfresh=2\tavailable=5\tpublic_reference_only",false,false);
         assert_eq!((s.knowledge_fresh,s.knowledge_available),(Some(2),Some(5)));
         s.line(b"PIPELINE_ROUND\tattempt=1\tmetadata_ready=5\theld=1\tfailed=0\taccepted=0",false,false);
+        assert_eq!(s.metadata_ready,Some(5));
+        s.line(b"MIGRATION_SCHEDULE\texact=367\tstale=0\tunknown=0\tfallback=false\tindex=inventory_slot\taccepted=0",false,false);
+        assert_eq!(s.schedule,Some((367,0,0,false)));
+        s.line(b"MIGRATION_SCHEDULE\texact=1\tstale=0\tunknown=0\tfallback=true\tindex=inventory_slot\taccepted=0",false,false);
+        s.line(b"MIGRATION_SCHEDULE\texact=0\tstale=0\tunknown=0\tfallback=true\tindex=inventory_slot\taccepted=1",false,false);
+        s.line(b"MIGRATION_SCHEDULE\texact=0\tstale=0\tunknown=0\tfallback=true\tindex=inventory_slot\taccepted=0",true,false);
+        assert_eq!(s.schedule,Some((367,0,0,false)));
+        s.line(b"MIGRATION_SCHEDULE\texact=0\tstale=0\tunknown=0\tfallback=true\tindex=inventory_slot\taccepted=0",false,false);
+        assert_eq!(s.schedule,Some((0,0,0,true)));
         assert_eq!(s.metadata_ready,Some(5));
         s.line(b"MIGRATION_COMPILER_DEFERRED\tPreflight",false,false);
         s.line(b"MIGRATION_STAGE\tgenerated=3\tqueued=7\theld=1\tcompiler_error=None",false,false);
