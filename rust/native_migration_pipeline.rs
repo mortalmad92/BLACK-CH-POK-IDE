@@ -6,9 +6,9 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
     native_local_model::{Completion,Error as ModelError},
     native_migration_compiler::{Receipt,State,Error as CompilerError}};
 use std::io;
-use crate::{native_module_migration::SourceSchedule,native_migration_point::RepairStrategy};
+use crate::{native_module_migration::SourceSchedule,native_migration_point::{RepairStrategy,GenerationStrategy}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated }
+pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated, GenerateDirect, GenerateContractFirst, GenerateStructureFirst, GenerateCompact }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub index:usize,pub total:usize,pub path:String,pub phase:Phase }
 #[derive(Default,Clone,Debug,PartialEq,Eq)]
@@ -22,6 +22,9 @@ pub enum Error{Storage(io::Error),Model(ModelError),Compiler(CompilerError),Inva
 impl From<io::Error> for Error{fn from(e:io::Error)->Self{Self::Storage(e)}}
 pub trait Model {
     fn translate(&self,source:&str)->Result<Completion,ModelError>;
+    fn translate_with_strategy(&self,source:&str,strategy:GenerationStrategy)->Result<Completion,ModelError>{
+        let _=strategy;self.translate(source)
+    }
     fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>;
     fn repair_with_strategy(&self,source:&str,draft:&str,receipt:&Receipt,strategy:RepairStrategy)->Result<Completion,ModelError>{
         let _=strategy;self.repair(source,draft,receipt)
@@ -43,10 +46,14 @@ pub trait Compiler {
 fn model_fatal(e:ModelError)->bool{
     matches!(e,ModelError::Unavailable|ModelError::WrongModel|ModelError::Cancelled|ModelError::InvalidConfig)
 }
-fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,stop:&impl Fn()->bool,
+fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strategy:GenerationStrategy,stop:&impl Fn()->bool,
     emit:&mut impl FnMut(Phase))->Result<Option<Completion>,Error>{
+    emit(match strategy{
+        GenerationStrategy::Direct=>Phase::GenerateDirect,GenerationStrategy::ContractFirst=>Phase::GenerateContractFirst,
+        GenerationStrategy::StructureFirst=>Phase::GenerateStructureFirst,GenerationStrategy::Compact=>Phase::GenerateCompact,
+    });
     if !store.chunk_started(index)?{
-        match model.translate(source){
+        match model.translate_with_strategy(source,strategy){
             Ok(c)=>return Ok(Some(c)),
             Err(e @ (ModelError::ContextFull|ModelError::Truncated))=>emit(model_phase(e)),
             Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
@@ -63,7 +70,7 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,stop:
         let c=match store.load_chunk(index,ordinal,part)?{
             Some(c)=>c,
             None=>{
-                let c=match model.translate(part){
+                let c=match model.translate_with_strategy(part,strategy){
                     Ok(c)=>c,
                     Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
                     Err(e)=>{emit(model_phase(e));return Ok(None);},
@@ -96,7 +103,12 @@ pub fn stage_originals<C:Compiler+Send>(store:&Store,model:&impl Model,compiler:
     stage_originals_ordered(store,&SourceSchedule::inventory(store.sources()),model,compiler,source,stop,emit)
 }
 pub fn stage_originals_ordered<C:Compiler+Send>(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:Option<&mut C>,
-    mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:&(impl Fn()->bool+Sync),
+    source:impl FnMut(&Source)->Result<String,io::Error>,stop:&(impl Fn()->bool+Sync),
+    emit:&(impl Fn(Event)+Sync))->Result<StageReport,Error>{
+    stage_originals_ordered_with_strategy(store,schedule,model,compiler,GenerationStrategy::Direct,source,stop,emit)
+}
+pub fn stage_originals_ordered_with_strategy<C:Compiler+Send>(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:Option<&mut C>,
+    strategy:GenerationStrategy,mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:&(impl Fn()->bool+Sync),
     emit:&(impl Fn(Event)+Sync))->Result<StageReport,Error>{
     let order=schedule.indices_for(store.sources()).ok_or(Error::InvalidConfig)?;
     let total=store.sources().len();
@@ -171,7 +183,7 @@ pub fn stage_originals_ordered<C:Compiler+Send>(store:&Store,schedule:&SourceSch
                     if stop(){return Ok(false);}
                     if !resume{store.begin(i)?;}
                     event(i,Phase::Generating);
-                    let Some(result)=translate_source(store,i,&code,model,stop,&mut |phase|event(i,phase))?else{return Ok(false);};
+                    let Some(result)=translate_source(store,i,&code,model,strategy,stop,&mut |phase|event(i,phase))?else{return Ok(false);};
                     store.finish(i,&result)?;
                     report.generated+=1;event(i,Phase::Drafted);
                     Ok(true)
@@ -252,7 +264,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                 if stop(){report.stopped=true;break;}
                 if !resume{store.begin(i)?;}
                 event(Phase::Generating);
-                match translate_source(store,i,&code,model,&stop,&mut event){
+                match translate_source(store,i,&code,model,GenerationStrategy::for_attempt(attempt),&stop,&mut event){
                     Ok(Some(result))=>{store.finish(i,&result)?;report.drafted+=1;event(Phase::Drafted);},
                     Ok(None) if stop()=>{report.stopped=true;break;},
                     Ok(None)=>{report.held+=1;event(Phase::Held);continue;},
@@ -715,6 +727,31 @@ mod tests{
         let result=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|n,r|rounds.push((n,r.failed))).unwrap();
         assert!(result.complete());assert_eq!(rounds,vec![(1,1),(2,0)]);
         assert_eq!(compiler.calls,3);assert_eq!(model.calls.get(),2);
+    }
+    #[test]
+    fn generation_rotation_recovers_invalid_response_without_replacing_saved_original(){
+        struct Rotating{seen:std::cell::RefCell<Vec<GenerationStrategy>>}
+        impl Model for Rotating{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("strategy missing")}
+            fn translate_with_strategy(&self,_:&str,s:GenerationStrategy)->Result<Completion,ModelError>{
+                self.seen.borrow_mut().push(s);
+                if s==GenerationStrategy::Direct{Err(ModelError::InvalidResponse)}else{Ok(completion("fn f()->i32 { 1 }"))}
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("repair not needed")}
+        }
+        let p=Temp::new();let src=sources();let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let model=Rotating{seen:std::cell::RefCell::new(vec![])};let mut compiler=checker();
+        let phases=std::sync::Mutex::new(vec![]);
+        let emit=|e:Event|phases.lock().unwrap().push(e.phase);
+        for attempt in 1..=3{
+            stage_originals_ordered_with_strategy(&store,&schedule,&model,Some(&mut compiler),
+                GenerationStrategy::for_attempt(attempt),read,&||false,&emit).unwrap();
+        }
+        assert_eq!(*model.seen.borrow(),vec![GenerationStrategy::Direct,GenerationStrategy::ContractFirst]);
+        assert_eq!(compiler.calls,1);
+        assert!(phases.lock().unwrap().contains(&Phase::ModelInvalidResponse));
+        assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { 1 }");
     }
     #[test]
     fn rotation_changes_approach_and_original_base_without_recompiling_duplicate(){

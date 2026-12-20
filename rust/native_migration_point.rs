@@ -8,6 +8,21 @@ const LIMIT:usize=65536;
 /// the original failed candidate. No strategy relaxes exact-edit policy.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum RepairStrategy{Focused,TraceContract,FreshBase,TypeFlow,MinimalAlternative}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum GenerationStrategy{Direct,ContractFirst,StructureFirst,Compact}
+impl GenerationStrategy{
+    pub fn for_attempt(attempt:u64)->Self{
+        match attempt.saturating_sub(1)%4{0=>Self::Direct,1=>Self::ContractFirst,2=>Self::StructureFirst,_=>Self::Compact}
+    }
+    pub fn instruction(self)->&'static str{
+        match self{
+            Self::Direct=>"",
+            Self::ContractFirst=>"Derive observable inputs, outputs, boundary cases and errors before choosing Rust types. Preserve each contract; do not emit the analysis.",
+            Self::StructureFirst=>"Map state ownership, dependencies and public interfaces before translating bodies. Reuse compatible primitives; avoid invented dependencies. Return code only.",
+            Self::Compact=>"Prefer a compact complete Rust implementation with no redundant scaffolding, commentary or repeated helpers. Never omit behavior to fit the output budget.",
+        }
+    }
+}
 impl RepairStrategy{
     pub fn for_attempt(attempt:u64)->Self{
         match attempt.saturating_sub(1)%5{

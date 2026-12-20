@@ -683,6 +683,9 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         fn translate(&self,source:&str)->Result<Completion,ModelError>{
             self.infer(|c|c.translate(source,self.tokens,self.cancel))
         }
+        fn translate_with_strategy(&self,source:&str,strategy:blackchpok_point_edit::native_migration_point::GenerationStrategy)->Result<Completion,ModelError>{
+            self.infer(|c|c.translate_with_strategy(source,self.tokens,self.cancel,strategy))
+        }
         fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
             self.infer(|c|c.repair(source,draft,receipt,self.tokens,self.cancel))
         }
@@ -876,7 +879,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             let mut idle=30u64;
             let mut previous_ready=0usize;
             loop{
-                let staged=pipeline::stage_originals_ordered(&store,&schedule,&local,isolated.as_mut(),&read,&stop,&emit)
+                let staged=pipeline::stage_originals_ordered_with_strategy(&store,&schedule,&local,isolated.as_mut(),
+                    blackchpok_point_edit::native_migration_point::GenerationStrategy::for_attempt(next),&read,&stop,&emit)
                     .map_err(|e|format!("Generation stage stopped: {e:?}; evidence retained"))?;
                 println!("MIGRATION_STAGE\tgenerated={}\tqueued={}\theld={}\tcompiler_error={:?}",staged.generated,staged.queued,staged.held,staged.compiler_error);
                 if staged.stopped||stop(){return Err("Stopped; durable originals retained".into());}

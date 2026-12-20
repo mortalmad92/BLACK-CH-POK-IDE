@@ -108,7 +108,7 @@ impl Config{
 struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>}
 #[derive(Default)]
 struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
-    inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,retry_wait:Option<u64>,handoff_count:Option<usize>,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         let raw=String::from_utf8_lossy(bytes);
@@ -168,6 +168,15 @@ impl Snapshot{
             }
             if text.starts_with("PIPELINE_ROUND\t")||text.starts_with("PIPELINE_SUMMARY\t"){
                 self.metadata_ready=text.split('\t').find_map(|v|v.strip_prefix("metadata_ready=").and_then(|n|n.parse().ok()));
+            }
+            if let Some(phase)=text.strip_prefix("PIPELINE\t").and_then(|v|v.split('\t').next()){
+                match phase{
+                    "RepairFocused"|"RepairTraceContract"|"RepairFreshBase"|"RepairTypeFlow"|"RepairMinimalAlternative"|
+                    "GenerateDirect"|"GenerateContractFirst"|"GenerateStructureFirst"|"GenerateCompact"=>self.strategy=Some(phase.to_owned()),
+                    "ModelInvalidResponse"|"ModelContextFull"|"ModelTruncated"=>self.last_model_issue=Some(phase.to_owned()),
+                    "DuplicateRepair"=>self.duplicates=self.duplicates.saturating_add(1),
+                    _=>(),
+                }
             }
             if text.starts_with("PIPELINE\tGenerating\t")||text.starts_with("PIPELINE\tCompiling\t")||text.starts_with("PIPELINE\tRepairing\t")||text.starts_with("MIGRATION_STAGE\t"){self.retry_wait=None;}
             if text.starts_with("MIGRATION_STAGE\t"){
@@ -351,6 +360,9 @@ impl Panel{
                         }
                     }
                     if let Some(n)=s.round{ui.label(format!("{}: {n}",tr("Repair round","Прохід виправлення")));}
+                    if let Some(v)=&s.strategy{ui.label(format!("{}: {v}",tr("Last strategy","Остання стратегія")));}
+                    if let Some(v)=&s.last_model_issue{ui.label(format!("{}: {v}",tr("Last model issue","Остання помилка моделі")));}
+                    if s.duplicates>0{ui.label(format!("{}: {}",tr("Duplicate repairs skipped","Повторні компіляції пропущено"),s.duplicates));}
                     if running{if let Some(n)=s.retry_wait{ui.label(format!("{}: {n} s",tr("Last retry backoff","Остання пауза повтору")));}}
                     ui.label(format!("{}: {}",tr("New drafts","Нові чернетки"),s.drafts));
                     if let Some(n)=s.stage_queued{ui.label(format!("{}: {n}",tr("Staged originals","Збережені оригінальні чернетки")));}
@@ -476,6 +488,11 @@ mod tests{
         s.line(b"MIGRATION_HANDOFF\tmetadata_compiled=5\taccepted=0\tprivate/path",false,false);
         assert_eq!(s.handoff.as_deref(),Some("private/path"));
         assert_eq!(s.handoff_count,Some(5));
+        s.line(b"PIPELINE\tRepairFreshBase\t1/7\ta.py",false,false);
+        assert_eq!(s.strategy.as_deref(),Some("RepairFreshBase"));
+        s.line(b"PIPELINE\tModelInvalidResponse\t1/7\ta.py",false,false);
+        assert_eq!(s.last_model_issue.as_deref(),Some("ModelInvalidResponse"));
+        s.line(b"PIPELINE\tDuplicateRepair\t1/7\ta.py",false,false);assert_eq!(s.duplicates,1);
         s.line(b"MIGRATION_HANDOFF_DEFERRED\tstorage_reserve",false,false);assert!(s.handoff_deferred);
         s.line(b"MIGRATION_ROUND_RESUME\tattempt=8",false,false);assert_eq!(s.round,Some(8));
         s.line(b"MIGRATION_RETRY_WAIT\tseconds=30",false,false);assert_eq!(s.retry_wait,Some(30));
