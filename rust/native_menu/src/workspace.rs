@@ -2147,7 +2147,7 @@ impl NativeApp {
                                 let send_button=ui.add_enabled(!m.trim().is_empty(),egui::Button::new(RichText::new(tr("↑ Send","↑ Надіслати")).color(Color32::BLACK)).fill(accent)).on_hover_text(tr("Enter · send    Shift+Enter · new line","Enter · надіслати    Shift+Enter · новий рядок"));
                                 #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-send"),send_button.rect));
                                 if send_button.clicked()||shortcut{
-                                    self.local.send(self.current_message,m);
+                                    self.local.send(self.current_message,m,uk);
                                 }
                                 let id=self.current_message;
                                 let mut remember=!self.local.isolated.contains(&id);

@@ -1,7 +1,7 @@
 //! One explicitly started, loopback-only llama.cpp child for standalone chat.
 use super::{ChatBlock, ChatCard};
 use blackchpok_point_edit::{
-    native_local_model::{Client, Error, ProfileBenchmark, ProfileDecision, QualityProbe, compare_profiles},
+    native_local_model::{Client, Error, ProfileBenchmark, ProfileDecision, QualityProbe, ReplyLanguage, compare_profiles},
     native_runtime_profile::{self as profile, Candidate, CacheChoice, Loading, Placement, Request},
     native_gguf::inspect_layout,
 };
@@ -286,7 +286,7 @@ enum Event {
 }
 struct Worker {
     stop: Arc<AtomicBool>,
-    send: Sender<(usize, String, Turns)>,
+    send: Sender<(usize, String, Turns, ReplyLanguage)>,
     events: Receiver<Event>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -380,7 +380,7 @@ impl Chat {
             .into_owned();
         self.error = None;
         self.since = Some(Instant::now());
-        let (send, rx) = mpsc::channel::<(usize, String, Turns)>();
+        let (send, rx) = mpsc::channel::<(usize, String, Turns, ReplyLanguage)>();
         let (tx, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let halt = stop.clone();
@@ -403,9 +403,9 @@ impl Chat {
                     return;
                 }
                 match rx.recv_timeout(Duration::from_millis(150)) {
-                    Ok((id, text, history)) => {
+                    Ok((id, text, history, language)) => {
                         let started = Instant::now();
-                        match client.stream_conversation(&history, &text, &halt, |part| {
+                        match client.stream_conversation_language(&history, &text, language, &halt, |part| {
                             notify(Event::Delta(part.to_owned()))
                         }) {
                             Ok((n, used)) => notify(Event::Reply(
@@ -430,7 +430,7 @@ impl Chat {
             thread: Some(thread),
         });
     }
-    pub fn send(&mut self, id: usize, text: &str) {
+    pub fn send(&mut self, id: usize, text: &str, ukrainian:bool) {
         if !self.ready || self.waiting.is_some() || text.trim().is_empty() {
             return;
         }
@@ -440,7 +440,8 @@ impl Chat {
             } else {
                 self.history.get(&id).cloned().unwrap_or_default()
             };
-            if worker.send.send((id, text.to_owned(), history)).is_ok() {
+            let language=if ukrainian{ReplyLanguage::Ukrainian}else{ReplyLanguage::English};
+            if worker.send.send((id, text.to_owned(), history, language)).is_ok() {
                 self.submitted = text.to_owned();
                 self.partial.clear();
                 self.waiting = Some(id);
