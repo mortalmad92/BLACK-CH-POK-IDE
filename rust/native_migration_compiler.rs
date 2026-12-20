@@ -13,9 +13,9 @@ pub enum Error{Approval,Preflight,Policy,Transport,CandidateIncomplete,Uncertain
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum State{Compiled,Failed,Blocked}
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub struct Receipt{pub sha256:String,pub image:String,pub state:State,pub codes:Vec<String>,pub locations:Vec<Location>}
+pub struct Receipt{pub sha256:String,pub image:String,pub state:State,pub codes:Vec<String>,pub locations:Vec<Location>,pub suggestions:Vec<Vec<Suggestion>>}
 /// Only typed primary locations from the pinned Guardian image. No raw
-/// compiler messages, paths or executable suggestions cross this boundary.
+/// compiler messages or host paths cross this boundary.
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub struct Location{pub code:String,pub line:u32,pub column:u32}
 impl Location{
@@ -29,6 +29,47 @@ impl Location{
         (p.next().is_none()&&out.valid()).then_some(out)
     }
 }
+/// Machine-applicable compiler alternatives remain untrusted data. Groups
+/// are never merged or executed; Point Edit still validates model output.
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub struct Suggestion{pub start:usize,pub end:usize,pub replacement:String}
+fn suggestion_json(groups:&[Vec<Suggestion>])->String{
+    let groups=groups.iter().map(|g|{
+        let edits=g.iter().map(|e|format!(r#"{{"start":{},"end":{},"replacement":{}}}"#,e.start,e.end,quote(&e.replacement))).collect::<Vec<_>>().join(",");
+        format!("[{edits}]")
+    }).collect::<Vec<_>>().join(",");
+    format!("[{groups}]")
+}
+fn parse_suggestions(value:&Json,source:&str)->Option<Vec<Vec<Suggestion>>>{
+    let rows=value.rows()?;
+    if rows.len()>4{return None;}
+    let mut result=BTreeSet::new();
+    for row in rows{
+        let edits=row.rows()?;
+        if !(1..=8).contains(&edits.len()){return None;}
+        let mut group=Vec::new();
+        for e in edits{
+            if !matches!(e,Json::Object(fields) if fields.len()==3){return None;}
+            let number=|key|match e.field(key)?{Json::Number(n)=>n.parse::<usize>().ok(),_=>None};
+            let start=number("start")?;let end=number("end")?;
+            let replacement=e.field("replacement")?.text()?;
+            let old=source.get(start..end)?;
+            if replacement.len()>256||replacement.contains(['\r','\0'])||old==replacement{return None;}
+            group.push(Suggestion{start,end,replacement:replacement.into()});
+        }
+        group.sort();
+        // Reject shared starts and overlapping ranges, including ambiguous
+        // insertions. Reuse Point Edit for UTF-8 and CRLF boundary checks.
+        if group.windows(2).any(|w|w[0].start==w[1].start||w[0].end>w[1].start){return None;}
+        if group.iter().map(|e|e.end-e.start).sum::<usize>()>=source.len(){return None;}
+        let changes=group.iter().map(|e|crate::Change{start:e.start,end:e.end,replacement:e.replacement.as_bytes().to_vec()}).collect::<Vec<_>>();
+        let edited=crate::apply_changes(source.as_bytes(),&changes).ok()?;
+        if edited.len()>LIMIT||edited==source.as_bytes()||std::str::from_utf8(&edited).ok()?.trim().is_empty(){return None;}
+        if !result.insert(group){return None;}
+    }
+    let out=result.into_iter().collect::<Vec<_>>();
+    (suggestion_json(&out).len()<=6000).then_some(out)
+}
 fn hex(s:&str,n:usize)->bool{s.len()==n&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 fn image_ok(s:&str)->bool{s.strip_prefix("sha256:").is_some_and(|x|hex(x,64))}
 fn code_ok(s:&str)->bool{s.len()==5&&s.starts_with('E')&&s.as_bytes()[1..].iter().all(u8::is_ascii_digit)}
@@ -36,29 +77,36 @@ impl Receipt{
     pub fn encode(&self)->String{
         // Preserve the exact v1 encoding for old receipts and empty location
         // lists. v2 adds one canonical typed line, never rewrites old files.
-        let version=if self.locations.is_empty(){1}else{2};
+        let version=if !self.suggestions.is_empty(){3}else if self.locations.is_empty(){1}else{2};
         let mut out=format!("BC-RUST-METADATA-{version}\n{}\n{}\n1.85.1\nlinux-container\n{}\n{}\n",
             self.sha256,self.image,match self.state{State::Compiled=>"compiled",State::Failed=>"failed",State::Blocked=>"blocked"},self.codes.join(","));
-        if version==2{out.push_str(&self.locations.iter().map(Location::encode).collect::<Vec<_>>().join(","));out.push('\n');}
+        if version>=2{out.push_str(&self.locations.iter().map(Location::encode).collect::<Vec<_>>().join(","));out.push('\n');}
+        if version==3{out.push_str(&suggestion_json(&self.suggestions));out.push('\n');}
         out
     }
     pub fn decode(bytes:&[u8],source:&str,image:&str)->Result<Self,Error>{
         let s=std::str::from_utf8(bytes).map_err(|_|Error::InvalidReceipt)?;
         let r:Vec<_>=s.lines().collect();
+        let v3=matches!(r.as_slice(),["BC-RUST-METADATA-3",_,_,_,_,_,_,_,_]);
         let v2=matches!(r.as_slice(),["BC-RUST-METADATA-2",_,_,_,_,_,_,_]);
         let v1=matches!(r.as_slice(),["BC-RUST-METADATA-1",_,_,_,_,_,_]);
-        if (!v1&&!v2)||r[1]!=sha256(source.as_bytes())
+        if (!v1&&!v2&&!v3)||r[1]!=sha256(source.as_bytes())
             ||r[2]!=image||!image_ok(image)||r[3]!="1.85.1"||r[4]!="linux-container"{return Err(Error::InvalidReceipt);}
         let state=match r[5]{"compiled"=>State::Compiled,"failed"=>State::Failed,"blocked"=>State::Blocked,_=>return Err(Error::InvalidReceipt)};
         let codes=if r[6].is_empty(){vec![]}else{r[6].split(',').map(str::to_owned).collect()};
-        let locations=if v2{
+        let locations=if (v2||v3)&&!r[7].is_empty(){
             r[7].split(',').map(Location::decode).collect::<Option<Vec<_>>>().ok_or(Error::InvalidReceipt)?
         }else{vec![]};
-        let receipt=Self{sha256:r[1].into(),image:image.into(),state,codes,locations};
+        let suggestions=if v3{
+            if r[8].len()>6000{return Err(Error::InvalidReceipt);}
+            let doc=decode_json(r[8].as_bytes()).map_err(|_|Error::InvalidReceipt)?;
+            parse_suggestions(&doc,source).ok_or(Error::InvalidReceipt)?
+        }else{vec![]};
+        let receipt=Self{sha256:r[1].into(),image:image.into(),state,codes,locations,suggestions};
         if receipt.codes.len()>32||receipt.codes.iter().any(|s|!code_ok(s))
             ||receipt.codes.windows(2).any(|w|w[0]>=w[1])||receipt.encode()!=s
             ||receipt.locations.len()>16||receipt.locations.windows(2).any(|w|w[0]>=w[1])
-            ||(state!=State::Failed&&!receipt.locations.is_empty())
+            ||(state!=State::Failed&&(!receipt.locations.is_empty()||!receipt.suggestions.is_empty()))
             ||(state==State::Compiled&&!receipt.codes.is_empty()){return Err(Error::InvalidReceipt);}
         Ok(receipt)
     }
@@ -122,7 +170,12 @@ fn receipt(raw:&[u8],source:&str,image:&str)->Result<Receipt,Error>{
             if !loc.valid()||!locations.insert(loc){return Err(Error::InvalidReceipt);}
         }
     }
-    Ok(Receipt{sha256:digest,image:image.into(),state,codes:codes.into_iter().collect(),locations:locations.into_iter().collect()})
+    // Optional advice must not make otherwise valid compiler evidence
+    // unusable: discard an invalid group set, never accept its edits.
+    let suggestions=if state==State::Failed{
+        doc.field("suggestions").and_then(|v|parse_suggestions(v,source)).unwrap_or_default()
+    }else{vec![]};
+    Ok(Receipt{sha256:digest,image:image.into(),state,codes:codes.into_iter().collect(),locations:locations.into_iter().collect(),suggestions})
 }
 fn policy(source:&str)->Result<(),Error>{
     if source.trim().is_empty()||source.len()>LIMIT||source.contains('\0'){return Err(Error::Policy);}
@@ -304,6 +357,31 @@ mod tests{
         let old=receipt(raw("failed","[]").as_bytes(),source,&image).unwrap();
         assert!(old.encode().starts_with("BC-RUST-METADATA-1\n"));
         assert_eq!(Receipt::decode(old.encode().as_bytes(),source,&image),Ok(old));
+    }
+    #[test]
+    fn machine_suggestion_rehearsal_validates_exact_bytes_and_keeps_old_receipts(){
+        let source="// ї\r\nfn f()->i32 { false }";
+        let start=source.find("false").unwrap();let end=start+5;
+        let image=format!("sha256:{}","a".repeat(64));let digest=sha256(source.as_bytes());
+        let raw=|hints:&str|format!(r#"{{"protocol":"rust-metadata-v1","sha256":"{digest}","compiler":"1.85.1","state":"failed","codes":["E0308"],"suggestions":{hints}}}"#);
+        let hint=format!(r#"[[{{"start":{start},"end":{end},"replacement":"1"}}]]"#);
+        let r=receipt(raw(&hint).as_bytes(),source,&image).unwrap();
+        assert_eq!(r.suggestions,vec![vec![Suggestion{start,end,replacement:"1".into()}]]);
+        let encoded=r.encode();assert!(encoded.starts_with("BC-RUST-METADATA-3\n"));
+        assert_eq!(Receipt::decode(encoded.as_bytes(),source,&image),Ok(r));
+        assert!(Receipt::decode(encoded.as_bytes(),&source.replace("false","true"),&image).is_err());
+        for bad in [
+            r#"[[{"start":4,"end":5,"replacement":"x"}]]"#.to_owned(),
+            r#"[[{"start":6,"end":6,"replacement":"x"}]]"#.to_owned(),
+            format!(r#"[[{{"start":{start},"end":{end},"replacement":"false"}}]]"#),
+            format!(r#"[[{{"start":{start},"end":{end},"replacement":"1"}},{{"start":{start},"end":{end},"replacement":"2"}}]]"#),
+            format!(r#"[[{{"start":0,"end":{},"replacement":"x"}}]]"#,source.len()),
+            format!(r#"[[{{"start":{start},"end":99999,"replacement":"1"}}]]"#),
+        ]{
+            let old=receipt(raw(&bad).as_bytes(),source,&image).unwrap();
+            assert!(old.suggestions.is_empty(),"{bad}");
+            assert!(old.encode().starts_with("BC-RUST-METADATA-1\n"));
+        }
     }
     #[test]
     fn sha256_vectors_and_receipt_exact_bytes(){

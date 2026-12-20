@@ -471,7 +471,8 @@ impl Client{
     }
 
     /// Repair only an exact compiler-failed candidate. The model receives
-    /// typed error codes, not arbitrary compiler messages or host paths.
+    /// typed error codes, coordinates and validated candidate-bound suggestions,
+    /// not arbitrary compiler messages or host paths.
     pub fn repair(&self,source:&str,draft:&str,receipt:&crate::native_migration_compiler::Receipt,
                   requested:u32,stop:&AtomicBool)->Result<Completion,Error>{
         use crate::native_migration_compiler::{Receipt,State};
@@ -681,7 +682,7 @@ mod tests{
         use crate::native_migration_compiler::{Receipt,State,sha256};
         let draft="fn f()->i32 { false }";
         let receipt=Receipt{sha256:sha256(draft.as_bytes()),image:format!("sha256:{}","a".repeat(64)),
-            state:State::Failed,codes:vec!["E0308".into()],locations:vec![]};
+            state:State::Failed,codes:vec!["E0308".into()],locations:vec![],suggestions:vec![]};
         let valid=format!(r#"{{"base_sha256":"{}","edits":[{{"old":"false","new":"1"}}]}}"#,receipt.sha256);
         let completion=|text:&str|Completion{text:text.into(),prompt_tokens:30,generated_tokens:10,output_budget:100};
         let stop=AtomicBool::new(false);

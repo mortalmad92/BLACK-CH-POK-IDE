@@ -427,7 +427,7 @@ mod tests{
                 self.calls+=1;
                 let ok=source.contains("{ 1 }");
                 Ok(Receipt{sha256:sha256(source.as_bytes()),image:self.image.clone(),
-                    state:if ok{State::Compiled}else{State::Failed},codes:if ok{vec![]}else{vec!["E0308".into()]},locations:vec![]})
+                    state:if ok{State::Compiled}else{State::Failed},codes:if ok{vec![]}else{vec!["E0308".into()]},locations:vec![],suggestions:vec![]})
             }
         }
         let (m,s,raw)=fixture();let f=m.admit(&s,&raw).unwrap();
@@ -543,7 +543,7 @@ mod tests{
                 self.calls+=1;
                 assert_eq!(source,"fn f() -> i32 { 1 }");
                 Ok(crate::native_migration_compiler::Receipt{sha256:sha256(source.as_bytes()),image:self.image.clone(),
-                    state:crate::native_migration_compiler::State::Compiled,codes:vec![],locations:vec![]})
+                    state:crate::native_migration_compiler::State::Compiled,codes:vec![],locations:vec![],suggestions:vec![]})
             }
         }
         let mut checker=Checker{calls:0,image:format!("sha256:{}","a".repeat(64))};
