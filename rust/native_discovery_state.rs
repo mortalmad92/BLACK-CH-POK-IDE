@@ -75,7 +75,7 @@ impl History{
         // On temporary provider/catalog failure, back off from the last
         // persisted delay. Never shorten the operator's refresh interval.
         // A healthy cycle restores the configured interval.
-        let transient=matches!(summary.fenced,Some(Failure::Unavailable|Failure::Timeout|Failure::Rejected))
+        let transient=matches!(summary.fenced,Some(Failure::Unavailable|Failure::Timeout|Failure::Rejected|Failure::HttpRejected(_)|Failure::HttpTemporary(_)))
             ||(summary.attempted>0&&summary.verified==0&&summary.fenced.is_none());
         let delay=if transient{
             refresh_ms.max(previous_delay.saturating_mul(2).clamp(30_000,900_000))

@@ -16,7 +16,7 @@ pub struct Route {
     pub spacing_ms:u64,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Failure { Quota, QuotaRetry(u64), Authorization, Unavailable, Timeout, Rejected, Worker }
+pub enum Failure { Quota, QuotaRetry(u64), Authorization, Unavailable, Timeout, Rejected, HttpRejected(u16), HttpTemporary(u16), Worker }
 impl Failure {
     fn fences(self)->bool{matches!(self,Self::Quota|Self::QuotaRetry(_)|Self::Authorization|Self::Unavailable|Self::Worker)}
     // Preserve the strongest observed provider fence. An unknown quota or
@@ -335,6 +335,30 @@ mod tests{
         let f=Mixed{calls:AtomicUsize::new(0),late_quota:true};
         let out=audit(&r,&f,|_|{}).unwrap();
         assert_eq!((out[0].attempted,out[0].verified,out[0].available,out[0].held),(2,1,0,1));
+    }
+    #[test]
+    fn http_model_failures_do_not_fence_healthy_siblings(){
+        struct Mixed;
+        impl Transport for Mixed{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{
+                Ok(br#"{"data":[{"id":"a"},{"id":"b"},{"id":"c"}]}"#.to_vec())
+            }
+            fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                let model=body.split('"').nth(3).unwrap();
+                match model{
+                    "a"=>Err(Failure::HttpRejected(404)),
+                    "b"=>Err(Failure::HttpTemporary(503)),
+                    _=>Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":"CHPOK_OK"}}}}]}}"#).into_bytes()),
+                }
+            }
+        }
+        let r=routes();let events=Mutex::new(vec![]);
+        let out=route_audit_work(&r[0],&Mixed,&|e|events.lock().unwrap().push(e),&||false,ProbeKind::Health,&NoWork,false).unwrap();
+        assert_eq!((out.attempted,out.verified,out.available,out.rejected),(3,1,1,2));
+        assert_eq!(out.fenced,None);
+        let events=events.into_inner().unwrap();
+        assert!(events.iter().any(|e|matches!(e,Event::Failed{reason:Failure::HttpRejected(404),..})));
+        assert!(events.iter().any(|e|matches!(e,Event::Failed{reason:Failure::HttpTemporary(503),..})));
     }
     #[test]
     fn quota_stops_new_requests_and_counts_held_models(){

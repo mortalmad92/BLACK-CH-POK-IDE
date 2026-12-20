@@ -120,9 +120,12 @@ fn classify(error:String)->blackchpok_point_edit::native_discovery::Failure{
     match error.as_str(){
         "HTTP status 429"=>Failure::Quota,
         "HTTP status 401"|"HTTP status 403"|"HTTP status 402"=>Failure::Authorization,
-        "HTTPS request timeout"|"HTTP status 408"|"HTTP status 504"=>Failure::Timeout,
-        "HTTP status 400"|"HTTP status 404"|"HTTP status 422"=>Failure::Rejected,
-        _=>Failure::Unavailable,
+        "HTTPS request timeout"=>Failure::Timeout,
+        _=>match error.strip_prefix("HTTP status ").and_then(|v|v.parse::<u16>().ok()){
+            Some(code @ (408|500..=599))=>Failure::HttpTemporary(code),
+            Some(code @ (400|404|405|409|410|415|422))=>Failure::HttpRejected(code),
+            _=>Failure::Unavailable,
+        },
     }
 }
 impl blackchpok_point_edit::native_discovery::Transport for Curl<'_>{
@@ -1622,6 +1625,9 @@ mod tests{
         assert_eq!(classify(parse_http_output(b"{}\n429\nSat, 19 Dec 2026 12:00:00 GMT".to_vec()).unwrap_err()),Failure::Quota);
         assert_eq!(classify(parse_http_output(b"{}\n429\n".to_vec()).unwrap_err()),Failure::Quota);
         assert!(parse_http_output(b"{}\n200".to_vec()).is_err());
+        for code in [400,404,422]{assert_eq!(classify(format!("HTTP status {code}")),Failure::HttpRejected(code));}
+        for code in [408,500,502,503,504]{assert_eq!(classify(format!("HTTP status {code}")),Failure::HttpTemporary(code));}
+        for code in [401,402,403]{assert_eq!(classify(format!("HTTP status {code}")),Failure::Authorization);}
     }
     #[test]
     fn diagnostic_rejects_private_reserved_and_documentation_addresses(){
