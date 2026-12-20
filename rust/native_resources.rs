@@ -115,6 +115,33 @@ pub fn fixed_drive_space(drive: u8) -> Option<StorageSpace> {
     #[cfg(not(windows))] { let _ = drive; None }
 }
 
+/// Use the actual canonical profile volume, not an assumed C: drive.
+/// Unknown for UNC, non-fixed volumes and currently unsupported platforms.
+pub fn profile_storage(path:&std::path::Path)->Option<StorageSpace>{
+    #[cfg(windows)] {
+        use std::path::{Component,Prefix};
+        let Component::Prefix(prefix)=path.components().next()? else{return None;};
+        let drive=match prefix.kind(){Prefix::Disk(d)|Prefix::VerbatimDisk(d)=>d,_=>return None};
+        fixed_drive_space(drive.to_ascii_uppercase())
+    }
+    #[cfg(not(windows))] {let _=path;None}
+}
+/// A known low capacity is a staging admission hold, not a model failure.
+/// Unknown remains unknown, not an invented measurement.
+pub fn storage_below_reserve(space:Option<StorageSpace>,reserve:u64)->Option<bool>{
+    space.map(|s|s.available_to_caller<reserve)
+}
+#[cfg(test)]
+mod staging_storage_tests{
+    use super::*;
+    #[test]
+    fn known_capacity_and_unknown_are_distinct(){
+        let s=|n|Some(StorageSpace{available_to_caller:n,total_to_caller:100});
+        assert_eq!(storage_below_reserve(s(9),10),Some(true));
+        assert_eq!(storage_below_reserve(s(10),10),Some(false));
+        assert_eq!(storage_below_reserve(None,10),None);
+    }
+}
 /// Hardware observation, not a CUDA/ROCm/Vulkan/Metal capability or allocation receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuObservation {

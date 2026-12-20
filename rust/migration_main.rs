@@ -469,6 +469,28 @@ impl Drop for Awake{
         if self.0{let _=unsafe{SetThreadExecutionState(0x80000000)};}
     }
 }
+// Staging-volume admission only: Docker's separate VM storage and
+// physical I/O failures retain their own fences. Never delete evidence.
+fn migration_storage_ready(profile:&Path,reserve:u64,cancel:&std::sync::atomic::AtomicBool)->bool{
+    use blackchpok_point_edit::native_resources::{profile_storage,storage_below_reserve};
+    use std::{sync::atomic::Ordering,time::{Duration,Instant}};
+    let mut waiting=false;
+    loop{
+        if cancel.load(Ordering::Acquire){return false;}
+        let space=profile_storage(profile);
+        if storage_below_reserve(space,reserve)!=Some(true){
+            if waiting{println!("MIGRATION_STORAGE_RESUMED\tknown={}",space.is_some());}
+            return true;
+        }
+        println!("MIGRATION_STORAGE_WAIT\tavailable_bytes={}\treserve_bytes={reserve}",space.unwrap().available_to_caller);
+        waiting=true;
+        let until=Instant::now()+Duration::from_secs(30);
+        while Instant::now()<until{
+            if cancel.load(Ordering::Acquire){return false;}
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
 fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
         native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
@@ -489,6 +511,17 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let tokens=args[6].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output tokens")?;
     let attempt=args[7].to_str().and_then(|s|s.parse::<u64>().ok()).filter(|n|*n>0).ok_or("Invalid attempt")?;
     let store=Store::open(&profile,revision,&sources).map_err(|e|e.to_string())?;
+    let reserve=if repeated{
+        match env::var("BLACKCHPOK_MIGRATION_DISK_RESERVE_MIB"){
+            Ok(v)=>v.parse::<u64>().ok().filter(|n|*n>0).and_then(|n|n.checked_mul(1024*1024)).ok_or("Invalid staging disk reserve")?,
+            Err(env::VarError::NotPresent)=>1024*1024*1024,
+            Err(_)=>return Err("Invalid staging disk reserve".into()),
+        }
+    }else{0};
+    if repeated{
+        let space=blackchpok_point_edit::native_resources::profile_storage(&profile);
+        println!("MIGRATION_STORAGE\tavailable_bytes={:?}\treserve_bytes={reserve}",space.map(|s|s.available_to_caller));
+    }
     let image=Compiler::configured_image().ok();
     let mut compiler=if repeated{None}else{Some(Compiler::from_env(&profile).map_err(|e|format!("Guardian unavailable: {e:?}"))?)};
     if repeated&&image.is_none(){println!("MIGRATION_COMPILER_DEFERRED\tApproval");}
@@ -499,7 +532,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     struct Done<'a>(&'a AtomicBool);
     impl Drop for Done<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
     struct Local<'a>{client:std::cell::RefCell<Option<Client>>,tokens:u32,cancel:&'a AtomicBool,
-        repeated:bool,port:u16,key:String,model:String}
+        repeated:bool,port:u16,key:String,model:String,profile:&'a Path,reserve:u64}
     impl pipeline::Model for Local<'_>{
         fn translate(&self,source:&str)->Result<Completion,ModelError>{
             self.infer(|c|c.translate(source,self.tokens,self.cancel))
@@ -513,6 +546,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             Client::connect(self.port,self.key.clone(),self.model.clone(),Duration::from_secs(900),self.cancel)
         }
         fn infer(&self,mut op:impl FnMut(&Client)->Result<Completion,ModelError>)->Result<Completion,ModelError>{
+            if self.repeated&&!migration_storage_ready(self.profile,self.reserve,self.cancel){return Err(ModelError::Cancelled);}
             retry_local(self.repeated,self.cancel,||{
                 let mut slot=self.client.borrow_mut();
                 if slot.is_none(){
@@ -547,13 +581,13 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     // Reconnect in the compiler consumer, not on the GPU producer thread.
     // Retry only errors whose effect is known absent or cleaned up. Every
     // reopen enforces the durable compiler fence and same approved image.
-    struct Recovering<'a>{compiler:Option<Compiler>,profile:&'a Path,image:String,cancel:&'a AtomicBool}
+    struct Recovering<'a>{compiler:Option<Compiler>,profile:&'a Path,image:String,cancel:&'a AtomicBool,reserve:u64}
     impl pipeline::Compiler for Recovering<'_>{
         fn image(&self)->&str{&self.image}
         fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{
             let mut delay=1u64;
             loop{
-                if self.cancel.load(Ordering::Acquire){return Err(CompilerError::Cancelled);}
+                if !migration_storage_ready(self.profile,self.reserve,self.cancel){return Err(CompilerError::Cancelled);}
                 let result=(||{
                     if self.compiler.is_none(){
                         let c=Compiler::from_env(self.profile)?;
@@ -602,7 +636,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             }
         }
         let local=Local{client:std::cell::RefCell::new(None),tokens,cancel:&cancel,repeated,port,
-            key:env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model};
+            key:env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,profile:&profile,reserve};
         if !repeated{
             let client=local.connect().map_err(|e|format!("Local model unavailable: {e:?}"))?;
             Local::report_connection(&client);
@@ -614,7 +648,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         let stop=||cancel.load(Ordering::Acquire)||stopping();
         let emit=|e:pipeline::Event|println!("PIPELINE\t{:?}\t{}/{}\t{}",e.phase,e.index,e.total,e.path);
         let result=if repeated{
-            let mut isolated=image.as_ref().map(|id|Recovering{compiler:None,profile:&profile,image:id.clone(),cancel:&cancel});
+            let mut isolated=image.as_ref().map(|id|Recovering{compiler:None,profile:&profile,image:id.clone(),cancel:&cancel,reserve});
             let staged=pipeline::stage_originals(&store,&local,isolated.as_mut(),&read,&stop,&emit)
                 .map_err(|e|format!("Generation stage stopped: {e:?}; evidence retained"))?;
             println!("MIGRATION_STAGE\tgenerated={}\tqueued={}\theld={}\tcompiler_error={:?}",staged.generated,staged.queued,staged.held,staged.compiler_error);
