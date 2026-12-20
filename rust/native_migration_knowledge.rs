@@ -180,7 +180,7 @@ pub struct KnowledgeScore{pub passed:usize,pub total:usize,pub missed:u16}
 impl KnowledgeScore{
     pub fn valid(self)->bool{
         self.total==MIGRATION_QUALITY_CASES.len()&&self.missed<1u16<<MIGRATION_QUALITY_CASES.len()&&
-        self.passed+self.missed.count_ones() as usize==self.total
+        self.passed.checked_add(self.missed.count_ones() as usize)==Some(self.total)
     }
     pub fn all_passed(self)->bool{self.valid()&&self.passed==self.total}
     pub fn weak_topics(self)->Vec<&'static str>{
@@ -321,6 +321,30 @@ mod tests{
         assert!(decode_score(&cloud,&raw,101).is_err());
         assert!(decode_score(&KnowledgeIdentity::local(8080,"m",8192),&raw,101).is_err());
         let mut bad=raw.clone();bad[0]=b'X';assert!(decode_score(&local,&bad,101).is_err());
+    }
+    #[test]
+    fn advisory_score_store_reopens_and_holds_unreconciled_stage(){
+        let root=std::env::temp_dir().join(format!("bc-knowledge-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        let id=KnowledgeIdentity::local(8080,"fixture",4096);
+        let other=KnowledgeIdentity::cloud("https://example.org/v1","fixture");
+        let first=score_quality("CACABBBBBB").unwrap();
+        let next=score_quality("BABABBBBBB").unwrap();
+        assert_eq!(load_score(&root,&id).unwrap(),None);
+        save_score(&root,&id,first).unwrap();
+        assert_eq!(load_score(&root,&id).unwrap(),Some(first));
+        assert_eq!(load_score(&root,&other).unwrap(),None);
+        save_score(&root,&id,next).unwrap();
+        assert_eq!(load_score(&root,&id).unwrap(),Some(next));
+        let (_,path,stage,_)=score_paths(&root,&id).unwrap();
+        let good=std::fs::read(&path).unwrap();
+        std::fs::write(&stage,b"incomplete").unwrap();
+        assert!(load_score(&root,&id).is_err());
+        assert!(save_score(&root,&id,first).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),good);
+        assert!(!KnowledgeScore{passed:usize::MAX,total:10,missed:1}.valid());
+        std::fs::remove_dir_all(&root).unwrap();
     }
     #[test]
     fn compiler_codes_prioritize_relevant_cards_and_never_copy_source(){
