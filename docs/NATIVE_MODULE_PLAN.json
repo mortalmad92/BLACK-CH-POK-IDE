@@ -1,0 +1,1491 @@
+{
+  "schema_version": 1,
+  "record_type": "architecture_plan_not_runtime_registry",
+  "baseline_commit": "87c6eb3ad954d2bfb5c1f434e3901a290941f771",
+  "source_documents": [
+    "docs/MASTER_ROADMAP.md",
+    "docs/project_state.json",
+    "docs/ADAPTIVE_AI_ENGINE.md",
+    "docs/NATIVE_MODULAR_ARCHITECTURE.md",
+    "docs/NATIVE_MIGRATION_OVERNIGHT.md",
+    "docs/NAME_REGISTER.md"
+  ],
+  "modules": [
+    {
+      "id": "M01",
+      "label": "Platform and hardware",
+      "phase": "foundation",
+      "depends_on": [],
+      "native_reference_paths": [
+        "rust/native_resources.rs",
+        "rust/native_durable.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/hardware.py",
+        "blackchpok_ide/power.py",
+        "blackchpok_ide/runtime_posix_install.py",
+        "blackchpok_ide/computer_use_windows.py"
+      ],
+      "requirements": [
+        "GPU-01",
+        "IDE-07",
+        "LIGHT-04"
+      ],
+      "adaptive_requirements": [
+        "AAI-10",
+        "AAI-16",
+        "AAI-17",
+        "AAI-20"
+      ],
+      "proposed_capability_ids": [
+        "platform.capabilities",
+        "platform.process",
+        "platform.io",
+        "platform.power"
+      ],
+      "scope": "OS adapters, actual CPU/GPU/disk/OS capability, process and power lifecycle; portable fallbacks",
+      "acceptance": "Platform capability and physical failure tests",
+      "status": "partial_reference_not_accepted",
+      "update_class": "static_or_service_boundary_review"
+    },
+    {
+      "id": "M02",
+      "label": "Data formats and integrity",
+      "phase": "foundation",
+      "depends_on": [],
+      "native_reference_paths": [
+        "rust/native_migration_compiler.rs",
+        "rust/native_migration.rs",
+        "rust/point_edit_ffi.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/codemesh_wire.py",
+        "blackchpok_ide/codemesh_protocol.py",
+        "blackchpok_ide/file_evidence.py"
+      ],
+      "requirements": [
+        "QA-01",
+        "CHAIN-03"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "data.decode_bounded",
+        "data.digest",
+        "data.canonicalize",
+        "data.validate"
+      ],
+      "scope": "Bounded typed codecs, stable IDs, exact bytes and existing digest interfaces; extract only reviewed equivalent contracts; no homemade crypto",
+      "acceptance": "Malformed input, golden formats, cross-platform compatibility",
+      "status": "partial_reference_not_accepted",
+      "update_class": "static_or_service_boundary_review"
+    },
+    {
+      "id": "M03",
+      "label": "Durable storage and artifacts",
+      "phase": "foundation",
+      "depends_on": [
+        "M01",
+        "M02"
+      ],
+      "native_reference_paths": [
+        "rust/native_durable.rs",
+        "rust/native_queue.rs",
+        "rust/native_migration_drafts.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/durable_io.py",
+        "blackchpok_ide/codemesh_storage.py",
+        "blackchpok_ide/codemesh_cache.py",
+        "blackchpok_ide/gpu_chunk_cache.py",
+        "blackchpok_ide/chat_store.py"
+      ],
+      "requirements": [
+        "IDE-04",
+        "CHAIN-03",
+        "GPU-16",
+        "LIGHT-05"
+      ],
+      "adaptive_requirements": [
+        "AAI-13",
+        "AAI-14",
+        "AAI-15",
+        "AAI-16",
+        "AAI-18"
+      ],
+      "proposed_capability_ids": [
+        "storage.stage",
+        "storage.commit",
+        "storage.snapshot",
+        "storage.restore",
+        "artifact.verify"
+      ],
+      "scope": "Atomic stores, leases, journals, content-addressed records, RAM/SSD tiers and recovery; namespace and sensitivity isolation",
+      "acceptance": "Torn writes, concurrent writers, quotas, restore, link and traversal tests",
+      "status": "partial_reference_not_accepted",
+      "update_class": "static_or_service_boundary_review"
+    },
+    {
+      "id": "M04",
+      "label": "Identity, vault and cryptographic adapters",
+      "phase": "foundation",
+      "depends_on": [
+        "M01",
+        "M02",
+        "M03"
+      ],
+      "native_reference_paths": [
+        "rust/native_chain_windows.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/portable_key_vault.py",
+        "blackchpok_ide/device_key_store.py",
+        "blackchpok_ide/encrypted_wallet_storage.py",
+        "blackchpok_ide/encrypted_owner_storage.py",
+        "blackchpok_ide/pq_migration.py",
+        "blackchpok_ide/gdrive_vault.py",
+        "blackchpok_ide/member_rotation.py"
+      ],
+      "requirements": [
+        "SEC-01",
+        "SEC-02",
+        "CHAIN-04",
+        "LIGHT-02",
+        "LIGHT-03"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "identity.prove",
+        "device.bind",
+        "vault.seal",
+        "vault.open",
+        "vault.recover",
+        "crypto.verify"
+      ],
+      "scope": "One wallet identity, separate role/device/session/content/update keys, 2FA, recovery, PQ migration using approved cryptography; no secrets available to models",
+      "acceptance": "Existing keys and history, revocation, recovery, wrong key and downgrade",
+      "status": "partial_reference_not_accepted",
+      "update_class": "critical_controlled_activation"
+    },
+    {
+      "id": "M05",
+      "label": "Authorization, safety and privacy",
+      "phase": "foundation",
+      "depends_on": [
+        "M01",
+        "M02",
+        "M03",
+        "M04"
+      ],
+      "native_reference_paths": [
+        "rust/native_guardian.rs",
+        "rust/autonomous_policy.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/permissions.py",
+        "blackchpok_ide/command_guard.py",
+        "blackchpok_ide/endpoint_security.py",
+        "blackchpok_ide/guardian_sandbox.py",
+        "blackchpok_ide/codemesh_privacy.py",
+        "blackchpok_ide/codemesh_screening.py"
+      ],
+      "requirements": [
+        "SEC-01",
+        "GPU-18",
+        "NET-03",
+        "QA-01"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "policy.authorize",
+        "policy.classify",
+        "policy.scope",
+        "sandbox.admit",
+        "effect.fence"
+      ],
+      "scope": "Host-owned scoped grants, private/local/remote boundaries, isolated execution and independent approval",
+      "acceptance": "Permission denial, escalation, exfiltration, uncertain effects",
+      "status": "partial_reference_not_accepted",
+      "update_class": "critical_controlled_activation"
+    },
+    {
+      "id": "M06",
+      "label": "Resource scheduling",
+      "phase": "foundation",
+      "depends_on": [
+        "M01",
+        "M05"
+      ],
+      "native_reference_paths": [
+        "rust/native_resources.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/gpu_measurement.py",
+        "blackchpok_ide/hardware.py",
+        "blackchpok_ide/provider_admission.py",
+        "blackchpok_ide/codemesh_capacity.py"
+      ],
+      "requirements": [
+        "GPU-01",
+        "GPU-05",
+        "GPU-07",
+        "LIGHT-04"
+      ],
+      "adaptive_requirements": [
+        "AAI-04",
+        "AAI-05",
+        "AAI-08",
+        "AAI-09",
+        "AAI-10",
+        "AAI-20",
+        "AAI-21"
+      ],
+      "proposed_capability_ids": [
+        "resource.observe",
+        "resource.reserve",
+        "resource.release",
+        "resource.pace"
+      ],
+      "scope": "CPU/GPU/RAM/VRAM/disk/battery/traffic, owner-first, bounded quotas, fairness and hysteresis",
+      "acceptance": "Resource contention, cancellation, real hardware measurements",
+      "status": "partial_reference_not_accepted",
+      "update_class": "static_or_service_boundary_review"
+    },
+    {
+      "id": "M07",
+      "label": "Task graph, journal and recovery",
+      "phase": "foundation",
+      "depends_on": [
+        "M02",
+        "M03",
+        "M05",
+        "M06"
+      ],
+      "native_reference_paths": [
+        "rust/native_queue.rs",
+        "rust/native_agent.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/queue_engine.py",
+        "blackchpok_ide/task_lifecycle.py",
+        "blackchpok_ide/task_operations.py",
+        "blackchpok_ide/task_plan.py",
+        "blackchpok_ide/codemesh_journal.py",
+        "blackchpok_ide/operation_journal.py"
+      ],
+      "requirements": [
+        "IDE-02",
+        "GPU-04",
+        "GPU-08",
+        "GPU-13",
+        "LIGHT-05"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "task.enqueue",
+        "task.claim",
+        "task.checkpoint",
+        "task.cancel",
+        "task.reconcile",
+        "task.finish"
+      ],
+      "scope": "Shared DAG, task/operation IDs, retries and cancellation, no blind replay of uncertain side effects",
+      "acceptance": "Dependencies, restart, duplicate receipts, no double execution",
+      "status": "partial_reference_not_accepted",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M08",
+      "label": "Telemetry and verified evidence",
+      "phase": "foundation",
+      "depends_on": [
+        "M02",
+        "M03",
+        "M05"
+      ],
+      "native_reference_paths": [
+        "rust/native_runtime_profile.rs",
+        "rust/native_local_model.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/telemetry_store.py",
+        "blackchpok_ide/trace_store.py",
+        "blackchpok_ide/evidence.py",
+        "blackchpok_ide/migration_telemetry.py",
+        "blackchpok_ide/self_diagnostics.py"
+      ],
+      "requirements": [
+        "IDE-08",
+        "QA-01",
+        "GPU-12",
+        "LIGHT-04"
+      ],
+      "adaptive_requirements": [
+        "AAI-19",
+        "AAI-21"
+      ],
+      "proposed_capability_ids": [
+        "evidence.record",
+        "evidence.verify",
+        "telemetry.observe",
+        "metrics.compare"
+      ],
+      "scope": "Real measurements, source/candidate/version binding, private event scopes, distinguish attempt/compile/parity/acceptance",
+      "acceptance": "Counter accuracy, corrupt evidence, privacy, version-bound metrics",
+      "status": "partial_reference_not_accepted",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M09",
+      "label": "Model catalog and verified profiles",
+      "phase": "ai",
+      "depends_on": [
+        "M01",
+        "M02",
+        "M03",
+        "M04",
+        "M05",
+        "M06",
+        "M08"
+      ],
+      "native_reference_paths": [
+        "rust/native_gguf.rs",
+        "rust/native_runtime_profile.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/model_hub.py",
+        "blackchpok_ide/model_caps.py",
+        "blackchpok_ide/model_profile.py",
+        "blackchpok_ide/model_verify.py",
+        "blackchpok_ide/model_selector.py"
+      ],
+      "requirements": [
+        "IDE-05",
+        "GPU-12"
+      ],
+      "adaptive_requirements": [
+        "AAI-01",
+        "AAI-03",
+        "AAI-19",
+        "AAI-20",
+        "AAI-21"
+      ],
+      "proposed_capability_ids": [
+        "model.inspect",
+        "model.resolve",
+        "model.profile",
+        "model.admit"
+      ],
+      "scope": "Stable weights/tokenizer/template/backend identity, downloads and approved technology selection, model skill evidence",
+      "acceptance": "No alias collisions, integrity, device/backend capability, no mandatory quiz",
+      "status": "partial_reference_not_accepted",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M10",
+      "label": "Inference and generation runtime",
+      "phase": "ai",
+      "depends_on": [
+        "M06",
+        "M07",
+        "M09"
+      ],
+      "native_reference_paths": [
+        "rust/native_local_model.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/llm_client.py",
+        "blackchpok_ide/runtime.py",
+        "blackchpok_ide/provider_adapters.py",
+        "blackchpok_ide/runtime_posix_install.py"
+      ],
+      "requirements": [
+        "IDE-05",
+        "GPU-02",
+        "GPU-09"
+      ],
+      "adaptive_requirements": [
+        "AAI-01",
+        "AAI-02",
+        "AAI-03",
+        "AAI-04",
+        "AAI-05",
+        "AAI-06",
+        "AAI-07",
+        "AAI-08",
+        "AAI-09",
+        "AAI-10",
+        "AAI-11",
+        "AAI-13",
+        "AAI-14",
+        "AAI-15",
+        "AAI-16",
+        "AAI-17",
+        "AAI-21"
+      ],
+      "proposed_capability_ids": [
+        "inference.prepare",
+        "inference.generate",
+        "inference.stream",
+        "inference.cancel",
+        "inference.metrics"
+      ],
+      "scope": "Model lifecycle, single resource owner where feasible, measured tokenizer/templates/KV, typed backend and provider adapters",
+      "acceptance": "Local/approved cloud differences, cancellation, no forced reload, measured quality and latency",
+      "status": "partial_reference_not_accepted",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M11",
+      "label": "Context and selective retrieval admission",
+      "phase": "ai",
+      "depends_on": [
+        "M05",
+        "M10"
+      ],
+      "native_reference_paths": [
+        "rust/context_policy.rs",
+        "rust/native_local_model.rs",
+        "rust/autonomous_policy.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/context_budget.py",
+        "blackchpok_ide/context_flow.py",
+        "blackchpok_ide/longchat.py",
+        "blackchpok_ide/tool_lazy.py"
+      ],
+      "requirements": [
+        "IDE-03",
+        "IDE-04",
+        "GPU-06",
+        "GPU-15"
+      ],
+      "adaptive_requirements": [
+        "AAI-12",
+        "AAI-22"
+      ],
+      "proposed_capability_ids": [
+        "context.budget",
+        "context.admit_optional",
+        "context.select",
+        "context.rollover"
+      ],
+      "scope": "Actual token budgets, mandatory evidence and reply reserve, lazy schemas and references, no bulk context",
+      "acceptance": "Boundary token tests, preserve exact inputs, all applicable callers",
+      "status": "partial_reference_not_accepted",
+      "update_class": "static_or_service_boundary_review"
+    },
+    {
+      "id": "M12",
+      "label": "Memory, retrieval and knowledge",
+      "phase": "ai",
+      "depends_on": [
+        "M03",
+        "M04",
+        "M05",
+        "M08",
+        "M09",
+        "M10",
+        "M11"
+      ],
+      "native_reference_paths": [
+        "rust/native_rag.rs",
+        "rust/vector_rank.rs",
+        "rust/native_migration_knowledge.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/rag.py",
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/knowledge_pack.py",
+        "blackchpok_ide/selflearning.py",
+        "blackchpok_ide/transcript_recall.py",
+        "blackchpok_ide/web_learning.py"
+      ],
+      "requirements": [
+        "IDE-04",
+        "GPU-06",
+        "GPU-12"
+      ],
+      "adaptive_requirements": [
+        "AAI-12",
+        "AAI-18",
+        "AAI-22"
+      ],
+      "proposed_capability_ids": [
+        "memory.index",
+        "memory.retrieve",
+        "knowledge.reference",
+        "experience.record",
+        "experience.rank"
+      ],
+      "scope": "Separate protected English CORE, private RAG/chat/model evidence, Dream and verified generalized lessons; encrypted pack later with independent key provisioning",
+      "acceptance": "Recall, scope and corruption, no export, measured outcomes not quiz alone",
+      "status": "partial_reference_not_accepted",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M13",
+      "label": "Tool catalog and dispatch",
+      "phase": "ai",
+      "depends_on": [
+        "M05",
+        "M07",
+        "M11"
+      ],
+      "native_reference_paths": [
+        "rust/native_guardian.rs",
+        "rust/native_agent.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/tool_specs.py",
+        "blackchpok_ide/tool_router.py",
+        "blackchpok_ide/tool_protocol.py",
+        "blackchpok_ide/tool_orchestrator.py",
+        "blackchpok_ide/command_registry.py",
+        "blackchpok_ide/mcp_client.py"
+      ],
+      "requirements": [
+        "IDE-02",
+        "IDE-03",
+        "SEC-01"
+      ],
+      "adaptive_requirements": [
+        "AAI-22"
+      ],
+      "proposed_capability_ids": [
+        "tool.describe",
+        "tool.select",
+        "tool.invoke",
+        "tool.cancel"
+      ],
+      "scope": "Stable capability IDs, typed schemas, lazy discovery, permission-bound dispatch; adapters for MCP/plugins/computer use",
+      "acceptance": "Unavailable tools never advertised; malformed actions, access scopes, all consumer contracts",
+      "status": "partial_reference_not_accepted",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M14",
+      "label": "Exact edits, search and project changes",
+      "phase": "ai",
+      "depends_on": [
+        "M02",
+        "M03",
+        "M05",
+        "M07",
+        "M13"
+      ],
+      "native_reference_paths": [
+        "rust/point_edit.rs",
+        "rust/native_guardian.rs",
+        "rust/native_migration_point.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/point_edit.py",
+        "blackchpok_ide/scoped_code_edit.py",
+        "blackchpok_ide/ast_index.py",
+        "blackchpok_ide/git_repo.py",
+        "blackchpok_ide/path_scan.py",
+        "blackchpok_ide/codemesh_assembly.py",
+        "blackchpok_ide/codemesh_impact.py"
+      ],
+      "requirements": [
+        "IDE-06",
+        "GPU-11",
+        "GPU-15",
+        "GPU-16"
+      ],
+      "adaptive_requirements": [
+        "AAI-11"
+      ],
+      "proposed_capability_ids": [
+        "edit.find",
+        "edit.preview",
+        "edit.apply",
+        "edit.rollback",
+        "project.search",
+        "change.assemble"
+      ],
+      "scope": "Shared preimage engine, editor/agent/migration adapters, multi-file changesets, Git exact revision and impact analysis",
+      "acceptance": "UTF-8/CRLF, stale edits, overlap, transactional recovery, unchanged bytes",
+      "status": "partial_reference_not_accepted",
+      "update_class": "static_or_service_boundary_review"
+    },
+    {
+      "id": "M15",
+      "label": "Independent build, testing and verification",
+      "phase": "ai",
+      "depends_on": [
+        "M02",
+        "M03",
+        "M05",
+        "M06",
+        "M07",
+        "M08",
+        "M14"
+      ],
+      "native_reference_paths": [
+        "rust/native_migration_compiler.rs",
+        "rust/native_migration_contract.rs",
+        "rust/native_migration_point.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/code_quality.py",
+        "blackchpok_ide/guardian_dependencies.py",
+        "blackchpok_ide/guardian_sandbox.py",
+        "blackchpok_ide/codemesh_verification.py",
+        "blackchpok_ide/codemesh_oracle.py",
+        "blackchpok_ide/project_gate.py"
+      ],
+      "requirements": [
+        "QA-01",
+        "GPU-10",
+        "GPU-11",
+        "GPU-13",
+        "GPU-14",
+        "GPU-15",
+        "GPU-17"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "verify.plan",
+        "verify.compile",
+        "verify.test",
+        "verify.compare",
+        "verify.receipt",
+        "verify.accept"
+      ],
+      "scope": "Distinct metadata compile, executable isolated tests, differential behavior and integration; independent oracles; exact evidence",
+      "acceptance": "Malicious build/tests, negative controls, parity, receipt binding, OS isolation",
+      "status": "partial_reference_not_accepted",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M16",
+      "label": "Discovery and model/provider routing",
+      "phase": "ai",
+      "depends_on": [
+        "M05",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M10"
+      ],
+      "native_reference_paths": [
+        "rust/native_discovery.rs",
+        "rust/native_discovery_state.rs",
+        "rust/native_public_migration.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/cloud_agents.py",
+        "blackchpok_ide/web_ai.py",
+        "blackchpok_ide/compute_market.py",
+        "blackchpok_ide/provider_admission.py",
+        "blackchpok_ide/codemesh_reputation_router.py"
+      ],
+      "requirements": [
+        "IDE-05",
+        "GPU-04",
+        "GPU-07",
+        "GPU-12"
+      ],
+      "adaptive_requirements": [
+        "AAI-19",
+        "AAI-22"
+      ],
+      "proposed_capability_ids": [
+        "provider.discover",
+        "provider.probe",
+        "provider.rank",
+        "provider.route",
+        "provider.recheck"
+      ],
+      "scope": "Authorized discovery, catalog, model health, quota/ban/recovery and evidence-based ranking; local priority; no secret scraping or quota evasion",
+      "acceptance": "Actual responses, expiry, deduplication, consent, provider limits, no fake online",
+      "status": "partial_reference_not_accepted",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M17",
+      "label": "Shared agent orchestration",
+      "phase": "ai",
+      "depends_on": [
+        "M07",
+        "M10",
+        "M11",
+        "M12",
+        "M13",
+        "M14",
+        "M15",
+        "M16"
+      ],
+      "native_reference_paths": [
+        "rust/native_agent.rs",
+        "rust/autonomous_policy.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/agent_runtime.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/autonomous.py",
+        "blackchpok_ide/task_executor.py",
+        "blackchpok_ide/selfrepair.py",
+        "blackchpok_ide/planner.py",
+        "blackchpok_ide/computer_use_agent.py"
+      ],
+      "requirements": [
+        "IDE-02",
+        "IDE-03",
+        "GPU-04",
+        "GPU-08",
+        "GPU-13"
+      ],
+      "adaptive_requirements": [
+        "AAI-21",
+        "AAI-22"
+      ],
+      "proposed_capability_ids": [
+        "agent.plan",
+        "agent.step",
+        "agent.review",
+        "agent.recover",
+        "agent.complete"
+      ],
+      "scope": "One orchestration contract for local agent, authorized subagents and task modes; domain-specific plans and validation adapters",
+      "acceptance": "Long autonomous tasks, recovery, permissions, real local-model results",
+      "status": "partial_reference_not_accepted",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M18",
+      "label": "Python to Rust domain adapter",
+      "phase": "ai",
+      "depends_on": [
+        "M07",
+        "M10",
+        "M11",
+        "M12",
+        "M14",
+        "M15",
+        "M16",
+        "M17"
+      ],
+      "native_reference_paths": [
+        "rust/native_migration.rs",
+        "rust/native_migration_parts.rs",
+        "rust/native_migration_contract.rs",
+        "rust/native_migration_pipeline.rs",
+        "rust/native_migration_drafts.rs",
+        "rust/migration_main.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/autonomous_migration.py",
+        "blackchpok_ide/migration_recovery.py",
+        "blackchpok_ide/migration_checkpoint.py"
+      ],
+      "requirements": [
+        "QA-01"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "migration.inventory",
+        "migration.partition",
+        "migration.translate",
+        "migration.contract",
+        "migration.handoff"
+      ],
+      "scope": "Only Python/Rust-specific inventory, contracts and adapters; no second general runtime; preserve exact source and staged receipts",
+      "acceptance": "Real overnight generation, semantic equivalence, recovery, no fake acceptance",
+      "status": "partial_reference_not_accepted",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M19",
+      "label": "Authenticated P2P transport",
+      "phase": "network",
+      "depends_on": [
+        "M01",
+        "M02",
+        "M03",
+        "M04",
+        "M05",
+        "M06",
+        "M08"
+      ],
+      "native_reference_paths": [],
+      "python_reference_paths": [
+        "blackchpok_ide/dht_discovery.py",
+        "blackchpok_ide/swarm_p2p.py",
+        "blackchpok_ide/codemesh_transport.py",
+        "blackchpok_ide/codemesh_transfer.py",
+        "blackchpok_ide/codemesh_wire.py"
+      ],
+      "requirements": [
+        "NET-01",
+        "NET-02",
+        "NET-03",
+        "LIGHT-05",
+        "GPU-18"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "peer.discover",
+        "peer.authenticate",
+        "link.send",
+        "link.relay",
+        "link.resume"
+      ],
+      "scope": "DHT, NAT/CGNAT, scoped encrypted channels, signed peer records and anti-replay; no private payloads in DHT",
+      "acceptance": "WAN, partition, replay, relay failover, bandwidth and privacy",
+      "status": "planned",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M20",
+      "label": "Chain state and consensus",
+      "phase": "network",
+      "depends_on": [
+        "M02",
+        "M03",
+        "M04",
+        "M05",
+        "M08",
+        "M19"
+      ],
+      "native_reference_paths": [
+        "rust/native_chain.rs",
+        "rust/native_chain_windows.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/chain_server.py",
+        "blackchpok_ide/chain_control.py",
+        "blackchpok_ide/chain_process.py",
+        "blackchpok_ide/ledger_disk.py",
+        "blackchpok_ide/ledger_audit.py",
+        "blackchpok_ide/ledger_transition.py",
+        "blackchpok_ide/consensus_rehearsal.py",
+        "blackchpok_ide/swarm_mesh.py"
+      ],
+      "requirements": [
+        "CHAIN-01",
+        "CHAIN-02",
+        "CHAIN-03",
+        "CHAIN-04",
+        "SEC-02"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "chain.status",
+        "chain.verify",
+        "ledger.submit",
+        "ledger.finality",
+        "ledger.recover"
+      ],
+      "scope": "Independent native process, legacy compatible identity, audited history, real consensus/finality and single writer",
+      "acceptance": "Historical validity, partition/fork, crash/recovery, no unauthorized activation",
+      "status": "partial_reference_not_accepted",
+      "update_class": "critical_controlled_activation"
+    },
+    {
+      "id": "M21",
+      "label": "Wallet, cabinet and settlement",
+      "phase": "network",
+      "depends_on": [
+        "M04",
+        "M05",
+        "M08",
+        "M20"
+      ],
+      "native_reference_paths": [
+        "rust/native_chain.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/wallet_dialog.py",
+        "blackchpok_ide/chain_client.py",
+        "blackchpok_ide/hybrid_payment_review.py",
+        "blackchpok_ide/codemesh_payment_contract.py",
+        "blackchpok_ide/codemesh_escrow_sim.py"
+      ],
+      "requirements": [
+        "CHAIN-04",
+        "LIGHT-03",
+        "ECON-01",
+        "ECON-02",
+        "ECON-03",
+        "ECON-04",
+        "GPU-03",
+        "GPU-13",
+        "GPU-14"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "wallet.view",
+        "wallet.authorize",
+        "payment.reserve",
+        "payment.settle",
+        "payment.reconcile"
+      ],
+      "scope": "Owner/member views, existing wallet identity, quotes and verified-result settlement; no automatic external financial access",
+      "acceptance": "2FA, replay, exact settlement, finality, no duplicate spend, economics/legal gate",
+      "status": "partial_reference_not_accepted",
+      "update_class": "critical_controlled_activation"
+    },
+    {
+      "id": "M22",
+      "label": "Light Node and peer services",
+      "phase": "network",
+      "depends_on": [
+        "M03",
+        "M04",
+        "M05",
+        "M06",
+        "M07",
+        "M08",
+        "M19",
+        "M20",
+        "M21"
+      ],
+      "native_reference_paths": [],
+      "python_reference_paths": [
+        "blackchpok_ide/dht_diagnostic.py",
+        "blackchpok_ide/dht_discovery.py",
+        "blackchpok_ide/chain_client.py",
+        "blackchpok_ide/provider_admission.py"
+      ],
+      "requirements": [
+        "LIGHT-01",
+        "LIGHT-02",
+        "LIGHT-03",
+        "LIGHT-04",
+        "LIGHT-05",
+        "LIGHT-06"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "node.enroll",
+        "node.serve",
+        "node.rotate",
+        "node.measure",
+        "node.recover"
+      ],
+      "scope": "Portable independent node, RAM-first bounded encrypted copies, one-device policy, routing and verified rewards",
+      "acceptance": "Old hardware, power loss, reconnect, one-device binding, reward evidence",
+      "status": "planned",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M23",
+      "label": "Distributed compute and GPU placement",
+      "phase": "network",
+      "depends_on": [
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M10",
+        "M15",
+        "M16",
+        "M17",
+        "M19",
+        "M21"
+      ],
+      "native_reference_paths": [],
+      "python_reference_paths": [
+        "blackchpok_ide/gpu_fabric.py",
+        "blackchpok_ide/gpu_weight_artifact.py",
+        "blackchpok_ide/gpu_chunk_cache.py",
+        "blackchpok_ide/codemesh_coordinator.py",
+        "blackchpok_ide/codemesh_execution.py",
+        "blackchpok_ide/codemesh_worker.py",
+        "blackchpok_ide/compute_market.py"
+      ],
+      "requirements": [
+        "GPU-01",
+        "GPU-02",
+        "GPU-03",
+        "GPU-04",
+        "GPU-05",
+        "GPU-06",
+        "GPU-07",
+        "GPU-08",
+        "GPU-09",
+        "GPU-10",
+        "GPU-12",
+        "GPU-13",
+        "GPU-14",
+        "GPU-17",
+        "GPU-18"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "compute.quote",
+        "compute.place",
+        "compute.dispatch",
+        "compute.verify",
+        "compute.recover"
+      ],
+      "scope": "Layer sharding vs routing distinct, private clusters, head/KV and recovery, verified worker and local priority",
+      "acceptance": "Actual multi-node GPU/CPU, quality, resource and settlement; no simulated throughput",
+      "status": "planned",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M24",
+      "label": "Verified pieces and remote delivery",
+      "phase": "network",
+      "depends_on": [
+        "M03",
+        "M05",
+        "M07",
+        "M08",
+        "M14",
+        "M15",
+        "M19",
+        "M23"
+      ],
+      "native_reference_paths": [],
+      "python_reference_paths": [
+        "blackchpok_ide/codemesh_assembly.py",
+        "blackchpok_ide/codemesh_delivery.py",
+        "blackchpok_ide/codemesh_delivery_recovery.py",
+        "blackchpok_ide/codemesh_impact.py",
+        "blackchpok_ide/codemesh_coordinator.py"
+      ],
+      "requirements": [
+        "GPU-11",
+        "GPU-15",
+        "GPU-16",
+        "GPU-17"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "piece.manifest",
+        "piece.verify",
+        "piece.assemble",
+        "delivery.apply",
+        "delivery.recover"
+      ],
+      "scope": "Content-addressed semantic pieces, incremental validation, exact scoped assembly and recoverable delivery",
+      "acceptance": "Corruption, resume, stale bases, dependency order, cross-worker integrity",
+      "status": "planned",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M25",
+      "label": "Media and device input",
+      "phase": "apps",
+      "depends_on": [
+        "M01",
+        "M05",
+        "M06",
+        "M07",
+        "M09",
+        "M10",
+        "M13",
+        "M15"
+      ],
+      "native_reference_paths": [
+        "rust/png_filter.rs",
+        "rust/rgb_transform.rs",
+        "rust/point_edit_ffi.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/vision.py",
+        "blackchpok_ide/imaging.py",
+        "blackchpok_ide/voice.py",
+        "blackchpok_ide/screenshot.py",
+        "blackchpok_ide/codemesh_media_backends.py",
+        "blackchpok_ide/codemesh_media_privacy.py",
+        "blackchpok_ide/codemesh_media_quality.py"
+      ],
+      "requirements": [
+        "IDE-05",
+        "IDE-08",
+        "GPU-19"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "media.inspect",
+        "media.generate",
+        "media.edit",
+        "media.validate",
+        "device.capture"
+      ],
+      "scope": "Vision/audio/image/video adapters, explicit consent and resource/data boundaries; remote route only when M23 accepted",
+      "acceptance": "Real media quality, consent, protected metadata, latency, regional and distribution gates",
+      "status": "partial_reference_not_accepted",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M26",
+      "label": "Extension and integration host",
+      "phase": "apps",
+      "depends_on": [
+        "M03",
+        "M04",
+        "M05",
+        "M07",
+        "M13",
+        "M15"
+      ],
+      "native_reference_paths": [],
+      "python_reference_paths": [
+        "blackchpok_ide/extensions.py",
+        "blackchpok_ide/skills.py",
+        "blackchpok_ide/skill_security.py",
+        "blackchpok_ide/guardian_skill_import.py",
+        "blackchpok_ide/mcp_supervisor.py",
+        "blackchpok_ide/guardian_integrity.py"
+      ],
+      "requirements": [
+        "IDE-03",
+        "SEC-01",
+        "IDE-07"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "extension.inspect",
+        "extension.admit",
+        "extension.invoke",
+        "extension.revoke"
+      ],
+      "scope": "Approved plugin/MCP connectors, license/SBOM, scoped sandbox and versioned contracts; extensions not trust roots",
+      "acceptance": "Malicious packages, revocation, scope, compatibility, isolated install/update",
+      "status": "planned",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M27",
+      "label": "Module lifecycle and release engineering",
+      "phase": "apps",
+      "depends_on": [
+        "M01",
+        "M02",
+        "M03",
+        "M04",
+        "M05",
+        "M06",
+        "M07",
+        "M08",
+        "M15",
+        "M26"
+      ],
+      "native_reference_paths": [],
+      "python_reference_paths": [
+        "blackchpok_ide/guardian_launch.py",
+        "blackchpok_ide/guardian_integrity.py",
+        "blackchpok_ide/auto_setup.py",
+        "blackchpok_ide/env_setup.py",
+        "blackchpok_ide/selfrepair.py"
+      ],
+      "requirements": [
+        "IDE-07",
+        "SEC-01",
+        "QA-01"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "module.catalog",
+        "module.stage",
+        "module.activate",
+        "module.drain",
+        "module.rollback",
+        "release.package"
+      ],
+      "scope": "Static library vs isolated service distinction; signed artifact/version/dependency admission; controlled hot swap and critical restart; portable installation",
+      "acceptance": "Faults at every activation boundary, compatibility, independent trust, rollback, physical OS",
+      "status": "planned",
+      "update_class": "critical_controlled_activation"
+    },
+    {
+      "id": "M28",
+      "label": "Desktop UI and workbench",
+      "phase": "apps",
+      "depends_on": [
+        "M13",
+        "M14",
+        "M17",
+        "M18",
+        "M25",
+        "M26",
+        "M27"
+      ],
+      "native_reference_paths": [
+        "rust/native_menu/src/workspace.rs",
+        "rust/native_menu/src/local_chat.rs",
+        "rust/native_menu/src/migration_panel.rs",
+        "rust/native_menu/src/chain_panel.rs"
+      ],
+      "python_reference_paths": [
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/editor.py",
+        "blackchpok_ide/live_studio.py",
+        "blackchpok_ide/chat_panel.py",
+        "blackchpok_ide/file_tree.py",
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/model_hub_panel.py",
+        "blackchpok_ide/autonomous_panel.py"
+      ],
+      "requirements": [
+        "IDE-01",
+        "IDE-06",
+        "IDE-07",
+        "IDE-08"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "ui.action",
+        "ui.event",
+        "ui.session",
+        "ui.locale"
+      ],
+      "scope": "Existing Rust UI composition, EN/UA, panels, editor, terminal, chat and voluntary support; optional chain/network/compute panel routes gated by services",
+      "acceptance": "Preserve visual, real interaction, accessibility, offline and absent service states",
+      "status": "partial_reference_not_accepted",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M29",
+      "label": "Owner-controlled IDE self-development",
+      "phase": "apps",
+      "depends_on": [
+        "M14",
+        "M15",
+        "M17",
+        "M27",
+        "M28"
+      ],
+      "native_reference_paths": [],
+      "python_reference_paths": [
+        "blackchpok_ide/autonomous.py",
+        "blackchpok_ide/selfrepair.py",
+        "blackchpok_ide/git_repo.py",
+        "blackchpok_ide/project_gate.py"
+      ],
+      "requirements": [
+        "IDE-02",
+        "QA-01"
+      ],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "development.workspace",
+        "development.propose",
+        "development.verify",
+        "development.promote"
+      ],
+      "scope": "Separate trusted worktree, same agent/tool/runtime, staged compatible modules, host-controlled activation and rollback",
+      "acceptance": "Local model real edit/build/independent tests/activate/rollback; no self-approval",
+      "status": "planned",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M30",
+      "label": "Distributed experience and research",
+      "phase": "future",
+      "depends_on": [
+        "M07",
+        "M08",
+        "M09",
+        "M12",
+        "M15",
+        "M17",
+        "M19",
+        "M23"
+      ],
+      "native_reference_paths": [],
+      "python_reference_paths": [
+        "blackchpok_ide/selflearning.py",
+        "blackchpok_ide/web_learning.py",
+        "blackchpok_ide/mode_learning.py",
+        "blackchpok_ide/codemesh_reputation.py"
+      ],
+      "requirements": [
+        "IDE-04",
+        "GPU-06",
+        "GPU-12"
+      ],
+      "adaptive_requirements": [
+        "AAI-19",
+        "AAI-22"
+      ],
+      "proposed_capability_ids": [
+        "research.experiment",
+        "experience.share",
+        "research.compare",
+        "training.evaluate"
+      ],
+      "scope": "Verified plan/skill reuse, scoped graph and CRDT/gossip research; optional compatible distributed LoRA/DiLoCo experiment separate from retrieval; no automatic private sharing",
+      "acceptance": "Reproducible held-out quality, privacy, provenance, bandwidth and weight compatibility",
+      "status": "planned",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M31",
+      "label": "Private messaging and file transfer",
+      "phase": "future",
+      "depends_on": [
+        "M03",
+        "M04",
+        "M05",
+        "M07",
+        "M19"
+      ],
+      "native_reference_paths": [],
+      "python_reference_paths": [
+        "blackchpok_ide/codemesh_transfer.py",
+        "blackchpok_ide/codemesh_privacy.py"
+      ],
+      "requirements": [],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "message.send",
+        "message.sync",
+        "file.offer",
+        "file.transfer",
+        "file.resume"
+      ],
+      "scope": "E2E device/group messaging, offline delivery, P2P files and consent; no separate transport stack",
+      "acceptance": "Multi-device encryption, revoke, corrupt chunk, cancel/resume and actual WAN",
+      "status": "planned",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M32",
+      "label": "Calls and social publishing",
+      "phase": "future",
+      "depends_on": [
+        "M04",
+        "M05",
+        "M06",
+        "M19",
+        "M25",
+        "M31"
+      ],
+      "native_reference_paths": [],
+      "python_reference_paths": [
+        "blackchpok_ide/voice.py",
+        "blackchpok_ide/social.py",
+        "blackchpok_ide/codemesh_media_privacy.py"
+      ],
+      "requirements": [],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "call.connect",
+        "call.end",
+        "feed.publish",
+        "feed.query",
+        "feed.moderate"
+      ],
+      "scope": "Voice/video and signed feed/profiles, media policies, visibility, abuse handling and private/public separation",
+      "acceptance": "NAT/relay, jitter, consent, moderation/deletion and legal gates",
+      "status": "planned",
+      "update_class": "service_boundary_candidate"
+    },
+    {
+      "id": "M33",
+      "label": "Mobile client and device bridge",
+      "phase": "future",
+      "depends_on": [
+        "M04",
+        "M05",
+        "M06",
+        "M17",
+        "M19",
+        "M21",
+        "M22",
+        "M23",
+        "M25",
+        "M27",
+        "M31",
+        "M32"
+      ],
+      "native_reference_paths": [],
+      "python_reference_paths": [],
+      "requirements": [],
+      "adaptive_requirements": [],
+      "proposed_capability_ids": [
+        "mobile.pair",
+        "mobile.session",
+        "mobile.remote_task",
+        "mobile.node"
+      ],
+      "scope": "Android/iOS shell over same contracts, no new wallet, remote PC/network-only, optional lightweight node, staged app-store release",
+      "acceptance": "Physical Android/iOS, battery, reconnect, device revoke, signed packages",
+      "status": "planned",
+      "update_class": "service_boundary_candidate"
+    }
+  ],
+  "mobile_phases": [
+    {
+      "id": "MOBILE-0",
+      "modules": [
+        "M01",
+        "M04",
+        "M19",
+        "M20",
+        "M22",
+        "M27",
+        "M28"
+      ],
+      "scope": "Stable desktop/chain/light-node baseline, signed builds and owner gate before mobile"
+    },
+    {
+      "id": "MOBILE-1",
+      "modules": [
+        "M33",
+        "M17",
+        "M21",
+        "M23"
+      ],
+      "scope": "Mobile identity/chat and authorized remote PC or paid AI"
+    },
+    {
+      "id": "MOBILE-2",
+      "modules": [
+        "M31",
+        "M33"
+      ],
+      "scope": "Private messaging and P2P files"
+    },
+    {
+      "id": "MOBILE-3",
+      "modules": [
+        "M32",
+        "M33"
+      ],
+      "scope": "Voice/video calls"
+    },
+    {
+      "id": "MOBILE-4",
+      "modules": [
+        "M32",
+        "M33"
+      ],
+      "scope": "Social feed and media"
+    },
+    {
+      "id": "MOBILE-5",
+      "modules": [
+        "M22",
+        "M27",
+        "M33"
+      ],
+      "scope": "Optional mobile node and signed release"
+    }
+  ],
+  "constraints": [
+    "Edges describe proposed full-capability dependencies, not mandatory blockers to independent partial implementations; implement dependency-closed slices.",
+    "No runtime capabilities or deployment permissions inferred from this document.",
+    "Module families are logical planning boundaries, not 33 mandatory crates/processes.",
+    "Shared-first, one canonical semantic implementation; distinct trust/scope/state per consumer; domain adapters remain specific.",
+    "Keep existing compatibility, root offline lock, UI design, existing publication and owner gates.",
+    "No new public brands, existing names remain compatible; module IDs are planning IDs, not protocol IDs."
+  ],
+  "validation": {
+    "method": "Static check during plan generation: unique module and proposed capability IDs, existing reference paths, acyclic ordered dependency edges, current requirement ID coverage and AAI-01..22 coverage",
+    "modules": 33,
+    "capability_ids": 158,
+    "roadmap_requirements_mapped": 47,
+    "adaptive_requirements_mapped": 22,
+    "mobile_phases_mapped": 6,
+    "dependency_edges": 185
+  }
+}

@@ -1,0 +1,96 @@
+# Forward modular capability plan — BLACK CH·POK IDE
+
+2026-12-20. Owner-directed LEGO architecture plan, derived from the pinned STABLE roadmap and current source inventory. **Planning, not implementation, runtime registration or formal acceptance.** Canonical machine-readable planning catalog: [NATIVE_MODULE_PLAN.json](NATIVE_MODULE_PLAN.json). Do not create 33 crates or processes merely because there are 33 capability families. Actual module placement and interface names remain subject to source review and compatible implementation. No new public brand or wire ID is adopted.
+
+## Architecture rule
+
+Develop a capability in its canonical shared native module once. In the same implementation slice wire every currently applicable, safe consumer (Supervisor, ordinary local agent, Model Runtime/chat, authorized subagents, UI), with shared contract tests and consumer-specific checks. A missing or unsafe adapter is explicitly disabled with evidence; never create a parallel general implementation. Migration is a domain adapter and active workload, not a separate autonomy engine. Python remains a frozen reference until semantic replacement acceptance. Independently maintained test oracles, OS-specific adapters and security boundaries are legitimate distinct implementations when semantics or trust differ.
+
+The plan describes full future capability dependencies. A small safe subset may ship earlier with only the dependencies it actually uses. Do not block the active UI or Supervisor on unbuilt mobile, chain, mesh, plugin or updater features. Optional consumers are gated by capability/permission availability, not assumed connected.
+
+## Logical building blocks and full-capability dependencies
+
+| ID | Family | Wave | Dependencies | Status |
+|---|---|---|---|---|
+| M01 | Platform and hardware | foundation | — | partial native references |
+| M02 | Data formats and integrity | foundation | — | partial native references |
+| M03 | Durable storage and artifacts | foundation | M01, M02 | partial native references |
+| M04 | Identity, vault and cryptographic adapters | foundation | M01, M02, M03 | partial native references |
+| M05 | Authorization, safety and privacy | foundation | M01, M02, M03, M04 | partial native references |
+| M06 | Resource scheduling | foundation | M01, M05 | partial native references |
+| M07 | Task graph, journal and recovery | foundation | M02, M03, M05, M06 | partial native references |
+| M08 | Telemetry and verified evidence | foundation | M02, M03, M05 | partial native references |
+| M09 | Model catalog and verified profiles | ai | M01, M02, M03, M04, M05, M06, M08 | partial native references |
+| M10 | Inference and generation runtime | ai | M06, M07, M09 | partial native references |
+| M11 | Context and selective retrieval admission | ai | M05, M10 | partial native references |
+| M12 | Memory, retrieval and knowledge | ai | M03, M04, M05, M08, M09, M10, M11 | partial native references |
+| M13 | Tool catalog and dispatch | ai | M05, M07, M11 | partial native references |
+| M14 | Exact edits, search and project changes | ai | M02, M03, M05, M07, M13 | partial native references |
+| M15 | Independent build, testing and verification | ai | M02, M03, M05, M06, M07, M08, M14 | partial native references |
+| M16 | Discovery and model/provider routing | ai | M05, M06, M07, M08, M09, M10 | partial native references |
+| M17 | Shared agent orchestration | ai | M07, M10, M11, M12, M13, M14, M15, M16 | partial native references |
+| M18 | Python to Rust domain adapter | ai | M07, M10, M11, M12, M14, M15, M16, M17 | partial native references |
+| M19 | Authenticated P2P transport | network | M01, M02, M03, M04, M05, M06, M08 | planned |
+| M20 | Chain state and consensus | network | M02, M03, M04, M05, M08, M19 | partial native references |
+| M21 | Wallet, cabinet and settlement | network | M04, M05, M08, M20 | partial native references |
+| M22 | Light Node and peer services | network | M03, M04, M05, M06, M07, M08, M19, M20, M21 | planned |
+| M23 | Distributed compute and GPU placement | network | M06, M07, M08, M09, M10, M15, M16, M17, M19, M21 | planned |
+| M24 | Verified pieces and remote delivery | network | M03, M05, M07, M08, M14, M15, M19, M23 | planned |
+| M25 | Media and device input | apps | M01, M05, M06, M07, M09, M10, M13, M15 | partial native references |
+| M26 | Extension and integration host | apps | M03, M04, M05, M07, M13, M15 | planned |
+| M27 | Module lifecycle and release engineering | apps | M01, M02, M03, M04, M05, M06, M07, M08, M15, M26 | planned |
+| M28 | Desktop UI and workbench | apps | M13, M14, M17, M18, M25, M26, M27 | partial native references |
+| M29 | Owner-controlled IDE self-development | apps | M14, M15, M17, M27, M28 | planned |
+| M30 | Distributed experience and research | future | M07, M08, M09, M12, M15, M17, M19, M23 | planned |
+| M31 | Private messaging and file transfer | future | M03, M04, M05, M07, M19 | planned |
+| M32 | Calls and social publishing | future | M04, M05, M06, M19, M25, M31 | planned |
+| M33 | Mobile client and device bridge | future | M04, M05, M06, M17, M19, M21, M22, M23, M25, M27, M31, M32 | planned |
+
+The JSON records proposed capability IDs, current actual Rust source paths, Python reference paths, intended contract, dependency edges, mapped roadmap/AAI IDs, update class and independent acceptance criteria for every family. References indicate relevant existing code, not that a file fully implements the family. Repeated reference paths show cross-cutting implementation today, not duplicate ownership. Existing source files remain untouched.
+
+## Consumer composition
+
+| Product/scenario | Composition (direct families plus their applicable dependencies) |
+|---|---|
+| Local desktop IDE and chat | M28, M10, M11, M12, M14; ordinary chat cannot execute tools |
+| Local autonomous agent | M17, M13, M14, M15; scope-controlled task/effect journal M07 |
+| Migration Supervisor | M18 plus common M07–M17 as relevant; exact language-specific source and compile contracts only |
+| Authorized external subagents | M16, M17, M13, M05, M08; explicit consent, separate public/private context, provider restrictions |
+| Local model optimization / Model Hub | M09, M10, M06, M11, M12; measured hardware and backend compatibility |
+| Collective memory, Dream, research | M12, M30; private memory separate from protected shared knowledge |
+| Blockchain and wallet cabinets | M20, M21, M04; stable existing CHPOK identities, independent security and finality |
+| Light Node | M22 plus the applicable network/identity/storage services, independent portable process |
+| Full Mesh / Network Only / Hybrid | M23, M24, M16, M19, M21; optional local model and owner-first resource policy |
+| Plugins, hot swap, in-IDE self-development | M26, M27, M29; trust root independent of candidate; critical controlled restart |
+| Media, Live Studio and computer interaction | M25, M28, M13; remote media only after applicable M23 gates |
+| Android/iOS, messenger, files, calls, social | M31–M33; post-STABLE owner gate, same wallet/transport/agent, not another runtime |
+
+## Next implementation sequence — dependency-closed slices, not a waterfall
+
+1. Active now: shared context admission already in commit 87c6eb3; check exact CI. Consolidate existing M07/M10/M11/M12/M14/M15 contracts where there is an actual shared semantic operation. For the next Supervisor slice prioritize independently verified task outcome, model-specific recovery evidence and semantic comparison; connect ordinary agent and other safe callers to the same generic primitives now. Keep migration-only evidence format and behavior oracle in M18 adapters. Do not claim executable parity from metadata compile.
+2. Strengthen shared tool routing, task lifecycle, resource gating, local inference, durable evidence and per-model knowledge; finish the real overnight migration and applicable general-agent tests together. No required model training, cloud access or UI redesign for this.
+3. Connect accepted modules incrementally to the existing Rust UI, preserving code/data/API compatibility. Establish actual scoped capability discovery and dependency checks using existing services, not a duplicate registry or all-tool prompt.
+4. Complete shared security/identity/storage, independent Chain and P2P/Light Node dependencies in existing release order; then distributed compute, delivery and media where applicable. Acceptance of one scope does not certify another.
+5. Prove one low-risk hot-replaceable stateless worker using M27 with independent trust, health and rollback; then owner-controlled self-development with M29. Critical security and financial changes use independent controlled activation, not model self-approval.
+6. Future research and mobile phases only after relevant roadmap and owner gates. Reuse common modules; do not implement speculative features prematurely just to fill the catalog.
+
+## Per-function planning contract (for every contributor/AI)
+
+Before adding or changing a function: identify a capability ID or extend the plan with a justified new semantic contract; search actual Rust interfaces, callers and tests and legacy reference. Record canonical implementation location (not merely planned family), input/output/error/cancellation types, required state ownership and scope, dependency versions, performance budget, applicable consumers, integration/adaptor state and independent tests. Preserve exact policy, preimages, provenance and public identifiers. If a similar function has different semantics, document why separation is necessary rather than blindly merging. Existing approved dependencies/crypto and independent test implementations are not duplication to eliminate.
+
+Do not treat a proposed ID as an exposed tool. Host registry may advertise only actually implemented, available, permitted contracts with compatible versions. Runtime availability, user permissions, local/remote mode and acceptance are separate. Retain canonical source function, unit and integration tests, and versioned interface; no model-controlled permission. A shared implementation improvement must be tested in each applicable live consumer; incompatible/unavailable adapters remain visibly blocked, not silently copied.
+
+## Coverage and validation
+
+Generation-time static checks verified 33 unique module IDs, 158 unique proposed capability IDs, 185 dependency edges with topological ordering (every dependency precedes consumer), referenced existing source files, coverage of all 47 current formal roadmap requirement IDs and 22 adaptive technology IDs, and the following six mobile phase mappings. This is coverage of planning IDs, not proof that all details, source functions or requirements are implemented or accepted. Full function/caller inventory is to be refined from real source during each slice. No new persistent validator executable or CI gate installed here.
+
+| Mobile phase | Families | Scope |
+|---|---|---|
+| MOBILE-0 | M01, M04, M19, M20, M22, M27, M28 | Stable desktop/chain/light-node baseline, signed builds and owner gate before mobile |
+| MOBILE-1 | M33, M17, M21, M23 | Mobile identity/chat and authorized remote PC or paid AI |
+| MOBILE-2 | M31, M33 | Private messaging and P2P files |
+| MOBILE-3 | M32, M33 | Voice/video calls |
+| MOBILE-4 | M32, M33 | Social feed and media |
+| MOBILE-5 | M22, M27, M33 | Optional mobile node and signed release |
+
+Formal project acceptance state remains in project_state.json; plan statuses are deliberately not acceptance scores. No Supervisor readiness increase, production release, runtime change or MAIN publication from this planning record. See [native modular architecture](NATIVE_MODULAR_ARCHITECTURE.md), [names](NAME_REGISTER.md), [security](SECURITY_ARCHITECTURE.md) and [Supervisor](NATIVE_MIGRATION_OVERNIGHT.md).
