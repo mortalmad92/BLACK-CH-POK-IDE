@@ -865,7 +865,11 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         };
         let result=if repeated{
             let mut isolated=image.as_ref().map(|id|Recovering{compiler:None,profile:&profile,image:id.clone(),cancel:&cancel,reserve,load:&load});
-            let mut next=attempt;
+            let mut next=match image.as_ref(){
+                Some(id)=>store.resume_round(id,attempt).map_err(|e|format!("Repair checkpoint requires review: {e}"))?,
+                None=>attempt,
+            };
+            println!("MIGRATION_ROUND_RESUME\tattempt={next}");
             let mut idle=30u64;
             let mut previous_ready=0usize;
             loop{
@@ -881,7 +885,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                     .map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))?;
                 println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",report.metadata_ready,report.held,report.failed);
                 if report.complete()||report.stopped||stop(){break Ok(report);}
-                next=next.checked_add(1).ok_or("Repair attempt identity exhausted")?;
+                next=store.advance_round(pipeline::Compiler::image(compiler),next).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
                 // Failed/held work remains inspectable. Retry only through
                 // existing evidence gates, never erase or replay uncertainty.
                 if staged.generated>0||report.metadata_ready>previous_ready{idle=30;}

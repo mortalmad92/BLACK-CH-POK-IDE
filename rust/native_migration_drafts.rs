@@ -129,6 +129,49 @@ impl Store{
         }
         Ok(Self{root,sources:sources.to_vec(),_lease})
     }
+    fn round_path(&self,image:&str)->io::Result<PathBuf>{
+        let id=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
+        Ok(self.root.join(format!("round-{id}.checkpoint")))
+    }
+    fn round_record(&self,image:&str,attempt:u64)->io::Result<String>{
+        let revision=self.root.file_name().and_then(|n|n.to_str()).and_then(|n|n.strip_prefix("native-drafts-")).filter(|s|oid(s)).ok_or_else(invalid)?;
+        if attempt==0{return Err(invalid());}
+        let body=format!("BC-MIGRATION-ROUND-1\n{revision}\n{image}\n{attempt}\n");
+        Ok(format!("{body}{}\n",crate::native_migration_compiler::sha256(body.as_bytes())))
+    }
+    fn read_round(&self,image:&str)->io::Result<Option<u64>>{
+        let Some(raw)=read(&self.round_path(image)?,1024)?else{return Ok(None);};
+        let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+        let attempt=text.lines().nth(3).and_then(|s|s.parse::<u64>().ok()).ok_or_else(invalid)?;
+        if self.round_record(image,attempt)?.as_bytes()!=raw.as_slice(){return Err(invalid());}
+        Ok(Some(attempt))
+    }
+    /// Only the existing exclusive Store writer may advance the cursor.
+    /// Flush a new record before atomic same-directory replacement.
+    fn write_round(&self,image:&str,attempt:u64)->io::Result<()>{
+        let path=self.round_path(image)?;
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_|invalid())?.as_nanos();
+        let temp=self.root.join(format!(".round-{}-{stamp}.tmp",std::process::id()));
+        write_new(&temp,self.round_record(image,attempt)?.as_bytes())?;
+        crate::native_durable::publish_replace(&temp,&path)?;
+        sync_directory(&self.root)?;
+        if self.read_round(image)?!=Some(attempt){return Err(invalid());}
+        Ok(())
+    }
+    /// Resume the same interrupted round, rather than restarting attempt 1.
+    /// A legacy store without a checkpoint starts at the explicit floor.
+    pub fn resume_round(&self,image:&str,initial:u64)->io::Result<u64>{
+        if initial==0{return Err(invalid());}
+        if let Some(saved)=self.read_round(image)?{return Ok(saved);}
+        self.write_round(image,initial)?;Ok(initial)
+    }
+    /// Advance only after the caller completed the current sweep.
+    pub fn advance_round(&self,image:&str,completed:u64)->io::Result<u64>{
+        if self.read_round(image)?!=Some(completed){return Err(invalid());}
+        let next=completed.checked_add(1).ok_or_else(invalid)?;
+        self.write_round(image,next)?;Ok(next)
+    }
     pub fn root(&self)->&Path{&self.root}
     pub fn sources(&self)->&[Source]{&self.sources}
     fn paths(&self,index:usize)->io::Result<(PathBuf,PathBuf,PathBuf)>{
@@ -530,6 +573,27 @@ mod tests{
     }}
     impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     fn sources()->Vec<Source>{vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}]}
+    #[test]
+    fn round_checkpoint_is_image_bound_monotonic_and_recovers_after_reopen(){
+        let p=Temp::new();let rev="c".repeat(40);let src=sources();
+        let image=format!("sha256:{}","a".repeat(64));
+        let other=format!("sha256:{}","b".repeat(64));
+        let s=Store::open(&p.0,&rev,&src).unwrap();
+        assert_eq!(s.resume_round(&image,7).unwrap(),7);
+        assert_eq!(s.advance_round(&image,7).unwrap(),8);
+        assert!(s.advance_round(&image,7).is_err());
+        assert_eq!(s.resume_round(&other,1).unwrap(),1);
+        fs::write(s.root().join(".round-orphan.tmp"),b"partial").unwrap();
+        drop(s);
+        let s=Store::open(&p.0,&rev,&src).unwrap();
+        assert_eq!(s.resume_round(&image,1).unwrap(),8);
+        assert_eq!(s.resume_round(&image,99).unwrap(),8);
+        assert_eq!(s.advance_round(&image,8).unwrap(),9);
+        assert_eq!(s.resume_round(&other,1).unwrap(),1);
+        fs::write(s.round_path(&image).unwrap(),b"damaged").unwrap();
+        assert!(s.resume_round(&image,1).is_err());
+        assert!(s.advance_round(&image,9).is_err());
+    }
     #[test]
     fn drafts_resume_without_overwriting_and_partial_intent_is_fenced(){
         let p=Temp::new();let rev="c".repeat(40);let src=sources();
