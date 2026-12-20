@@ -14,7 +14,7 @@
 #define BC __attribute__((visibility("default")))
 #endif
 struct bc_engine { struct llama_model *model; struct llama_context *ctx; const struct llama_vocab *vocab; };
-BC uint32_t bc_engine_abi(void) { return 1; }
+BC uint32_t bc_engine_abi(void) { return 2; }
 BC void *bc_open(const char *folder, const char *model, uint32_t ctx, int32_t layers) {
     if (!folder || !model || ctx < 512 || ctx > 131072 || layers < -1 || layers > 65536) return NULL;
     struct bc_engine *e = calloc(1, sizeof(*e));
@@ -61,6 +61,12 @@ BC int32_t bc_tokenize(void *h, const char *text, int32_t len, int32_t *out, int
     return llama_tokenize(((struct bc_engine *)h)->vocab,text,len,out,cap,true,true);
 }
 BC void bc_clear(void *h) { llama_memory_clear(llama_get_memory(((struct bc_engine *)h)->ctx),true); }
+BC bool bc_trim(void *h, int32_t keep) {
+    return llama_memory_seq_rm(llama_get_memory(((struct bc_engine *)h)->ctx),0,keep,-1);
+}
+BC int32_t bc_pos_max(void *h) {
+    return llama_memory_seq_pos_max(llama_get_memory(((struct bc_engine *)h)->ctx),0);
+}
 BC int32_t bc_decode(void *h, const int32_t *ids, int32_t n, int32_t pos, bool logits, bool (*cancel)(void *), void *data) {
     struct bc_engine *e=h;
     if (n<=0 || n>1024 || pos<0 || (uint64_t)pos+(uint64_t)n>llama_n_ctx(e->ctx) || (uint32_t)n>llama_n_batch(e->ctx)) return -1;

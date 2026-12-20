@@ -2,7 +2,7 @@
 //! No HTTP, llama-server, Python, model installation or implicit fallback.
 //! Only explicitly approved exact adapter/runtime bundles may be loaded.
 #![deny(unsafe_op_in_unsafe_fn)]
-use crate::{native_local_model::{Completion,Error},native_queue::WriterLease,native_migration_compiler::sha256};
+use crate::{native_local_model::{BackendTimings,Completion,Error},native_queue::WriterLease,native_migration_compiler::sha256};
 use std::{cell::RefCell,ffi::{c_void,c_char,CString},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering}};
 pub const ADDRESS:&str="native://blackchpok";
 const MAX_PROMPT:usize=4*1024*1024;
@@ -65,6 +65,8 @@ struct Api{
     template:unsafe extern "C" fn(Handle,*const *const c_char,*const *const c_char,usize,*mut c_char,i32)->i32,
     tokenize:unsafe extern "C" fn(Handle,*const c_char,i32,*mut i32,i32)->i32,
     clear:unsafe extern "C" fn(Handle),
+    trim:unsafe extern "C" fn(Handle,i32)->bool,
+    pos_max:unsafe extern "C" fn(Handle)->i32,
     decode:unsafe extern "C" fn(Handle,*const i32,i32,i32,bool,Abort,*mut c_void)->i32,
     sampler:unsafe extern "C" fn()->Handle,
     sampler_free:unsafe extern "C" fn(Handle),
@@ -78,7 +80,7 @@ impl Api{
         // no llama by-value ABI structures cross the Rust boundary.
         macro_rules! sym{($n:literal,$t:ty)=>{unsafe{std::mem::transmute::<*mut c_void,$t>(l.symbol(concat!($n,"\0").as_bytes())?)}}}
         let version=sym!("bc_engine_abi",unsafe extern "C" fn()->u32);
-        if unsafe{version()}!=1{return Err(Error::InvalidConfig);}
+        if unsafe{version()}!=2{return Err(Error::InvalidConfig);}
         Ok(Self{
             open:sym!("bc_open",unsafe extern "C" fn(*const c_char,*const c_char,u32,i32)->Handle),
             close:sym!("bc_close",unsafe extern "C" fn(Handle)),
@@ -86,6 +88,8 @@ impl Api{
             template:sym!("bc_template",unsafe extern "C" fn(Handle,*const *const c_char,*const *const c_char,usize,*mut c_char,i32)->i32),
             tokenize:sym!("bc_tokenize",unsafe extern "C" fn(Handle,*const c_char,i32,*mut i32,i32)->i32),
             clear:sym!("bc_clear",unsafe extern "C" fn(Handle)),
+            trim:sym!("bc_trim",unsafe extern "C" fn(Handle,i32)->bool),
+            pos_max:sym!("bc_pos_max",unsafe extern "C" fn(Handle)->i32),
             decode:sym!("bc_decode",unsafe extern "C" fn(Handle,*const i32,i32,i32,bool,Abort,*mut c_void)->i32),
             sampler:sym!("bc_sampler",unsafe extern "C" fn()->Handle),
             sampler_free:sym!("bc_sampler_free",unsafe extern "C" fn(Handle)),
@@ -95,7 +99,7 @@ impl Api{
         })
     }
 }
-struct Session{api:Api,handle:Handle,_library:loader::Library,_lease:WriterLease,window:u32}
+struct Session{api:Api,handle:Handle,_library:loader::Library,_lease:WriterLease,window:u32,cached:Vec<i32>}
 impl Drop for Session{fn drop(&mut self){unsafe{(self.api.close)(self.handle);}}}
 struct Sampler<'a>{api:&'a Api,handle:Handle}
 impl Drop for Sampler<'_>{fn drop(&mut self){unsafe{(self.api.sampler_free)(self.handle);}}}
@@ -117,7 +121,7 @@ fn stamp(path:&Path)->Result<(u64,std::time::SystemTime),Error>{
 /// The engine stays on its owning worker thread. The RefCell prohibits
 /// reentrant inference; the cooperating process lease prevents duplicate
 /// model loads from this approved runtime directory.
-pub struct Engine{session:RefCell<Session>}
+pub struct Engine{session:RefCell<Session>,timings:RefCell<Option<BackendTimings>>}
 impl Engine{
     pub fn from_env(model:&Path,stop:&AtomicBool)->Result<Self,Error>{
         checked(stop)?;
@@ -143,12 +147,13 @@ impl Engine{
         let handle=unsafe{(api.open)(folder_c.as_ptr(),model_c.as_ptr(),context,layers)};
         if handle.is_null(){return Err(Error::Unavailable);}
         let window=unsafe{(api.context)(handle)};
-        let session=Session{api,handle,_library:lib,_lease:lease,window};
+        let session=Session{api,handle,_library:lib,_lease:lease,window,cached:Vec::new()};
         if window<512||window>context||stamp(&model)?!=before{return Err(Error::WrongModel);}
         checked(stop)?;
-        Ok(Self{session:RefCell::new(session)})
+        Ok(Self{session:RefCell::new(session),timings:RefCell::new(None)})
     }
     pub fn window(&self)->u32{self.session.borrow().window}
+    pub fn last_timings(&self)->Option<BackendTimings>{*self.timings.borrow()}
     pub fn tokens(&self,system:&str,turns:&[(String,String)],user:&str,stop:&AtomicBool)->Result<Vec<u32>,Error>{
         checked(stop)?;
         let s=self.session.try_borrow().map_err(|_|Error::Unavailable)?;
@@ -183,16 +188,33 @@ impl Engine{
         let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
         if used==0||max==0||used.checked_add(max).is_none_or(|n|n>s.window){return Err(Error::ContextFull);}
         let ids=ids.iter().map(|n|i32::try_from(*n).map_err(|_|Error::InvalidResponse)).collect::<Result<Vec<_>,_>>()?;
-        // V1 is deliberately cold per request. Do not claim KV reuse yet.
-        unsafe{(s.api.clear)(s.handle);}
+        *self.timings.borrow_mut()=None;
+        let started=std::time::Instant::now();
+        // Never trust an old cache label after interrupted/failed decode.
+        // Reuse exact token prefix only; always regenerate final logits.
+        let cached=std::mem::take(&mut s.cached);
+        let mut prefix=common_prefix(&cached,&ids);
+        if prefix==0||unsafe{(s.api.pos_max)(s.handle)}!=cached.len() as i32-1||
+            !unsafe{(s.api.trim)(s.handle,prefix as i32)}||
+            unsafe{(s.api.pos_max)(s.handle)}!=prefix as i32-1{
+            unsafe{(s.api.clear)(s.handle);}
+            prefix=0;
+            if unsafe{(s.api.pos_max)(s.handle)}!=-1{return Err(Error::Unavailable);}
+        }
         let decode=|ids:&[i32],pos:usize,last:bool|->Result<(),Error>{
             checked(stop)?;
             let result=unsafe{(s.api.decode)(s.handle,ids.as_ptr(),ids.len() as i32,pos as i32,last,aborted,(stop as *const AtomicBool).cast_mut().cast())};
             if result==2{return Err(Error::Cancelled);}
-            if result!=0{return Err(Error::Unavailable);}
+            if result!=0||unsafe{(s.api.pos_max)(s.handle)}!=(pos+ids.len()) as i32-1{return Err(Error::Unavailable);}
             checked(stop)
         };
-        for (i,chunk) in ids.chunks(512).enumerate(){decode(chunk,i*512,(i+1)*512>=ids.len())?;}
+        for (i,chunk) in ids[prefix..].chunks(512).enumerate(){
+            let pos=prefix+i*512;
+            decode(chunk,pos,pos+chunk.len()==ids.len())?;
+        }
+        let prefill_ms=started.elapsed().as_secs_f64()*1000.0;
+        let decode_started=std::time::Instant::now();
+        let mut committed=ids.clone();
         let handle=unsafe{(s.api.sampler)()};
         if handle.is_null(){return Err(Error::Unavailable);}
         let sampler=Sampler{api:&s.api,handle};
@@ -204,6 +226,11 @@ impl Engine{
             if unsafe{(s.api.eog)(s.handle,token)}{
                 let text=String::from_utf8(bytes).map_err(|_|Error::InvalidResponse)?;
                 if generated==0||text.trim().is_empty()||text.contains('\0'){return Err(Error::InvalidResponse);}
+                let decode_ms=decode_started.elapsed().as_secs_f64()*1000.0;
+                if decode_ms>0.0{
+                    *self.timings.borrow_mut()=Some(BackendTimings{prompt_processed:used-prefix as u32,prompt_cached:prefix as u32,prefill_ms,decode_ms,decode_tokens_per_second:f64::from(generated)*1000.0/decode_ms});
+                }
+                s.cached=committed;
                 return Ok(Completion{text,prompt_tokens:used,generated_tokens:generated,output_budget:max});
             }
             let mut piece=vec![0u8;256];
@@ -224,8 +251,20 @@ impl Engine{
                 },
                 Err(_)=>return Err(Error::InvalidResponse),
             }
-            if generated+1<max{decode(&[token],used as usize+generated as usize,true)?;}
+            if generated+1<max{decode(&[token],used as usize+generated as usize,true)?;committed.push(token);}
         }
         Err(Error::Truncated)
     }
+}
+
+fn common_prefix(cached:&[i32],next:&[i32])->usize{
+    cached.iter().zip(next).take_while(|(a,b)|a==b).count().min(next.len().saturating_sub(1))
+}
+#[test]
+fn exact_cache_prefix_never_reuses_final_logits(){
+    assert_eq!(common_prefix(&[1,2,3,4],&[1,2,3]),2);
+    assert_eq!(common_prefix(&[1,2,3],&[1,2,4,5]),2);
+    assert_eq!(common_prefix(&[1,2],&[9,2]),0);
+    assert_eq!(common_prefix(&[1],&[1]),0);
+    assert_eq!(common_prefix(&[1],&[]),0);
 }

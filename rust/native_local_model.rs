@@ -413,7 +413,7 @@ impl Client{
             if grammar.is_some(){return Err(Error::InvalidConfig);}
             let started=Instant::now();
             let result=e.generate(ids,max,stop,|_|{})?;
-            if let Ok(mut metrics)=self.metrics.lock(){*metrics=Some(GenerationMetrics{prompt_tokens:used,generated_tokens:result.generated_tokens,request_elapsed:started.elapsed(),backend:None});}
+            if let Ok(mut metrics)=self.metrics.lock(){*metrics=Some(GenerationMetrics{prompt_tokens:used,generated_tokens:result.generated_tokens,request_elapsed:started.elapsed(),backend:e.last_timings()});}
             return Ok(result);
         }
         // Pass exact measured token IDs, not a newly templated string.
