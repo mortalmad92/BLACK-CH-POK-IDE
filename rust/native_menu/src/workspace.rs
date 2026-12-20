@@ -687,6 +687,7 @@ fn changed_range<'a>(old: &'a str, new: &'a str) -> (usize, Vec<&'a str>, Vec<&'
 }
 
 enum Reply {
+    Export(Option<ExportView>),
     List(PathBuf, Listing),
     Open(Buffer),
     Save(Saved),
@@ -876,6 +877,7 @@ struct NativeApp {
     discard: Option<Discard>,
     show_diff: bool,
     journal:std::collections::VecDeque<(&'static str,f64)>,show_journal:bool,
+    composer_height:Option<f32>,
     exports:std::collections::BTreeMap<usize,ExportView>,
     archived:std::collections::BTreeSet<usize>, archive_view:bool,
     chats:bool, agent:bool, messages:Vec<String>, current_message:usize,
@@ -912,7 +914,7 @@ impl NativeApp {
             tabs: Tabs::default(), pending: None, status: String::new(),
             uk: !smoke && saved_ukrainian(), theme: "dark".into(),
             discard: None, show_diff: false,
-            journal:Default::default(),show_journal:false,exports:Default::default(),archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
+            journal:Default::default(),show_journal:false,composer_height:None,exports:Default::default(),archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
             filter:String::new(),picker:None,lookup:String::new(),
             editor:EditorPrefs::default(),settings_open:false,settings_page:0,
             support_open: false,
@@ -996,6 +998,29 @@ impl NativeApp {
         self.start(ctx, move |w| Ok(Reply::List(folder.clone(), w.list(&folder)?)));
     }
 
+    fn show_export(&mut self, view:Option<ExportView>){
+        if self.exports.len()>=16 {
+            self.status=self.tr("Close an export first","Спочатку закрийте один з експортів").into();
+            return;
+        }
+        let Some(view)=view else {
+            self.status=self.tr("Unsupported chat export","Непідтримуваний формат експорту чату").into();
+            return;
+        };
+        if !self.messages[self.current_message].is_empty() || self.archived.contains(&self.current_message)
+            || self.exports.contains_key(&self.current_message) {
+            self.current_message=self.messages.len();
+            self.messages.push(String::new());
+        }
+        self.exports.insert(self.current_message,view);
+        self.chats=true;
+        self.show_files=true;
+        self.agent=true;
+        self.archive_view=false;
+        self.filter.clear();
+        self.status=self.tr("Read-only export snapshot","Копія експорту для перегляду").into();
+    }
+
     fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
         if self.tabs.select_path(&path) { return; }
         if self.tabs.items.len() >= MAX_TABS {
@@ -1058,6 +1083,7 @@ impl NativeApp {
         self.elapsed=self.job_start.take().map(|t|t.elapsed());
         let operation=match &result{
             Ok(Reply::List(..))=>self.tr("Read folder","Читання теки"),
+            Ok(Reply::Export(_))=>self.tr("Read chat export","Читання експорту чату"),
             Ok(Reply::Open(..))=>self.tr("Open file","Відкриття файлу"),
             Ok(Reply::Copy(..))=>self.tr("Save as","Збереження копії"),
             Ok(Reply::Save(..))=>self.tr("Save file","Збереження файлу"),
@@ -1077,6 +1103,7 @@ impl NativeApp {
                 self.entries = listing.entries;
                 self.limited = listing.limited;
             }
+            Ok(Reply::Export(view))=>self.show_export(view),
             Ok(Reply::Open(buffer)) => self.tabs.insert(buffer),
             Ok(Reply::Copy(buffer))=>{
                 let index=self.tabs.active;
@@ -1213,16 +1240,10 @@ impl NativeApp {
                     if ui.button(tr("Focus","Фокус")).clicked(){self.agent=false;self.show_files=false;self.show_code=false;self.show_search=false;ui.close();}
                 });
                 ui.menu_button(tr("Agent","Агент"),|ui|{
+                    if ui.button(tr("Open chat export…","Відкрити експорт чату…")).clicked(){self.picker=Some(3);self.lookup.clear();ui.close();}
                     if ui.add_enabled(self.tabs.current().is_some()&&!locked,egui::Button::new(tr("View open chat export (.md)","Переглянути відкритий експорт чату (.md)"))).clicked(){
-                        if self.exports.len()>=16{
-                            self.status=tr("Close an export first","Спочатку закрийте один з експортів").into();
-                        }else if let Some(view)=self.tabs.current().and_then(|tab|ExportView::parse(&tab.draft)){
-                            self.current_message=self.messages.len();
-                            self.messages.push(String::new());
-                            self.exports.insert(self.current_message,view);
-                            self.chats=true;self.show_files=true;self.agent=true;self.archive_view=false;self.filter.clear();
-                            self.status=tr("Read-only export snapshot","Копія експорту для перегляду").into();
-                        }else{self.status=tr("Unreadable or unsupported chat export","Непідтримуваний або пошкоджений експорт чату").into();}
+                        let source=self.tabs.current().unwrap().draft.clone();
+                        self.start(ctx,move |_|Ok(Reply::Export(ExportView::parse(&source))));
                         ui.close();
                     }
                     ui.checkbox(&mut self.agent,tr("Agent panel","Панель агента"));
@@ -1323,6 +1344,7 @@ impl NativeApp {
         });
         let mut folder = None;
         let mut file = None;
+        let mut export_file=None;
         let mut create = false;
         let mut search = false;
         if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::Comma)){self.settings_open=true;}
@@ -1433,7 +1455,12 @@ impl NativeApp {
         tree.resizable(true).default_width(281.).max_width(ctx.content_rect().width()*0.43).show_animated(ctx,self.show_files, |ui| {
             ui.add_space(10.);
             if self.chats{
-                ui.label(RichText::new(tr("Chats","Чати")).family(egui::FontFamily::Name("heading".into())).size(22.));
+                ui.horizontal(|ui|{
+                    ui.label(RichText::new(tr("Chats","Чати")).family(egui::FontFamily::Name("heading".into())).size(22.));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        if action(ui,Glyph::Files,tr("Open chat export…","Відкрити експорт чату…"),32.,30.,false,accent){self.picker=Some(3);self.lookup.clear();}
+                    });
+                });
                 ui.add_space(7.);
                 if ui.add_sized([ui.available_width(),54.],egui::Button::new(RichText::new(tr("+   New chat","+   Новий чат")).family(egui::FontFamily::Name("heading".into())).size(19.).color(Color32::from_rgb(16,30,36))).fill(if self.theme=="light"{Color32::from_rgb(246,193,151)}else{accent})).clicked(){
                     self.archive_view=false;
@@ -1558,12 +1585,14 @@ impl NativeApp {
                             ui.label(format!("{}  {}",tr("Open files","Відкриті файли"),self.tabs.items.len()));
                         });
                     });
-                    let h=(ui.available_height()*0.21).clamp(56.,205.);
+                    let default_h=(ui.available_height()*0.21).clamp(56.,205.);
+                    let max_h=(ui.available_height()-282.).max(56.);
+                    let h=self.composer_height.unwrap_or(default_h).clamp(56.,max_h);
                     if self.exports.contains_key(&self.current_message) && ui.small_button(tr("Close exported conversation","Закрити експорт розмови")).clicked(){
                         self.exports.remove(&self.current_message);
                     }
                     let m=&mut self.messages[self.current_message];
-                    let space=(ui.available_height()-h-184.).max(0.);
+                    let space=(ui.available_height()-h-190.).max(0.);
                     ui.allocate_ui(egui::vec2(ui.available_width(),space),|ui|{
                         ui.set_min_height(space);
                         #[cfg(test)]
@@ -1606,7 +1635,13 @@ impl NativeApp {
                             }
                         }
                     });
-                    ui.separator();
+                    let (bar,drag)=ui.allocate_exact_size(egui::vec2(ui.available_width(),7.),egui::Sense::click_and_drag());
+                    let drag=drag.on_hover_cursor(egui::CursorIcon::ResizeVertical)
+                        .on_hover_text(tr("Drag to resize · double-click to reset","Потягніть для зміни висоти · подвійне клацання скидає розмір"));
+                    let hot=drag.hovered()||drag.dragged()||drag.has_focus();
+                    ui.painter().rect_filled(bar.shrink2(egui::vec2(0.,2.)),1.,if hot{accent}else{border.color});
+                    if drag.double_clicked(){self.composer_height=None;}
+                    else if drag.dragged(){self.composer_height=Some((h-drag.drag_delta().y).clamp(56.,max_h));}
                     egui::Frame::NONE.fill(card).stroke(border).inner_margin(12).corner_radius(6.).show(ui,|ui|{
                         ui.add_sized([ui.available_width(),h],egui::TextEdit::multiline(m).id_salt(("agent-draft",self.current_message)).frame(false).font(egui::FontId::proportional(17.)).char_limit(32768).hint_text(tr("Draft a message to the agent…","Напишіть повідомлення агенту…")));
                         ui.horizontal(|ui|{
@@ -1857,7 +1892,7 @@ impl NativeApp {
         if let Some(kind)=self.picker{
             let mut next=self.picker;
             let mut visible=true;
-            let title=[tr("New file","Новий файл"),tr("Open file","Відкрити файл"),tr("Command palette","Палітра команд")][kind];
+            let title=[tr("New file","Новий файл"),tr("Open file","Відкрити файл"),tr("Command palette","Палітра команд"),tr("Open chat export…","Відкрити експорт чату…")][kind];
             egui::Window::new(title).open(&mut visible).default_width(420.).collapsible(false).show(ctx,|ui|{
                 let focus=ui.add(egui::TextEdit::singleline(if kind==0{&mut self.create_name}else{&mut self.lookup}).desired_width(f32::INFINITY).hint_text(if kind==0{tr("File name","Назва файлу")}else{tr("Search","Пошук")}));
                 if kind==0{
@@ -1868,20 +1903,23 @@ impl NativeApp {
                 }else{
                     let q=self.lookup.to_lowercase();
                     egui::ScrollArea::vertical().max_height(360.).show(ui,|ui|{
-                        if kind==1{
+                        if kind==1||kind==3{
+                            if kind==3{ui.label(tr("Select a Markdown export from this workspace.","Виберіть Markdown-експорт із цього проєкту."));}
                             if ui.button("..").clicked()&&!locked{folder=Some(self.folder.parent().unwrap_or(Path::new("")).to_owned());self.lookup.clear();}
                             for entry in &self.entries{
+                                if kind==3&&!entry.directory&&!entry.path.extension().is_some_and(|e|e.eq_ignore_ascii_case("md")){continue;}
                                 let label=entry.path.display().to_string();
                                 if label.to_lowercase().contains(&q)&&ui.button(if entry.directory{format!("{label}/")}else{label}).clicked()&&!locked{
                                     if entry.directory{folder=Some(entry.path.clone());self.lookup.clear();}
+                                    else if kind==3{export_file=Some(entry.path.clone());next=None;}
                                     else{file=Some(entry.path.clone());next=None;}
                                 }
                             }
                         }else{
-                            for (id,name) in [tr("New file","Новий файл"),tr("Open file","Відкрити файл"),tr("Project search","Пошук у проєкті"),tr("Sidebar","Бічна панель"),tr("Code cards","Блоки коду"),tr("Changes","Зміни"),tr("AI agent","AI агент")].into_iter().enumerate(){
+                            for (id,name) in [tr("New file","Новий файл"),tr("Open file","Відкрити файл"),tr("Project search","Пошук у проєкті"),tr("Sidebar","Бічна панель"),tr("Code cards","Блоки коду"),tr("Changes","Зміни"),tr("AI agent","AI агент"),tr("Open chat export…","Відкрити експорт чату…")].into_iter().enumerate(){
                                 if name.to_lowercase().contains(&q)&&ui.button(name).clicked(){
                                     next=None;self.lookup.clear();
-                                    match id{0|1=>next=Some(id),2=>self.show_search=true,3=>self.show_files=!self.show_files,4=>self.show_code=!self.show_code,5=>self.show_diff=!self.show_diff,_=>self.agent=!self.agent}
+                                    match id{0|1=>next=Some(id),2=>self.show_search=true,3=>self.show_files=!self.show_files,4=>self.show_code=!self.show_code,5=>self.show_diff=!self.show_diff,7=>next=Some(3),_=>self.agent=!self.agent}
                                 }
                             }
                         }
@@ -1913,6 +1951,9 @@ impl NativeApp {
                 else { self.tabs.remove(i); }
             }
             else if let Some(i) = select { self.tabs.active = i; }
+            else if let Some(path)=export_file{
+                self.start(ctx,move|w|Ok(Reply::Export(ExportView::parse(&w.open(&path)?.text))));
+            }
             else if let Some(path) = file { self.open(path, ctx); }
             else if let Some(path) = folder { self.list(path, ctx); }
             else if refresh { self.list(self.folder.clone(), ctx); }
@@ -2106,6 +2147,23 @@ mod tests {
         assert!(ExportView::parse(&md.replace("** 2\n","** 3\n")).is_none());
         assert!(ExportView::parse(&md.replace("АГЕНТ","OTHER")).is_none());
         assert!(ExportView::parse(&md[..md.len()-4]).is_none());
+    }
+
+    #[test]
+    fn export_does_not_replace_draft_or_open_editor(){
+        let fixture=Fixture::new();
+        let ctx=egui::Context::default();
+        let mut app=NativeApp::new(Workspace::new(&fixture.0).unwrap(),&ctx,false,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        app.messages[0]="unsent".into();
+        let text="# Test\n\n- **Повідомлень:** 1\n\n**ВИ** · 01.01.2026 01:02\n\nHi\n\n---\n";
+        app.show_export(ExportView::parse(text));
+        assert_eq!(app.current_message,1);
+        assert_eq!(app.messages[0],"unsent");
+        assert_eq!(app.exports[&1].title,"Test");
+        assert!(app.tabs.current().is_none());
+        app.show_export(None);
+        assert_eq!(app.exports.len(),1);
     }
 
     struct Fixture(PathBuf);
