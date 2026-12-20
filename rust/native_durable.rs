@@ -48,6 +48,29 @@ pub(crate) fn lock_writer(file: &File) -> io::Result<()> {
     }
 }
 
+/// Explicitly release the Unix open-file-description lock before close.
+ /// A concurrently forked child may temporarily retain an inherited descriptor
+ /// until exec; closing only the parent's descriptor would then leave a stale
+ /// lock. Do not unlink the marker. Windows still releases its exclusive share
+ /// mode on close.
+pub(crate) fn unlock_writer(file: &File) {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::raw::c_int;
+        extern "C" { fn flock(fd: c_int, operation: c_int) -> c_int; }
+        const LOCK_UN: c_int = 8;
+        // SAFETY: live owned descriptor; no pointers. Called only by the lease
+        // that successfully acquired the lock and is no longer doing work.
+        loop {
+            if unsafe { flock(file.as_raw_fd(), LOCK_UN) } == 0 { break; }
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted { break; }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = file;
+}
+
 /// Same-directory staged replacement. Both paths must be in a trusted
 /// directory; the caller flushes the source and checks the destination.
 pub(crate) fn publish_replace(source: &Path, destination: &Path) -> io::Result<()> {

@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 
 use crate::autonomous_policy::{next_ready, QueueGate, QueueTask, TaskStatus};
-use crate::native_durable::{lock_writer, publish_replace, sync_directory, writer_options};
+use crate::native_durable::{lock_writer, unlock_writer, publish_replace, sync_directory, writer_options};
 use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     path::{Path, PathBuf}};
 
@@ -346,6 +346,9 @@ fn exclusive(path: &Path) -> io::Result<File> {
 // The permanent marker also fences older create_new-only binaries. Never
 // unlink it on Drop: the OS releases the actual lock when the File closes.
 pub(crate) struct WriterLease { _file: File }
+impl Drop for WriterLease {
+    fn drop(&mut self) { unlock_writer(&self._file); }
+}
 impl WriterLease {
     fn acquire(root: &Path) -> io::Result<Self> {
         Self::acquire_named(root, LOCK)
@@ -789,6 +792,22 @@ mod tests {
         let mut q = NativeQueue::open(&tmp.0).unwrap();
         assert_eq!(q.tasks()[1].result,"verified");
         assert_eq!(q.reserve("chat","trusted-root").unwrap().unwrap().id,"after");
+    }
+
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    #[test]
+    fn explicit_release_even_with_duplicated_descriptor() {
+        let tmp = Temp::new();
+        let lease = WriterLease::acquire(&tmp.0).unwrap();
+        // Model an inherited descriptor that outlives the parent lease.
+        let inherited = lease._file.try_clone().unwrap();
+        assert!(WriterLease::acquire(&tmp.0).is_err());
+        drop(lease);
+        let next = WriterLease::acquire(&tmp.0).unwrap();
+        drop(inherited);
+        assert!(WriterLease::acquire(&tmp.0).is_err());
+        drop(next);
+        assert!(WriterLease::acquire(&tmp.0).is_ok());
     }
 
     #[test]

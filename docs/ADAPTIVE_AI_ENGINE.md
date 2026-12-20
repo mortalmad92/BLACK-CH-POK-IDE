@@ -44,6 +44,10 @@ AAI-05/13/20/21: new shared `native_resources.rs` is a narrowly scoped OS ABI bo
 
 AAI-07/21: optional llama-server timings are read from the same successful local completion, independently of total request elapsed time. Validated prefill and decode milliseconds, processed/cached prompt tokens and derived decode tokens/second are reported to the migration log when available. Inconsistent counters, zero decode duration, non-finite values and missing timing fields are ignored without failing an otherwise valid completion; no fake zeros or caching activation. This is backend-reported data, not a physical benchmark or independent measurement of speedup. Source: [llama.cpp server API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md). Added fixture tests; CI pending.
 
+### Concurrent queue regression repair
+
+Exact CI for `1303af1`: Windows/macOS Rust Point Edit passed; Linux failed one of 102 native tests in queue reopening with WouldBlock ([run 50630412004](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50630412004)). The suspected cause is an inherited open-file-description descriptor during concurrent subprocess creation. Native writer leases now explicitly unlock Unix flock before close; Windows share-mode semantics and permanent marker remain unchanged. Added a duplicated-descriptor regression test verifying exclusivity during ownership and immediate reopen after release. No security gate bypass. Exact candidate CI pending; the original failure is not marked resolved until verification.
+
 ## Required technology coverage
 
 | ID | Technology | Required evaluation / integration |
