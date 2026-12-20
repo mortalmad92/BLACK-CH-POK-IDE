@@ -606,7 +606,7 @@ mod tests{
         let model=Fixture{calls:Cell::new(0),fail:false};let mut compiler=checker();let mut events=vec![];
         let first=run(&store,&model,&mut compiler,1,read,||false,|e|events.push(e.phase)).unwrap();
         assert!(first.complete());assert_eq!((first.drafted,first.repaired),(1,1));
-        assert_eq!(events,vec![Phase::Generating,Phase::Drafted,Phase::Compiling,Phase::Repairing,Phase::RepairDrafted,Phase::Compiling,Phase::MetadataReady]);
+        assert_eq!(events,vec![Phase::Generating,Phase::GenerateDirect,Phase::Drafted,Phase::Compiling,Phase::Repairing,Phase::RepairFocused,Phase::RepairDrafted,Phase::Compiling,Phase::MetadataReady]);
         assert_eq!((model.calls.get(),compiler.calls),(2,2));
         let second=run(&store,&model,&mut compiler,2,read,||false,|_|{}).unwrap();
         assert!(second.complete());assert_eq!((model.calls.get(),compiler.calls),(2,2));
