@@ -94,6 +94,46 @@ pub fn parse_manifest(raw:&[u8])->Result<Vec<Route>,AuditError>{
     if routes.is_empty(){return Err(AuditError::InvalidManifest);}
     Ok(routes)
 }
+/// Candidates from the existing repository reference registry. A candidate
+/// is never an approved route, a confirmed free model, or permission to call.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct RouteCandidate{pub endpoint:String,pub rule:String,pub docs:String}
+pub fn reference_candidates()->Result<Vec<RouteCandidate>,AuditError>{
+    use crate::native_migration::decode_json;
+    let data=decode_json(include_bytes!("../docs/free_ai_providers.json")).map_err(|_|AuditError::InvalidManifest)?;
+    let entries=data.field("providers").and_then(|v|v.rows()).ok_or(AuditError::InvalidManifest)?;
+    let mut hosts=BTreeSet::new();let mut out=Vec::new();
+    for item in entries{
+        let get=|key:&str|item.field(key).and_then(|v|v.text()).ok_or(AuditError::InvalidManifest);
+        let endpoint=Endpoint::parse(&format!("https://{}{}",get("host")?,get("base")?)).map_err(|_|AuditError::InvalidManifest)?;
+        let rule=get("rule")?;
+        let docs=get("docs")?;
+        if endpoint.horde()||!hosts.insert(endpoint.host().to_owned())||!matches!(rule,"suffix"|"billing"|"anonymous")||
+            !docs.starts_with("https://")||docs.chars().any(char::is_control){return Err(AuditError::InvalidManifest);}
+        out.push(RouteCandidate{endpoint:endpoint.url(),rule:rule.into(),docs:docs.into()});
+    }
+    Ok(out)
+}
+/// Owner-reviewed route manifest. No overwrite, no guessed quota fields.
+pub fn create_reviewed_manifest(profile:&std::path::Path,raw:&[u8])->std::io::Result<std::path::PathBuf>{
+    use std::{fs::{self,OpenOptions},io::{self,Write},time::{SystemTime,UNIX_EPOCH}};
+    use crate::{native_durable::{publish_staged,sync_directory},native_queue::plain_file};
+    let invalid=||io::Error::new(io::ErrorKind::InvalidInput,"Invalid reviewed route manifest");
+    parse_manifest(raw).map_err(|_|invalid())?;
+    let profile=fs::canonicalize(profile)?;
+    if !profile.is_dir(){return Err(invalid());}
+    let stamp=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|invalid())?.as_nanos();
+    let name=format!("approved-routes-{}-{stamp}",std::process::id());
+    let path=profile.join(format!("{name}.tsv"));let stage=profile.join(format!("{name}.stage"));
+    if plain_file(&path)?{return Err(invalid());}
+    let mut opts=OpenOptions::new();opts.write(true).create_new(true);
+    #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+    let mut file=opts.open(&stage)?;file.write_all(raw)?;file.sync_all()?;drop(file);
+    publish_staged(&stage,&path,false)?;sync_directory(&profile)?;
+    if fs::read(&path)?!=raw{return Err(invalid());}
+    Ok(path)
+}
+
 /// Trusted adapter for public source work, sharing probe quotas.
 /// RejectedCompleted consumes a distinct immutable request identity but
 /// produced no candidate. It permits scheduling another source, never replay.
@@ -344,6 +384,22 @@ mod tests{
             let model=body.split('"').nth(3).unwrap();
             Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":"CHPOK_OK"}}}}]}}"#).into_bytes())
         }
+    }
+    #[test]
+    fn candidate_registry_and_explicit_manifest_do_not_invent_permissions(){
+        let c=reference_candidates().unwrap();
+        assert!(!c.is_empty());assert!(c.iter().all(|v|v.endpoint.starts_with("https://")));
+        let root=std::env::temp_dir().join(format!("bc-reviewed-routes-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        let missing_quota=format!("{}\t{}\t\t",c[0].endpoint,c[0].rule);
+        assert!(create_reviewed_manifest(&root,missing_quota.as_bytes()).is_err());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(),0);
+        let raw=b"https://example.org/v1\tanonymous\t2\t1000\n";
+        let path=create_reviewed_manifest(&root,raw).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(),raw);
+        let other=create_reviewed_manifest(&root,b"https://other.example.org/v1\tanonymous\t1\t0\n").unwrap();
+        assert_ne!(path,other);assert_eq!(std::fs::read(&path).unwrap(),raw);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn usage_is_provider_reported_and_bound_to_model(){

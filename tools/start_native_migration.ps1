@@ -1,7 +1,7 @@
 # Windows x64 owner-operated native Rust migration bootstrap.
 # No Python, llama-server, implicit HTTP fallback, new Guardian approval or model download.
 [CmdletBinding()]
-param([string]$ModelPath,[string]$RuntimeDir,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[switch]$BuildAdapterOnly,[switch]$SelfTest)
+param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[switch]$BuildAdapterOnly,[switch]$SelfTest)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 Set-StrictMode -Version Latest
@@ -19,6 +19,25 @@ function Guard-Directory([string]$p){
     $item=Get-Item -LiteralPath $p
     if(!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw "Expected regular directory: $p"}
     $item.FullName
+}
+# Explicit resume only removes stop markers created by the native UI.
+# Never removes compiler locks, cloud quota/intent records or arbitrary files.
+function Resume-NativeMarkers([string]$folder,[bool]$resume){
+    $markers=@()
+    foreach($name in @('STOP-MIGRATION','STOP-DISCOVERY')){
+        $p=Join-Path $folder $name
+        if(Test-Path -LiteralPath $p){
+            if(!$resume){
+                if($name -eq 'STOP-MIGRATION'){throw 'STOP-MIGRATION present; review evidence then use -Resume to clear a native UI stop marker'}
+                continue
+            }
+            $p=PlainFile $p
+            $item=Get-Item -LiteralPath $p
+            if($item.Length -gt 128 -or [IO.File]::ReadAllText($p) -cne "Operator requested stop."+[char]10){throw "Unrecognized stop marker; manual review required: $p"}
+            $markers+=$p
+        }
+    }
+    foreach($p in $markers){Remove-Item -LiteralPath $p;Write-Host "Cleared reviewed native UI stop marker: $p"}
 }
 function Select-Backend([string]$choice,[string]$driverReport,[bool]$nvidiaPresent){
     if($choice -eq 'Cpu'){return 'cpu'}
@@ -72,12 +91,22 @@ if($SelfTest){
         if(!$rejected){throw 'Mismatched explicit ABI reference accepted'}
         Assert-CoreDlls $stage ''
         if(Test-Path -LiteralPath (Join-Path $legacy 'version.txt')){throw 'Legacy marker was fabricated'}
+        $stop=Join-Path $legacy 'STOP-MIGRATION'
+        $cloud=Join-Path $legacy 'STOP-DISCOVERY'
+        [IO.File]::WriteAllText($stop,("Operator requested stop."+[char]10))
+        [IO.File]::WriteAllText($cloud,'foreign marker')
+        $rejected=$false
+        try{Resume-NativeMarkers $legacy $true}catch{$rejected=$true}
+        if(!$rejected -or !(Test-Path -LiteralPath $stop)){throw 'Resume deleted marker before validation completed'}
+        [IO.File]::WriteAllText($cloud,("Operator requested stop."+[char]10))
+        Resume-NativeMarkers $legacy $true
+        if((Test-Path -LiteralPath $stop) -or (Test-Path -LiteralPath $cloud)){throw 'Native marker resume regression'}
     }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Recurse -Force}}
     Write-Host 'NATIVE_BOOTSTRAP_SELFTEST_OK (synthetic backend and core hash fixtures)'
     return
 }
 if(-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64'){throw 'Windows x64 PowerShell required'}
-if($BuildAdapterOnly -and ($OpenIde -or $ModelPath -or $Backend -eq 'Auto')){throw 'BuildAdapterOnly requires explicit Cpu or Cuda and does not start IDE, model or Guardian'}
+if($BuildAdapterOnly -and ($OpenIde -or $ModelPath -or $Resume -or $RoutesPath -or $CurlPath -or $Backend -eq 'Auto')){throw 'BuildAdapterOnly requires explicit Cpu or Cuda and does not start IDE, model or Guardian'}
 if(!$BuildAdapterOnly -and @(Get-Process -Name 'llama-server','blackchpok-menu','blackchpok-migration' -ErrorAction SilentlyContinue).Count){throw 'Close IDE and existing model/migration processes first; no processes were killed'}
 $roots=@()
 if($env:BLACKCHPOK_HOME){$roots+=$env:BLACKCHPOK_HOME}
@@ -121,9 +150,24 @@ Check-NativeExit 'Approved Guardian image lookup'
 }
 $base=Guard-Directory (Join-Path $env:LOCALAPPDATA 'BlackChpokMigration')
 if(!$BuildAdapterOnly -and $env:BLACKCHPOK_MIGRATION_PROFILE){$profile=Guard-Directory $env:BLACKCHPOK_MIGRATION_PROFILE}else{$profile=$base}
-if(!$BuildAdapterOnly -and (Test-Path -LiteralPath (Join-Path $profile 'STOP-MIGRATION'))){throw 'STOP-MIGRATION present; inspect previous run before removing it'}
 $lock=[IO.File]::Open((Join-Path $base 'native-bootstrap.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
 try{
+    if(!$BuildAdapterOnly){
+        Resume-NativeMarkers $profile ([bool]$Resume)
+        if($RoutesPath){$env:BLACKCHPOK_MIGRATION_ROUTES=PlainFile (Resolve-Path -LiteralPath $RoutesPath).Path}
+        elseif(!$env:BLACKCHPOK_MIGRATION_ROUTES){
+            # Only the conventional operator-created manifest; no automatic
+            # admission from Python discovery caches or third-party docs.
+            $existing=Join-Path $profile 'approved-routes.tsv'
+            if(Test-Path -LiteralPath $existing -PathType Leaf){$env:BLACKCHPOK_MIGRATION_ROUTES=PlainFile $existing}
+        }
+        if($CurlPath){$env:BLACKCHPOK_MIGRATION_CURL=PlainFile (Resolve-Path -LiteralPath $CurlPath).Path}
+        elseif(!$env:BLACKCHPOK_MIGRATION_CURL){
+            $systemCurl=Join-Path $env:SystemRoot 'System32\curl.exe'
+            if(Test-Path -LiteralPath $systemCurl -PathType Leaf){$env:BLACKCHPOK_MIGRATION_CURL=PlainFile $systemCurl}
+        }
+        if($OpenIde -and !$env:BLACKCHPOK_MIGRATION_ROUTES){Write-Host 'Cloud routes not configured; local works independently. Use Discovery route setup in native panel.'}
+    }
     $cache=Guard-Directory (Join-Path $base 'native-b12129-cache')
     $stage=Guard-Directory (Join-Path $base ('native-b12129-'+[guid]::NewGuid().ToString('N')))
     $include=Guard-Directory (Join-Path $stage 'include')
@@ -270,6 +314,8 @@ try{
     Check-NativeExit 'Rust Supervisor build'
     if($OpenIde){
         $env:BLACKCHPOK_MIGRATION_CLOUD_24_7='1'
+        $env:BLACKCHPOK_MIGRATION_OPEN_PANEL='1'
+        $env:BLACKCHPOK_MIGRATION_BINARY=Join-Path $repo 'target\release\blackchpok-migration.exe'
         & (Join-Path $repo 'run_rust_migration.bat') --native
         Check-NativeExit 'Native IDE'
     }else{
