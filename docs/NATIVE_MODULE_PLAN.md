@@ -1,6 +1,6 @@
 # Forward modular capability plan — BLACK CH·POK IDE
 
-2026-12-20. Owner-directed LEGO architecture plan, derived from the pinned STABLE roadmap and current source inventory. **Planning, not implementation, runtime registration or formal acceptance.** Canonical machine-readable planning catalog: [NATIVE_MODULE_PLAN.json](NATIVE_MODULE_PLAN.json). Do not create 33 crates or processes merely because there are 33 capability families. Actual module placement and interface names remain subject to source review and compatible implementation. No new public brand or wire ID is adopted.
+2026-12-20. Owner-directed hierarchical modular architecture plan, derived from the pinned STABLE roadmap and current source inventory. **Planning, not implementation, runtime registration or formal acceptance.** Canonical machine-readable planning catalog: [NATIVE_MODULE_PLAN.json](NATIVE_MODULE_PLAN.json). Do not create 33 crates or processes merely because there are 33 capability families. Actual module placement and interface names remain subject to source review and compatible implementation. No new public brand or wire ID is adopted.
 
 ## Architecture rule
 
@@ -94,3 +94,8 @@ Generation-time static checks verified 33 unique module IDs, 158 unique proposed
 | MOBILE-5 | M22, M27, M33 | Optional mobile node and signed release |
 
 Formal project acceptance state remains in project_state.json; plan statuses are deliberately not acceptance scores. No Supervisor readiness increase, production release, runtime change or MAIN publication from this planning record. See [native modular architecture](NATIVE_MODULAR_ARCHITECTURE.md), [names](NAME_REGISTER.md), [security](SECURITY_ARCHITECTURE.md) and [Supervisor](NATIVE_MIGRATION_OVERNIGHT.md).
+
+
+### Third-party brand avoidance — owner correction 2026-12-20
+
+Do not use third-party protected brands as project names, component names, metaphors, slogans, visual motifs or marketing identifiers. Use neutral descriptive language such as modular architecture, component composition and hierarchical module decomposition. This rule applies to all AI contributors, local agents, subagents, documentation, code comments, UI and generated project materials. Preserve accurate necessary factual references, dependency names, standards, legal notices and required attribution; never erase mandatory license notices or claim ownership of third-party intellectual property. Screen proposed public names under the existing name register process. No new brand is adopted by this correction.

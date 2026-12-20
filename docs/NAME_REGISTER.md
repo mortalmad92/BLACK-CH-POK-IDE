@@ -160,3 +160,8 @@ Register decision: the 43-row revision remains the candidate inventory. The grad
 ### N-012 display adoption — 2026-12-20
 
 Individual public-web query `"BlackChpok Rust Migration" -mortalmad92 -site:github.com` returned no results, preliminary index observation only. Under the gradual naming directive, descriptive display title “BlackChpok Rust Migration · Supervisor” (Ukrainian “BlackChpok · Міграція на Rust”) in existing Supervisor window. Functional identifier, egui ID, executable, flags, profile paths and protocol unchanged. No separate trademark or legal clearance. CI/physical acceptance pending.
+
+
+### Third-party brand avoidance — owner correction 2026-12-20
+
+Do not use third-party protected brands as project names, component names, metaphors, slogans, visual motifs or marketing identifiers. Use neutral descriptive language such as modular architecture, component composition and hierarchical module decomposition. This rule applies to all AI contributors, local agents, subagents, documentation, code comments, UI and generated project materials. Preserve accurate necessary factual references, dependency names, standards, legal notices and required attribution; never erase mandatory license notices or claim ownership of third-party intellectual property. Screen proposed public names under the existing name register process. No new brand is adopted by this correction.
