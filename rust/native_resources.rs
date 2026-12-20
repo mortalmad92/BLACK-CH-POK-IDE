@@ -115,6 +115,117 @@ pub fn fixed_drive_space(drive: u8) -> Option<StorageSpace> {
     #[cfg(not(windows))] { let _ = drive; None }
 }
 
+/// Hardware observation, not a CUDA/ROCm/Vulkan/Metal capability or allocation receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuObservation {
+    pub vendor_id: u32, pub device_id: u32,
+    pub dedicated_bytes: Option<u64>,
+    /// Device-reported unused VRAM; not a per-process budget.
+    pub unused_device_bytes: Option<u64>,
+}
+pub fn gpu_observations() -> Option<Vec<GpuObservation>> {
+    #[cfg(windows)] { dxgi::observe() }
+    #[cfg(target_os="linux")] { linux_gpus() }
+    #[cfg(not(any(windows,target_os="linux")))] { None }
+}
+#[cfg(any(target_os="linux",test))]
+fn pci_hex(s: &str) -> Option<u32> {
+    u32::from_str_radix(s.trim().strip_prefix("0x")?, 16).ok()
+}
+#[cfg(any(target_os="linux",test))]
+fn unused_vram(total: Option<u64>, used: Option<u64>) -> Option<u64> {
+    total?.checked_sub(used?)
+}
+#[cfg(target_os="linux")]
+fn linux_gpus() -> Option<Vec<GpuObservation>> {
+    use std::{io::Read,path::Path};
+    fn value(path: &Path) -> Option<String> {
+        let mut s = String::new();
+        std::fs::File::open(path).ok()?.take(257).read_to_string(&mut s).ok()?;
+        if s.len() > 256 { None } else { Some(s) }
+    }
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir("/sys/bus/pci/devices").ok()? {
+        let path = entry.ok()?.path();
+        let Some(class) = value(&path.join("class")).and_then(|s| pci_hex(&s)) else { continue; };
+        if class >> 16 != 3 { continue; }
+        let vendor_id = value(&path.join("vendor")).and_then(|s| pci_hex(&s))?;
+        let device_id = value(&path.join("device")).and_then(|s| pci_hex(&s))?;
+        let amd = vendor_id == 0x1002 && std::fs::read_link(path.join("driver")).ok()
+            .and_then(|p|p.file_name().map(|n|n == "amdgpu")).unwrap_or(false);
+        let (total,used) = if amd {
+            let read = |name| value(&path.join(name)).and_then(|s|s.trim().parse::<u64>().ok());
+            (read("mem_info_vram_total").filter(|n|*n>0), read("mem_info_vram_used"))
+        } else { (None,None) };
+        out.push(GpuObservation { vendor_id, device_id, dedicated_bytes:total,
+            unused_device_bytes:unused_vram(total,used) });
+        if out.len()>128 { return None; }
+    }
+    out.sort_by_key(|g|(g.vendor_id,g.device_id));
+    Some(out)
+}
+#[cfg(windows)]
+mod dxgi {
+    use super::GpuObservation;
+    use std::{ffi::c_void,ptr};
+    #[repr(C)]
+    struct Guid { a:u32,b:u16,c:u16,d:[u8;8] }
+    const FACTORY1:Guid=Guid {a:0x770aae78,b:0xf26f,c:0x4dba,d:[0xa8,0x29,0x25,0x3c,0x83,0xd1,0xb3,0x87]};
+    #[repr(C)]
+    struct Desc {
+        description:[u16;128],vendor:u32,device:u32,subsystem:u32,revision:u32,
+        dedicated_video:usize,dedicated_system:usize,shared_system:usize,
+        luid_low:u32,luid_high:i32,flags:u32,
+    }
+    #[repr(C)]
+    struct Com { vtable:*const *const c_void }
+    #[link(name="dxgi")]
+    extern "system" {fn CreateDXGIFactory1(iid:*const Guid,out:*mut *mut Com)->i32;}
+    struct Owned(*mut Com);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: successful DXGI interface acquisition owns one reference.
+            // IUnknown::Release is vtable slot 2 on both interfaces.
+            unsafe {
+                let release:extern "system" fn(*mut Com)->u32 =
+                    std::mem::transmute(*(*self.0).vtable.add(2));
+                release(self.0);
+            }
+        }
+    }
+    pub(super) fn observe()->Option<Vec<GpuObservation>> {
+        let mut raw=ptr::null_mut();
+        // SAFETY: fixed IID of IDXGIFactory1, live output pointer.
+        if unsafe { CreateDXGIFactory1(&FACTORY1,&mut raw) }<0 || raw.is_null(){return None;}
+        let factory=Owned(raw);
+        // SAFETY: IDXGIFactory1::EnumAdapters1 is slot 12, after inherited
+        // IUnknown, IDXGIObject, IDXGIFactory methods. Exact system ABI.
+        let enumerate:extern "system" fn(*mut Com,u32,*mut *mut Com)->i32=unsafe{
+            std::mem::transmute(*(*factory.0).vtable.add(12))
+        };
+        let mut out=Vec::new();
+        for i in 0..128 {
+            let mut raw=ptr::null_mut();
+            let rc=enumerate(factory.0,i,&mut raw);
+            if rc == 0x887a0002u32 as i32 {return Some(out);} // DXGI_ERROR_NOT_FOUND
+            if rc<0||raw.is_null(){return None;}
+            let adapter=Owned(raw);
+            // SAFETY: IDXGIAdapter1::GetDesc1 is slot 10. All descriptor
+            // fields are integer types, zero initialization is valid.
+            let get:extern "system" fn(*mut Com,*mut Desc)->i32=unsafe{
+                std::mem::transmute(*(*adapter.0).vtable.add(10))
+            };
+            let mut desc:Desc=unsafe{std::mem::zeroed()};
+            if get(adapter.0,&mut desc)<0{return None;}
+            if desc.flags&3!=0{continue;} // remote/software adapters not hardware candidates
+            out.push(GpuObservation{vendor_id:desc.vendor,device_id:desc.device,
+                dedicated_bytes:(desc.dedicated_video>0).then_some(desc.dedicated_video as u64),
+                unused_device_bytes:None});
+        }
+        None // incomplete enumeration is not a complete inventory
+    }
+}
+
 /// Verified caller-supplied budgets AFTER KV, scratch, overhead and user reserve.
 /// Never include swap or SSD; shared/unified memory is counted once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +279,22 @@ mod tests {
         if let Some(a) = m.available_bytes { assert!(a <= m.total_bytes.unwrap()); }
         assert_eq!(fixed_drive_space(b'/'), None);
         #[cfg(not(windows))] assert_eq!(fixed_drive_space(b'C'), None);
+    }
+    #[test]
+    fn gpu_observations_are_not_allocation_authority() {
+        assert_eq!(pci_hex("0x10de\n"),Some(0x10de));
+        assert_eq!(pci_hex("invalid"),None);
+        assert_eq!(unused_vram(Some(12),Some(7)),Some(5));
+        assert_eq!(unused_vram(Some(7),Some(12)),None);
+        assert_eq!(unused_vram(Some(7),None),None);
+        if let Some(gpus)=gpu_observations(){
+            assert!(gpus.len()<=128);
+            for gpu in gpus {
+                if let Some(unused)=gpu.unused_device_bytes {
+                    assert!(unused<=gpu.dedicated_bytes.unwrap());
+                }
+            }
+        }
     }
     #[test]
     fn weight_budgets_distinguish_shared_unknown_and_discrete() {

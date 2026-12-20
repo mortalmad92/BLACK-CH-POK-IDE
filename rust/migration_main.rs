@@ -457,8 +457,9 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         let client=Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,Duration::from_secs(900),&cancel)
             .map_err(|e|format!("Local model unavailable: {e:?}"))?;
         let cpu=client.host_cpu();
-        println!("ADAPTIVE_CPU os={} arch={} threads={:?} avx2={} avx512f={} neon={} context_window={} gpu=unprobed storage=unprobed",cpu.os,cpu.arch,cpu.threads,cpu.avx2,cpu.avx512f,cpu.neon,client.context_window());
+        println!("ADAPTIVE_CPU os={} arch={} threads={:?} avx2={} avx512f={} neon={} context_window={} storage=unprobed",cpu.os,cpu.arch,cpu.threads,cpu.avx2,cpu.avx512f,cpu.neon,client.context_window());
         adaptive_memory();
+        adaptive_gpu();
         let local=Local{client,tokens,cancel:&cancel};
         let mut isolated=Isolated{compiler,cancel:&cancel};
         let read=|s:&blackchpok_point_edit::native_migration::Source|
@@ -537,8 +538,17 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
 }
 fn adaptive_hardware(){
     let c=blackchpok_point_edit::native_local_model::HostCpu::detect();
-    println!("ADAPTIVE_CPU os={} arch={} threads={:?} avx2={} avx512f={} neon={} gpu=unprobed storage=unprobed",c.os,c.arch,c.threads,c.avx2,c.avx512f,c.neon);
+    println!("ADAPTIVE_CPU os={} arch={} threads={:?} avx2={} avx512f={} neon={} storage=unprobed",c.os,c.arch,c.threads,c.avx2,c.avx512f,c.neon);
     adaptive_memory();
+    adaptive_gpu();
+}
+fn adaptive_gpu(){
+    match blackchpok_point_edit::native_resources::gpu_observations(){
+        None=>println!("ADAPTIVE_GPU inventory=unknown"),
+        Some(gpus)=>{println!("ADAPTIVE_GPU observed_adapters={}; backend_capability=unprobed",gpus.len());
+            for g in gpus {println!("ADAPTIVE_GPU vendor=0x{:04x} device=0x{:04x} dedicated_bytes={:?} unused_device_bytes={:?}; not allocation authority",g.vendor_id,g.device_id,g.dedicated_bytes,g.unused_device_bytes);}
+        }
+    }
 }
 fn adaptive_memory(){
     let m=blackchpok_point_edit::native_resources::HostMemory::detect();

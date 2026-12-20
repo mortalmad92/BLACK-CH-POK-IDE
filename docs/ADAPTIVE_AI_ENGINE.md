@@ -48,6 +48,10 @@ AAI-07/21: optional llama-server timings are read from the same successful local
 
 Exact CI for `1303af1`: Windows/macOS Rust Point Edit passed; Linux failed one of 102 native tests in queue reopening with WouldBlock ([run 50630412004](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50630412004)). The suspected cause is an inherited open-file-description descriptor during concurrent subprocess creation. Native writer leases now explicitly unlock Unix flock before close; Windows share-mode semantics and permanent marker remain unchanged. Added a duplicated-descriptor regression test verifying exclusivity during ownership and immediate reopen after release. No security gate bypass. Exact candidate CI pending; the original failure is not marked resolved until verification.
 
+### Native GPU inventory (third slice)
+
+AAI-05/20: read-only Windows DXGI 1.1 hardware adapter enumeration (dedicated video capacity, not free/process budget; remote/software adapters excluded); Linux PCI display devices from sysfs, with AMD amdgpu optional total and used VRAM counters, validated subtraction. macOS GPU inventory remains unknown. Report these observations in the existing hardware diagnostic and local supervisor startup; no driver changes, GPU allocation, execution of external utilities or new dependencies. Enumeration does not establish CUDA/ROCm/Vulkan/Metal support or available NVIDIA VRAM. No device IDs published externally. Sources: [Microsoft DXGI EnumAdapters1](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgifactory1-enumadapters1), [Linux amdgpu VRAM sysfs](https://www.kernel.org/doc/html/latest/gpu/amdgpu/driver-misc.html). CI and physical GPU validation pending.
+
 ## Required technology coverage
 
 | ID | Technology | Required evaluation / integration |
