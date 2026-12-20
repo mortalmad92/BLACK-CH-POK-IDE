@@ -268,6 +268,59 @@ mod pressure_tests{
         assert_eq!(g.observe(HostMemory{total_bytes:Some(8*gib),available_bytes:Some(gib/4)}),MemoryPressure::Hold);
     }
 }
+/// Read-only aggregate NVIDIA telemetry; not a per-process budget.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct NvidiaSample{pub hottest_c:u8,pub devices:usize,pub min_free_mib:Option<u64>,pub max_busy_percent:Option<u8>}
+pub fn parse_nvidia_sample(raw:&[u8])->Option<NvidiaSample>{
+    if raw.len()>4096{return None;}
+    let mut hottest=0;let mut devices=0;let mut free=Some(u64::MAX);let mut busy=Some(0u8);
+    for line in std::str::from_utf8(raw).ok()?.lines(){
+        let mut fields=line.split(',').map(str::trim);
+        let temperature=fields.next()?.parse::<u8>().ok().filter(|v|*v<=125)?;
+        let mib=fields.next()?.parse::<u64>().ok().filter(|v|*v<=16*1024*1024);
+        let utilization=fields.next()?.parse::<u8>().ok().filter(|v|*v<=100);
+        if fields.next().is_some(){return None;}
+        free=free.zip(mib).map(|(a,b)|a.min(b));busy=busy.zip(utilization).map(|(a,b)|a.max(b));
+        hottest=hottest.max(temperature);devices+=1;
+        if devices>64{return None;}
+    }
+    if devices==0{return None;}
+    Some(NvidiaSample{hottest_c:hottest,devices,min_free_mib:free,max_busy_percent:busy})
+}
+/// Starting policy, not a manufacturer limit. Missing samples never clear
+/// a hot hold. Require three consecutive cool observations to resume.
+#[derive(Default,Debug)]
+pub struct ThermalGovernor{held:bool,cool:u8}
+impl ThermalGovernor{
+    pub fn observe(&mut self,sample:Option<NvidiaSample>)->bool{
+        match sample{
+            Some(s) if s.hottest_c>=82=>{self.held=true;self.cool=0;},
+            Some(s) if self.held&&s.hottest_c<=75=>{
+                self.cool=self.cool.saturating_add(1);
+                if self.cool>=3{self.held=false;self.cool=0;}
+            },
+            _=>self.cool=0,
+        }
+        self.held
+    }
+}
+#[cfg(test)]
+mod thermal_tests{
+    use super::*;
+    #[test]
+    fn parse_and_hold(){
+        let s=parse_nvidia_sample(b"71, 2048, 90\r\n82, 512, 99\r\n").unwrap();
+        assert_eq!(s,NvidiaSample{hottest_c:82,devices:2,min_free_mib:Some(512),max_busy_percent:Some(99)});
+        assert!(parse_nvidia_sample(b"bad, 1, 2").is_none());
+        assert!(parse_nvidia_sample(b"126, 1, 2").is_none());
+        assert_eq!(parse_nvidia_sample(b"72, [N/A], [N/A]").unwrap().min_free_mib,None);
+        let mut g=ThermalGovernor::default();
+        let s=|t|Some(NvidiaSample{hottest_c:t,devices:1,min_free_mib:None,max_busy_percent:None});
+        assert!(!g.observe(None));assert!(g.observe(s(82)));assert!(g.observe(s(75)));assert!(g.observe(None));
+        assert!(g.observe(s(74)));assert!(g.observe(s(76)));
+        assert!(g.observe(s(75)));assert!(g.observe(s(74)));assert!(!g.observe(s(73)));
+    }
+}
 /// Hardware observation, not a CUDA/ROCm/Vulkan/Metal capability or allocation receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuObservation {

@@ -83,3 +83,7 @@ Native Windows GetSystemTimes and Linux /proc/stat counter deltas measure aggreg
 ## Isolate incomplete compiler jobs
 
 Once an actual container dispatch has failed to return a valid transport result, but its removal and durable fence clearance are independently confirmed, classify transport failure as CandidateIncomplete rather than daemon-wide retry. Hold that file (including cloud alternatives and repair drafts), keep other files moving, and retain no false compiler receipt. A later sweep may retry the exact preserved draft. Preflight transport failure still reconnects; uncertain cleanup, changed approval/image and invalid compiler receipt still fail closed. This prevents one repeatedly timing-out or resource-failing candidate from monopolizing the compiler reconnect loop. Added regression tests for next-file progress, missing receipt and preservation of critical error classes. CI pending.
+
+## NVIDIA thermal admission
+
+Independent read-only installed system nvidia-smi query (temperature.gpu, memory.free, utilization.gpu; https://docs.nvidia.com/deploy/nvidia-smi/). Pause new local inference at 82 C, resume after three consecutive readings <=75 C, retain hot hold when sensors disappear. Conservative starting policy, not vendor limits; no changes to voltage, clocks or power. CPU compiler remains independent. Unknown data stays unknown. Active external model requests are not forcibly interrupted. No CPU thermal sensor yet. Physical validation and CI pending.

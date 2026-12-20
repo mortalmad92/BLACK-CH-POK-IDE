@@ -492,14 +492,61 @@ fn migration_storage_ready(profile:&Path,reserve:u64,cancel:&std::sync::atomic::
     }
 }
 // Shared sampled governor, not an OS scheduler or GPU power controller.
+// Fixed installed system locations, no PATH/workspace/model commands.
+fn nvidia_tool()->Option<std::path::PathBuf>{
+    let mut candidates=Vec::new();
+    #[cfg(windows)]{
+        if let Some(root)=env::var_os("SystemRoot"){candidates.push(std::path::PathBuf::from(root).join("System32/nvidia-smi.exe"));}
+        if let Some(root)=env::var_os("ProgramFiles"){candidates.push(std::path::PathBuf::from(root).join("NVIDIA Corporation/NVSMI/nvidia-smi.exe"));}
+    }
+    #[cfg(target_os="linux")]{candidates.push(std::path::PathBuf::from("/usr/bin/nvidia-smi"));}
+    #[cfg(not(any(windows,target_os="linux")))]{candidates.push(std::path::PathBuf::new());}
+    candidates.into_iter().find(|p|p.is_absolute()&&p.is_file())
+}
+fn nvidia_sample(tool:&Path,done:&std::sync::atomic::AtomicBool)->Option<blackchpok_point_edit::native_resources::NvidiaSample>{
+    use std::{sync::atomic::Ordering,time::{Duration,Instant}};
+    let mut cmd=Command::new(tool);
+    cmd.env_clear().args(["--query-gpu=temperature.gpu,memory.free,utilization.gpu","--format=csv,noheader,nounits"])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    for k in ["SystemRoot","WINDIR","TEMP","TMP"]{if let Some(v)=env::var_os(k){cmd.env(k,v);}}
+    #[cfg(windows)]{use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
+    let mut child=cmd.spawn().ok()?;
+    let until=Instant::now()+Duration::from_secs(3);
+    loop{
+        match child.try_wait(){
+            Ok(Some(status))=>{
+                if !status.success(){return None;}
+                let mut raw=Vec::new();
+                child.stdout.take()?.take(4097).read_to_end(&mut raw).ok()?;
+                return blackchpok_point_edit::native_resources::parse_nvidia_sample(&raw);
+            },
+            Ok(None) if Instant::now()<until&&!done.load(Ordering::Acquire)=>std::thread::sleep(Duration::from_millis(50)),
+            _=>{let _=child.kill();let _=child.wait();return None;},
+        }
+    }
+}
 struct MigrationLoad{
     pressure:std::sync::Mutex<blackchpok_point_edit::native_resources::MemoryPressure>,
     changed:std::sync::Condvar,
     cpu_paced:std::sync::atomic::AtomicBool,
+    gpu_hot:std::sync::atomic::AtomicBool,
 }
 impl MigrationLoad{
     fn new()->Self{Self{pressure:std::sync::Mutex::new(Default::default()),changed:std::sync::Condvar::new(),
-        cpu_paced:std::sync::atomic::AtomicBool::new(false)}}
+        cpu_paced:std::sync::atomic::AtomicBool::new(false),gpu_hot:std::sync::atomic::AtomicBool::new(false)}}
+    fn update_gpu(&self,sample:Option<blackchpok_point_edit::native_resources::NvidiaSample>,held:bool){
+        self.gpu_hot.store(held,std::sync::atomic::Ordering::Release);
+        println!("MIGRATION_GPU_SAMPLE\theld={held}\ttemperature_c={:?}\tfree_mib={:?}\tbusy_percent={:?}",
+            sample.map(|s|s.hottest_c),sample.and_then(|s|s.min_free_mib),sample.and_then(|s|s.max_busy_percent));
+    }
+    fn inference_turn(&self,cancel:&std::sync::atomic::AtomicBool)->bool{
+        use std::{sync::atomic::Ordering,time::Duration};
+        loop{
+            if !self.ready(cancel){return false;}
+            if !self.gpu_hot.load(Ordering::Acquire){return true;}
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
     fn update_cpu(&self,busy:Option<u8>,paced:bool){
         use std::sync::atomic::Ordering;
         if self.cpu_paced.swap(paced,Ordering::AcqRel)!=paced{
@@ -598,7 +645,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         }
         fn infer(&self,mut op:impl FnMut(&Client)->Result<Completion,ModelError>)->Result<Completion,ModelError>{
             retry_local(self.repeated,self.cancel,||{
-                if self.repeated&&(!migration_storage_ready(self.profile,self.reserve,self.cancel)||!self.load.ready(self.cancel)){return Err(ModelError::Cancelled);}
+                if self.repeated&&(!migration_storage_ready(self.profile,self.reserve,self.cancel)||!self.load.inference_turn(self.cancel)){return Err(ModelError::Cancelled);}
                 let mut slot=self.client.borrow_mut();
                 if slot.is_none(){
                     let client=self.connect()?;
@@ -697,6 +744,21 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                     // Independent 1-second observation; no model calls or
                     // locks held across sleep or host measurements.
                     for _ in 0..10{
+                        if done.load(Ordering::Acquire){return;}
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            });
+        }
+        if repeated{
+            let load=&load;let done=&done;
+            scope.spawn(move||{
+                let Some(tool)=nvidia_tool()else{load.update_gpu(None,false);return;};
+                let mut governor=blackchpok_point_edit::native_resources::ThermalGovernor::default();
+                while !done.load(Ordering::Acquire){
+                    let sample=nvidia_sample(&tool,done);
+                    load.update_gpu(sample,governor.observe(sample));
+                    for _ in 0..50{
                         if done.load(Ordering::Acquire){return;}
                         std::thread::sleep(Duration::from_millis(100));
                     }
