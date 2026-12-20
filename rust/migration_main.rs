@@ -629,6 +629,15 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let model=args[5].to_str().ok_or("Invalid model")?.to_owned();
     let tokens=args[6].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output tokens")?;
     let attempt=args[7].to_str().and_then(|s|s.parse::<u64>().ok()).filter(|n|*n>0).ok_or("Invalid attempt")?;
+    use blackchpok_point_edit::native_module_migration::{Plan,SourceSchedule};
+    let plan_ref=format!("{revision}:docs/NATIVE_MODULE_PLAN.json");
+    let schedule=match git_bytes(&root,&["cat-file","blob",&plan_ref],4*1024*1024)
+        .ok().and_then(|raw|Plan::parse(&raw).ok()).and_then(|plan|plan.schedule(&sources).ok()){
+        Some(s)=>s,
+        None=>{println!("MIGRATION_SCHEDULE_FALLBACK\tpinned_plan_unavailable_or_invalid");SourceSchedule::inventory(&sources)}
+    };
+    println!("MIGRATION_SCHEDULE\texact={}\tstale={}\tunknown={}\tfallback={}\tindex=inventory_slot\taccepted=0",
+        schedule.exact,schedule.stale,schedule.unknown,schedule.fallback);
     let store=Store::open(&profile,revision,&sources).map_err(|e|e.to_string())?;
     let reserve=if repeated{
         match env::var("BLACKCHPOK_MIGRATION_DISK_RESERVE_MIB"){
@@ -811,7 +820,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         let emit=|e:pipeline::Event|println!("PIPELINE\t{:?}\t{}/{}\t{}",e.phase,e.index,e.total,e.path);
         let result=if repeated{
             let mut isolated=image.as_ref().map(|id|Recovering{compiler:None,profile:&profile,image:id.clone(),cancel:&cancel,reserve,load:&load});
-            let staged=pipeline::stage_originals(&store,&local,isolated.as_mut(),&read,&stop,&emit)
+            let staged=pipeline::stage_originals_ordered(&store,&schedule,&local,isolated.as_mut(),&read,&stop,&emit)
                 .map_err(|e|format!("Generation stage stopped: {e:?}; evidence retained"))?;
             println!("MIGRATION_STAGE\tgenerated={}\tqueued={}\theld={}\tcompiler_error={:?}",staged.generated,staged.queued,staged.held,staged.compiler_error);
             if staged.stopped||stop(){return Err("Stopped; durable originals retained".into());}
@@ -819,11 +828,11 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 return Err(format!("Compiler requires review: {e:?}; completed drafts retained"));
             }
             let mut isolated=isolated.ok_or("Compiler approval missing; durable originals retained")?;
-            pipeline::run_ready_repeated(&store,&local,&mut isolated,attempt,read,stop,emit,
+            pipeline::run_ready_repeated_ordered(&store,&schedule,&local,&mut isolated,attempt,read,stop,emit,
                 |n,r|println!("PIPELINE_ROUND\tattempt={n}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",r.metadata_ready,r.held,r.failed))
         }else{
             let mut isolated=Isolated{compiler:compiler.take().ok_or("Compiler unavailable")?,cancel:&cancel};
-            pipeline::run(&store,&local,&mut isolated,attempt,read,stop,emit)
+            pipeline::run_ordered(&store,&schedule,&local,&mut isolated,attempt,read,stop,emit)
         };
         result.map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))
     });
@@ -1351,6 +1360,10 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
     let raw=git_bytes(&root,&["cat-file","blob",&plan_ref],4*1024*1024)?;
     let plan=Plan::parse(&raw).map_err(str::to_owned)?;
     let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",rev],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
+    let schedule=plan.schedule(&sources).map_err(str::to_owned)?;
+    for (position,&i) in schedule.indices_for(&sources).ok_or("Schedule inventory mismatch")?.iter().enumerate(){
+        println!("MODULE_SCHEDULE\t{}\t{}\t{}\t{}",position+1,i+1,sources[i].blob,sources[i].path);
+    }
     let (mut mapped,mut ambiguous,mut unmapped,mut reviewed,mut stale)=(0,0,0,0,0);
     let (mut exact_map,mut stale_map,mut missing_map)=(0,0,0);
     let (mut scanned,mut incomplete,mut unavailable,mut declarations,mut imports,mut unconfirmed_routes)=(0,0,0,0,0,0);

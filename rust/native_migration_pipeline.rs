@@ -6,6 +6,7 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
     native_local_model::{Completion,Error as ModelError},
     native_migration_compiler::{Receipt,State,Error as CompilerError}};
 use std::io;
+use crate::native_module_migration::SourceSchedule;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair }
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -78,8 +79,14 @@ pub struct StageReport{
     pub compiler_error:Option<CompilerError>,
 }
 pub fn stage_originals<C:Compiler+Send>(store:&Store,model:&impl Model,compiler:Option<&mut C>,
+    source:impl FnMut(&Source)->Result<String,io::Error>,stop:&(impl Fn()->bool+Sync),
+    emit:&(impl Fn(Event)+Sync))->Result<StageReport,Error>{
+    stage_originals_ordered(store,&SourceSchedule::inventory(store.sources()),model,compiler,source,stop,emit)
+}
+pub fn stage_originals_ordered<C:Compiler+Send>(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:Option<&mut C>,
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:&(impl Fn()->bool+Sync),
     emit:&(impl Fn(Event)+Sync))->Result<StageReport,Error>{
+    let order=schedule.indices_for(store.sources()).ok_or(Error::InvalidConfig)?;
     let total=store.sources().len();
     let event=|i:usize,phase|emit(Event{index:i+1,total,path:store.sources()[i].path.clone(),phase});
     std::thread::scope(|scope|{
@@ -119,7 +126,8 @@ pub fn stage_originals<C:Compiler+Send>(store:&Store,model:&impl Model,compiler:
             // Drain durable backlog before the first possibly slow or
             // unavailable model call, even when a new source sorts first.
             let mut existing=vec![false;total];
-            for (i,queued) in existing.iter_mut().enumerate(){
+            for &i in order{
+                let queued=&mut existing[i];
                 if stop(){report.stopped=true;return Ok(report);}
                 // Reconcile complete generation before scheduling inference.
                 let status=(||->io::Result<Status>{
@@ -138,7 +146,8 @@ pub fn stage_originals<C:Compiler+Send>(store:&Store,model:&impl Model,compiler:
                     Err(e)=>return Err(Error::Storage(e)),
                 }
             }
-            for (i,s) in store.sources().iter().enumerate(){
+            for &i in order{
+                let s=&store.sources()[i];
                 if stop(){report.stopped=true;break;}
                 if existing[i]{continue;}
                 let generation=(||->Result<bool,Error>{
@@ -183,15 +192,22 @@ pub fn stage_originals<C:Compiler+Send>(store:&Store,model:&impl Model,compiler:
 pub fn run(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
     mut emit:impl FnMut(Event))->Result<Report,Error>{
-    run_mode(store,model,compiler,attempt,&mut source,&stop,&mut emit,false,true)
+    run_ordered(store,&SourceSchedule::inventory(store.sources()),model,compiler,attempt,&mut source,&stop,&mut emit)
 }
-fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
+pub fn run_ordered(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
+    source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
+    emit:impl FnMut(Event))->Result<Report,Error>{
+    run_mode(store,schedule,model,compiler,attempt,source,stop,emit,false,true)
+}
+fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
     mut emit:impl FnMut(Event),recover:bool,generate:bool)->Result<Report,Error>{
     if attempt==0{return Err(Error::InvalidConfig);}
+    let order=schedule.indices_for(store.sources()).ok_or(Error::InvalidConfig)?;
     let image=compiler.image().to_owned();
     let mut report=Report{total:store.sources().len(),..Default::default()};
-    for (i,s) in store.sources().iter().enumerate(){
+    for &i in order{
+        let s=&store.sources()[i];
         if stop(){report.stopped=true;break;}
         report.visited+=1;
         let mut event=|phase|emit(Event{index:i+1,total:store.sources().len(),path:s.path.clone(),phase});
@@ -318,20 +334,25 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
 pub fn run_repeated(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
     emit:impl FnMut(Event),round:impl FnMut(u64,&Report))->Result<Report,Error>{
-    repeated_mode(store,model,compiler,attempt,source,stop,emit,round,true)
+    repeated_mode(store,&SourceSchedule::inventory(store.sources()),model,compiler,attempt,source,stop,emit,round,true)
 }
 /// Do not regenerate held originals immediately after the producer sweep.
 /// Repairs use the same verified store and exact compiler receipts.
 pub fn run_ready_repeated(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
     emit:impl FnMut(Event),round:impl FnMut(u64,&Report))->Result<Report,Error>{
-    repeated_mode(store,model,compiler,attempt,source,stop,emit,round,false)
+    run_ready_repeated_ordered(store,&SourceSchedule::inventory(store.sources()),model,compiler,attempt,source,stop,emit,round)
 }
-fn repeated_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,mut attempt:u64,
+pub fn run_ready_repeated_ordered(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
+    source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
+    emit:impl FnMut(Event),round:impl FnMut(u64,&Report))->Result<Report,Error>{
+    repeated_mode(store,schedule,model,compiler,attempt,source,stop,emit,round,false)
+}
+fn repeated_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mut impl Compiler,mut attempt:u64,
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
     mut emit:impl FnMut(Event),mut round:impl FnMut(u64,&Report),generate:bool)->Result<Report,Error>{
     loop{
-        let report=run_mode(store,model,compiler,attempt,&mut source,&stop,&mut emit,true,generate)?;
+        let report=run_mode(store,schedule,model,compiler,attempt,&mut source,&stop,&mut emit,true,generate)?;
         round(attempt,&report);
         if report.complete()||report.stopped||report.failed==0||stop(){return Ok(report);}
         attempt=attempt.checked_add(1).ok_or(Error::InvalidConfig)?;
@@ -373,6 +394,34 @@ mod tests{
     fn sources()->Vec<Source>{vec![Source{path:"a.py".into(),blob:"a".repeat(40)}]}
     fn checker()->Checker{Checker{image:format!("sha256:{}","a".repeat(64)),calls:0}}
     fn read(_: &Source)->io::Result<String>{Ok("def f(): return 1".into())}
+    #[test]
+    fn ordered_pipeline_preserves_durable_slots_and_restart_receipts(){
+        let plan=crate::native_module_migration::Plan::shared().unwrap();
+        let make=|id:&str|{let r=plan.mapped(id).next().unwrap();Source{path:r.source_path.clone(),blob:r.source_blob.clone()}};
+        let src=vec![make("M03"),make("M01")];
+        let schedule=plan.schedule(&src).unwrap();
+        let p=Temp::new();let rev="c".repeat(40);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let model=Fixture{calls:Cell::new(0),fail:false};let mut compiler=checker();
+        let mut wrong=src.clone();wrong.reverse();
+        let other=plan.schedule(&wrong).unwrap();
+        assert!(matches!(run_ordered(&store,&other,&model,&mut compiler,1,read,||false,|_|{}),Err(Error::InvalidConfig)));
+        assert_eq!((model.calls.get(),compiler.calls),(0,0));
+        let events=std::sync::Mutex::new(Vec::new());
+        let report=stage_originals_ordered(&store,&schedule,&model,Some(&mut compiler),read,&||false,
+            &|e|{if e.phase==Phase::Generating{events.lock().unwrap().push(e.index);}}).unwrap();
+        assert_eq!(*events.lock().unwrap(),vec![2,1]);
+        assert_eq!((report.generated,report.queued),(2,2));
+        let mut repairs=vec![];
+        let report=run_ready_repeated_ordered(&store,&schedule,&model,&mut compiler,1,read,||false,
+            |e|{if e.phase==Phase::Repairing{repairs.push(e.index);}},|_,_|{}).unwrap();
+        assert!(report.complete());assert_eq!(repairs,vec![2,1]);
+        assert_eq!((model.calls.get(),compiler.calls),(4,4));
+        drop(store);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        assert!(run_ordered(&store,&schedule,&model,&mut compiler,2,read,||false,|_|{}).unwrap().complete());
+        assert_eq!((model.calls.get(),compiler.calls),(4,4));
+    }
     #[test]
     fn producer_recovers_complete_original_before_inference_and_compiles_once(){
         let p=Temp::new();let rev="c".repeat(40);let src=sources();

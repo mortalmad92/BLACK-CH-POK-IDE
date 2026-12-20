@@ -39,6 +39,24 @@ pub struct Plan{
     reviewed:BTreeMap<String,Vec<FunctionRoute>>,
     source_map:BTreeMap<String,MapEntry>,
 }
+/// Advisory order bound to immutable inventory slots; never reindex Store.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct SourceSchedule{
+    sources:Vec<Source>,
+    indices:Vec<usize>,
+    pub exact:usize,
+    pub stale:usize,
+    pub unknown:usize,
+    pub fallback:bool,
+}
+impl SourceSchedule{
+    pub fn inventory(sources:&[Source])->Self{
+        Self{sources:sources.to_vec(),indices:(0..sources.len()).collect(),exact:0,stale:0,unknown:0,fallback:true}
+    }
+    pub fn indices_for(&self,sources:&[Source])->Option<&[usize]>{
+        (self.sources.as_slice()==sources).then_some(self.indices.as_slice())
+    }
+}
 fn invalid()->&'static str{"Invalid modular migration plan"}
 fn field<'a>(j:&'a Json,k:&str)->Result<&'a str,&'static str>{
     j.field(k).and_then(Json::text).filter(|s|!s.is_empty()&&s.len()<=1024&&!s.chars().any(char::is_control)).ok_or_else(invalid)
@@ -162,6 +180,34 @@ impl Plan{
         }
         Ok(Self{hints,reviewed,source_map,modules:catalog,owners:caps})
     }
+    /// Dependency-first module order is advisory. Unknown/stale sources
+    /// are visited last, never dropped. Receipts retain original indices.
+    pub fn schedule(&self,sources:&[Source])->Result<SourceSchedule,&'static str>{
+        let ids=self.modules.iter().enumerate().map(|(i,m)|(m.id.as_str(),i)).collect::<BTreeMap<_,_>>();
+        let deps=self.modules.iter().map(|m|m.depends.iter().map(|d|
+            ids.get(d.as_str()).copied().ok_or_else(invalid)).collect::<Result<Vec<_>,_>>())
+            .collect::<Result<Vec<_>,_>>()?;
+        let order=order_indices(&deps,GraphMode::Strict)?;
+        let mut rank=vec![0;self.modules.len()];
+        for (i,module) in order.into_iter().enumerate(){rank[module]=i;}
+        let mut scheduled=SourceSchedule::inventory(sources);
+        scheduled.fallback=false;
+        let mut keyed=Vec::with_capacity(sources.len());
+        for (i,source) in sources.iter().enumerate(){
+            let key=if let Some(row)=self.mapped_source(source){
+                scheduled.exact+=1;
+                (rank[*ids.get(row.primary_module.as_str()).ok_or_else(invalid)?],i)
+            }else if self.has_map_path(&source.path){
+                scheduled.stale+=1;(self.modules.len(),i)
+            }else{
+                scheduled.unknown+=1;(self.modules.len(),i)
+            };
+            keyed.push(key);
+        }
+        keyed.sort_unstable();
+        scheduled.indices=keyed.into_iter().map(|(_,i)|i).collect();
+        Ok(scheduled)
+    }
     pub fn modules(&self)->&[Module]{&self.modules}
     pub fn owner(&self,capability:&str)->Option<&str>{self.owners.get(capability).map(String::as_str)}
     pub fn mapped(&self,id:&str)->impl Iterator<Item=&MapEntry>{
@@ -230,6 +276,22 @@ mod tests{
         assert!(unknown.modules.is_empty()&&unknown.functions.is_empty());
         let cross=p.route(&Source{path:"blackchpok_ide/hardware.py".into(),blob:"a".repeat(40)});
         assert_eq!(cross.modules,vec!["M01","M06"]);assert!(cross.functions.is_empty());
+    }
+    #[test]
+    fn schedule_keeps_slots_and_visits_dependencies_first(){
+        let plan=Plan::shared().unwrap();
+        let make=|id:&str|{let row=plan.mapped(id).next().unwrap();
+            Source{path:row.source_path.clone(),blob:row.source_blob.clone()}};
+        let parent=make("M01");let child=make("M03");
+        let stale=Source{blob:"0".repeat(40),..parent.clone()};
+        let unknown=Source{path:"unknown.py".into(),blob:"a".repeat(40)};
+        let sources=vec![child,unknown,parent,stale];
+        let schedule=plan.schedule(&sources).unwrap();
+        assert_eq!(schedule.indices_for(&sources),Some(&[2,0,1,3][..]));
+        assert_eq!((schedule.exact,schedule.stale,schedule.unknown,schedule.fallback),(2,1,1,false));
+        let mut changed=sources.clone();changed.swap(0,2);
+        assert!(schedule.indices_for(&changed).is_none());
+        assert_eq!(SourceSchedule::inventory(&sources).indices_for(&sources),Some(&[0,1,2,3][..]));
     }
     #[test]
     fn shared_catalog_has_unique_owners_and_reverse_closure(){
