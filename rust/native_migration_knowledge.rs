@@ -41,6 +41,11 @@ pub fn local_advice(source:&str,codes:&[String])->String{
 // A weakness raises priority only for an already relevant card. Never add
 // irrelevant context or remove the stable core because a quiz was passed.
 pub fn targeted_advice(source:&str,codes:&[String],knowledge:Option<KnowledgeScore>)->String{
+    let mut out=format!("Migration knowledge {VERSION}\n{CORE}");
+    for card in ranked_cards(source,codes,knowledge).into_iter().take(4){out.push('\n');out.push_str(card.text);}
+    out
+}
+fn ranked_cards(source:&str,codes:&[String],knowledge:Option<KnowledgeScore>)->Vec<&'static Card>{
     let mut ranked:Vec<_>=CARDS.iter().enumerate().filter_map(|(index,c)|{
         let errors=c.codes.iter().filter(|code|codes.iter().any(|s|s==**code)).count();
         let hints=c.hints.iter().filter(|hint|source.contains(**hint)).count();
@@ -49,9 +54,16 @@ pub fn targeted_advice(source:&str,codes:&[String],knowledge:Option<KnowledgeSco
         Some((std::cmp::Reverse((errors,weak,hints)),index,c))
     }).collect();
     ranked.sort_by_key(|(score,index,_)|(*score,*index));
-    let mut out=format!("Migration knowledge {VERSION}\n{CORE}");
-    for (_,_,card) in ranked.into_iter().take(4){out.push('\n');out.push_str(card.text);}
-    out
+    ranked.into_iter().map(|(_,_,card)|card).collect()
+}
+/// Small invariant floor, not the stored handbook. Keep mandatory semantic,
+/// permission and compiler boundaries even when no optional reference fits.
+pub const MIGRATION_RULES:&str="Preserve Python API, observable behavior, types, ordering, side effects, errors, persistence and cancellation, including boundary values. Use stable Rust 1.85.1 and approved dependencies; no unsafe, invented APIs, stubs, silent defaults or fake success. Private data stays local. Compilation alone is not behavioral parity.";
+/// One relevant English reference, or none. A reviewed exact source contract
+/// already supplies specific guidance; do not stack generic cards onto it.
+pub fn focused_advice(source:&str,codes:&[String],knowledge:Option<KnowledgeScore>)->Option<&'static str>{
+    if codes.is_empty()&&!crate::native_migration_contract::hint(source).is_empty(){return None;}
+    ranked_cards(source,codes,knowledge).first().map(|c|c.text)
 }
 /// Curated map of actual existing native interfaces, local migration only.
     /// These are integration hints, not available dependencies in the isolated
@@ -494,6 +506,19 @@ mod tests{
         assert_eq!(decode_history(&id,&encoded,100+SCORE_TTL).unwrap(),next);
         assert!(decode_history(&id,&encoded,100).is_err());
         let mut bad=encoded.clone();bad[0]=b'X';assert!(decode_history(&id,&bad,100+SCORE_TTL).is_err());
+    }
+    #[test]
+    fn focused_migration_reference_is_lazy_and_never_copies_source(){
+        assert_eq!(focused_advice("def f(): return 1", &[],None),None);
+        let source="x = len(a)\ny = a.encode()\nz = -7 // 3\nprivate-marker";
+        let weak=score_quality("CACABBBBBB").unwrap();
+        assert!(focused_advice(source,&[],None).unwrap().starts_with("Text:"));
+        let hint=focused_advice(source,&[],Some(weak)).unwrap();
+        assert!(hint.starts_with("Numbers:")&&!hint.contains("private-marker")&&!hint.contains("Text:"));
+        assert!(focused_advice(source,&["E0382".into()],Some(weak)).unwrap().starts_with("Ownership:"));
+        let pinned=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
+        assert_eq!(focused_advice(&pinned,&[],None),None);
+        assert!(MIGRATION_RULES.contains("Compilation alone")&&!MIGRATION_RULES.contains(CORE));
     }
     #[test]
     fn compiler_codes_prioritize_relevant_cards_and_never_copy_source(){
