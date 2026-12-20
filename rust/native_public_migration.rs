@@ -191,6 +191,10 @@ fn point_jobs(fragments:&[Fragment])->Vec<PointJob>{
     }
     jobs
 }
+#[derive(Default,Debug,PartialEq,Eq)]
+pub struct AssemblySummary{pub compiled:usize,pub failed:usize,pub held:usize,pub incomplete:usize,pub reused:usize}
+#[derive(Clone)]
+struct PointAlternative{key:String,code:String}
 impl Work{
     pub fn open(profile:&Path,fragments:Vec<Fragment>)->io::Result<Self>{
         if fragments.is_empty(){return Err(invalid());}
@@ -282,6 +286,120 @@ impl Work{
             return Ok(PublicStep::PointSaved);
         }
         Ok(PublicStep::Exhausted)
+    }
+    /// Read only complete, identity-bound point proposals. A concurrent
+    /// incomplete receipt is not a candidate. Do not send anything online.
+    fn point_alternatives(&self,stop:&impl Fn()->bool)->io::Result<(BTreeMap<(usize,usize,usize),Vec<PointAlternative>>,usize)>{
+        let jobs=point_jobs(&self.fragments);
+        let mut result:BTreeMap<(usize,usize,usize),Vec<PointAlternative>>=BTreeMap::new();
+        let mut held=0;
+        for entry in fs::read_dir(&self.root)?{
+            if stop(){break;}
+            let entry=entry?;
+            let name=entry.file_name();
+            let Some(key)=name.to_str().and_then(|s|s.strip_suffix(".point.evidence")).filter(|s|hex(s,64))else{continue;};
+            let read_one=||->io::Result<Option<((usize,usize,usize),PointAlternative)>>{
+                let raw=read(&entry.path(),8192)?;
+                let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+                let rows=text.lines().collect::<Vec<_>>();
+                if rows.len()!=9||rows[0]!="BC-PUBLIC-POINT-1"{return Err(invalid());}
+                let endpoint=Endpoint::parse(rows[1]).map_err(|_|invalid())?;
+                if endpoint.horde()||endpoint.url()!=rows[1]||!model_ok(rows[2]){return Err(invalid());}
+                let Some((i,parent))=self.fragments.iter().enumerate().find(|(_,f)|f.path==rows[3]&&f.blob==rows[4]&&f.digest==rows[5])else{return Ok(None);};
+                let (a,b)=rows[6].split_once('\t').ok_or_else(invalid)?;
+                let a=a.parse::<usize>().map_err(|_|invalid())?;let b=b.parse::<usize>().map_err(|_|invalid())?;
+                if !jobs.iter().any(|j|j.fragment==i&&j.start==a&&j.end==b){return Err(invalid());}
+                let part=parent.text.get(a..b).ok_or_else(invalid)?;
+                let digest=sha256(part.as_bytes());
+                let identity=format!("BC-PUBLIC-POINT-1\n{}\n{}\n{}\n{}\n{}\n{a}\t{b}\n{digest}\n",
+                    endpoint.url(),rows[2],parent.path,parent.blob,parent.digest);
+                if sha256(identity.as_bytes())!=key||read(&self.root.join(format!("{key}.point.pending")),8192)?!=identity.as_bytes(){return Err(invalid());}
+                let code=String::from_utf8(read(&self.root.join(format!("{key}.point.rs")),MAX_DRAFT)?).map_err(|_|invalid())?;
+                if code.trim().is_empty()||code.contains('\0')||deny(&code)||
+                    raw!=format!("{identity}{}\t{}\n",code.len(),sha256(code.as_bytes())).as_bytes(){return Err(invalid());}
+                Ok(Some(((i,a,b),PointAlternative{key:key.into(),code})))
+            };
+            match read_one(){
+                Ok(Some((range,alt)))=>result.entry(range).or_default().push(alt),
+                Ok(None)=>(),
+                Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>held+=1,
+                Err(e)=>return Err(e),
+            }
+        }
+        for variants in result.values_mut(){
+            variants.sort_by(|a,b|a.key.cmp(&b.key));
+            let mut seen=std::collections::BTreeSet::new();
+            variants.retain(|a|seen.insert(sha256(a.code.as_bytes())));
+        }
+        Ok((result,held))
+    }
+    /// Assemble only the existing strict full partition, never partial
+    /// reviewed ranges with missing imports, classes or global state.
+    /// Each sweep checks at most one previously unchecked combination per
+    /// source to keep local work responsive. No total attempt ceiling.
+    pub fn compile_point_assemblies(&self,compiler:&mut impl crate::native_migration_pipeline::Compiler,
+        stop:impl Fn()->bool,mut emit:impl FnMut(&str,crate::native_migration_compiler::State))->io::Result<AssemblySummary>{
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        let _lease=crate::native_queue::WriterLease::acquire_named(&self.root,"native-point-assembly.writer")?;
+        let image=compiler.image().to_owned();
+        let image_id=image.strip_prefix("sha256:").filter(|s|hex(s,64)).ok_or_else(invalid)?;
+        let (alternatives,held)=self.point_alternatives(&stop)?;
+        let mut out=AssemblySummary{held,..Default::default()};
+        for (i,f) in self.fragments.iter().enumerate(){
+            if stop(){break;}
+            let Some(parts)=crate::native_migration_parts::function_parts(&f.text)else{continue;};
+            let Some(groups)=parts.iter().map(|p|alternatives.get(&(i,p.start,p.end))).collect::<Option<Vec<_>>>()else{
+                out.incomplete+=1;continue;
+            };
+            let mut indices=vec![0usize;groups.len()];
+            loop{
+                if stop(){return Ok(out);}
+                let mut code=String::new();
+                let mut evidence=format!("BC-PUBLIC-ASSEMBLY-1\n{}\n{}\n{}\n",f.path,f.blob,f.digest);
+                for ((range,group),&n) in parts.iter().zip(&groups).zip(&indices){
+                    let alt=&group[n];
+                    code.push_str(&alt.code);if !code.ends_with('\n'){code.push('\n');}
+                    evidence.push_str(&format!("{}\t{}\t{}\t{}\n",range.start,range.end,alt.key,sha256(alt.code.as_bytes())));
+                }
+                if code.len()>65536{out.held+=1;break;}
+                evidence.push_str(&format!("{}\t{}\naccepted=0\n",code.len(),sha256(code.as_bytes())));
+                let key=sha256(evidence.as_bytes());
+                let draft=self.root.join(format!("assembly-{key}.rs"));
+                let manifest=self.root.join(format!("assembly-{key}.evidence"));
+                let checked=self.root.join(format!("assembly-{key}-{image_id}.checked"));
+                // Reconcile a previous interrupted write without overwriting.
+                for (path,expected) in [(&draft,code.as_bytes()),(&manifest,evidence.as_bytes())]{
+                    if plain_file(path)?{
+                        if read(path,65536)?!=expected{return Err(invalid());}
+                    }else{write_new(path,expected)?;}
+                }
+                if plain_file(&checked)?{
+                    Receipt::decode(&read(&checked,65536)?,&code,&image).map_err(|_|invalid())?;
+                    out.reused+=1;
+                }else{
+                    match compiler.check(&code){
+                        Ok(r) if r.state!=State::Blocked=>{
+                            let raw=r.encode();
+                            Receipt::decode(raw.as_bytes(),&code,&image).map_err(|_|invalid())?;
+                            write_new(&checked,raw.as_bytes())?;
+                            match r.state{State::Compiled=>out.compiled+=1,State::Failed=>out.failed+=1,_=>()}
+                            emit(&f.path,r.state);break;
+                        },
+                        Ok(_)|Err(Error::Policy|Error::CandidateIncomplete)=>{out.held+=1;emit(&f.path,State::Blocked);break;},
+                        Err(e)=>return Err(io::Error::other(format!("Point assembly compiler stopped: {e:?}"))),
+                    }
+                }
+                // Odometer over deterministic, content-deduplicated choices.
+                let mut carry=true;
+                for (n,g) in indices.iter_mut().zip(&groups).rev(){
+                    *n+=1;
+                    if *n<g.len(){carry=false;break;}
+                    *n=0;
+                }
+                if carry{break;}
+            }
+        }
+        Ok(out)
     }
     /// Compile exact saved alternatives, not unverified text or arbitrary
     /// paths. Every receipt stays distinct from local drafts. The caller
@@ -698,6 +816,29 @@ mod tests{
         let files=fs::read_dir(&work.root).unwrap().map(|e|e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
         assert_eq!(files.iter().filter(|n|n.ends_with(".point.rs")).count(),2);
         assert_eq!(files.iter().filter(|n|n.ends_with(".receipt")).count(),1);
+        struct Check{calls:usize,image:String}
+        impl crate::native_migration_pipeline::Compiler for Check{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<crate::native_migration_compiler::Receipt,crate::native_migration_compiler::Error>{
+                use crate::native_migration_compiler::{Receipt,State};
+                self.calls+=1;
+                // Fixture deliberately returns duplicate function names.
+                assert_eq!(code.matches("fn f()").count(),2);
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:State::Failed,
+                    codes:vec!["E0428".into()],locations:vec![],suggestions:vec![]})
+            }
+        }
+        let mut check=Check{calls:0,image:format!("sha256:{}","a".repeat(64))};
+        let out=work.compile_point_assemblies(&mut check,||false,|_,_|{}).unwrap();
+        assert_eq!((out.failed,out.compiled,out.held),(1,0,0));
+        assert_eq!(work.compile_point_assemblies(&mut check,||false,|_,_|{}).unwrap().reused,1);
+        assert_eq!(check.calls,1);
+        // Corrupt one proposal: no new assembly, and the previous result
+        // is not silently relabeled as valid or overwritten.
+        let receipt=files.iter().find(|n|n.ends_with(".point.evidence")).unwrap();
+        fs::write(work.root.join(receipt),b"invalid").unwrap();
+        let out=work.compile_point_assemblies(&mut check,||false,|_,_|{}).unwrap();
+        assert_eq!((out.held,out.incomplete),(1,1));assert_eq!(check.calls,1);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

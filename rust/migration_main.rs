@@ -683,6 +683,18 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     println!("MIGRATION_SCHEDULE\texact={}\tstale={}\tunknown={}\tfallback={}\tindex=inventory_slot\taccepted=0",
         schedule.exact,schedule.stale,schedule.unknown,schedule.fallback);
     let store=Store::open(&profile,revision,&sources).map_err(|e|e.to_string())?;
+    // Reuse the public manifest, exact pinned sources and current Guardian.
+    // No dependency on the independent cloud process being online.
+    let cloud_work=if repeated{
+        use blackchpok_point_edit::native_public_migration::{Manifest,Work};
+        Manifest::embedded().ok().and_then(|manifest|{
+            let fragments=sources.iter().filter(|s|manifest.eligible(s)).filter_map(|s|
+                git_bytes(&root,&["cat-file","blob",&s.blob],3600).ok().and_then(|raw|manifest.admit(s,&raw))).collect::<Vec<_>>();
+            if fragments.is_empty(){None}else{match Work::open(&profile,fragments){
+                Ok(w)=>Some(w),Err(e)=>{eprintln!("Cloud assembly unavailable: {e}");None}
+            }}
+        })
+    }else{None};
     let reserve=if repeated{
         match env::var("BLACKCHPOK_MIGRATION_DISK_RESERVE_MIB"){
             Ok(v)=>v.parse::<u64>().ok().filter(|n|*n>0).and_then(|n|n.checked_mul(1024*1024)).ok_or("Invalid staging disk reserve")?,
@@ -922,6 +934,13 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",report.metadata_ready,report.held,report.failed);
                 if !report.stopped&&!stop(){
                     screen_local_candidates(&store,compiler,&stop)?;
+                    if let Some(work)=&cloud_work{
+                        match work.compile_point_assemblies(compiler,&stop,|path,state|println!("PUBLIC_ASSEMBLY\t{path}\t{state:?}\taccepted=0")){
+                            Ok(s)=>println!("PUBLIC_ASSEMBLY_SUMMARY\tcompiled={}\tfailed={}\theld={}\tincomplete={}\treused={}\taccepted=0",
+                                s.compiled,s.failed,s.held,s.incomplete,s.reused),
+                            Err(e)=>eprintln!("Cloud assembly deferred; local evidence retained: {e}"),
+                        }
+                    }
                 }
                 if report.complete()||report.stopped||stop(){break Ok(report);}
                 next=store.advance_round(pipeline::Compiler::image(compiler),next).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
