@@ -1,5 +1,7 @@
 # Python desktop reference · Windows
 
+[Native chat and code cards](rust-chat-export-uk.png) use a synthetic three-role ChatStore export. In Chats, select the folder icon and choose a Markdown export inside the workspace. Drag the horizontal divider above the composer to resize it. Double-click to reset. The native viewer does not access protected chat storage or run inference.
+
 [Full Windows frame 65c31d4](rust-window-uk.png) includes the bottom status strip and new native navigation. The earlier client-sized capture omitted the bottom of the frame.
 
 Compare [Rust workspace e538e4f](rust-workspace-uk.png) and [Tk workspace](workspace.png) at 3440 × 1377. Drafts and their archive are session-only.
@@ -67,6 +69,6 @@ Source revision `34584f6f9ee539d537a138ee2f9d14dbaa4d27db`. Ukrainian dark theme
 | [wizard-tools](wizard-tools.png) | 680 × 620 | 20 | `674b45f24927a654fb6f92a960e0fab05fa4ac19e5532eb3828484c0c680ef5a` | Pending parity |
 | [workspace](workspace.png) | 3440 × 1377 | unmeasured | `ec626a3d98e27e0b83da9a3eb7ee8565c32fe720b8c4c1fdbe6aaa8a4535906a` | Partial |
 
-Partial means related working controls exist, with visual and functional differences still open. Chats only hold session drafts. Project search and file replacement do not implement every Tk option. The native palette only indexes integrated actions. Editor preferences cover theme, font size, line numbers and current-line highlighting. Ctrl+, opens Settings. Custom editor preferences save as BCSESSION2. The new reader accepts BCSESSION1. Older readers cannot restore BCSESSION2.
+Partial means related working controls exist, with visual and functional differences still open. Chats hold session drafts and explicitly selected, read-only Markdown exports. Project search and file replacement do not implement every Tk option. The native palette only indexes integrated actions. Editor preferences cover theme, font size, line numbers and current-line highlighting. Ctrl+, opens Settings. Custom editor preferences save as BCSESSION2. The new reader accepts BCSESSION1. Older readers cannot restore BCSESSION2.
 
 Still to inspect: transient menus and dialogs, scroll positions, account and permission states, nested tabs, validation failures, languages and themes. Record separate visual and action evidence before accepting a control.
