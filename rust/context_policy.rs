@@ -159,9 +159,79 @@ pub fn bounded_output_tokens(window: u32, prompt: u32, requested: u32,
     Ok(requested.min(room))
 }
 
+/// GGML storage payload per row, without backend alignment or allocator overhead.
+/// Quantization is only a candidate estimate, not a runtime capability claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KvFormat { F16, Q8_0, Q4_0 }
+impl KvFormat {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s { "f16" => Some(Self::F16), "q8_0" => Some(Self::Q8_0),
+            "q4_0" => Some(Self::Q4_0), _ => None }
+    }
+    fn row_bytes(self, width: u32) -> Option<u64> {
+        if width == 0 { return None; }
+        let n = u64::from(width);
+        match self {
+            Self::F16 => n.checked_mul(2),
+            Self::Q8_0 if width % 32 == 0 => (n / 32).checked_mul(34),
+            Self::Q4_0 if width % 32 == 0 => (n / 32).checked_mul(18),
+            _ => None,
+        }
+    }
+}
+/// Uniform attention geometry. For heterogeneous/MLA/recurrent caches, callers
+/// must obtain backend-specific measurements instead of using this estimate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KvShape {
+    pub layers: u32, pub key_width: u32, pub value_width: u32, pub slots: u32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KvEstimate {
+    pub bytes_per_token_all_slots: u64,
+    pub payload_bytes: u64,
+    pub max_context_by_payload: u32,
+    pub fits_payload_budget: bool,
+}
+/// Caller supplies bytes left AFTER weights, scratch buffers, system reserve and
+/// backend overhead. Shared/unified RAM is counted once by the caller. No SSD
+/// capacity is treated as RAM. This cannot authorize loading or quantization.
+pub fn estimate_kv(shape: KvShape, key: KvFormat, value: KvFormat,
+                   context_per_slot: u32, available_payload_bytes: u64) -> Option<KvEstimate> {
+    if shape.layers == 0 || shape.slots == 0 || context_per_slot == 0 { return None; }
+    let row = key.row_bytes(shape.key_width)?.checked_add(value.row_bytes(shape.value_width)?)?;
+    let per_token = row.checked_mul(u64::from(shape.layers))?.checked_mul(u64::from(shape.slots))?;
+    let payload = per_token.checked_mul(u64::from(context_per_slot))?;
+    Some(KvEstimate {
+        bytes_per_token_all_slots: per_token, payload_bytes: payload,
+        max_context_by_payload: (available_payload_bytes / per_token).min(u64::from(u32::MAX)) as u32,
+        fits_payload_budget: payload <= available_payload_bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kv_payload_budget_quantization_slots_and_overflow() {
+        let shape = KvShape { layers: 48, key_width: 1024, value_width: 1024, slots: 1 };
+        let budget = 2 * 1024 * 1024 * 1024;
+        let f = estimate_kv(shape, KvFormat::F16, KvFormat::F16, 16384, budget).unwrap();
+        let q8 = estimate_kv(shape, KvFormat::Q8_0, KvFormat::Q8_0, 16384, budget).unwrap();
+        let q4 = estimate_kv(shape, KvFormat::Q4_0, KvFormat::Q4_0, 16384, budget).unwrap();
+        assert_eq!(f.payload_bytes, 3 * 1024 * 1024 * 1024);
+        assert_eq!(q8.bytes_per_token_all_slots, 48 * 2 * 32 * 34);
+        assert_eq!(q4.bytes_per_token_all_slots, 48 * 2 * 32 * 18);
+        assert!(!f.fits_payload_budget && q8.fits_payload_budget && q4.fits_payload_budget);
+        assert!(f.max_context_by_payload < q8.max_context_by_payload);
+        let two = estimate_kv(KvShape { slots: 2, ..shape }, KvFormat::Q8_0, KvFormat::Q8_0, 16384, budget).unwrap();
+        assert_eq!(two.payload_bytes, q8.payload_bytes * 2);
+        assert!(!two.fits_payload_budget);
+        assert!(estimate_kv(KvShape { key_width: 33, ..shape }, KvFormat::Q8_0, KvFormat::F16, 1, budget).is_none());
+        assert!(estimate_kv(KvShape { slots: 0, ..shape }, KvFormat::F16, KvFormat::F16, 1, budget).is_none());
+        assert!(estimate_kv(KvShape { layers: u32::MAX, slots: u32::MAX, ..shape }, KvFormat::F16, KvFormat::F16, u32::MAX, u64::MAX).is_none());
+        assert_eq!(estimate_kv(shape, KvFormat::F16, KvFormat::F16, 1, 0).unwrap().max_context_by_payload, 0);
+    }
 
     #[test]
     fn precedence_and_invalid_wire() {

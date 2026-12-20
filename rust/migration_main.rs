@@ -423,9 +423,20 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     impl Drop for Done<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
     struct Local<'a>{client:Client,tokens:u32,cancel:&'a AtomicBool}
     impl pipeline::Model for Local<'_>{
-        fn translate(&self,source:&str)->Result<Completion,ModelError>{self.client.translate(source,self.tokens,self.cancel)}
+        fn translate(&self,source:&str)->Result<Completion,ModelError>{
+            let result=self.client.translate(source,self.tokens,self.cancel);
+            if result.is_ok(){self.report_metrics();} result
+        }
         fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
-            self.client.repair(source,draft,receipt,self.tokens,self.cancel)
+            let result=self.client.repair(source,draft,receipt,self.tokens,self.cancel);
+            if result.is_ok(){self.report_metrics();} result
+        }
+    }
+    impl Local<'_>{
+        fn report_metrics(&self){
+            if let Some(m)=self.client.last_generation_metrics(){
+                println!("LOCAL_INFERENCE prompt_tokens={} output_tokens={} completion_request_ms={} output_tokens_per_second={:?}",m.prompt_tokens,m.generated_tokens,m.request_elapsed.as_millis(),m.output_tokens_per_second());
+            }
         }
     }
     struct Isolated<'a>{compiler:Compiler,cancel:&'a AtomicBool}
@@ -444,6 +455,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         });
         let client=Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,Duration::from_secs(900),&cancel)
             .map_err(|e|format!("Local model unavailable: {e:?}"))?;
+        let cpu=client.host_cpu();
+        println!("ADAPTIVE_CPU os={} arch={} threads={:?} avx2={} avx512f={} neon={} context_window={} gpu=unprobed ram=unprobed storage=unprobed",cpu.os,cpu.arch,cpu.threads,cpu.avx2,cpu.avx512f,cpu.neon,client.context_window());
         let local=Local{client,tokens,cancel:&cancel};
         let mut isolated=Isolated{compiler,cancel:&cancel};
         let read=|s:&blackchpok_point_edit::native_migration::Source|
@@ -520,8 +533,25 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     if count==0{return Err("No new public draft saved; inspect quotas, permissions and existing evidence".into());}
     Ok(())
 }
+fn adaptive_hardware(){
+    let c=blackchpok_point_edit::native_local_model::HostCpu::detect();
+    println!("ADAPTIVE_CPU os={} arch={} threads={:?} avx2={} avx512f={} neon={} gpu=unprobed ram=unprobed storage=unprobed",c.os,c.arch,c.threads,c.avx2,c.avx512f,c.neon);
+}
+fn adaptive_kv(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::context_policy::{KvShape,KvFormat,estimate_kv};
+    if args.len()!=9{return Err("Usage: --adaptive-kv-plan <layers> <key-width> <value-width> <slots> <context-per-slot> <remaining-payload-bytes> <f16|q8_0|q4_0> <f16|q8_0|q4_0>".into());}
+    let num=|i:usize|args[i].to_str().and_then(|v|v.parse::<u32>().ok()).ok_or("Invalid geometry");
+    let shape=KvShape{layers:num(1)?,key_width:num(2)?,value_width:num(3)?,slots:num(4)?};
+    let budget=args[6].to_str().and_then(|v|v.parse::<u64>().ok()).ok_or("Invalid remaining budget")?;
+    let format=|i:usize|args[i].to_str().and_then(KvFormat::parse).ok_or("Unsupported KV format");
+    let result=estimate_kv(shape,format(7)?,format(8)?,num(5)?,budget).ok_or("Invalid or overflowing KV geometry")?;
+    println!("KV_ESTIMATE payload_bytes={} bytes_per_token_all_slots={} max_context_by_payload={} fits_payload_budget={}; estimate only, no backend activation",result.payload_bytes,result.bytes_per_token_all_slots,result.max_context_by_payload,result.fits_payload_budget);
+    Ok(())
+}
 fn run()->Result<(),String>{
     let args:Vec<_>=env::args_os().skip(1).collect();
+    if args.len()==1&&args[0]=="--adaptive-hardware"{adaptive_hardware();return Ok(());}
+    if args.first().is_some_and(|a|a=="--adaptive-kv-plan"){return adaptive_kv(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}

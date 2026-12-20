@@ -32,6 +32,10 @@ Consumers include current and future local agent/chat, autocomplete/FIM and Poin
 
 For each increment, test native consumers, per-platform feature detection and fallback, simulated failure handling plus actual execution on available representative hardware. Distinguish CI/fixtures from physical acceptance and record untested platform/hardware combinations. New features are not required to block unrelated progress when prerequisites are missing; integrate in the roadmap sequence and do not inflate migration or release readiness.
 
+## First Rust implementation slice — 2026-12-20
+
+AAI-02/10/12/20/21: extend existing shared `context_policy` and `native_local_model`, not a parallel engine. Native CPU ISA/available-thread probe on connection (AVX2, AVX512F, ARM64 NEON; unsupported/unknown accelerator and memory information remains unprobed). KV payload sizing for uniform attention geometry and F16/Q8_0/Q4_0 K/V, slots and remaining byte budget after all reserves, checked arithmetic and invalid shape rejection. This is not actual allocation or proof of backend support; alignment/overhead, MLA, heterogeneous layers, recurrent caches require separate measurements. A local operator can inspect these with `--adaptive-hardware` and `--adaptive-kv-plan` in the native migration executable. The native migration pipeline automatically reports detected CPU/context and measured successful completion request time and token counts; output tokens/second includes prefill and transport, not decode-only or TTFT. No prompt contents, keys, network discovery, dependency installation, model reload, cache persistence or automatic quantization. Existing local loopback trust and exact-token generation remain unchanged. Tests added; exact-revision CI and physical acceptance pending. Next: trusted native backend/GPU/RAM/storage probes, metadata/actual allocation measurements, supported settings validation and measured profile activation. Do not count this as migration credit.
+
 ## Required technology coverage
 
 | ID | Technology | Required evaluation / integration |

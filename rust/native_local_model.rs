@@ -27,9 +27,43 @@ pub(crate) fn quote(s:&str)->String{
 fn number(j:&Json)->Option<u32>{match j{Json::Number(s)=>s.parse().ok(),_=>None}}
 fn json(raw:&[u8])->Result<Json,Error>{decode_json(raw).map_err(|_|Error::InvalidResponse)}
 fn text<'a>(j:&'a Json,k:&str)->Result<&'a str,Error>{j.field(k).and_then(Json::text).ok_or(Error::InvalidResponse)}
+/// Actual process-visible CPU capabilities, not proof of accelerator/backend support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostCpu {
+    pub os: &'static str, pub arch: &'static str, pub threads: Option<usize>,
+    pub avx2: bool, pub avx512f: bool, pub neon: bool,
+}
+impl HostCpu {
+    pub fn detect() -> Self {
+        #[cfg(any(target_arch="x86", target_arch="x86_64"))]
+        let (avx2, avx512f) = (std::arch::is_x86_feature_detected!("avx2"),
+                              std::arch::is_x86_feature_detected!("avx512f"));
+        #[cfg(not(any(target_arch="x86", target_arch="x86_64")))]
+        let (avx2, avx512f) = (false, false);
+        #[cfg(target_arch="aarch64")]
+        let neon = std::arch::is_aarch64_feature_detected!("neon");
+        #[cfg(not(target_arch="aarch64"))]
+        let neon = false;
+        Self { os: std::env::consts::OS, arch: std::env::consts::ARCH,
+            threads: std::thread::available_parallelism().ok().map(|v| v.get()), avx2, avx512f, neon }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GenerationMetrics {
+    pub prompt_tokens: u32, pub generated_tokens: u32, pub request_elapsed: Duration,
+}
+impl GenerationMetrics {
+    /// End-to-end completion request rate (includes prefill and transport), not
+    /// backend decode speed or time to first token.
+    pub fn output_tokens_per_second(self) -> Option<f64> {
+        let elapsed = self.request_elapsed.as_secs_f64();
+        if elapsed > 0.0 { Some(f64::from(self.generated_tokens) / elapsed) } else { None }
+    }
+}
 /// No arbitrary URL or request path is accepted by public callers.
 pub struct Client {
     port:u16, key:String, model:String, timeout:Duration, window:u32,
+    cpu: HostCpu, metrics: std::sync::Mutex<Option<GenerationMetrics>>,
 }
 impl Client{
     /// Connect to an already running, operator-owned llama-server.
@@ -39,11 +73,13 @@ impl Client{
             ||key.len()>4096||!key.bytes().all(|b|b.is_ascii_graphic())||timeout.is_zero(){
             return Err(Error::InvalidConfig);
         }
-        let mut c=Self{port,key,model,timeout,window:0};
+        let mut c=Self{port,key,model,timeout,window:0,cpu:HostCpu::detect(),metrics:std::sync::Mutex::new(None)};
         c.window=c.readiness(stop)?;
         Ok(c)
     }
     pub fn context_window(&self)->u32{self.window}
+    pub fn host_cpu(&self)->HostCpu{self.cpu}
+    pub fn last_generation_metrics(&self)->Option<GenerationMetrics>{self.metrics.lock().ok().and_then(|v|*v)}
     fn request(&self,path:&str,body:Option<&str>,stop:&AtomicBool)->Result<Vec<u8>,Error>{
         checked(stop)?;
         if body.is_some_and(|b|b.len()>MAX_BODY){return Err(Error::ContextFull);}
@@ -117,7 +153,9 @@ impl Client{
         let prompt=ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         let body=format!(r#"{{"prompt":[{prompt}],"n_predict":{max},"stream":false,"cache_prompt":false,"temperature":0.1}}"#);
         if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
+        let started=Instant::now();
         let reply=json(&self.request("/completion",Some(&body),stop)?)?;
+        let request_elapsed=started.elapsed();
         if text(&reply,"model")?!=self.model{return Err(Error::WrongModel);}
         if reply.field("truncated")==Some(&Json::Bool(true))||text(&reply,"stop_type")?=="limit"{
             return Err(Error::Truncated);
@@ -128,6 +166,7 @@ impl Client{
         let content=text(&reply,"content")?;
         if content.trim().is_empty()||content.contains('\0'){return Err(Error::InvalidResponse);}
         if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
+        if let Ok(mut metrics)=self.metrics.lock(){*metrics=Some(GenerationMetrics{prompt_tokens:used,generated_tokens:predicted,request_elapsed});}
         Ok(Completion{text:content.to_owned(),prompt_tokens:used,generated_tokens:predicted,output_budget:max})
     }
     /// Local translation candidate only. No compiler or publication.
@@ -246,6 +285,17 @@ mod tests{
     use super::*;
     use std::{net::TcpListener,thread};
     #[test]
+    fn cpu_probe_and_rate_are_portable() {
+        let cpu=HostCpu::detect();
+        assert_eq!(cpu.os,std::env::consts::OS);
+        assert!(cpu.threads.is_none_or(|v|v>0));
+        if !cfg!(any(target_arch="x86",target_arch="x86_64")) { assert!(!cpu.avx2&&!cpu.avx512f); }
+        if !cfg!(target_arch="aarch64") { assert!(!cpu.neon); }
+        let m=GenerationMetrics{prompt_tokens:10,generated_tokens:20,request_elapsed:Duration::from_secs(2)};
+        assert_eq!(m.output_tokens_per_second(),Some(10.0));
+        assert_eq!(GenerationMetrics{request_elapsed:Duration::ZERO,..m}.output_tokens_per_second(),None);
+    }
+    #[test]
     fn closed_schema_and_http_response_validation(){
         assert!(matches!(action(r#"{"action":"read","path":"a.py"}"#),Ok(Action::Read{..})));
         assert!(action(r#"{"action":"shell","command":"x"}"#).is_err());
@@ -284,6 +334,10 @@ mod tests{
         let out=c.translate("def f(): pass",100,&stop).unwrap();
         assert_eq!((out.prompt_tokens,out.generated_tokens,out.output_budget),(3,5,100));
         assert_eq!(out.text,"fn f() {}");
+        let metrics=c.last_generation_metrics().unwrap();
+        assert_eq!((metrics.prompt_tokens,metrics.generated_tokens),(3,5));
+        assert!(metrics.output_tokens_per_second().is_some_and(|v|v.is_finite()&&v>0.0));
+        assert_eq!(c.host_cpu().arch,std::env::consts::ARCH);
         stop.store(true,Ordering::Release);
         assert!(matches!(c.translate("def f(): pass",100,&stop),Err(Error::Cancelled)));
         server.join().unwrap();
