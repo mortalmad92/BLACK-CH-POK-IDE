@@ -19,6 +19,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Process-local connection capability. Never serialize, display or log the
+/// key; only an explicitly approved local worker receives it.
+#[derive(Clone,PartialEq,Eq)]
+pub(super) struct RuntimeSession{pub(super) port:u16,pub(super) model:String,pub(super) key:String}
 struct Server(Child);
 impl Drop for Server {
     fn drop(&mut self) {
@@ -58,12 +62,12 @@ fn installed_runtime() -> Result<(PathBuf, PathBuf), Error> {
     }
     Ok((runtime, program))
 }
-fn launch(model: &Path, stop: &AtomicBool) -> Result<(Server, Client), Error> {
+fn launch(model: &Path, stop: &AtomicBool, migration:bool) -> Result<(Server, Client, RuntimeSession), Error> {
     let (runtime, program) = installed_runtime()?;
-    launch_profile(model, stop, &runtime, &program, None)
+    launch_profile(model, stop, &runtime, &program, None,migration)
 }
 fn launch_profile(model: &Path, stop: &AtomicBool, runtime: &Path, program: &Path,
-                  candidate: Option<&Candidate>) -> Result<(Server, Client), Error> {
+                  candidate: Option<&Candidate>,migration:bool) -> Result<(Server, Client, RuntimeSession), Error> {
     let fail = |_| Error::Unavailable;
     if stop.load(Ordering::Acquire) { return Err(Error::Cancelled); }
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(fail)?;
@@ -97,6 +101,10 @@ fn launch_profile(model: &Path, stop: &AtomicBool, runtime: &Path, program: &Pat
         .stderr(Stdio::null());
     if let Some(candidate) = candidate {
         cmd.args(&candidate.args);
+    } else if migration{
+        // Explicit long-context profile; keep KV on host RAM as in the
+        // legacy runtime. One slot and the same trusted local executable.
+        cmd.args(["-c","16384","-np","1","--no-kv-offload"]);
     } else {
         cmd.args(["-c", "4096", "-np", "1"]);
     }
@@ -107,7 +115,7 @@ fn launch_profile(model: &Path, stop: &AtomicBool, runtime: &Path, program: &Pat
     while !stop.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(120) {
         if server.0.try_wait().map_err(fail)?.is_some() {return Err(Error::Unavailable);}
         if let Ok(client) = Client::connect(port,key.clone(),alias.clone(),Duration::from_secs(120),stop) {
-            if server.0.try_wait().map_err(fail)?.is_none() {return Ok((server,client));}
+            if server.0.try_wait().map_err(fail)?.is_none() {return Ok((server,client,RuntimeSession{port,model:alias,key}));}
             return Err(Error::Unavailable);
         }
         std::thread::sleep(Duration::from_millis(150));
@@ -229,7 +237,7 @@ fn run_benchmark(model:&Path,budget:u64,context:u32,extended:bool,stop:&AtomicBo
         if stamp(model)?!=initial||stamp(&program)?!=binary||inspect_layout(model).map_err(|_|Error::InvalidConfig)?!=layout{
             return Err(Error::InvalidConfig);
         }
-        let (mut server,mut client)=launch_profile(model,stop,&runtime,&program,Some(p))?;
+        let (mut server,mut client,_session)=launch_profile(model,stop,&runtime,&program,Some(p),false)?;
         let result=if client.context_window()==context{
             client.benchmark_profile(stop).and_then(|speed|client.probe_profile_quality(stop).map(|quality|(speed,quality)))
         }else{Err(Error::WrongModel)};
@@ -280,7 +288,7 @@ const OWNER_JOB:usize=usize::MAX; // Never an index into the public draft list.
 type GenerationRequest=(usize,String,Turns,ReplyLanguage,Option<OwnerDevelopmentGrant>);
 type Turns = Vec<(String, String)>;
 enum Event {
-    Ready(u32),
+    Ready(u32,RuntimeSession),
     BenchmarkProgress(BenchmarkPhase),
     Benchmark(Result<BenchmarkResult, Error>),
     Delta(String),
@@ -322,8 +330,14 @@ pub(super) struct Chat {
     pub benchmark_phase: Option<BenchmarkPhase>,
     pub benchmark_result: Option<BenchmarkResult>,
     pub runtime_context: Option<u32>,
+    session:Option<RuntimeSession>,
+    migration_reserved:bool,
 }
 impl Chat {
+    pub(super) fn migration_session(&self)->Option<&RuntimeSession>{
+        if self.ready&&!self.stopping()&&!self.benchmarking{self.session.as_ref()}else{None}
+    }
+    pub(super) fn reserve_migration(&mut self,reserved:bool){self.migration_reserved=reserved;}
     pub fn active(&self) -> bool {
         self.worker.is_some()
     }
@@ -338,6 +352,8 @@ impl Chat {
         }
     }
     pub fn stop(&mut self) {
+        if self.migration_reserved{return;}
+        self.session=None;
         if let Some(w) = &self.worker {
             w.stop.store(true, Ordering::Release);
         }
@@ -357,7 +373,7 @@ impl Chat {
 
     }
     pub fn benchmark(&mut self,path:PathBuf,budget:u64,context:u32,extended:bool,ctx:egui::Context){
-        if self.active()||budget==0||context<256{return;}
+        if self.active()||self.migration_reserved||budget==0||context<256{return;}
         self.name=path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         self.error=None;self.ready=false;self.benchmark_result=None;
         self.benchmarking=true;self.benchmark_phase=Some(BenchmarkPhase::Inspecting);self.runtime_context=None;self.since=Some(Instant::now());
@@ -372,8 +388,10 @@ impl Chat {
         });
         self.worker=Some(Worker{stop,send,events,thread:Some(thread)});
     }
-    pub fn load(&mut self, path: PathBuf, ctx: egui::Context) {
-        if self.active() {
+    pub fn load(&mut self,path:PathBuf,ctx:egui::Context){self.load_mode(path,ctx,false);}
+    pub(super) fn load_for_migration(&mut self,path:PathBuf,ctx:egui::Context){self.load_mode(path,ctx,true);}
+    fn load_mode(&mut self, path: PathBuf, ctx: egui::Context,migration:bool) {
+        if self.active()||self.migration_reserved {
             return;
         }
         self.benchmark_result=None;
@@ -393,14 +411,14 @@ impl Chat {
                 let _ = tx.send(event);
                 ctx.request_repaint();
             };
-            let (mut server, client) = match launch(&path, &halt) {
+            let (mut server, client, session) = match launch(&path, &halt,migration) {
                 Ok(v) => v,
                 Err(e) => {
                     notify(Event::Failed(e));
                     return;
                 }
             };
-            notify(Event::Ready(client.context_window()));
+            notify(Event::Ready(client.context_window(),session));
             while !halt.load(Ordering::Acquire) {
                 if !matches!(server.0.try_wait(), Ok(None)) {
                     notify(Event::Failed(Error::Unavailable));
@@ -458,7 +476,7 @@ impl Chat {
         self.owner_busy()
     }
     fn enqueue(&mut self,id:usize,text:&str,ukrainian:bool,grant:Option<OwnerDevelopmentGrant>){
-        if !self.ready || self.waiting.is_some() || text.trim().is_empty() {
+        if self.migration_reserved || !self.ready || self.waiting.is_some() || text.trim().is_empty() {
             return;
         }
         if let Some(worker) = &self.worker {
@@ -542,13 +560,18 @@ impl Chat {
         self.since = None;
         match event {
             Event::Delta(_) => unreachable!(),
-            Event::Ready(context) => {self.ready = true;self.runtime_context=Some(context);}
+            Event::Ready(context,session) => {self.ready = true;self.runtime_context=Some(context);self.session=Some(session);}
             Event::BenchmarkProgress(_) => unreachable!(),
             Event::Benchmark(result) => {
                 self.worker = None;self.benchmarking=false;self.benchmark_phase=None;self.ready=false;
                 match result {Ok(r)=>self.benchmark_result=Some(r),Err(e)=>self.error=Some(e)}
             }
             Event::Failed(e) => {
+                if self.migration_reserved{
+                    // The actual server worker has failed. Do not retain a
+                    // stale ready capability or silently launch another model.
+                    self.ready=false;self.session=None;self.error=Some(e);return;
+                }
                 if self.benchmarking || !self.ready {
                     self.stop();self.error=Some(e);return;
                 }

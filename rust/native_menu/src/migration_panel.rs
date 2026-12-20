@@ -30,6 +30,7 @@ enum Mode{Inventory,ModulePlan,Local,Compile,Repair,Pipeline,Continuous,Probe,Wa
 impl Mode{
     fn flag(self)->&'static str{match self{Self::Inventory=>"--inventory",Self::ModulePlan=>"--migration-module-plan",Self::Local=>"--local-pass",
         Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Pipeline=>"--pipeline-pass",Self::Continuous=>"--pipeline-watch",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool",Self::Knowledge=>"--knowledge-once",Self::Public=>"--public-pass",Self::PublicWatch=>"--public-watch",Self::PublicCompile=>"--public-compile",Self::PublicRepair=>"--public-local-repair",Self::LiveTest=>"--migration-live-test"}}
+    fn inference(self)->bool{matches!(self,Self::Local|Self::Repair|Self::Pipeline|Self::Continuous|Self::PublicRepair|Self::LiveTest)}
     fn discovery(self)->bool{matches!(self,Self::Probe|Self::Watch|Self::Knowledge|Self::Public|Self::PublicWatch)}
     fn marker(self)->Option<&'static str>{if self.discovery(){Some("STOP-DISCOVERY")}else if matches!(self,Self::Inventory|Self::ModulePlan){None}else{Some("STOP-MIGRATION")}}
     fn title(self,uk:bool)->&'static str{match (self,uk){
@@ -52,7 +53,7 @@ impl Mode{
 }
 fn binary_name()->&'static str{if cfg!(windows){"blackchpok-migration.exe"}else{"blackchpok-migration"}}
 struct Config{exe:String,profile:String,revision:String,port:String,model:String,tokens:String,attempt:String,
-    curl:String,routes:String,refresh:String,approved:bool,online_knowledge:bool,cloud_with_continuous:bool}
+    curl:String,routes:String,refresh:String,approved:bool,online_knowledge:bool,cloud_with_continuous:bool,session:Option<super::local_chat::RuntimeSession>}
 impl Config{
     fn new(root:&Path)->Self{
         let exe=env("BLACKCHPOK_MIGRATION_BINARY");
@@ -61,7 +62,14 @@ impl Config{
             port:"8080".into(),model:env("BLACKCHPOK_MIGRATION_MODEL"),tokens:"4096".into(),attempt:"1".into(),
             curl:env("BLACKCHPOK_MIGRATION_CURL"),routes:env("BLACKCHPOK_MIGRATION_ROUTES"),
             refresh:env("BLACKCHPOK_MIGRATION_REFRESH_SECONDS"),approved:false,
-            online_knowledge:env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")=="1",cloud_with_continuous:env("BLACKCHPOK_MIGRATION_CLOUD_24_7")=="1"}
+            online_knowledge:env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")=="1",cloud_with_continuous:env("BLACKCHPOK_MIGRATION_CLOUD_24_7")=="1",session:None}
+    }
+    fn sync_session(&mut self,session:Option<&super::local_chat::RuntimeSession>){
+        if self.session.as_ref()==session{return;}
+        if let Some(s)=session{
+            self.port=s.port.to_string();self.model=s.model.clone();
+        }else if self.session.is_some(){self.port="8080".into();self.model.clear();}
+        self.session=session.cloned();self.approved=false;
     }
     fn plan(&self,root:&Path,mode:Mode)->io::Result<Plan>{
         if !self.approved{return Err(invalid("Approve the trusted locally built binary and settings first"));}
@@ -105,10 +113,17 @@ impl Config{
             // local migration when the network helper is absent.
             if mode==Mode::Continuous{executable(&self.curl).ok()}else{Some(executable(&self.curl)?)}
         }else{None};
-        Ok(Plan{exe,root,args,marker,mode,knowledge_curl})
+        let local_key=if mode.inference(){
+            match &self.session{
+                Some(s) if self.port==s.port.to_string()&&self.model==s.model=>Some(s.key.clone()),
+                Some(_)=>return Err(invalid("Use the exact active IDE model session; unload it before choosing an external server")),
+                None=>None,
+            }
+        }else{None};
+        Ok(Plan{exe,root,args,marker,mode,knowledge_curl,local_key})
     }
 }
-struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>}
+struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>,local_key:Option<String>}
 #[derive(Default)]
 struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
@@ -290,6 +305,7 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
     let worker=thread::Builder::new().name("native-migration-ui".into()).spawn(move||{
         let run=||->io::Result<bool>{
             let mut cmd=Command::new(&plan.exe);
+            if let Some(key)=&plan.local_key{cmd.env("CHPOK_LOCAL_API_KEY",key);}
             // Explicit UI choice overrides inherited online settings.
             if let Some(curl)=&plan.knowledge_curl{
                 cmd.env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE","1").env("BLACKCHPOK_MIGRATION_CURL",curl);
@@ -335,6 +351,10 @@ impl Panel{
         !trial_running&&!self.lane_running(mode)&&(mode!=Mode::LiveTest||!self.running())
     }
     pub fn running(&self)->bool{self.lane_running(Mode::Local)||self.lane_running(Mode::Watch)}
+    pub(super) fn reserves_model(&self)->bool{self.local.as_ref().is_some_and(|j|j.mode.inference()&&j.running())}
+    pub(super) fn sync_runtime(&mut self,session:Option<&super::local_chat::RuntimeSession>){
+        if !self.lane_running(Mode::Local){self.config.sync_session(session);}
+    }
     pub fn poll(&mut self,ctx:&egui::Context){if self.running(){ctx.request_repaint_after(Duration::from_millis(200));}}
     fn start(&mut self,root:&Path,mode:Mode,ctx:&egui::Context){
         if !self.can_start(mode){return;}
@@ -388,7 +408,11 @@ impl Panel{
                     if changed{self.config.approved=false;}
                     ui.checkbox(&mut self.config.approved,tr("Trust this binary and settings","Довіряю збірці та налаштуванням"));
                 });
-                ui.small(tr("Existing model and Guardian environment is inherited. No keys entered here.","Використовується наявне середовище моделі та Guardian. Ключі тут не вводяться."));
+                if self.config.session.is_some(){
+                    ui.small(tr("Shared IDE model connected automatically. Chat is paused during migration.","Спільна модель IDE підключена автоматично. Чат призупинено під час міграції."));
+                }else{
+                    ui.small(tr("Load a local model in the IDE or configure an existing external server. Guardian approval is inherited.","Завантажте локальну модель в IDE або налаштуйте наявний сервер. Схвалення Guardian успадковується."));
+                }
             });
             ui.horizontal_wrapped(|ui|{
                 for mode in [Mode::Inventory,Mode::ModulePlan,Mode::Pipeline,Mode::Continuous,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge,Mode::Public,Mode::PublicWatch,Mode::PublicCompile,Mode::PublicRepair,Mode::LiveTest]{
@@ -588,6 +612,15 @@ mod tests{
         s.line(b"MODULE_IMPORT_SUMMARY\ttracked=9\tambiguous=0\tunresolved=0\tself_reference=0\tpartial=0\taccepted=1",false,false);
         assert_eq!(s.imports,Some([2,3,4,1,5]));
         for _ in 0..500{s.line(b"event",false,false);}assert_eq!(s.rows.len(),ROWS);
+    }
+    #[test]
+    fn runtime_session_sync_revokes_stale_approval_and_does_not_mix_identities(){
+        let mut c=Config::new(Path::new("."));
+        let session=super::super::local_chat::RuntimeSession{port:55561,model:"blackchpok-55561".into(),key:"synthetic-test".into()};
+        c.approved=true;c.sync_session(Some(&session));
+        assert!(!c.approved);assert_eq!(c.port,"55561");assert_eq!(c.model,session.model);
+        c.approved=true;c.sync_session(Some(&session));assert!(c.approved);
+        c.sync_session(None);assert!(!c.approved);assert!(c.model.is_empty());assert!(c.session.is_none());
     }
     #[test]
     fn real_inventory_process(){

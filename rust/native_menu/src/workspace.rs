@@ -1444,6 +1444,7 @@ impl NativeApp {
         let mut refresh=false;
         let mut selected=None;
         let mut load=None;
+        let mut migration_load=false;
         let mut benchmark=None;
         let panel=&mut self.models;
         egui::Window::new(tr("Local models · GGUF","Локальні моделі · GGUF"))
@@ -1507,16 +1508,20 @@ impl NativeApp {
                         if let Some(s)=self.local.since{ui.weak(format!("{:.1} s",s.elapsed().as_secs_f64()));}
                     }
                     if let Some(n)=self.local.runtime_context{ui.label(format!("{}: {n}",tr("Runtime context","Контекст рушія")));}
-                    if ui.button(if self.local.benchmarking{tr("Cancel benchmark","Скасувати тест")}else{tr("Unload model","Вивантажити модель")}).clicked(){self.local.stop();}
+                    if ui.add_enabled(!self.migration.reserves_model(),egui::Button::new(if self.local.benchmarking{tr("Cancel benchmark","Скасувати тест")}else{tr("Unload model","Вивантажити модель")})).clicked(){self.local.stop();}
                 });
             }
             let Some((path,report))=&panel.selection else{return};
-            if !self.local.active() && matches!(report,ModelReport::Layout(_)){
+            if !self.local.active() && !self.migration.reserves_model() && matches!(report,ModelReport::Layout(_)){
                 ui.weak(tr("Local llama-server · 4096 tokens · 1 slot · estimates below do not change launch settings","Локальний llama-server · 4096 токенів · 1 слот · оцінки нижче не змінюють запуск"));
                 let load_button=ui.add_enabled(!busy,egui::Button::new(tr("Load for local chat","Завантажити для чату")));
                 #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-load"),load_button.rect));
                 if load_button.clicked(){
                     load=Some(path.clone());
+                }
+                if ui.add_enabled(!busy&&report.metadata().context_length.is_some_and(|n|n>=16384),
+                    egui::Button::new(tr("Load for migration · 16K context","Завантажити для міграції · контекст 16K"))).clicked(){
+                    load=Some(path.clone());migration_load=true;
                 }
             }
             if let Some(r)=&self.local.benchmark_result{
@@ -1613,7 +1618,8 @@ impl NativeApp {
         self.models.open=open;
         if let Some(path)=load{
             if let Ok(full)=self.workspace.checked(&path){
-                self.local.load(full,ctx.clone());
+                if migration_load{self.local.load_for_migration(full,ctx.clone());self.migration.open=true;}
+                else{self.local.load(full,ctx.clone());}
                 self.models.open=false;
                 self.agent=true;
                 if self.exports.contains_key(&self.current_message){
@@ -1639,8 +1645,10 @@ impl NativeApp {
         }
         self.poll(ctx);
         self.studio.expire(&mut self.local);
-        self.local.poll(ctx,&mut self.messages);
         self.migration.poll(ctx);
+        self.local.reserve_migration(self.migration.reserves_model());
+        self.local.poll(ctx,&mut self.messages);
+        self.migration.sync_runtime(self.local.migration_session());
         if !self.smoke { self.chain.poll(ctx); }
         if self.pending.is_none(){
             if let Some((path,line,q))=self.navigate.take(){
@@ -2283,7 +2291,7 @@ impl NativeApp {
                                     if stop_button.clicked(){self.local.stop();}
                                     ui.spinner();ui.label(format!("{:.1} s",t.elapsed().as_secs_f32()));
                                 }else if !exported{
-                                    let ready=self.local.ready;
+                                    let ready=self.local.ready&&!self.migration.reserves_model();
                                     let enabled=ready&&!m.trim().is_empty()&&!self.local.stopping();
                                     let hint=tr("Send · Enter    New line · Shift+Enter","Надіслати · Enter    Новий рядок · Shift+Enter");
                                     let send_button=ui.add_enabled(enabled,egui::Button::new(RichText::new("↑").size(22.).color(if self.theme=="light"{Color32::WHITE}else{Color32::BLACK})).min_size(egui::vec2(32.,30.)).fill(accent)).on_hover_text(hint);
@@ -2376,7 +2384,9 @@ impl NativeApp {
             });
             if let Some(p)=cards_result{self.panel_widths[3]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
         }
-        self.migration.draw(ctx, uk, &self.workspace.root, self.discard.is_none()&&!self.local.benchmarking);
+        let model_idle=!self.local.active()||(self.local.ready&&self.local.waiting.is_none()&&!self.local.stopping());
+        self.migration.draw(ctx, uk, &self.workspace.root, self.discard.is_none()&&!self.local.benchmarking&&model_idle);
+        self.local.reserve_migration(self.migration.reserves_model());
         self.chain.draw(ctx,uk,!self.smoke&&self.discard.is_none());
         super::snippet_window(ctx,&mut self.code,ctx.style().visuals.text_color());
         let mut do_copy=false;
