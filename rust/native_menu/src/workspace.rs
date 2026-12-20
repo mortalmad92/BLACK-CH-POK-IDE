@@ -311,6 +311,10 @@ impl Workspace {
     }
 
     fn save(&self, original: &Buffer, text: String) -> io::Result<Saved> {
+        self.save_checked(original,text,||Ok(()))
+    }
+    fn save_checked(&self, original:&Buffer, text:String, authorize:impl Fn()->io::Result<()>) -> io::Result<Saved> {
+        authorize()?;
         let mut raw = Vec::new();
         if original.bom { raw.extend_from_slice(&[0xef,0xbb,0xbf]); }
         raw.extend_from_slice(text.as_bytes());
@@ -344,6 +348,7 @@ impl Workspace {
         }
         // Windows does not allow renaming every open file. Close our handle.
         stage.close_file();
+        authorize()?;
         fs::rename(&stage.path, &destination)?;
         stage.keep = true;
         #[cfg(unix)]
@@ -804,7 +809,7 @@ impl Workspace {
 }
 
 enum Reply {
-    Development(io::Result<studio::ResultMsg>),
+    Development(blackchpok_point_edit::native_chain::OwnerDevelopmentGrant,io::Result<studio::ResultMsg>),
     Views(io::Result<live_view::Snapshot>),
     Startup(io::Result<live_view::Snapshot>,io::Result<Listing>),
     Models(io::Result<Listing>,HardwareSnapshot),
@@ -874,7 +879,7 @@ fn agent_glyph(ui:&mut egui::Ui, color:egui::Color32){
 }
 
 #[derive(Clone,Copy)]
-enum Glyph { Chats, Files, Search, Changes, Code, Commands, Journal, Settings, Bot }
+enum Glyph { Modules, Chats, Files, Search, Changes, Code, Commands, Journal, Settings, Bot }
 
 fn action(ui:&mut egui::Ui, kind:Glyph, label:&str, width:f32, height:f32, selected:bool, accent:egui::Color32)->bool {
     use egui::{vec2,Stroke,Rect,StrokeKind};
@@ -897,6 +902,7 @@ fn action(ui:&mut egui::Ui, kind:Glyph, label:&str, width:f32, height:f32, selec
     let line=|a,b,c,d|{p.line_segment([at(a,b),at(c,d)],pen);};
     let outline=|x,y,w,h|{p.rect_stroke(Rect::from_min_size(at(x,y),vec2(w,h)),1.,pen,StrokeKind::Inside);};
     match kind{
+        Glyph::Modules=>{for x in [-8.,1.]{for y in [-8.,1.]{outline(x,y,7.,7.);}}}
         Glyph::Chats=>{outline(-7.,-6.,14.,11.);line(-6.,4.,-6.,7.);line(-6.,7.,-2.,4.);line(-4.,-2.,4.,-2.);line(-4.,1.,1.,1.);}
         Glyph::Files=>{outline(-7.,-7.,10.,11.);line(-3.,5.,-3.,7.);line(-3.,7.,7.,7.);line(7.,7.,7.,-3.);line(7.,-3.,4.,-3.);}
         Glyph::Search=>{p.circle_stroke(at(-2.,-2.),5.,pen);line(2.,2.,7.,7.);}
@@ -1325,7 +1331,7 @@ impl NativeApp {
         self.pending = None;
         self.elapsed=self.job_start.take().map(|t|t.elapsed());
         let operation=match &result{
-            Ok(Reply::Development(_))=>self.tr("IDE development","Розробка IDE"),
+            Ok(Reply::Development(..))=>self.tr("IDE development","Розробка IDE"),
             Ok(Reply::Views(Err(_)))=>self.tr("View update rejected","Оновлення вигляду відхилено"),
             Ok(Reply::Views(Ok(_)))=>self.tr("View settings","Параметри вигляду"),
             Ok(Reply::Startup(..))|Ok(Reply::List(..))=>self.tr("Read folder","Читання теки"),
@@ -1347,7 +1353,7 @@ impl NativeApp {
             self.journal.push_back((operation,t.as_secs_f64()*1000.));
         }
         match result {
-            Ok(Reply::Development(value))=>{if let Some(grant)=blackchpok_point_edit::native_chain::owner_development_grant(){self.studio.receive(&grant,value);}},
+            Ok(Reply::Development(grant,value))=>{if grant.current(){self.studio.receive(&grant,value);}},
             Ok(Reply::Startup(views,listing))=>{
                 self.views.accept(ctx,views,self.elapsed);
                 if let Ok(list)=listing{self.entries=list.entries;self.limited=list.limited;}
@@ -1624,6 +1630,7 @@ impl NativeApp {
             else{ctx.request_repaint();}
         }
         self.poll(ctx);
+        self.studio.expire(&mut self.local);
         self.local.poll(ctx,&mut self.messages);
         self.migration.poll(ctx);
         if !self.smoke { self.chain.poll(ctx); }
@@ -1798,6 +1805,7 @@ impl NativeApp {
                 if action(ui,Glyph::Search,tr("Search","Пошук"),96.,36.,self.show_search,accent){self.show_search=!self.show_search;}
                 if action(ui,Glyph::Changes,tr("Changes","Зміни"),94.,36.,self.show_diff,accent){self.show_diff=!self.show_diff;}
                 if action(ui,Glyph::Commands,tr("Commands","Команди"),118.,36.,false,accent){self.picker=Some(2);self.lookup.clear();}
+                if action(ui,Glyph::Modules,tr("Modules","Модулі"),108.,36.,self.studio.open,accent){self.studio.open=!self.studio.open;}
                 if ui.available_size_before_wrap().x>180.{ui.add_space(ui.available_size_before_wrap().x-140.);}
                 if super::panel_icon(ui,3,tr("Agent","Агент"),self.agent,accent){self.agent=!self.agent;}
                 if super::panel_icon(ui,1,tr("Files","Файли"),self.show_files&&!self.chats,accent){self.show_files=self.chats||!self.show_files;self.chats=false;}

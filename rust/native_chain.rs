@@ -10,7 +10,40 @@ mod windows;
 /// M29 needs a live native wallet OWNER proof. No issuer exists in the
 /// health/control client. In particular, a successful cabinet request is
 /// not a login. Do not deserialize grants from disk or accept a UI flag.
-pub struct OwnerDevelopmentGrant { _private: () }
+#[derive(Clone)]
+pub struct OwnerDevelopmentGrant(std::sync::Arc<OwnerSession>);
+struct OwnerSession {
+    expires: Instant,
+    revoked: std::sync::atomic::AtomicBool,
+}
+impl OwnerDevelopmentGrant {
+    // Match a specific login, never just a role or the same account after re-login.
+    fn matches(&self, current: Option<&Self>, now: Instant) -> bool {
+        current.is_some_and(|other| std::sync::Arc::ptr_eq(&self.0, &other.0))
+            && now < self.0.expires
+            && !self.0.revoked.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn current(&self) -> bool {
+        self.matches(owner_development_grant().as_ref(), Instant::now())
+    }
+}
+#[test]
+fn owner_session_requires_same_live_login_and_denies_revoked_or_expired_work() {
+    let now=Instant::now();
+    let expires=now+Duration::from_secs(1);
+    let login=|| OwnerDevelopmentGrant(std::sync::Arc::new(OwnerSession{
+        expires,revoked:std::sync::atomic::AtomicBool::new(false)
+    }));
+    let grant=login();
+    let worker=grant.clone();
+    assert!(worker.matches(Some(&grant),now));
+    assert!(!worker.matches(None,now));
+    assert!(!worker.matches(Some(&login()),now));
+    assert!(!worker.matches(Some(&grant),expires));
+    grant.0.revoked.store(true,std::sync::atomic::Ordering::Release);
+    assert!(!worker.matches(Some(&grant),now));
+    assert!(!worker.current());
+}
 pub fn owner_development_grant() -> Option<OwnerDevelopmentGrant> { None }
 
 pub const PORT:u16=39930;

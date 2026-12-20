@@ -13,6 +13,13 @@ pub(super) struct Tree {
     revision: String,
     repo: PathBuf,
 }
+fn check_session(grant: &OwnerDevelopmentGrant) -> io::Result<()> {
+    if grant.current() {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
 fn small(path: &Path) -> io::Result<String> {
     let meta = fs::symlink_metadata(path)?;
     if !regular(&meta) || meta.len() > 4096 {
@@ -75,11 +82,20 @@ impl Tree {
         }
         self.ws.open(path)
     }
-    fn write(&self, base: &Buffer, draft: String) -> io::Result<Saved> {
+    fn write(
+        &self,
+        base: &Buffer,
+        draft: String,
+        authorize: impl Fn() -> io::Result<()>,
+    ) -> io::Result<Saved> {
+        authorize()?;
         if self.open(&base.path)?.raw != base.raw {
             return Err(invalid("Source changed"));
         }
-        self.ws.save(base, draft)
+        self.ws.save_checked(base, draft, || {
+            self.verify()?;
+            authorize()
+        })
     }
 }
 
@@ -92,13 +108,17 @@ pub(super) enum ResultMsg {
 #[derive(Default)]
 pub(super) struct Studio {
     pub open: bool,
+    session: Option<OwnerDevelopmentGrant>,
     root: String,
     tree: Option<Tree>,
     filter: String,
+    matched: Option<String>,
+    hits: Vec<usize>,
+    reveal: bool,
     selected: usize,
     tab: Option<Tab>,
     goal: String,
-    request: Option<(usize, String, String)>,
+    request: Option<String>,
     proposal: Option<String>,
     receipt: Option<Result<Receipt, CheckError>>,
     cancel: Option<Arc<AtomicBool>>,
@@ -106,6 +126,60 @@ pub(super) struct Studio {
     notice: bool,
 }
 impl Studio {
+    pub(super) fn expire(&mut self, chat: &mut crate::local_chat::Chat) {
+        if self.session.as_ref().is_some_and(|g| !g.current()) {
+            if let Some(cancel) = &self.cancel {
+                cancel.store(true, Ordering::Release);
+            }
+            chat.clear_owner();
+            *self = Self {
+                open: self.open,
+                selected: self.selected,
+                filter: std::mem::take(&mut self.filter),
+                ..Default::default()
+            };
+        }
+    }
+    // The embedded plan is immutable. Do not re-scan Python bindings on every token/frame.
+    fn update_matches(&mut self, plan: &Plan) {
+        if self.matched.as_deref() == Some(self.filter.as_str()) {
+            return;
+        }
+        let query = self.filter.trim().to_lowercase();
+        self.hits.clear();
+        for (i, m) in plan.modules().iter().enumerate() {
+            if query.is_empty()
+                || m.id.to_lowercase().contains(&query)
+                || m.label.to_lowercase().contains(&query)
+                || m.capabilities
+                    .iter()
+                    .chain(&m.paths)
+                    .any(|v| v.to_lowercase().contains(&query))
+                || plan
+                    .mapped(&m.id)
+                    .any(|r| r.source_path.to_lowercase().contains(&query))
+            {
+                self.hits.push(i);
+            }
+        }
+        if let Some(&first) = self.hits.first() {
+            if !self.hits.contains(&self.selected) {
+                self.selected = first;
+            }
+            if let Some(i) = self.hits.iter().copied().find(|&i| {
+                let m = &plan.modules()[i];
+                m.id.eq_ignore_ascii_case(&query)
+                    || m.capabilities
+                        .iter()
+                        .chain(&m.paths)
+                        .any(|v| v.eq_ignore_ascii_case(&query))
+            }) {
+                self.selected = i;
+            }
+        }
+        self.matched = Some(self.filter.clone());
+        self.reveal = true;
+    }
     // Same plan and navigation in both modes. Public mode returns no file commands.
     fn catalog(
         &mut self,
@@ -136,33 +210,28 @@ impl Studio {
                 } else {
                     (ui.available_width() * 0.34).clamp(234., 370.)
                 });
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(tr("Module, capability, source…", "Модуль, функція, файл…")),
-                );
-                let query = self.filter.trim().to_lowercase();
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.filter)
+                            .desired_width((ui.available_width() - 34.).max(30.))
+                            .hint_text(tr("Module, capability, source…", "Модуль, функція, файл…")),
+                    );
+                    if ui
+                        .button("×")
+                        .on_hover_text(tr("Clear search", "Очистити пошук"))
+                        .clicked()
+                    {
+                        self.filter.clear();
+                    }
+                });
+                self.update_matches(plan);
+                ui.weak(format!("{} / {}", self.hits.len(), plan.modules().len()));
                 egui::ScrollArea::vertical()
                     .id_salt("module-list")
                     .max_height(height)
                     .show(ui, |ui| {
-                        let mut found = false;
-                        for (i, m) in plan.modules().iter().enumerate() {
-                            if !query.is_empty()
-                                && !m.id.to_lowercase().contains(&query)
-                                && !m.label.to_lowercase().contains(&query)
-                                && !m
-                                    .capabilities
-                                    .iter()
-                                    .chain(&m.paths)
-                                    .any(|v| v.to_lowercase().contains(&query))
-                                && !plan
-                                    .mapped(&m.id)
-                                    .any(|r| r.source_path.to_lowercase().contains(&query))
-                            {
-                                continue;
-                            }
-                            found = true;
+                        for &i in &self.hits {
+                            let m = &plan.modules()[i];
                             let label = format!("{}  {}", m.id, m.label);
                             let button = ui.add_sized(
                                 [ui.available_width(), 29.],
@@ -172,15 +241,22 @@ impl Studio {
                             ui.ctx().data_mut(|d| {
                                 d.insert_temp(egui::Id::new(("catalog-item", i)), button.rect)
                             });
+                            if self.reveal && i == self.selected {
+                                button.scroll_to_me(Some(egui::Align::Center));
+                                self.reveal = false;
+                            }
                             if button.on_hover_text(label).clicked() {
                                 self.selected = i;
                             }
                         }
-                        if !found {
+                        if self.hits.is_empty() {
                             ui.weak(tr("No matching modules", "Модулів не знайдено"));
                         }
                     });
             });
+            if self.hits.is_empty() {
+                return;
+            }
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
@@ -209,6 +285,7 @@ impl Studio {
                                 if let Some(i) = plan.modules().iter().position(|v| v.id == *id) {
                                     self.selected = i;
                                     self.filter.clear();
+                                    self.reveal = true;
                                 }
                             }
                         }
@@ -285,6 +362,27 @@ impl Studio {
         self.receipt = None;
         self.notice = false;
     }
+    fn model_proposal(tab: &Tab, old: &str, reply: &str) -> Result<String, &'static str> {
+        let (tag, code) = reply.trim().split_once('\n').ok_or("Missing fence")?;
+        if !matches!(tag.trim(), "```rust" | "```rs" | "```") {
+            return Err("Unexpected language");
+        }
+        let body = code
+            .strip_suffix("```")
+            .filter(|body| body.ends_with('\n') && !body.contains("```") && !body.contains('\0'))
+            .ok_or("Invalid code fence")?;
+        let body = if old.ends_with('\n') {
+            body
+        } else {
+            body.strip_suffix("\r\n")
+                .or_else(|| body.strip_suffix('\n'))
+                .unwrap_or(body)
+        };
+        if body.len() > MAX_FILE {
+            return Err("Oversize reply");
+        }
+        Self::proposal_for(tab, old, body)
+    }
     fn proposal_for(tab: &Tab, old: &str, new: &str) -> Result<String, &'static str> {
         if old.is_empty() || new.trim().is_empty() || old == new {
             return Err("Empty replacement");
@@ -357,7 +455,10 @@ impl NativeApp {
             });
             return;
         };
-        self.owner_workbench(ctx, ui, uk, &grant);
+        if grant.current() {
+            self.studio.session = Some(grant.clone());
+            self.owner_workbench(ctx, ui, uk, &grant);
+        }
     }
 
     fn owner_workbench(
@@ -402,19 +503,10 @@ impl NativeApp {
             egui::ScrollArea::vertical().id_salt("development-editor").max_height(245.).show(ui,|ui|{
                 tab.edit_ui(ui,!editing,self.editor);
             });
-            if let Some((id,question,old))=&tool.request{
-                if self.local.waiting!=Some(*id){
-                    let answer=self.local.cards.get(id).and_then(|v|v.get(0..2))
-                        .filter(|pair|pair[0].blocks.first().is_some_and(|b|b.body==*question)&&pair[1].role==2)
-                        .and_then(|pair|{
-                            let mut parts=pair[1].blocks.iter().filter(|b|b.code);
-                            let body=&parts.next()?.body;
-                            parts.next().is_none().then_some(body)
-                        });
-                    if let Some(answer)=answer{
-                        let replacement=if old.ends_with('\n'){answer.as_str()}else{answer.trim_end_matches(['\r','\n'])};
-                        tool.proposal=Studio::proposal_for(tab,old,replacement).ok();
-                    }
+            if let Some(old)=&tool.request{
+                if !self.local.owner_busy(){
+                    tool.proposal=self.local.take_owner_reply(_grant)
+                        .and_then(|answer|Studio::model_proposal(tab,old,&answer).ok());
                     tool.failed=tool.proposal.is_none();
                     tool.request=None;
                 }else{
@@ -464,24 +556,25 @@ impl NativeApp {
                 }
             }
         });
-        if owner_development_grant().is_none() {
+        let grant = _grant.clone();
+        if !grant.current() {
             return;
         }
         match command {
             Some(Command::Connect) => {
                 let path = PathBuf::from(&tool.root);
                 self.start(ctx, move |ws| {
-                    Ok(Reply::Development(
-                        Tree::connect(&ws.root, &path).map(ResultMsg::Connected),
-                    ))
+                    check_session(&grant)?;
+                    let tree = Tree::connect(&ws.root, &path);
+                    Ok(Reply::Development(grant, tree.map(ResultMsg::Connected)))
                 });
             }
             Some(Command::Open(path)) => {
                 let tree = tool.tree.clone().unwrap();
                 self.start(ctx, move |_| {
-                    Ok(Reply::Development(
-                        tree.open(Path::new(&path)).map(ResultMsg::Opened),
-                    ))
+                    check_session(&grant)?;
+                    let buffer = tree.open(Path::new(&path));
+                    Ok(Reply::Development(grant, buffer.map(ResultMsg::Opened)))
                 });
             }
             Some(Command::Save) => {
@@ -489,9 +582,8 @@ impl NativeApp {
                 let tab = tool.tab.as_ref().unwrap();
                 let (base, draft) = (tab.buffer.clone(), tab.draft.clone());
                 self.start(ctx, move |_| {
-                    Ok(Reply::Development(
-                        tree.write(&base, draft).map(ResultMsg::Written),
-                    ))
+                    let saved = tree.write(&base, draft, || check_session(&grant));
+                    Ok(Reply::Development(grant, saved.map(ResultMsg::Written)))
                 });
             }
             Some(Command::Ask(old)) => {
@@ -512,13 +604,11 @@ impl NativeApp {
                     .collect::<Vec<_>>()
                     .join("; ");
                 let text=format!("Module plan (hints only): {hints}. Reuse existing functions. Do not duplicate tools or assume planned APIs exist. Edit the selected Rust fragment. Return only its replacement in one fenced rust block. No file operations. Request: {}\nFragment:\n{}",tool.goal,old);
-                let id = self.messages.len();
-                self.messages.push(text.clone());
-                self.current_message = id;
-                self.agent = true;
-                self.archive_view = false;
-                self.local.send(id, &text, uk);
-                tool.request = Some((id, text, old));
+                if !self.local.ask_owner(&grant, &text, uk) {
+                    tool.failed = true;
+                    return;
+                }
+                tool.request = Some(old);
                 tool.failed = false;
                 tool.receipt = None;
             }
@@ -527,6 +617,7 @@ impl NativeApp {
                 tool.cancel = Some(cancel.clone());
                 tool.receipt = None;
                 self.start(ctx, move |_| {
+                    check_session(&grant)?;
                     let result = (|| {
                         Compiler::configured_image()?;
                         let profile = std::env::home_dir()
@@ -541,9 +632,11 @@ impl NativeApp {
                             return Err(CheckError::Approval);
                         }
                         let mut compiler = Compiler::from_env(&profile)?;
-                        compiler.check(&source, &|| cancel.load(Ordering::Acquire))
+                        compiler.check(&source, &|| {
+                            cancel.load(Ordering::Acquire) || !grant.current()
+                        })
                     })();
-                    Ok(Reply::Development(Ok(ResultMsg::Checked(result))))
+                    Ok(Reply::Development(grant, Ok(ResultMsg::Checked(result))))
                 });
             }
             None => (),
@@ -554,6 +647,22 @@ impl NativeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn catalog_finds_canonical_owner_without_stale_selection() {
+        let plan = Plan::shared().unwrap();
+        let mut studio = Studio::default();
+        for query in ["M29", "rust/native_menu/src/studio.rs"] {
+            studio.filter = query.into();
+            studio.update_matches(plan);
+            assert_eq!(plan.modules()[studio.selected].id, "M29");
+        }
+        studio.filter = "NO MATCH 100000".into();
+        studio.update_matches(plan);
+        assert!(studio.hits.is_empty());
+        studio.filter.clear();
+        studio.update_matches(plan);
+        assert_eq!(studio.hits.len(), plan.modules().len());
+    }
     #[test]
     fn public_catalog_navigates_without_development_rights() {
         assert!(owner_development_grant().is_none());
@@ -669,11 +778,13 @@ mod tests {
         let proposal = Studio::proposal_for(&tab, "{ 1 }", "{ 2 }").unwrap();
         assert_eq!(proposal, "fn a() -> u8 { 2 }\n");
         assert_eq!(fs::read_to_string(&source).unwrap(), tab.draft);
-        let saved = tree.write(&tab.buffer, proposal).unwrap();
+        let saved = tree.write(&tab.buffer, proposal, || Ok(())).unwrap();
         assert!(saved.backup.is_some());
-        assert!(tree.write(&tab.buffer, "old".into()).is_err());
+        assert!(tree.write(&tab.buffer, "old".into(), || Ok(())).is_err());
         fs::write(tree.repo.join(".git/worktrees/dev/HEAD"), "b".repeat(40)).unwrap();
-        assert!(tree.write(&saved.buffer, "stale".into()).is_err());
+        assert!(tree
+            .write(&saved.buffer, "stale".into(), || Ok(()))
+            .is_err());
         assert_eq!(fs::read_to_string(&source).unwrap(), saved.buffer.text);
         assert!(Tree::connect(&tree.repo, &tree.repo).is_err());
         fs::write(
@@ -682,6 +793,45 @@ mod tests {
         )
         .unwrap();
         assert!(Tree::connect(&tree.repo, &tree.ws.root).is_err());
+    }
+    #[test]
+    fn revocation_after_staging_preserves_source() {
+        let (_tmp, tree) = fixture();
+        let path = Path::new("rust/context_policy.rs");
+        let source = tree.ws.root.join(path);
+        fs::write(&source, "fn answer(){1}").unwrap();
+        let buf = tree.open(path).unwrap();
+        let checks = std::cell::Cell::new(0);
+        let refused = tree.write(&buf, "fn answer(){2}".into(), || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(checks.get(), 3);
+        assert!(matches!(refused,Err(e) if e.kind()==io::ErrorKind::PermissionDenied));
+        assert_eq!(fs::read_to_string(source).unwrap(), buf.text);
+    }
+    #[test]
+    fn only_complete_single_rust_replacements_reach_preview() {
+        let (_tmp, tree) = fixture();
+        let path = Path::new("rust/context_policy.rs");
+        fs::write(tree.ws.root.join(path), "fn answer(){1}").unwrap();
+        let tab = Tab::new(tree.open(path).unwrap());
+        let preview = |s| Studio::model_proposal(&tab, "{1}", s);
+        assert_eq!(preview("```rust\n{2}\n```").unwrap(), "fn answer(){2}");
+        for bad in [
+            "{2}",
+            "```rust\n{2}",
+            "```sh\n{2}\n```",
+            "```rust\n{2}\n```\ntext",
+            "```rust\n{2}\n```\n```rs\n{3}\n```",
+        ] {
+            assert!(preview(bad).is_err());
+        }
+        assert_eq!(tab.draft, "fn answer(){1}");
     }
     #[test]
     fn ambiguous_edit_stays_inert() {

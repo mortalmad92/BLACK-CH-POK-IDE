@@ -275,6 +275,9 @@ fn run_benchmark(model:&Path,budget:u64,context:u32,extended:bool,stop:&AtomicBo
         rows,rejected,winner,baseline_quality,repeat_quality})
 }
 
+use blackchpok_point_edit::native_chain::OwnerDevelopmentGrant;
+const OWNER_JOB:usize=usize::MAX; // Never an index into the public draft list.
+type GenerationRequest=(usize,String,Turns,ReplyLanguage,Option<OwnerDevelopmentGrant>);
 type Turns = Vec<(String, String)>;
 enum Event {
     Ready(u32),
@@ -286,7 +289,7 @@ enum Event {
 }
 struct Worker {
     stop: Arc<AtomicBool>,
-    send: Sender<(usize, String, Turns, ReplyLanguage)>,
+    send: Sender<GenerationRequest>,
     events: Receiver<Event>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -307,6 +310,7 @@ pub(super) struct Chat {
     pub history: BTreeMap<usize, Turns>,
     pub isolated: std::collections::BTreeSet<usize>,
     pub last_context: BTreeMap<usize, usize>,
+    owner_reply: Option<String>,
     submitted: String,
     partial: String,
 
@@ -380,7 +384,7 @@ impl Chat {
             .into_owned();
         self.error = None;
         self.since = Some(Instant::now());
-        let (send, rx) = mpsc::channel::<(usize, String, Turns, ReplyLanguage)>();
+        let (send, rx) = mpsc::channel::<GenerationRequest>();
         let (tx, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let halt = stop.clone();
@@ -403,10 +407,16 @@ impl Chat {
                     return;
                 }
                 match rx.recv_timeout(Duration::from_millis(150)) {
-                    Ok((id, text, history, language)) => {
+                    Ok((id, text, history, language, grant)) => {
+                        if (id==OWNER_JOB)!=grant.is_some() || grant.as_ref().is_some_and(|g|!g.current()){
+                            notify(Event::Failed(Error::Cancelled));
+                            continue;
+                        }
                         let started = Instant::now();
                         match client.stream_conversation_language(&history, &text, language, &halt, |part| {
-                            notify(Event::Delta(part.to_owned()))
+                            if grant.as_ref().is_some_and(|g|!g.current()){
+                                halt.store(true,Ordering::Release);
+                            }else{notify(Event::Delta(part.to_owned()))}
                         }) {
                             Ok((n, used)) => notify(Event::Reply(
                                 id,
@@ -431,18 +441,35 @@ impl Chat {
         });
     }
     pub fn send(&mut self, id: usize, text: &str, ukrainian:bool) {
+        if id!=OWNER_JOB {self.enqueue(id,text,ukrainian,None);}
+    }
+    pub fn clear_owner(&mut self){
+        if self.owner_busy(){self.stop();}
+        self.owner_reply=None;
+    }
+    pub fn owner_busy(&self)->bool{self.waiting==Some(OWNER_JOB)}
+    pub fn take_owner_reply(&mut self,grant:&OwnerDevelopmentGrant)->Option<String>{
+        self.owner_reply.take().filter(|_|grant.current())
+    }
+    pub fn ask_owner(&mut self,grant:&OwnerDevelopmentGrant,text:&str,uk:bool)->bool{
+        if !grant.current()||self.waiting.is_some(){return false;}
+        self.owner_reply=None;
+        self.enqueue(OWNER_JOB,text,uk,Some(grant.clone()));
+        self.owner_busy()
+    }
+    fn enqueue(&mut self,id:usize,text:&str,ukrainian:bool,grant:Option<OwnerDevelopmentGrant>){
         if !self.ready || self.waiting.is_some() || text.trim().is_empty() {
             return;
         }
         if let Some(worker) = &self.worker {
-            let history = if self.isolated.contains(&id) {
+            let history = if id==OWNER_JOB||self.isolated.contains(&id) {
                 Vec::new()
             } else {
                 self.history.get(&id).cloned().unwrap_or_default()
             };
             let language=if ukrainian{ReplyLanguage::Ukrainian}else{ReplyLanguage::English};
-            if worker.send.send((id, text.to_owned(), history, language)).is_ok() {
-                self.submitted = text.to_owned();
+            if worker.send.send((id, text.to_owned(), history, language,grant)).is_ok() {
+                if id!=OWNER_JOB{self.submitted = text.to_owned();}
                 self.partial.clear();
                 self.waiting = Some(id);
                 self.metrics.remove(&id);
@@ -481,7 +508,9 @@ impl Chat {
                 Err(_) => break Some(Event::Failed(Error::Unavailable)),
             }
         };
-        if let Some(id) = self.waiting.filter(|_| !delta.is_empty()) {
+        if self.owner_busy(){
+            self.partial.push_str(&delta);
+        }else if let Some(id) = self.waiting.filter(|_| !delta.is_empty()) {
             let cards = self.cards.entry(id).or_default();
             if self.partial.is_empty() {
                 if cards.len() >= 128 {
@@ -536,6 +565,10 @@ impl Chat {
                 }
                 self.error = Some(e);
             }
+            Event::Reply(OWNER_JOB,_,_,_,_) if self.owner_busy()=>{
+                self.owner_reply=Some(std::mem::take(&mut self.partial));
+            }
+            Event::Reply(id, ..) if self.waiting!=Some(id)=>{self.stop();return;}
             Event::Reply(id, text, n, seconds, used) => {
                 if let Some(draft) = drafts.get_mut(id) {
                     if draft == &text {
@@ -636,4 +669,32 @@ fn live_chat_preserves_code() {
     assert!(parts[1].code);
     assert_eq!(parts[1].language, "rs");
     assert_eq!(parts[1].body, "  let n=42;\n");
+}
+
+#[test]
+fn owner_stream_never_becomes_public_chat_or_model_context(){
+    let mut chat=Chat::default();
+    let (send,rx)=mpsc::channel();
+    let (tx,events)=mpsc::channel();
+    chat.worker=Some(Worker{stop:Arc::new(AtomicBool::new(false)),send,events,thread:None});
+    chat.ready=true;
+    chat.send(OWNER_JOB,"must not enter",false);
+    assert!(rx.try_recv().is_err());
+    let ctx=egui::Context::default();
+    let mut drafts=vec!["user draft".to_owned()];
+    chat.waiting=Some(OWNER_JOB);
+    tx.send(Event::Delta("private fragment".into())).unwrap();
+    chat.poll(&ctx,&mut drafts);
+    assert!(chat.cards.is_empty());
+    tx.send(Event::Reply(OWNER_JOB,"private question".into(),1,0.1,32)).unwrap();
+    chat.poll(&ctx,&mut drafts);
+    assert_eq!(chat.owner_reply.as_deref(),Some("private fragment"));
+    assert!(chat.history.is_empty()&&chat.cards.is_empty()&&chat.metrics.is_empty()&&chat.last_context.is_empty());
+    assert_eq!(drafts,["user draft"]);
+    chat.clear_owner();
+    assert!(chat.owner_reply.is_none());
+    chat.send(0,"normal",false);
+    let (id,_,history,_,grant)=rx.try_recv().unwrap();
+    assert_eq!(id,0);
+    assert!(grant.is_none()&&history.is_empty());
 }
