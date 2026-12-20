@@ -686,6 +686,9 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
             self.infer(|c|c.repair(source,draft,receipt,self.tokens,self.cancel))
         }
+        fn repair_with_strategy(&self,source:&str,draft:&str,receipt:&Receipt,strategy:blackchpok_point_edit::native_migration_point::RepairStrategy)->Result<Completion,ModelError>{
+            self.infer(|c|c.repair_with_strategy(source,draft,receipt,self.tokens,self.cancel,strategy))
+        }
     }
     impl Local<'_>{
         fn connect(&self)->Result<Client,ModelError>{

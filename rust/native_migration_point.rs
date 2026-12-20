@@ -4,6 +4,27 @@
 use crate::{native_migration::{decode_json,Json},native_migration_compiler::{Receipt,State},
     native_local_model::quote,exact_changes,apply_changes};
 const LIMIT:usize=65536;
+/// Deterministic strategy rotation, including an independent retry from
+/// the original failed candidate. No strategy relaxes exact-edit policy.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum RepairStrategy{Focused,TraceContract,FreshBase,TypeFlow,MinimalAlternative}
+impl RepairStrategy{
+    pub fn for_attempt(attempt:u64)->Self{
+        match attempt.saturating_sub(1)%5{
+            0=>Self::Focused,1=>Self::TraceContract,2=>Self::FreshBase,3=>Self::TypeFlow,_=>Self::MinimalAlternative,
+        }
+    }
+    pub fn fresh_base(self)->bool{self==Self::FreshBase}
+    pub fn instruction(self)->&'static str{
+        match self{
+            Self::Focused=>"",
+            Self::TraceContract=>"Trace the Python observable contract, then the failing Rust expression and its callers. Choose a different behavior-preserving repair rather than repeating a superficial cast or deletion.",
+            Self::FreshBase=>"Reconsider the original compiler-failed Rust candidate independently. Derive a fresh exact patch from the Python contract and compiler evidence, not from a previously failed alternative.",
+            Self::TypeFlow=>"Trace concrete types, ownership, lifetimes, return values and error propagation around the diagnostic. Repair the underlying type or interface mismatch with disjoint exact edits.",
+            Self::MinimalAlternative=>"Seek a distinct minimal implementation using existing Rust interfaces. Reassess assumptions and boundary cases; preserve unrelated bytes and every required behavior.",
+        }
+    }
+}
 pub fn prompt(source:&str,draft:&str,receipt:&Receipt)->Option<String>{
     prompt_mode(source,draft,receipt,true)
 }

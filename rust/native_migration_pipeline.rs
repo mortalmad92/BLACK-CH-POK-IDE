@@ -6,9 +6,9 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
     native_local_model::{Completion,Error as ModelError},
     native_migration_compiler::{Receipt,State,Error as CompilerError}};
 use std::io;
-use crate::native_module_migration::SourceSchedule;
+use crate::{native_module_migration::SourceSchedule,native_migration_point::RepairStrategy};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair }
+pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub index:usize,pub total:usize,pub path:String,pub phase:Phase }
 #[derive(Default,Clone,Debug,PartialEq,Eq)]
@@ -23,6 +23,18 @@ impl From<io::Error> for Error{fn from(e:io::Error)->Self{Self::Storage(e)}}
 pub trait Model {
     fn translate(&self,source:&str)->Result<Completion,ModelError>;
     fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>;
+    fn repair_with_strategy(&self,source:&str,draft:&str,receipt:&Receipt,strategy:RepairStrategy)->Result<Completion,ModelError>{
+        let _=strategy;self.repair(source,draft,receipt)
+    }
+}
+fn model_phase(e:ModelError)->Phase{
+    match e{ModelError::InvalidResponse=>Phase::ModelInvalidResponse,ModelError::ContextFull=>Phase::ModelContextFull,
+        ModelError::Truncated=>Phase::ModelTruncated,_=>Phase::Held}
+}
+fn strategy_phase(s:RepairStrategy)->Phase{
+    match s{RepairStrategy::Focused=>Phase::RepairFocused,RepairStrategy::TraceContract=>Phase::RepairTraceContract,
+        RepairStrategy::FreshBase=>Phase::RepairFreshBase,RepairStrategy::TypeFlow=>Phase::RepairTypeFlow,
+        RepairStrategy::MinimalAlternative=>Phase::RepairMinimalAlternative}
 }
 pub trait Compiler {
     fn image(&self)->&str;
@@ -36,9 +48,9 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,stop:
     if !store.chunk_started(index)?{
         match model.translate(source){
             Ok(c)=>return Ok(Some(c)),
-            Err(ModelError::ContextFull|ModelError::Truncated)=>(),
+            Err(e @ (ModelError::ContextFull|ModelError::Truncated))=>emit(model_phase(e)),
             Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
-            Err(_)=>return Ok(None),
+            Err(e)=>{emit(model_phase(e));return Ok(None);},
         }
     }
     let Some(parts)=crate::native_migration_parts::function_parts(source)else{return Ok(None);};
@@ -54,7 +66,7 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,stop:
                 let c=match model.translate(part){
                     Ok(c)=>c,
                     Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
-                    Err(_)=>return Ok(None),
+                    Err(e)=>{emit(model_phase(e));return Ok(None);},
                 };
                 store.save_chunk(index,ordinal,part,&c)?;
                 emit(Phase::ChunkSaved);c
@@ -294,14 +306,15 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                 },
             };
             if stop(){report.stopped=true;break;}
-            let (repair_input,repair_evidence)=evidence!(store.previous_failed_repair(i,&image,attempt))
-                .unwrap_or((draft,receipt));
+            let strategy=RepairStrategy::for_attempt(attempt);
+            let (repair_input,repair_evidence)=if strategy.fresh_base(){(draft,receipt)}
+                else{evidence!(store.previous_failed_repair(i,&image,attempt)).unwrap_or((draft,receipt))};
             if !resume{store.begin_repair(i,&image,attempt)?;}
-            event(Phase::Repairing);
-            let repaired=match model.repair(&code,&repair_input,&repair_evidence){
+            event(Phase::Repairing);event(strategy_phase(strategy));
+            let repaired=match model.repair_with_strategy(&code,&repair_input,&repair_evidence,strategy){
                 Ok(r)=>r,
                 Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
-                Err(_)=>{report.held+=1;event(Phase::Held);continue;},
+                Err(e)=>{report.held+=1;event(model_phase(e));event(Phase::Held);continue;},
             };
             store.save_repair_draft(i,&image,attempt,&repaired)?;
             event(Phase::RepairDrafted);
@@ -702,6 +715,35 @@ mod tests{
         let result=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|n,r|rounds.push((n,r.failed))).unwrap();
         assert!(result.complete());assert_eq!(rounds,vec![(1,1),(2,0)]);
         assert_eq!(compiler.calls,3);assert_eq!(model.calls.get(),2);
+    }
+    #[test]
+    fn rotation_changes_approach_and_original_base_without_recompiling_duplicate(){
+        struct Rotating{seen:std::cell::RefCell<Vec<(RepairStrategy,String)>>}
+        impl Model for Rotating{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{Ok(completion("fn f()->i32 { false }"))}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("strategy missing")}
+            fn repair_with_strategy(&self,_:&str,d:&str,r:&Receipt,s:RepairStrategy)->Result<Completion,ModelError>{
+                assert_eq!(r.sha256,sha256(d.as_bytes()));
+                self.seen.borrow_mut().push((s,d.to_owned()));
+                Ok(completion(if s==RepairStrategy::FreshBase{"fn f()->i32 { 1 }"}else{"fn f()->i32 { true }"}))
+            }
+        }
+        let p=Temp::new();let src=sources();let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let model=Rotating{seen:std::cell::RefCell::new(Vec::new())};let mut compiler=checker();
+        stage_originals_ordered(&store,&schedule,&model,Some(&mut compiler),read,&||false,&|_|{}).unwrap();
+        let mut phases=vec![];
+        for n in 1..=3{
+            let report=run_ready_round_ordered(&store,&schedule,&model,&mut compiler,n,read,||false,|e|phases.push(e.phase)).unwrap();
+            assert_eq!(report.complete(),n==3);
+        }
+        let seen=model.seen.borrow();
+        assert_eq!(seen[0].0,RepairStrategy::Focused);assert!(seen[0].1.contains("false"));
+        assert_eq!(seen[1].0,RepairStrategy::TraceContract);assert!(seen[1].1.contains("true"));
+        assert_eq!(seen[2].0,RepairStrategy::FreshBase);assert!(seen[2].1.contains("false"));
+        assert!(phases.contains(&Phase::DuplicateRepair));assert_eq!(compiler.calls,3);
+        assert_eq!(RepairStrategy::for_attempt(6),RepairStrategy::Focused);
+        assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { false }");
     }
     #[test]
     fn repeating_identical_failed_bytes_reuses_evidence_and_does_not_spin(){
