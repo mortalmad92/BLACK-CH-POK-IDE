@@ -1649,7 +1649,7 @@ fn scan_directories(args:&[std::ffi::OsString])->Result<(),String>{
     if !curl.is_absolute()||!curl.is_file(){return Err("Trusted absolute curl required".into());}
     let results=std::thread::scope(|scope|{
         let jobs=DIRECTORY_SOURCES.into_iter().map(|(host,url)|scope.spawn(move||{
-            let result=(||{
+            let result=(||->Result<Vec<String>,String>{
                 let endpoint=Endpoint::parse(&format!("https://{host}/v1")).map_err(|_|"Invalid directory host".to_owned())?;
                 let raw=request_url(curl,&endpoint,url,None,1024*1024,"12","application/json")?;
                 directory_candidates(host,&raw).map_err(|_|"Invalid directory response".into())
