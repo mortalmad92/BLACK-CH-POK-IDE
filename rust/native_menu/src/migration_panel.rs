@@ -66,6 +66,19 @@ impl Config{
             refresh:env("BLACKCHPOK_MIGRATION_REFRESH_SECONDS"),approved:false,
             online_knowledge:env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")=="1",cloud_with_continuous:env("BLACKCHPOK_MIGRATION_CLOUD_24_7")=="1",session:None}
     }
+    fn automatic_start(&self,root:&Path)->bool{
+        if env("BLACKCHPOK_MIGRATION_OPEN_PANEL")!="1"||env("BLACKCHPOK_NATIVE_ABI_APPROVED")!="1"||self.session.is_some(){return false;}
+        if !revision(&self.revision)||self.revision!=env("BLACKCHPOK_MIGRATION_REVISION")||
+            self.profile!=env("BLACKCHPOK_MIGRATION_PROFILE")||self.native_model!=env("BLACKCHPOK_NATIVE_MODEL")||
+            self.exe!=env("BLACKCHPOK_MIGRATION_BINARY")||self.curl!=env("BLACKCHPOK_MIGRATION_CURL")||
+            self.routes!=env("BLACKCHPOK_MIGRATION_ROUTES")||self.refresh!=env("BLACKCHPOK_MIGRATION_REFRESH_SECONDS")||
+            self.tokens!="4096"||self.attempt!="1"||self.port!="8080"||self.model!=env("BLACKCHPOK_MIGRATION_MODEL")||
+            self.online_knowledge!=(env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")=="1")||
+            self.cloud_with_continuous!=(env("BLACKCHPOK_MIGRATION_CLOUD_24_7")=="1"){return false;}
+        let expected=root.join("target/release").join(binary_name()).canonicalize();
+        executable(&self.exe).ok().zip(expected.ok()).is_some_and(|(a,b)|a==b)
+            &&profile(root,&self.profile).is_ok()&&executable(&self.native_model).is_ok()
+    }
     fn sync_session(&mut self,session:Option<&super::local_chat::RuntimeSession>){
         if self.session.as_ref()==session{return;}
         if let Some(s)=session{
@@ -580,6 +593,13 @@ fn provider_snapshot(root:&Path,profile_text:&str,routes_text:&str,change:Option
 fn coverage(s:&Snapshot)->Option<(usize,usize)>{
     match (s.metadata_ready,s.inventory){(Some(n),Some(total)) if total>0&&n<=total=>Some((n,total)),_=>None}
 }
+fn reviewed_route_line(endpoint:&str,rule:&str,parallel:&str,spacing:&str)->io::Result<String>{
+    let e=blackchpok_point_edit::native_migration::Endpoint::parse(endpoint.trim()).map_err(|_|invalid("Invalid HTTPS API address"))?;
+    if [rule,parallel,spacing].iter().any(|s|s.chars().any(char::is_control)){return Err(invalid("Invalid route fields"));}
+    let row=format!("{}\t{}\t{}\t{}\n",e.url(),rule,parallel.trim(),spacing.trim());
+    blackchpok_point_edit::native_discovery::parse_manifest(row.as_bytes()).map_err(|_|invalid("Review provider rule and documented request limits"))?;
+    Ok(row)
+}
 fn clock(d:Duration)->String{
     let n=d.as_secs();format!("{:02}:{:02}:{:02}",n/3600,n/60%60,n%60)
 }
@@ -624,9 +644,9 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 enum SupervisorView{#[default] Monitor,Discovery,Activity,Settings}
 
-pub struct Panel{pub open:bool,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_reviewed:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String}
+pub struct Panel{pub open:bool,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String}
 impl Panel{
-    pub fn new(root:&Path)->Self{Self{open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_reviewed:false,route_rx:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new()}}
+    pub fn new(root:&Path)->Self{Self{open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new()}}
     fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
     fn can_start(&self,mode:Mode)->bool{
         let trial_running=self.local.as_ref().is_some_and(|j|j.mode==Mode::LiveTest&&j.running());
@@ -654,7 +674,7 @@ impl Panel{
             Some(Ok(result))=>{
                 self.route_rx=None;self.route_reviewed=false;
                 match result{
-                    Ok(path)=>{self.config.routes=path.to_string_lossy().into_owned();self.config.approved=false;self.providers.clear();self.provider_identity=None;self.provider_refresh=None;self.route_error.clear();},
+                    Ok(path)=>{self.config.routes=path.to_string_lossy().into_owned();self.providers.clear();self.provider_identity=None;self.provider_refresh=None;self.route_error.clear();self.cloud_pending=self.config.approved&&self.config.cloud_with_continuous&&self.lane_running(Mode::Local);},
                     Err(e)=>self.route_error=e.to_string(),
                 }
             },
@@ -729,7 +749,7 @@ impl Panel{
     }
 
     fn save_routes(&mut self,root:&Path,ctx:&egui::Context){
-        if self.running()||!self.route_reviewed||self.route_rx.is_some()||self.provider_rx.is_some(){return;}
+        if self.lane_running(Mode::PublicWatch)||!self.config.approved||!self.route_reviewed||self.route_rx.is_some()||self.provider_rx.is_some(){return;}
         let root=root.to_owned();let private=self.config.profile.clone();let raw=self.route_draft.as_bytes().to_vec();
         let (tx,rx)=mpsc::channel();let gui=ctx.clone();
         match thread::Builder::new().name("native-route-setup".into()).spawn(move||{
@@ -741,6 +761,12 @@ impl Panel{
     }
     fn start(&mut self,root:&Path,mode:Mode,ctx:&egui::Context){
         if !self.can_start(mode)||self.route_rx.is_some(){return;}
+        if mode==Mode::EmbeddedContinuous&&!self.config.approved&&self.config.automatic_start(root){
+            self.config.approved=true;
+        }
+        if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous)&&self.config.approved{
+            self.directory_auto=self.config.cloud_with_continuous;
+        }
         match self.config.plan(root,mode).and_then(|p|launch(p,ctx)){
             Ok(j)=>{
                 if mode.discovery(){self.discovery=Some(j);}else{self.local=Some(j);}
@@ -751,9 +777,11 @@ impl Panel{
                 // Local generation starts first and remains independent of
                 // optional cloud configuration or provider failures.
                 if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous)&&self.config.cloud_with_continuous&&!self.lane_running(Mode::PublicWatch){
-                    match self.config.plan(root,Mode::PublicWatch).and_then(|p|launch(p,ctx)){
-                        Ok(j)=>self.discovery=Some(j),
-                        Err(e)=>self.message=format!("Local running; cloud lane unavailable: {e}"),
+                    if !self.config.routes.is_empty(){
+                        match self.config.plan(root,Mode::PublicWatch).and_then(|p|launch(p,ctx)){
+                            Ok(j)=>self.discovery=Some(j),
+                            Err(e)=>self.message=format!("Local running; approved cloud worker not started: {e}"),
+                        }
                     }
                 }
             },
@@ -764,6 +792,7 @@ impl Panel{
         if !self.open{return;}
         let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
         let mut open=self.open;let running=self.running();let mut start=None;
+        let automatic=self.config.automatic_start(root);
         egui::Window::new(tr("BlackChpok Rust Migration · Supervisor","BlackChpok · Міграція на Rust")).id(egui::Id::new("native-migration"))
             .open(&mut open).default_width(820.).default_height(760.).resizable(true).vscroll(true).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
@@ -776,10 +805,12 @@ impl Panel{
             });
             ui.separator();
             ui.horizontal_wrapped(|ui|{
-                if ui.add_enabled(allow_start&&self.config.approved&&self.can_start(Mode::EmbeddedContinuous)&&!model_loaded,egui::Button::new(tr("Start direct native 24/7","Запустити нативне перенесення 24/7"))).clicked(){start=Some(Mode::EmbeddedContinuous);}
+                if ui.add_enabled(allow_start&&(self.config.approved||automatic)&&self.can_start(Mode::EmbeddedContinuous)&&!model_loaded,egui::Button::new(tr("Start migration 24/7","Запустити перенесення 24/7"))).clicked(){start=Some(Mode::EmbeddedContinuous);}
                 if ui.add_enabled(running,egui::Button::new(tr("Stop both lanes","Зупинити обидва напрями"))).clicked(){for j in [&self.local,&self.discovery].into_iter().flatten(){if j.running()&&j.can_stop{j.stop.store(true,Ordering::Release);}}}
             });
-            if !self.config.approved{
+            if automatic&&!self.config.approved{
+                ui.small(tr("Ready to start with detected model and verified launcher settings. Start confirms these settings.","Модель і параметри визначено автоматично. Натискання «Запустити» підтверджує їх."));
+            }else if !self.config.approved{
                 ui.horizontal_wrapped(|ui|{
                     ui.label(tr("Review the configured binary and settings before starting.","Перед запуском перевірте збірку та налаштування."));
                     if ui.small_button(tr("Review settings","Перевірити налаштування")).clicked(){self.view=SupervisorView::Settings;}
@@ -805,14 +836,15 @@ impl Panel{
                     ui.group(|ui|{
                         ui.horizontal_wrapped(|ui|{
                             ui.strong("Discovery");
-                            let active=self.discovery.as_ref().is_some_and(Job::running);
+                            let active=self.directory_rx.is_some();
                             let state=if active{ModelState::Generating}else{ModelState::Unknown};
-                            ui.colored_label(state.color(ui),format!("● {}",if active{tr("Worker running","Процес працює")}else{tr("Not running","Не запущено")}));
+                            ui.colored_label(state.color(ui),format!("● {}",if active{tr("Reading directory hints","Пошук у каталогах")}else if self.directory_auto{tr("Automatic search enabled","Автопошук увімкнено")}else{tr("Not started","Не запущено")}));
+                            if active{ui.spinner();}
                             if ui.small_button(tr("API controls","Керування API")).clicked(){self.view=SupervisorView::Discovery;}
                         });
                         ui.label(format!("{}: {}",tr("Saved unreviewed hints","Збережені неперевірені адреси"),self.directory_hints.len()));
-                        if self.config.routes.is_empty(){ui.small(tr("Cloud route manifest not configured; local work remains independent.","Маніфест API не налаштовано; локальна модель працює незалежно."));}
-                        else{ui.small(tr("Route manifest configured; review actual model events below.","Маніфест задано; фактичні події моделей нижче."));}
+                        if self.config.routes.is_empty(){ui.small(tr("Searching for candidates; cloud translation needs a reviewed free route. Local work continues.","Пошук кандидатів; хмарний переклад очікує перевірених безкоштовних API. Локальна робота триває."));}
+                        else{ui.small(tr("Approved route configuration found; see actual cloud events below.","Знайдено конфігурацію дозволених API; фактичні події нижче."));}
                         if let Some(job)=&self.discovery{let s=lock(&job.state);
                             ui.small(format!("{}: {} · {}: {}",tr("Observed models","Моделі з подіями"),s.models.len(),tr("Session","Сеанс"),clock(s.elapsed.unwrap_or_else(||job.started.elapsed()))));
                         }
@@ -843,7 +875,11 @@ impl Panel{
                     }
                     ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));ui.text_edit_singleline(&mut self.model_filter);});
                     if let Some(job)=&self.discovery{let s=lock(&job.state);draw_telemetry(ui,&s,job.mode,job.running(),uk,&self.model_filter);}
-                    else{ui.group(|ui|{ui.strong(tr("Cloud models","Хмарні моделі"));ui.small(tr("No cloud worker observed","Хмарний процес не запущено"));});}
+                    else{ui.group(|ui|{
+                        ui.strong(tr("Cloud models","Хмарні моделі"));
+                        ui.small(if self.config.routes.is_empty(){tr("Waiting for a reviewed route","Очікують перевіреного API")}else{tr("Cloud worker not started","Хмарний процес не запущено")});
+                        if ui.add_enabled(allow_start&&self.config.approved&&!self.config.routes.is_empty()&&self.can_start(Mode::PublicWatch)&&self.route_rx.is_none(),egui::Button::new(tr("Start approved cloud models","Запустити дозволені хмарні моделі"))).clicked(){start=Some(Mode::PublicWatch);}
+                    });}
                     ui.horizontal_wrapped(|ui|{
                         if ui.button(tr("Activity and log","Активність і журнал")).clicked(){self.view=SupervisorView::Activity;}
                         if ui.button(tr("Copy private staging profile","Копіювати шлях профілю")).clicked(){ui.ctx().copy_text(self.config.profile.clone());}
@@ -890,17 +926,14 @@ impl Panel{
                 SupervisorView::Discovery=>{
             ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));ui.text_edit_singleline(&mut self.model_filter);});
             ui.checkbox(&mut self.follow_log,tr("Follow activity log","Стежити за журналом"));
-            egui::CollapsingHeader::new(tr("Discovery · route setup","Discovery · налаштування API")).default_open(self.config.routes.is_empty()).show(ui,|ui|{
+            egui::CollapsingHeader::new(tr("Add / approve APIs","Додавання та дозволи API")).default_open(false).show(ui,|ui|{
                 ui.small(tr("Reference candidates only. Verify current provider terms, anonymous access and quotas before approving. No automatic calls or keys.","Лише кандидати з довідника. Перед дозволом перевірте чинні умови, анонімний доступ та квоти. Без автоматичних запитів або ключів."));
-                let editable=!running&&self.route_rx.is_none()&&self.provider_rx.is_none();
+                let editable=self.config.approved&&!self.lane_running(Mode::PublicWatch)&&self.route_rx.is_none()&&self.provider_rx.is_none();
                 if let Ok(candidates)=blackchpok_point_edit::native_discovery::reference_candidates(){
                     for candidate in candidates{
                         ui.horizontal_wrapped(|ui|{
                             ui.label(&candidate.endpoint);ui.hyperlink_to(tr("Provider documentation","Документація провайдера"),&candidate.docs);
-                            if ui.add_enabled(editable,egui::Button::new(tr("Add to draft","Додати до чернетки"))).clicked(){
-                                if !self.route_draft.is_empty()&&!self.route_draft.ends_with('\n'){self.route_draft.push('\n');}
-                                self.route_draft.push_str(&format!("{}\t{}\t\t\n",candidate.endpoint,candidate.rule));self.route_reviewed=false;
-                            }
+                            if ui.add_enabled(editable,egui::Button::new(tr("Select","Вибрати"))).clicked(){self.route_endpoint=candidate.endpoint.clone();self.route_rule=candidate.rule.clone();self.route_parallel.clear();self.route_spacing.clear();self.route_reviewed=false;}
                         });
                     }
                 }
@@ -915,17 +948,53 @@ impl Panel{
                         if self.directory_identity.as_deref()!=Some(self.config.profile.as_str())||(!self.model_filter.is_empty()&&!endpoint.to_lowercase().contains(&self.model_filter.to_lowercase())){continue;}
                         ui.horizontal_wrapped(|ui|{
                             ui.label(endpoint);
-                            if ui.add_enabled(editable,egui::Button::new(tr("Add to draft","Додати до чернетки"))).clicked(){
-                                if !self.route_draft.is_empty()&&!self.route_draft.ends_with('\n'){self.route_draft.push('\n');}
-                                self.route_draft.push_str(&format!("{endpoint}\t\t\t\n"));self.route_reviewed=false;
-                            }
+                            if ui.add_enabled(editable,egui::Button::new(tr("Select","Вибрати"))).clicked(){self.route_endpoint=endpoint.clone();self.route_rule.clear();self.route_parallel.clear();self.route_spacing.clear();self.route_reviewed=false;}
                         });
                     }
                 });
-                ui.small(tr("TSV columns: HTTPS base, suffix/billing/anonymous, allowed concurrent requests, minimum spacing in ms. Paste other reviewed routes here; no guessed quota defaults.","TSV: HTTPS-адреса, suffix/billing/anonymous, дозволена паралельність, мінімальний інтервал у мс. Можна вставити інші перевірені API; квоти не вгадуються."));
-                if ui.add_enabled(editable,egui::TextEdit::multiline(&mut self.route_draft).desired_rows(4).code_editor()).changed(){self.route_reviewed=false;}
+                ui.add_enabled_ui(editable,|ui|{
+                    let mut changed=false;
+                    ui.label(tr("Provider address","Адреса провайдера"));
+                    changed|=ui.text_edit_singleline(&mut self.route_endpoint).changed();
+                    ui.horizontal_wrapped(|ui|{
+                        for (rule,label) in [("suffix",tr("Free model suffix","Позначка безкоштовної моделі")),("billing",tr("Zero-price catalog","Нульова ціна в каталозі")),("anonymous",tr("Reviewed anonymous access","Перевірений анонімний доступ"))]{
+                            changed|=ui.selectable_value(&mut self.route_rule,rule.to_owned(),label).changed();
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui|{
+                        ui.label(tr("Documented parallel requests","Дозволена паралельність"));
+                        changed|=ui.add(egui::TextEdit::singleline(&mut self.route_parallel).desired_width(70.)).changed();
+                        ui.label(tr("Minimum interval, ms","Мін. інтервал, мс"));
+                        changed|=ui.add(egui::TextEdit::singleline(&mut self.route_spacing).desired_width(90.)).changed();
+                    });
+                    if changed{self.route_reviewed=false;}
+                    if ui.button(tr("Add reviewed route to list","Додати перевірений API до списку")).clicked(){
+                        match reviewed_route_line(&self.route_endpoint,&self.route_rule,&self.route_parallel,&self.route_spacing){
+                            Ok(line)=>{
+                                let mut next=self.route_draft.clone();
+                                if !next.is_empty()&&!next.ends_with('\n'){next.push('\n');}
+                                next.push_str(&line);
+                                if blackchpok_point_edit::native_discovery::parse_manifest(next.as_bytes()).is_ok(){
+                                    self.route_draft=next;self.route_reviewed=false;self.route_error.clear();
+                                }else{self.route_error="Duplicate or invalid route list".into();}
+                            },
+                            Err(e)=>self.route_error=e.to_string(),
+                        }
+                    }
+                    ui.small(format!("{}: {}",tr("Reviewed draft routes","API у чернетці"),self.route_draft.lines().filter(|l|!l.trim().is_empty()&&!l.starts_with('#')).count()));
+                });
+                egui::CollapsingHeader::new(tr("Advanced import / TSV","Розширений імпорт / TSV")).show(ui,|ui|{
+                    ui.small(tr("HTTPS base, catalog rule, parallel requests, minimum interval in ms.","HTTPS-адреса, правило каталогу, паралельність, інтервал у мс."));
+                    if ui.add_enabled(editable,egui::TextEdit::multiline(&mut self.route_draft).desired_rows(4).code_editor()).changed(){self.route_reviewed=false;}
+                    if ui.add_enabled(editable&&!self.config.routes.is_empty(),egui::Button::new(tr("Load current reviewed list","Завантажити чинний список API"))).clicked(){
+                        match executable(&self.config.routes).and_then(|p|{let mut raw=Vec::new();fs::File::open(p)?.take(1024*1024+1).read_to_end(&mut raw)?;blackchpok_point_edit::native_discovery::parse_manifest(&raw).map_err(|_|invalid("Invalid existing route list"))?;String::from_utf8(raw).map_err(|_|invalid("Invalid route encoding"))}){
+                            Ok(raw)=>{self.route_draft=raw;self.route_reviewed=false;},
+                            Err(e)=>self.route_error=e.to_string(),
+                        }
+                    }
+                });
                 ui.add_enabled(editable,egui::Checkbox::new(&mut self.route_reviewed,tr("I reviewed these routes and their actual request limits","Я перевірив ці API та їхні фактичні ліміти запитів")));
-                if ui.add_enabled(editable&&self.route_reviewed,egui::Button::new(tr("Save new approved manifest","Зберегти новий дозволений маніфест"))).clicked(){self.save_routes(root,ctx);}
+                if ui.add_enabled(editable&&self.route_reviewed,egui::Button::new(tr("Approve route list","Дозволити список API"))).clicked(){self.save_routes(root,ctx);}
                 if self.route_rx.is_some(){ui.spinner();}
                 if !self.route_error.is_empty(){ui.colored_label(ui.visuals().error_fg_color,&self.route_error);}
             });
@@ -1088,6 +1157,7 @@ impl Panel{
             }
                 },
             }
+            if self.cloud_pending&&self.config.approved&&self.route_rx.is_none()&&self.can_start(Mode::PublicWatch)&&self.lane_running(Mode::Local)&&allow_start&&start.is_none(){self.cloud_pending=false;start=Some(Mode::PublicWatch);}
             ui.small(tr("Stop is cooperative; inspect and manually remove stop files before restarting. IDE close waits for workers.",
                 "Зупинка кооперативна; перевірте та видаліть стоп-файли перед повторним запуском. IDE не закривається під час роботи."));
         });
@@ -1097,6 +1167,19 @@ impl Panel{
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn route_form_role_rehearsal_never_guesses_quota(){
+        assert!(reviewed_route_line("https://example.org/v1","anonymous","","").is_err());
+        assert!(reviewed_route_line("https://example.org/v1","","1","1000").is_err());
+        assert!(reviewed_route_line("http://example.org/v1","anonymous","1","1000").is_err());
+        assert!(reviewed_route_line("https://example.org/v1","anonymous","0","1000").is_err());
+        assert_eq!(reviewed_route_line("https://EXAMPLE.org/v1/models","anonymous","2","1000").unwrap(),"https://example.org/v1\tanonymous\t2\t1000\n");
+        let p=Panel::new(Path::new("."));
+        assert!(!p.config.approved);assert!(!p.directory_auto);assert!(!p.cloud_pending);
+        assert!(p.can_start(Mode::EmbeddedContinuous));
+        assert!(p.can_start(Mode::PublicWatch));
+    }
 
     #[test]
     fn monitor_role_rehearsal_progress_unknown_and_verified_counts(){

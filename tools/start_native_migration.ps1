@@ -182,7 +182,7 @@ try{
             $systemCurl=Join-Path $env:SystemRoot 'System32\curl.exe'
             if(Test-Path -LiteralPath $systemCurl -PathType Leaf){$env:BLACKCHPOK_MIGRATION_CURL=PlainFile $systemCurl}
         }
-        if($OpenIde -and !$env:BLACKCHPOK_MIGRATION_ROUTES){Write-Host 'Cloud routes not configured; local works independently. Use Discovery route setup in native panel.'}
+        if($OpenIde -and !$env:BLACKCHPOK_MIGRATION_ROUTES){Write-Host 'No reviewed cloud routes yet; native local migration and public directory discovery can start independently.'}
     }
     $cache=Guard-Directory (Join-Path $base 'native-b12129-cache')
     $stage=Guard-Directory (Join-Path $base ('native-b12129-'+[guid]::NewGuid().ToString('N')))
@@ -330,6 +330,7 @@ try{
     Check-NativeExit 'Rust Supervisor build'
     if($OpenIde){
         $env:BLACKCHPOK_MIGRATION_CLOUD_24_7='1'
+        if(!$env:BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE){$env:BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE='1'}
         $env:BLACKCHPOK_MIGRATION_OPEN_PANEL='1'
         $env:BLACKCHPOK_MIGRATION_BINARY=Join-Path $repo 'target\release\blackchpok-migration.exe'
         & (Join-Path $repo 'run_rust_migration.bat') --native
