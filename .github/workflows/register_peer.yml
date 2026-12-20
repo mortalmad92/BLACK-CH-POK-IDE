@@ -1,16 +1,16 @@
 name: BlackChpok Chain Dynamic Peer Registry
 
+# Public issue registration is intentionally disabled pending security and production acceptance.
 on:
-  issues:
-    types: [opened, edited]
+  workflow_dispatch:
 
 permissions:
-  contents: write
-  issues: write
+  contents: read
 
 jobs:
   register-peer:
-    if: contains(github.event.issue.labels.*.name, 'swarm-peer') || startsWith(github.event.issue.title, '[SWARM-PEER]')
+    # Historical implementation retained for review; no execution authorized.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

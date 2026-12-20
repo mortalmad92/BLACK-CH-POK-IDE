@@ -1,5 +1,7 @@
 # BLACK·CH·POK IDE
 
+**Community Development:** public ideas, bug reports and reproducible test reports are welcome. See [participation rules](CONTRIBUTING.md) and [COMMUNITY](https://github.com/mortalmad92/BLACK-CH-POK-IDE/tree/COMMUNITY). External code merges are on hold pending rights and security review; the final product license remains undecided.
+
 ### Autonomous AI Development Environment & Distributed Intelligence Platform
 
 **CH·POK — Context Hub & Peer-to-Peer Orchestration Kernel**
