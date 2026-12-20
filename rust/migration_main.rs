@@ -699,7 +699,7 @@ fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
             let passed=local_replies>=sources.len()&&local_ready==sources.len()&&cloud_replies>=sources.len()&&cloud_ready==sources.len();
             (passed,format!("local_fresh_replies={local_replies}\nlocal_metadata_ready={local_ready}\ncloud_fresh_replies={cloud_replies}\ncloud_metadata_ready_files={cloud_ready}\n"))
         },
-        Err(e)=>(false,format!("failure={}\n",e.replace(['\r','\n'],' '))),
+        Err(e)=>(false,format!("failure={}\n",e.replace(['\r','\n']," "))),
     };
     let report=format!("BC-LIVE-MIGRATION-1\nrevision={revision}\nimage={image}\nlocal_model={model}\nfiles={}\n{details}elapsed_ms={}\nmetadata_trial_passed={passed}\nbehavior_parity=unverified\novernight_approved=false\naccepted=0\n",sources.len(),start.elapsed().as_millis());
     let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(trial.join("live-test-report.txt")).map_err(|e|e.to_string())?;
