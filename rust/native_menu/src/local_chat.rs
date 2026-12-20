@@ -1,7 +1,7 @@
 //! One explicitly started, loopback-only llama.cpp child for standalone chat.
 use super::{ChatBlock, ChatCard};
 use blackchpok_point_edit::{
-    native_local_model::{Client, Error, ProfileDecision, compare_profiles},
+    native_local_model::{Client, Error, ProfileBenchmark, ProfileDecision, compare_profiles},
     native_runtime_profile::{self as profile, Candidate, CacheChoice, Loading, Placement, Request},
     native_gguf::inspect_layout,
 };
@@ -158,48 +158,98 @@ fn backend_help(runtime:&Path,program:&Path,stop:&AtomicBool)->Result<profile::H
     profile::HelpCaps::parse(std::str::from_utf8(&raw).map_err(|_|Error::InvalidResponse)?)
         .map_err(|_|Error::InvalidConfig)
 }
-#[derive(Clone,Copy,Debug)]
+#[derive(Clone,Debug)]
+pub(super) struct ProfileRow {
+    pub request:Request,
+    pub median_ms:Option<f64>,
+    pub decision:ProfileDecision,
+}
+#[derive(Clone,Debug)]
 pub(super) struct BenchmarkResult {
-    pub context:u32,pub baseline_ms:Option<f64>,pub candidate_ms:Option<f64>,pub decision:ProfileDecision,
+    pub context:u32,pub baseline_ms:Option<f64>,pub repeat_ms:Option<f64>,
+    pub rows:Vec<ProfileRow>,pub rejected:usize,pub winner:Option<usize>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(super) enum BenchmarkPhase { Inspecting, Baseline, Candidate }
+pub(super) enum BenchmarkPhase { Inspecting, Baseline, Candidate{index:usize,total:usize}, Recheck }
 fn benchmark_candidates(layout:&blackchpok_point_edit::native_gguf::TensorLayout,
-                        help:&profile::HelpCaps,budget:u64,context:u32)->Result<(Candidate,Candidate),Error>{
+                        help:&profile::HelpCaps,budget:u64,context:u32,extended:bool)
+    ->Result<(Candidate,Vec<(Request,Candidate)>,usize),Error>{
     let baseline=Request{context,kv_budget_bytes:budget,cache:CacheChoice::F16,
         loading:Loading::Default,placement:Placement::Default,flash_attention:false,ngram:false,cpu_moe:false};
-    let candidate=Request{cache:CacheChoice::Q8,flash_attention:true,..baseline};
-    Ok((profile::candidate(layout,baseline,help).map_err(|_|Error::InvalidConfig)?,
-        profile::candidate(layout,candidate,help).map_err(|_|Error::InvalidConfig)?))
+    let base=profile::candidate(layout,baseline,help).map_err(|_|Error::InvalidConfig)?;
+    let allowed=Request{cache:if extended{CacheChoice::Q4}else{CacheChoice::Q8},
+        loading:if extended{Loading::LazyMmap}else{Loading::Default},
+        flash_attention:true,ngram:extended,..baseline};
+    let mut entries=Vec::new();let mut rejected=0;
+    let mut seen=std::collections::BTreeSet::new();seen.insert(base.args.clone());
+    let catalog=if extended{profile::catalog(layout,allowed,help)}else{
+        vec![profile::CatalogEntry{request:allowed,result:profile::candidate(layout,allowed,help)}]
+    };
+    for entry in catalog {
+        match entry.result {
+            Ok(c) if seen.insert(c.args.clone())=>entries.push((entry.request,c)),
+            Ok(_)=>{},
+            Err(_)=>rejected+=1,
+        }
+    }
+    if entries.is_empty(){return Err(Error::InvalidConfig);}
+    Ok((base,entries,rejected))
 }
-fn run_benchmark(model:&Path,budget:u64,context:u32,stop:&AtomicBool,phase:impl Fn(BenchmarkPhase))->Result<BenchmarkResult,Error>{
+fn compare_both(first:ProfileDecision,second:ProfileDecision)->ProfileDecision{
+    use ProfileDecision::*;
+    match (first,second){
+        (RecommendCandidate,RecommendCandidate)=>RecommendCandidate,
+        (Incomparable,_)|(_,Incomparable)=>Incomparable,
+        _=>KeepBaseline,
+    }
+}
+fn choose_winner(rows:&[ProfileRow])->Option<usize>{
+    rows.iter().enumerate().filter_map(|(i,r)|{
+        if r.decision!=ProfileDecision::RecommendCandidate{return None;}
+        let ms=r.median_ms.filter(|v|v.is_finite()&&*v>0.)?;
+        Some((i,ms))
+    }).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(i,_)|i)
+}
+fn run_benchmark(model:&Path,budget:u64,context:u32,extended:bool,stop:&AtomicBool,phase:impl Fn(BenchmarkPhase))->Result<BenchmarkResult,Error>{
     phase(BenchmarkPhase::Inspecting);
     let (runtime,program)=installed_runtime()?;
     let layout=inspect_layout(model).map_err(|_|Error::InvalidConfig)?;
     let help=backend_help(&runtime,&program,stop)?;
-    let (baseline,candidate)=benchmark_candidates(&layout,&help,budget,context)?;
+    let (baseline,candidates,rejected)=benchmark_candidates(&layout,&help,budget,context,extended)?;
     let stamp=|path:&Path|->Result<_,Error>{
         let m=std::fs::metadata(path).map_err(|_|Error::InvalidConfig)?;
         Ok((m.len(),m.modified().map_err(|_|Error::InvalidConfig)?))
     };
     let initial=stamp(model)?;let binary=stamp(&program)?;
-    let sample=|p:&Candidate|->Result<_,Error>{
+    let sample=|p:&Candidate|->Result<ProfileBenchmark,Error>{
         if stop.load(Ordering::Acquire){return Err(Error::Cancelled);}
         if stamp(model)?!=initial||stamp(&program)?!=binary||inspect_layout(model).map_err(|_|Error::InvalidConfig)?!=layout{
             return Err(Error::InvalidConfig);
         }
         let (mut server,mut client)=launch_profile(model,stop,&runtime,&program,Some(p))?;
         let result=if client.context_window()==context{client.benchmark_profile(stop)}else{Err(Error::WrongModel)};
-        server.finish()?; // Never launch the next model until this child is reaped.
+        server.finish()?;
         if stamp(model)?!=initial||stamp(&program)?!=binary{return Err(Error::InvalidConfig);}
         result
     };
     phase(BenchmarkPhase::Baseline);
     let b=sample(&baseline)?;
-    phase(BenchmarkPhase::Candidate);
-    let c=sample(&candidate)?;
-    Ok(BenchmarkResult{context,baseline_ms:b.median_request_ms(),candidate_ms:c.median_request_ms(),
-        decision:compare_profiles(&b,&c)})
+    let mut samples=Vec::new();
+    let total=candidates.len();
+    for (i,(request,candidate)) in candidates.into_iter().enumerate(){
+        phase(BenchmarkPhase::Candidate{index:i+1,total});
+        // Abort rather than retry another load after a lifecycle or identity failure.
+        samples.push((request,sample(&candidate)?));
+    }
+    phase(BenchmarkPhase::Recheck);
+    let repeat=sample(&baseline)?;
+    if stop.load(Ordering::Acquire){return Err(Error::Cancelled);}
+    let rows:Vec<_>=samples.into_iter().map(|(request,c)|ProfileRow{
+        request,median_ms:c.median_request_ms(),
+        decision:compare_both(compare_profiles(&b,&c),compare_profiles(&repeat,&c)),
+    }).collect();
+    let winner=choose_winner(&rows);
+    Ok(BenchmarkResult{context,baseline_ms:b.median_request_ms(),repeat_ms:repeat.median_request_ms(),rows,rejected,winner})
 }
 
 type Turns = Vec<(String, String)>;
@@ -279,7 +329,7 @@ impl Chat {
         self.error = None;
 
     }
-    pub fn benchmark(&mut self,path:PathBuf,budget:u64,context:u32,ctx:egui::Context){
+    pub fn benchmark(&mut self,path:PathBuf,budget:u64,context:u32,extended:bool,ctx:egui::Context){
         if self.active()||budget==0||context<256{return;}
         self.name=path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         self.error=None;self.ready=false;self.benchmark_result=None;
@@ -288,7 +338,7 @@ impl Chat {
         let (tx,events)=mpsc::channel();
         let stop=Arc::new(AtomicBool::new(false));let halt=stop.clone();
         let thread=std::thread::spawn(move||{
-            let result=run_benchmark(&path,budget,context,&halt,|phase|{
+            let result=run_benchmark(&path,budget,context,extended,&halt,|phase|{
                 let _=tx.send(Event::BenchmarkProgress(phase));ctx.request_repaint();
             });
             let _=tx.send(Event::Benchmark(result));ctx.request_repaint();
@@ -527,9 +577,9 @@ fn benchmark_progress_does_not_clear_elapsed_clock_or_chat_drafts(){
     chat.benchmarking=true;chat.since=Some(Instant::now());
     chat.worker=Some(Worker{stop:Arc::new(AtomicBool::new(false)),send,events,thread:None});
     let mut drafts=vec!["keep".to_owned()];
-    tx.send(Event::BenchmarkProgress(BenchmarkPhase::Candidate)).unwrap();
+    tx.send(Event::BenchmarkProgress(BenchmarkPhase::Candidate{index:2,total:3})).unwrap();
     chat.poll(&ctx,&mut drafts);
-    assert_eq!(chat.benchmark_phase,Some(BenchmarkPhase::Candidate));
+    assert_eq!(chat.benchmark_phase,Some(BenchmarkPhase::Candidate{index:2,total:3}));
     assert!(chat.since.is_some()&&chat.benchmarking);
     assert_eq!(drafts,["keep"]);
     tx.send(Event::Benchmark(Err(Error::InvalidConfig))).unwrap();
@@ -537,6 +587,21 @@ fn benchmark_progress_does_not_clear_elapsed_clock_or_chat_drafts(){
     assert!(!chat.active()&&!chat.benchmarking);
     assert_eq!(chat.error,Some(Error::InvalidConfig));
     assert!(chat.benchmark_phase.is_none()&&chat.since.is_none());
+}
+#[test]
+fn profile_winner_requires_two_baseline_wins_and_finite_latency(){
+    use ProfileDecision::*;
+    assert_eq!(compare_both(RecommendCandidate,KeepBaseline),KeepBaseline);
+    assert_eq!(compare_both(RecommendCandidate,Incomparable),Incomparable);
+    assert_eq!(compare_both(RecommendCandidate,RecommendCandidate),RecommendCandidate);
+    let request=Request{context:4096,kv_budget_bytes:1,cache:CacheChoice::Q8,
+        loading:Loading::Default,placement:Placement::Default,flash_attention:true,ngram:false,cpu_moe:false};
+    let row=|decision,median_ms|ProfileRow{request,median_ms,decision};
+    let rows=[row(KeepBaseline,Some(1.)),row(RecommendCandidate,Some(20.)),
+        row(RecommendCandidate,Some(f64::NAN)),row(RecommendCandidate,Some(10.)),
+        row(Incomparable,Some(0.5))];
+    assert_eq!(choose_winner(&rows),Some(3));
+    assert_eq!(choose_winner(&rows[..1]),None);
 }
 #[test]
 fn live_chat_preserves_code() {

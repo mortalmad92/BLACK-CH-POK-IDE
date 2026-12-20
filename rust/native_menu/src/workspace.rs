@@ -766,13 +766,14 @@ struct ModelPanel {
     slots:u32,
     budget_mib:u32,
     hardware:Option<HardwareSnapshot>,
+    extended_profiles:bool,
     failed:bool,
 }
 
 impl Default for ModelPanel {
     fn default()->Self{
         Self{open:false,files:Vec::new(),limited:false,selection:None,
-            tokens:4096,slots:1,budget_mib:0,hardware:None,failed:false}
+            tokens:4096,slots:1,budget_mib:0,hardware:None,extended_profiles:false,failed:false}
     }
 }
 
@@ -1456,9 +1457,11 @@ impl NativeApp {
                         ui.spinner();
                         ui.label(match self.local.benchmark_phase{
                             Some(BenchmarkPhase::Baseline)=>tr("Testing F16 baseline","Тест базового F16"),
-                            Some(BenchmarkPhase::Candidate)=>tr("Testing Q8 + Flash","Тест Q8 + Flash"),
+                            Some(BenchmarkPhase::Candidate{..})=>tr("Testing candidate","Тест кандидата"),
+                            Some(BenchmarkPhase::Recheck)=>tr("Rechecking F16 baseline","Повторний тест базового F16"),
                             _=>tr("Inspecting runtime and model","Перевірка рушія та моделі"),
                         });
+                        if let Some(BenchmarkPhase::Candidate{index,total})=self.local.benchmark_phase{ui.weak(format!("{index}/{total}"));}
                         if let Some(s)=self.local.since{ui.weak(format!("{:.1} s",s.elapsed().as_secs_f64()));}
                     }
                     if let Some(n)=self.local.runtime_context{ui.label(format!("{}: {n}",tr("Runtime context","Контекст рушія")));}
@@ -1474,22 +1477,33 @@ impl NativeApp {
                     load=Some(path.clone());
                 }
             }
-            if let Some(r)=self.local.benchmark_result{
-                ui.label(format!("{} · {}: {} · {}: {:?} ms · {}: {:?} ms",self.local.name,tr("Test context","Тестовий контекст"),r.context,tr("F16 baseline","Базовий F16"),r.baseline_ms,tr("Q8 + Flash","Q8 + Flash"),r.candidate_ms));
+            if let Some(r)=&self.local.benchmark_result{
                 use blackchpok_point_edit::native_local_model::ProfileDecision;
-                ui.label(match r.decision{
-                    ProfileDecision::RecommendCandidate=>tr("Candidate recommended by synthetic test; not activated","Синтетичний тест рекомендує кандидата; не активовано"),
-                    ProfileDecision::KeepBaseline=>tr("Keep baseline","Зберегти базовий профіль"),
-                    ProfileDecision::Incomparable=>tr("Inconclusive comparison","Непорівнювані результати"),
+                ui.label(format!("{} · {}: {} · F16: {:?} / {:?} ms",self.local.name,tr("Test context","Тестовий контекст"),r.context,r.baseline_ms,r.repeat_ms));
+                ui.label(format!("{}: {} · {}: {}",tr("Tested","Перевірено"),r.rows.len(),tr("Rejected before launch","Відхилено до запуску"),r.rejected));
+                ui.label(if r.winner.is_some(){tr("Candidate recommended by both baseline tests; not activated","Кандидата рекомендовано обома базовими тестами; не активовано")}else{tr("No repeatable winner; retain existing profile","Стабільного переможця немає; зберегти наявний профіль")});
+                ui.collapsing(tr("Profile results","Результати профілів"),|ui|{
+                    for (i,row) in r.rows.iter().enumerate(){
+                        let outcome=match row.decision{
+                            ProfileDecision::RecommendCandidate=>tr("Improved","Покращення"),
+                            ProfileDecision::KeepBaseline=>tr("Keep baseline","Зберегти базовий"),
+                            ProfileDecision::Incomparable=>tr("Inconclusive","Непорівнюваний"),
+                        };
+                        let marker=if r.winner==Some(i){"★ "}else{""};
+                        ui.label(format!("{marker}{:?} · {:?} · FA={} · N-gram={} · {:?} ms · {outcome}",
+                            row.request.cache,row.request.loading,row.request.flash_attention,row.request.ngram,row.median_ms));
+                    }
                 });
             }
             if let Some(e)=self.local.error{ui.label(format!("{}: {e:?}",tr("Local runtime","Локальний рушій")));}
             if !self.local.active() && !self.migration.running() && matches!(report,ModelReport::Layout(_)){
                 ui.weak(tr("Optional F16 vs Q8 + Flash test uses the context and KV budget below, one slot. Stop other model workloads first; reserve weights and buffers separately. No automatic activation.",
                     "Тест F16 проти Q8 + Flash використовує контекст і бюджет KV нижче, один слот. Зупиніть інші моделі; окремо зарезервуйте ваги й буфери. Без автоматичної активації."));
+                ui.checkbox(&mut panel.extended_profiles,tr("Extended experimental profiles (Q4, mmap, lazy, N-gram)","Розширені експериментальні профілі (Q4, mmap, lazy, N-gram)"));
+                if panel.extended_profiles{ui.weak(tr("Tests every eligible distinct combination sequentially; a failed runtime test stops the comparison.","Послідовно тестує всі придатні різні комбінації; помилка рушія зупиняє порівняння."));}
                 let valid_context=panel.tokens>=256&&report.metadata().context_length.is_some_and(|n|panel.tokens<=n);
                 if ui.add_enabled(!busy&&panel.budget_mib>0&&panel.slots==1&&valid_context,egui::Button::new(tr("Compare local profiles","Порівняти локальні профілі"))).clicked(){
-                    benchmark=Some((path.clone(),u64::from(panel.budget_mib)*1048576,panel.tokens));
+                    benchmark=Some((path.clone(),u64::from(panel.budget_mib)*1048576,panel.tokens,panel.extended_profiles));
                 }
             }
             let m=report.metadata();
@@ -1562,8 +1576,8 @@ impl NativeApp {
                     self.current_message=self.messages.len();self.messages.push(String::new());
                 }
             }else{self.models.failed=true;}
-        }else if let Some((path,budget,context))=benchmark{
-            if let Ok(full)=self.workspace.checked(&path){self.local.benchmark(full,budget,context,ctx.clone());}
+        }else if let Some((path,budget,context,extended))=benchmark{
+            if let Ok(full)=self.workspace.checked(&path){self.local.benchmark(full,budget,context,extended,ctx.clone());}
             else{self.models.failed=true;}
         }else if refresh{self.refresh_models(ctx);}
         else if let Some(path)=selected{
