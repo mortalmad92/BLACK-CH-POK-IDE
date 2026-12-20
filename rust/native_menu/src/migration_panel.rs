@@ -103,7 +103,7 @@ impl Config{
 struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode}
 #[derive(Default)]
 struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,
-    inventory:Option<usize>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    inventory:Option<usize>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         let raw=String::from_utf8_lossy(bytes);
@@ -120,6 +120,12 @@ impl Snapshot{
             if text.starts_with("MIGRATION_COMPILER_DEFERRED\t"){self.compiler_deferred=true;}
             if let Some(state)=text.strip_prefix("MIGRATION_MEMORY_PRESSURE\t"){
                 if matches!(state,"Normal"|"Hold"|"Unknown"){self.memory_pressure=Some(state.to_owned());}
+            }
+            if let Some(row)=text.strip_prefix("MIGRATION_CPU_PACING\t"){
+                match row.split('\t').next(){Some("active=true")=>self.cpu_paced=true,Some("active=false")=>self.cpu_paced=false,_=>()}
+            }
+            if let Some(value)=text.strip_prefix("MIGRATION_CPU_SAMPLE\tbusy_percent="){
+                self.cpu_busy=value.strip_prefix("Some(").and_then(|v|v.strip_suffix(')')).and_then(|n|n.parse::<u8>().ok()).filter(|n|*n<=100);
             }
             if text.starts_with("MIGRATION_STORAGE_WAIT\t"){self.storage_wait=true;}
             if text.starts_with("MIGRATION_STORAGE_RESUMED\t"){self.storage_wait=false;}
@@ -274,6 +280,8 @@ impl Panel{
                             _=>tr("RAM: unavailable measurement","RAM: вимірювання недоступне"),
                         });
                     }
+                    if let Some(n)=s.cpu_busy{ui.label(format!("CPU: {n}%"));}
+                    if s.cpu_paced{ui.label(tr("CPU busy: compiler paced","CPU завантажено: темп компіляції знижено"));}
                     if s.storage_wait{ui.label(tr("Storage reserve: new work paused","Резерв диска: нові завдання призупинено"));}
                     if s.compiler_deferred{ui.label(tr("Compiler deferred / reconnecting; drafts retained","Компілятор відкладено / відновлюється; чернетки збережено"));}
                     if s.compiler_reconnects>0{ui.label(format!("{}: {}",tr("Compiler reconnect attempts","Спроби відновлення компілятора"),s.compiler_reconnects));}
@@ -334,6 +342,12 @@ mod tests{
         s.line(b"MIGRATION_MEMORY_PRESSURE\tNormal",false,false);
         s.line(b"MIGRATION_STORAGE_RESUMED\tknown=true",false,false);
         assert_eq!(s.memory_pressure.as_deref(),Some("Normal"));assert!(!s.storage_wait);
+        s.line(b"MIGRATION_CPU_SAMPLE\tbusy_percent=Some(97)",false,false);
+        s.line(b"MIGRATION_CPU_PACING\tactive=true\tbusy_percent=Some(97)",false,false);
+        assert_eq!(s.cpu_busy,Some(97));assert!(s.cpu_paced);
+        s.line(b"MIGRATION_CPU_SAMPLE\tbusy_percent=None",false,false);
+        s.line(b"MIGRATION_CPU_PACING\tactive=false\tbusy_percent=Some(75)",false,false);
+        assert_eq!(s.cpu_busy,None);assert!(!s.cpu_paced);
         s.line(b"PIPELINE\tChunkSaved\t1/7\ta.py",false,false);
         s.line(b"PIPELINE\tEvidenceHeld\t2/7\tb.py",false,false);
         s.line(b"MIGRATION_HANDOFF_HELD\tinvalid_evidence=1",false,false);

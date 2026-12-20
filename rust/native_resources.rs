@@ -43,6 +43,74 @@ fn platform_memory() -> HostMemory {
     }
     linux_memory(&text)
 }
+/// Aggregate CPU counters. Do not treat a single sample as utilization.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct CpuTimes{total:u64,idle:u64}
+impl CpuTimes{
+    pub fn detect()->Option<Self>{
+        #[cfg(windows)]{windows::cpu_times()}
+        #[cfg(target_os="linux")]{
+            use std::io::Read;
+            let file=std::fs::File::open("/proc/stat").ok()?;
+            let mut line=String::new();
+            let mut reader=std::io::BufReader::new(file).take(4096);
+            use std::io::BufRead;
+            reader.read_line(&mut line).ok()?;
+            linux_cpu_times(&line)
+        }
+        #[cfg(not(any(windows,target_os="linux")))]{None}
+    }
+    /// Counter reset, zero elapsed time or malformed samples are unknown.
+    pub fn busy_percent(self,previous:Self)->Option<u8>{
+        let total=self.total.checked_sub(previous.total)?;
+        let idle=self.idle.checked_sub(previous.idle)?;
+        if total==0||idle>total{return None;}
+        Some(((u128::from(total-idle)*100)/u128::from(total)) as u8)
+    }
+}
+#[cfg(any(target_os="linux",test))]
+fn linux_cpu_times(line:&str)->Option<CpuTimes>{
+    let mut words=line.split_whitespace();
+    if words.next()? != "cpu"{return None;}
+    // user nice system idle iowait irq softirq steal; guest and guest_nice
+    // are already included in user/nice and must not be counted twice.
+    let mut counters=[0u64;8];
+    for n in &mut counters{*n=words.next()?.parse().ok()?;}
+    let total=counters.iter().try_fold(0u64,|sum,n|sum.checked_add(*n))?;
+    let idle=counters[3].checked_add(counters[4])?;
+    if idle>total{return None;}
+    Some(CpuTimes{total,idle})
+}
+/// Three consecutive samples before switching. Unknown is not a low-load
+/// sample and cannot remove an already active protective pacing state.
+#[derive(Clone,Copy,Debug,Default)]
+pub struct CpuPacer{high:bool,streak:u8}
+impl CpuPacer{
+    pub fn observe(&mut self,busy:Option<u8>)->bool{
+        let Some(busy)=busy.filter(|n|*n<=100)else{self.streak=0;return self.high;};
+        let qualifies=if self.high{busy<=80}else{busy>=95};
+        self.streak=if qualifies{self.streak.saturating_add(1)}else{0};
+        if self.streak>=3{self.high=!self.high;self.streak=0;}
+        self.high
+    }
+}
+#[cfg(test)]
+mod cpu_pressure_tests{
+    use super::*;
+    #[test]
+    fn counters_and_hysteresis(){
+        let a=linux_cpu_times("cpu 100 0 20 100 0 0 0 0 10 0").unwrap();
+        let b=linux_cpu_times("cpu 180 0 20 120 0 0 0 0 20 0").unwrap();
+        assert_eq!(b.busy_percent(a),Some(80));
+        assert_eq!(a.busy_percent(b),None);
+        assert_eq!(a.busy_percent(a),None);
+        assert!(linux_cpu_times("cpu0 1 2 3 4 5 6 7 8").is_none());
+        let mut p=CpuPacer::default();
+        assert!(!p.observe(Some(99)));assert!(!p.observe(Some(99)));assert!(p.observe(Some(99)));
+        assert!(p.observe(None));assert!(p.observe(Some(70)));assert!(p.observe(Some(70)));
+        assert!(!p.observe(Some(70)));assert!(!p.observe(Some(90)));
+    }
+}
 #[cfg(windows)]
 mod windows {
     #[repr(C)]
@@ -52,11 +120,26 @@ mod windows {
         total_page_file: u64, avail_page_file: u64,
         total_virtual: u64, avail_virtual: u64, avail_extended_virtual: u64,
     }
+    #[repr(C)]
+    struct FileTime{low:u32,high:u32}
+    impl FileTime{fn ticks(&self)->u64{(u64::from(self.high)<<32)|u64::from(self.low)}}
     #[link(name="kernel32")]
     extern "system" {
+        fn GetSystemTimes(idle:*mut FileTime,kernel:*mut FileTime,user:*mut FileTime)->i32;
         fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
         fn GetDriveTypeW(root: *const u16) -> u32;
         fn GetDiskFreeSpaceExW(root: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    pub(super) fn cpu_times()->Option<super::CpuTimes>{
+        let zero=||FileTime{low:0,high:0};
+        let (mut idle,mut kernel,mut user)=(zero(),zero(),zero());
+        // SAFETY: documented FILETIME ABI; three distinct initialized
+        // writable stack outputs; kernel includes idle time.
+        if unsafe{GetSystemTimes(&mut idle,&mut kernel,&mut user)}==0{return None;}
+        let total=kernel.ticks().checked_add(user.ticks())?;
+        let idle=idle.ticks();
+        if idle>total{return None;}
+        Some(super::CpuTimes{total,idle})
     }
     pub(super) fn memory() -> super::HostMemory {
         let mut s = MemoryStatusEx {

@@ -495,9 +495,31 @@ fn migration_storage_ready(profile:&Path,reserve:u64,cancel:&std::sync::atomic::
 struct MigrationLoad{
     pressure:std::sync::Mutex<blackchpok_point_edit::native_resources::MemoryPressure>,
     changed:std::sync::Condvar,
+    cpu_paced:std::sync::atomic::AtomicBool,
 }
 impl MigrationLoad{
-    fn new()->Self{Self{pressure:std::sync::Mutex::new(Default::default()),changed:std::sync::Condvar::new()}}
+    fn new()->Self{Self{pressure:std::sync::Mutex::new(Default::default()),changed:std::sync::Condvar::new(),
+        cpu_paced:std::sync::atomic::AtomicBool::new(false)}}
+    fn update_cpu(&self,busy:Option<u8>,paced:bool){
+        use std::sync::atomic::Ordering;
+        if self.cpu_paced.swap(paced,Ordering::AcqRel)!=paced{
+            println!("MIGRATION_CPU_PACING\tactive={paced}\tbusy_percent={busy:?}");
+        }
+    }
+    /// Yield CPU to the local model/desktop under sustained measured load.
+    /// Never wait for idle CPU forever; keep compiling and preserve the
+    /// original Guardian CPU, memory, sandbox and timeout bounds.
+    fn compiler_turn(&self,cancel:&std::sync::atomic::AtomicBool)->bool{
+        use std::{sync::atomic::Ordering,time::Duration};
+        if self.cpu_paced.load(Ordering::Acquire){
+            for _ in 0..10{
+                if cancel.load(Ordering::Acquire){return false;}
+                if !self.cpu_paced.load(Ordering::Acquire){break;}
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        self.ready(cancel)
+    }
     fn update(&self,p:blackchpok_point_edit::native_resources::MemoryPressure){
         let mut current=self.pressure.lock().unwrap_or_else(|e|e.into_inner());
         if *current!=p{
@@ -616,7 +638,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{
             let mut delay=1u64;
             loop{
-                if !migration_storage_ready(self.profile,self.reserve,self.cancel)||!self.load.ready(self.cancel){return Err(CompilerError::Cancelled);}
+                if !migration_storage_ready(self.profile,self.reserve,self.cancel)||!self.load.compiler_turn(self.cancel){return Err(CompilerError::Cancelled);}
                 let result=(||{
                     if self.compiler.is_none(){
                         let c=Compiler::from_env(self.profile)?;
@@ -660,9 +682,18 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         if repeated{
             let load=&load;let done=&done;
             scope.spawn(move||{
-                use blackchpok_point_edit::native_resources::HostMemory;
+                use blackchpok_point_edit::native_resources::{HostMemory,CpuTimes,CpuPacer};
+                let mut previous=CpuTimes::detect();
+                let mut pacer=CpuPacer::default();
+                let mut ticks=0u64;
                 while !done.load(Ordering::Acquire){
                     load.update(governor.observe(HostMemory::detect()));
+                    let next=CpuTimes::detect();
+                    let busy=next.zip(previous).and_then(|(now,old)|now.busy_percent(old));
+                    previous=next;
+                    load.update_cpu(busy,pacer.observe(busy));
+                    ticks=ticks.saturating_add(1);
+                    if ticks%10==0{println!("MIGRATION_CPU_SAMPLE\tbusy_percent={busy:?}");}
                     // Independent 1-second observation; no model calls or
                     // locks held across sleep or host measurements.
                     for _ in 0..10{
