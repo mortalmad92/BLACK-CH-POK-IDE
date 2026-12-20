@@ -1213,7 +1213,8 @@
         "rust/native_menu/src/workspace.rs",
         "rust/native_menu/src/local_chat.rs",
         "rust/native_menu/src/migration_panel.rs",
-        "rust/native_menu/src/chain_panel.rs"
+        "rust/native_menu/src/chain_panel.rs",
+        "rust/native_menu/src/live_view.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/main_window.py",
@@ -1241,7 +1242,42 @@
       "scope": "Existing Rust UI composition, EN/UA, panels, editor, terminal, chat and voluntary support; optional chain/network/compute panel routes gated by services; generation-bound view-model invalidation, stable UI IDs and repaint without resetting unrelated state",
       "acceptance": "Preserve visual, real interaction, accessibility, offline and absent service states; stale/duplicate event tests, preserve unsaved text, focus, layout, sessions and unaffected work",
       "status": "partial_reference_not_accepted",
-      "update_class": "service_boundary_candidate"
+      "update_class": "service_boundary_candidate",
+      "development_boundaries": [
+        {
+          "canonical_source": "rust/native_menu/src/live_view.rs",
+          "build_unit": "rust/native_menu/Cargo.toml#blackchpok-menu",
+          "replacement_boundary": "Workspace appearance data only (.chpok-native-views). Static shell changes require controlled restart.",
+          "reverse_dependencies": [
+            "workspace.rs:Tab::edit_ui",
+            "main.rs:transcript_at",
+            "main.rs:highlight_style"
+          ],
+          "interface_version": 1,
+          "state_schema_version": "BCVIEW01",
+          "state_owner": "M28 NativeApp.views",
+          "required_grants": [
+            "Trusted workspace read",
+            "Explicit apply or rollback for local settings write"
+          ],
+          "affected_view_ids": [
+            "M28.editor.syntax",
+            "M28.chat.transcript",
+            "M28.code.cards"
+          ],
+          "activation_class": "data_refresh",
+          "rollback_compatibility": "Previous valid v1 profile reissued at a higher generation. Reject mismatched schemas.",
+          "acceptance_evidence": [
+            "docs/project_state.json#m28-live-0d9fcfc"
+          ],
+          "affected_capability_ids": [
+            "ui.action",
+            "ui.event",
+            "ui.session"
+          ],
+          "status": "development_candidate"
+        }
+      ]
     },
     {
       "id": "M29",
