@@ -10,6 +10,10 @@ These instructions apply to every human or AI contributor, regardless of provide
 
 The machine-readable operational record is `docs/project_state.json`; `docs/PROJECT_STATUS.md` is its generated view. The roadmap remains the requirements authority. Do not maintain a competing status in provider-specific memory files. [Coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) is a fallback pointer when a checkout or status link is stale; verify its referenced branch and revision too.
 
+### Adaptive AI technology adoption — owner decision 2026-12-20
+
+- Follow the owner-approved [Adaptive AI Engine requirements (AAI-01–19)](docs/ADAPTIVE_AI_ENGINE.md) and the master roadmap. Continuously evaluate modern freely usable inference, CPU/GPU/RAM/SSD, caching and retrieval technologies. Reuse existing verified mechanisms, implement first-party functionality in Rust, detect actual platform/model support, measure quality and speed against a last-known-good profile, protect SSD endurance and private cache data, and apply Guardian dependency/rollback gates before activation. Keep the local agent and current migration acceptance first; no mandatory Python engine or forced experimental backend. Documentation is not implementation or acceptance.
+
 ### Owner interaction and agent continuity
 
 - Provide all user-facing PowerShell commands as a single physical line ready to paste and run with one Enter. Do not split a command into multiple lines.
