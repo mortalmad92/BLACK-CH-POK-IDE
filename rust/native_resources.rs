@@ -142,6 +142,49 @@ mod staging_storage_tests{
         assert_eq!(storage_below_reserve(None,10),None);
     }
 }
+/// Host RAM pressure with hysteresis. The reserve scales with detected
+/// capacity, keeping 4–6 GiB free on the owner's 64 GiB machine.
+/// Unknown measurements never invent a safe capacity or clear a prior hold.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum MemoryPressure{#[default] Unknown,Normal,Hold}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct MemoryGovernor{held:bool}
+impl MemoryGovernor{
+    pub fn observe(&mut self,m:HostMemory)->MemoryPressure{
+        const GIB:u64=1024*1024*1024;
+        let (Some(total),Some(available))=(m.total_bytes,m.available_bytes)else{
+            return if self.held{MemoryPressure::Hold}else{MemoryPressure::Unknown};
+        };
+        if total==0||available>total{return if self.held{MemoryPressure::Hold}else{MemoryPressure::Unknown};}
+        let low=(total/16).clamp(256*1024*1024,4*GIB).min(total/4);
+        let high=low.saturating_add(low/2).min(total);
+        self.held=if self.held{available<high}else{available<low};
+        if self.held{MemoryPressure::Hold}else{MemoryPressure::Normal}
+    }
+}
+#[cfg(test)]
+mod pressure_tests{
+    use super::*;
+    #[test]
+    fn pressure_hysteresis_and_unknown_cannot_clear_hold(){
+        let mut g=MemoryGovernor::default();
+        let gib=1024*1024*1024;
+        let m=|n|HostMemory{total_bytes:Some(64*gib),available_bytes:Some(n*gib)};
+        assert_eq!(g.observe(HostMemory::default()),MemoryPressure::Unknown);
+        assert_eq!(g.observe(m(12)),MemoryPressure::Normal);
+        assert_eq!(g.observe(m(3)),MemoryPressure::Hold);
+        assert_eq!(g.observe(m(5)),MemoryPressure::Hold);
+        assert_eq!(g.observe(HostMemory::default()),MemoryPressure::Hold);
+        assert_eq!(g.observe(m(6)),MemoryPressure::Normal);
+        assert_eq!(g.observe(m(5)),MemoryPressure::Normal);
+    }
+    #[test]
+    fn smaller_hosts_scale_reserve(){
+        let gib=1024*1024*1024;let mut g=MemoryGovernor::default();
+        assert_eq!(g.observe(HostMemory{total_bytes:Some(8*gib),available_bytes:Some(gib)}),MemoryPressure::Normal);
+        assert_eq!(g.observe(HostMemory{total_bytes:Some(8*gib),available_bytes:Some(gib/4)}),MemoryPressure::Hold);
+    }
+}
 /// Hardware observation, not a CUDA/ROCm/Vulkan/Metal capability or allocation receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuObservation {

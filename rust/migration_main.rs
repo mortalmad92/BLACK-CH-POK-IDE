@@ -491,6 +491,32 @@ fn migration_storage_ready(profile:&Path,reserve:u64,cancel:&std::sync::atomic::
         }
     }
 }
+// Shared sampled governor, not an OS scheduler or GPU power controller.
+struct MigrationLoad{
+    pressure:std::sync::Mutex<blackchpok_point_edit::native_resources::MemoryPressure>,
+    changed:std::sync::Condvar,
+}
+impl MigrationLoad{
+    fn new()->Self{Self{pressure:std::sync::Mutex::new(Default::default()),changed:std::sync::Condvar::new()}}
+    fn update(&self,p:blackchpok_point_edit::native_resources::MemoryPressure){
+        let mut current=self.pressure.lock().unwrap_or_else(|e|e.into_inner());
+        if *current!=p{
+            *current=p;
+            println!("MIGRATION_MEMORY_PRESSURE\t{p:?}");
+            self.changed.notify_all();
+        }
+    }
+    fn ready(&self,cancel:&std::sync::atomic::AtomicBool)->bool{
+        use blackchpok_point_edit::native_resources::MemoryPressure;
+        use std::{sync::atomic::Ordering,time::Duration};
+        let mut state=self.pressure.lock().unwrap_or_else(|e|e.into_inner());
+        while *state==MemoryPressure::Hold&&!cancel.load(Ordering::Acquire){
+            let (next,_)=self.changed.wait_timeout(state,Duration::from_millis(200)).unwrap_or_else(|e|e.into_inner());
+            state=next;
+        }
+        !cancel.load(Ordering::Acquire)
+    }
+}
 fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
         native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
@@ -529,10 +555,13 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let stopping=||!matches!(std::fs::symlink_metadata(&stop_path),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
     if stopping(){return Err("STOP-MIGRATION present".into());}
     let cancel=AtomicBool::new(false);let done=AtomicBool::new(false);
+    let load=MigrationLoad::new();
+    let mut governor=blackchpok_point_edit::native_resources::MemoryGovernor::default();
+    if repeated{load.update(governor.observe(blackchpok_point_edit::native_resources::HostMemory::detect()));}
     struct Done<'a>(&'a AtomicBool);
     impl Drop for Done<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
     struct Local<'a>{client:std::cell::RefCell<Option<Client>>,tokens:u32,cancel:&'a AtomicBool,
-        repeated:bool,port:u16,key:String,model:String,profile:&'a Path,reserve:u64}
+        repeated:bool,port:u16,key:String,model:String,profile:&'a Path,reserve:u64,load:&'a MigrationLoad}
     impl pipeline::Model for Local<'_>{
         fn translate(&self,source:&str)->Result<Completion,ModelError>{
             self.infer(|c|c.translate(source,self.tokens,self.cancel))
@@ -546,8 +575,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             Client::connect(self.port,self.key.clone(),self.model.clone(),Duration::from_secs(900),self.cancel)
         }
         fn infer(&self,mut op:impl FnMut(&Client)->Result<Completion,ModelError>)->Result<Completion,ModelError>{
-            if self.repeated&&!migration_storage_ready(self.profile,self.reserve,self.cancel){return Err(ModelError::Cancelled);}
             retry_local(self.repeated,self.cancel,||{
+                if self.repeated&&(!migration_storage_ready(self.profile,self.reserve,self.cancel)||!self.load.ready(self.cancel)){return Err(ModelError::Cancelled);}
                 let mut slot=self.client.borrow_mut();
                 if slot.is_none(){
                     let client=self.connect()?;
@@ -581,13 +610,13 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     // Reconnect in the compiler consumer, not on the GPU producer thread.
     // Retry only errors whose effect is known absent or cleaned up. Every
     // reopen enforces the durable compiler fence and same approved image.
-    struct Recovering<'a>{compiler:Option<Compiler>,profile:&'a Path,image:String,cancel:&'a AtomicBool,reserve:u64}
+    struct Recovering<'a>{compiler:Option<Compiler>,profile:&'a Path,image:String,cancel:&'a AtomicBool,reserve:u64,load:&'a MigrationLoad}
     impl pipeline::Compiler for Recovering<'_>{
         fn image(&self)->&str{&self.image}
         fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{
             let mut delay=1u64;
             loop{
-                if !migration_storage_ready(self.profile,self.reserve,self.cancel){return Err(CompilerError::Cancelled);}
+                if !migration_storage_ready(self.profile,self.reserve,self.cancel)||!self.load.ready(self.cancel){return Err(CompilerError::Cancelled);}
                 let result=(||{
                     if self.compiler.is_none(){
                         let c=Compiler::from_env(self.profile)?;
@@ -628,6 +657,21 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
+        if repeated{
+            let load=&load;let done=&done;
+            scope.spawn(move||{
+                use blackchpok_point_edit::native_resources::HostMemory;
+                while !done.load(Ordering::Acquire){
+                    load.update(governor.observe(HostMemory::detect()));
+                    // Independent 1-second observation; no model calls or
+                    // locks held across sleep or host measurements.
+                    for _ in 0..10{
+                        if done.load(Ordering::Acquire){return;}
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            });
+        }
         if let Some(c)=compiler.as_ref(){
             match c.verify_environment(&||cancel.load(Ordering::Acquire)){
                 Ok(())=>println!("MIGRATION_PREFLIGHT\tguardian=verified"),
@@ -636,7 +680,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             }
         }
         let local=Local{client:std::cell::RefCell::new(None),tokens,cancel:&cancel,repeated,port,
-            key:env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,profile:&profile,reserve};
+            key:env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,profile:&profile,reserve,load:&load};
         if !repeated{
             let client=local.connect().map_err(|e|format!("Local model unavailable: {e:?}"))?;
             Local::report_connection(&client);
@@ -648,7 +692,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         let stop=||cancel.load(Ordering::Acquire)||stopping();
         let emit=|e:pipeline::Event|println!("PIPELINE\t{:?}\t{}/{}\t{}",e.phase,e.index,e.total,e.path);
         let result=if repeated{
-            let mut isolated=image.as_ref().map(|id|Recovering{compiler:None,profile:&profile,image:id.clone(),cancel:&cancel,reserve});
+            let mut isolated=image.as_ref().map(|id|Recovering{compiler:None,profile:&profile,image:id.clone(),cancel:&cancel,reserve,load:&load});
             let staged=pipeline::stage_originals(&store,&local,isolated.as_mut(),&read,&stop,&emit)
                 .map_err(|e|format!("Generation stage stopped: {e:?}; evidence retained"))?;
             println!("MIGRATION_STAGE\tgenerated={}\tqueued={}\theld={}\tcompiler_error={:?}",staged.generated,staged.queued,staged.held,staged.compiler_error);
