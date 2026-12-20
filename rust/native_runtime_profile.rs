@@ -175,7 +175,7 @@ mod tests{
             architecture:"qwen2".into(),file_type:Some(15),alignment:32,layers:Some(48),
             context_length:Some(32768),embedding_length:Some(5120),heads:Some(40),kv_heads:Some(8),
             key_length:None,value_length:None,experts:None,experts_used:None,split_count:None,complex_geometry:false},
-            data_start:32,tensor_data_bytes:500,data_span_bytes:500,storage_type_counts:Default::default()}
+            data_start:32,tensor_data_bytes:500,data_span_bytes:500,storage_type_counts:Default::default(),expert_tensor_bytes:0}
     }
     const HELP:&str="  -c, --ctx-size N\n  -np, --parallel N\n  -ctk, --cache-type-k TYPE\n    allowed values: f16, q8_0, q4_0\n  -ctv, --cache-type-v TYPE\n    allowed values: f16, q8_0, q4_0\n  -fa, --flash-attn [on|off|auto]\n  -lm, --load-mode MODE\n    mmap or none\n  --lazy-mode MODE\n    on or off\n  -ngl, --n-gpu-layers N\n    auto or all\n  --fit [on|off]\n  --fit-target MiB\n  --fit-ctx N\n  --spec-type none,ngram-simple\n";
     fn req()->Request{Request{context:16384,kv_budget_bytes:2*1024*1024*1024,cache:CacheChoice::Q8,

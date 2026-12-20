@@ -173,15 +173,24 @@ pub struct TensorLayout {
     /// Includes alignment gaps between tensors.
     pub data_span_bytes:u64,
     pub storage_type_counts:BTreeMap<u32,u64>,
+    /// Payload matched by the reviewed CPU expert override pattern only.
+    pub expert_tensor_bytes:u64,
+}
+fn expert_tensor_name(name:&str)->bool{
+    // Match exactly the unanchored C adapter regex, without trusting
+    // architecture names, filenames or arbitrary user-supplied patterns.
+    ["up","down","gate","gate_up"].iter().any(|part|
+        name.contains(&format!(".ffn_{part}_exps"))||name.contains(&format!(".ffn_{part}_chexps")))
 }
 fn tensor_directory<R:Read>(r:&mut Reader<R>,meta:ModelMetadata)->io::Result<TensorLayout>{
     let alignment=u64::from(meta.alignment);
     let mut names=BTreeSet::new();let mut spans=Vec::new();let mut retained=0usize;
-    let mut type_counts=BTreeMap::new();let mut payload=0u64;
+    let mut type_counts=BTreeMap::new();let mut payload=0u64;let mut expert_tensor_bytes=0u64;
     for _ in 0..meta.tensor_count{
         let name=r.string(MAX_KEY)?;
         // Budget names and per-entry bookkeeping, not just UTF-8 payload.
         retained=retained.checked_add(name.len()).and_then(|n|n.checked_add(128)).ok_or_else(invalid)?;
+        let expert=expert_tensor_name(&name);
         if retained>MAX_RETAINED||name.is_empty()||name.chars().any(|c|c.is_control())||!names.insert(name){return Err(invalid());}
         let rank=r.u32()?;if !(1..=4).contains(&rank){return Err(invalid());}
         let first=r.u64()?;if first==0||first>i64::MAX as u64{return Err(invalid());}
@@ -197,6 +206,7 @@ fn tensor_directory<R:Read>(r:&mut Reader<R>,meta:ModelMetadata)->io::Result<Ten
         let length=(elements/block).checked_mul(bytes).ok_or_else(invalid)?;
         let end=offset.checked_add(length).filter(|n|*n<=meta.file_bytes).ok_or_else(invalid)?;
         payload=payload.checked_add(length).ok_or_else(invalid)?;
+        if expert{expert_tensor_bytes=expert_tensor_bytes.checked_add(length).ok_or_else(invalid)?;}
         *type_counts.entry(kind).or_insert(0u64)+=1;
         spans.push((offset,end));
     }
@@ -209,7 +219,7 @@ fn tensor_directory<R:Read>(r:&mut Reader<R>,meta:ModelMetadata)->io::Result<Ten
         if start<previous_end||end>available{return Err(invalid());}
         previous_end=end;
     }
-    Ok(TensorLayout{metadata:meta,data_start,tensor_data_bytes:payload,data_span_bytes:previous_end,storage_type_counts:type_counts})
+    Ok(TensorLayout{metadata:meta,data_start,tensor_data_bytes:payload,data_span_bytes:previous_end,storage_type_counts:type_counts,expert_tensor_bytes})
 }
 /// Checks header and directory extents against the supplied file size, but
 /// deliberately does not read weight bytes or authenticate model contents.
@@ -357,4 +367,14 @@ mod tests{
         let m=read_metadata(b.as_slice(),b.len() as u64).unwrap();
         assert!(m.uniform_kv_shape(1).is_none());
     }
+
+#[test]
+fn expert_bytes_use_exact_override_names_and_checked_tensor_lengths(){
+    let b=layout_fixture(160,18,256,"blk.0.ffn_gate_up_exps.weight");
+    let layout=read_layout(b.as_slice(),b.len() as u64).unwrap();
+    assert_eq!(layout.expert_tensor_bytes,98);
+    assert!(expert_tensor_name("blk.9.ffn_down_chexps.weight"));
+    assert!(!expert_tensor_name("blk.9.ffn_down.weight"));
+}
+
 }

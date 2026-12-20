@@ -42,37 +42,36 @@ impl Options{
     /// Automatic defaults are recalculated for every selected GGUF.
     /// Explicit numeric/format requests are never silently changed.
     fn for_model(get:impl Fn(&str)->Option<String>,m:&crate::native_gguf::ModelMetadata,
-        weights:u64,ram:Option<u64>,gpu:Option<u64>,caps:u32)->Result<Self,Error>{
+        weights:u64,expert_bytes:u64,ram:Option<u64>,gpu:Option<u64>,caps:u32)->Result<Self,Error>{
         use crate::context_policy::{estimate_kv,KvFormat};
         const GIB:u64=1024*1024*1024;
         let ceiling=m.context_length.ok_or(Error::InvalidConfig)?.min(131072);
         if ceiling<512{return Err(Error::InvalidConfig);}
         let context_auto=get("BLACKCHPOK_NATIVE_CONTEXT").is_none_or(|v|v=="auto");
         let layers_auto=get("BLACKCHPOK_NATIVE_GPU_LAYERS").is_none_or(|v|v=="auto");
-        let moe_auto=get("BLACKCHPOK_NATIVE_CPU_MOE").is_some_and(|v|v=="auto");
+        let moe_auto=get("BLACKCHPOK_NATIVE_CPU_MOE").is_none_or(|v|v=="auto");
         let mut o=Self::read(|name|match name{
             "BLACKCHPOK_NATIVE_CONTEXT" if context_auto=>Some(ceiling.min(32768).to_string()),
-            "BLACKCHPOK_NATIVE_GPU_LAYERS" if layers_auto=>Some("0".into()),
+            "BLACKCHPOK_NATIVE_GPU_LAYERS" if layers_auto=>Some("-1".into()),
             "BLACKCHPOK_NATIVE_CPU_MOE" if moe_auto=>Some("0".into()),
             "BLACKCHPOK_NATIVE_KV_GPU" if layers_auto=>Some("0".into()),
             _=>get(name),
         })?;
+        let fits=|payload:u64,budget:Option<u64>|budget.is_some_and(|n|payload.checked_add(2*GIB).is_some_and(|need|need<=n));
+        let full_gpu=fits(weights,gpu);
+        let hybrid=expert_bytes>0&&expert_bytes<weights&&m.experts.is_some_and(|n|n>1)&&caps&1!=0&&
+            fits(weights-expert_bytes,gpu)&&fits(expert_bytes,ram);
         if layers_auto{
-            // Use only a single backend-reported discrete device and a
-            // conservative weight + overhead estimate. Never sum devices.
-            // A partial layer count is not guessed from a uniform average.
-            if gpu.is_some_and(|n|weights.checked_add(2*GIB).is_some_and(|need|need<=n)){o.layers=-1;}
-            // Hybrid expert offload is an explicit auto preference, and only
-            // for actual MoE with an available adapter implementation.
-            // If placement budget is uncertain, leave it for manual review.
-        }
+            // Prefer full GPU when it fits; otherwise use exact expert
+            // payload evidence if a reviewed CPU buffer override exists.
+            // Do not infer partial layer counts from average layer sizes.
+            if o.cpu_moe{if !hybrid{return Err(Error::InvalidConfig);}o.layers=-1;}
+            else if full_gpu{o.layers=-1;}
+            else if moe_auto&&hybrid{o.layers=-1;o.cpu_moe=true;}
+            else{o.layers=0;}
+        }else if moe_auto&&o.layers==-1&&!full_gpu&&hybrid{o.cpu_moe=true;}
         if let Some(v)=get("BLACKCHPOK_NATIVE_KV_GPU"){
             o.kv_gpu=match v.as_str(){"0"=>false,"1"=>true,_=>return Err(Error::InvalidConfig)};
-        }
-        if moe_auto{
-            // All-GPU already fits: offloading experts would be needless.
-            // Without exact per-tensor budget, no automatic hybrid claim.
-            o.cpu_moe=false;
         }
         if o.layers==0&&(o.kv_gpu||o.cpu_moe){return Err(Error::InvalidConfig);}
         if context_auto{
@@ -239,10 +238,8 @@ impl Engine{
         if report.metadata.context_length.is_none()||report.metadata.split_count.is_some_and(|n|n>1){return Err(Error::InvalidConfig);}
         // Validate explicitly selected options before native initialization.
         // The real profile is computed below from the approved backend.
-        let _=Options::for_model(&get,&report.metadata,report.tensor_data_bytes,None,None,3)
-            .or_else(|e|if get("BLACKCHPOK_NATIVE_GPU_LAYERS").is_none_or(|v|v=="auto"){
-                Options::for_model(|name|if name=="BLACKCHPOK_NATIVE_GPU_LAYERS"{Some("-1".into())}else{get(name)},&report.metadata,report.tensor_data_bytes,None,None,3)
-            }else{Err(e)})?;
+        let _=Options::for_model(|name|if name=="BLACKCHPOK_NATIVE_GPU_LAYERS"&&get(name).is_none_or(|v|v=="auto"){Some("-1".into())}else{get(name)},
+            &report.metadata,report.tensor_data_bytes,report.expert_tensor_bytes,None,None,3)?;
         let folder=bridge.parent().ok_or(Error::InvalidConfig)?;
         let lease=WriterLease::acquire_named(folder,"native-inference.writer").map_err(|_|Error::InvalidConfig)?;
         let before=stamp(&model)?;
@@ -254,8 +251,8 @@ impl Engine{
         let observed=unsafe{(api.gpu_free)(folder_c.as_ptr())};
         let gpu=(observed>0).then_some(observed);
         let ram=crate::native_resources::HostMemory::detect().available_bytes;
-        let options=Options::for_model(get,&report.metadata,report.tensor_data_bytes,ram,gpu,caps)?;
-        eprintln!("NATIVE_MODEL_BUDGET\tarchitecture={}\texperts={:?}\thost_available={ram:?}\tbackend_gpu_free={gpu:?}\testimate_only=1",report.metadata.architecture,report.metadata.experts);
+        let options=Options::for_model(get,&report.metadata,report.tensor_data_bytes,report.expert_tensor_bytes,ram,gpu,caps)?;
+        eprintln!("NATIVE_MODEL_BUDGET\tarchitecture={}\texperts={:?}\thost_available={ram:?}\tbackend_gpu_free={gpu:?}\texpert_payload_bytes={}\testimate_only=1",report.metadata.architecture,report.metadata.experts,report.expert_tensor_bytes);
         let (iq2,iq3)=iq_counts(&report.storage_type_counts);
         eprintln!("NATIVE_PROFILE_REQUEST\tcontext={}\tlayers={}\tk={:?}\tv={:?}\tmapping={:?}\tkv_gpu={}\tflash={}\tcpu_moe={}\tthreads={}\tiq2_tensors={iq2}\tiq3_tensors={iq3}\tweight_payload_bytes={}\tadapter_caps={caps}",
             options.context,options.layers,options.k,options.v,options.mapping,options.kv_gpu,options.flash,options.cpu_moe,options.threads,report.tensor_data_bytes);
@@ -411,18 +408,22 @@ fn automatic_profile_is_model_and_memory_specific(){
         file_type:None,alignment:32,layers:Some(48),context_length:Some(8192),embedding_length:Some(5120),heads:Some(40),kv_heads:Some(8),
         key_length:None,value_length:None,experts:None,experts_used:None,split_count:None,complex_geometry:false};
     let gib=1024*1024*1024u64;
-    let small=Options::for_model(|_|None,&m,4*gib,Some(32*gib),Some(10*gib),3).unwrap();
+    let small=Options::for_model(|_|None,&m,4*gib,0,Some(32*gib),Some(10*gib),3).unwrap();
     assert_eq!((small.context,small.layers),(8192,-1));
-    let large=Options::for_model(|_|None,&m,20*gib,Some(32*gib),Some(10*gib),3).unwrap();
+    let large=Options::for_model(|_|None,&m,20*gib,0,Some(32*gib),Some(10*gib),3).unwrap();
     assert_eq!(large.layers,0);
-    let explicit=Options::for_model(|k|(k=="BLACKCHPOK_NATIVE_GPU_LAYERS").then(||"0".into()),&m,4*gib,Some(32*gib),Some(10*gib),3).unwrap();
+    let explicit=Options::for_model(|k|(k=="BLACKCHPOK_NATIVE_GPU_LAYERS").then(||"0".into()),&m,4*gib,0,Some(32*gib),Some(10*gib),3).unwrap();
     assert_eq!(explicit.layers,0);
     m.context_length=Some(32768);
-    let constrained=Options::for_model(|_|None,&m,4*gib,Some(7*gib),None,3).unwrap();
+    let constrained=Options::for_model(|_|None,&m,4*gib,0,Some(7*gib),None,3).unwrap();
     assert!(constrained.context<32768&&constrained.context>=512);
     let moe=|k:&str|match k{"BLACKCHPOK_NATIVE_GPU_LAYERS"=>Some("-1".into()),"BLACKCHPOK_NATIVE_CPU_MOE"=>Some("1".into()),_=>None};
-    assert!(Options::for_model(moe,&m,4*gib,None,None,3).is_err());
+    assert!(Options::for_model(moe,&m,4*gib,0,None,None,3).is_err());
     m.experts=Some(8);m.experts_used=Some(2);
-    assert!(Options::for_model(moe,&m,4*gib,None,None,0).is_err());
-    assert!(Options::for_model(moe,&m,4*gib,None,None,1).unwrap().cpu_moe);
+    assert!(Options::for_model(moe,&m,4*gib,0,None,None,0).is_err());
+    assert!(Options::for_model(moe,&m,4*gib,0,None,None,1).unwrap().cpu_moe);
+    let hybrid=Options::for_model(|_|None,&m,20*gib,14*gib,Some(32*gib),Some(10*gib),1).unwrap();
+    assert_eq!((hybrid.layers,hybrid.cpu_moe),(-1,true));
+    let unsupported=Options::for_model(|_|None,&m,20*gib,14*gib,Some(32*gib),Some(10*gib),0).unwrap();
+    assert_eq!((unsupported.layers,unsupported.cpu_moe),(0,false));
 }
