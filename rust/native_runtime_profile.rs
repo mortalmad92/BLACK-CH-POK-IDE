@@ -128,6 +128,44 @@ pub fn candidate(layout:&TensorLayout,req:Request,help:&HelpCaps)->Result<Candid
     }
     Ok(Candidate{args,kv,weight_payload_bytes:layout.tensor_data_bytes})
 }
+/// Enumerate the explicitly allowed feature choices, keeping the same
+/// model, context and KV budget. This is planning, not admission or activation.
+/// False/default choices never opt a user into an experimental feature.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct CatalogEntry {
+    pub request:Request,
+    pub result:Result<Candidate,ProfileError>,
+}
+pub fn catalog(layout:&TensorLayout,allowed:Request,help:&HelpCaps)->Vec<CatalogEntry>{
+    // A rejected explicit request remains visible, not silently weakened.
+    if allowed.cpu_moe{return vec![CatalogEntry{request:allowed,result:candidate(layout,allowed,help)}];}
+    let caches:&[CacheChoice]=match allowed.cache{
+        CacheChoice::F16=>&[CacheChoice::F16],
+        CacheChoice::Q8=>&[CacheChoice::F16,CacheChoice::Q8],
+        CacheChoice::Q4=>&[CacheChoice::F16,CacheChoice::Q8,CacheChoice::Q4],
+    };
+    let loads:&[Loading]=match allowed.loading{
+        Loading::Default=>&[Loading::Default],
+        Loading::Mmap=>&[Loading::Default,Loading::Mmap],
+        Loading::LazyMmap=>&[Loading::Default,Loading::Mmap,Loading::LazyMmap],
+    };
+    // CPU-only is a hard preference, not permission to try default GPU loading.
+    // Fit is likewise kept as explicitly reserved; do not bypass its margin.
+    let flashes:&[bool]=if allowed.flash_attention{&[false,true]}else{&[false]};
+    let ngrams:&[bool]=if allowed.ngram{&[false,true]}else{&[false]};
+    let mut out=Vec::new();
+    for &cache in caches{
+        for &loading in loads{
+            for &flash_attention in flashes{
+                for &ngram in ngrams{
+                    let request=Request{cache,loading,flash_attention,ngram,..allowed};
+                    out.push(CatalogEntry{request,result:candidate(layout,request,help)});
+                }
+            }
+        }
+    }
+    out
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -154,6 +192,25 @@ mod tests{
         r.kv_budget_bytes=1;assert_eq!(candidate(&layout(),r,&h),Err(ProfileError::Budget));
         let mut r=req();r.flash_attention=false;assert!(candidate(&layout(),r,&h).is_err());
         let mut model=layout();model.metadata.split_count=Some(2);assert_eq!(candidate(&model,req(),&h),Err(ProfileError::SplitModel));
+    }
+    #[test]
+    fn catalog_keeps_explicit_placement_context_budget_and_opt_in(){
+        let h=HelpCaps::parse(HELP).unwrap();
+        let mut r=req();r.cache=CacheChoice::Q4;r.loading=Loading::LazyMmap;
+        let entries=catalog(&layout(),r,&h);
+        assert_eq!(entries.len(),36);
+        assert!(entries.iter().all(|e|e.request.placement==r.placement&&e.request.context==r.context&&e.request.kv_budget_bytes==r.kv_budget_bytes));
+        assert!(entries.iter().any(|e|e.result.is_ok()&&e.request.cache==CacheChoice::Q4));
+        assert!(entries.iter().any(|e|e.result==Err(ProfileError::Budget)&&e.request.cache==CacheChoice::F16));
+        assert!(entries.iter().all(|e|e.request.cache==CacheChoice::F16||e.request.flash_attention||e.result.is_err()));
+        let r=Request{cache:CacheChoice::F16,loading:Loading::Default,placement:Placement::Cpu,
+            flash_attention:false,ngram:false,context:8192,..r};
+        let entries=catalog(&layout(),r,&h);
+        assert_eq!(entries.len(),1);
+        assert_eq!(entries[0].request,r);
+        assert!(entries[0].result.as_ref().unwrap().args.windows(2).any(|a|a[0]=="--n-gpu-layers"&&a[1]=="0"));
+        let denied=Request{cpu_moe:true,..r};
+        assert_eq!(catalog(&layout(),denied,&h)[0].result,Err(ProfileError::Geometry));
     }
     #[test]
     fn legacy_mmap_and_unknown_options_fail_closed(){

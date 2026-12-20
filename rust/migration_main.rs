@@ -627,7 +627,7 @@ fn adaptive_runtime(args:&[std::ffi::OsString])->Result<(),String>{
 }
 fn adaptive_profile(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_gguf::inspect_layout,native_runtime_profile::*};
-    if args.len()!=10{return Err("Usage: --adaptive-profile <trusted GGUF> <trusted captured llama-server help file> <context> <remaining KV bytes> <f16|q8_0|q4_0> <default|mmap|lazy-mmap> <default|cpu|fit:MIB> <flash|no-flash> <ngram|no-ngram>".into());}
+    if args.len()!=10{return Err("Usage: --adaptive-profile|--adaptive-profile-catalog <trusted GGUF> <trusted captured llama-server help file> <context> <remaining KV bytes> <f16|q8_0|q4_0> <default|mmap|lazy-mmap> <default|cpu|fit:MIB> <flash|no-flash> <ngram|no-ngram>".into());}
     let layout=inspect_layout(Path::new(&args[1])).map_err(|e|format!("GGUF layout refused: {:?}",e.kind()))?;
     let mut raw=Vec::new();std::fs::File::open(&args[2]).map_err(|_|"Captured help unavailable")?
         .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Captured help unreadable")?;
@@ -640,9 +640,21 @@ fn adaptive_profile(args:&[std::ffi::OsString])->Result<(),String>{
         Some(s) if s.starts_with("fit:")=>Placement::Fit{reserve_mib:s[4..].parse().map_err(|_|"Invalid GPU reserve")?},_=>return Err("Unsupported placement".into())};
     let flash_attention=match args[8].to_str(){Some("flash")=>true,Some("no-flash")=>false,_=>return Err("Expected flash or no-flash".into())};
     let ngram=match args[9].to_str(){Some("ngram")=>true,Some("no-ngram")=>false,_=>return Err("Expected ngram or no-ngram".into())};
-    let plan=candidate(&layout,Request{context,kv_budget_bytes,cache,loading,placement,flash_attention,ngram,cpu_moe:false},&help)
-        .map_err(|e|format!("Profile refused: {e:?}"))?;
-    println!("ADAPTIVE_PROFILE {:?}; review-only argv, not executed or activated",plan);
+    let request=Request{context,kv_budget_bytes,cache,loading,placement,flash_attention,ngram,cpu_moe:false};
+    if args[0]=="--adaptive-profile-catalog"{
+        let entries=catalog(&layout,request,&help);
+        let mut admitted=0usize;
+        for (i,entry) in entries.iter().enumerate(){
+            if entry.result.is_ok(){admitted+=1;}
+            println!("ADAPTIVE_PROFILE_CANDIDATE {} {:?} {:?}",i+1,entry.request,entry.result);
+        }
+        println!("ADAPTIVE_PROFILE_CATALOG candidates={} eligible={} rejected={}; review-only, no startup or activation",
+            entries.len(),admitted,entries.len()-admitted);
+        if admitted==0{return Err("No eligible profile under supplied constraints".into());}
+    }else{
+        let plan=candidate(&layout,request,&help).map_err(|e|format!("Profile refused: {e:?}"))?;
+        println!("ADAPTIVE_PROFILE {:?}; review-only argv, not executed or activated",plan);
+    }
     Ok(())
 }
 fn adaptive_layout(args:&[std::ffi::OsString])->Result<(),String>{
@@ -688,7 +700,7 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--adaptive-storage"){return adaptive_storage(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-model"){return adaptive_model(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-layout"){return adaptive_layout(&args);}
-    if args.first().is_some_and(|a|a=="--adaptive-profile"){return adaptive_profile(&args);}
+    if args.first().is_some_and(|a|a=="--adaptive-profile"||a=="--adaptive-profile-catalog"){return adaptive_profile(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-compare"){return adaptive_compare(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-runtime"||a=="--adaptive-cache-probe"){return adaptive_runtime(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"){return public_pass(&args);}
