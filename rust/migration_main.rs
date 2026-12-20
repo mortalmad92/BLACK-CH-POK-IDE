@@ -919,9 +919,11 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             println!("MIGRATION_ROUND_RESUME\tattempt={next}");
             let mut idle=30u64;
             let mut previous_ready=0usize;
+            println!("MIGRATION_LOCAL_PRIMARY\tgeneration=direct\tcloud_required=0\twindow=4");
             'rounds:loop{
-                let staged=pipeline::stage_originals_ordered_with_strategy(&store,&schedule,&local,isolated.as_mut(),
-                    blackchpok_point_edit::native_migration_point::GenerationStrategy::for_attempt(next),&read,&stop,&emit)
+                let window=isolated.is_some().then_some((4,next));
+                let staged=pipeline::stage_originals_window(&store,&schedule,&local,isolated.as_mut(),
+                    blackchpok_point_edit::native_migration_point::GenerationStrategy::for_attempt(next),window,&read,&stop,&emit)
                     .map_err(|e|format!("Generation stage stopped: {e:?}; evidence retained"))?;
                 println!("MIGRATION_STAGE\tgenerated={}\tqueued={}\theld={}\tcompiler_error={:?}",staged.generated,staged.queued,staged.held,staged.compiler_error);
                 if staged.stopped||stop(){return Err("Stopped; durable originals retained".into());}
@@ -956,9 +958,10 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 next=store.advance_round(pipeline::Compiler::image(compiler),next).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
                 // Failed/held work remains inspectable. Retry only through
                 // existing evidence gates, never erase or replay uncertainty.
-                if staged.generated>0||report.metadata_ready>previous_ready{idle=30;}
+                let local_progress=staged.generated>0||report.metadata_ready>previous_ready;
+                if local_progress{idle=30;}
                 previous_ready=report.metadata_ready;
-                if report.failed==0{
+                if !local_progress&&report.failed==0{
                     println!("MIGRATION_RETRY_WAIT\tseconds={idle}");
                     let until=std::time::Instant::now()+Duration::from_secs(idle);
                     while std::time::Instant::now()<until{

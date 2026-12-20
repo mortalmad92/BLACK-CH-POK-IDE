@@ -101,7 +101,9 @@ impl Config{
             if matches!(mode,Mode::Repair|Mode::Pipeline|Mode::Continuous){args.push(positive::<u64>(&self.attempt)?.to_string().into());}
         }
         let knowledge_curl=if self.online_knowledge&&matches!(mode,Mode::Local|Mode::Repair|Mode::Pipeline|Mode::Continuous|Mode::Public|Mode::PublicWatch|Mode::PublicRepair|Mode::Knowledge|Mode::LiveTest){
-            Some(executable(&self.curl)?)
+            // Optional reference retrieval must never block independent
+            // local migration when the network helper is absent.
+            if mode==Mode::Continuous{executable(&self.curl).ok()}else{Some(executable(&self.curl)?)}
         }else{None};
         Ok(Plan{exe,root,args,marker,mode,knowledge_curl})
     }
@@ -340,6 +342,9 @@ impl Panel{
             Ok(j)=>{
                 if mode.discovery(){self.discovery=Some(j);}else{self.local=Some(j);}
                 self.message.clear();
+                if mode==Mode::Continuous&&self.config.online_knowledge&&executable(&self.config.curl).is_err(){
+                    self.message="Local running with bundled knowledge; optional online helper unavailable.".into();
+                }
                 // Local generation starts first and remains independent of
                 // optional cloud configuration or provider failures.
                 if mode==Mode::Continuous&&self.config.cloud_with_continuous&&!self.lane_running(Mode::PublicWatch){

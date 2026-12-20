@@ -108,10 +108,24 @@ pub fn stage_originals_ordered<C:Compiler+Send>(store:&Store,schedule:&SourceSch
     stage_originals_ordered_with_strategy(store,schedule,model,compiler,GenerationStrategy::Direct,source,stop,emit)
 }
 pub fn stage_originals_ordered_with_strategy<C:Compiler+Send>(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:Option<&mut C>,
-    strategy:GenerationStrategy,mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:&(impl Fn()->bool+Sync),
+    strategy:GenerationStrategy,source:impl FnMut(&Source)->Result<String,io::Error>,stop:&(impl Fn()->bool+Sync),
     emit:&(impl Fn(Event)+Sync))->Result<StageReport,Error>{
+    stage_originals_window(store,schedule,model,compiler,strategy,None,source,stop,emit)
+}
+/// Interleave new local translations with repair and cloud review. A
+/// window limits one scheduling turn, not total work or retry count.
+/// Rotate the starting position so permanently held inputs cannot starve
+/// later files. The durable source slots and backlog order never change.
+pub fn stage_originals_window<C:Compiler+Send>(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:Option<&mut C>,
+    strategy:GenerationStrategy,window:Option<(usize,u64)>,mut source:impl FnMut(&Source)->Result<String,io::Error>,
+    stop:&(impl Fn()->bool+Sync),emit:&(impl Fn(Event)+Sync))->Result<StageReport,Error>{
     let order=schedule.indices_for(store.sources()).ok_or(Error::InvalidConfig)?;
     let total=store.sources().len();
+    let (budget,start)=match window{
+        Some((n,round)) if n>0&&round>0&&total>0=>(n,(((round-1) as u128*n as u128)%total as u128) as usize),
+        Some(_)=>return Err(Error::InvalidConfig),
+        None=>(usize::MAX,0),
+    };
     let event=|i:usize,phase|emit(Event{index:i+1,total,path:store.sources()[i].path.clone(),phase});
     std::thread::scope(|scope|{
         let (tx,rx)=std::sync::mpsc::channel::<usize>();
@@ -170,10 +184,13 @@ pub fn stage_originals_ordered_with_strategy<C:Compiler+Send>(store:&Store,sched
                     Err(e)=>return Err(Error::Storage(e)),
                 }
             }
-            for &i in order{
+            let mut turns=0usize;
+            for &i in order[start..].iter().chain(&order[..start]){
                 let s=&store.sources()[i];
                 if stop(){report.stopped=true;break;}
                 if existing[i]{continue;}
+                if turns>=budget{break;}
+                turns+=1;
                 let generation=(||->Result<bool,Error>{
                     let status=store.status(i)?;
                     if status==Status::VerifiedDraft{return Ok(true);}
@@ -426,6 +443,25 @@ mod tests{
     fn sources()->Vec<Source>{vec![Source{path:"a.py".into(),blob:"a".repeat(40)}]}
     fn checker()->Checker{Checker{image:format!("sha256:{}","a".repeat(64)),calls:0}}
     fn read(_: &Source)->io::Result<String>{Ok("def f(): return 1".into())}
+    #[test]
+    fn offline_local_windows_rotate_and_repair_before_full_inventory(){
+        let p=Temp::new();let src=(0..3).map(|i|Source{path:format!("{i}.py"),blob:format!("{i:040x}")}).collect::<Vec<_>>();
+        let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let model=Fixture{calls:Cell::new(0),fail:false};let mut compiler=checker();
+        for n in 1..=3{
+            let staged=stage_originals_window(&store,&schedule,&model,Some(&mut compiler),
+                GenerationStrategy::for_attempt(n),Some((1,n)),read,&||false,&|_|{}).unwrap();
+            assert_eq!(staged.generated,1);
+            let report=run_ready_round_ordered(&store,&schedule,&model,&mut compiler,n,read,||false,|_|{}).unwrap();
+            assert_eq!(report.metadata_ready,n as usize);
+            assert_eq!(model.calls.get(),2*n as usize);
+        }
+        assert_eq!(compiler.calls,6);
+        let (path,count,invalid)=store.export_compiled(&compiler.image,"offline").unwrap();
+        assert_eq!((count,invalid),(3,0));
+        assert_eq!(crate::native_migration_drafts::verify_handoff(&path,&"c".repeat(40),&src,&compiler.image).unwrap(),3);
+    }
     #[test]
     fn continuous_round_reuses_originals_and_advances_failed_repair(){
         let p=Temp::new();let src=sources();
