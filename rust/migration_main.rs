@@ -489,7 +489,11 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let tokens=args[6].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output tokens")?;
     let attempt=args[7].to_str().and_then(|s|s.parse::<u64>().ok()).filter(|n|*n>0).ok_or("Invalid attempt")?;
     let store=Store::open(&profile,revision,&sources).map_err(|e|e.to_string())?;
-    let compiler=Compiler::from_env(&profile).map_err(|e|format!("Guardian unavailable: {e:?}"))?;
+    let mut compiler=match Compiler::from_env(&profile){
+        Ok(c)=>Some(c),
+        Err(e) if repeated=>{println!("MIGRATION_COMPILER_DEFERRED\t{e:?}");None},
+        Err(e)=>return Err(format!("Guardian unavailable: {e:?}")),
+    };
     let stop_path=profile.join("STOP-MIGRATION");
     let stopping=||!matches!(std::fs::symlink_metadata(&stop_path),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
     if stopping(){return Err("STOP-MIGRATION present".into());}
@@ -534,7 +538,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{let cancel=self.cancel;self.compiler.check(source,&||cancel.load(Ordering::Acquire))}
     }
     println!("Eligible Python source files: {}",sources.len());
-    let image=compiler.image().to_owned();
+    let image=compiler.as_ref().map(|c|c.image().to_owned());
     #[cfg(windows)]
     let _awake=repeated.then(Awake::start);
     #[cfg(not(windows))]
@@ -547,9 +551,13 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
-        compiler.verify_environment(&||cancel.load(Ordering::Acquire))
-            .map_err(|e|format!("Guardian preflight failed: {e:?}"))?;
-        println!("MIGRATION_PREFLIGHT\tguardian=verified");
+        if let Some(c)=compiler.as_ref(){
+            match c.verify_environment(&||cancel.load(Ordering::Acquire)){
+                Ok(())=>println!("MIGRATION_PREFLIGHT\tguardian=verified"),
+                Err(e) if repeated=>{println!("MIGRATION_COMPILER_DEFERRED\t{e:?}");compiler=None;},
+                Err(e)=>return Err(format!("Guardian preflight failed: {e:?}")),
+            }
+        }
         let local=Local{client:std::cell::RefCell::new(None),tokens,cancel:&cancel,repeated,port,
             key:env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model};
         let client=retry_local(repeated,&cancel,||local.connect()).map_err(|e|format!("Local model unavailable: {e:?}"))?;
@@ -558,25 +566,58 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         adaptive_memory();
         adaptive_gpu();
         *local.client.borrow_mut()=Some(client);
-        let mut isolated=Isolated{compiler,cancel:&cancel};
         let read=|s:&blackchpok_point_edit::native_migration::Source|
             String::from_utf8(git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?)
                 .map_err(std::io::Error::other);
         let stop=||cancel.load(Ordering::Acquire)||stopping();
         let emit=|e:pipeline::Event|println!("PIPELINE\t{:?}\t{}/{}\t{}",e.phase,e.index,e.total,e.path);
         let result=if repeated{
-            pipeline::run_repeated(&store,&local,&mut isolated,attempt,read,stop,emit,
+            let mut isolated=compiler.take().map(|c|Isolated{compiler:c,cancel:&cancel});
+            let staged=pipeline::stage_originals(&store,&local,isolated.as_mut(),&read,&stop,&emit)
+                .map_err(|e|format!("Generation stage stopped: {e:?}; evidence retained"))?;
+            println!("MIGRATION_STAGE\tgenerated={}\tqueued={}\theld={}\tcompiler_error={:?}",staged.generated,staged.queued,staged.held,staged.compiler_error);
+            if staged.stopped||stop(){return Err("Stopped; durable originals retained".into());}
+            if let Some(e)=staged.compiler_error{
+                // Never replay an uncertain effect or auto-clear its fence.
+                if !matches!(e,CompilerError::Preflight|CompilerError::Transport){
+                    return Err(format!("Compiler requires review: {e:?}; all completed drafts retained"));
+                }
+                isolated=None;
+            }
+            // Re-open only via the same approved compiler and durable fence.
+            // Keep the GPU idle while there is no more new work; no fake progress.
+            let mut delay=1u64;
+            while isolated.is_none(){
+                if stop(){return Err("Stopped; durable originals retained".into());}
+                match Compiler::from_env(&profile){
+                    Ok(c) if image.as_ref().is_none_or(|id|id==c.image())=>{
+                        if c.verify_environment(&stop).is_ok(){isolated=Some(Isolated{compiler:c,cancel:&cancel});break;}
+                    },
+                    Ok(_)=>return Err("Compiler image changed; explicit review required".into()),
+                    Err(CompilerError::Approval|CompilerError::Uncertain)=>return Err("Compiler approval or uncertain fence requires review; drafts retained".into()),
+                    Err(_)=>(),
+                }
+                println!("MIGRATION_COMPILER_RECONNECT\tbackoff_seconds={delay}");
+                let until=std::time::Instant::now()+Duration::from_secs(delay);
+                while std::time::Instant::now()<until&&!stop(){std::thread::sleep(Duration::from_millis(100));}
+                delay=(delay*2).min(30);
+            }
+            let mut isolated=isolated.ok_or("Compiler unavailable")?;
+            pipeline::run_ready_repeated(&store,&local,&mut isolated,attempt,read,stop,emit,
                 |n,r|println!("PIPELINE_ROUND\tattempt={n}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",r.metadata_ready,r.held,r.failed))
-        }else{pipeline::run(&store,&local,&mut isolated,attempt,read,stop,emit)};
+        }else{
+            let mut isolated=Isolated{compiler:compiler.take().ok_or("Compiler unavailable")?,cancel:&cancel};
+            pipeline::run(&store,&local,&mut isolated,attempt,read,stop,emit)
+        };
         result.map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))
     });
     // Always try to produce a local handoff at continuous-mode exit, even
     // after cancellation or a failed adapter. No uploads or source changes.
-    if repeated{
+    if let (true,Some(image))=(repeated,image.as_ref()){
         let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map(|d|d.as_nanos()).unwrap_or(0);
         let name=format!("{}-{stamp}",std::process::id());
-        match store.export_compiled(&image,&name){
+        match store.export_compiled(image,&name){
             Ok((path,n,invalid))=>{
                 println!("MIGRATION_HANDOFF_HELD\tinvalid_evidence={invalid}");
                 println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display());

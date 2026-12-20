@@ -69,6 +69,89 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,stop:
     }
     Ok(Some(result))
 }
+/// Inventory indices are the in-memory queue; committed private drafts
+/// are its durable backing. One GPU producer and one CPU compiler overlap.
+/// Compiler failure leaves the producer running without bypassing Guardian.
+#[derive(Default,Debug)]
+pub struct StageReport{
+    pub generated:usize,pub queued:usize,pub held:usize,pub stopped:bool,
+    pub compiler_error:Option<CompilerError>,
+}
+pub fn stage_originals<C:Compiler+Send>(store:&Store,model:&impl Model,compiler:Option<&mut C>,
+    mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:&(impl Fn()->bool+Sync),
+    emit:&(impl Fn(Event)+Sync))->Result<StageReport,Error>{
+    let total=store.sources().len();
+    let event=|i:usize,phase|emit(Event{index:i+1,total,path:store.sources()[i].path.clone(),phase});
+    std::thread::scope(|scope|{
+        let (tx,rx)=std::sync::mpsc::channel::<usize>();
+        let event_ref=&event;
+        let worker=scope.spawn(move||->Result<Option<CompilerError>,Error>{
+            let Some(compiler)=compiler else{return Ok(None);};
+            let image=compiler.image().to_owned();
+            for i in rx{
+                if stop(){break;}
+                let checked=(||->Result<(),Error>{
+                    let draft=store.verified_draft(i)?;
+                    if store.compile_receipt(i,&image)?.is_some(){return Ok(());}
+                    event_ref(i,Phase::Compiling);
+                    match compiler.check(&draft){
+                        Ok(r) if r.state!=State::Blocked=>{
+                            store.save_compile_receipt(i,&r)?;
+                            event_ref(i,if r.state==State::Compiled{Phase::MetadataReady}else{Phase::Failed});
+                        },
+                        Ok(_)|Err(CompilerError::Policy)=>event_ref(i,Phase::Held),
+                        Err(e)=>return Err(Error::Compiler(e)),
+                    }
+                    Ok(())
+                })();
+                match checked{
+                    Ok(())=>(),
+                    Err(Error::Storage(e)) if e.kind()==io::ErrorKind::InvalidData=>event_ref(i,Phase::EvidenceHeld),
+                    Err(Error::Compiler(e))=>return Ok(Some(e)),
+                    Err(e)=>return Err(e),
+                }
+            }
+            Ok(None)
+        });
+        let produced=(||->Result<StageReport,Error>{
+            let mut report=StageReport::default();
+            for (i,s) in store.sources().iter().enumerate(){
+                if stop(){report.stopped=true;break;}
+                let generation=(||->Result<bool,Error>{
+                    let status=store.status(i)?;
+                    if status==Status::VerifiedDraft{return Ok(true);}
+                    let resume=status==Status::ReviewRequired&&store.retryable_intent(i)?;
+                    if status==Status::ReviewRequired&&!resume{return Ok(false);}
+                    let code=match source(s){Ok(c) if !c.trim().is_empty()&&!c.contains('\0')=>c,_=>return Ok(false)};
+                    if stop(){return Ok(false);}
+                    if !resume{store.begin(i)?;}
+                    event(i,Phase::Generating);
+                    let Some(result)=translate_source(store,i,&code,model,stop,&mut |phase|event(i,phase))?else{return Ok(false);};
+                    store.finish(i,&result)?;
+                    report.generated+=1;event(i,Phase::Drafted);
+                    Ok(true)
+                })();
+                match generation{
+                    Ok(true)=>{
+                        report.queued+=1;
+                        // A closed consumer is not failed generation.
+                        // Every verified draft is already on disk.
+                        let _=tx.send(i);
+                    },
+                    Ok(false)=>{if stop(){report.stopped=true;break;}report.held+=1;event(i,Phase::Held);},
+                    Err(Error::Storage(e)) if e.kind()==io::ErrorKind::InvalidData=>{report.held+=1;event(i,Phase::EvidenceHeld);},
+                    Err(e)=>return Err(e),
+                }
+            }
+            Ok(report)
+        })();
+        drop(tx);
+        let consumed=worker.join().map_err(|_|Error::InvalidConfig)?;
+        let mut report=produced?;
+        report.compiler_error=consumed?;
+        Ok(report)
+    })
+}
 /// Each eligible file advances immediately through its own stages. Reuse
 /// exact receipts; do not recompile a retained successful candidate.
 /// One explicit repair alternative per failed original per sweep. A later
@@ -76,11 +159,11 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,stop:
 pub fn run(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
     mut emit:impl FnMut(Event))->Result<Report,Error>{
-    run_mode(store,model,compiler,attempt,&mut source,&stop,&mut emit,false)
+    run_mode(store,model,compiler,attempt,&mut source,&stop,&mut emit,false,true)
 }
 fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
-    mut emit:impl FnMut(Event),recover:bool)->Result<Report,Error>{
+    mut emit:impl FnMut(Event),recover:bool,generate:bool)->Result<Report,Error>{
     if attempt==0{return Err(Error::InvalidConfig);}
     let image=compiler.image().to_owned();
     let mut report=Report{total:store.sources().len(),..Default::default()};
@@ -101,6 +184,7 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
         }
         let mut original=None;
         let status=evidence!(store.status(i));
+        if !generate&&status!=Status::VerifiedDraft{report.held+=1;event(Phase::Held);continue;}
         let resume=recover&&status==Status::ReviewRequired&&evidence!(store.retryable_intent(i));
         match status{
             Status::ReviewRequired if !resume=>{report.held+=1;event(Phase::Held);continue;},
@@ -202,11 +286,23 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
 /// Repeat real failed repairs with new attempt identities. Stop when all
 /// metadata receipts are ready, only blocked/duplicate cases remain,
 /// cancellation occurs, or a trusted adapter fails. No fixed retry count.
-pub fn run_repeated(store:&Store,model:&impl Model,compiler:&mut impl Compiler,mut attempt:u64,
+pub fn run_repeated(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
+    source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
+    emit:impl FnMut(Event),round:impl FnMut(u64,&Report))->Result<Report,Error>{
+    repeated_mode(store,model,compiler,attempt,source,stop,emit,round,true)
+}
+/// Do not regenerate held originals immediately after the producer sweep.
+/// Repairs use the same verified store and exact compiler receipts.
+pub fn run_ready_repeated(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
+    source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
+    emit:impl FnMut(Event),round:impl FnMut(u64,&Report))->Result<Report,Error>{
+    repeated_mode(store,model,compiler,attempt,source,stop,emit,round,false)
+}
+fn repeated_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,mut attempt:u64,
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
-    mut emit:impl FnMut(Event),mut round:impl FnMut(u64,&Report))->Result<Report,Error>{
+    mut emit:impl FnMut(Event),mut round:impl FnMut(u64,&Report),generate:bool)->Result<Report,Error>{
     loop{
-        let report=run_mode(store,model,compiler,attempt,&mut source,&stop,&mut emit,true)?;
+        let report=run_mode(store,model,compiler,attempt,&mut source,&stop,&mut emit,true,generate)?;
         round(attempt,&report);
         if report.complete()||report.stopped||report.failed==0||stop(){return Ok(report);}
         attempt=attempt.checked_add(1).ok_or(Error::InvalidConfig)?;
@@ -248,6 +344,72 @@ mod tests{
     fn sources()->Vec<Source>{vec![Source{path:"a.py".into(),blob:"a".repeat(40)}]}
     fn checker()->Checker{Checker{image:format!("sha256:{}","a".repeat(64)),calls:0}}
     fn read(_: &Source)->io::Result<String>{Ok("def f(): return 1".into())}
+    #[test]
+    fn compiler_outage_does_not_stop_producer_and_recovery_reuses_drafts(){
+        struct Broken{image:String,calls:usize}
+        impl Compiler for Broken{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,_:&str)->Result<Receipt,CompilerError>{
+                self.calls+=1;Err(CompilerError::Uncertain)
+            }
+        }
+        let p=Temp::new();let rev="c".repeat(40);
+        let src=vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}];
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let model=Fixture{calls:Cell::new(0),fail:false};
+        let mut broken=Broken{image:checker().image,calls:0};
+        let report=stage_originals(&store,&model,Some(&mut broken),read,&||false,&|_|{}).unwrap();
+        assert_eq!((report.generated,report.queued,broken.calls,model.calls.get()),(2,2,1,2));
+        assert_eq!(report.compiler_error,Some(CompilerError::Uncertain));
+        for i in 0..2{assert_eq!(store.status(i).unwrap(),Status::VerifiedDraft);assert!(store.compile_receipt(i,&broken.image).unwrap().is_none());}
+        drop(store);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let mut compiler=checker();
+        let report=stage_originals(&store,&model,Some(&mut compiler),read,&||false,&|_|{}).unwrap();
+        assert_eq!((report.generated,report.queued,compiler.calls,model.calls.get()),(0,2,2,2));
+        let r=run_ready_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
+        assert!(r.complete());assert_eq!((compiler.calls,model.calls.get()),(4,4));
+    }
+    #[test]
+    fn generation_overlaps_compilation_without_waiting_for_receipt(){
+        use std::sync::{Mutex,Condvar};
+        use std::time::Duration;
+        struct SyncState{started:bool,second:bool}
+        struct Overlap<'a>{gate:&'a (Mutex<SyncState>,Condvar),calls:Cell<usize>}
+        impl Model for Overlap<'_>{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{
+                let n=self.calls.get()+1;self.calls.set(n);
+                if n==2{
+                    let (lock,wake)=self.gate;
+                    let (mut s,t)=wake.wait_timeout_while(lock.lock().unwrap(),Duration::from_secs(5),|s|!s.started).unwrap();
+                    assert!(!t.timed_out(),"compiler did not start concurrently");
+                    s.second=true;wake.notify_all();
+                }
+                Ok(completion("fn f()->i32 { 1 }"))
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{unreachable!()}
+        }
+        struct OverlapCheck<'a>{gate:&'a (Mutex<SyncState>,Condvar),inner:Checker}
+        impl Compiler for OverlapCheck<'_>{
+            fn image(&self)->&str{self.inner.image()}
+            fn check(&mut self,code:&str)->Result<Receipt,CompilerError>{
+                if self.inner.calls==0{
+                    let (lock,wake)=self.gate;
+                    let mut s=lock.lock().unwrap();s.started=true;wake.notify_all();
+                    let (_guard,t)=wake.wait_timeout_while(s,Duration::from_secs(5),|s|!s.second).unwrap();
+                    assert!(!t.timed_out(),"generation waited for compiler");
+                }
+                self.inner.check(code)
+            }
+        }
+        let p=Temp::new();
+        let src=vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}];
+        let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let gate=(Mutex::new(SyncState{started:false,second:false}),Condvar::new());
+        let model=Overlap{gate:&gate,calls:Cell::new(0)};let mut compiler=OverlapCheck{gate:&gate,inner:checker()};
+        let r=stage_originals(&store,&model,Some(&mut compiler),read,&||false,&|_|{}).unwrap();
+        assert_eq!((r.generated,compiler.inner.calls),(2,2));assert!(r.compiler_error.is_none());
+    }
     #[test]
     fn one_sweep_repairs_and_restart_reuses_success_across_attempts(){
         let p=Temp::new();let store=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();
