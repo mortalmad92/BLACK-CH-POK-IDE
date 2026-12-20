@@ -124,11 +124,18 @@ pub struct Compiler{docker:PathBuf,image:String,config:PathBuf,fence:PathBuf,_le
 impl Compiler{
     /// Uses the same explicit approvals and immutable image ID as Guardian.
     /// The profile must be a trusted private directory outside the workspace.
-    pub fn from_env(profile:&Path)->Result<Self,Error>{
+    /// Read approval and pin the expected immutable image even if Docker is
+    /// temporarily unavailable. This alone grants no compiler execution.
+    pub fn configured_image()->Result<String,Error>{
         if std::env::var("BLACKCHPOK_GUARDIAN_APPROVED").as_deref()!=Ok("1")
             ||std::env::var("BLACKCHPOK_GUARDIAN_RUST").as_deref()!=Ok("1"){return Err(Error::Approval);}
-        let docker=PathBuf::from(std::env::var_os("BLACKCHPOK_GUARDIAN_DOCKER").ok_or(Error::Approval)?);
         let image=std::env::var("BLACKCHPOK_GUARDIAN_IMAGE").map_err(|_|Error::Approval)?;
+        if !image_ok(&image){return Err(Error::Approval);}
+        Ok(image)
+    }
+    pub fn from_env(profile:&Path)->Result<Self,Error>{
+        let image=Self::configured_image()?;
+        let docker=PathBuf::from(std::env::var_os("BLACKCHPOK_GUARDIAN_DOCKER").ok_or(Error::Approval)?);
         Self::open(profile,docker,image)
     }
     fn open(profile:&Path,docker:PathBuf,image:String)->Result<Self,Error>{

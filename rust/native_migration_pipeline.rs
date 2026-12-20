@@ -115,8 +115,23 @@ pub fn stage_originals<C:Compiler+Send>(store:&Store,model:&impl Model,compiler:
         });
         let produced=(||->Result<StageReport,Error>{
             let mut report=StageReport::default();
+            // Drain durable backlog before the first possibly slow or
+            // unavailable model call, even when a new source sorts first.
+            let mut existing=vec![false;total];
+            for (i,queued) in existing.iter_mut().enumerate(){
+                if stop(){report.stopped=true;return Ok(report);}
+                match store.status(i){
+                    Ok(Status::VerifiedDraft)=>{*queued=true;report.queued+=1;let _=tx.send(i);},
+                    Ok(_)=>(),
+                    Err(e) if e.kind()==io::ErrorKind::InvalidData=>{
+                        *queued=true;report.held+=1;event(i,Phase::EvidenceHeld);
+                    },
+                    Err(e)=>return Err(Error::Storage(e)),
+                }
+            }
             for (i,s) in store.sources().iter().enumerate(){
                 if stop(){report.stopped=true;break;}
+                if existing[i]{continue;}
                 let generation=(||->Result<bool,Error>{
                     let status=store.status(i)?;
                     if status==Status::VerifiedDraft{return Ok(true);}
@@ -369,6 +384,22 @@ mod tests{
         assert_eq!((report.generated,report.queued,compiler.calls,model.calls.get()),(0,2,2,2));
         let r=run_ready_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
         assert!(r.complete());assert_eq!((compiler.calls,model.calls.get()),(4,4));
+    }
+    #[test]
+    fn saved_backlog_compiles_even_when_first_new_model_request_fails(){
+        struct Offline;
+        impl Model for Offline{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{Err(ModelError::Unavailable)}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{unreachable!()}
+        }
+        let p=Temp::new();
+        let src=vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}];
+        let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        store.begin(1).unwrap();store.finish(1,&completion("fn f()->i32 { 1 }")).unwrap();
+        let mut compiler=checker();
+        assert!(matches!(stage_originals(&store,&Offline,Some(&mut compiler),read,&||false,&|_|{}),Err(Error::Model(ModelError::Unavailable))));
+        assert_eq!(compiler.calls,1);
+        assert_eq!(store.compile_receipt(1,&compiler.image).unwrap().unwrap().state,State::Compiled);
     }
     #[test]
     fn generation_overlaps_compilation_without_waiting_for_receipt(){
