@@ -400,6 +400,58 @@ impl Store{
         Ok(read(&intent,65536)?.as_deref()==Some(self.repair_identity(index,image,attempt)?.as_bytes())
             && !plain_file(&draft)? && !plain_file(&evidence)? && !plain_file(&self.generated_path(index,image,attempt)?)?)
     }
+    fn chunk_marker(&self,index:usize)->io::Result<PathBuf>{
+        Ok(self.paths(index)?.0.with_extension("chunk-plan"))
+    }
+    pub fn chunk_started(&self,index:usize)->io::Result<bool>{
+        plain_file(&self.chunk_marker(index)?)
+    }
+    /// Persist exact source digest and algorithm version before any part
+    /// inference. A different plan cannot reuse prior part outputs.
+    pub fn ensure_chunk_plan(&self,index:usize,source:&str)->io::Result<()>{
+        if !self.retryable_intent(index)?{return Err(invalid());}
+        let parts=crate::native_migration_parts::function_parts(source).ok_or_else(invalid)?;
+        let marker=self.chunk_marker(index)?;
+        let proof=format!("BC-CHUNK-PLAN-1\n{}{}\t{}\n",self.identity(index)?,
+            crate::native_migration_compiler::sha256(source.as_bytes()),parts.len());
+        match read(&marker,65536)?{
+            Some(raw) if raw==proof.as_bytes()=>Ok(()),
+            Some(_)=>Err(invalid()),
+            None=>write_new(&marker,proof.as_bytes()),
+        }
+    }
+    fn chunk_path(&self,index:usize,ordinal:usize)->io::Result<PathBuf>{
+        Ok(self.paths(index)?.0.with_extension(format!("chunk-{ordinal}.part")))
+    }
+    fn chunk_identity(&self,index:usize,ordinal:usize,part:&str)->io::Result<String>{
+        Ok(format!("BC-CHUNK-RESULT-1\n{}{ordinal}\t{}\n",self.identity(index)?,
+            crate::native_migration_compiler::sha256(part.as_bytes())))
+    }
+    /// Each part is a single create-new record. Torn or altered records are
+    /// refused; completed ones are reusable even after process death.
+    pub fn load_chunk(&self,index:usize,ordinal:usize,part:&str)->io::Result<Option<Completion>>{
+        let Some(raw)=read(&self.chunk_path(index,ordinal)?,MAX_DRAFT)?else{return Ok(None);};
+        let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+        let tail=text.strip_prefix(&self.chunk_identity(index,ordinal,part)?).ok_or_else(invalid)?;
+        let (header,code)=tail.split_once('\n').ok_or_else(invalid)?;
+        let v:Vec<_>=header.split('\t').collect();
+        if v.len()!=5||v[0]!=code.len().to_string()||v[1]!=crate::native_migration_compiler::sha256(code.as_bytes())
+            ||code.trim().is_empty()||code.contains('\0'){return Err(invalid());}
+        let n=v[2..].iter().map(|s|s.parse::<u32>()).collect::<Result<Vec<_>,_>>().map_err(|_|invalid())?;
+        if n.iter().any(|x|*x==0)||n[1]>n[2]{return Err(invalid());}
+        Ok(Some(Completion{text:code.to_owned(),prompt_tokens:n[0],generated_tokens:n[1],output_budget:n[2]}))
+    }
+    pub fn save_chunk(&self,index:usize,ordinal:usize,part:&str,result:&Completion)->io::Result<()>{
+        if !self.retryable_intent(index)?||!self.chunk_started(index)?||
+            result.text.trim().is_empty()||result.text.contains('\0')||result.text.len()>65536||
+            result.prompt_tokens==0||result.generated_tokens==0||result.generated_tokens>result.output_budget{return Err(invalid());}
+        let raw=format!("{}{}\t{}\t{}\t{}\t{}\n{}",self.chunk_identity(index,ordinal,part)?,
+            result.text.len(),crate::native_migration_compiler::sha256(result.text.as_bytes()),
+            result.prompt_tokens,result.generated_tokens,result.output_budget,result.text);
+        write_new(&self.chunk_path(index,ordinal)?,raw.as_bytes())?;
+        if self.load_chunk(index,ordinal,part)?.map(|c|c.text).as_deref()!=Some(result.text.as_str()){return Err(invalid());}
+        Ok(())
+    }
     /// Persist intent before inference. An interrupted task is not
     /// automatically retried or mistaken for a verified draft.
     pub fn begin(&self,index:usize)->io::Result<()>{

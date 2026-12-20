@@ -7,7 +7,7 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
     native_migration_compiler::{Receipt,State,Error as CompilerError}};
 use std::io;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Phase { Generating, Drafted, Compiling, Repairing, RepairDrafted, MetadataReady, Held, Failed, DuplicateRepair }
+pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, Compiling, Repairing, RepairDrafted, MetadataReady, Held, Failed, DuplicateRepair }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub index:usize,pub total:usize,pub path:String,pub phase:Phase }
 #[derive(Default,Clone,Debug,PartialEq,Eq)]
@@ -29,6 +29,45 @@ pub trait Compiler {
 }
 fn model_fatal(e:ModelError)->bool{
     matches!(e,ModelError::Unavailable|ModelError::WrongModel|ModelError::Cancelled|ModelError::InvalidConfig)
+}
+fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,stop:&impl Fn()->bool,
+    emit:&mut impl FnMut(Phase))->Result<Option<Completion>,Error>{
+    if !store.chunk_started(index)?{
+        match model.translate(source){
+            Ok(c)=>return Ok(Some(c)),
+            Err(ModelError::ContextFull|ModelError::Truncated)=>(),
+            Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
+            Err(_)=>return Ok(None),
+        }
+    }
+    let Some(parts)=crate::native_migration_parts::function_parts(source)else{return Ok(None);};
+    store.ensure_chunk_plan(index,source)?;
+    emit(Phase::Chunking);
+    let mut result=Completion{text:String::new(),prompt_tokens:0,generated_tokens:0,output_budget:0};
+    for (ordinal,range) in parts.into_iter().enumerate(){
+        if stop(){return Ok(None);}
+        let part=&source[range];
+        let c=match store.load_chunk(index,ordinal,part)?{
+            Some(c)=>c,
+            None=>{
+                let c=match model.translate(part){
+                    Ok(c)=>c,
+                    Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
+                    Err(_)=>return Ok(None),
+                };
+                store.save_chunk(index,ordinal,part,&c)?;
+                emit(Phase::ChunkSaved);c
+            },
+        };
+        // Existing Guardian metadata harness accepts at most 64 KiB.
+        // Do not emit a partial module just because an earlier part fitted.
+        if result.text.len().saturating_add(c.text.len()).saturating_add(1)>65536{return Ok(None);}
+        result.text.push_str(&c.text);result.text.push('\n');
+        result.prompt_tokens=result.prompt_tokens.checked_add(c.prompt_tokens).ok_or(Error::InvalidConfig)?;
+        result.generated_tokens=result.generated_tokens.checked_add(c.generated_tokens).ok_or(Error::InvalidConfig)?;
+        result.output_budget=result.output_budget.checked_add(c.output_budget).ok_or(Error::InvalidConfig)?;
+    }
+    Ok(Some(result))
 }
 /// Each eligible file advances immediately through its own stages. Reuse
 /// exact receipts; do not recompile a retained successful candidate.
@@ -63,10 +102,14 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
                 if stop(){report.stopped=true;break;}
                 if !resume{store.begin(i)?;}
                 event(Phase::Generating);
-                match model.translate(&code){
-                    Ok(result)=>{store.finish(i,&result)?;report.drafted+=1;event(Phase::Drafted);},
-                    Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
-                    Err(_)=>{report.held+=1;event(Phase::Held);continue;},
+                match translate_source(store,i,&code,model,&stop,&mut event){
+                    Ok(Some(result))=>{store.finish(i,&result)?;report.drafted+=1;event(Phase::Drafted);},
+                    Ok(None) if stop()=>{report.stopped=true;break;},
+                    Ok(None)=>{report.held+=1;event(Phase::Held);continue;},
+                    // A torn part is confined to this file, not a reason to
+                    // lose all other work. Real I/O failure remains fatal.
+                    Err(Error::Storage(e)) if e.kind()==io::ErrorKind::InvalidData=>{report.held+=1;event(Phase::Held);continue;},
+                    Err(e)=>return Err(e),
                 }
                 original=Some(code);
             }
@@ -255,6 +298,31 @@ mod tests{
         let next=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
         assert!(next.complete());assert_eq!((model.calls.get(),compiler.calls),(2,2));
         assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { false }");
+    }
+    #[test]
+    fn context_overflow_splits_and_resumes_completed_part(){
+        struct Parts{calls:Cell<usize>}
+        impl Model for Parts{
+            fn translate(&self,s:&str)->Result<Completion,ModelError>{
+                self.calls.set(self.calls.get()+1);
+                if s.contains("def a")&&s.contains("def b"){return Err(ModelError::ContextFull);}
+                Ok(completion(if s.contains("def a"){"fn a()->i32 { 1 }"}else{"fn b()->i32 { 1 }"}))
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("unexpected repair")}
+        }
+        let p=Temp::new();let rev="c".repeat(40);
+        let store=Store::open(&p.0,&rev,&sources()).unwrap();
+        let model=Parts{calls:Cell::new(0)};let mut compiler=checker();
+        let read=|_:&Source|Ok("def a():\n    return 1\ndef b():\n    return 1\n".to_owned());
+        let stop=Cell::new(false);
+        let r=run_repeated(&store,&model,&mut compiler,1,read,||stop.get(),
+            |e|if e.phase==Phase::ChunkSaved{stop.set(true)},|_,_|{}).unwrap();
+        assert!(r.stopped);assert_eq!(model.calls.get(),2);assert_eq!(compiler.calls,0);
+        drop(store);
+        let store=Store::open(&p.0,&rev,&sources()).unwrap();
+        let r=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
+        assert!(r.complete());assert_eq!(model.calls.get(),3);assert_eq!(compiler.calls,1);
+        assert_eq!(store.verified_draft(0).unwrap(),"fn a()->i32 { 1 }\nfn b()->i32 { 1 }\n");
     }
     #[test]
     fn continuous_repair_uses_latest_failure_and_converges_without_regenerating_original(){
