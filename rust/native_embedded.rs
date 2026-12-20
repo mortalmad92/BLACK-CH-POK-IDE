@@ -76,7 +76,7 @@ struct Api{
 }
 impl Api{
     fn bind(l:&loader::Library)->Result<Self,Error>{
-        // All casts are confined to the stable adapter's named V1 exports;
+        // All casts are confined to the stable adapter's named V2 exports;
         // no llama by-value ABI structures cross the Rust boundary.
         macro_rules! sym{($n:literal,$t:ty)=>{unsafe{std::mem::transmute::<*mut c_void,$t>(l.symbol(concat!($n,"\0").as_bytes())?)}}}
         let version=sym!("bc_engine_abi",unsafe extern "C" fn()->u32);
@@ -184,7 +184,8 @@ impl Engine{
     }
     pub fn generate(&self,ids:&[u32],max:u32,stop:&AtomicBool,mut emit:impl FnMut(&str))->Result<Completion,Error>{
         checked(stop)?;
-        let s=self.session.try_borrow_mut().map_err(|_|Error::Unavailable)?;
+        let mut guard=self.session.try_borrow_mut().map_err(|_|Error::Unavailable)?;
+        let s=&mut *guard;
         let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
         if used==0||max==0||used.checked_add(max).is_none_or(|n|n>s.window){return Err(Error::ContextFull);}
         let ids=ids.iter().map(|n|i32::try_from(*n).map_err(|_|Error::InvalidResponse)).collect::<Result<Vec<_>,_>>()?;
