@@ -161,10 +161,25 @@ pub fn exact_changes(base: &[u8], old: &str, new: &str, replace_all: bool) -> Ed
     }
     let mut ring = vec![0usize; n];
     let mut cursor = if base.starts_with(BOM) { BOM.len() } else { 0 };
-    let mut index = 0usize;
+    let mut slot = 0usize;
     matched = 0;
     let mut spans = Vec::new();
     while cursor < base.len() {
+        // When no prefix is pending, skip bytes that cannot start a match.
+        // CR and LF are equivalent starts only for a canonical newline.
+        // A non-newline UTF-8 needle starts on a non-continuation byte.
+        if matched == 0 {
+            let first = needle[0];
+            let next = if first == b'\n' {
+                base[cursor..].iter().position(|&b| b == b'\r' || b == b'\n')
+            } else {
+                base[cursor..].iter().position(|&b| b == first)
+            };
+            match next {
+                Some(offset) => cursor += offset,
+                None => break,
+            }
+        }
         let start = cursor;
         let b = match base[cursor] {
             b'\r' => {
@@ -176,8 +191,11 @@ pub fn exact_changes(base: &[u8], old: &str, new: &str, replace_all: bool) -> Ed
                 b
             }
         };
-        ring[index % n] = start;
-        index += 1;
+        ring[slot] = start;
+        slot += 1;
+        if slot == n {
+            slot = 0;
+        }
         while matched > 0 && b != needle[matched] {
             matched = prefix[matched - 1];
         }
@@ -185,7 +203,9 @@ pub fn exact_changes(base: &[u8], old: &str, new: &str, replace_all: bool) -> Ed
             matched += 1;
         }
         if matched == n {
-            spans.push((ring[(index - n) % n], cursor));
+            // A full match consumed the last n canonical bytes, so the
+            // next ring slot holds the first source offset of this match.
+            spans.push((ring[slot], cursor));
             if spans.len() > 256 || (spans.len() > 1 && !replace_all) {
                 return Err("Ambiguous or excessive matches; narrow the fragment");
             }
@@ -271,6 +291,21 @@ mod tests {
         assert!(exact_changes(b"a\r\nb", "\n\n", "x", false).is_err());
         assert!(exact_changes(b"aaaaa", "aa", "x", false).is_err());
         assert!(exact_changes(&vec![b'x'; 257], "x", "y", true).is_err());
+    }
+
+    #[test]
+    fn exact_prefix_skip_and_ring_wrap() {
+        let base = b"zzzzabababac\r\nskip\rababac\n";
+        let changes = exact_changes(base, "ababac\n", "X", true).unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(apply_changes(base, &changes).unwrap(), b"zzzzabXskip\rX");
+        let base = b"skip\r\nmiss\r\n\r\nend";
+        let changes = exact_changes(base, "\n\n", "X", false).unwrap();
+        assert_eq!(apply_changes(base, &changes).unwrap(), b"skip\r\nmissXend");
+        let base = "їїskipї\r\n".as_bytes();
+        let changes = exact_changes(base, "ї\n", "Y", false).unwrap();
+        assert_eq!(apply_changes(base, &changes).unwrap(), "їїskipY".as_bytes());
+        assert!(exact_changes(b"zzzz", "ab", "x", false).is_err());
     }
 
     #[test]
