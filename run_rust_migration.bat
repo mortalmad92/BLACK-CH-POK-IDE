@@ -3,6 +3,7 @@ setlocal enableextensions disabledelayedexpansion
 cd /d "%~dp0" || exit /b 1
 set "PY=%~dp0.venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=python.exe"
+if /i "%~1"=="--native" goto :native
 if /i "%~1"=="--pyo3" goto :pyo3
 :ctypes
 set "FORMULAS="
@@ -41,4 +42,14 @@ exit /b %ERRORLEVEL%
 "%PY%" -X utf8 -c "import runpy; raise SystemExit(runpy.run_path('tests/test_point_edit.py')['launch_windows_pyo3_session'](overnight=True))"
 if not "%ERRORLEVEL%"=="3" exit /b %ERRORLEVEL%
 call "%~f0" --overnight
+exit /b %ERRORLEVEL%
+
+:native
+rem Explicit native launcher. Legacy entry points stay intact for reference.
+if not "%~2"=="" exit /b 2
+cargo build --release --locked --offline --bin blackchpok-migration
+if errorlevel 1 exit /b 1
+cargo build --release --locked --manifest-path rust\native_menu\Cargo.toml
+if errorlevel 1 exit /b 1
+call "%~dp0run_native_ide.bat"
 exit /b %ERRORLEVEL%

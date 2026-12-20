@@ -176,6 +176,54 @@ impl Store{
         let data=read(&evidence,65536)?.ok_or_else(invalid)?;
         crate::native_migration_compiler::Receipt::decode(data.strip_prefix(prefix.as_bytes()).ok_or_else(invalid)?,text,image).map_err(|_|invalid())
     }
+    /// Return only verified metadata-compiled bytes with the exact compiler
+    /// receipt. Never export a draft just because it exists.
+    pub fn compiled_candidate(&self,index:usize,image:&str)
+        ->io::Result<Option<(String,crate::native_migration_compiler::Receipt,Option<u64>)>>{
+        use crate::native_migration_compiler::{Receipt,State};
+        if self.status(index)?!=Status::VerifiedDraft{return Ok(None);}
+        let Some(original)=self.compile_receipt(index,image)? else{return Ok(None);};
+        if original.state==State::Compiled{return Ok(Some((self.verified_draft(index)?,original,None)));}
+        let Some(attempt)=self.compiled_repair(index,image)? else{return Ok(None);};
+        let receipt=self.repair_receipt(index,image,attempt)?;
+        let (_,draft,_)=self.repair_paths(index,image,attempt)?;
+        let text=String::from_utf8(read(&draft,MAX_DRAFT)?.ok_or_else(invalid)?).map_err(|_|invalid())?;
+        Receipt::decode(receipt.encode().as_bytes(),&text,image).map_err(|_|invalid())?;
+        Ok(Some((text,receipt,Some(attempt))))
+    }
+    /// Write an inert local handoff into a NEW directory within this private
+    /// pinned-revision store. Manifest written last; incomplete exports remain
+    /// inspectable but must not be consumed. No network or Git mutation.
+    pub fn export_compiled(&self,image:&str,name:&str)->io::Result<(PathBuf,usize)>{
+        if name.is_empty()||name.len()>64||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){
+            return Err(invalid());
+        }
+        let id=image.strip_prefix("sha256:").ok_or_else(invalid)?;
+        if id.len()!=64||!id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err(invalid());}
+        let path=self.root.join(format!("handoff-{name}"));
+        let mut builder=fs::DirBuilder::new();
+        #[cfg(unix)]{use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+        builder.create(&path)?;
+        sync_directory(&self.root)?;
+        let inventory=read(&self.root.join("inventory.tsv"),MAX_MANIFEST)?.ok_or_else(invalid)?;
+        write_new(&path.join("inventory.tsv"),&inventory)?;
+        let mut manifest=format!("BC-LOCAL-HANDOFF-1\n{image}\n");
+        let mut count=0;
+        for (index,s) in self.sources.iter().enumerate(){
+            if let Some((code,receipt,attempt))=self.compiled_candidate(index,image)?{
+                let filename=format!("{index:06}-{}.rs.txt",s.blob);
+                write_new(&path.join(&filename),code.as_bytes())?;
+                write_new(&path.join(format!("{filename}.receipt")),receipt.encode().as_bytes())?;
+                manifest.push_str(&format!("{index}\t{}\t{}\t{}\t{}\t{}\n",s.blob,s.path,
+                    receipt.sha256,attempt.unwrap_or(0),filename));
+                if manifest.len()>MAX_MANIFEST{return Err(invalid());}
+                count+=1;
+            }
+        }
+        manifest.push_str(&format!("COMPLETE\t{count}\taccepted=0\n"));
+        write_new(&path.join("handoff.tsv"),manifest.as_bytes())?;
+        Ok((path,count))
+    }
     /// Look only at actually persisted repair receipts for this source and
     /// image. No iteration over a potentially enormous attempt number.
     pub fn compiled_repair(&self,index:usize,image:&str)->io::Result<Option<u64>>{
@@ -253,6 +301,18 @@ impl Store{
         if self.repair_status(index,image,attempt)?!=Status::VerifiedDraft{return Err(invalid());}
         Ok(())
     }
+    /// An exact intent without output is safe to retry only for pure local
+    /// inference. Never remove intent or overwrite partial/unverified bytes.
+    pub fn retryable_intent(&self,index:usize)->io::Result<bool>{
+        let (intent,draft,evidence)=self.paths(index)?;
+        Ok(read(&intent,32768)?.as_deref()==Some(self.identity(index)?.as_bytes())
+            && !plain_file(&draft)? && !plain_file(&evidence)?)
+    }
+    pub fn retryable_repair_intent(&self,index:usize,image:&str,attempt:u64)->io::Result<bool>{
+        let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
+        Ok(read(&intent,65536)?.as_deref()==Some(self.repair_identity(index,image,attempt)?.as_bytes())
+            && !plain_file(&draft)? && !plain_file(&evidence)?)
+    }
     /// Persist intent before inference. An interrupted task is not
     /// automatically retried or mistaken for a verified draft.
     pub fn begin(&self,index:usize)->io::Result<()>{
@@ -304,6 +364,9 @@ mod tests{
         assert_eq!(s.status(0).unwrap(),Status::VerifiedDraft);
         assert_eq!(s.status(1).unwrap(),Status::ReviewRequired);
         assert!(s.begin(0).is_err());assert!(s.begin(1).is_err());
+        assert!(!s.retryable_intent(0).unwrap());assert!(s.retryable_intent(1).unwrap());
+        let (_,partial,_)=s.paths(1).unwrap();fs::write(partial,b"partial").unwrap();
+        assert!(!s.retryable_intent(1).unwrap());
         let (_,draft,_)=s.paths(0).unwrap();fs::write(draft,b"changed").unwrap();
         assert_eq!(s.status(0).unwrap(),Status::ReviewRequired);
     }
@@ -327,6 +390,14 @@ mod tests{
         assert_eq!(s.repair_status(0,&image,1).unwrap(),Status::VerifiedDraft);
         assert_eq!(s.repair_receipt(0,&image,1).unwrap(),checked);
         assert_eq!(s.compiled_repair(0,&image).unwrap(),Some(1));
+        let (code,receipt,attempt)=s.compiled_candidate(0,&image).unwrap().unwrap();
+        assert_eq!((code.as_str(),receipt,attempt),(fixed,checked.clone(),Some(1)));
+        let (out,n)=s.export_compiled(&image,"test").unwrap();
+        assert_eq!(n,1);
+        assert!(fs::read_to_string(out.join("handoff.tsv")).unwrap().ends_with("COMPLETE\t1\taccepted=0\n"));
+        assert_eq!(fs::read_to_string(out.join(format!("000000-{}.rs.txt","a".repeat(40)))).unwrap(),fixed);
+        assert!(s.export_compiled(&image,"test").is_err());
+        assert!(s.export_compiled(&image,"../bad").is_err());
         assert_eq!(s.verified_draft(0).unwrap(),original);
         assert!(s.begin_repair(0,&image,1).is_err());
         assert_eq!(s.repair_status(0,&image,2).unwrap(),Status::Pending);

@@ -10,6 +10,10 @@ These instructions apply to every human or AI contributor, regardless of provide
 
 The machine-readable operational record is `docs/project_state.json`; `docs/PROJECT_STATUS.md` is its generated view. The roadmap remains the requirements authority. Do not maintain a competing status in provider-specific memory files. [Coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) is a fallback pointer when a checkout or status link is stale; verify its referenced branch and revision too.
 
+### Current owner priority — autonomous local migration — 2026-12-20
+
+Preserve all existing Adaptive AI Engine AAI-01–22 work, the native UI, community/support decisions and rolling MAIN publication. Resume those feature priorities after the native Migration Supervisor is ready for unattended local overnight work. See [NATIVE_MIGRATION_OVERNIGHT.md](docs/NATIVE_MIGRATION_OVERNIGHT.md) for the ordered remaining acceptance work and exact checkpoint. Local model priority, immutable drafts, Guardian, behavioral parity and private-data boundaries remain mandatory. Handoff locally with verified receipts; do not publish raw generated drafts or private data automatically. No fabricated migration credit or premature overnight acceptance.
+
 ### Rolling publication transport repair — 2026-12-20
 
 PR #51 is historical and merged; draft PR #59 is only a review/validation carrier, never a whole-STABLE merge request. If the branch merge ref conflicts, the existing Project handoff consistency workflow also accepts an exact STABLE push checkpoint: immutable candidate on current main, same preimage/ancestry and full three-platform component checks, Rust differential/build/adapter checks when the isolated diff includes Rust. The live verifier binds the same recipe, workflow, exact job steps and unchanged refs before publication. No gate, physical acceptance, release authorization or branch merge is waived. Prior stale recipes remain in Git history; do not mark them accepted retroactively.

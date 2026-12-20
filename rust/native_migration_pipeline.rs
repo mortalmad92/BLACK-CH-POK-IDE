@@ -37,6 +37,11 @@ fn model_fatal(e:ModelError)->bool{
 pub fn run(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
     mut emit:impl FnMut(Event))->Result<Report,Error>{
+    run_mode(store,model,compiler,attempt,&mut source,&stop,&mut emit,false)
+}
+fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
+    mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
+    mut emit:impl FnMut(Event),recover:bool)->Result<Report,Error>{
     if attempt==0{return Err(Error::InvalidConfig);}
     let image=compiler.image().to_owned();
     let mut report=Report{total:store.sources().len(),..Default::default()};
@@ -45,16 +50,18 @@ pub fn run(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u6
         report.visited+=1;
         let mut event=|phase|emit(Event{index:i+1,total:store.sources().len(),path:s.path.clone(),phase});
         let mut original=None;
-        match store.status(i)?{
-            Status::ReviewRequired=>{report.held+=1;event(Phase::Held);continue;},
+        let status=store.status(i)?;
+        let resume=recover&&status==Status::ReviewRequired&&store.retryable_intent(i)?;
+        match status{
+            Status::ReviewRequired if !resume=>{report.held+=1;event(Phase::Held);continue;},
             Status::VerifiedDraft=>(),
-            Status::Pending=>{
+            Status::Pending|Status::ReviewRequired=>{
                 let code=match source(s){
                     Ok(c) if !c.trim().is_empty()&&!c.contains('\0')=>c,
                     _=>{report.held+=1;event(Phase::Held);continue;},
                 };
                 if stop(){report.stopped=true;break;}
-                store.begin(i)?;
+                if !resume{store.begin(i)?;}
                 event(Phase::Generating);
                 match model.translate(&code){
                     Ok(result)=>{store.finish(i,&result)?;report.drafted+=1;event(Phase::Drafted);},
@@ -85,10 +92,12 @@ pub fn run(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u6
         if store.compiled_repair(i,&image)?.is_some(){
             report.metadata_ready+=1;report.repaired+=1;event(Phase::MetadataReady);continue;
         }
-        match store.repair_status(i,&image,attempt)?{
+        let status=store.repair_status(i,&image,attempt)?;
+        let resume=recover&&status==Status::ReviewRequired&&store.retryable_repair_intent(i,&image,attempt)?;
+        match status{
             Status::VerifiedDraft=>{report.failed+=1;event(Phase::Failed);continue;},
-            Status::ReviewRequired=>{report.held+=1;event(Phase::Held);continue;},
-            Status::Pending=>(),
+            Status::ReviewRequired if !resume=>{report.held+=1;event(Phase::Held);continue;},
+            Status::Pending|Status::ReviewRequired=>(),
         }
         let code=match original{
             Some(c)=>c,
@@ -100,7 +109,7 @@ pub fn run(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u6
         if stop(){report.stopped=true;break;}
         let (repair_input,repair_evidence)=store.previous_failed_repair(i,&image,attempt)?
             .unwrap_or((draft,receipt));
-        store.begin_repair(i,&image,attempt)?;
+        if !resume{store.begin_repair(i,&image,attempt)?;}
         event(Phase::Repairing);
         let repaired=match model.repair(&code,&repair_input,&repair_evidence){
             Ok(r)=>r,
@@ -136,7 +145,7 @@ pub fn run_repeated(store:&Store,model:&impl Model,compiler:&mut impl Compiler,m
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
     mut emit:impl FnMut(Event),mut round:impl FnMut(u64,&Report))->Result<Report,Error>{
     loop{
-        let report=run(store,model,compiler,attempt,&mut source,&stop,&mut emit)?;
+        let report=run_mode(store,model,compiler,attempt,&mut source,&stop,&mut emit,true)?;
         round(attempt,&report);
         if report.complete()||report.stopped||report.failed==0||stop(){return Ok(report);}
         attempt=attempt.checked_add(1).ok_or(Error::InvalidConfig)?;
@@ -210,6 +219,20 @@ mod tests{
         store.begin(0).unwrap();
         let report=run(&store,&model,&mut compiler,1,read,||false,|_|{}).unwrap();
         assert_eq!(report.held,1);assert_eq!((model.calls.get(),compiler.calls),(0,0));assert!(!report.complete());
+    }
+    #[test]
+    fn continuous_resumes_exact_inference_intents_but_not_partial_output(){
+        let p=Temp::new();let store=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();
+        store.begin(0).unwrap();
+        let model=Fixture{calls:Cell::new(0),fail:false};let mut compiler=checker();
+        let r=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
+        assert!(r.complete());assert_eq!(model.calls.get(),2);
+        let p=Temp::new();let store=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();
+        store.begin(0).unwrap();store.finish(0,&completion("fn f()->i32 { false }")).unwrap();
+        let failed=compiler.check("fn f()->i32 { false }").unwrap();
+        store.save_compile_receipt(0,&failed).unwrap();store.begin_repair(0,&compiler.image,1).unwrap();
+        let r=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
+        assert!(r.complete());assert_eq!(model.calls.get(),3);
     }
     #[test]
     fn continuous_repair_uses_latest_failure_and_converges_without_regenerating_original(){

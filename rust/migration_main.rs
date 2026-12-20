@@ -394,6 +394,23 @@ fn repair_pass(args:&[std::ffi::OsString])->Result<(),String>{
     Ok(())
 }
 
+fn export_migration(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::native_migration_drafts::Store;
+    if args.len()!=6{return Err("Usage: --migration-export <trusted repository> <full commit SHA> <private profile> <compiler image sha256:...> <new export name>".into());}
+    let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
+    let revision=args[2].to_str().ok_or("Invalid revision")?;
+    if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
+    let profile=std::fs::canonicalize(Path::new(&args[3])).map_err(|_|"Private profile unavailable")?;
+    if profile.starts_with(&root)||root.starts_with(&profile){return Err("Profile and repository must be separate".into());}
+    let commit_ref=format!("{revision}^{{commit}}");
+    if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
+    let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
+    if !profile.join(format!("native-drafts-{revision}")).is_dir(){return Err("Existing native migration run required".into());}
+    let store=Store::open(&profile,revision,&sources).map_err(|e|e.to_string())?;
+    let (path,n)=store.export_compiled(args[4].to_str().ok_or("Invalid compiler image")?,args[5].to_str().ok_or("Invalid export name")?).map_err(|e|e.to_string())?;
+    println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display());
+    Ok(())
+}
 fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
         native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
@@ -704,6 +721,7 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--adaptive-compare"){return adaptive_compare(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-runtime"||a=="--adaptive-cache-probe"){return adaptive_runtime(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"){return public_pass(&args);}
+    if args.first().is_some_and(|a|a=="--migration-export"){return export_migration(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
