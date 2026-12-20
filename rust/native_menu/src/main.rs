@@ -285,17 +285,57 @@ impl eframe::App for App {
     }
 }
 
+// Host-wide across workspace roots, installations and user profiles sharing
+// the OS network namespace. No packets are sent, read or acted upon. The OS
+// releases this reservation on exit, including a crash. No stale PID files.
+fn reserve_desktop(port: u16) -> io::Result<std::net::UdpSocket> {
+    std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port))
+}
+
+const DESKTOP_PORT: u16 = 47831;
+
+fn single_desktop(
+    open: impl FnOnce() -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _reservation = match reserve_desktop(DESKTOP_PORT) {
+        Ok(socket) => socket,
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+            eprintln!("BLACK CH·POK IDE is already running or local UDP port 47831 is busy. / IDE вже запущено або локальний порт UDP 47831 зайнято.");
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    open()
+}
+
+#[test]
+fn desktop_reservation_excludes_competitors_and_releases_on_drop() {
+    let guard = reserve_desktop(0).unwrap();
+    let port = guard.local_addr().unwrap().port();
+    let other = std::thread::spawn(move || reserve_desktop(port)).join().unwrap();
+    assert_eq!(other.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    drop(guard);
+    let _next = reserve_desktop(port).unwrap();
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     if let Some(mode) = args.next() {
         if mode == "--native-workspace" || mode == "--native-workspace-smoke" {
             let root = args.next().ok_or("Expected an explicit workspace directory")?;
             if args.next().is_some() { return Err("Unexpected workspace argument".into()); }
-            return workspace::run(std::path::PathBuf::from(root), mode == "--native-workspace-smoke");
+            let smoke = mode == "--native-workspace-smoke";
+            let launch = || workspace::run(std::path::PathBuf::from(root), smoke);
+            // A skipped smoke run must never produce a successful test exit.
+            if smoke {
+                let _reservation = reserve_desktop(DESKTOP_PORT)?;
+                return launch();
+            }
+            return single_desktop(launch);
         }
     }
     if std::env::args().nth(1).as_deref() == Some("--desktop") {
-        return desktop();
+        return single_desktop(desktop);
     }
     let smoke = std::env::args().nth(1).as_deref() == Some("--smoke-window");
     let mut wire = Vec::new();
