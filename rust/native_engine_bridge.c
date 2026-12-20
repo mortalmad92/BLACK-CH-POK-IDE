@@ -17,7 +17,33 @@
 #define BC __attribute__((visibility("default")))
 #endif
 struct bc_engine { struct llama_model *model; struct llama_context *ctx; const struct llama_vocab *vocab; };
-BC uint32_t bc_engine_abi(void) { return 3; }
+BC uint32_t bc_engine_abi(void) { return 4; }
+/* Probe through the exact approved backend rather than summing OS VRAM.
+   The same adapter owns the following open. A multi-device observation
+   is ambiguous; return zero rather than inventing an aggregate budget. */
+static bool backends_loaded = false;
+static void bc_load_backends(const char *folder) {
+    if (!backends_loaded) {
+        ggml_backend_load_all_from_path(folder);
+        backends_loaded = true;
+    }
+}
+BC uint64_t bc_gpu_free(const char *folder) {
+    if (!folder) return 0;
+    bc_load_backends(folder);
+    size_t found = 0, free_bytes = 0;
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        if (!d) continue;
+        if (ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_GPU) {
+            size_t available = 0, total = 0;
+            ggml_backend_dev_memory(d, &available, &total);
+            ++found;
+            if (available <= total) free_bytes = available;
+        }
+    }
+    return found == 1 ? (uint64_t)free_bytes : 0;
+}
 BC uint32_t bc_capabilities(void) {
     uint32_t caps = 2; /* Q4 option is compiled, not measured kernel support */
 #ifdef BC_ENABLE_CPU_MOE
@@ -40,7 +66,7 @@ BC void *bc_open(const char *folder, const char *model, uint32_t ctx, int32_t la
 #endif
     struct bc_engine *e = calloc(1, sizeof(*e));
     if (!e) return NULL;
-    ggml_backend_load_all_from_path(folder);
+    bc_load_backends(folder);
     llama_backend_init();
     struct llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = layers;

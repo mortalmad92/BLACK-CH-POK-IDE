@@ -39,6 +39,60 @@ impl Options{
             ((o.k==Cache::Q4||o.v==Cache::Q4)&&o.flash!=1){return Err(Error::InvalidConfig);}
         Ok(o)
     }
+    /// Automatic defaults are recalculated for every selected GGUF.
+    /// Explicit numeric/format requests are never silently changed.
+    fn for_model(get:impl Fn(&str)->Option<String>,m:&crate::native_gguf::ModelMetadata,
+        weights:u64,ram:Option<u64>,gpu:Option<u64>,caps:u32)->Result<Self,Error>{
+        use crate::context_policy::{estimate_kv,KvFormat};
+        const GIB:u64=1024*1024*1024;
+        let ceiling=m.context_length.ok_or(Error::InvalidConfig)?.min(131072);
+        if ceiling<512{return Err(Error::InvalidConfig);}
+        let context_auto=get("BLACKCHPOK_NATIVE_CONTEXT").is_none_or(|v|v=="auto");
+        let layers_auto=get("BLACKCHPOK_NATIVE_GPU_LAYERS").is_none_or(|v|v=="auto");
+        let moe_auto=get("BLACKCHPOK_NATIVE_CPU_MOE").is_some_and(|v|v=="auto");
+        let mut o=Self::read(|name|match name{
+            "BLACKCHPOK_NATIVE_CONTEXT" if context_auto=>Some(ceiling.min(32768).to_string()),
+            "BLACKCHPOK_NATIVE_GPU_LAYERS" if layers_auto=>Some("0".into()),
+            "BLACKCHPOK_NATIVE_CPU_MOE" if moe_auto=>Some("0".into()),
+            "BLACKCHPOK_NATIVE_KV_GPU" if layers_auto=>Some("0".into()),
+            _=>get(name),
+        })?;
+        if layers_auto{
+            // Use only a single backend-reported discrete device and a
+            // conservative weight + overhead estimate. Never sum devices.
+            // A partial layer count is not guessed from a uniform average.
+            if gpu.is_some_and(|n|weights.checked_add(2*GIB).is_some_and(|need|need<=n)){o.layers=-1;}
+            // Hybrid expert offload is an explicit auto preference, and only
+            // for actual MoE with an available adapter implementation.
+            // If placement budget is uncertain, leave it for manual review.
+        }
+        if let Some(v)=get("BLACKCHPOK_NATIVE_KV_GPU"){
+            o.kv_gpu=match v.as_str(){"0"=>false,"1"=>true,_=>return Err(Error::InvalidConfig)};
+        }
+        if moe_auto{
+            // All-GPU already fits: offloading experts would be needless.
+            // Without exact per-tensor budget, no automatic hybrid claim.
+            o.cpu_moe=false;
+        }
+        if o.layers==0&&(o.kv_gpu||o.cpu_moe){return Err(Error::InvalidConfig);}
+        if context_auto{
+            let fmt=|c|match c{Cache::F16=>KvFormat::F16,Cache::Q8=>KvFormat::Q8_0,Cache::Q4=>KvFormat::Q4_0};
+            // Known uniform geometry only. Unknown placement uses the full
+            // weight payload as a conservative RAM reservation.
+            let reserve=if o.layers==-1&&!o.cpu_moe&&gpu.is_some_and(|n|weights.checked_add(2*GIB).is_some_and(|need|need<=n)){2*GIB}
+                else{weights.saturating_add(2*GIB)};
+            let budget=if o.kv_gpu{gpu.map(|n|n.saturating_sub(weights.saturating_add(2*GIB)))}
+                else{ram.map(|n|n.saturating_sub(reserve))};
+            if let (Some(shape),Some(budget))=(m.uniform_kv_shape(1),budget){
+                let estimate=estimate_kv(shape,fmt(o.k),fmt(o.v),o.context,budget).ok_or(Error::InvalidConfig)?;
+                let limit=estimate.max_context_by_payload.min(o.context);
+                if limit<512{return Err(Error::ContextFull);}
+                o.context=limit/512*512;
+            }
+        }
+        o.validate(m,caps)?;
+        Ok(o)
+    }
     fn validate(self,m:&crate::native_gguf::ModelMetadata,caps:u32)->Result<(),Error>{
         if m.context_length.is_none_or(|n|self.context>n)||m.split_count.is_some_and(|n|n>1)||
             (self.cpu_moe&&(!m.experts.is_some_and(|n|n>1)||caps&1==0))||
@@ -105,6 +159,7 @@ type Abort=unsafe extern "C" fn(*mut c_void)->bool;
 struct Api{
     open:unsafe extern "C" fn(*const c_char,*const c_char,u32,i32,u32,u32,u32,bool,i32,bool,u32)->Handle,
     capabilities:unsafe extern "C" fn()->u32,
+    gpu_free:unsafe extern "C" fn(*const c_char)->u64,
     close:unsafe extern "C" fn(Handle),
     context:unsafe extern "C" fn(Handle)->u32,
     template:unsafe extern "C" fn(Handle,*const *const c_char,*const *const c_char,usize,*mut c_char,i32)->i32,
@@ -121,14 +176,15 @@ struct Api{
 }
 impl Api{
     fn bind(l:&loader::Library)->Result<Self,Error>{
-        // All casts are confined to the stable adapter's named V3 exports;
+        // All casts are confined to the stable adapter's named V4 exports;
         // no llama by-value ABI structures cross the Rust boundary.
         macro_rules! sym{($n:literal,$t:ty)=>{unsafe{std::mem::transmute::<*mut c_void,$t>(l.symbol(concat!($n,"\0").as_bytes())?)}}}
         let version=sym!("bc_engine_abi",unsafe extern "C" fn()->u32);
-        if unsafe{version()}!=3{return Err(Error::InvalidConfig);}
+        if unsafe{version()}!=4{return Err(Error::InvalidConfig);}
         Ok(Self{
             open:sym!("bc_open",unsafe extern "C" fn(*const c_char,*const c_char,u32,i32,u32,u32,u32,bool,i32,bool,u32)->Handle),
             capabilities:sym!("bc_capabilities",unsafe extern "C" fn()->u32),
+            gpu_free:sym!("bc_gpu_free",unsafe extern "C" fn(*const c_char)->u64),
             close:sym!("bc_close",unsafe extern "C" fn(Handle)),
             context:sym!("bc_context",unsafe extern "C" fn(Handle)->u32),
             template:sym!("bc_template",unsafe extern "C" fn(Handle,*const *const c_char,*const *const c_char,usize,*mut c_char,i32)->i32),
@@ -179,9 +235,14 @@ impl Engine{
         let model=exact_file(model)?;
         if !model.extension().is_some_and(|s|s.eq_ignore_ascii_case("gguf")){return Err(Error::InvalidConfig);}
         let report=crate::native_gguf::inspect_layout(&model).map_err(|_|Error::InvalidConfig)?;
-        let options=Options::read(|name|std::env::var(name).ok())?;
-        // Check metadata before loading any native code.
-        options.validate(&report.metadata,3)?;
+        let get=|name:&str|std::env::var(name).ok();
+        if report.metadata.context_length.is_none()||report.metadata.split_count.is_some_and(|n|n>1){return Err(Error::InvalidConfig);}
+        // Validate explicitly selected options before native initialization.
+        // The real profile is computed below from the approved backend.
+        let _=Options::for_model(&get,&report.metadata,report.tensor_data_bytes,None,None,3)
+            .or_else(|e|if get("BLACKCHPOK_NATIVE_GPU_LAYERS").is_none_or(|v|v=="auto"){
+                Options::for_model(|name|if name=="BLACKCHPOK_NATIVE_GPU_LAYERS"{Some("-1".into())}else{get(name)},&report.metadata,report.tensor_data_bytes,None,None,3)
+            }else{Err(e)})?;
         let folder=bridge.parent().ok_or(Error::InvalidConfig)?;
         let lease=WriterLease::acquire_named(folder,"native-inference.writer").map_err(|_|Error::InvalidConfig)?;
         let before=stamp(&model)?;
@@ -190,7 +251,11 @@ impl Engine{
         let lib=loader::Library::open(&bridge)?;
         let api=Api::bind(&lib)?;
         let caps=unsafe{(api.capabilities)()};
-        options.validate(&report.metadata,caps)?;
+        let observed=unsafe{(api.gpu_free)(folder_c.as_ptr())};
+        let gpu=(observed>0).then_some(observed);
+        let ram=crate::native_resources::HostMemory::detect().available_bytes;
+        let options=Options::for_model(get,&report.metadata,report.tensor_data_bytes,ram,gpu,caps)?;
+        eprintln!("NATIVE_MODEL_BUDGET\tarchitecture={}\texperts={:?}\thost_available={ram:?}\tbackend_gpu_free={gpu:?}\testimate_only=1",report.metadata.architecture,report.metadata.experts);
         let (iq2,iq3)=iq_counts(&report.storage_type_counts);
         eprintln!("NATIVE_PROFILE_REQUEST\tcontext={}\tlayers={}\tk={:?}\tv={:?}\tmapping={:?}\tkv_gpu={}\tflash={}\tcpu_moe={}\tthreads={}\tiq2_tensors={iq2}\tiq3_tensors={iq3}\tweight_payload_bytes={}\tadapter_caps={caps}",
             options.context,options.layers,options.k,options.v,options.mapping,options.kv_gpu,options.flash,options.cpu_moe,options.threads,report.tensor_data_bytes);
@@ -337,4 +402,27 @@ fn direct_profile_defaults_and_explicit_low_memory_options(){
     assert!(Options::read(|k|(k=="BLACKCHPOK_NATIVE_MAPPING").then(||"unknown".into())).is_err());
     assert!(Options::read(|k|(k=="BLACKCHPOK_NATIVE_KV_GPU").then(||"yes".into())).is_err());
     assert_eq!(iq_counts(&[(16,2),(17,3),(22,1),(18,4),(21,2),(12,100)].into_iter().collect()),(6,6));
+}
+
+#[test]
+fn automatic_profile_is_model_and_memory_specific(){
+    use crate::native_gguf::ModelMetadata;
+    let mut m=ModelMetadata{file_bytes:1000,version:3,tensor_count:1,metadata_count:1,architecture:"qwen2".into(),
+        file_type:None,alignment:32,layers:Some(48),context_length:Some(8192),embedding_length:Some(5120),heads:Some(40),kv_heads:Some(8),
+        key_length:None,value_length:None,experts:None,experts_used:None,split_count:None,complex_geometry:false};
+    let gib=1024*1024*1024u64;
+    let small=Options::for_model(|_|None,&m,4*gib,Some(32*gib),Some(10*gib),3).unwrap();
+    assert_eq!((small.context,small.layers),(8192,-1));
+    let large=Options::for_model(|_|None,&m,20*gib,Some(32*gib),Some(10*gib),3).unwrap();
+    assert_eq!(large.layers,0);
+    let explicit=Options::for_model(|k|(k=="BLACKCHPOK_NATIVE_GPU_LAYERS").then(||"0".into()),&m,4*gib,Some(32*gib),Some(10*gib),3).unwrap();
+    assert_eq!(explicit.layers,0);
+    m.context_length=Some(32768);
+    let constrained=Options::for_model(|_|None,&m,4*gib,Some(7*gib),None,3).unwrap();
+    assert!(constrained.context<32768&&constrained.context>=512);
+    let moe=|k:&str|match k{"BLACKCHPOK_NATIVE_GPU_LAYERS"=>Some("-1".into()),"BLACKCHPOK_NATIVE_CPU_MOE"=>Some("1".into()),_=>None};
+    assert!(Options::for_model(moe,&m,4*gib,None,None,3).is_err());
+    m.experts=Some(8);m.experts_used=Some(2);
+    assert!(Options::for_model(moe,&m,4*gib,None,None,0).is_err());
+    assert!(Options::for_model(moe,&m,4*gib,None,None,1).unwrap().cpu_moe);
 }
