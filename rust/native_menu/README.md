@@ -12,6 +12,16 @@ Owner decision (2026-12-18): the existing BCUI1 desktop is a compatibility rende
 
 Approved new roadmap functionality is implemented directly in the native Rust architecture, with real services and state, persistence where applicable, and end-to-end tests. It may be added alongside migration when prerequisites are satisfied; do not introduce new Python UI/service implementations merely as intermediate ports. Prefer extending the existing shell and shared native services. Keep all existing host functionality available throughout the full migration, including already ported functionality. Do not duplicate new Rust-only features in Python solely for legacy parity. Track new feature completion separately from legacy migration parity. The same Guardian, bilingual, multiplatform and release requirements apply.
 
+## Local chat in the standalone desktop
+
+The source build reserves loopback UDP 47831 while the native desktop is open. A second native desktop exits before creating a window. A port conflict also prevents startup. The guard is scoped to one OS network namespace. Old builds and Python have separate behavior.
+
+Open **Model → Local models · GGUF**. Select a trusted GGUF in the workspace's `models/` directory. Expand the tensor summary to see payload and storage types. KV estimates are independent of runtime settings. A header-only result does not enable loading.
+
+Choose **Load for local chat** to start the existing trusted `userdata/runtime/llama-server` (with .exe on Windows) relative to the source installation. The worker runs offline on authenticated loopback with one slot, 4096 context and GPU offload requested. No downloads. The existing Rust client sends only the submitted text with a fixed system prompt. **Send** submits one independent turn with a 1024-token output budget. Replies appear on completion. No tools, implicit project context, or persistent conversation history. **Stop and unload** cancels generation and retains the draft. Use the model window to unload an idle model. Closing normally also releases the owned child.
+
+The opt-in test `real_chat_buttons` requires BLACKCHPOK_MODEL_TEST_ROOT and BLACKCHPOK_MODEL_TEST_FILE (workspace-relative models/name.gguf). It runs headless egui against real hardware. Use a trusted source checkout and a free model runtime.
+
 ## Standalone native workspace (IDE-06 candidate)
 
 Build once per platform from the repository root and rebuild after source updates with the default Cargo target directory.
@@ -31,7 +41,7 @@ Click a six-dot grip to swap sides or drag it to the desired half of the window.
 
 After building the existing locked native crate, run the executable directly:
 `blackchpok-menu --native-workspace /absolute/path/to/trusted/workspace`.
-No Python, Tk, IPC or model server is started. This is a real manual editor
+Startup requires no Python, Tk or model server. This is a real manual editor
 slice, not the complete IDE. It reuses the emblem, palette, syntax highlighter
 and bilingual controls. It supports bounded directory browsing, UTF-8
 (including BOM) file editing, literal in-buffer search, Ctrl+S, discard
