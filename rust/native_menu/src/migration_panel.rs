@@ -39,7 +39,7 @@ impl Mode{
         (Self::Compile,false)=>"Compile",(Self::Compile,true)=>"Компіляція",
         (Self::Repair,false)=>"Repair attempt",(Self::Repair,true)=>"Виправлення",
         (Self::Pipeline,false)=>"Migration pipeline",(Self::Pipeline,true)=>"Конвеєр міграції",
-        (Self::Continuous,false)=>"Continuous repair",(Self::Continuous,true)=>"Автоматичні повторні проходи",
+        (Self::Continuous,false)=>"Autonomous Migration 24/7",(Self::Continuous,true)=>"Автономне перенесення 24/7",
         (Self::Probe,false)=>"Discovery once",(Self::Probe,true)=>"Перевірити Discovery",
         (Self::Watch,false)=>"Discovery continuous",(Self::Watch,true)=>"Безперервний Discovery",
         (Self::Knowledge,false)=>"Knowledge exercise",(Self::Knowledge,true)=>"Перевірка знань ШІ",
@@ -108,7 +108,7 @@ impl Config{
 struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>}
 #[derive(Default)]
 struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
-    inventory:Option<usize>,review:Option<[usize;12]>,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,retry_wait:Option<u64>,handoff_count:Option<usize>,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         let raw=String::from_utf8_lossy(bytes);
@@ -119,6 +119,22 @@ impl Snapshot{
                 self.knowledge_available=row.split('\t').find_map(|s|s.strip_prefix("available=").and_then(|n|n.parse().ok()));
             }
             if let Some(n)=text.strip_prefix("Eligible Python source files: ").and_then(|v|v.parse().ok()){self.inventory=Some(n);}
+            if let Some(row)=text.strip_prefix("MODULE_IMPORT_SUMMARY\t"){
+                let keys=["tracked=","ambiguous=","unresolved=","self_reference=","partial="];
+                let mut parts=row.split('\t');let mut counts=[0usize;5];let mut valid=true;
+                for (slot,key) in counts.iter_mut().zip(keys){
+                    if let Some(n)=parts.next().and_then(|v|v.strip_prefix(key)).and_then(|v|v.parse().ok()){*slot=n;}
+                    else{valid=false;break;}
+                }
+                if valid&&parts.next()==Some("accepted=0")&&parts.next().is_none(){self.imports=Some(counts);}
+            }
+            if let Some(n)=text.strip_prefix("MIGRATION_ROUND_RESUME\tattempt=").and_then(|v|v.parse::<u64>().ok()).filter(|n|*n>0){
+                self.round=Some(n);
+            }
+            if let Some(n)=text.strip_prefix("MIGRATION_RETRY_WAIT\tseconds=").and_then(|v|v.parse::<u64>().ok()).filter(|n|*n>0){
+                self.retry_wait=Some(n);
+            }
+            if text=="MIGRATION_HANDOFF_DEFERRED\tstorage_reserve"{self.handoff_deferred=true;}
             if let Some(row)=text.strip_prefix("MODULE_REVIEW_SUMMARY\t"){
                 let keys=["sources=","declarations=","referenced=","needs_route=","ambiguous=","unmapped=","non_product=","partial=","incomplete=","unavailable=","unconfirmed_routes=","stale_routes="];
                 let mut parts=row.split('\t');
@@ -147,9 +163,13 @@ impl Snapshot{
                     }
                 }
             }
+            if let Some(n)=text.strip_prefix("PIPELINE_ROUND\tattempt=").and_then(|v|v.split('\t').next()).and_then(|v|v.parse::<u64>().ok()).filter(|n|*n>0){
+                self.round=Some(n);
+            }
             if text.starts_with("PIPELINE_ROUND\t")||text.starts_with("PIPELINE_SUMMARY\t"){
                 self.metadata_ready=text.split('\t').find_map(|v|v.strip_prefix("metadata_ready=").and_then(|n|n.parse().ok()));
             }
+            if text.starts_with("PIPELINE\tGenerating\t")||text.starts_with("PIPELINE\tCompiling\t")||text.starts_with("PIPELINE\tRepairing\t")||text.starts_with("MIGRATION_STAGE\t"){self.retry_wait=None;}
             if text.starts_with("MIGRATION_STAGE\t"){
                 self.stage_queued=text.split('\t').find_map(|v|v.strip_prefix("queued=").and_then(|n|n.parse().ok()));
                 self.compiler_deferred|=!text.split('\t').any(|v|v=="compiler_error=None");
@@ -186,7 +206,8 @@ impl Snapshot{
             if let Some(row)=text.strip_prefix("MIGRATION_HANDOFF\t"){
                 let mut fields=row.splitn(3,'\t');
                 if let (Some(n),Some("accepted=0"),Some(path))=(fields.next(),fields.next(),fields.next()){
-                    if n.strip_prefix("metadata_compiled=").and_then(|n|n.parse::<usize>().ok()).is_some(){
+                    if let Some(count)=n.strip_prefix("metadata_compiled=").and_then(|n|n.parse::<usize>().ok()){
+                        self.handoff_count=Some(count);self.handoff_deferred=false;
                         self.handoff=Some(path.to_owned());
                     }
                 }
@@ -329,6 +350,8 @@ impl Panel{
                             ui.label(format!("{}: {exact} / {stale} / {unknown}",tr("Exact / stale / unknown routes","Точні / застарілі / невідомі маршрути")));
                         }
                     }
+                    if let Some(n)=s.round{ui.label(format!("{}: {n}",tr("Repair round","Прохід виправлення")));}
+                    if running{if let Some(n)=s.retry_wait{ui.label(format!("{}: {n} s",tr("Last retry backoff","Остання пауза повтору")));}}
                     ui.label(format!("{}: {}",tr("New drafts","Нові чернетки"),s.drafts));
                     if let Some(n)=s.stage_queued{ui.label(format!("{}: {n}",tr("Staged originals","Збережені оригінальні чернетки")));}
                     if let Some(state)=s.memory_pressure.as_deref(){
@@ -368,6 +391,11 @@ impl Panel{
                         ui.add(egui::ProgressBar::new(n as f32/total as f32).text(format!("{}: {n}/{total}",tr("Metadata compiled, not accepted","Метадані скомпільовано, не прийнято"))));
                     }
                 }
+                if let Some(v)=s.imports{
+                    ui.label(format!("{}: {} / {} / {} / {} / {}",tr("Import candidates: tracked / ambiguous / unresolved / self / partial","Імпорти: знайдені / неоднозначні / невідомі / самопосилання / часткові"),v[0],v[1],v[2],v[3],v[4]));
+                }
+                if s.handoff_deferred{ui.label(tr("Handoff deferred: disk reserve","Пакет відкладено: резерв диска"));}
+                if let Some(n)=s.handoff_count{ui.label(format!("{}: {n}",tr("Candidates in latest handoff, not accepted","Кандидати в останньому пакеті, не прийнято")));}
                 if let Some(n)=s.handoff_invalid{ui.label(format!("{}: {n}",tr("Invalid evidence excluded from handoff","Пошкоджені докази виключено з пакета")));}
                 if let Some(path)=&s.handoff{
                     ui.label(tr("Local candidate handoff (review before sharing)","Локальний пакет кандидатів (перевірте перед передаванням)"));
@@ -447,6 +475,15 @@ mod tests{
         assert_eq!((s.parts_saved,s.evidence_held,s.handoff_invalid),(1,1,Some(1)));
         s.line(b"MIGRATION_HANDOFF\tmetadata_compiled=5\taccepted=0\tprivate/path",false,false);
         assert_eq!(s.handoff.as_deref(),Some("private/path"));
+        assert_eq!(s.handoff_count,Some(5));
+        s.line(b"MIGRATION_HANDOFF_DEFERRED\tstorage_reserve",false,false);assert!(s.handoff_deferred);
+        s.line(b"MIGRATION_ROUND_RESUME\tattempt=8",false,false);assert_eq!(s.round,Some(8));
+        s.line(b"MIGRATION_RETRY_WAIT\tseconds=30",false,false);assert_eq!(s.retry_wait,Some(30));
+        s.line(b"PIPELINE\tRepairing\t2/7\tb.py",false,false);assert_eq!(s.retry_wait,None);
+        s.line(b"MODULE_IMPORT_SUMMARY\ttracked=2\tambiguous=3\tunresolved=4\tself_reference=1\tpartial=5\taccepted=0",false,false);
+        assert_eq!(s.imports,Some([2,3,4,1,5]));
+        s.line(b"MODULE_IMPORT_SUMMARY\ttracked=9\tambiguous=0\tunresolved=0\tself_reference=0\tpartial=0\taccepted=1",false,false);
+        assert_eq!(s.imports,Some([2,3,4,1,5]));
         for _ in 0..500{s.line(b"event",false,false);}assert_eq!(s.rows.len(),ROWS);
     }
     #[test]
