@@ -262,7 +262,8 @@
       ],
       "native_reference_paths": [
         "rust/native_queue.rs",
-        "rust/native_agent.rs"
+        "rust/native_agent.rs",
+        "rust/autonomous_policy.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/queue_engine.py",
@@ -1678,6 +1679,45 @@
       "target_symbol": "publish_staged",
       "action": "extend_review",
       "notes": "Preserve no-replace and POSIX hard-link vs Windows move behavior; trusted-directory adapter only."
+    },
+    {
+      "source_path": "blackchpok_ide/autonomous.py",
+      "source_blob": "0d4dff6c4a94dd5bc88b7086b4fea0182095f828",
+      "source_symbol": "autonomous_decision",
+      "start_line": 876,
+      "end_line": 889,
+      "module": "M17",
+      "capability": "agent.step",
+      "target_path": "rust/autonomous_policy.rs",
+      "target_symbol": "decision",
+      "action": "reuse_review",
+      "notes": "Match valid six-byte flags and decision names; retain typed invalid-input checks and separate side effects in callers."
+    },
+    {
+      "source_path": "blackchpok_ide/queue_engine.py",
+      "source_blob": "e13adcfb39921cf14a8dae00ba2e6f23240dcac0",
+      "source_symbol": "TaskQueue.add",
+      "start_line": 674,
+      "end_line": 720,
+      "module": "M07",
+      "capability": "task.enqueue",
+      "target_path": "rust/native_queue.rs",
+      "target_symbol": "enqueue",
+      "action": "extend_review",
+      "notes": "Existing durable enqueue requires typed IDs, chat and workspace; preserve supported metadata and ordering through reviewed adapters. Do not weaken scope, duplicate or dependency checks."
+    },
+    {
+      "source_path": "blackchpok_ide/queue_engine.py",
+      "source_blob": "e13adcfb39921cf14a8dae00ba2e6f23240dcac0",
+      "source_symbol": "TaskQueue.next_pending",
+      "start_line": 1228,
+      "end_line": 1267,
+      "module": "M07",
+      "capability": "task.claim",
+      "target_path": "rust/autonomous_policy.rs",
+      "target_symbol": "next_ready",
+      "action": "extend_review",
+      "notes": "Shared pure user-first selection. Python permits an empty chat filter; Rust intentionally requires a scope. Keep recovery fencing and durable reservation separate; never dispatch from a planning hint."
     }
   ],
   "source_migration_map": {

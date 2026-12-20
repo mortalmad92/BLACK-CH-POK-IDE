@@ -9,7 +9,7 @@ use std::collections::{BTreeMap,BTreeSet};
 pub struct FunctionRoute{
     pub source_path:String,pub source_blob:String,pub source_symbol:String,
     pub start_line:u32,pub end_line:u32,pub module:String,pub capability:String,
-    pub target_path:String,pub target_symbol:String,pub action:String,
+    pub target_path:String,pub target_symbol:String,pub action:String,pub notes:String,
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct SourceRoute{
@@ -100,8 +100,8 @@ impl Plan{
             let route=FunctionRoute{source_path:field(f,"source_path")?.into(),source_blob:field(f,"source_blob")?.into(),
                 source_symbol:field(f,"source_symbol")?.into(),start_line:number(f,"start_line")?,end_line:number(f,"end_line")?,
                 module:field(f,"module")?.into(),capability:field(f,"capability")?.into(),target_path:field(f,"target_path")?.into(),
-                target_symbol:field(f,"target_symbol")?.into(),action:field(f,"action")?.into()};
-            if !oid(&route.source_blob)||!ident(&route.source_symbol)||!ident(&route.target_symbol)
+                target_symbol:field(f,"target_symbol")?.into(),action:field(f,"action")?.into(),notes:field(f,"notes")?.into()};
+            if !oid(&route.source_blob)||!route.source_symbol.split('.').all(ident)||!ident(&route.target_symbol)||route.notes.len()>512
                 ||route.start_line==0||route.end_line<route.start_line||route.end_line>1_048_576
                 ||!matches!(route.action.as_str(),"reuse_review"|"extend_review")
                 ||!hints.get(&route.source_path).is_some_and(|v|v.contains(&route.module))
@@ -204,6 +204,7 @@ pub(crate) fn model_route_hint(source:&str,path:Option<&str>)->String{
         use std::fmt::Write;
         let _=write!(hint,"\nReview reference: {} lines {}-{} -> {}::{} [{}; {}].",
             f.source_symbol,f.start_line,f.end_line,f.target_path,f.target_symbol,f.capability,f.action);
+        let _=write!(hint," {}",f.notes);
     }
     if routes.iter().filter(|f|f.source_blob==blob).count()>8{
         hint.push_str("\nAdditional reviewed references require local review.");
@@ -262,6 +263,24 @@ mod tests{
         assert!(model_route_hint(&(source+"# changed"),None).is_empty());
         let stale=Source{blob:"0".repeat(40),..s};
         assert!(p.has_map_path(&stale.path)&&p.mapped_source(&stale).is_none());
+    }
+    #[test]
+    fn shared_queue_and_scheduler_references_are_scoped_and_not_acceptance(){
+        let p=Plan::parse(PLAN).unwrap();
+        let source=include_str!("../blackchpok_ide/queue_engine.py").replace("\r\n","\n");
+        let s=Source{path:"blackchpok_ide/queue_engine.py".into(),blob:crate::native_public_migration::git_blob(source.as_bytes())};
+        let route=p.route(&s);
+        assert_eq!(route.functions.len(),2);
+        assert_eq!(route.functions[0].source_symbol,"TaskQueue.add");
+        assert_eq!(route.functions[1].target_symbol,"next_ready");
+        assert!(route.functions.iter().all(|f|f.action=="extend_review"));
+        let hint=model_route_hint(&source,Some(&s.path));
+        assert!(hint.contains("TaskQueue.next_pending"));
+        assert!(hint.contains("never dispatch from a planning hint"));
+        let source=include_str!("../blackchpok_ide/autonomous.py").replace("\r\n","\n");
+        let hint=model_route_hint(&source,Some("blackchpok_ide/autonomous.py"));
+        assert!(hint.contains("autonomous_decision lines 876-889 -> rust/autonomous_policy.rs::decision"));
+        assert!(hint.contains("six-byte flags"));
     }
     #[test]
     fn invalid_dependency_or_wrong_capability_owner_refused(){
