@@ -7,6 +7,50 @@ use std::{cell::RefCell,ffi::{c_void,c_char,CString},path::{Path,PathBuf},sync::
 pub const ADDRESS:&str="native://blackchpok";
 const MAX_PROMPT:usize=4*1024*1024;
 const MAX_OUTPUT:usize=1024*1024;
+/// Stable adapter option codes, not GGML enum numbers.
+#[repr(u32)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Cache{F16=0,Q8=1,Q4=2}
+impl Cache{
+    fn parse(s:&str)->Result<Self,Error>{match s{"f16"=>Ok(Self::F16),"q8_0"=>Ok(Self::Q8),"q4_0"=>Ok(Self::Q4),_=>Err(Error::InvalidConfig)}}
+}
+#[repr(u32)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Mapping{Read=0,Mmap=1}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct Options{context:u32,layers:i32,k:Cache,v:Cache,mapping:Mapping,kv_gpu:bool,flash:i32,cpu_moe:bool,threads:u32}
+impl Options{
+    fn read(get:impl Fn(&str)->Option<String>)->Result<Self,Error>{
+        let value=|name:&str,default:&str|get(name).unwrap_or_else(||default.into());
+        let boolean=|name:&str,default:&str|match value(name,default).as_str(){"0"=>Ok(false),"1"=>Ok(true),_=>Err(Error::InvalidConfig)};
+        let o=Self{
+            context:value("BLACKCHPOK_NATIVE_CONTEXT","32768").parse().map_err(|_|Error::InvalidConfig)?,
+            layers:value("BLACKCHPOK_NATIVE_GPU_LAYERS","0").parse().map_err(|_|Error::InvalidConfig)?,
+            k:Cache::parse(&value("BLACKCHPOK_NATIVE_CACHE_K","q8_0"))?,
+            v:Cache::parse(&value("BLACKCHPOK_NATIVE_CACHE_V","q8_0"))?,
+            mapping:match value("BLACKCHPOK_NATIVE_MAPPING","mmap").as_str(){"mmap"=>Mapping::Mmap,"read"=>Mapping::Read,_=>return Err(Error::InvalidConfig)},
+            kv_gpu:boolean("BLACKCHPOK_NATIVE_KV_GPU","0")?,
+            flash:match value("BLACKCHPOK_NATIVE_FLASH","auto").as_str(){"auto"=>-1,"off"=>0,"on"=>1,_=>return Err(Error::InvalidConfig)},
+            cpu_moe:boolean("BLACKCHPOK_NATIVE_CPU_MOE","0")?,
+            threads:value("BLACKCHPOK_NATIVE_THREADS","0").parse().map_err(|_|Error::InvalidConfig)?,
+        };
+        if !(512..=131072).contains(&o.context)||!(-1..=65536).contains(&o.layers)||o.threads>1024||
+            (o.layers==0&&(o.kv_gpu||o.cpu_moe))||(o.v!=Cache::F16&&o.flash==0)||
+            ((o.k==Cache::Q4||o.v==Cache::Q4)&&o.flash!=1){return Err(Error::InvalidConfig);}
+        Ok(o)
+    }
+    fn validate(self,m:&crate::native_gguf::ModelMetadata,caps:u32)->Result<(),Error>{
+        if m.context_length.is_none_or(|n|self.context>n)||m.split_count.is_some_and(|n|n>1)||
+            (self.cpu_moe&&(!m.experts.is_some_and(|n|n>1)||caps&1==0))||
+            ((self.k==Cache::Q4||self.v==Cache::Q4)&&caps&2==0){return Err(Error::InvalidConfig);}
+        Ok(())
+    }
+}
+/// Report file storage types, not a promise of native kernel support.
+fn iq_counts(types:&std::collections::BTreeMap<u32,u64>)->(u64,u64){
+    let sum=|ids:&[u32]|ids.iter().filter_map(|id|types.get(id)).fold(0u64,|a,b|a.saturating_add(*b));
+    (sum(&[16,17,22]),sum(&[18,21]))
+}
 #[cfg(windows)]
 mod loader{
     use super::*;
@@ -59,7 +103,8 @@ mod loader{
 type Handle=*mut c_void;
 type Abort=unsafe extern "C" fn(*mut c_void)->bool;
 struct Api{
-    open:unsafe extern "C" fn(*const c_char,*const c_char,u32,i32)->Handle,
+    open:unsafe extern "C" fn(*const c_char,*const c_char,u32,i32,u32,u32,u32,bool,i32,bool,u32)->Handle,
+    capabilities:unsafe extern "C" fn()->u32,
     close:unsafe extern "C" fn(Handle),
     context:unsafe extern "C" fn(Handle)->u32,
     template:unsafe extern "C" fn(Handle,*const *const c_char,*const *const c_char,usize,*mut c_char,i32)->i32,
@@ -76,13 +121,14 @@ struct Api{
 }
 impl Api{
     fn bind(l:&loader::Library)->Result<Self,Error>{
-        // All casts are confined to the stable adapter's named V2 exports;
+        // All casts are confined to the stable adapter's named V3 exports;
         // no llama by-value ABI structures cross the Rust boundary.
         macro_rules! sym{($n:literal,$t:ty)=>{unsafe{std::mem::transmute::<*mut c_void,$t>(l.symbol(concat!($n,"\0").as_bytes())?)}}}
         let version=sym!("bc_engine_abi",unsafe extern "C" fn()->u32);
-        if unsafe{version()}!=2{return Err(Error::InvalidConfig);}
+        if unsafe{version()}!=3{return Err(Error::InvalidConfig);}
         Ok(Self{
-            open:sym!("bc_open",unsafe extern "C" fn(*const c_char,*const c_char,u32,i32)->Handle),
+            open:sym!("bc_open",unsafe extern "C" fn(*const c_char,*const c_char,u32,i32,u32,u32,u32,bool,i32,bool,u32)->Handle),
+            capabilities:sym!("bc_capabilities",unsafe extern "C" fn()->u32),
             close:sym!("bc_close",unsafe extern "C" fn(Handle)),
             context:sym!("bc_context",unsafe extern "C" fn(Handle)->u32),
             template:sym!("bc_template",unsafe extern "C" fn(Handle,*const *const c_char,*const *const c_char,usize,*mut c_char,i32)->i32),
@@ -133,10 +179,9 @@ impl Engine{
         let model=exact_file(model)?;
         if !model.extension().is_some_and(|s|s.eq_ignore_ascii_case("gguf")){return Err(Error::InvalidConfig);}
         let report=crate::native_gguf::inspect_layout(&model).map_err(|_|Error::InvalidConfig)?;
-        let context=std::env::var("BLACKCHPOK_NATIVE_CONTEXT").unwrap_or_else(|_|"32768".into()).parse::<u32>().map_err(|_|Error::InvalidConfig)?;
-        let layers=std::env::var("BLACKCHPOK_NATIVE_GPU_LAYERS").unwrap_or_else(|_|"0".into()).parse::<i32>().map_err(|_|Error::InvalidConfig)?;
-        if !(512..=131072).contains(&context)||!(-1..=65536).contains(&layers)||
-            !report.metadata.context_length.is_some_and(|n|context<=n){return Err(Error::InvalidConfig);}
+        let options=Options::read(|name|std::env::var(name).ok())?;
+        // Check metadata before loading any native code.
+        options.validate(&report.metadata,3)?;
         let folder=bridge.parent().ok_or(Error::InvalidConfig)?;
         let lease=WriterLease::acquire_named(folder,"native-inference.writer").map_err(|_|Error::InvalidConfig)?;
         let before=stamp(&model)?;
@@ -144,11 +189,17 @@ impl Engine{
         let folder_c=cstr(folder.to_str().ok_or(Error::InvalidConfig)?)?;
         let lib=loader::Library::open(&bridge)?;
         let api=Api::bind(&lib)?;
-        let handle=unsafe{(api.open)(folder_c.as_ptr(),model_c.as_ptr(),context,layers)};
+        let caps=unsafe{(api.capabilities)()};
+        options.validate(&report.metadata,caps)?;
+        let (iq2,iq3)=iq_counts(&report.storage_type_counts);
+        eprintln!("NATIVE_PROFILE_REQUEST\tcontext={}\tlayers={}\tk={:?}\tv={:?}\tmapping={:?}\tkv_gpu={}\tflash={}\tcpu_moe={}\tthreads={}\tiq2_tensors={iq2}\tiq3_tensors={iq3}\tweight_payload_bytes={}\tadapter_caps={caps}",
+            options.context,options.layers,options.k,options.v,options.mapping,options.kv_gpu,options.flash,options.cpu_moe,options.threads,report.tensor_data_bytes);
+        let handle=unsafe{(api.open)(folder_c.as_ptr(),model_c.as_ptr(),options.context,options.layers,
+            options.k as u32,options.v as u32,options.mapping as u32,options.kv_gpu,options.flash,options.cpu_moe,options.threads)};
         if handle.is_null(){return Err(Error::Unavailable);}
         let window=unsafe{(api.context)(handle)};
         let session=Session{api,handle,_library:lib,_lease:lease,window,cached:Vec::new()};
-        if window<512||window>context||stamp(&model)?!=before{return Err(Error::WrongModel);}
+        if window<512||window>options.context||stamp(&model)?!=before{return Err(Error::WrongModel);}
         checked(stop)?;
         Ok(Self{session:RefCell::new(session),timings:RefCell::new(None)})
     }
@@ -268,4 +319,22 @@ fn exact_cache_prefix_never_reuses_final_logits(){
     assert_eq!(common_prefix(&[1,2],&[9,2]),0);
     assert_eq!(common_prefix(&[1],&[1]),0);
     assert_eq!(common_prefix(&[1],&[]),0);
+}
+
+#[test]
+fn direct_profile_defaults_and_explicit_low_memory_options(){
+    let base=Options::read(|_|None).unwrap();
+    assert_eq!((base.k,base.v,base.mapping,base.kv_gpu,base.cpu_moe),(Cache::Q8,Cache::Q8,Mapping::Mmap,false,false));
+    let get=|key:&str|match key{
+        "BLACKCHPOK_NATIVE_GPU_LAYERS"=>Some("-1".into()),
+        "BLACKCHPOK_NATIVE_CACHE_K"|"BLACKCHPOK_NATIVE_CACHE_V"=>Some("q4_0".into()),
+        "BLACKCHPOK_NATIVE_FLASH"=>Some("on".into()),
+        "BLACKCHPOK_NATIVE_CPU_MOE"=>Some("1".into()),
+        _=>None};
+    let o=Options::read(get).unwrap();assert_eq!((o.layers,o.k,o.v,o.flash,o.cpu_moe),(-1,Cache::Q4,Cache::Q4,1,true));
+    assert!(Options::read(|k|(k=="BLACKCHPOK_NATIVE_CACHE_V").then(||"q4_0".into())).is_err());
+    assert!(Options::read(|k|(k=="BLACKCHPOK_NATIVE_CPU_MOE").then(||"1".into())).is_err());
+    assert!(Options::read(|k|(k=="BLACKCHPOK_NATIVE_MAPPING").then(||"unknown".into())).is_err());
+    assert!(Options::read(|k|(k=="BLACKCHPOK_NATIVE_KV_GPU").then(||"yes".into())).is_err());
+    assert_eq!(iq_counts(&[(16,2),(17,3),(22,1),(18,4),(21,2),(12,100)].into_iter().collect()),(6,6));
 }

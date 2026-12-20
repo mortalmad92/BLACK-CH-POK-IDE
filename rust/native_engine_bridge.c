@@ -4,6 +4,9 @@
  * No Python, server, sockets, command execution or external downloads. */
 #include "llama.h"
 #include "ggml-backend.h"
+#ifdef BC_ENABLE_CPU_MOE
+#include "ggml-cpu.h"
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -14,16 +17,45 @@
 #define BC __attribute__((visibility("default")))
 #endif
 struct bc_engine { struct llama_model *model; struct llama_context *ctx; const struct llama_vocab *vocab; };
-BC uint32_t bc_engine_abi(void) { return 2; }
-BC void *bc_open(const char *folder, const char *model, uint32_t ctx, int32_t layers) {
-    if (!folder || !model || ctx < 512 || ctx > 131072 || layers < -1 || layers > 65536) return NULL;
+BC uint32_t bc_engine_abi(void) { return 3; }
+BC uint32_t bc_capabilities(void) {
+    uint32_t caps = 2; /* Q4 option is compiled, not measured kernel support */
+#ifdef BC_ENABLE_CPU_MOE
+    caps |= 1;
+#endif
+    return caps;
+}
+static enum ggml_type bc_cache(uint32_t k) {
+    return k == 0 ? GGML_TYPE_F16 : k == 1 ? GGML_TYPE_Q8_0 : GGML_TYPE_Q4_0;
+}
+BC void *bc_open(const char *folder, const char *model, uint32_t ctx, int32_t layers,
+                 uint32_t k, uint32_t v, uint32_t mapping, bool kv_gpu, int32_t flash,
+                 bool cpu_moe, uint32_t threads) {
+    if (!folder || !model || ctx < 512 || ctx > 131072 || layers < -1 || layers > 65536 ||
+        k > 2 || v > 2 || mapping > 1 || flash < -1 || flash > 1 || threads > 1024 ||
+        (layers == 0 && (kv_gpu || cpu_moe)) || (v != 0 && flash == 0) ||
+        ((k == 2 || v == 2) && flash != 1)) return NULL;
+#ifndef BC_ENABLE_CPU_MOE
+    if (cpu_moe) return NULL;
+#endif
     struct bc_engine *e = calloc(1, sizeof(*e));
     if (!e) return NULL;
     ggml_backend_load_all_from_path(folder);
     llama_backend_init();
     struct llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = layers;
-    mp.load_mode = 1; /* mmap: exact reference ABI */
+    mp.load_mode = mapping ? 1 : 0; /* exact reference ABI: mmap or read */
+#ifdef BC_ENABLE_CPU_MOE
+    /* Fixed expert-only pattern; no caller-controlled regex or pointer.
+       Terminator required by the reviewed llama tensor override API. */
+    struct llama_model_tensor_buft_override overrides[2] = {{0}};
+    if (cpu_moe) {
+        overrides[0].pattern = "\\.ffn_(up|down|gate|gate_up)_(ch|)exps";
+        overrides[0].buft = ggml_backend_cpu_buffer_type();
+        if (!overrides[0].buft) goto fail;
+        mp.tensor_buft_overrides = overrides;
+    }
+#endif
     mp.check_tensors = true;
     e->model = llama_model_load_from_file(model, mp);
     if (!e->model) goto fail;
@@ -32,7 +64,9 @@ BC void *bc_open(const char *folder, const char *model, uint32_t ctx, int32_t la
     struct llama_context_params cp = llama_context_default_params();
     cp.n_ctx = ctx; cp.n_batch = ctx < 1024 ? ctx : 1024;
     cp.n_ubatch = cp.n_batch < 512 ? cp.n_batch : 512; cp.n_seq_max = 1;
-    cp.offload_kqv = false; cp.type_k = GGML_TYPE_Q8_0; cp.type_v = GGML_TYPE_Q8_0;
+    cp.offload_kqv = kv_gpu; cp.type_k = bc_cache(k); cp.type_v = bc_cache(v);
+    cp.flash_attn_type = flash;
+    if (threads) { cp.n_threads = (int32_t)threads; cp.n_threads_batch = (int32_t)threads; }
     cp.embeddings = false;
     e->ctx = llama_init_from_model(e->model, cp);
     if (!e->ctx || !llama_get_memory(e->ctx)) goto fail;
