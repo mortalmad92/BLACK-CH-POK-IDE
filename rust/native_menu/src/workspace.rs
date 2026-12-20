@@ -732,11 +732,21 @@ fn changed_range<'a>(old: &'a str, new: &'a str) -> (usize, Vec<&'a str>, Vec<&'
     (prefix+1, a[prefix..a.len()-suffix].to_vec(), b[prefix..b.len()-suffix].to_vec())
 }
 
+enum ModelReport{
+    Layout(crate::native_gguf::TensorLayout),
+    Header(crate::native_gguf::ModelMetadata),
+}
+impl ModelReport{
+    fn metadata(&self)->&crate::native_gguf::ModelMetadata{
+        match self{Self::Layout(layout)=>&layout.metadata,Self::Header(meta)=>meta}
+    }
+}
+
 struct ModelPanel {
     open:bool,
     files:Vec<PathBuf>,
     limited:bool,
-    selection:Option<(PathBuf,crate::native_gguf::ModelMetadata)>,
+    selection:Option<(PathBuf,ModelReport)>,
     tokens:u32,
     slots:u32,
     budget_mib:u32,
@@ -756,17 +766,21 @@ impl Workspace {
         list.entries.retain(|f|!f.directory && f.path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("gguf")));
         Ok(list)
     }
-    fn inspect_model(&self,path:&Path)->io::Result<crate::native_gguf::ModelMetadata>{
+    fn inspect_model(&self,path:&Path)->io::Result<ModelReport>{
         if path.parent()!=Some(Path::new("models")) || !path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("gguf")){
             return Err(invalid("Invalid model path"));
         }
-        crate::native_gguf::inspect(&self.checked(path)?)
+        let full=self.checked(path)?;
+        match crate::native_gguf::inspect_layout(&full){
+            Ok(layout)=>Ok(ModelReport::Layout(layout)),
+            Err(_)=>crate::native_gguf::inspect(&self.checked(path)?).map(ModelReport::Header),
+        }
     }
 }
 
 enum Reply {
     Models(io::Result<Listing>),
-    Metadata(PathBuf,io::Result<crate::native_gguf::ModelMetadata>),
+    Metadata(PathBuf,io::Result<ModelReport>),
     Export(Option<ExportView>),
     List(PathBuf, Listing),
     Open(Buffer),
@@ -1374,7 +1388,7 @@ impl NativeApp {
                 refresh=ui.add_enabled(!busy,egui::Button::new(tr("Refresh","Оновити"))).clicked();
                 if busy{ui.spinner();}
             });
-            ui.weak(tr("Header inspection only. No model is loaded by this panel.","Лише перевірка заголовка. Панель не завантажує модель."));
+            ui.weak(tr("Header and tensor directory only. No model is loaded by this panel.","Лише заголовок і каталог тензорів. Панель не завантажує модель."));
             if panel.failed{
                 ui.colored_label(ui.visuals().error_fg_color,tr("Cannot read models/ or the selected GGUF header.","Не вдалося прочитати models/ або заголовок GGUF."));
             }else if panel.files.is_empty() && !busy{
@@ -1391,9 +1405,24 @@ impl NativeApp {
                     }
                 });
             });
-            let Some((_,m))=&panel.selection else{return};
+            let Some((_,report))=&panel.selection else{return};
+            let m=report.metadata();
             ui.separator();
             ui.heading(format!("{}   ·   GGUF v{}   ·   {:.2} GiB",m.architecture,m.version,m.file_bytes as f64/1073741824.));
+            match report{
+                ModelReport::Layout(layout)=>{
+                    ui.collapsing(format!("{} · {:.2} MiB",tr("Tensor payload","Дані тензорів"),layout.tensor_data_bytes as f64/1048576.),|ui|{
+                        ui.label(format!("{} · {} B",tr("Data offset","Початок даних"),layout.data_start));
+                        ui.label(format!("{} · {} B",tr("Span including gaps","Обсяг з проміжками"),layout.data_span_bytes));
+                        for (kind,count) in &layout.storage_type_counts{
+                            ui.monospace(format!("GGML #{kind}  ×  {count}"));
+                        }
+                    });
+                }
+                ModelReport::Header(_)=>{
+                    ui.colored_label(ui.visuals().warn_fg_color,tr("Tensor directory unverified. Header only.","Каталог тензорів не підтверджено. Лише заголовок."));
+                }
+            }
             egui::Grid::new("gguf-geometry").striped(true).show(ui,|ui|{
                 for (name,value) in [
                     (tr("Tensors","Тензори"),Some(m.tensor_count)),
@@ -2493,7 +2522,12 @@ mod tests {
         let files=w.model_list().unwrap();
         assert!(!files.entries.is_empty());
         for file in files.entries{
-            let m=w.inspect_model(&file.path).unwrap();
+            let report=w.inspect_model(&file.path).unwrap();
+            let m=report.metadata();
+            if let ModelReport::Layout(layout)=&report{
+                assert_eq!(layout.storage_type_counts.values().sum::<u64>(),m.tensor_count);
+                println!("tensor bytes={}",layout.tensor_data_bytes);
+            }
             use crate::context_policy::{estimate_kv,KvFormat};
             let mib=m.uniform_kv_shape(1).and_then(|s|estimate_kv(s,KvFormat::F16,KvFormat::F16,4096,0))
                 .map(|v|v.payload_bytes/1048576);
