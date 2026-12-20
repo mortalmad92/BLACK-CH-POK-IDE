@@ -172,7 +172,7 @@ The existing workspace worker stages, syncs and rereads the local record. Startu
 
 ## IDE modules and owner development (M29)
 
-Tools > IDE modules opens the public read-only plan in the main workspace.
+The Modules toolbar button or Tools > IDE modules opens the public read-only plan in the main workspace.
 Search IDs, capabilities and source names. Follow dependency links and inspect
 Python mappings. Use Back to editor or Code to return. Ordinary project editing
 and local chat remain available without wallet login.
@@ -186,3 +186,10 @@ This is an application feature gate, not an OS restriction on manual file access
 Keep detached editing, model proposals, save and Guardian checks inaccessible
 until a native session issuer, expiration, revocation and per-operation checks
 are verified. Metadata checks do not grant executable activation rights.
+
+The M29 request path checks the originating native session on dispatch and
+delivery, and rechecks the detached revision and grant before file replacement.
+Studio output bypasses ordinary conversation drafts, cards and history. Only a
+single complete Rust code fence can become a proposal. This does not guarantee
+isolation of model-internal caches. Tests exercise synthetic events and refusal.
+The native client still issues no grants.
