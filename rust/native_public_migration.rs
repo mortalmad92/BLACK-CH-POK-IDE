@@ -239,7 +239,7 @@ impl Work{
                         Receipt::decode(encoded.as_bytes(),source,&image).map_err(|_|invalid())?;
                         write_new(&path,encoded.as_bytes())?;r
                     },
-                    Ok(_)|Err(Error::Policy)=>{out.held+=1;emit(&f.path,State::Blocked);continue;},
+                    Ok(_)|Err(Error::Policy|Error::CandidateIncomplete)=>{out.held+=1;emit(&f.path,State::Blocked);continue;},
                     Err(e)=>return Err(io::Error::other(format!("Public compiler stopped: {e:?}"))),
                 }
             };
@@ -314,7 +314,7 @@ impl Work{
                         if read(&checked,65536)?!=encoded.as_bytes(){return Err(invalid());}
                         r
                     },
-                    Ok(_)|Err(Error::Policy)=>return Ok((State::Blocked,false)),
+                    Ok(_)|Err(Error::Policy|Error::CandidateIncomplete)=>return Ok((State::Blocked,false)),
                     Err(e)=>return Err(io::Error::other(format!("Local repair compiler stopped: {e:?}"))),
                 }
             };

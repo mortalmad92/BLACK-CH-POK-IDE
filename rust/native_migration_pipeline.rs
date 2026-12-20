@@ -7,7 +7,7 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
     native_migration_compiler::{Receipt,State,Error as CompilerError}};
 use std::io;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, Compiling, Repairing, RepairDrafted, MetadataReady, Held, EvidenceHeld, Failed, DuplicateRepair }
+pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub index:usize,pub total:usize,pub path:String,pub phase:Phase }
 #[derive(Default,Clone,Debug,PartialEq,Eq)]
@@ -100,6 +100,7 @@ pub fn stage_originals<C:Compiler+Send>(store:&Store,model:&impl Model,compiler:
                             event_ref(i,if r.state==State::Compiled{Phase::MetadataReady}else{Phase::Failed});
                         },
                         Ok(_)|Err(CompilerError::Policy)=>event_ref(i,Phase::Held),
+                        Err(CompilerError::CandidateIncomplete)=>event_ref(i,Phase::CompilerIncomplete),
                         Err(e)=>return Err(Error::Compiler(e)),
                     }
                     Ok(())
@@ -233,6 +234,7 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
                 match compiler.check(&draft){
                     Ok(r) if r.state!=State::Blocked=>{store.save_compile_receipt(i,&r)?;r},
                     Ok(_)|Err(CompilerError::Policy)=>{report.held+=1;event(Phase::Held);continue;},
+                    Err(CompilerError::CandidateIncomplete)=>{report.held+=1;event(Phase::CompilerIncomplete);continue;},
                     Err(e)=>return Err(Error::Compiler(e)),
                 }
             }
@@ -293,6 +295,7 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
                 else{report.failed+=1;event(Phase::Failed);}
             },
             Ok(_)|Err(CompilerError::Policy)=>{report.held+=1;event(Phase::Held);},
+            Err(CompilerError::CandidateIncomplete)=>{report.held+=1;event(Phase::CompilerIncomplete);},
             Err(e)=>return Err(Error::Compiler(e)),
         }
     }
@@ -384,6 +387,30 @@ mod tests{
         assert_eq!((report.generated,report.queued,compiler.calls,model.calls.get()),(0,2,2,2));
         let r=run_ready_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
         assert!(r.complete());assert_eq!((compiler.calls,model.calls.get()),(4,4));
+    }
+    #[test]
+    fn incomplete_candidate_does_not_block_next_file_or_forge_receipt(){
+        struct Partial{image:String,calls:usize}
+        impl Compiler for Partial{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{
+                self.calls+=1;
+                if self.calls==1{return Err(CompilerError::CandidateIncomplete);}
+                Ok(Receipt{sha256:sha256(source.as_bytes()),image:self.image.clone(),state:State::Compiled,codes:vec![]})
+            }
+        }
+        let p=Temp::new();
+        let src=vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}];
+        let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        for i in 0..2{store.begin(i).unwrap();store.finish(i,&completion("fn f()->i32 { 1 }")).unwrap();}
+        let model=Fixture{calls:Cell::new(0),fail:false};
+        let mut compiler=Partial{image:checker().image,calls:0};
+        let mut events=vec![];
+        let r=run_ready_repeated(&store,&model,&mut compiler,1,read,||false,|e|events.push(e.phase),|_,_|{}).unwrap();
+        assert_eq!((r.held,r.metadata_ready,compiler.calls,model.calls.get()),(1,1,2,0));
+        assert!(events.contains(&Phase::CompilerIncomplete));
+        assert!(store.compile_receipt(0,&compiler.image).unwrap().is_none());
+        assert_eq!(store.compile_receipt(1,&compiler.image).unwrap().unwrap().state,State::Compiled);
     }
     #[test]
     fn saved_backlog_compiles_even_when_first_new_model_request_fails(){

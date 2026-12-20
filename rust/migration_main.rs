@@ -314,7 +314,7 @@ fn compile_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 println!("COMPILING\t{}/{}\t{}",i+1,sources.len(),s.path);
                 match compiler.check(&code,&stop){
                     Ok(r) if r.state!=State::Blocked=>{store.save_compile_receipt(i,&r).map_err(|e|e.to_string())?;r},
-                    Ok(_)|Err(Error::Policy)=>{held+=1;println!("COMPILER_BLOCKED\t{}",s.path);continue;},
+                    Ok(_)|Err(Error::Policy|Error::CandidateIncomplete)=>{held+=1;println!("COMPILER_BLOCKED\t{}",s.path);continue;},
                     Err(e)=>return Err(format!("Compiler stopped: {e:?}; no host fallback")),
                 }
             }
@@ -385,7 +385,7 @@ fn repair_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 checked+=1;if r.state==State::Compiled{compiled+=1;}
                 println!("REPAIR_METADATA\t{}\t{:?}\t{}",s.path,r.state,r.codes.join(","));
             },
-            Ok(_)|Err(Error::Policy)=>{held+=1;println!("REPAIR_BLOCKED\t{}",s.path);},
+            Ok(_)|Err(Error::Policy|Error::CandidateIncomplete)=>{held+=1;println!("REPAIR_BLOCKED\t{}",s.path);},
             Err(e)=>return Err(format!("Repair compiler stopped: {e:?}")),
         }
     }
@@ -839,7 +839,7 @@ fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
         let Some(probe)=test::probe_source(path,blob,code)else{return Ok(false);};
         let checked=match checker.check(&probe){
             Ok(r)=>r,
-            Err(CompilerError::Policy)=>return Ok(false),
+            Err(CompilerError::Policy|CompilerError::CandidateIncomplete)=>return Ok(false),
             Err(e)=>return Err(std::io::Error::other(format!("Behavior screen compiler stopped: {e:?}"))),
         };
         Receipt::decode(checked.encode().as_bytes(),&probe,checker.image()).map_err(|_|std::io::Error::other("Invalid behavior screen evidence"))?;

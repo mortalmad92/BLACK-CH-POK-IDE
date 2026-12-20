@@ -9,7 +9,7 @@ use std::{collections::BTreeSet,fs::{self,File,OpenOptions},io::{self,Read,Write
     path::{Path,PathBuf},process::{Command,Stdio},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 const LIMIT:usize=64*1024;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Error{Approval,Preflight,Policy,Transport,Uncertain,InvalidReceipt,Cancelled}
+pub enum Error{Approval,Preflight,Policy,Transport,CandidateIncomplete,Uncertain,InvalidReceipt,Cancelled}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum State{Compiled,Failed,Blocked}
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -216,12 +216,27 @@ impl Compiler{
         fs::remove_file(&self.fence).map_err(|_|Error::Uncertain)?;
         sync_directory(self.fence.parent().ok_or(Error::Uncertain)?).map_err(|_|Error::Uncertain)?;
         if stop(){return Err(Error::Cancelled);}
-        result
+        // A dispatched job that failed to return a receipt must not block
+        // every subsequent file through the daemon-reconnect loop. Only
+        // classify it per-file after confirmed removal and durable fence
+        // clearance above. No synthetic compiler receipt is created.
+        after_confirmed_cleanup(result)
     }
+}
+fn after_confirmed_cleanup<T>(result:Result<T,Error>)->Result<T,Error>{
+    match result{Err(Error::Transport)=>Err(Error::CandidateIncomplete),other=>other}
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn cleanup_classification_preserves_integrity_and_cancel_errors(){
+        assert_eq!(after_confirmed_cleanup::<()>(Err(Error::Transport)),Err(Error::CandidateIncomplete));
+        assert_eq!(after_confirmed_cleanup::<()>(Err(Error::InvalidReceipt)),Err(Error::InvalidReceipt));
+        assert_eq!(after_confirmed_cleanup::<()>(Err(Error::Uncertain)),Err(Error::Uncertain));
+        assert_eq!(after_confirmed_cleanup::<()>(Err(Error::Cancelled)),Err(Error::Cancelled));
+        assert_eq!(after_confirmed_cleanup(Ok(7)),Ok(7));
+    }
     #[test]
     fn sha256_vectors_and_receipt_exact_bytes(){
         assert_eq!(sha256(b""),"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
