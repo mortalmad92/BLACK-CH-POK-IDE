@@ -603,28 +603,90 @@ fn reviewed_route_line(endpoint:&str,rule:&str,parallel:&str,spacing:&str)->io::
 fn clock(d:Duration)->String{
     let n=d.as_secs();format!("{:02}:{:02}:{:02}",n/3600,n/60%60,n%60)
 }
+// Match the Python monitor's visual hierarchy without changing scheduler
+// semantics or manufacturing counters from screenshots.
+fn monitor_green(ui:&egui::Ui)->egui::Color32{
+    if ui.visuals().dark_mode{egui::Color32::from_rgb(109,204,162)}else{egui::Color32::from_rgb(24,117,78)}
+}
+fn monitor_section(ui:&mut egui::Ui,label:&str){
+    ui.label(egui::RichText::new(label).small().strong().color(ui.visuals().weak_text_color()));
+}
+fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:&str){
+    let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+    let q=filter.to_lowercase();
+    let mut groups:BTreeMap<&str,Vec<(&str,&ModelRow)>>=BTreeMap::new();
+    for ((endpoint,model),row) in &s.models{
+        if q.is_empty()||endpoint.to_lowercase().contains(&q)||model.to_lowercase().contains(&q){
+            groups.entry(endpoint.as_str()).or_default().push((model.as_str(),row));
+        }
+    }
+    if groups.is_empty(){ui.small(tr("No model events to display","Ще немає подій моделей"));}
+    for (endpoint,rows) in groups{
+        let requests=rows.iter().fold(0u64,|n,(_,r)|n.saturating_add(r.requests));
+        let replies=rows.iter().fold(0u64,|n,(_,r)|n.saturating_add(r.replies));
+        let drafts=rows.iter().fold(0u64,|n,(_,r)|n.saturating_add(r.drafts));
+        let errors=rows.iter().fold(0u64,|n,(_,r)|n.saturating_add(r.errors));
+        let latest=rows.iter().max_by_key(|(_,r)|r.last);
+        let active=rows.iter().filter(|(_,r)|r.state==ModelState::Generating).count();
+        let state=if !running{ModelState::Unknown}else if active>0{ModelState::Generating}else{latest.map_or(ModelState::Unknown,|(_,r)|r.state)};
+        ui.group(|ui|{
+            let title=egui::RichText::new(format!("● {endpoint} · {}",state.label(uk))).strong().color(state.color(ui));
+            egui::CollapsingHeader::new(title).id_salt(("monitor-provider",endpoint)).default_open(false).show(ui,|ui|{
+                for (model,r) in &rows{
+                    let state=if running{r.state}else{ModelState::Unknown};
+                    ui.colored_label(state.color(ui),format!("● {model} · {}",state.label(uk)));
+                    ui.small(format!("{} {} · {} {} · {} {}",tr("Requests","Запити"),r.requests,tr("Drafts","Чернетки"),r.drafts,tr("Errors","Помилки"),r.errors));
+                    if let Some(ms)=r.request_ms{ui.small(format!("{}: {ms} ms",tr("Last request","Останній запит")));}
+                    if r.usage_samples>0{ui.small(format!("{}: {} / {} ({}/{})",tr("Reported tokens","Повідомлені токени"),r.prompt,r.output,r.usage_samples,r.requests));}
+                    else{ui.small(tr("Token usage unavailable","Токени не повідомлено"));}
+                    if !r.detail.is_empty(){ui.small(&r.detail);}
+                }
+            });
+            ui.small(format!("{} {} · {} {} · {} {} · {} {} · {} {}",tr("Models","Моделі"),rows.len(),tr("Requests","Запити"),requests,tr("Verified","Перевірені"),replies,tr("Drafts","Чернетки"),drafts,tr("Errors","Помилки"),errors));
+            ui.horizontal_wrapped(|ui|{
+                if ui.small_button(tr("Copy API address","Копіювати адресу API")).clicked(){ui.ctx().copy_text(endpoint.to_owned());}
+                if ui.small_button(tr("Copy API data","Копіювати дані API")).clicked(){
+                    let text=rows.iter().map(|(model,r)|format!("{endpoint}\t{model}\t{:?}\t{}\t{}\t{}",r.state,r.requests,r.drafts,r.errors)).collect::<Vec<_>>().join("\n");
+                    ui.ctx().copy_text(text);
+                }
+            });
+        });
+    }
+    ui.small(tr("Last observed events, not proof of current online availability.","Останні підтверджені події, не доказ доступності зараз."));
+}
+fn monitor_activity(ui:&mut egui::Ui,s:Option<&Snapshot>,uk:bool){
+    monitor_section(ui,if uk{"ЖУРНАЛ ДІЙ"}else{"ACTIVITY LOG"});
+    let rows=s.map(|s|s.rows.iter().rev().filter(|l|!l.starts_with("[stderr] ")).take(3).collect::<Vec<_>>()).unwrap_or_default();
+    if rows.is_empty(){ui.small(if uk{"Ще немає подій"}else{"No events yet"});}
+    for row in rows.into_iter().rev(){ui.colored_label(monitor_green(ui),row);}
+}
+
 fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,uk:bool){
     let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
     let number=|v:Option<u64>|v.map(|n|n.to_string()).unwrap_or_else(||"—".into());
     ui.group(|ui|{
         ui.horizontal_wrapped(|ui|{
-            ui.strong(tr("Rust migration · progress","Перенесення на Rust · прогрес"));
-            if let Some(d)=elapsed{ui.monospace(format!("{} {}",tr("Session","Сеанс"),clock(d)));}
+            ui.strong("BlackChpokIDE");
+            if let Some(d)=elapsed{ui.colored_label(monitor_green(ui),format!("{} {}",tr("Session","Сеанс"),clock(d)));}
         });
         if let Some((n,total))=s.and_then(coverage){
             let fraction=n as f32/total as f32;
-            ui.add(egui::ProgressBar::new(fraction).text(format!("{n}/{total} · {:.1}% · {}",fraction*100.,tr("metadata only","лише компіляція"))).fill(egui::Color32::from_rgb(62,168,106)));
-        }else{ui.add(egui::ProgressBar::new(0.).text(tr("Waiting for verified inventory","Очікування підтвердженого інвентарю")));}
+            ui.horizontal_wrapped(|ui|{
+                ui.strong(format!("{} {n} / {total}",tr("Metadata compiled","Скомпільовано (meta)")));
+                ui.colored_label(monitor_green(ui),egui::RichText::new(format!("{:.1}%",fraction*100.)).strong());
+            });
+            ui.add(egui::ProgressBar::new(fraction).desired_height(7.).fill(monitor_green(ui)));
+        }else{ui.strong(tr("Waiting for verified inventory","Очікування підтвердженого інвентарю"));ui.add(egui::ProgressBar::new(0.).desired_height(7.).fill(monitor_green(ui)));}
         if let Some((phase,index,total,path))=s.and_then(|s|s.active_file.as_ref()){
             ui.colored_label(ui.visuals().hyperlink_color,format!("{index}/{total} · {phase} · {path}"));
         }else{ui.label(tr("Current file: not yet reported","Поточний файл: ще не повідомлено"));}
         let metrics=[
-            (tr("New drafts","Нові чернетки"),number(s.map(|s|s.drafts)),ui.visuals().hyperlink_color),
-            (tr("Metadata ready","Скомпільовано"),number(s.and_then(|s|s.metadata_ready).map(|n|n as u64)),egui::Color32::from_rgb(62,168,106)),
+            (tr("Drafts","Чернетки"),number(s.map(|s|s.drafts)),monitor_green(ui)),
+            (tr("Builds (meta)","Збірки (meta)"),number(s.and_then(|s|s.metadata_ready).map(|n|n as u64)),monitor_green(ui)),
             (tr("Round failed","Помилки проходу"),number(s.and_then(|s|s.round_counts).map(|(_,n)|n as u64)),ui.visuals().error_fg_color),
             (tr("Round held","Відкладено"),number(s.and_then(|s|s.round_counts).map(|(n,_)|n as u64)),ui.visuals().warn_fg_color),
             (tr("Contract passed","Контракт пройдено"),number(s.and_then(|s|s.contract).map(|v|v[0] as u64)),ui.visuals().hyperlink_color),
-            (tr("Accepted","Прийнято"),"0".into(),ui.visuals().weak_text_color()),
+            (tr("Integrated","Інтегровано"),"0".into(),monitor_green(ui)),
         ];
         // Adapt the number of columns instead of stretching long labels
         // into the scrolling configuration form.
@@ -638,7 +700,8 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
                 if (i+1)%columns==0{ui.end_row();}
             }
         });
-        ui.small(tr("Compilation is not integration or full Python parity.","Компіляція не означає інтеграцію або повну відповідність Python."));
+        if let Some((_,total))=s.and_then(coverage){ui.label(format!("{}: 0 / {total} (0.0%)",tr("Integrated modules","Інтегровано модулів")));}
+        ui.small(tr("Metadata builds are not accepted replacements.","Збірки (meta) не є прийнятими заміщеннями."));
     });
 }
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
@@ -804,10 +867,12 @@ impl Panel{
                 ]{ui.selectable_value(&mut self.view,view,label);}
             });
             ui.separator();
+            if self.view!=SupervisorView::Monitor{
             ui.horizontal_wrapped(|ui|{
-                if ui.add_enabled(allow_start&&(self.config.approved||automatic)&&self.can_start(Mode::EmbeddedContinuous)&&!model_loaded,egui::Button::new(tr("Start migration 24/7","Запустити перенесення 24/7"))).clicked(){start=Some(Mode::EmbeddedContinuous);}
-                if ui.add_enabled(running,egui::Button::new(tr("Stop both lanes","Зупинити обидва напрями"))).clicked(){for j in [&self.local,&self.discovery].into_iter().flatten(){if j.running()&&j.can_stop{j.stop.store(true,Ordering::Release);}}}
+                if ui.add_enabled(allow_start&&(self.config.approved||automatic)&&self.can_start(Mode::EmbeddedContinuous)&&!model_loaded,egui::Button::new(tr("▷ Start","▷ Старт"))).clicked(){start=Some(Mode::EmbeddedContinuous);}
+                if ui.add_enabled(running,egui::Button::new(tr("□ Stop","□ Зупинити"))).clicked(){for j in [&self.local,&self.discovery].into_iter().flatten(){if j.running()&&j.can_stop{j.stop.store(true,Ordering::Release);}}}
             });
+            }
             if automatic&&!self.config.approved{
                 ui.small(tr("Ready to start with detected model and verified launcher settings. Start confirms these settings.","Модель і параметри визначено автоматично. Натискання «Запустити» підтверджує їх."));
             }else if !self.config.approved{
@@ -826,13 +891,24 @@ impl Panel{
             }
             match self.view{
                 SupervisorView::Monitor=>{
+                    ui.horizontal_wrapped(|ui|{
+                        monitor_section(ui,tr("AUTONOMOUS MODE","АВТОНОМНИЙ РЕЖИМ"));
+                        ui.colored_label(if running{monitor_green(ui)}else{ui.visuals().weak_text_color()},if running{tr("● running","● працює")}else{tr("● stopped","● зупинено")});
+                    });
                     if let Some(job)=&self.local{
                         let s=lock(&job.state);
                         progress_panel(ui,Some(&s),Some(s.elapsed.unwrap_or_else(||job.started.elapsed())),uk);
                         if let Some(note)=&s.outcome{ui.label(note);}
                     }else{progress_panel(ui,None,None,uk);}
+            ui.horizontal_wrapped(|ui|{
+                if ui.add_enabled(allow_start&&(self.config.approved||automatic)&&self.can_start(Mode::EmbeddedContinuous)&&!model_loaded,egui::Button::new(tr("▷ Start","▷ Старт"))).clicked(){start=Some(Mode::EmbeddedContinuous);}
+                if ui.add_enabled(running,egui::Button::new(tr("□ Stop","□ Зупинити"))).clicked(){for j in [&self.local,&self.discovery].into_iter().flatten(){if j.running()&&j.can_stop{j.stop.store(true,Ordering::Release);}}}
+            });
+                    ui.separator();
+                    if let Some(job)=&self.local{let s=lock(&job.state);monitor_activity(ui,Some(&s),uk);}else{monitor_activity(ui,None,uk);}
                     ui.add_space(8.);
-                    ui.heading(tr("AI models · live telemetry","AI-моделі · жива телеметрія"));
+                    monitor_section(ui,tr("AI MODELS · LIVE TELEMETRY","AI-МОДЕЛІ · ЖИВА ТЕЛЕМЕТРІЯ"));
+                    monitor_section(ui,tr("DISCOVERY · SEARCH AND ADMISSION","DISCOVERY · ПОШУК І ДОПУСК"));
                     ui.group(|ui|{
                         ui.horizontal_wrapped(|ui|{
                             ui.strong("Discovery");
@@ -849,12 +925,18 @@ impl Panel{
                             ui.small(format!("{}: {} · {}: {}",tr("Observed models","Моделі з подіями"),s.models.len(),tr("Session","Сеанс"),clock(s.elapsed.unwrap_or_else(||job.started.elapsed()))));
                         }
                     });
+                    monitor_section(ui,tr("LOCAL MODEL","ЛОКАЛЬНА МОДЕЛЬ"));
                     if let Some(job)=&self.local{
                         let s=lock(&job.state);
                         let running=job.running();
                         ui.group(|ui|{
                             let name=Path::new(&self.config.native_model).file_name().and_then(|n|n.to_str()).unwrap_or("");
                             if !name.is_empty(){ui.strong(name);}
+                            let state=if running{s.local.state}else{ModelState::Unknown};
+                            ui.colored_label(state.color(ui),format!("● local · {}",state.label(uk)));
+                            ui.small(format!("{} {} · {} {}",tr("Responses","Відповіді"),s.local.replies,tr("Errors","Помилки"),s.local.errors));
+                            if let Some(n)=s.local.rate{ui.colored_label(monitor_green(ui),format!("{n:.2} tok/s"));}
+                            egui::CollapsingHeader::new(tr("Details","Деталі")).id_salt("monitor-local-details").default_open(false).show(ui,|ui|{
                             ui.horizontal_wrapped(|ui|{
                                 if let Some(n)=s.cpu_busy{ui.label(format!("CPU {n}%"));}
                                 if let Some(n)=s.gpu_busy{ui.label(format!("GPU {n}%"));}
@@ -865,6 +947,7 @@ impl Panel{
                                 }
                             });
                             draw_telemetry(ui,&s,job.mode,running,uk,&self.model_filter);
+                            });
                         });
                     }else{
                         ui.group(|ui|{
@@ -874,14 +957,15 @@ impl Panel{
                         });
                     }
                     ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));ui.text_edit_singleline(&mut self.model_filter);});
-                    if let Some(job)=&self.discovery{let s=lock(&job.state);draw_telemetry(ui,&s,job.mode,job.running(),uk,&self.model_filter);}
+                    monitor_section(ui,tr("APPROVED CLOUD APIs AND MODELS","ДОПУЩЕНІ ХМАРНІ API ТА МОДЕЛІ"));
+                    if let Some(job)=&self.discovery{let s=lock(&job.state);compact_cloud_cards(ui,&s,job.running(),uk,&self.model_filter);}
                     else{ui.group(|ui|{
                         ui.strong(tr("Cloud models","Хмарні моделі"));
                         ui.small(if self.config.routes.is_empty(){tr("Waiting for a reviewed route","Очікують перевіреного API")}else{tr("Cloud worker not started","Хмарний процес не запущено")});
                         if ui.add_enabled(allow_start&&self.config.approved&&!self.config.routes.is_empty()&&self.can_start(Mode::PublicWatch)&&self.route_rx.is_none(),egui::Button::new(tr("Start approved cloud models","Запустити дозволені хмарні моделі"))).clicked(){start=Some(Mode::PublicWatch);}
                     });}
                     ui.horizontal_wrapped(|ui|{
-                        if ui.button(tr("Activity and log","Активність і журнал")).clicked(){self.view=SupervisorView::Activity;}
+                        if ui.button(tr("AI Live Activity · Open","AI Live Activity · Відкрити")).clicked(){self.view=SupervisorView::Activity;}
                         if ui.button(tr("Copy private staging profile","Копіювати шлях профілю")).clicked(){ui.ctx().copy_text(self.config.profile.clone());}
                     });
                 },
@@ -1248,6 +1332,9 @@ mod tests{
             egui::CentralPanel::default().show(ctx,|ui|{
                 draw_telemetry(ui,&local,Mode::EmbeddedContinuous,true,true,"");
                 draw_telemetry(ui,&cloud,Mode::PublicWatch,false,false,"b.example");
+                compact_cloud_cards(ui,&cloud,true,true,"");
+                compact_cloud_cards(ui,&cloud,false,false,"b.example");
+                monitor_activity(ui,Some(&local),true);
             });
         });
     }
