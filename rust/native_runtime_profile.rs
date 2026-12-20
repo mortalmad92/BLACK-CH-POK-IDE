@@ -45,11 +45,12 @@ impl HelpCaps {
                 let mut names=BTreeSet::new();
                 for token in line.split_whitespace(){
                     let t=token.trim_end_matches(',');
-                    if !t.starts_with('-')||!t.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){break;}
+                    if t.len()<2||!t.starts_with('-')||!t.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){break;}
                     names.insert(t.to_owned());
                     if !token.ends_with(','){break;}
                 }
                 if !names.is_empty(){rows.push((names,line.to_owned()));}
+                else if let Some((_,body))=rows.last_mut(){body.push('\n');body.push_str(line);}
             }else if let Some((_,body))=rows.last_mut(){
                 body.push('\n');body.push_str(line);
             }
@@ -96,10 +97,9 @@ pub fn candidate(layout:&TensorLayout,req:Request,help:&HelpCaps)->Result<Candid
     // Quantized V has backend-specific Flash Attention prerequisites. Do not
     // silently enable it or propose quantized V without explicit FA.
     if req.cache!=CacheChoice::F16&&!req.flash_attention{return Err(ProfileError::Unsupported("quantized V requires reviewed Flash Attention profile"));}
-    if req.flash_attention{
-        help.require_value("--flash-attn","on")?;
-        arg(&mut args,"--flash-attn","on");
-    }
+    let flash=if req.flash_attention{"on"}else{"off"};
+    help.require_value("--flash-attn",flash)?;
+    arg(&mut args,"--flash-attn",flash);
     match req.loading{
         Loading::Default=>(),
         Loading::Mmap|Loading::LazyMmap=>{
@@ -123,6 +123,8 @@ pub fn candidate(layout:&TensorLayout,req:Request,help:&HelpCaps)->Result<Candid
     }
     if req.ngram{
         help.require_value("--spec-type","ngram-simple")?;arg(&mut args,"--spec-type","ngram-simple");
+    }else if help.has("--spec-type"){
+        help.require_value("--spec-type","none")?;arg(&mut args,"--spec-type","none");
     }
     Ok(Candidate{args,kv,weight_payload_bytes:layout.tensor_data_bytes})
 }
@@ -155,6 +157,12 @@ mod tests{
     }
     #[test]
     fn legacy_mmap_and_unknown_options_fail_closed(){
+        let modern=HelpCaps::parse(&HELP.replace("    mmap or none","    - auto: mmap unless unsupported\n    - mmap: memory map\n    - none: no special mode")).unwrap();
+        assert!(candidate(&layout(),req(),&modern).is_ok());
+        let mut base=req();base.cache=CacheChoice::F16;base.context=8192;base.flash_attention=false;base.ngram=false;
+        let args=candidate(&layout(),base,&modern).unwrap().args;
+        assert!(args.windows(2).any(|a|a[0]=="--flash-attn"&&a[1]=="off"));
+        assert!(args.windows(2).any(|a|a[0]=="--spec-type"&&a[1]=="none"));
         let h=HelpCaps::parse(&HELP.replace("  -lm, --load-mode MODE\n    mmap or none","  --mmap, --no-mmap")).unwrap();
         assert!(candidate(&layout(),req(),&h).unwrap().args.contains(&"--mmap".into()));
         let h=HelpCaps::parse(&HELP.replace("--spec-type none,ngram-simple","--unrelated mentions --spec-type ngram-simple")).unwrap();

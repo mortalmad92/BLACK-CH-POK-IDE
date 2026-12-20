@@ -12,7 +12,7 @@ const MAX_STRING:u64=16*1024*1024;
 const MAX_KEY:u64=1024;
 const MAX_RETAINED:usize=8*1024*1024;
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"Invalid or unsupported GGUF metadata")}
-struct Reader<R>{r:R,left:u64,items:u64}
+struct Reader<R>{r:R,left:u64,items:u64,skip_large:Option<fn(&mut R,u64)->io::Result<()>>}
 impl<R:Read> Reader<R>{
     fn read(&mut self,b:&mut [u8])->io::Result<()>{
         self.left=self.left.checked_sub(b.len() as u64).ok_or_else(invalid)?;
@@ -22,6 +22,16 @@ impl<R:Read> Reader<R>{
     fn u64(&mut self)->io::Result<u64>{let mut b=[0;8];self.read(&mut b)?;Ok(u64::from_le_bytes(b))}
     fn skip(&mut self,mut n:u64)->io::Result<()>{
         if n>self.left{return Err(invalid());}
+        // Large unused blocks in an explicitly opened regular file can be
+        // skipped without copying them through a userspace buffer. Generic
+        // streams retain strict read_exact semantics and detect short input.
+        if n>8192 {
+            if let Some(skip)=self.skip_large{
+                skip(&mut self.r,n)?;
+                self.left-=n;
+                return Ok(());
+            }
+        }
         let mut buf=[0;8192];
         while n>0{let k=n.min(buf.len() as u64) as usize;self.read(&mut buf[..k])?;n-=k as u64;}
         Ok(())
@@ -91,7 +101,7 @@ fn wanted_numeric(key:&str)->bool{
      ".expert_count",".expert_used_count"].iter().any(|suffix|key.ends_with(suffix))
 }
 pub fn read_metadata<R:Read>(input:R,file_bytes:u64)->io::Result<ModelMetadata>{
-    read_header(&mut Reader{r:input,left:file_bytes.min(MAX_META),items:0},file_bytes)
+    read_header(&mut Reader{r:input,left:file_bytes.min(MAX_META),items:0,skip_large:None},file_bytes)
 }
 fn read_header<R:Read>(r:&mut Reader<R>,file_bytes:u64)->io::Result<ModelMetadata>{
     let mut magic=[0;4];r.read(&mut magic)?;
@@ -103,7 +113,7 @@ fn read_header<R:Read>(r:&mut Reader<R>,file_bytes:u64)->io::Result<ModelMetadat
     let mut architecture=None;let mut numeric=BTreeMap::new();let mut complex_geometry=false;let mut alignment=32u32;
     for _ in 0..metadata_count{
         let key=r.string(MAX_KEY)?;
-        retained=retained.checked_add(key.len()).ok_or_else(invalid)?;
+        retained=retained.checked_add(key.len().checked_mul(2).ok_or_else(invalid)?).and_then(|n|n.checked_add(128)).ok_or_else(invalid)?;
         if retained>MAX_RETAINED||key.is_empty()||key.chars().any(|c|c.is_control())||!keys.insert(key.clone()){return Err(invalid());}
         let kind=r.u32()?;
         if key=="general.architecture" {
@@ -204,18 +214,30 @@ fn tensor_directory<R:Read>(r:&mut Reader<R>,meta:ModelMetadata)->io::Result<Ten
 /// Checks header and directory extents against the supplied file size, but
 /// deliberately does not read weight bytes or authenticate model contents.
 pub fn read_layout<R:Read>(input:R,file_bytes:u64)->io::Result<TensorLayout>{
-    let mut r=Reader{r:input,left:file_bytes.min(MAX_META),items:0};
+    let mut r=Reader{r:input,left:file_bytes.min(MAX_META),items:0,skip_large:None};
     let meta=read_header(&mut r,file_bytes)?;
     tensor_directory(&mut r,meta)
 }
 /// Explicit trusted local regular file, never a model-selected path. No writes
 /// or mmap. Best-effort length/mtime check, not a cryptographic identity proof.
 /// Does not protect against hostile concurrent replacement of a trusted path.
+// The inspected regular file's actual length bounds every seek, with the
+// existing before/opened/after modification fence. This is not a content hash.
+// No model weights or private cache bytes are written.
+fn file_reader(r:BufReader<&mut File>,size:u64)->Reader<BufReader<&mut File>>{
+    Reader{r,left:size.min(MAX_META),items:0,skip_large:Some(|r,n|{
+        r.seek_relative(i64::try_from(n).map_err(|_|invalid())?)
+    })}
+}
 pub fn inspect(path:&Path)->io::Result<ModelMetadata>{
-    inspect_with(path,|r,size|read_metadata(r,size))
+    inspect_with(path,|r,size|read_header(&mut file_reader(r,size),size))
 }
 pub fn inspect_layout(path:&Path)->io::Result<TensorLayout>{
-    inspect_with(path,|r,size|read_layout(r,size))
+    inspect_with(path,|r,size|{
+        let mut r=file_reader(r,size);
+        let meta=read_header(&mut r,size)?;
+        tensor_directory(&mut r,meta)
+    })
 }
 fn inspect_with<T>(path:&Path,read:impl FnOnce(BufReader<&mut File>,u64)->io::Result<T>)->io::Result<T>{
     let before=std::fs::symlink_metadata(path)?;
@@ -254,6 +276,35 @@ mod tests{
         tensor(&mut b,"first",16,&[first_dim,2],0); // IQ2_XXS: 2*66 bytes at width 256
         tensor(&mut b,second_name,second_kind,&[256],second_offset);
         b.resize((b.len()+31)&!31,0);b.resize(b.len()+512,0);b
+    }
+    #[test]
+    fn large_metadata_skip_avoids_copying_payload_and_preserves_result(){
+        use std::io::{Cursor,Seek,SeekFrom};
+        struct Counted{inner:Cursor<Vec<u8>>,read_bytes:usize}
+        impl Read for Counted{
+            fn read(&mut self,b:&mut [u8])->io::Result<usize>{
+                let n=self.inner.read(b)?;self.read_bytes+=n;Ok(n)
+            }
+        }
+        let mut b=fixture();b[16..24].copy_from_slice(&9u64.to_le_bytes());
+        field(&mut b,"unused.large.array",9);
+        b.extend(0u32.to_le_bytes());b.extend((1024u64*1024).to_le_bytes());
+        b.resize(b.len()+1024*1024,0);
+        let size=b.len() as u64;
+        let plain=read_metadata(b.as_slice(),size).unwrap();
+        let mut r=Reader{r:Counted{inner:Cursor::new(b.clone()),read_bytes:0},
+            left:size,items:0,skip_large:Some(|r,n|{
+                r.inner.seek(SeekFrom::Current(n as i64))?;Ok(())
+            })};
+        assert_eq!(read_header(&mut r,size).unwrap(),plain);
+        assert_eq!(r.left,0);
+        assert!(r.r.read_bytes<4096);
+        assert!(read_metadata(&b[..b.len()-1],size).is_err());
+        // A physical file shorter than the declared array is refused by
+        // the actual file-length bound, even in seek mode.
+        let mut r=Reader{r:Counted{inner:Cursor::new(b[..b.len()-1].to_vec()),read_bytes:0},
+            left:size-1,items:0,skip_large:Some(|r,n|{r.inner.seek(SeekFrom::Current(n as i64))?;Ok(())})};
+        assert!(read_header(&mut r,size-1).is_err());
     }
     #[test]
     fn tensor_extents_and_iq_storage_counts_without_reading_weights(){
