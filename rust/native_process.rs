@@ -1,0 +1,46 @@
+//! Narrow OS-owned child-process lifetime boundary; GUI remains safe Rust.
+#![deny(unsafe_op_in_unsafe_fn)]
+// Windows owns the actual process handle, not a PID or executable-name
+// search. A non-inheritable kill-on-close job releases the launched child
+// even if the UI process terminates without running Rust destructors.
+#[cfg(windows)]
+pub mod process_job{
+    use std::{ffi::c_void,io,mem::{size_of,zeroed},os::windows::io::AsRawHandle,process::Child,ptr};
+    type Handle=*mut c_void;
+    #[repr(C)]
+    struct BasicLimits{
+        process_time:i64,job_time:i64,flags:u32,min_working:usize,max_working:usize,
+        active_processes:u32,affinity:usize,priority:u32,scheduling:u32,
+    }
+    #[repr(C)]
+    struct ExtendedLimits{
+        basic:BasicLimits,io:[u64;6],process_memory:usize,job_memory:usize,peak_process:usize,peak_job:usize,
+    }
+    #[link(name="kernel32")]
+    extern "system"{
+        fn CreateJobObjectW(attributes:*const c_void,name:*const u16)->Handle;
+        fn SetInformationJobObject(job:Handle,class:i32,info:*const c_void,size:u32)->i32;
+        fn AssignProcessToJobObject(job:Handle,process:Handle)->i32;
+        fn CloseHandle(handle:Handle)->i32;
+    }
+    pub struct Job(Handle);
+    impl Job{
+        pub fn new()->io::Result<Self>{
+            let h=unsafe{CreateJobObjectW(ptr::null(),ptr::null())};
+            if h.is_null(){return Err(io::Error::last_os_error());}
+            let job=Self(h);
+            let mut limits:ExtendedLimits=unsafe{zeroed()};
+            limits.basic.flags=0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if unsafe{SetInformationJobObject(job.0,9,(&limits as *const ExtendedLimits).cast(),size_of::<ExtendedLimits>() as u32)}==0{
+                return Err(io::Error::last_os_error());
+            }
+            Ok(job)
+        }
+        pub fn attach(&self,child:&Child)->io::Result<()>{
+            if unsafe{AssignProcessToJobObject(self.0,child.as_raw_handle().cast())}==0{
+                Err(io::Error::last_os_error())
+            }else{Ok(())}
+        }
+    }
+    impl Drop for Job{fn drop(&mut self){unsafe{CloseHandle(self.0);}}}
+}
