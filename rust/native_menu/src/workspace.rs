@@ -1459,6 +1459,7 @@ impl NativeApp {
                             Some(BenchmarkPhase::Baseline)=>tr("Testing F16 baseline","Тест базового F16"),
                             Some(BenchmarkPhase::Candidate{..})=>tr("Testing candidate","Тест кандидата"),
                             Some(BenchmarkPhase::Recheck)=>tr("Rechecking F16 baseline","Повторний тест базового F16"),
+                            Some(BenchmarkPhase::Confirming)=>tr("Confirming candidate after restart","Перевірка кандидата після перезапуску"),
                             _=>tr("Inspecting runtime and model","Перевірка рушія та моделі"),
                         });
                         if let Some(BenchmarkPhase::Candidate{index,total})=self.local.benchmark_phase{ui.weak(format!("{index}/{total}"));}
@@ -1481,7 +1482,8 @@ impl NativeApp {
                 use blackchpok_point_edit::native_local_model::ProfileDecision;
                 ui.label(format!("{} · {}: {} · F16: {:?} / {:?} ms",self.local.name,tr("Test context","Тестовий контекст"),r.context,r.baseline_ms,r.repeat_ms));
                 ui.label(format!("{}: {} · {}: {}",tr("Tested","Перевірено"),r.rows.len(),tr("Rejected before launch","Відхилено до запуску"),r.rejected));
-                ui.label(if r.winner.is_some(){tr("Candidate recommended by both baseline tests; not activated","Кандидата рекомендовано обома базовими тестами; не активовано")}else{tr("No repeatable winner; retain existing profile","Стабільного переможця немає; зберегти наявний профіль")});
+                ui.label(format!("{}: {}/{} · {}/{}",tr("Baseline Rust smoke checks","Базові перевірки Rust"),r.baseline_quality.passed,r.baseline_quality.total,r.repeat_quality.passed,r.repeat_quality.total));
+                ui.label(if r.winner.is_some(){tr("Candidate confirmed after restart and smoke checks; not activated","Кандидата підтверджено після перезапуску й базових перевірок; не активовано")}else{tr("No repeatable winner; retain existing profile","Стабільного переможця немає; зберегти наявний профіль")});
                 ui.collapsing(tr("Profile results","Результати профілів"),|ui|{
                     for (i,row) in r.rows.iter().enumerate(){
                         let outcome=match row.decision{
@@ -1492,6 +1494,7 @@ impl NativeApp {
                         let marker=if r.winner==Some(i){"★ "}else{""};
                         ui.label(format!("{marker}{:?} · {:?} · FA={} · N-gram={} · {:?} ms · {outcome}",
                             row.request.cache,row.request.loading,row.request.flash_attention,row.request.ngram,row.median_ms));
+                        ui.weak(format!("{}: {}/{} · {}: {:?} ms",tr("Rust smoke checks","Перевірки Rust"),row.quality.passed,row.quality.total,tr("Restart median","Медіана після перезапуску"),row.confirmation_ms));
                     }
                 });
             }

@@ -194,6 +194,30 @@ pub fn compare_profiles(baseline:&ProfileBenchmark,candidate:&ProfileBenchmark)-
     let slowest=candidate.samples.iter().map(|s|s.request_elapsed).max().unwrap();
     if c<=b*0.95&&slowest<fastest{ProfileDecision::RecommendCandidate}else{ProfileDecision::KeepBaseline}
 }
+/// Deliberately small, deterministic public Rust reasoning checks. They are
+/// regression smoke tests, not a substitute for real coding-task acceptance.
+const QUALITY_CASES:[(&str,&str);3]=[
+    ("In Rust, what integer does [2_i32, 3, 5].iter().sum::<i32>() produce? Return only the integer.","10"),
+    ("Fill the single operator in Rust: let x = 12 __ 5; assert_eq!(x, 2); Return only that operator.","%"),
+    ("In Rust, let mut n = 4_i32; n *= 3; n -= 2; What is n? Return only the integer.","10"),
+];
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct QualityProbe { pub passed:usize,pub total:usize }
+impl QualityProbe {
+    pub fn all_passed(self)->bool{self.total==QUALITY_CASES.len()&&self.passed==self.total}
+}
+fn quality_answer(reply:&Json,model:&str,max:u32,expected:&str)->Result<bool,Error>{
+    if text(reply,"model")?!=model{return Err(Error::WrongModel);}
+    if reply.field("truncated")==Some(&Json::Bool(true))||text(reply,"stop_type")?=="limit"{
+        return Ok(false);
+    }
+    if reply.field("truncated")!=Some(&Json::Bool(false))||
+        !matches!(text(reply,"stop_type")?,"eos"|"word"){return Err(Error::InvalidResponse);}
+    let predicted=reply.field("tokens_predicted").and_then(number)
+        .filter(|n|*n>0&&*n<=max).ok_or(Error::InvalidResponse)?;
+    let _=predicted;
+    Ok(text(reply,"content")?.trim()==expected)
+}
 /// No arbitrary URL or request path is accepted by public callers.
 pub struct Client {
     port:u16, key:String, model:String, timeout:Duration, window:u32,
@@ -386,6 +410,24 @@ impl Client{
             samples.push(m);outputs.push(tokens);
         }
         Ok(ProfileBenchmark{context:self.window,prompt:ids,outputs,samples})
+    }
+    /// Fixed public prompts only, on the same exclusive synthetic server used
+    /// for benchmarking. No user source, no generated-code execution, no cache.
+    pub fn probe_profile_quality(&self,stop:&AtomicBool)->Result<QualityProbe,Error>{
+        let mut passed=0;
+        for (question,expected) in QUALITY_CASES {
+            if !self.probe_slot_idle(stop)?{return Err(Error::InvalidConfig);}
+            let ids=self.prepare("Answer exactly as requested. No explanation or Markdown.",question,stop)?;
+            let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
+            let max=bounded_output_tokens(self.window,used,32,None).map_err(|_|Error::ContextFull)?;
+            if max!=32{return Err(Error::ContextFull);}
+            let prompt=ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+            let body=format!(r#"{{"prompt":[{prompt}],"n_predict":{max},"stream":false,"cache_prompt":false,"id_slot":0,"temperature":0.0,"seed":42}}"#);
+            let reply=json(&self.request("/completion",Some(&body),stop)?)?;
+            if quality_answer(&reply,&self.model,max,expected)?{passed+=1;}
+            if !self.probe_slot_idle(stop)?{return Err(Error::InvalidConfig);}
+        }
+        Ok(QualityProbe{passed,total:QUALITY_CASES.len()})
     }
     /// Interactive plain-text turn. No agent actions, tools, or implicit workspace context.
     pub fn chat_turn(&self,message:&str,stop:&AtomicBool)->Result<Completion,Error>{
@@ -721,6 +763,19 @@ mod tests{
         assert!(probe.reuse_observed()&&probe.faster_prefill_observed());
         assert!(c.last_generation_metrics().is_none());
         server.join().unwrap();
+    }
+    #[test]
+    fn quality_checks_exact_answers_and_fail_closed(){
+        let good=json(br#"{"model":"fixture","stop_type":"eos","truncated":false,"tokens_predicted":2,"content":" 10 "}"#).unwrap();
+        assert_eq!(quality_answer(&good,"fixture",32,"10"),Ok(true));
+        assert_eq!(quality_answer(&good,"fixture",32,"12"),Ok(false));
+        assert_eq!(quality_answer(&good,"different",32,"10"),Err(Error::WrongModel));
+        assert_eq!(quality_answer(&good,"fixture",1,"10"),Err(Error::InvalidResponse));
+        let truncated=json(br#"{"model":"fixture","stop_type":"limit","truncated":false,"tokens_predicted":32,"content":"10"}"#).unwrap();
+        assert_eq!(quality_answer(&truncated,"fixture",32,"10"),Ok(false));
+        assert!(!QualityProbe{passed:0,total:0}.all_passed());
+        assert!(!QualityProbe{passed:2,total:3}.all_passed());
+        assert!(QualityProbe{passed:3,total:3}.all_passed());
     }
     #[test]
     fn profile_comparison_needs_repeatable_equal_work_and_cold_counters(){
