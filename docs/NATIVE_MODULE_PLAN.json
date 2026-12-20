@@ -1190,8 +1190,8 @@
         "module.rollback",
         "release.package"
       ],
-      "scope": "Static library vs isolated service distinction; signed artifact/version/dependency admission; controlled hot swap and critical restart; portable installation",
-      "acceptance": "Faults at every activation boundary, compatibility, independent trust, rollback, physical OS",
+      "scope": "Static library vs isolated service distinction; signed artifact/version/dependency admission; controlled hot swap and critical restart; portable installation; minimal dependency-closure rebuild, staged generation lifecycle and activation events",
+      "acceptance": "Faults at every activation boundary, compatibility, independent trust, rollback, physical OS; actual targeted rebuild/swap/rollback, state continuity and generation fencing",
       "status": "planned",
       "update_class": "critical_controlled_activation"
     },
@@ -1237,8 +1237,8 @@
         "ui.session",
         "ui.locale"
       ],
-      "scope": "Existing Rust UI composition, EN/UA, panels, editor, terminal, chat and voluntary support; optional chain/network/compute panel routes gated by services",
-      "acceptance": "Preserve visual, real interaction, accessibility, offline and absent service states",
+      "scope": "Existing Rust UI composition, EN/UA, panels, editor, terminal, chat and voluntary support; optional chain/network/compute panel routes gated by services; generation-bound view-model invalidation, stable UI IDs and repaint without resetting unrelated state",
+      "acceptance": "Preserve visual, real interaction, accessibility, offline and absent service states; stale/duplicate event tests, preserve unsaved text, focus, layout, sessions and unaffected work",
       "status": "partial_reference_not_accepted",
       "update_class": "service_boundary_candidate"
     },
@@ -1271,8 +1271,8 @@
         "development.verify",
         "development.promote"
       ],
-      "scope": "Separate trusted worktree, same agent/tool/runtime, staged compatible modules, host-controlled activation and rollback",
-      "acceptance": "Local model real edit/build/independent tests/activate/rollback; no self-approval",
+      "scope": "Separate trusted worktree, same agent/tool/runtime, staged compatible modules, host-controlled activation and rollback; owner-authorized in-IDE rebuild/verify/activate request reusing M27 and targeted view refresh",
+      "acceptance": "Local model real edit/build/independent tests/activate/rollback; no self-approval; measured scope and latency, real candidate activation, unaffected session continuity",
       "status": "planned",
       "update_class": "service_boundary_candidate"
     },
@@ -1477,7 +1477,8 @@
     "Module families are logical planning boundaries, not 33 mandatory crates/processes.",
     "Shared-first, one canonical semantic implementation; distinct trust/scope/state per consumer; domain adapters remain specific.",
     "Keep existing compatibility, root offline lock, UI design, existing publication and owner gates.",
-    "No new public brands, existing names remain compatible; module IDs are planning IDs, not protocol IDs."
+    "No new public brands, existing names remain compatible; module IDs are planning IDs, not protocol IDs.",
+    "Design minimal rebuild and controlled activation boundaries in each applicable implementation slice; refresh affected view models via generation-bound events, preserving unrelated state. No arbitrary self-modification or promise of physical partial redraw."
   ],
   "validation": {
     "method": "Static check during plan generation: unique module and proposed capability IDs, existing reference paths, acyclic ordered dependency edges, current requirement ID coverage and AAI-01..22 coverage",
@@ -1487,5 +1488,77 @@
     "adaptive_requirements_mapped": 22,
     "mobile_phases_mapped": 6,
     "dependency_edges": 185
+  },
+  "lifecycle_contract": {
+    "status": "planned_not_runtime_implemented",
+    "canonical_families": {
+      "build_and_activation": "M27",
+      "verification": "M15",
+      "evidence": "M08",
+      "view_state": "M28",
+      "owner_development": "M29",
+      "task_recovery": "M07",
+      "storage": "M03"
+    },
+    "required_capability_record_fields": [
+      "canonical_source",
+      "build_unit",
+      "replacement_boundary",
+      "reverse_dependencies",
+      "interface_version",
+      "state_schema_version",
+      "state_owner",
+      "required_grants",
+      "affected_view_ids",
+      "activation_class",
+      "rollback_compatibility",
+      "acceptance_evidence"
+    ],
+    "activation_classes": [
+      "data_refresh",
+      "compatible_service_swap",
+      "coordinated_component_swap",
+      "controlled_restart_required"
+    ],
+    "sequence": [
+      "resolve_exact_affected_dependency_closure",
+      "isolated_incremental_build",
+      "independent_verification",
+      "stage_immutable_generation",
+      "health_probe",
+      "fence_and_drain_old_generation",
+      "durable_route_and_state_commit",
+      "publish_generation_bound_activation_event",
+      "invalidate_affected_view_models",
+      "request_repaint_on_ui_thread",
+      "monitor_or_authorized_rollback"
+    ],
+    "proposed_event_fields": [
+      "activation_id",
+      "component_id",
+      "previous_generation",
+      "active_generation",
+      "compatible_interface_version",
+      "affected_capability_ids",
+      "affected_view_ids",
+      "outcome"
+    ],
+    "invariants": [
+      "No generated artifact can approve its own activation.",
+      "No event before durable route commit; recover/reconcile missed events from committed generation.",
+      "Reject stale generations and duplicate effects; update all applicable consumers.",
+      "Preserve stable view IDs and unrelated state; never discard unsaved buffers.",
+      "Immediate-mode frame rendering is not arbitrary native code replacement or guaranteed pixel-region redraw.",
+      "Critical/incompatible changes remain independently controlled; no parallel financial writers."
+    ],
+    "acceptance": [
+      "minimal dependency closure verified against actual build graph",
+      "working route unchanged after rejected candidate",
+      "real isolated worker activation and rollback",
+      "unrelated task/session/editor state preserved",
+      "old-generation replies rejected",
+      "crash at each transition reconciled",
+      "measured build time and UI responsiveness"
+    ]
   }
 }
