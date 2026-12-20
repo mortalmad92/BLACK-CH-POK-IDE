@@ -522,6 +522,14 @@ impl Tabs {
         if self.active > index { self.active -= 1; }
         self.active = self.active.min(self.items.len().saturating_sub(1));
     }
+    fn reorder(&mut self,from:usize,to:usize){
+        if from==to||from>=self.items.len()||to>=self.items.len(){return;}
+        let active=self.items[self.active].id;
+        let tab=self.items.remove(from);
+        self.items.insert(to,tab);
+        self.active=self.items.iter().position(|t|t.id==active).unwrap();
+    }
+
     fn apply_saved(&mut self, saved: Saved) {
         if let Some(tab) = self.items.iter_mut().find(|t| t.buffer.path == saved.buffer.path) {
             tab.draft.clone_from(&saved.buffer.text);
@@ -541,8 +549,27 @@ impl Default for EditorPrefs {
     fn default() -> Self { Self { size:15, numbers:true, active_line:true } }
 }
 
+// Dimensions are egui points, not device pixels. Zero selects adaptive sizing.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct Layout {
+    visible:u8,
+    sides:u8,
+    widths:[u16;4],
+    composer:u16,
+}
+impl Default for Layout {
+    fn default()->Self{Self{visible:0b10011,sides:0,widths:[0;4],composer:0}}
+}
+impl Layout{
+    fn valid(self)->bool{
+        self.visible&!63==0 && self.sides&!15==0 &&
+            self.widths.iter().all(|&v|v==0||(64..=8192).contains(&v)) &&
+            (self.composer==0||(56..=8192).contains(&self.composer))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Session { editor:EditorPrefs, paths: Vec<PathBuf>, active: usize, uk: bool, theme: String }
+struct Session { layout:Layout, editor:EditorPrefs, paths: Vec<PathBuf>, active: usize, uk: bool, theme: String }
 impl Session {
     fn encode(&self) -> io::Result<Vec<u8>> {
         if self.paths.len() > MAX_TABS || self.active >= self.paths.len().max(1) {
@@ -552,10 +579,18 @@ impl Session {
             "dark" => 0, "light" => 1, "black" => 2, _ => return Err(invalid("Session theme")),
         };
         let mut bytes = b"BCSESSION1\0".to_vec();
-        if self.editor != EditorPrefs::default() {
+        if self.editor != EditorPrefs::default() || self.layout!=Layout::default() {
             if !(10..=32).contains(&self.editor.size){return Err(invalid("Editor font size"));}
             bytes[9]=b'2';
             bytes.extend_from_slice(&[self.editor.size,self.editor.numbers as u8 | (self.editor.active_line as u8)<<1]);
+        }
+        if self.layout!=Layout::default(){
+            if !self.layout.valid(){return Err(invalid("Session layout"));}
+            bytes[9]=b'3';
+            bytes.extend([self.layout.visible,self.layout.sides]);
+            for v in self.layout.widths.into_iter().chain([self.layout.composer]){
+                bytes.extend(v.to_le_bytes());
+            }
         }
         bytes.extend_from_slice(&[self.uk as u8, theme, self.active as u8, self.paths.len() as u8]);
         let mut seen = std::collections::BTreeSet::new();
@@ -574,9 +609,10 @@ impl Session {
         if raw.len() > MAX_SESSION { return Err(invalid("Session size")); }
         let mut r = super::Reader(raw);
         let parsed = (|| -> Result<Self, &'static str> {
-            let editor=match r.take(11)? {
+            let version=r.take(11)?;
+            let editor=match version {
                 b"BCSESSION1\0"=>EditorPrefs::default(),
-                b"BCSESSION2\0"=>{
+                b"BCSESSION2\0"|b"BCSESSION3\0"=>{
                     let size=r.byte()?;
                     let flags=r.byte()?;
                     if !(10..=32).contains(&size)||flags>3{return Err("Editor settings");}
@@ -584,6 +620,15 @@ impl Session {
                 }
                 _=>return Err("Session version"),
             };
+            let mut layout=Layout::default();
+            if version==b"BCSESSION3\0"{
+                layout.visible=r.byte()?;
+                layout.sides=r.byte()?;
+                for v in layout.widths.iter_mut().chain([&mut layout.composer]){
+                    *v=u16::from_le_bytes([r.byte()?,r.byte()?]);
+                }
+                if !layout.valid(){return Err("Session layout");}
+            }
             let uk = match r.byte()? { 0 => false, 1 => true, _ => return Err("Session language") };
             let theme = match r.byte()? { 0 => "dark", 1 => "light", 2 => "black", _ => return Err("Session theme") };
             let active = r.byte()? as usize;
@@ -596,7 +641,7 @@ impl Session {
                 paths.push(path);
             }
             if !r.0.is_empty() { return Err("Trailing session data"); }
-            Ok(Self { editor,paths, active, uk, theme: theme.into() })
+            Ok(Self { layout,editor,paths, active, uk, theme: theme.into() })
         })();
         parsed.map_err(invalid)
     }
@@ -715,6 +760,30 @@ fn saved_ukrainian() -> bool {
         }
     }
     false
+}
+
+fn dock_grip(ui:&mut egui::Ui,index:usize,sides:&mut u8,reverse:bool,uk:bool,accent:egui::Color32){
+    let hint=if uk{"Перетягніть ліворуч або праворуч · натисніть для зміни боку"}else{"Drag left or right · click to switch sides"};
+    let r=ui.add_sized([20.,22.],egui::Button::new("").frame(false).sense(egui::Sense::click_and_drag()))
+        .on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(hint);
+    r.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,hint));
+    let color=if r.hovered()||r.dragged(){accent}else{ui.visuals().weak_text_color()};
+    for x in [-2.5,2.5]{for y in [-5.,0.,5.]{ui.painter().circle_filled(r.rect.center()+egui::vec2(x,y),1.3,color);}}
+    let bit=1<<index;
+    if r.clicked(){*sides^=bit;}
+    if r.dragged()||r.drag_stopped(){
+        let Some(pos)=ui.input(|i|i.pointer.latest_pos()) else{return};
+        let area=ui.ctx().content_rect();
+        let right=pos.x>area.center().x;
+        if r.drag_stopped(){
+            if right^(index>=2)^reverse{*sides|=bit;}else{*sides&=!bit;}
+            ui.ctx().request_repaint();
+        }else{
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let x=if right{area.right()-3.}else{area.left()+3.};
+            ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground,r.id)).vline(x,area.y_range(),(4.,accent));
+        }
+    }
 }
 
 fn agent_glyph(ui:&mut egui::Ui, color:egui::Color32){
@@ -878,6 +947,7 @@ struct NativeApp {
     discard: Option<Discard>,
     show_diff: bool,
     journal:std::collections::VecDeque<(&'static str,f64)>,show_journal:bool,
+    panel_widths:[u16;4], panel_sides:u8, layout_epoch:u32,
     composer_height:Option<f32>,
     exports:std::collections::BTreeMap<usize,ExportView>,
     archived:std::collections::BTreeSet<usize>, archive_view:bool,
@@ -915,7 +985,7 @@ impl NativeApp {
             tabs: Tabs::default(), pending: None, status: String::new(),
             uk: !smoke && saved_ukrainian(), theme: "dark".into(),
             discard: None, show_diff: false,
-            journal:Default::default(),show_journal:false,composer_height:None,exports:Default::default(),archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
+            journal:Default::default(),show_journal:false,panel_widths:[0;4],panel_sides:0,layout_epoch:0,composer_height:None,exports:Default::default(),archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
             filter:String::new(),picker:None,lookup:String::new(),
             editor:EditorPrefs::default(),settings_open:false,settings_page:0,
             support_open: false,
@@ -1056,9 +1126,32 @@ impl NativeApp {
         });
     }
 
+    fn layout(&self)->Layout{
+        let mut visible=0;
+        for (i,show) in [self.show_files,self.agent,self.show_search,self.show_code,self.chats,self.show_diff].into_iter().enumerate(){
+            if show{visible|=1<<i;}
+        }
+        Layout{visible,sides:self.panel_sides^if self.reverse{15}else{0},
+            widths:self.panel_widths,composer:self.composer_height.map_or(0,|v|v.round().clamp(56.,8192.) as u16)}
+    }
+
+    fn apply_layout(&mut self,layout:Layout){
+        self.layout_epoch=self.layout_epoch.wrapping_add(1);
+        self.reverse=false;
+        self.panel_sides=layout.sides;
+        self.panel_widths=layout.widths;
+        self.composer_height=(layout.composer>0).then_some(layout.composer as f32);
+        self.show_files=layout.visible&1!=0;
+        self.agent=layout.visible&2!=0;
+        self.show_search=layout.visible&4!=0;
+        self.show_code=layout.visible&8!=0;
+        self.chats=layout.visible&16!=0;
+        self.show_diff=layout.visible&32!=0;
+    }
+
     fn save_session(&mut self, ctx: &egui::Context) {
         if self.dirty() { return; }
-        let session = Session { editor:self.editor,
+        let session = Session { layout:self.layout(),editor:self.editor,
             paths: self.tabs.items.iter().map(|t| t.buffer.path.clone()).collect(),
             active: self.tabs.active, uk: self.uk, theme: self.theme.clone(),
         };
@@ -1138,6 +1231,7 @@ impl NativeApp {
                 self.uk = session.uk;
                 self.theme = session.theme;
                 self.editor=session.editor;
+                self.apply_layout(session.layout);
                 self.paint(ctx);
                 self.status = format!("{}: {} · {}: {missing}",
                     self.tr("Restored tabs", "Відновлені вкладки"), self.tabs.items.len(),
@@ -1233,7 +1327,7 @@ impl NativeApp {
                     ui.checkbox(&mut self.show_code,tr("Code cards","Блоки коду"));
                     ui.checkbox(&mut self.reverse,tr("Swap panel sides","Поміняти панелі місцями"));
                     if ui.button(tr("Reset layout","Скинути розкладку")).clicked(){
-                        self.reverse=false;self.agent=true;self.chats=true;self.show_files=true;self.show_code=false;self.show_search=false;ui.close();
+                        self.apply_layout(Layout::default());ui.close();
                     }
                 });
                 ui.menu_button(tr("Mode","Режим"),|ui|{
@@ -1404,7 +1498,7 @@ impl NativeApp {
                         });
                     });
                     ui.separator();
-                    ui.label(tr("Changes apply immediately. Save session keeps editor preferences, theme and language.","Зміни діють одразу. Сеанс зберігає параметри редактора, тему й мову."));
+                    ui.label(tr("Changes apply immediately. Save session keeps editor preferences, layout, theme and language.","Зміни діють одразу. Сеанс зберігає параметри редактора, розкладку, тему й мову."));
                     save_session|=ui.add_enabled(!locked&&!dirty,egui::Button::new(tr("Save session","Зберегти сеанс"))).clicked();
                 });
             self.settings_open=opened;
@@ -1452,11 +1546,20 @@ impl NativeApp {
         if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND|egui::Modifiers::SHIFT,egui::Key::P)){self.picker=Some(2);self.lookup.clear();}
         else if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::P)){self.picker=Some(1);self.lookup.clear();}
         else if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::N)){self.picker=Some(0);self.create_directory=false;}
-        let tree=if self.reverse{egui::SidePanel::right("native-workspace-tree")}else{egui::SidePanel::left("native-workspace-tree")};
-        tree.resizable(true).default_width(281.).max_width(ctx.content_rect().width()*0.43).show_animated(ctx,self.show_files, |ui| {
+        let layout=self.layout();
+        let epoch=self.layout_epoch;
+        let side_panel=|index:usize|{
+            let right=(index>=2)^(layout.sides&(1<<index)!=0);
+            let id=egui::Id::new(("workspace-dock",index,epoch,right));
+            if right{egui::SidePanel::right(id)}else{egui::SidePanel::left(id)}
+        };
+        let panel_width=|i:usize,default:f32|if layout.widths[i]==0{default}else{layout.widths[i] as f32};
+        let tree=side_panel(0);
+        let tree_result=tree.resizable(true).default_width(panel_width(0,281.)).max_width(ctx.content_rect().width()*0.43).show_animated(ctx,self.show_files, |ui| {
             ui.add_space(10.);
             if self.chats{
                 ui.horizontal(|ui|{
+                    dock_grip(ui,0,&mut self.panel_sides,self.reverse,uk,accent);
                     ui.label(RichText::new(tr("Chats","Чати")).family(egui::FontFamily::Name("heading".into())).size(22.));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         if action(ui,Glyph::Files,tr("Open chat export…","Відкрити експорт чату…"),32.,30.,false,accent){self.picker=Some(3);self.lookup.clear();}
@@ -1520,7 +1623,7 @@ impl NativeApp {
                 ui.weak(tr("• Local session","• Локальний сеанс"));
                 return;
             }
-            ui.colored_label(accent,RichText::new(tr("EXPLORER","ПРОВІДНИК")).family(egui::FontFamily::Name("heading".into())).size(12.));
+            ui.horizontal(|ui|{dock_grip(ui,0,&mut self.panel_sides,self.reverse,uk,accent);ui.colored_label(accent,RichText::new(tr("EXPLORER","ПРОВІДНИК")).family(egui::FontFamily::Name("heading".into())).size(12.));});
             ui.add(egui::Label::new(RichText::new(&project).family(egui::FontFamily::Name("heading".into())).size(16.)).truncate()).on_hover_text(self.workspace.root.display().to_string());
             if !self.folder.as_os_str().is_empty(){ui.label(self.folder.display().to_string());}
             ui.horizontal(|ui| {
@@ -1555,17 +1658,18 @@ impl NativeApp {
                 }
             });
         });
+        if let Some(p)=tree_result{self.panel_widths[0]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
         {
             let width=ctx.content_rect().width();
-            let dock_id=if width>2000.{"native-conversation-wide"}else{"native-conversation"};
-            let side=if self.reverse{egui::SidePanel::right(dock_id)}else{egui::SidePanel::left(dock_id)};
-            side.default_width((width*0.311).max(310.)).max_width((ctx.available_rect().width()*0.62).max(220.)).resizable(true)
+            let agent_result=side_panel(1).default_width(panel_width(1,(width*0.311).max(310.)))
+                .max_width((ctx.available_rect().width()*0.62).max(220.)).resizable(true)
                 .frame(egui::Frame::NONE.fill(if self.theme=="dark"{Color32::from_rgb(25,29,38)}else{ctx.style().visuals.panel_fill}).inner_margin(12))
                 .show_animated(ctx,self.agent,|ui|{
                     let heading=egui::FontFamily::Name("heading".into());
                     let border=ui.visuals().widgets.noninteractive.bg_stroke;
                     let card=if self.theme=="dark"{Color32::from_rgb(34,40,50)}else{ui.visuals().extreme_bg_color};
                     ui.horizontal(|ui|{
+                        dock_grip(ui,1,&mut self.panel_sides,self.reverse,uk,accent);
                         agent_glyph(ui,accent);
                         ui.vertical(|ui|{
                             ui.label(RichText::new(tr("AI AGENT","AI АГЕНТ")).family(heading.clone()).size(20.));
@@ -1661,11 +1765,11 @@ impl NativeApp {
                         }
                     });
                 });
+            if let Some(p)=agent_result{self.panel_widths[1]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
         }
         {
-            let search_side=if self.reverse{egui::SidePanel::left("native-project-search")}else{egui::SidePanel::right("native-project-search")};
-            search_side.resizable(true).default_width(330.).max_width((ctx.available_rect().width()*0.48).max(140.)).show_animated(ctx,self.show_search, |ui| {
-                ui.heading(tr("Project search", "Пошук у проєкті"));
+            let search_result=side_panel(2).resizable(true).default_width(panel_width(2,330.)).max_width((ctx.available_rect().width()*0.48).max(140.)).show_animated(ctx,self.show_search, |ui| {
+                ui.horizontal(|ui|{dock_grip(ui,2,&mut self.panel_sides,self.reverse,uk,accent);ui.heading(tr("Project search", "Пошук у проєкті"));});
                 ui.add_enabled(!locked, egui::TextEdit::singleline(&mut self.project_query)
                     .hint_text(tr("Literal text", "Точний текст")).char_limit(256));
                 ui.add_enabled(!locked, egui::Checkbox::new(&mut self.insensitive,
@@ -1692,12 +1796,13 @@ impl NativeApp {
                     });
                 }
             });
+            if let Some(p)=search_result{self.panel_widths[2]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
         }
         {
-            let dock=if self.reverse{egui::SidePanel::left("native-cards")}else{egui::SidePanel::right("native-cards")};
-            dock.resizable(true).default_width(212.).max_width((ctx.available_rect().width()*0.44).max(96.)).show_animated(ctx,self.show_code,|ui|{
+            let cards_result=side_panel(3).resizable(true).default_width(panel_width(3,212.)).max_width((ctx.available_rect().width()*0.44).max(96.)).show_animated(ctx,self.show_code,|ui|{
                 ui.add_space(10.);
                 ui.horizontal(|ui|{
+                    dock_grip(ui,3,&mut self.panel_sides,self.reverse,uk,accent);
                     ui.colored_label(accent,RichText::new(tr("CODE CARDS","БЛОКИ КОДУ")).family(egui::FontFamily::Name("heading".into())).size(12.));
                     if ui.small_button("×").clicked(){self.show_code=false;}
                 });
@@ -1719,6 +1824,7 @@ impl NativeApp {
                     }
                 }
             });
+            if let Some(p)=cards_result{self.panel_widths[3]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
         }
         self.migration.draw(ctx, uk, &self.workspace.root, self.discard.is_none());
         super::snippet_window(ctx,&mut self.code,ctx.style().visuals.text_color());
@@ -1735,6 +1841,7 @@ impl NativeApp {
             });
         }
         if cancel_copy{self.copy_name=None;}
+        let mut reorder=None;
         let mut select = None;
         let mut close = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(canvas).inner_margin(14)).show(ctx, |ui| {
@@ -1743,9 +1850,17 @@ impl NativeApp {
                 ui.horizontal(|ui| {
                     for (i, tab) in self.tabs.items.iter().enumerate() {
                         let name = tab.buffer.path.file_name().unwrap_or_default().to_string_lossy();
-                        if ui.add_enabled(!locked, egui::Button::new(format!("{}{}", name, if tab.dirty() {" *"} else {""}))
-                            .selected(i == self.tabs.active)).on_hover_text(tab.buffer.path.display().to_string()).clicked() {
-                            select = Some(i);
+                        let button=egui::Button::new(format!("{}{}", name, if tab.dirty() {" *"} else {""}))
+                            .selected(i==self.tabs.active).sense(egui::Sense::click_and_drag());
+                        let response=ui.add_enabled(!locked,button).on_hover_text(tab.buffer.path.display().to_string());
+                        if response.clicked(){select=Some(i);}
+                        if !locked{
+                            response.dnd_set_drag_payload(super::TabDrag(i));
+                            if response.dnd_hover_payload::<super::TabDrag>().is_some(){
+                                ui.painter().line_segment([response.rect.left_top(),response.rect.left_bottom()],egui::Stroke::new(2_f32,accent));
+                            }
+                            if let Some(from)=response.dnd_release_payload::<super::TabDrag>(){reorder=Some((from.0,i));}
+                            if response.middle_clicked(){close=Some(i);}
                         }
                         if ui.add_enabled(!locked, egui::Button::new("×")).clicked() { close = Some(i); }
                     }
@@ -1951,6 +2066,7 @@ impl NativeApp {
                 if self.tabs.items[i].dirty() { self.discard = Some(Discard::Tab(i)); }
                 else { self.tabs.remove(i); }
             }
+            else if let Some((from,to))=reorder{self.tabs.reorder(from,to);}
             else if let Some(i) = select { self.tabs.active = i; }
             else if let Some(path)=export_file{
                 self.start(ctx,move|w|Ok(Reply::Export(ExportView::parse(&w.open(&path)?.text))));
@@ -2118,7 +2234,7 @@ mod tests {
 
     #[test]
     fn editor_preferences_read_legacy_and_validate_custom_state(){
-        let mut session=Session{editor:EditorPrefs::default(),paths:vec![],active:0,uk:true,theme:"dark".into()};
+        let mut session=Session{layout:Layout::default(),editor:EditorPrefs::default(),paths:vec![],active:0,uk:true,theme:"dark".into()};
         let legacy=session.encode().unwrap();
         assert_eq!(&legacy[..11],b"BCSESSION1\0");
         assert_eq!(Session::decode(&legacy).unwrap(),session);
@@ -2128,6 +2244,13 @@ mod tests {
         bytes[12]=4;
         assert!(Session::decode(&bytes).is_err());
         bytes[12]=0;
+        session.layout=Layout{visible:37,sides:13,widths:[0,321,440,256],composer:210};
+        let layout=session.encode().unwrap();
+        assert_eq!(Session::decode(&layout).unwrap(),session);
+        for end in 0..layout.len(){assert!(Session::decode(&layout[..end]).is_err());}
+        for i in [13,14]{let mut bad=layout.clone(); bad[i]=255;assert!(Session::decode(&bad).is_err());}
+        session.layout.widths[0]=12;
+        assert!(session.encode().is_err());
         bytes[11]=255;
         assert!(Session::decode(&bytes).is_err());
     }
@@ -2221,6 +2344,11 @@ mod tests {
         tabs.insert(w.open(Path::new("a")).unwrap());
         tabs.current_mut().unwrap().draft.push_str("edited\n");
         tabs.insert(w.open(Path::new("b")).unwrap());
+        let id=tabs.current_mut().unwrap().id;
+        tabs.reorder(1,0);
+        assert_eq!(tabs.active,0);
+        assert_eq!(tabs.current_mut().unwrap().id,id);
+        tabs.reorder(0,1);
         tabs.current_mut().unwrap().draft.push_str("second\n");
         assert!(tabs.dirty());
         tabs.select_path(Path::new("a"));
@@ -2245,7 +2373,7 @@ mod tests {
         fs::write(f.0.join("a.rs"), "private source").unwrap();
         fs::write(f.0.join("b.rs"), "second").unwrap();
         let w = Workspace::new(&f.0).unwrap();
-        let state = Session { editor:EditorPrefs::default(),paths: vec!["a.rs".into(), "b.rs".into()], active: 1,
+        let state = Session { layout:Layout::default(),editor:EditorPrefs::default(),paths: vec!["a.rs".into(), "b.rs".into()], active: 1,
                               uk: true, theme: "black".into() };
         w.save_session(&state).unwrap();
         let raw = fs::read(f.0.join(SESSION_NAME)).unwrap();

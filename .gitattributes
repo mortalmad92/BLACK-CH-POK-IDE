@@ -1,0 +1,3 @@
+/run_native_ide.sh text eol=lf
+/run_native_ide.command text eol=lf
+/run_native_ide.bat text eol=crlf
