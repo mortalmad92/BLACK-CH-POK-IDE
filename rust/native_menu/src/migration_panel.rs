@@ -103,7 +103,7 @@ impl Config{
 struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode}
 #[derive(Default)]
 struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,
-    inventory:Option<usize>,metadata_ready:Option<usize>,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    inventory:Option<usize>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         let raw=String::from_utf8_lossy(bytes);
@@ -112,6 +112,17 @@ impl Snapshot{
             if let Some(n)=text.strip_prefix("Eligible Python source files: ").and_then(|v|v.parse().ok()){self.inventory=Some(n);}
             if text.starts_with("PIPELINE_ROUND\t")||text.starts_with("PIPELINE_SUMMARY\t"){
                 self.metadata_ready=text.split('\t').find_map(|v|v.strip_prefix("metadata_ready=").and_then(|n|n.parse().ok()));
+            }
+            if text.starts_with("MIGRATION_STAGE\t"){
+                self.stage_queued=text.split('\t').find_map(|v|v.strip_prefix("queued=").and_then(|n|n.parse().ok()));
+                self.compiler_deferred|=!text.split('\t').any(|v|v=="compiler_error=None");
+            }
+            if text.starts_with("MIGRATION_COMPILER_DEFERRED\t"){self.compiler_deferred=true;}
+            if text.starts_with("MIGRATION_COMPILER_RECONNECT\t"){
+                self.compiler_deferred=true;self.compiler_reconnects=self.compiler_reconnects.saturating_add(1);
+            }
+            if text.starts_with("PIPELINE\tCompiling\t")||text.starts_with("MIGRATION_PREFLIGHT\tguardian=verified"){
+                self.compiler_deferred=false;
             }
             if text.starts_with("PIPELINE\tChunkSaved\t"){self.parts_saved=self.parts_saved.saturating_add(1);}
             if text.starts_with("PIPELINE\tEvidenceHeld\t"){self.evidence_held=self.evidence_held.saturating_add(1);}
@@ -250,6 +261,9 @@ impl Panel{
                 ui.horizontal_wrapped(|ui|{
                     if let Some(n)=s.inventory{ui.label(format!("{}: {n}",tr("Files","Файли")));}
                     ui.label(format!("{}: {}",tr("New drafts","Нові чернетки"),s.drafts));
+                    if let Some(n)=s.stage_queued{ui.label(format!("{}: {n}",tr("Staged originals","Збережені оригінальні чернетки")));}
+                    if s.compiler_deferred{ui.label(tr("Compiler deferred / reconnecting; drafts retained","Компілятор відкладено / відновлюється; чернетки збережено"));}
+                    if s.compiler_reconnects>0{ui.label(format!("{}: {}",tr("Compiler reconnect attempts","Спроби відновлення компілятора"),s.compiler_reconnects));}
                     if s.parts_saved>0{ui.label(format!("{}: {}",tr("New saved parts","Нові збережені частини"),s.parts_saved));}
                     if s.evidence_held>0{ui.label(format!("{}: {}",tr("Invalid evidence events","Події пошкоджених доказів"),s.evidence_held));}
                     ui.label(format!("{}: {}",tr("Synthetic replies","Тестові відповіді"),s.replies));
@@ -295,6 +309,12 @@ mod tests{
         assert!(s.rows.back().unwrap().ends_with("[truncated]"));
         s.line(b"PIPELINE_ROUND\tattempt=1\tmetadata_ready=5\theld=1\tfailed=0\taccepted=0",false,false);
         assert_eq!(s.metadata_ready,Some(5));
+        s.line(b"MIGRATION_COMPILER_DEFERRED\tPreflight",false,false);
+        s.line(b"MIGRATION_STAGE\tgenerated=3\tqueued=7\theld=1\tcompiler_error=None",false,false);
+        s.line(b"MIGRATION_COMPILER_RECONNECT\tbackoff_seconds=2",false,false);
+        assert_eq!((s.stage_queued,s.compiler_reconnects,s.compiler_deferred),(Some(7),1,true));
+        s.line(b"PIPELINE\tCompiling\t1/7\ta.py",false,false);
+        assert!(!s.compiler_deferred);
         s.line(b"PIPELINE\tChunkSaved\t1/7\ta.py",false,false);
         s.line(b"PIPELINE\tEvidenceHeld\t2/7\tb.py",false,false);
         s.line(b"MIGRATION_HANDOFF_HELD\tinvalid_evidence=1",false,false);
