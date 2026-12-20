@@ -2,6 +2,14 @@
 
 **Community Development:** public ideas, bug reports and reproducible test reports are welcome. See [participation rules](CONTRIBUTING.md) and [COMMUNITY](https://github.com/mortalmad92/BLACK-CH-POK-IDE/tree/COMMUNITY). External code merges are on hold pending rights and security review; the final product license remains undecided.
 
+## Voluntary support for development
+
+If you would like to support the ongoing development of BLACK CH·POK IDE and its author, you can make a completely voluntary contribution via PayPal.
+
+**PayPal recipient: `mortalmad92@gmail.com`**
+
+Contributions are optional, in any amount. By contributing, you acknowledge that the author and developer may use the funds at their discretion for project development, equipment, infrastructure, time spent developing, or personal needs. Contributions do not purchase software, services, priority, ownership, intellectual property, tokens, investment returns or any other entitlement. No payment is required to participate in the community. This is personal voluntary support, not a charitable fundraising claim or a promise of delivery. Thank you for supporting the project!
+
 ### Autonomous AI Development Environment & Distributed Intelligence Platform
 
 **CH·POK — Context Hub & Peer-to-Peer Orchestration Kernel**
