@@ -766,6 +766,40 @@ fn action(ui:&mut egui::Ui, kind:Glyph, label:&str, width:f32, height:f32, selec
     r.on_hover_text(label).clicked()
 }
 
+// Public recipient approved by the owner. This local UI has no payment or network API.
+const SUPPORT_PAYPAL: &str = "mortalmad92@gmail.com";
+
+fn support_title(uk: bool) -> &'static str {
+    if uk { "Добровільна підтримка" } else { "Voluntary Support" }
+}
+
+fn support_terms(uk: bool) -> &'static str {
+    if uk {
+        "Внески цілком добровільні, сума довільна. Автор і розробник може використовувати кошти на власний розсуд для розвитку проєкту, обладнання, інфраструктури, часу на розробку або особистих потреб.\n\nВнесок не є купівлею програми, послуг чи пріоритетного доступу, не надає права власності, прав інтелектуальної власності, токенів чи інвестиційного доходу. Це не благодійний збір і не обіцянка постачання продукту. Участь у спільноті та всі функції IDE не залежать від оплати."
+    } else {
+        "Contributions are entirely voluntary, in any amount. The author and developer may use the funds at their discretion for project development, equipment, infrastructure, development time or personal needs.\n\nA contribution is not a purchase of software, services or priority access and grants no ownership, intellectual property rights, tokens or investment returns. This is not a charitable fundraiser or a promise of delivery. Community participation and all IDE features are independent of payment."
+    }
+}
+
+// Both the Help/About window and Settings use exactly the same recipient and terms.
+fn support_content(ui: &mut egui::Ui, uk: bool) -> egui::Response {
+    ui.heading(support_title(uk));
+    ui.label(if uk { "Підтримайте автора BLACK CH·POK IDE за бажанням." }
+        else { "Support the author of BLACK CH·POK IDE if you wish." });
+    ui.separator();
+    ui.label("PayPal");
+    ui.label(egui::RichText::new(SUPPORT_PAYPAL).monospace().strong());
+    let copy = ui.button(if uk { "Копіювати адресу PayPal" } else { "Copy PayPal address" });
+    if copy.clicked() {
+        ui.ctx().copy_text(SUPPORT_PAYPAL.to_owned());
+    }
+    ui.separator();
+    ui.label(support_terms(uk));
+    ui.weak(if uk { "Переказ здійснюється самостійно поза IDE. Дякуємо за підтримку!" }
+        else { "Make any transfer independently outside the IDE. Thank you for your support!" });
+    copy
+}
+
 struct NativeApp {
     workspace: Workspace,
     migration: super::migration_panel::Panel,
@@ -785,6 +819,7 @@ struct NativeApp {
     filter:String, picker:Option<usize>, lookup:String,
     show_files:bool,
     editor:EditorPrefs,settings_open:bool,settings_page:usize,
+    support_open: bool,
     show_code:bool,
     code:super::DeskState,
     reverse:bool,
@@ -817,6 +852,7 @@ impl NativeApp {
             journal:Default::default(),show_journal:false,archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
             filter:String::new(),picker:None,lookup:String::new(),
             editor:EditorPrefs::default(),settings_open:false,settings_page:0,
+            support_open: false,
             show_files:true,show_code:false,code:super::DeskState::default(),reverse:false,
             copy_name:None,started:std::time::Instant::now(),job_start:None,elapsed:None,
             create_name: String::new(), create_directory: false, show_search: false,
@@ -1126,6 +1162,18 @@ impl NativeApp {
                     ui.checkbox(&mut self.show_code,tr("Code cards","Блоки коду"));
                 });
                 ui.menu_button(tr("Help","Довідка"),|ui|{
+                    if ui.button(tr("Support Development","Підтримати розробку")).clicked() {
+                        self.support_open = true;
+                        ui.close();
+                    }
+                    ui.menu_button(tr("About","Про програму"), |ui| {
+                        ui.label("BLACK CH·POK IDE");
+                        if ui.button(tr("Donate","Добровільний внесок")).clicked() {
+                            self.support_open = true;
+                            ui.close();
+                        }
+                    });
+                    ui.separator();
                     ui.label(tr("Keyboard shortcuts","Гарячі клавіші"));
                     for (key,label) in [("B",tr("Files","Файли")),("F",tr("Find","Знайти")),("G",tr("Go to line","Рядок")),("S",tr("Save","Зберегти"))]{
                         ui.label(format!("{}+{key}    {label}",if cfg!(target_os="macos"){"Cmd"}else{"Ctrl"}));
@@ -1226,7 +1274,7 @@ impl NativeApp {
                     ui.horizontal_top(|ui|{
                         ui.vertical(|ui|{
                             ui.set_width(155.);
-                            for (idx,title) in [tr("Editor","Редактор"),tr("Workspace","Робоча область")].into_iter().enumerate(){
+                            for (idx,title) in [tr("Editor","Редактор"),tr("Workspace","Робоча область"),support_title(uk)].into_iter().enumerate(){
                                 ui.selectable_value(&mut self.settings_page,idx,title);
                             }
                         });
@@ -1244,6 +1292,10 @@ impl NativeApp {
                                 ui.checkbox(&mut self.editor.active_line,tr("Highlight current line","Підсвічувати поточний рядок"));
                                 ui.label(egui::RichText::new("fn main() {}").monospace().size(self.editor.size as f32));
                                 if ui.button(tr("Reset editor","Скинути параметри редактора")).clicked(){self.editor=EditorPrefs::default();}
+                            }else if self.settings_page==2{
+                                egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                                    support_content(ui, uk);
+                                });
                             }else{
                                 ui.heading(tr("Workspace","Робоча область"));
                                 ui.checkbox(&mut self.show_files,tr("Sidebar","Бічна панель"));
@@ -1259,6 +1311,18 @@ impl NativeApp {
                 });
             self.settings_open=opened;
             if previous!=self.theme{self.paint(ctx);}
+        }
+        if self.support_open {
+            egui::Window::new(support_title(uk))
+                .id(egui::Id::new("native-voluntary-support"))
+                .open(&mut self.support_open)
+                .default_width(480.)
+                .collapsible(false)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+                        support_content(ui, uk);
+                    });
+                });
         }
         let rail_color=match self.theme.as_str(){"dark"=>Color32::from_rgb(22,27,35),"light"=>Color32::from_rgb(240,239,233),_=>Color32::BLACK};
         if wide {
@@ -1828,6 +1892,53 @@ pub fn run(root: PathBuf, smoke: bool) -> Result<(), Box<dyn std::error::Error>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voluntary_support_terms_and_exact_clipboard_in_both_languages() {
+        assert_eq!(SUPPORT_PAYPAL, "mortalmad92@gmail.com");
+        assert!(support_terms(false).contains("personal needs"));
+        assert!(support_terms(false).contains("independent of payment"));
+        assert!(support_terms(false).contains("no ownership"));
+        assert!(support_terms(true).contains("особистих потреб"));
+        assert!(support_terms(true).contains("не залежать від оплати"));
+        assert!(support_terms(true).contains("не надає права власності"));
+        for uk in [false, true] {
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 480.));
+            let mut center = egui::Pos2::ZERO;
+            let mut draw = |events| {
+                ctx.run(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        center = support_content(ui, uk).rect.center();
+                    });
+                })
+            };
+            let idle = draw(vec![]);
+            assert!(!idle.platform_output.commands.iter().any(|c|
+                matches!(c, egui::OutputCommand::CopyText(_))));
+            // Drop the first closure's mutable capture before reading the position.
+            drop(draw);
+            let pos = center;
+            assert!(screen.contains(pos));
+            let click = |pressed| egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+            };
+            let draw_click = |events| {
+                ctx.run(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| { support_content(ui, uk); });
+                })
+            };
+            let pressed = draw_click(vec![egui::Event::PointerMoved(pos), click(true)]);
+            assert!(!pressed.platform_output.commands.iter().any(|c|
+                matches!(c, egui::OutputCommand::CopyText(_))));
+            let released = draw_click(vec![click(false)]);
+            assert!(released.platform_output.commands.iter().any(|c|
+                matches!(c, egui::OutputCommand::CopyText(text) if text == SUPPORT_PAYPAL)));
+            let idle_again = draw_click(vec![]);
+            assert!(!idle_again.platform_output.commands.iter().any(|c|
+                matches!(c, egui::OutputCommand::CopyText(_))));
+        }
+    }
 
     #[test]
     fn native_editor_unicode_and_exclusive_copy(){

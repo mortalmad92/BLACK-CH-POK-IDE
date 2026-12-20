@@ -66,6 +66,10 @@ levels and 400 matches. Limits and unreadable files are reported; search
 is not a comprehensive secret scanner. No data leaves the machine.
 No agent authority, rename/delete or Python bridge is introduced.
 
+## Voluntary support (native Rust candidate)
+
+Help → Support Development, Help → About → Donate, and Settings → Voluntary Support share one offline English/Ukrainian view of the owner-approved PayPal address and voluntary terms. Only explicit clipboard copy is supported; there is no payment API, network request, tracking, donation prompt or feature gating. No Python implementation, new dependency or migration credit. Headless egui tests cover the terms and explicit exact clipboard command in both languages; physical clipboard/UI acceptance on Windows/Linux/macOS remains separate from CI.
+
 ## Python to Rust coverage
 
 The initial order follows the Python activity rail, file pane, conversation and editor. Drag a heading onto another panel to swap them or right-click its grip to choose a destination. Drag splitters and the composer handle to resize. Toolbar icons restore hidden panels. Layout restores the default arrangement. Panel order, visibility and dimensions are stored in the existing profile. Tab order lasts for the session. The UA and EN flags use the host language preference.
