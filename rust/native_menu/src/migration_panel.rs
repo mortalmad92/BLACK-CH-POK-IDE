@@ -103,7 +103,7 @@ impl Config{
 struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode}
 #[derive(Default)]
 struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,
-    inventory:Option<usize>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    inventory:Option<usize>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         let raw=String::from_utf8_lossy(bytes);
@@ -126,6 +126,14 @@ impl Snapshot{
             }
             if let Some(value)=text.strip_prefix("MIGRATION_CPU_SAMPLE\tbusy_percent="){
                 self.cpu_busy=value.strip_prefix("Some(").and_then(|v|v.strip_suffix(')')).and_then(|n|n.parse::<u8>().ok()).filter(|n|*n<=100);
+            }
+            if let Some(row)=text.strip_prefix("MIGRATION_GPU_SAMPLE\t"){
+                let field=|name:&str|row.split('\t').find_map(|v|v.strip_prefix(name)).and_then(|v|v.strip_prefix("Some(")).and_then(|v|v.strip_suffix(')'));
+                self.gpu_sample_seen=true;
+                self.gpu_hot=row.split('\t').next()==Some("held=true");
+                self.gpu_temp=field("temperature_c=").and_then(|v|v.parse::<u8>().ok()).filter(|n|*n<=125);
+                self.gpu_free=field("free_mib=").and_then(|v|v.parse::<u64>().ok());
+                self.gpu_busy=field("busy_percent=").and_then(|v|v.parse::<u8>().ok()).filter(|n|*n<=100);
             }
             if text.starts_with("MIGRATION_STORAGE_WAIT\t"){self.storage_wait=true;}
             if text.starts_with("MIGRATION_STORAGE_RESUMED\t"){self.storage_wait=false;}
@@ -282,6 +290,11 @@ impl Panel{
                     }
                     if let Some(n)=s.cpu_busy{ui.label(format!("CPU: {n}%"));}
                     if s.cpu_paced{ui.label(tr("CPU busy: compiler paced","CPU завантажено: темп компіляції знижено"));}
+                    if let Some(t)=s.gpu_temp{ui.label(format!("GPU: {t} °C"));}
+                    else if s.gpu_sample_seen{ui.label(tr("GPU temperature unavailable","Температура GPU недоступна"));}
+                    if let Some(n)=s.gpu_free{ui.label(format!("{}: {n} MiB",tr("VRAM free","Вільна VRAM")));}
+                    if let Some(n)=s.gpu_busy{ui.label(format!("GPU: {n}%"));}
+                    if s.gpu_hot{ui.label(tr("GPU cooling: new inference paused","Охолодження GPU: нову генерацію призупинено"));}
                     if s.storage_wait{ui.label(tr("Storage reserve: new work paused","Резерв диска: нові завдання призупинено"));}
                     if s.compiler_deferred{ui.label(tr("Compiler deferred / reconnecting; drafts retained","Компілятор відкладено / відновлюється; чернетки збережено"));}
                     if s.compiler_reconnects>0{ui.label(format!("{}: {}",tr("Compiler reconnect attempts","Спроби відновлення компілятора"),s.compiler_reconnects));}
@@ -336,6 +349,10 @@ mod tests{
         assert_eq!((s.stage_queued,s.compiler_reconnects,s.compiler_deferred),(Some(7),1,true));
         s.line(b"PIPELINE\tCompiling\t1/7\ta.py",false,false);
         assert!(!s.compiler_deferred);
+        s.line(b"MIGRATION_GPU_SAMPLE\theld=true\ttemperature_c=Some(82)\tfree_mib=Some(512)\tbusy_percent=Some(99)",false,false);
+        assert_eq!((s.gpu_hot,s.gpu_temp,s.gpu_free,s.gpu_busy),(true,Some(82),Some(512),Some(99)));
+        s.line(b"MIGRATION_GPU_SAMPLE\theld=true\ttemperature_c=None\tfree_mib=None\tbusy_percent=None",false,false);
+        assert!(s.gpu_sample_seen&&s.gpu_hot);assert_eq!(s.gpu_temp,None);
         s.line(b"MIGRATION_MEMORY_PRESSURE\tHold",false,false);
         s.line(b"MIGRATION_STORAGE_WAIT\tavailable_bytes=10\treserve_bytes=100",false,false);
         assert_eq!(s.memory_pressure.as_deref(),Some("Hold"));assert!(s.storage_wait);
