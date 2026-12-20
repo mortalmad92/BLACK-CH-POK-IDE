@@ -355,6 +355,13 @@ impl Client{
         }
         Ok(ProfileBenchmark{context:self.window,prompt:ids,outputs,samples})
     }
+    /// Interactive plain-text turn. No agent actions, tools, or implicit workspace context.
+    pub fn chat_turn(&self,message:&str,stop:&AtomicBool)->Result<Completion,Error>{
+        if message.trim().is_empty()||message.len()>131072{return Err(Error::InvalidConfig);}
+        let ids=self.prepare("You are a local coding assistant. Answer in the language of the user. Use fenced Markdown for code. You cannot execute commands or access files.",message,stop)?;
+        self.generate_tokens(&ids,1024,stop)
+    }
+
     /// Local translation candidate only. No compiler or publication.
     pub fn translate(&self,source:&str,requested:u32,stop:&AtomicBool)->Result<Completion,Error>{
         if source.trim().is_empty()||source.len()>1024*1024||source.contains('\0'){return Err(Error::InvalidConfig);}

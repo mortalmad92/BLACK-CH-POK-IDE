@@ -1066,6 +1066,7 @@ struct NativeApp {
     filter:String, picker:Option<usize>, lookup:String,
     show_files:bool,
     editor:EditorPrefs,settings_open:bool,settings_page:usize,
+    local:super::local_chat::Chat,
     models:ModelPanel,
     support_open: bool,
     show_code:bool,
@@ -1100,6 +1101,7 @@ impl NativeApp {
             journal:Default::default(),show_journal:false,panel_widths:[0;4],panel_sides:0,layout_epoch:0,composer_height:None,exports:Default::default(),archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
             filter:String::new(),picker:None,lookup:String::new(),
             editor:EditorPrefs::default(),settings_open:false,settings_page:0,
+            local:Default::default(),
             models:ModelPanel::default(),
             support_open: false,
             show_files:true,show_code:false,code:super::DeskState::default(),reverse:false,
@@ -1191,7 +1193,7 @@ impl NativeApp {
             self.status=self.tr("Unsupported chat export","Непідтримуваний формат експорту чату").into();
             return;
         };
-        if !self.messages[self.current_message].is_empty() || self.archived.contains(&self.current_message)
+        if self.local.cards.contains_key(&self.current_message) || !self.messages[self.current_message].is_empty() || self.archived.contains(&self.current_message)
             || self.exports.contains_key(&self.current_message) {
             self.current_message=self.messages.len();
             self.messages.push(String::new());
@@ -1380,6 +1382,7 @@ impl NativeApp {
         let mut open=true;
         let mut refresh=false;
         let mut selected=None;
+        let mut load=None;
         let panel=&mut self.models;
         egui::Window::new(tr("Local models · GGUF","Локальні моделі · GGUF"))
             .id(egui::Id::new("local-models")).open(&mut open).default_width(560.).vscroll(true).show(ctx,|ui|{
@@ -1405,7 +1408,21 @@ impl NativeApp {
                     }
                 });
             });
-            let Some((_,report))=&panel.selection else{return};
+            if self.local.active(){
+                ui.horizontal_wrapped(|ui|{
+                    ui.label(&self.local.name);
+                    if ui.button(tr("Unload model","Вивантажити модель")).clicked(){self.local.stop();}
+                });
+            }
+            let Some((path,report))=&panel.selection else{return};
+            if !self.local.active() && matches!(report,ModelReport::Layout(_)){
+                ui.weak(tr("Local llama-server · 4096 tokens · 1 slot · estimates below do not change launch settings","Локальний llama-server · 4096 токенів · 1 слот · оцінки нижче не змінюють запуск"));
+                let load_button=ui.add_enabled(!busy,egui::Button::new(tr("Load for local chat","Завантажити для чату")));
+                #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-load"),load_button.rect));
+                if load_button.clicked(){
+                    load=Some(path.clone());
+                }
+            }
             let m=report.metadata();
             ui.separator();
             ui.heading(format!("{}   ·   GGUF v{}   ·   {:.2} GiB",m.architecture,m.version,m.file_bytes as f64/1073741824.));
@@ -1467,7 +1484,16 @@ impl NativeApp {
             });
         });
         self.models.open=open;
-        if refresh{self.refresh_models(ctx);}
+        if let Some(path)=load{
+            if let Ok(full)=self.workspace.checked(&path){
+                self.local.load(full,ctx.clone());
+                self.models.open=false;
+                self.agent=true;
+                if self.exports.contains_key(&self.current_message){
+                    self.current_message=self.messages.len();self.messages.push(String::new());
+                }
+            }else{self.models.failed=true;}
+        }else if refresh{self.refresh_models(ctx);}
         else if let Some(path)=selected{
             self.models.failed=false;
             self.models.selection=None;
@@ -1482,6 +1508,7 @@ impl NativeApp {
             else{ctx.request_repaint();}
         }
         self.poll(ctx);
+        self.local.poll(ctx,&mut self.messages);
         self.migration.poll(ctx);
         if self.pending.is_none(){
             if let Some((path,line,q))=self.navigate.take(){
@@ -1510,7 +1537,7 @@ impl NativeApp {
         let dirty = self.dirty();
         let active_dirty = self.tabs.current().is_some_and(Tab::dirty);
         let locked = busy || self.discard.is_some();
-        if !self.migration.running() && ctx.input(|i| i.viewport().close_requested()) && !changed_copy && (busy || dirty || self.messages.iter().any(|m|!m.is_empty())) {
+        if !self.migration.running() && ctx.input(|i| i.viewport().close_requested()) && !changed_copy && (busy || dirty || !self.local.cards.is_empty() || self.messages.iter().any(|m|!m.is_empty())) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if !busy { self.discard = Some(Discard::Exit); }
         }
@@ -1670,7 +1697,7 @@ impl NativeApp {
                 if ui.available_size_before_wrap().x>340. {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         if let Some(t)=self.tabs.current(){ui.monospace(format!("{} {}    {} {}",tr("Ln","Ряд."),t.cursor.0,tr("Col","Ст."),t.cursor.1));}
-                        ui.label(tr("Agent offline","Агент офлайн"));
+                        ui.label(if self.local.stopping(){tr("Unloading","Вивантаження")}else if self.local.ready{tr("Local model ready","Модель готова")}else if self.local.active(){tr("Loading model","Завантаження моделі")}else{tr("Agent offline","Агент офлайн")});
                         ui.separator();
                         ui.add(egui::Label::new(&project).truncate()).on_hover_text(self.workspace.root.display().to_string());
                     });
@@ -1809,7 +1836,7 @@ impl NativeApp {
                 ui.add_space(7.);
                 if ui.add_sized([ui.available_width(),54.],egui::Button::new(RichText::new(tr("+   New chat","+   Новий чат")).family(egui::FontFamily::Name("heading".into())).size(19.).color(Color32::from_rgb(16,30,36))).fill(if self.theme=="light"{Color32::from_rgb(246,193,151)}else{accent})).clicked(){
                     self.archive_view=false;
-                    if self.messages.last().is_some_and(|m|!m.is_empty())||self.exports.contains_key(&(self.messages.len()-1))||self.archived.contains(&(self.messages.len()-1)){self.messages.push(String::new());}
+                    if self.local.cards.contains_key(&(self.messages.len()-1))||self.local.waiting==Some(self.messages.len()-1)||self.messages.last().is_some_and(|m|!m.is_empty())||self.exports.contains_key(&(self.messages.len()-1))||self.archived.contains(&(self.messages.len()-1)){self.messages.push(String::new());}
                     self.current_message=self.messages.len()-1;self.agent=true;self.filter.clear();
                 }
                 ui.add_space(10.);
@@ -1833,6 +1860,7 @@ impl NativeApp {
                         let export=self.exports.get(&i);
                         let title=export.map_or(project.as_str(),|v|v.title.as_str());
                         if !q.is_empty()&&!m.to_lowercase().contains(&q)&&!title.to_lowercase().contains(&q)
+                            &&!self.local.cards.get(&i).is_some_and(|v|v.iter().flat_map(|c|&c.blocks).any(|b|b.body.to_lowercase().contains(&q)))
                             &&!export.is_some_and(|v|v.cards.iter().flat_map(|c|&c.blocks).any(|b|b.body.to_lowercase().contains(&q))){continue;}
                         let selected=i==self.current_message;
                         let (rect,response)=ui.allocate_exact_size(egui::vec2(ui.available_width(),90.),egui::Sense::click());
@@ -1843,7 +1871,7 @@ impl NativeApp {
                         let origin=rect.min+egui::vec2(26.,10.);
                         p.circle_filled(origin+egui::vec2(-14.,8.),3.,accent);
                         p.text(origin,egui::Align2::LEFT_TOP,title,egui::FontId::new(15.,heading.clone()),ui.visuals().strong_text_color());
-                        let preview=export.and_then(|v|v.cards.last()?.blocks.first()?.body.lines().next()).or_else(||m.lines().next()).filter(|v|!v.is_empty()).unwrap_or(tr("New chat","Новий чат"));
+                        let preview=self.local.cards.get(&i).and_then(|cards|cards.last()?.blocks.first()?.body.lines().next()).or_else(||export.and_then(|v|v.cards.last()?.blocks.first()?.body.lines().next())).or_else(||m.lines().next()).filter(|v|!v.is_empty()).unwrap_or(tr("New chat","Новий чат"));
                         p.text(origin+egui::vec2(0.,26.),egui::Align2::LEFT_TOP,preview.chars().take(72).collect::<String>(),egui::FontId::proportional(15.),muted);
                         p.text(origin+egui::vec2(0.,54.),egui::Align2::LEFT_TOP,if export.is_some(){tr("Markdown export","Експорт Markdown")}else{tr("Local draft","Локальна чернетка")},egui::FontId::proportional(13.),accent);
                         if response.clicked(){self.current_message=i;self.agent=true;}
@@ -1915,11 +1943,13 @@ impl NativeApp {
                         ui.vertical(|ui|{
                             ui.label(RichText::new(tr("AI AGENT","AI АГЕНТ")).family(heading.clone()).size(20.));
                             ui.label(self.exports.get(&self.current_message).map_or(project.as_str(),|v|v.title.as_str()));
-                            ui.weak(tr("CHPOK · model not connected","CHPOK · модель не підключено"));
+                            if self.local.active(){ui.add(egui::Label::new(&self.local.name).truncate());}
+                            else{ui.weak(tr("CHPOK · model not connected","CHPOK · модель не підключено"));}
                         });
                         if ui.available_width()>96. {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                                ui.add(egui::Button::new(RichText::new(tr("Offline","Офлайн")).family(heading.clone())).fill(card).stroke(border).sense(egui::Sense::hover()));
+                                let label=if self.local.stopping(){tr("Unloading","Вивантаження")}else if self.local.waiting.is_some(){tr("Generating","Генерація")}else if self.local.ready{tr("Ready","Готово")}else if self.local.active(){tr("Loading","Завантаження")}else{tr("Models","Моделі")};
+                                if ui.add_enabled(!busy,egui::Button::new(RichText::new(label).family(heading.clone())).fill(card).stroke(border)).clicked(){self.refresh_models(ctx);}
                             });
                         }
                     });
@@ -1937,6 +1967,15 @@ impl NativeApp {
                     if self.exports.get_mut(&self.current_message).is_some_and(|v|v.navigation(ui,uk)){
                         self.exports.remove(&self.current_message);
                     }
+                    if let Some(e)=self.local.error{
+                        use blackchpok_point_edit::native_local_model::Error;
+                        let msg=match e{
+                            Error::ContextFull=>tr("Message exceeds context","Запит перевищує контекст"),
+                            Error::Truncated=>tr("Reply exceeded limit. Request a shorter answer.","Ліміт відповіді. Попросіть коротшу відповідь."),
+                            _=>tr("Check local runtime and model","Перевірте локальний рушій і модель")
+                        };
+                        ui.colored_label(ui.visuals().error_fg_color,format!("{msg} · {e:?}"));
+                    }
                     let m=&mut self.messages[self.current_message];
                     let space=(ui.available_height()-h-190.).max(0.);
                     ui.allocate_ui(egui::vec2(ui.available_width(),space),|ui|{
@@ -1952,6 +1991,13 @@ impl NativeApp {
                                 self.code.theme.clone_from(&self.theme);
                                 super::transcript_at(ui,&mut self.code,accent,ui.visuals().strong_text_color(),&view.times,view.visible_indices().iter().copied());
                                 std::mem::swap(&mut self.code.chat,&mut view.cards);
+                            });
+                        }else if let Some(cards)=self.local.cards.get_mut(&self.current_message){
+                            egui::ScrollArea::vertical().id_salt(("live-chat",self.current_message)).stick_to_bottom(true).max_height(space).show(ui,|ui|{
+                                std::mem::swap(&mut self.code.chat,cards);
+                                self.code.theme.clone_from(&self.theme);
+                                super::transcript(ui,&mut self.code,accent,ui.visuals().strong_text_color());
+                                std::mem::swap(&mut self.code.chat,cards);
                             });
                         }else if !m.is_empty() && space>65.{
                             egui::ScrollArea::vertical().max_height(space).show(ui,|ui|{
@@ -1992,15 +2038,32 @@ impl NativeApp {
                     if drag.double_clicked(){self.composer_height=None;}
                     else if drag.dragged(){self.composer_height=Some((h-drag.drag_delta().y).clamp(56.,max_h));}
                     egui::Frame::NONE.fill(card).stroke(border).inner_margin(12).corner_radius(6.).show(ui,|ui|{
-                        ui.add_sized([ui.available_width(),h],egui::TextEdit::multiline(m).id_salt(("agent-draft",self.current_message)).frame(false).font(egui::FontId::proportional(17.)).char_limit(32768).hint_text(tr("Draft a message to the agent…","Напишіть повідомлення агенту…")));
+                        let editor=ui.add_sized([ui.available_width(),h],egui::TextEdit::multiline(m).id_salt(("agent-draft",self.current_message)).frame(false).font(egui::FontId::proportional(17.)).char_limit(32768).hint_text(tr("Draft a message to the agent…","Напишіть повідомлення агенту…")));
                         ui.horizontal(|ui|{
-                            ui.weak(tr("Session only · not sent","Лише в сеансі · не надіслано"));
+                            let exported=self.exports.contains_key(&self.current_message);
+                            if let Some(t)=self.local.since{
+                                ui.spinner();ui.label(format!("{:.1} s",t.elapsed().as_secs_f32()));
+                                let stop_button=ui.button(tr("Stop and unload","Зупинити й вивантажити"));
+                                #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-stop"),stop_button.rect));
+                                if stop_button.clicked(){self.local.stop();}
+                            }else if self.local.ready && !exported{
+                                let shortcut=editor.has_focus() && ui.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::Enter));
+                                let send_button=ui.add_enabled(!m.trim().is_empty(),egui::Button::new(RichText::new(tr("↑ Send","↑ Надіслати")).color(Color32::BLACK)).fill(accent)).on_hover_text(tr("Ctrl+Enter · send current message only","Ctrl+Enter · надіслати лише поточне повідомлення"));
+                                #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-send"),send_button.rect));
+                                if send_button.clicked()||shortcut{
+                                    self.local.send(self.current_message,m);
+                                }
+                                if !compact{ui.weak(tr("Local · single turn","Локально · один запит"));}
+                            }else{ui.weak(tr("Session only · not sent","Лише в сеансі · не надіслано"));}
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                                 if ui.add(egui::Button::new(RichText::new(tr("Copy","Копіювати")).color(if self.theme=="light"{Color32::WHITE}else{Color32::BLACK})).fill(accent)).clicked()&&!m.is_empty(){ctx.copy_text(m.clone());}
                             });
                         });
                     });
                     ui.horizontal(|ui|{
+                        if let Some((n,secs))=self.local.metrics{
+                            ui.weak(format!("{n} {} · {secs:.2} s",tr("tokens","ток.")));
+                        }
                         ui.weak(format!("{}  {} / 32768",tr("Characters","Символів"),m.chars().count()));
                         if !compact{
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
@@ -2325,7 +2388,7 @@ impl NativeApp {
             egui::Window::new(tr("Discard unsaved changes?", "Відкинути незбережені зміни?"))
                 .collapsible(false).show(ctx, |ui| {
                     if matches!(self.discard, Some(Discard::Exit)) {
-                        ui.label(tr("Unsaved tabs and chat drafts will be discarded.", "Незбережені вкладки й чернетки чатів буде відкинуто."));
+                        ui.label(tr("Unsaved tabs, chat drafts and local session messages will be discarded.", "Незбережені вкладки, чернетки й повідомлення локального сеансу буде відкинуто."));
                     }
                     discard = ui.button(tr("Discard", "Відкинути")).clicked();
                     cancel = ui.button(tr("Keep editing", "Продовжити")).clicked();
@@ -2337,7 +2400,7 @@ impl NativeApp {
                         tab.id = NONCE.fetch_add(1, Ordering::Relaxed);
                     },
                     Some(Discard::Tab(i)) => self.tabs.remove(i),
-                    Some(Discard::Exit) => { self.messages.iter_mut().for_each(String::clear);
+                    Some(Discard::Exit) => { self.local.stop(); self.local.cards.clear(); self.messages.iter_mut().for_each(String::clear);
                         self.tabs = Tabs::default();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -2444,6 +2507,59 @@ mod tests {
         assert!(w.save_as(Path::new(""),"original.rs",&t.draft,false).is_err());
         assert_eq!(w.open(Path::new("original.rs")).unwrap().text,original);
         assert_eq!(w.save_as(Path::new(""),"copy.rs",&t.draft,true).unwrap().text,"їжак\nlet x = 7;\n7");
+    }
+
+    #[test]
+    #[ignore="requires trusted installed llama-server and explicitly selected local GGUF"]
+    fn real_chat_buttons(){
+        let root=PathBuf::from(std::env::var_os("BLACKCHPOK_MODEL_TEST_ROOT").unwrap());
+        let model=PathBuf::from(std::env::var_os("BLACKCHPOK_MODEL_TEST_FILE").unwrap());
+        let ctx=egui::Context::default();
+        let mut app=NativeApp::new(Workspace::new(&root).unwrap(),&ctx,false,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let report=app.workspace.inspect_model(&model).unwrap();
+        app.models.files=vec![model.clone()];
+        app.models.selection=Some((model,report));
+        app.models.open=true;
+        let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(3440.,1440.));
+        let frame=|app:&mut NativeApp,events|{
+            let _=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|app.draw(ctx));
+        };
+        let click=|app:&mut NativeApp,key:&str|{
+            for _ in 0..4{frame(app,vec![]);}
+            let pos=ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new(key)).unwrap()).center();
+            assert!(screen.contains(pos));
+            for pressed in [true,false]{
+                frame(app,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);
+            }
+        };
+        let wait=|app:&mut NativeApp|{
+            let start=std::time::Instant::now();
+            while app.local.since.is_some()||app.local.stopping()||app.pending.is_some(){
+                assert!(start.elapsed().as_secs()<140);
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                frame(app,vec![]);
+            }
+            assert_eq!(app.local.error,None);
+        };
+        wait(&mut app);
+        click(&mut app,"model-load");
+        wait(&mut app);
+        assert!(app.local.ready);
+        app.messages[0]="What is 23 plus 19? Output only the integer.".into();
+        click(&mut app,"model-send");
+        wait(&mut app);
+        assert!(app.messages[0].is_empty());
+        assert_eq!(app.local.cards[&0][1].blocks[0].body.trim(),"42");
+        println!("real chat completion {:?}",app.local.metrics);
+        app.messages[0]="Write a long essay of at least 1000 words about the Rust programming language.".into();
+        click(&mut app,"model-send");
+        assert_eq!(app.local.waiting,Some(0));
+        click(&mut app,"model-stop");
+        wait(&mut app);
+        assert!(!app.messages[0].is_empty());
+        assert_eq!(app.local.cards[&0].len(),2);
+        assert!(!app.local.active());
     }
 
     #[test]

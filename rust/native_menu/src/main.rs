@@ -6,11 +6,8 @@
 use eframe::egui;
 mod workspace;
 mod migration_panel;
-#[allow(dead_code)]
-#[path = "../../context_policy.rs"]
-mod context_policy;
-#[path = "../../native_gguf.rs"]
-mod native_gguf;
+use blackchpok_point_edit::{context_policy, native_gguf};
+mod local_chat;
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
 

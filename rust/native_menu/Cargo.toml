@@ -10,6 +10,9 @@ publish = false
 resolver = "2"
 
 [dependencies]
+blackchpok-point-edit = { path = "../.." }
+getrandom = "=0.4.4"
+tempfile = "=3.27.0"
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit"] }
 
 [profile.release]
