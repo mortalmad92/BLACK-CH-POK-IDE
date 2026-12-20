@@ -645,6 +645,7 @@ _COMPONENT_REPO = "mortalmad92/BLACK-CH-POK-IDE"
 _COMPONENT_WORKFLOW = ".github/workflows/project-state.yml"
 _COMPONENT_COMMON = ("Bind exact candidate SHA, tree and disposable profile",
                      "Install candidate dependencies", "Compile candidate",
+                     "Compare Point Edit against exact main baseline",
                      "Record evidence boundary")
 _COMPONENT_JOBS = {
     "checkpoint": ("Check roadmap coverage and generated handoff",

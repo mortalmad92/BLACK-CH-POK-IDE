@@ -174,6 +174,72 @@ jobs:
             cargo +1.85.1 build --locked --offline --release
             python -c "import runpy; runpy.run_path('tests/test_point_edit.py')['run_rust_adapter_checks']()"
           fi
+      - name: Compare Point Edit against exact main baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -E '^(rust/point_edit(_ffi)?\.rs|Cargo\.(toml|lock)$)' "$RUNNER_TEMP/component-changed-paths.txt" >/dev/null; then
+            echo "No Point Edit core/build changes in isolated candidate"
+            exit 0
+          fi
+          # Same runner, compiler, public Python adapter, workloads and hashes.
+          # Each loaded native DLL lives in its own fresh Python process.
+          base_dir="$RUNNER_TEMP/point-edit-main-baseline"
+          git worktree add --detach "$base_dir" HEAD^
+          trap 'git worktree remove --force "$base_dir"' EXIT
+          cargo +1.85.1 build --locked --offline --release --manifest-path "$base_dir/Cargo.toml" --target-dir "$base_dir/target"
+          export COMPONENT_BASE_DIR="$base_dir"
+          python - <<'PY'
+          import hashlib, json, os, pathlib, subprocess, sys
+
+          candidate = pathlib.Path.cwd()
+          baseline = pathlib.Path(os.environ["COMPONENT_BASE_DIR"]).resolve()
+          adapter = pathlib.Path("blackchpok_ide/point_edit.py")
+          fixture = pathlib.Path("tests/test_point_edit.py")
+          for path in (adapter, fixture):
+              if (candidate / path).read_bytes() != (baseline / path).read_bytes():
+                  raise SystemExit("Point Edit benchmark requires identical public adapter and fixture")
+          dll = ("blackchpok_point_edit.dll" if sys.platform == "win32" else
+                 "libblackchpok_point_edit.dylib" if sys.platform == "darwin" else
+                 "libblackchpok_point_edit.so")
+          code = """
+          import hashlib, pathlib, runpy, sys
+          from blackchpok_ide import point_edit as pe
+          path = pathlib.Path(sys.argv[1]).resolve(strict=True)
+          assert pe.runtime_backend() == "python"
+          pe.enable_rust_candidate(path, hashlib.sha256(path.read_bytes()).hexdigest())
+          assert pe.runtime_backend() == "rust"
+          runpy.run_path("tests/test_point_edit.py")["benchmark_point_edit"]()
+          """
+          import textwrap
+          def measure(root):
+              lib = root / "target" / "release" / dll
+              raw = subprocess.check_output(
+                  [sys.executable, "-c", textwrap.dedent(code), str(lib)],
+                  cwd=candidate, text=True, encoding="utf-8")
+              return {"artifact_sha256": hashlib.sha256(lib.read_bytes()).hexdigest(),
+                      "benchmark": json.loads(raw)}
+          # ABBA order mitigates simple warm-up and load drift. Still shared CI,
+          # not an owner-device performance or physical acceptance guarantee.
+          a1, b1, b2, a2 = (measure(root) for root in (baseline, candidate, candidate, baseline))
+          comparisons = []
+          for a, b, c, d in zip(*(x["benchmark"]["results"] for x in (a1,b1,b2,a2)), strict=True):
+              for key in ("case","input_bytes","input_sha256","output_sha256","samples","warmups"):
+                  if not a[key] == b[key] == c[key] == d[key]:
+                      raise SystemExit("Benchmark workload/output mismatch: " + key)
+              comparisons.append({"case":a["case"],"input_bytes":a["input_bytes"],
+                  "baseline_p50_ns":[a["wall_p50_ns"],d["wall_p50_ns"]],
+                  "candidate_p50_ns":[b["wall_p50_ns"],c["wall_p50_ns"]],
+                  "baseline_p95_ns":[a["wall_p95_ns"],d["wall_p95_ns"]],
+                  "candidate_p95_ns":[b["wall_p95_ns"],c["wall_p95_ns"]]})
+          if len(comparisons) != 8:
+              raise SystemExit("Expected all eight workloads")
+          report = {"base":subprocess.check_output(["git","rev-parse","HEAD^"],text=True).strip(),
+                    "candidate":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
+                    "comparisons":comparisons,"baseline":[a1,a2],"candidate_samples":[b1,b2],
+                    "note":"Observational shared-runner timing; no physical acceptance or automatic publication."}
+          print(json.dumps(report,sort_keys=True))
+          PY
       - name: Install Linux display fixture
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb xauth
