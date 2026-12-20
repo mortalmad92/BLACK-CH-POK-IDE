@@ -392,8 +392,8 @@ impl Store{
                 Err(e)=>return Err(e),
             };
             if let Some((mut code,mut receipt,mut attempt))=candidate{
-                if s.path==crate::native_migration_contract::PATH&&s.blob==crate::native_migration_contract::BLOB&&screen_probe(s,&code).is_some(){
-                    match crate::native_migration_contract::winner(&self.root,image,&code){
+                if screen_probe(s,&code).is_some(){
+                    match crate::native_migration_contract::winner(&self.root,image,&s.path,&s.blob,&code){
                         Ok(Some((fixed,r,round)))=>{code=fixed;receipt=r;attempt=Some(round);},
                         Ok(None)=>(),
                         Err(e) if e.kind()==io::ErrorKind::InvalidData=>{invalid_count+=1;continue;},

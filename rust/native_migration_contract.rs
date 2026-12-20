@@ -7,7 +7,7 @@ pub const BLOB:&str="785fac896e594b8afc407e42767bb2e4bbd6fe98";
 pub const CASES:usize=3*2*8*16;
 const HINT:&str="For this exact context policy reference also expose pub const fn migration_retention(mode: u32, intent: u32, steps: i32, flags: u32) -> u32 using your actual implementation. Mode 0 auto, 1 fresh, 2 full; intent 0 non-work, 2 work; flags bits 0 continuation, 1 unfinished, 2 files, 3 semantic_known. Results 1 shallow, 2 medium, 3 deep. Preserve the source behavior and do not create a separate dummy test implementation.";
 pub fn hint(source:&str)->&'static str{
-    if crate::native_public_migration::git_blob(source.as_bytes())==BLOB{HINT}else{""}
+    match crate::native_public_migration::git_blob(source.as_bytes()).as_str(){BLOB=>HINT,BUDGET_BLOB=>BUDGET_HINT,_=>""}
 }
 const CHECK:&str=r#"
 const _: () = {
@@ -38,10 +38,53 @@ const _: () = {
     }
 };
 "#;
+
+pub const BUDGET_PATH:&str="blackchpok_ide/context_budget.py";
+pub const BUDGET_BLOB:&str="93576f993e765ac5f8477283fe78230cfc25f77b";
+pub const BUDGET_CASES:usize=8*7*5*5;
+const BUDGET_HINT:&str="For this exact context budget reference expose pub const fn migration_bounded_output(window:i64,prompt:i64,requested:i64,safety:Option<i64>)->Option<i64> using the actual bounded_output_tokens implementation. Return None for Python ValueError, otherwise Some(output). Test domain is integer inputs with window up to 131072, including negative/zero arguments and negative explicit safety. Preserve other source behavior; no separate dummy shim.";
+const BUDGET_CHECK:&str=r#"
+const _: () = {
+    let windows = [-1i64,0,1,128,129,1024,16384,131072];
+    let prompts = [-1i64,0,1,127,128,1023,131072];
+    let requests = [-1i64,0,1,256,131072];
+    let reserves = [None,Some(-1i64),Some(0),Some(128),Some(131072)];
+    let mut w=0;
+    while w<windows.len(){
+        let mut p=0;
+        while p<prompts.len(){
+            let mut r=0;
+            while r<requests.len(){
+                let mut s=0;
+                while s<reserves.len(){
+                    let window=windows[w];let prompt=prompts[p];let requested=requests[r];let safety=reserves[s];
+                    let reserve=match safety{Some(n)=>if n<0{0}else{n},None=>if window/10<128{128}else{window/10}};
+                    let room=window-prompt-reserve;
+                    let expected=if window<=0||requested<=0||prompt<0||room<=0{None}else{Some(if requested<room{requested}else{room})};
+                    let same=match (migration_bounded_output(window,prompt,requested,safety),expected){
+                        (None,None)=>true,(Some(a),Some(b))=>a==b,_=>false
+                    };
+                    let _:u8=[0u8;1][(!same) as usize];
+                    s+=1;
+                }
+                r+=1;
+            }
+            p+=1;
+        }
+        w+=1;
+    }
+};
+"#;
+fn oracle(path:&str,blob:&str)->Option<&'static str>{
+    match (path,blob){(PATH,BLOB)=>Some(CHECK),(BUDGET_PATH,BUDGET_BLOB)=>Some(BUDGET_CHECK),_=>None}
+}
+pub fn cases(path:&str,blob:&str)->Option<usize>{
+    match (path,blob){(PATH,BLOB)=>Some(CASES),(BUDGET_PATH,BUDGET_BLOB)=>Some(BUDGET_CASES),_=>None}
+}
 pub fn probe_source(path:&str,blob:&str,code:&str)->Option<String>{
-    if path!=PATH||blob!=BLOB||code.trim().is_empty()||code.contains('\0')||
-        code.len().checked_add(CHECK.len())?>65536{return None;}
-    let mut full=code.to_owned();full.push_str(CHECK);Some(full)
+    let check=oracle(path,blob)?;
+    if code.trim().is_empty()||code.contains('\0')||code.len().checked_add(check.len())?>65536{return None;}
+    let mut full=code.to_owned();full.push_str(check);Some(full)
 }
 
 // Shared local/public candidate contract lane. The failed receipt belongs
@@ -74,33 +117,33 @@ fn checked(root:&Path,code:&str,compiler:&mut impl Compiler)->io::Result<Option<
     write_new(&path,raw.as_bytes())?;
     Ok(Some(r))
 }
-fn prefix(root:&Path,image:&str,original:&str)->io::Result<PathBuf>{
-    let probe=probe_source(PATH,BLOB,original).ok_or_else(invalid)?;
+fn prefix(root:&Path,image:&str,path:&str,blob:&str,original:&str)->io::Result<PathBuf>{
+    let probe=probe_source(path,blob,original).ok_or_else(invalid)?;
     let receipt=receipt_path(root,image,&probe)?;
     Ok(receipt.with_extension("behavior"))
 }
-fn record_code(raw:&[u8],identity:&str)->io::Result<String>{
+fn record_code(raw:&[u8],identity:&str,path:&str,blob:&str)->io::Result<String>{
     let record=std::str::from_utf8(raw).map_err(|_|invalid())?;
     let (header,code)=record.strip_prefix(identity).and_then(|s|s.split_once('\n')).ok_or_else(invalid)?;
-    if header!=format!("{}\t{}",code.len(),sha256(code.as_bytes()))||probe_source(PATH,BLOB,code).is_none(){return Err(invalid());}
+    if header!=format!("{}\t{}",code.len(),sha256(code.as_bytes()))||probe_source(path,blob,code).is_none(){return Err(invalid());}
     Ok(code.into())
 }
-fn corrected_code(original:&str,answer:&str)->Option<String>{
-    let code=answer.strip_suffix(CHECK)?;
-    if code==original||probe_source(PATH,BLOB,code).is_none(){return None;}
+fn corrected_code(path:&str,blob:&str,original:&str,answer:&str)->Option<String>{
+    let code=answer.strip_suffix(oracle(path,blob)?)?;
+    if code==original||probe_source(path,blob,code).is_none(){return None;}
     Some(code.into())
 }
 /// A winner must have both real, independently bound receipts. The
 /// original and every failed attempt stay immutable; no acceptance credit.
-pub(crate) fn winner(root:&Path,image:&str,original:&str)->io::Result<Option<(String,Receipt,u64)>>{
-    let base=prefix(root,image,original)?;
+pub(crate) fn winner(root:&Path,image:&str,path:&str,blob:&str,original:&str)->io::Result<Option<(String,Receipt,u64)>>{
+    let base=prefix(root,image,path,blob,original)?;
     let Some(raw)=read(&base.with_extension("behavior-winner"),65536+1024)?else{return Ok(None);};
     let identity=format!("BC-CONTRACT-WINNER-1\n{}\n",sha256(original.as_bytes()));
     let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
     let (n,rest)=text.strip_prefix(&identity).and_then(|s|s.split_once('\n')).ok_or_else(invalid)?;
     let round=n.parse::<u64>().ok().filter(|v|*v>0&&v.to_string()==n).ok_or_else(invalid)?;
-    let code=record_code(rest.as_bytes(),"")?;
-    let probe=probe_source(PATH,BLOB,&code).ok_or_else(invalid)?;
+    let code=record_code(rest.as_bytes(),"",path,blob)?;
+    let probe=probe_source(path,blob,&code).ok_or_else(invalid)?;
     let load=|input:&str|->io::Result<Receipt>{
         let raw=read(&receipt_path(root,image,input)?,65536)?.ok_or_else(invalid)?;
         let r=Receipt::decode(&raw,input,image).map_err(|_|invalid())?;
@@ -116,31 +159,31 @@ pub(crate) fn winner(root:&Path,image:&str,original:&str)->io::Result<Option<(St
 /// Never send either Rust candidate or the repair prompt to a cloud model.
 pub(crate) fn screen_round(root:&Path,path:&str,blob:&str,source:&str,original:&str,
     compiler:&mut impl Compiler,repair:Option<(&dyn Model,u64)>,stop:&impl Fn()->bool)->io::Result<Screen>{
-    if path!=PATH||blob!=BLOB{return Ok(Screen::Unsupported);}
-    if crate::native_public_migration::git_blob(source.as_bytes())!=BLOB{return Err(invalid());}
+    if oracle(path,blob).is_none(){return Ok(Screen::Unsupported);}
+    if crate::native_public_migration::git_blob(source.as_bytes())!=blob{return Err(invalid());}
     let Some(probe)=probe_source(path,blob,original)else{return Ok(Screen::Pending);};
     let image=compiler.image().to_owned();
-    if winner(root,&image,original)?.is_some(){return Ok(Screen::Passed);}
+    if winner(root,&image,path,blob,original)?.is_some(){return Ok(Screen::Passed);}
     if stop(){return Ok(Screen::Pending);}
     let Some(failure)=checked(root,&probe,compiler)?else{return Ok(Screen::Pending);};
     if failure.state==State::Compiled{return Ok(Screen::Passed);}
     let Some((model,round))=repair else{return Ok(Screen::Failed);};
     if round==0{return Err(invalid());}
     if stop(){return Ok(Screen::Pending);}
-    let base=prefix(root,&image,original)?;
+    let base=prefix(root,&image,path,blob,original)?;
     let request=base.with_extension(format!("behavior-round-{round}"));
     let identity=format!("BC-CONTRACT-REPAIR-1\n{}\n{image}\n{round}\n",failure.sha256);
-    let code=if let Some(raw)=read(&request,65536+1024)?{record_code(&raw,&identity)?}
+    let code=if let Some(raw)=read(&request,65536+1024)?{record_code(&raw,&identity,path,blob)?}
     else{
         let completion=match model.repair_with_strategy(source,&probe,&failure,RepairStrategy::for_attempt(round)){
             Ok(c)=>c,
             Err(_)=>return Ok(Screen::Failed),
         };
         if completion.prompt_tokens==0||completion.generated_tokens==0||completion.generated_tokens>completion.output_budget{return Ok(Screen::Failed);}
-        let Some(code)=corrected_code(original,&completion.text)else{return Ok(Screen::Failed);};
+        let Some(code)=corrected_code(path,blob,original,&completion.text)else{return Ok(Screen::Failed);};
         let raw=format!("{identity}{}\t{}\n{code}",code.len(),sha256(code.as_bytes()));
         write_new(&request,raw.as_bytes())?;
-        record_code(&read(&request,65536+1024)?.ok_or_else(invalid)?,&identity)?
+        record_code(&read(&request,65536+1024)?.ok_or_else(invalid)?,&identity,path,blob)?
     };
     if code==original{return Err(invalid());}
     if stop(){return Ok(Screen::Pending);}
@@ -152,13 +195,13 @@ pub(crate) fn screen_round(root:&Path,path:&str,blob:&str,source:&str,original:&
     if screen.state!=State::Compiled{return Ok(Screen::Failed);}
     let raw=format!("BC-CONTRACT-WINNER-1\n{}\n{round}\n{}\t{}\n{code}",sha256(original.as_bytes()),code.len(),sha256(code.as_bytes()));
     write_new(&base.with_extension("behavior-winner"),raw.as_bytes())?;
-    if winner(root,&image,original)?.is_none(){return Err(invalid());}
+    if winner(root,&image,path,blob,original)?.is_none(){return Err(invalid());}
     Ok(Screen::Passed)
 }
 pub(crate) fn screen_as_state(screen:Screen)->State{
     match screen{Screen::Passed|Screen::Unsupported=>State::Compiled,Screen::Failed=>State::Failed,Screen::Pending=>State::Blocked}
 }
-pub(crate) fn oracle_is_appended(draft:&str)->bool{draft.ends_with(CHECK)}
+pub(crate) fn oracle_is_appended(draft:&str)->bool{draft.ends_with(CHECK)||draft.ends_with(BUDGET_CHECK)}
 
 #[cfg(test)]
 mod tests{
@@ -224,11 +267,40 @@ mod tests{
             assert_eq!(bad.calls.get(),1);assert_eq!(guardian.calls,1);
             assert_eq!(screen_round(&folder,PATH,BLOB,&source,BAD,&mut guardian,Some((&good,2)),&||false).unwrap(),Screen::Passed);
             assert_eq!(good.calls.get(),1);assert_eq!(guardian.calls,3);
-            assert_eq!(winner(&folder,&image,BAD).unwrap().unwrap().0,GOOD);
+            assert_eq!(winner(&folder,&image,PATH,BLOB,BAD).unwrap().unwrap().0,GOOD);
             assert_eq!(screen_round(&folder,PATH,BLOB,&source,BAD,&mut guardian,Some((&good,3)),&||false).unwrap(),Screen::Passed);
             assert_eq!(good.calls.get(),1);assert_eq!(guardian.calls,3);
             assert!(screen_round(&folder,PATH,BLOB,"private changed source",BAD,&mut guardian,None,&||false).is_err());
         }
+    }
+
+
+    #[test]
+    fn budget_contract_rehearsal_real_compiler_and_independent_python_reference(){
+        use std::{fs,process::Command};
+        let source=include_str!("../blackchpok_ide/context_budget.py").replace("\r\n","\n");
+        assert_eq!(crate::native_public_migration::git_blob(source.as_bytes()),BUDGET_BLOB);
+        assert_eq!(cases(BUDGET_PATH,BUDGET_BLOB),Some(1400));
+        assert!(!hint(&source).is_empty());
+        const GOOD:&str="pub const fn migration_bounded_output(w:i64,p:i64,r:i64,s:Option<i64>)->Option<i64>{if w<=0||p<0||r<=0{return None;}let reserve=match s{Some(x)=>if x<0{0}else{x},None=>if w/10<128{128}else{w/10}};let room=w-p-reserve;if room<=0{None}else{Some(if room<r{room}else{r})}}";
+        const BAD:&str="pub const fn migration_bounded_output(w:i64,p:i64,r:i64,s:Option<i64>)->Option<i64>{let _=(w,p,s);Some(r)}";
+        let root=std::env::temp_dir().join(format!("bc-budget-contract-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(std::path::PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        for (name,code,ok) in [("local",GOOD,true),("cloud",BAD,false),("repaired",GOOD,true)]{
+            let probe=probe_source(BUDGET_PATH,BUDGET_BLOB,code).unwrap();
+            assert!(oracle_is_appended(&probe));
+            let file=root.join(format!("{name}.rs"));fs::write(&file,probe).unwrap();
+            let output=Command::new(std::env::var_os("RUSTC").unwrap_or_else(||"rustc".into()))
+                .args(["--edition=2021","--crate-type=lib","--emit=metadata","-F","unsafe_code","-o"])
+                .arg(root.join(format!("{name}.rmeta"))).arg(file).output().unwrap();
+            assert_eq!(output.status.success(),ok,"{}",String::from_utf8_lossy(&output.stderr));
+            if !ok{assert!(String::from_utf8_lossy(&output.stderr).contains("E0080"));}
+        }
+        assert!(probe_source(BUDGET_PATH,BLOB,GOOD).is_none());
+        assert!(corrected_code(BUDGET_PATH,BUDGET_BLOB,BAD,&format!("{GOOD}{BUDGET_CHECK}")).is_some());
+        assert!(corrected_code(BUDGET_PATH,BUDGET_BLOB,BAD,&format!("{GOOD}{CHECK}")).is_none());
     }
 
     #[test]

@@ -678,7 +678,7 @@ fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts
         if stop(){break;}
         // Only the existing exact reviewed contract is executable as a
         // compile-time screen. Do not claim parity on all other files.
-        if s.path!=contract::PATH||s.blob!=contract::BLOB{continue;}
+        let Some(cases)=contract::cases(&s.path,&s.blob)else{continue;};
         let result=if let Some((model,round))=repair{
             read(s).and_then(|source|store.repair_screened(i,&source,compiler,model,round,stop))
         }else{store.screen_compiled(i,compiler)};
@@ -686,7 +686,7 @@ fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts
             Ok(Some(status))=>{
                 let slot=match status{Screen::Passed=>0,Screen::Failed=>1,Screen::Pending=>2,Screen::Unsupported=>3};
                 counts[slot]+=1;
-                println!("MIGRATION_CONTRACT\t{}\t{status:?}\tcases={}\taccepted=0",s.path,contract::CASES);
+                println!("MIGRATION_CONTRACT\t{}\t{status:?}\tcases={}\taccepted=0",s.path,cases);
             },
             Ok(None)=>(),
             Err(e) if e.kind()==std::io::ErrorKind::InvalidData=>{counts[3]+=1;eprintln!("Contract evidence held: {}",s.path);},
