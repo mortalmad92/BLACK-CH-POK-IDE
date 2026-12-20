@@ -1,0 +1,64 @@
+//! Exact-preimage repair for inert migration candidates. No filesystem or
+//! model-granted tool authority. Guardian must recompile the result.
+#![forbid(unsafe_code)]
+use crate::{native_migration::{decode_json,Json},native_migration_compiler::{Receipt,State},
+    native_local_model::quote,exact_changes,apply_changes};
+const LIMIT:usize=65536;
+pub fn prompt(source:&str,draft:&str,receipt:&Receipt)->Option<String>{
+    if source.trim().is_empty()||source.contains('\0')||draft.len()>LIMIT||receipt.state!=State::Failed||
+        Receipt::decode(receipt.encode().as_bytes(),draft,&receipt.image).is_err(){return None;}
+    Some(format!("Repair only the compiler-failed Rust candidate, preserving Python behavior and unrelated bytes. Return one JSON object only: {{\"base_sha256\":\"{}\",\"edits\":[{{\"old\":\"unique exact nonempty Rust text\",\"new\":\"replacement text\"}}]}}. Use the smallest unique preimages. Edits must be disjoint and refer to the original draft. Never replace the entire file, remove functionality or execute tools. Python source data: {}\nRust draft data: {}\nVerified compiler codes: {:?}",
+        receipt.sha256,quote(source),quote(draft),receipt.codes))
+}
+pub fn apply(draft:&str,receipt:&Receipt,response:&str)->Option<String>{
+    if draft.len()>LIMIT||response.len()>LIMIT||receipt.state!=State::Failed||
+        Receipt::decode(receipt.encode().as_bytes(),draft,&receipt.image).is_err(){return None;}
+    let doc=decode_json(response.as_bytes()).ok()?;
+    let Json::Object(fields)=&doc else{return None;};
+    if fields.len()!=2||doc.field("base_sha256")?.text()?!=receipt.sha256{return None;}
+    let edits=doc.field("edits")?.rows()?;
+    if edits.is_empty(){return None;}
+    let mut changes=Vec::new();let mut touched=0usize;
+    for edit in edits{
+        let Json::Object(fields)=edit else{return None;};
+        if fields.len()!=2{return None;}
+        let old=edit.field("old")?.text()?;
+        let new=edit.field("new")?.text()?;
+        if old.is_empty()||old==new{return None;}
+        let mut found=exact_changes(draft.as_bytes(),old,new,false).ok()?;
+        if found.len()!=1{return None;}
+        let change=found.pop()?;
+        if draft.as_bytes().get(change.start..change.end)!=Some(old.as_bytes()){return None;}
+        touched=touched.checked_add(change.end-change.start)?;
+        changes.push(change);
+    }
+    if touched>=draft.len(){return None;}
+    changes.sort_by_key(|c|(c.start,c.end));
+    if changes.windows(2).any(|w|w[0].end>w[1].start){return None;}
+    let result=apply_changes(draft.as_bytes(),&changes).ok()?;
+    if result.len()>LIMIT||result==draft.as_bytes()||result.contains(&0){return None;}
+    let text=String::from_utf8(result).ok()?;
+    if text.trim().is_empty(){return None;}
+    Some(text)
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::native_migration_compiler::sha256;
+    fn failed(s:&str)->Receipt{Receipt{sha256:sha256(s.as_bytes()),image:format!("sha256:{}","a".repeat(64)),state:State::Failed,codes:vec!["E0308".into()]}}
+    fn patch(r:&Receipt,edits:&str)->String{format!(r#"{{"base_sha256":"{}","edits":{edits}}}"#,r.sha256)}
+    #[test]
+    fn preserves_unrelated_bytes_and_rejects_stale_ambiguous_or_overlapping_edits(){
+        let s="// ї\r\nfn f()->i32 { false }\r\nfn g()->i32 { true }\r\n";
+        let r=failed(s);
+        let p=patch(&r,r#"[{"old":"false","new":"1"},{"old":"true","new":"2"}]"#);
+        assert_eq!(apply(s,&r,&p).as_deref(),Some("// ї\r\nfn f()->i32 { 1 }\r\nfn g()->i32 { 2 }\r\n"));
+        assert!(apply(&s.replace("ї","x"),&r,&p).is_none());
+        assert!(apply(s,&r,&p.replace(&r.sha256,&"0".repeat(64))).is_none());
+        for bad in [r#"[{"old":"fn","new":"pub fn"}]"#,r#"[{"old":"false","new":"1"},{"old":"false","new":"2"}]"#,r#"[{"old":"false","new":"false"}]"#,r#"[{"old":"missing","new":"1"}]"#,r#"[{"old":"","new":"1"}]"#,r#"[]"#]{
+            assert!(apply(s,&r,&patch(&r,bad)).is_none(),"{bad}");
+        }
+        let full=patch(&r,&format!("[{{\"old\":{},\"new\":\"fn f() {{}}\"}}]",quote(s)));
+        assert!(apply(s,&r,&full).is_none());
+    }
+}
