@@ -581,6 +581,23 @@ fn adaptive_placement(args:&[std::ffi::OsString])->Result<(),String>{
     println!("ADAPTIVE_PLACEMENT {plan:?}; byte feasibility only, no tensor placement or allocation");
     Ok(())
 }
+fn adaptive_model(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::{native_gguf,context_policy::{estimate_kv,KvFormat}};
+    if !matches!(args.len(),2|7){return Err("Usage: --adaptive-model <trusted local GGUF> [slots context remaining-KV-bytes key-format value-format]".into());}
+    let model=native_gguf::inspect(Path::new(&args[1])).map_err(|e|format!("GGUF metadata inspection failed: {:?}",e.kind()))?;
+    println!("ADAPTIVE_MODEL {:?}; metadata only, tensor layout unverified",model);
+    if args.len()==7{
+        let num=|i:usize|args[i].to_str().and_then(|v|v.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid positive count");
+        let fmt=|i:usize|args[i].to_str().and_then(KvFormat::parse).ok_or("Unsupported KV format");
+        let slots=num(2)?;let context=num(3)?;
+        if model.context_length.is_none_or(|n|context>n){return Err("Context exceeds or lacks declared training context; no automatic extrapolation".into());}
+        let budget=args[4].to_str().and_then(|v|v.parse::<u64>().ok()).ok_or("Invalid remaining KV budget")?;
+        let shape=model.uniform_kv_shape(slots).ok_or("Uniform attention geometry unavailable")?;
+        let plan=estimate_kv(shape,fmt(5)?,fmt(6)?,context,budget).ok_or("Invalid or overflowing KV estimate")?;
+        println!("ADAPTIVE_MODEL_KV {plan:?}; payload estimate only, no runtime activation");
+    }
+    Ok(())
+}
 fn adaptive_kv(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::context_policy::{KvShape,KvFormat,estimate_kv};
     if args.len()!=9{return Err("Usage: --adaptive-kv-plan <layers> <key-width> <value-width> <slots> <context-per-slot> <remaining-payload-bytes> <f16|q8_0|q4_0> <f16|q8_0|q4_0>".into());}
@@ -598,6 +615,7 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--adaptive-kv-plan"){return adaptive_kv(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-placement"){return adaptive_placement(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-storage"){return adaptive_storage(&args);}
+    if args.first().is_some_and(|a|a=="--adaptive-model"){return adaptive_model(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}
