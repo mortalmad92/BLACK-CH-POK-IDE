@@ -1,0 +1,30 @@
+name: Native migration Windows bootstrap
+on:
+  push:
+    branches: [STABLE]
+    paths:
+      - tools/start_native_migration.ps1
+      - rust/native_engine_bridge.c
+      - .github/workflows/native-migration-bootstrap.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bootstrap:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: PowerShell 5.1 syntax and regression fixtures
+        shell: powershell
+        run: |
+          $tokens=$null; $errors=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'tools/start_native_migration.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw ($errors | Out-String)}
+          & .\tools\start_native_migration.ps1 -SelfTest
+      - name: Compile real pinned CPU ABI adapter with MSVC (no model or Guardian)
+        shell: powershell
+        run: |
+          & .\tools\start_native_migration.ps1 -Backend Cpu -BuildAdapterOnly

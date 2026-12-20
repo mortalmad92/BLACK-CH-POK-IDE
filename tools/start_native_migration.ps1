@@ -1,7 +1,7 @@
 # Windows x64 owner-operated native Rust migration bootstrap.
 # No Python, llama-server, implicit HTTP fallback, new Guardian approval or model download.
 [CmdletBinding()]
-param([string]$ModelPath,[string]$RuntimeDir,[switch]$OpenIde)
+param([string]$ModelPath,[string]$RuntimeDir,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[switch]$BuildAdapterOnly,[switch]$SelfTest)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 Set-StrictMode -Version Latest
@@ -20,54 +20,90 @@ function Guard-Directory([string]$p){
     if(!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw "Expected regular directory: $p"}
     $item.FullName
 }
+function Select-Backend([string]$choice,[string]$driverReport,[bool]$nvidiaPresent){
+    if($choice -eq 'Cpu'){return 'cpu'}
+    if($driverReport -match 'CUDA Version:\s*(\d+)\.(\d+)'){
+        if(([int]$Matches[1] -gt 12) -or (([int]$Matches[1] -eq 12) -and ([int]$Matches[2] -ge 4))){
+            return 'cuda'
+        }
+        throw 'NVIDIA driver does not report CUDA 12.4 support; update driver or explicitly select -Backend Cpu'
+    }
+    if($choice -eq 'Cuda' -or $nvidiaPresent){throw 'NVIDIA CUDA capability could not be confirmed; repair nvidia-smi or explicitly select -Backend Cpu'}
+    return 'cpu'
+}
+function Assert-CoreDlls([string]$folder,[string]$reference){
+    foreach($name in @('llama.dll','ggml.dll','ggml-base.dll')){
+        $verified=PlainFile (Join-Path $folder $name)
+        if($reference){
+            $installed=PlainFile (Join-Path $reference $name)
+            if((Hash $installed) -cne (Hash $verified)){throw "Explicit reference $name differs from pinned b12129 asset; existing files preserved"}
+        }
+    }
+}
+if($SelfTest){
+    if($OpenIde -or $BuildAdapterOnly){throw 'SelfTest must run alone'}
+    if((Select-Backend Auto 'CUDA Version: 13.0' $true) -ne 'cuda'){throw 'CUDA 13.0 regression'}
+    if((Select-Backend Auto 'CUDA Version: 12.4' $true) -ne 'cuda'){throw 'CUDA 12.4 regression'}
+    if((Select-Backend Auto '' $false) -ne 'cpu'){throw 'CPU regression'}
+    if((Select-Backend Cpu 'CUDA Version: 13.0' $true) -ne 'cpu'){throw 'Explicit CPU regression'}
+    $rejected=$false
+    try{$null=Select-Backend Auto 'CUDA Version: 12.3' $true}catch{$rejected=$true}
+    if(!$rejected){throw 'Unsupported CUDA accepted'}
+    $rejected=$false
+    try{$null=Select-Backend Cuda '' $true}catch{$rejected=$true}
+    if(!$rejected){throw 'Unconfirmed CUDA accepted'}
+    $temp=Join-Path ([IO.Path]::GetTempPath()) ('bc-bootstrap-test-'+[guid]::NewGuid().ToString('N'))
+    try{
+        $stage=Guard-Directory (Join-Path $temp 'stage')
+        $legacy=Guard-Directory (Join-Path $temp 'legacy')
+        foreach($name in @('llama.dll','ggml.dll','ggml-base.dll')){
+            [IO.File]::WriteAllText((Join-Path $stage $name),$name)
+            [IO.File]::WriteAllText((Join-Path $legacy $name),$name)
+        }
+        [IO.File]::WriteAllText((Join-Path $legacy 'ggml-vulkan.dll'),'old')
+        [IO.File]::WriteAllText((Join-Path $legacy 'ggml-cuda.dll'),'old')
+        Assert-CoreDlls $stage ''
+        Assert-CoreDlls $stage $legacy
+        [IO.File]::WriteAllText((Join-Path $legacy 'llama.dll'),'different')
+        $rejected=$false
+        try{Assert-CoreDlls $stage $legacy}catch{$rejected=$true}
+        if(!$rejected){throw 'Mismatched explicit ABI reference accepted'}
+        Assert-CoreDlls $stage ''
+        if(Test-Path -LiteralPath (Join-Path $legacy 'version.txt')){throw 'Legacy marker was fabricated'}
+    }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Recurse -Force}}
+    Write-Host 'NATIVE_BOOTSTRAP_SELFTEST_OK (synthetic backend and core hash fixtures)'
+    return
+}
 if(-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64'){throw 'Windows x64 PowerShell required'}
-if(@(Get-Process -Name 'llama-server','blackchpok-menu','blackchpok-migration' -ErrorAction SilentlyContinue).Count){throw 'Close IDE and existing model/migration processes first; no processes were killed'}
+if($BuildAdapterOnly -and ($OpenIde -or $ModelPath)){throw 'BuildAdapterOnly does not start IDE, model or Guardian'}
+if(!$BuildAdapterOnly -and @(Get-Process -Name 'llama-server','blackchpok-menu','blackchpok-migration' -ErrorAction SilentlyContinue).Count){throw 'Close IDE and existing model/migration processes first; no processes were killed'}
 $roots=@()
 if($env:BLACKCHPOK_HOME){$roots+=$env:BLACKCHPOK_HOME}
 $roots+=@(Join-Path $env:APPDATA 'BlackChpokIDE'),(Join-Path $repo 'userdata'),$repo
-function Read-RuntimeMarker([string]$folder,[string]$name){
-    $p=Join-Path $folder $name
-    if(!(Test-Path -LiteralPath $p)){return ''}
-    $p=PlainFile $p
-    ([string](Get-Content -LiteralPath $p -Raw)).Trim()
-}
-function Get-RuntimeEvidence([string]$folder){
-    # Portable/manual installs need not contain the installer's marker files.
-    # A marker is advisory; the pinned archive and installed core DLL hashes
-    # are mandatory later, even for a marked runtime.
-    $tag=Read-RuntimeMarker $folder 'version.txt'
-    if($tag -and $tag -cne 'b12129'){throw "Installed runtime is $tag; this reviewed adapter bootstrap is pinned to b12129. Do not mix headers."}
-    $backend=(Read-RuntimeMarker $folder 'backend.txt').ToLowerInvariant()
-    $dlls=@(Get-ChildItem -LiteralPath $folder -File -Filter '*.dll' | ForEach-Object {$_.Name})
-    $cuda=@($dlls|Where-Object {$_ -match '^ggml-cuda(?:[-_.].*)?\.dll$|^cudart64_|^cublas(?:Lt)?64_'}).Count -gt 0
-    $other=@($dlls|Where-Object {$_ -match '^ggml-(vulkan|hip|rocm|sycl|opencl|kompute|musa|rpc|webgpu|metal)(?:[-_.].*)?\.dll$'}).Count -gt 0
-    if(!$backend){
-        if($other){throw "Unmarked runtime has an unsupported or mixed backend: $folder"}
-        if($cuda){$backend='cuda'}
-        elseif(@($dlls|Where-Object {$_ -match '^ggml-cpu(?:[-_.].*)?\.dll$'}).Count){$backend='cpu'}
-        else{throw "Cannot identify backend of unmarked runtime: $folder"}
-        Write-Host "Missing backend.txt; inferred candidate backend from DLL names: $backend (not yet verified)"
+# Explicit RuntimeDir is an optional strict reference check, never a DLL source.
+if($RuntimeDir){$RuntimeDir=(Resolve-Path -LiteralPath $RuntimeDir).Path}
+$driverReport=''
+$nvidiaPresent=$false
+if($Backend -ne 'Cpu'){
+    $smi=@((Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'),(Join-Path $env:ProgramFiles 'NVIDIA Corporation\NVSMI\nvidia-smi.exe')) | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
+    if($smi){
+        $nvidiaPresent=$true
+        $driverReport=(& (PlainFile $smi) 2>$null | Out-String)
+        if($LASTEXITCODE -ne 0){$driverReport=''}
+    }else{
+        try{$nvidiaPresent=@(Get-CimInstance Win32_VideoController -ErrorAction Stop|Where-Object {$_.PNPDeviceID -match 'VEN_10DE'}).Count -gt 0}catch{throw 'GPU inventory unavailable; explicitly select -Backend Cpu or repair nvidia-smi'}
     }
-    if($backend -notin @('cpu','cuda') -or ($backend -eq 'cpu' -and $cuda)){throw "Unsupported or inconsistent runtime backend '$backend': $folder"}
-    $major=0
-    if($backend -eq 'cuda'){
-        $has12=@($dlls|Where-Object {$_ -match '^(cudart64_|cublas(?:Lt)?64_)12\.dll$'}).Count -gt 0
-        $has13=@($dlls|Where-Object {$_ -match '^(cudart64_|cublas(?:Lt)?64_)13\.dll$'}).Count -gt 0
-        if($has12 -eq $has13){throw "Cannot identify exact installed CUDA runtime (12 vs 13) in $folder; refusing guessed ABI bundle"}
-        if($has12){$major=12}else{$major=13}
-    }
-    if(!$tag){Write-Host 'Missing version.txt; verifying actual core DLLs against pinned b12129 archive; no marker will be created'}
-    [pscustomobject]@{Backend=$backend;CudaMajor=$major}
 }
-if(!$RuntimeDir){
-    $candidates=@($roots|ForEach-Object {Join-Path $_ 'runtime'}|Where-Object {Test-Path -LiteralPath (Join-Path $_ 'llama.dll') -PathType Leaf}|Select-Object -First 1)
-    if($candidates.Count){$RuntimeDir=$candidates[0]}
-}
-if(!$RuntimeDir){throw 'Existing native llama.dll runtime not found; supply -RuntimeDir'}
-$RuntimeDir=(Resolve-Path -LiteralPath $RuntimeDir).Path
-foreach($name in @('llama.dll','ggml.dll','ggml-base.dll')){$null=PlainFile (Join-Path $RuntimeDir $name)}
-Write-Host "Selected existing native runtime: $RuntimeDir"
-$evidence=Get-RuntimeEvidence $RuntimeDir
+$selectedBackend=Select-Backend $Backend $driverReport $nvidiaPresent
+Write-Host "Selected isolated pinned runtime: b12129 / $selectedBackend (no legacy DLL loading)"
+    # Use installed MSVC tooling, never an automatic SDK/compiler download.
+    $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if(!(Test-Path -LiteralPath $vswhere)){throw 'MSVC vswhere missing; Visual Studio C++ Build Tools required'}
+    $vs=@(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+    Check-NativeExit 'Locate MSVC'
+    if($vs.Count -ne 1){throw 'No installed x64 MSVC C++ toolchain'}
+    $dev=PlainFile (Join-Path $vs[0] 'Common7\Tools\VsDevCmd.bat')
+if(!$BuildAdapterOnly){
 if(!$ModelPath){
     $models=@($roots|ForEach-Object {Join-Path $_ 'models'}|Where-Object {Test-Path -LiteralPath $_ -PathType Container}|ForEach-Object {
         Get-ChildItem -LiteralPath $_ -File -Filter '*.gguf' -ErrorAction Stop
@@ -94,22 +130,18 @@ if($env:BLACKCHPOK_GUARDIAN_APPROVED -ne '1' -or $env:BLACKCHPOK_GUARDIAN_RUST -
 $null=PlainFile $env:BLACKCHPOK_GUARDIAN_DOCKER
 & $env:BLACKCHPOK_GUARDIAN_DOCKER image inspect $env:BLACKCHPOK_GUARDIAN_IMAGE --format '{{.Id}}'
 Check-NativeExit 'Approved Guardian image lookup'
+}
 $base=Guard-Directory (Join-Path $env:LOCALAPPDATA 'BlackChpokMigration')
-if($env:BLACKCHPOK_MIGRATION_PROFILE){$profile=Guard-Directory $env:BLACKCHPOK_MIGRATION_PROFILE}else{$profile=$base}
-if(Test-Path -LiteralPath (Join-Path $profile 'STOP-MIGRATION')){throw 'STOP-MIGRATION present; inspect previous run before removing it'}
+if(!$BuildAdapterOnly -and $env:BLACKCHPOK_MIGRATION_PROFILE){$profile=Guard-Directory $env:BLACKCHPOK_MIGRATION_PROFILE}else{$profile=$base}
+if(!$BuildAdapterOnly -and (Test-Path -LiteralPath (Join-Path $profile 'STOP-MIGRATION'))){throw 'STOP-MIGRATION present; inspect previous run before removing it'}
 $lock=[IO.File]::Open((Join-Path $base 'native-bootstrap.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
 try{
-    $backend=$evidence.Backend
+    $backend=$selectedBackend
     $assets=@()
     switch($backend){
         'cuda' {
-            if($evidence.CudaMajor -eq 12){
-                $assets+=@{name='llama-b12129-bin-win-cuda-12.4-x64.zip';sha='c3e157e6262f077771c13081180fd5b9e258603ceaae2477fc15a67918614cac'}
-                $assets+=@{name='cudart-llama-bin-win-cuda-12.4-x64.zip';sha='8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6'}
-            }else{
-                $assets+=@{name='llama-b12129-bin-win-cuda-13.4-x64.zip';sha='1776834cc9346af5990274497328cdde52e459cedb8421378d825c849fc471c6'}
-                $assets+=@{name='cudart-llama-bin-win-cuda-13.4-x64.zip';sha='738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668'}
-            }
+            $assets+=@{name='llama-b12129-bin-win-cuda-12.4-x64.zip';sha='c3e157e6262f077771c13081180fd5b9e258603ceaae2477fc15a67918614cac'}
+            $assets+=@{name='cudart-llama-bin-win-cuda-12.4-x64.zip';sha='8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6'}
         }
         'cpu' {$assets+=@{name='llama-b12129-bin-win-cpu-x64.zip';sha='dc0a41cba90e986652d18c41675c01d316d2df1232138421172be129cac416b5'}}
         default {throw "Backend '$backend' is not in this reviewed Windows bootstrap"}
@@ -143,12 +175,8 @@ try{
             }
         }finally{$archive.Dispose()}
     }
-    foreach($name in @('llama.dll','ggml.dll','ggml-base.dll')){
-        $installed=PlainFile (Join-Path $RuntimeDir $name)
-        $verified=PlainFile (Join-Path $stage $name)
-        if((Hash $installed) -cne (Hash $verified)){throw "Installed $name differs from pinned official b12129 asset (runtime: $RuntimeDir); existing files preserved"}
-    }
-    Write-Host "Verified installed core DLL SHA-256 against b12129 ($backend); using only verified staged runtime DLLs"
+    Assert-CoreDlls $stage $RuntimeDir
+    Write-Host "Verified pinned b12129 archives and staged core DLLs ($backend)"
     # Header blobs are pinned to the exact reviewed source commit, not a moving master.
     $upstream='3259ab6e5dd86fad1931962d784702cb53c7877b'
     $headers=[ordered]@{
@@ -167,13 +195,6 @@ try{
         Check-NativeExit 'Header blob hash'
         if($blob -cne $headers[$h]){throw "Header integrity mismatch: $h"}
     }
-    # Use installed MSVC tooling, never an automatic SDK/compiler download.
-    $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-    if(!(Test-Path -LiteralPath $vswhere)){throw 'MSVC vswhere missing; Visual Studio C++ Build Tools required'}
-    $vs=@(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
-    Check-NativeExit 'Locate MSVC'
-    if($vs.Count -ne 1){throw 'No installed x64 MSVC C++ toolchain'}
-    $dev=PlainFile (Join-Path $vs[0] 'Common7\Tools\VsDevCmd.bat')
     # Only execute the trusted installed developer environment; import its variables locally.
     $envCmd=Join-Path $build 'msvc-env.cmd'
     @('@echo off',('call "'+$dev+'" -arch=x64 -host_arch=x64 >nul'),'if errorlevel 1 exit /b 1','set')|Set-Content -LiteralPath $envCmd -Encoding ASCII
@@ -208,13 +229,15 @@ try{
         $imports+=$out
     }
     $bridge=Join-Path $stage 'blackchpok_native_bridge.dll'
-    Write-Host 'Compiling direct Rust engine ABI V4 adapter against exact installed release headers'
+    Write-Host 'Compiling direct Rust engine ABI V4 adapter against exact pinned release headers'
     Push-Location -LiteralPath $build
     try{
         & $cl /nologo /std:c11 /LD /MD /O2 /DGGML_SHARED /DLLAMA_SHARED /DBC_ENABLE_CPU_MOE=1 "/I$include" $source /link "/OUT:$bridge" @imports
         Check-NativeExit 'Native adapter compilation'
     }finally{Pop-Location}
     $bridge=PlainFile $bridge
+    Write-Host "NATIVE_ADAPTER_BUILD_OK sha256=$(Hash $bridge) backend=$backend"
+    if($BuildAdapterOnly){return}
     # Explicit owner invocation + verified source/archives + successful native header compilation.
     # Approval applies to this fresh adapter only. It is never persisted in registry or settings.
     $env:BLACKCHPOK_NATIVE_BRIDGE=$bridge
@@ -225,7 +248,7 @@ try{
     $env:BLACKCHPOK_MIGRATION_REVISION=(& git -C $repo rev-parse HEAD).Trim()
     Check-NativeExit 'Pin project revision'
     if(!$env:BLACKCHPOK_MIGRATION_REFRESH_SECONDS){$env:BLACKCHPOK_MIGRATION_REFRESH_SECONDS='60'}
-    if($backend -eq 'cuda' -and !$env:BLACKCHPOK_NATIVE_GPU_LAYERS){$env:BLACKCHPOK_NATIVE_GPU_LAYERS='auto'}
+    if(!$env:BLACKCHPOK_NATIVE_GPU_LAYERS){if($backend -eq 'cuda'){$env:BLACKCHPOK_NATIVE_GPU_LAYERS='auto'}else{$env:BLACKCHPOK_NATIVE_GPU_LAYERS='0'}}
     # Resolve dependencies from the verified staged DLL directory, not the old installation.
     $env:PATH="$stage;$env:PATH"
     Write-Host "Native runtime: native://blackchpok; profile: $profile"
