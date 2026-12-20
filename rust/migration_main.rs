@@ -591,6 +591,123 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     Ok(())
 }
 
+// Finite pre-overnight real-work trial; not a production workload limit.
+const TRIAL_FILES:[&str;2]=["blackchpok_ide/context_policy.py","blackchpok_ide/durable_io.py"];
+fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::{native_migration_pipeline as pipeline,
+        native_migration_drafts::Store,native_migration_compiler::{Compiler,Receipt,State,Error as CompilerError},
+        native_local_model::{Client,Completion,Error as ModelError},
+        native_public_migration::{Manifest,Work},native_discovery::{self,Event},native_discovery_state::{self,WatchEvent}};
+    use std::{collections::BTreeSet,sync::atomic::{AtomicBool,AtomicUsize,Ordering},time::{Duration,Instant}};
+    if args.len()!=10{return Err("Usage: --migration-live-test <repository> <full SHA> <private profile> <loopback port> <exact model ID> <output tokens> <trusted curl> <approved routes.tsv> <refresh seconds>".into());}
+    let start=Instant::now();
+    let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
+    let revision=args[2].to_str().ok_or("Invalid revision")?;
+    if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
+    let profile=std::fs::canonicalize(Path::new(&args[3])).map_err(|_|"Private profile unavailable")?;
+    if profile.starts_with(&root)||root.starts_with(&profile){return Err("Profile and repository must be separate".into());}
+    let commit_ref=format!("{revision}^{{commit}}");
+    if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
+    let all=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
+    let sources:Vec<_>=all.into_iter().filter(|s|TRIAL_FILES.contains(&s.path.as_str())).collect();
+    if sources.len()!=TRIAL_FILES.len(){return Err("Required real Python files missing".into());}
+    let port=args[4].to_str().and_then(|s|s.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?;
+    let model=args[5].to_str().filter(|s|!s.is_empty()&&s.len()<=4096&&!s.chars().any(char::is_control)).ok_or("Invalid model")?.to_owned();
+    let tokens=args[6].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output tokens")?;
+    let curl=Path::new(&args[7]);if !curl.is_absolute()||!curl.is_file(){return Err("Trusted absolute curl required".into());}
+    let mut raw=Vec::new();std::fs::File::open(&args[8]).map_err(|_|"Approved routes unavailable")?
+        .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Routes unreadable")?;
+    let routes=native_discovery::parse_manifest(&raw).map_err(|e|format!("Invalid approved routes: {e:?}"))?;
+    let refresh=args[9].to_str().and_then(|s|s.parse::<u64>().ok()).and_then(|n|n.checked_mul(1000))
+        .filter(|n|*n>0).ok_or("Provider-authorized refresh required")?;
+    let manifest=Manifest::embedded().map_err(|_|"Public manifest invalid")?;
+    let mut fragments=Vec::new();
+    for s in &sources{
+        let raw=git_bytes(&root,&["cat-file","blob",&s.blob],3600)?;
+        fragments.push(manifest.admit(s,&raw).ok_or_else(||format!("Real trial file not eligible for public dispatch: {}",s.path))?);
+        println!("LIVE_TEST_SOURCE\t{}\t{}",s.path,s.blob);
+    }
+    let stopping=||["STOP-MIGRATION","STOP-DISCOVERY"].iter().any(|name|
+        !matches!(std::fs::symlink_metadata(profile.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound));
+    if stopping(){return Err("Stop marker present".into());}
+    let mut compiler=Compiler::from_env(&profile).map_err(|e|format!("Guardian unavailable: {e:?}"))?;
+    compiler.verify_environment(&stopping).map_err(|e|format!("Guardian preflight failed: {e:?}"))?;
+    let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Invalid clock")?.as_nanos();
+    let trial=profile.join(format!("native-live-test-{}-{stamp}",std::process::id()));
+    let mut builder=std::fs::DirBuilder::new();
+    #[cfg(unix)]{use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+    builder.create(&trial).map_err(|e|format!("Fresh test directory unavailable: {e}"))?;
+    println!("LIVE_TEST_DIRECTORY\t{}",trial.display());
+    let store=Store::open(&trial,revision,&sources).map_err(|e|e.to_string())?;
+    let work=Work::open_trial(&profile,&trial,fragments).map_err(|e|e.to_string())?;
+    let cancel=AtomicBool::new(false);let done=AtomicBool::new(false);
+    struct Done<'a>(&'a AtomicBool);
+    impl Drop for Done<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
+    struct Local<'a>{client:Client,tokens:u32,cancel:&'a AtomicBool,calls:AtomicUsize}
+    impl pipeline::Model for Local<'_>{
+        fn translate(&self,s:&str)->Result<Completion,ModelError>{
+            let result=self.client.translate(s,self.tokens,self.cancel);
+            if result.is_ok(){self.calls.fetch_add(1,Ordering::Relaxed);}
+            result
+        }
+        fn repair(&self,s:&str,d:&str,r:&Receipt)->Result<Completion,ModelError>{
+            self.client.repair(s,d,r,self.tokens,self.cancel)
+        }
+    }
+    struct Check<'a>{compiler:&'a mut Compiler,cancel:&'a AtomicBool}
+    impl pipeline::Compiler for Check<'_>{
+        fn image(&self)->&str{self.compiler.image()}
+        fn check(&mut self,s:&str)->Result<Receipt,CompilerError>{self.compiler.check(s,&||self.cancel.load(Ordering::Acquire))}
+    }
+    let image=compiler.image().to_owned();
+    let result=std::thread::scope(|scope|->Result<(usize,usize,usize,usize),String>{
+        let _done=Done(&done);
+        scope.spawn(||while !done.load(Ordering::Acquire){
+            if stopping(){cancel.store(true,Ordering::Release);break;}
+            std::thread::sleep(Duration::from_millis(100));
+        });
+        let stop=||cancel.load(Ordering::Acquire)||stopping();
+        let client=Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model.clone(),Duration::from_secs(900),&cancel)
+            .map_err(|e|format!("Real local model unavailable: {e:?}"))?;
+        println!("LIVE_TEST_MODEL\tlocal={model}\tcontext={}",client.context_window());
+        let local=Local{client,tokens,cancel:&cancel,calls:AtomicUsize::new(0)};
+        let mut check=Check{compiler:&mut compiler,cancel:&cancel};
+        let read=|s:&blackchpok_point_edit::native_migration::Source|
+            String::from_utf8(git_bytes(&root,&["cat-file","blob",&s.blob],3600).map_err(std::io::Error::other)?).map_err(std::io::Error::other);
+        let report=pipeline::run(&store,&local,&mut check,1,read,&stop,
+            |e|println!("LIVE_TEST_LOCAL\t{:?}\t{}",e.phase,e.path)).map_err(|e|format!("Local trial stopped: {e:?}"))?;
+        let calls=local.calls.load(Ordering::Relaxed);
+        println!("LIVE_TEST_LOCAL_SUMMARY\tfresh_replies={calls}\tmetadata_ready={}\theld={}\tfailed={}",report.metadata_ready,report.held,report.failed);
+        if stop(){return Err("Live test cancelled".into());}
+        let saved=AtomicUsize::new(0);
+        native_discovery_state::watch_public(&profile,&routes,refresh,&Curl(curl),|e|{
+            if matches!(&e,WatchEvent::Probe(Event::PublicSaved{..})){saved.fetch_add(1,Ordering::Relaxed);}
+            println!("LIVE_TEST_CLOUD\t{e:?}");
+        },&stop,&work).map_err(|e|format!("Cloud trial stopped: {e}"))?;
+        let fresh=saved.load(Ordering::Relaxed);
+        let mut covered=BTreeSet::new();
+        let cloud=work.compile_saved(&mut check,&stop,|path,state|{
+            if state==State::Compiled{covered.insert(path.to_owned());}
+            println!("LIVE_TEST_CLOUD_METADATA\t{path}\t{state:?}");
+        }).map_err(|e|format!("Cloud compilation stopped: {e}"))?;
+        println!("LIVE_TEST_CLOUD_SUMMARY\tfresh_replies={fresh}\tcompiled_alternatives={}\tcovered_files={}\tfailed={}\theld={}",cloud.compiled,covered.len(),cloud.failed,cloud.held);
+        if stop()||report.stopped||cloud.stopped{return Err("Live test cancelled".into());}
+        Ok((calls,report.metadata_ready,fresh,covered.len()))
+    });
+    let (passed,details)=match result{
+        Ok((local_replies,local_ready,cloud_replies,cloud_ready))=>{
+            let passed=local_replies>=sources.len()&&local_ready==sources.len()&&cloud_replies>=sources.len()&&cloud_ready==sources.len();
+            (passed,format!("local_fresh_replies={local_replies}\nlocal_metadata_ready={local_ready}\ncloud_fresh_replies={cloud_replies}\ncloud_metadata_ready_files={cloud_ready}\n"))
+        },
+        Err(e)=>(false,format!("failure={}\n",e.replace(['\r','\n'],' '))),
+    };
+    let report=format!("BC-LIVE-MIGRATION-1\nrevision={revision}\nimage={image}\nlocal_model={model}\nfiles={}\n{details}elapsed_ms={}\nmetadata_trial_passed={passed}\nbehavior_parity=unverified\novernight_approved=false\naccepted=0\n",sources.len(),start.elapsed().as_millis());
+    let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(trial.join("live-test-report.txt")).map_err(|e|e.to_string())?;
+    f.write_all(report.as_bytes()).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;
+    println!("LIVE_TEST_RESULT\tmetadata_trial_passed={passed}\tbehavior_parity=unverified\taccepted=0\t{}",trial.display());
+    if !passed{return Err("Real trial incomplete: inspect actual model replies, quota state and compiler evidence; no overnight approval".into());}
+    Ok(())
+}
 fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_public_migration::{Manifest,Work},native_discovery::{self,Event},
         native_discovery_state::{self,WatchEvent}};
@@ -843,6 +960,7 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--adaptive-profile"||a=="--adaptive-profile-catalog"){return adaptive_profile(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-compare"){return adaptive_compare(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-runtime"||a=="--adaptive-cache-probe"){return adaptive_runtime(&args);}
+    if args.first().is_some_and(|a|a=="--migration-live-test"){return real_migration_trial(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"||a=="--public-local-repair"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--migration-export"){return export_migration(&args);}
     if args.first().is_some_and(|a|a=="--migration-verify-handoff"){return verify_migration_handoff(&args);}

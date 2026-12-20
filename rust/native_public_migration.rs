@@ -151,9 +151,20 @@ impl Work{
         if fragments.is_empty(){return Err(invalid());}
         let profile=fs::canonicalize(profile)?;
         let root=profile.join("native-public-drafts");
+        Self::open_root(profile,root,fragments,false)
+    }
+    // Fresh candidate namespace, same parent provider permissions and quota history.
+    pub fn open_trial(profile:&Path,trial:&Path,fragments:Vec<Fragment>)->io::Result<Self>{
+        let profile=fs::canonicalize(profile)?;
+        let trial=fs::canonicalize(trial)?;
+        if trial.parent()!=Some(profile.as_path())||fragments.is_empty(){return Err(invalid());}
+        let root=trial.join("native-public-drafts");
+        Self::open_root(profile,root,fragments,true)
+    }
+    fn open_root(profile:PathBuf,root:PathBuf,fragments:Vec<Fragment>,fresh:bool)->io::Result<Self>{
         let mut b=fs::DirBuilder::new();
         #[cfg(unix)]{use std::os::unix::fs::DirBuilderExt;b.mode(0o700);}
-        match b.create(&root){Ok(())=>sync_directory(&profile)?,Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>(),Err(e)=>return Err(e)}
+        match b.create(&root){Ok(())=>sync_directory(root.parent().ok_or_else(invalid)?)?,Err(e) if e.kind()==io::ErrorKind::AlreadyExists&&!fresh=>(),Err(e)=>return Err(e)}
         let meta=fs::symlink_metadata(&root)?;
         if !meta.is_dir()||meta.file_type().is_symlink(){return Err(invalid());}
         #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err(invalid());}}
@@ -416,6 +427,21 @@ mod tests{
         let r=w.compile_and_repair(&mut checker,Some(&model),||false,|_,_|{}).unwrap();
         assert_eq!((r.compiled,r.repaired,checker.calls,model.0.get()),(1,1,3,2));
         assert_eq!(fs::read_to_string(path).unwrap(),original);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn trial_is_fresh_but_uses_parent_permissions(){
+        let (m,s,raw)=fixture();let f=m.admit(&s,&raw).unwrap();
+        let root=std::env::temp_dir().join(format!("bc-public-trial-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let trial=root.join("trial");fs::create_dir(&trial).unwrap();
+        let e=Endpoint::parse("https://example.org/v1").unwrap();
+        fs::create_dir(root.join("api-permissions")).unwrap();
+        fs::write(root.join("api-permissions").join(format!("{}.disabled",sha256(e.url().as_bytes()))),b"").unwrap();
+        let work=Work::open_trial(&root,&trial,vec![f.clone()]).unwrap();
+        assert!(!work.allowed(&e));
+        assert!(Work::open_trial(&root,&trial,vec![f.clone()]).is_err());
+        assert!(Work::open_trial(&root,&root,vec![f]).is_err());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
