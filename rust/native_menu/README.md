@@ -170,17 +170,19 @@ Open Settings → Live appearance. Preview editor keyword accents, chat and code
 
 The existing workspace worker stages, syncs and rereads the local record. Startup and reload reconcile committed snapshots. The UI thread changes only the affected stable view entries. Unchanged syntax layouts share the egui frame cache. Wrapping and final drawing remain with egui. The displayed time covers the workspace operation through polling, not screen latency. This data-only path does not load code, authorize builds, swap services or guarantee partial GPU redraw.
 
-## Owner development (M29, experimental)
+## IDE modules and owner development (M29)
 
-Launch the native workspace at the main repository root. In Tools > Develop IDE,
-connect a separate detached Git worktree of that repository (default ~/BlackChpokIDE-Dev).
-Search the embedded module plan by ID, capability or source. Open a registered
-Rust path, e.g. M29's own studio.rs. Plan entries are design hints, not active services.
+Tools > IDE modules opens the public read-only plan in the main workspace.
+Search IDs, capabilities and source names. Follow dependency links and inspect
+Python mappings. Use Back to editor or Code to return. Ordinary project editing
+and local chat remain available without wallet login.
 
-Load a local model in Model, select one unique fragment and enter a change request.
-The request includes module hints and the selection in a new local conversation.
-Review the single fenced replacement, accept into the draft or reject, then save
-explicitly to the detached copy. Save checks revision and preimage, with backup.
-The optional Guardian check requires session authorization and checks isolated
-metadata only. It does not compile the workspace, execute a candidate, update
-the running installation or confer approval for hot activation.
+Agent-assisted modification of the IDE itself is reserved for a verified
+blockchain OWNER. Native OWNER verification is not implemented, so this build
+denies the workbench to everyone. Node health, authenticated service control
+and opening the cabinet do not establish identity. There is no Python fallback.
+This is an application feature gate, not an OS restriction on manual file access.
+
+Keep detached editing, model proposals, save and Guardian checks inaccessible
+until a native session issuer, expiration, revocation and per-operation checks
+are verified. Metadata checks do not grant executable activation rights.
