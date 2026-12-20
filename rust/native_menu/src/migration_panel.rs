@@ -108,7 +108,7 @@ impl Config{
 }
 struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>}
 #[derive(Default)]
-struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
+struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
@@ -232,6 +232,8 @@ impl Snapshot{
                 }
             }
             if text.starts_with("LOCAL_DRAFT\t")||text.starts_with("PIPELINE\tDrafted\t")||text.starts_with("PUBLIC_MIGRATION\tProbe(PublicSaved {"){self.drafts=self.drafts.saturating_add(1);}
+            if text.starts_with("PUBLIC_MIGRATION\tProbe(PublicPointSaved {"){self.point_drafts=self.point_drafts.saturating_add(1);}
+            if text.starts_with("PUBLIC_MIGRATION\tProbe(PublicCalibrated {"){self.calibrations=self.calibrations.saturating_add(1);}
             if text.starts_with("DISCOVERY\tVerified {")||text.starts_with("KNOWLEDGE\tVerified {"){self.replies=self.replies.saturating_add(1);}
             if text.starts_with("METADATA\t")||text.starts_with("REPAIR_METADATA\t")||text.starts_with("PIPELINE\tMetadataReady\t")||text.starts_with("PUBLIC_METADATA\t"){self.compiler=self.compiler.saturating_add(1);}
             if text.starts_with("PIPELINE\tDuplicateRepair\t")||text.starts_with("PIPELINE\tFailed\t")||text.starts_with("LOCAL_FAILED\t")||text.starts_with("REPAIR_FAILED\t")||text.starts_with("PUBLIC_MIGRATION\tProbe(PublicFailed {")||text.starts_with("KNOWLEDGE\tFailed {")||text.starts_with("DISCOVERY\tFailed {")||text.starts_with("STORAGE_FAULT\t"){self.failures=self.failures.saturating_add(1);}
@@ -411,6 +413,8 @@ impl Panel{
                         ui.label(format!("{}: {n} / {} {}",tr("Public references available","Доступні публічні джерела"),s.knowledge_fresh.unwrap_or(0),tr("refreshed","оновлено")));
                     }
                     ui.label(format!("{}: {}",tr("Synthetic replies","Тестові відповіді"),s.replies));
+                    if s.point_drafts>0{ui.label(format!("{}: {}",tr("Cloud point proposals (partial)","Хмарні точкові пропозиції (часткові)"),s.point_drafts));}
+                    if s.calibrations>0{ui.label(format!("{}: {}",tr("Cloud calibration results","Результати калібрування ШІ"),s.calibrations));}
                     ui.label(format!("{}: {}",tr("Compiler events","Події компілятора"),s.compiler));
                     ui.label(format!("{}: {}",tr("Failure events","Події помилок"),s.failures));
                 });

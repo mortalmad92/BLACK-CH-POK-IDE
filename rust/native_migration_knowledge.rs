@@ -217,6 +217,29 @@ pub fn handbook()->String{
 }
 /// Versioned shared baseline, independent of model names and parameter
 /// counts. No answer key, live references or private data in the prompt.
+/// Advisory model-name parameter count in millions, not provider metadata.
+/// Accept isolated decimal size tokens (7b, 1.5b, 70B). Ambiguous
+/// multiple sizes or explicit MoE labels are intentionally unknown.
+pub fn parameter_hint_millions(model:&str)->Option<u64>{
+    let low=model.to_ascii_lowercase();
+    let mut found=None;
+    for token in low.split(['-','_','/',':','+']){
+        if token=="moe"||token=="mixtral"{return None;}
+        let Some(number)=token.strip_suffix('b')else{continue;};
+        if number.contains('x')||number.starts_with('a')&&number[1..].bytes().next().is_some_and(|b|b.is_ascii_digit()){
+            return None;
+        }
+        let (whole,fraction)=number.split_once('.').unwrap_or((number,""));
+        if whole.is_empty()||!whole.bytes().all(|b|b.is_ascii_digit())||
+            fraction.len()>3||!fraction.bytes().all(|b|b.is_ascii_digit())||
+            number.ends_with('.') {continue;}
+        let integer=whole.parse::<u64>().ok()?;
+        let decimal=if fraction.is_empty(){0}else{fraction.parse::<u64>().ok()?.checked_mul(10u64.pow(3-fraction.len() as u32))?};
+        let value=integer.checked_mul(1000)?.checked_add(decimal)?;
+        if value==0||found.replace(value).is_some(){return None;}
+    }
+    found
+}
 pub const QUALITY_VERSION:&str="migration-reasoning-v2";
 pub const QUALITY_SYSTEM:&str="Answer the numbered synthetic questions independently. Follow the exact response format. No explanations or tools.";
 pub const MIGRATION_QUALITY_CASES:[(&str,&str);10]=[
@@ -411,6 +434,16 @@ pub fn cloud_advice()->String{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn parameter_size_hint_is_conservative_and_handles_decimal_and_quantization(){
+        for (id,n) in [("qwen2.5-coder-7b-instruct",7000),("qwen2.5-coder-14B-Q4_K_M",14000),
+            ("org/model-1.5b:free",1500),("model-70b",70000),("model-0.5b",500)]{
+            assert_eq!(parameter_hint_millions(id),Some(n));
+        }
+        for id in ["model-latest","model-8x7b","model-30b-a3b","model-7b-14b","model-moe-70b","model-0b","model-32k"]{
+            assert_eq!(parameter_hint_millions(id),None,"{id}");
+        }
+    }
     #[test]
     fn shared_knowledge_suite_scores_partial_and_refuses_invalid_format(){
         let correct=MIGRATION_QUALITY_CASES.iter().map(|(_,a)|*a).collect::<Vec<_>>().join("");

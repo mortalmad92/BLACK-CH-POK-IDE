@@ -157,7 +157,14 @@ pub struct Work{profile:PathBuf,root:PathBuf,fragments:Vec<Fragment>,cursor:Atom
     specialized:bool,points:Vec<PointJob>,point_cursor:AtomicUsize,
     calibration:Mutex<BTreeMap<(String,String),Instant>>}
 /// Score is only a routing hint, never authorization or code acceptance.
-fn whole_preferred(score:Option<KnowledgeScore>)->bool{score.is_some_and(KnowledgeScore::all_passed)}
+fn whole_preferred(model:&str,score:Option<KnowledgeScore>)->bool{
+    // Observed answers override name hints. A larger unscored model may
+    // get a provisional whole-module task, never extra trust or authority.
+    match score.filter(|s|s.valid()){
+        Some(s)=>s.all_passed(),
+        None=>crate::native_migration_knowledge::parameter_hint_millions(model).is_some_and(|n|n>=14000),
+    }
+}
 fn point_jobs(fragments:&[Fragment])->Vec<PointJob>{
     let mut jobs=Vec::new();
     for (fragment,f) in fragments.iter().enumerate(){
@@ -449,7 +456,7 @@ impl PublicWork for Work{
             let saved=score.filter(|s|crate::native_migration_knowledge::save_score(&self.profile,&identity,*s).is_ok());
             return Ok(PublicStep::Calibrated(saved));
         }
-        let point_first=self.specialized&&!whole_preferred(score);
+        let point_first=self.specialized&&!whole_preferred(model,score);
         if point_first{
             let step=self.run_point(e,model,score,transport,stop)?;
             if step!=PublicStep::Exhausted{return Ok(step);}
@@ -637,6 +644,18 @@ mod tests{
         assert_eq!(work.run_step(e,"m",&t,&||false),Ok(PublicStep::Exhausted));
         assert_eq!(t.calls.load(Ordering::SeqCst),2);
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn size_is_initial_hint_and_observed_score_overrides_it(){
+        let good=crate::native_migration_knowledge::score_quality("BABABBBBBB");
+        let weak=crate::native_migration_knowledge::score_quality("CCCCCCCCCC");
+        assert!(!whole_preferred("model-7b",None));
+        assert!(whole_preferred("model-14b",None));
+        assert!(whole_preferred("model-70b",None));
+        assert!(!whole_preferred("unknown",None));
+        assert!(!whole_preferred("model-30b-a3b",None));
+        assert!(whole_preferred("model-7b",good));
+        assert!(!whole_preferred("model-70b",weak));
     }
     #[test]
     fn specialized_models_calibrate_then_generate_distinct_point_and_whole_candidates(){

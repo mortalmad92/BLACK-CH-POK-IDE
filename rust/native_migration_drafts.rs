@@ -353,9 +353,11 @@ impl Store{
         let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|invalid())?.as_nanos();
         let temp=self.root.join(format!(".contract-{}-{stamp}.tmp",std::process::id()));
         write_new(&temp,bytes.as_bytes())?;
-        crate::native_durable::publish_staged(&temp,&target,false)?;
-        // Unix publication links the temp; Windows moves it.
-        if plain_file(&temp)?{fs::remove_file(&temp)?;}
+        // The Store owns the exclusive writer lease; live snapshots
+        // only read. Refuse an existing destination before atomic rename.
+        // No transient Unix hard link, which plain_file rejects.
+        if plain_file(&target)?{return Err(invalid());}
+        crate::native_durable::publish_replace(&temp,&target)?;
         sync_directory(&self.root)?;
         Ok(Some(self.screen_evidence(source,&code,&image)?.0))
     }
