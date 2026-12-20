@@ -1991,12 +1991,13 @@ fn code_action(
 }
 
 fn transcript(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lilac: egui::Color32) {
-    transcript_at(ui,s,mint,lilac,&[]);
+    transcript_at(ui,s,mint,lilac,&[],0..s.chat.len());
 }
 
-fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lilac: egui::Color32, times:&[String]) {
+fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lilac: egui::Color32, times:&[String], indices:impl Iterator<Item=usize>) {
     let uk = s.uk;
-    for (index, card) in s.chat.iter().enumerate() {
+    for index in indices {
+        let Some(card)=s.chat.get(index) else {continue};
         let mine=card.role==1;
         let bg=if ui.visuals().dark_mode && s.theme!="black" {
             if mine{egui::Color32::from_rgb(40,48,59)}else{egui::Color32::from_rgb(34,40,50)}

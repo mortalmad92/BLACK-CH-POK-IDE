@@ -877,9 +877,72 @@ struct ExportView {
     title:String,
     cards:Vec<super::ChatCard>,
     times:Vec<String>,
+    query:String,
+    only_code:bool,
+    hits:Vec<usize>,
+    page:usize,
+    scroll_to_start:bool,
 }
 
 impl ExportView {
+    const PAGE:usize=24;
+
+    fn filter_messages(&mut self){
+        let needle=self.query.trim().to_lowercase();
+        self.hits.clear();
+        for (i,card) in self.cards.iter().enumerate(){
+            if self.only_code && !card.blocks.iter().any(|b|b.code){continue;}
+            if needle.is_empty() || self.times[i].to_lowercase().contains(&needle)
+                || card.blocks.iter().any(|b|b.body.to_lowercase().contains(&needle)
+                    || b.language.to_lowercase().contains(&needle)){
+                self.hits.push(i);
+            }
+        }
+        self.page=0;
+        self.scroll_to_start=true;
+    }
+
+    fn visible_indices(&self)->&[usize]{
+        let start=(self.page*Self::PAGE).min(self.hits.len());
+        &self.hits[start..(start+Self::PAGE).min(self.hits.len())]
+    }
+
+    fn navigation(&mut self,ui:&mut egui::Ui,uk:bool)->bool{
+        let tr=|en,ua|if uk{ua}else{en};
+        let mut close=false;
+        ui.horizontal_wrapped(|ui|{
+            let width=(ui.available_width()-276.).clamp(90.,340.);
+            if ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(width)
+                .hint_text(tr("Find text or code…","Пошук тексту чи коду…"))).changed(){
+                self.filter_messages();
+            }
+            if !self.query.is_empty() && ui.small_button("×").on_hover_text(tr("Clear search","Очистити пошук")).clicked(){
+                self.query.clear();
+                self.filter_messages();
+            }
+            if ui.selectable_label(self.only_code,"</>").on_hover_text(tr("Messages with code only","Лише повідомлення з кодом")).clicked(){
+                self.only_code=!self.only_code;
+                self.filter_messages();
+            }
+            let total=self.hits.len();
+            let last=total.saturating_sub(1)/Self::PAGE;
+            let old=self.page;
+            let mut step=|ui:&mut egui::Ui,label:&str,hint:&str,target:usize|{
+                if ui.add_enabled(target!=old,egui::Button::new(label)).on_hover_text(hint).clicked(){
+                    self.page=target;
+                    self.scroll_to_start=true;
+                }
+            };
+            step(ui,"«",tr("First","На початок"),0);
+            step(ui,"‹",tr("Previous","Назад"),old.saturating_sub(1));
+            ui.label(format!("{}–{} / {}",(old*Self::PAGE+1).min(total),((old+1)*Self::PAGE).min(total),total));
+            step(ui,"›",tr("Next","Далі"),(old+1).min(last));
+            step(ui,"»",tr("Last","У кінець"),last);
+            close=ui.small_button(tr("Close","Закрити")).on_hover_text(tr("Close exported conversation","Закрити експорт розмови")).clicked();
+        });
+        close
+    }
+
     fn parse(text:&str)->Option<Self>{
         if text.len()>MAX_FILE{return None;}
         let normalized=text.replace("\r\n","\n");
@@ -929,7 +992,7 @@ impl ExportView {
             times.push(time.to_owned());
             if let Some(rest)=next{remaining=rest;}else{break;}
         }
-        (cards.len()==count).then_some(Self{title,cards,times})
+        (cards.len()==count).then_some(Self{title,cards,times,query:String::new(),only_code:false,hits:(0..count).collect(),page:0,scroll_to_start:true})
     }
 }
 
@@ -1693,7 +1756,7 @@ impl NativeApp {
                     let default_h=(ui.available_height()*0.21).clamp(56.,205.);
                     let max_h=(ui.available_height()-282.).max(56.);
                     let h=self.composer_height.unwrap_or(default_h).clamp(56.,max_h);
-                    if self.exports.contains_key(&self.current_message) && ui.small_button(tr("Close exported conversation","Закрити експорт розмови")).clicked(){
+                    if self.exports.get_mut(&self.current_message).is_some_and(|v|v.navigation(ui,uk)){
                         self.exports.remove(&self.current_message);
                     }
                     let m=&mut self.messages[self.current_message];
@@ -1703,10 +1766,13 @@ impl NativeApp {
                         #[cfg(test)]
                         ctx.data_mut(|d|d.insert_temp(egui::Id::new("chat-space"),space));
                         if let Some(view)=self.exports.get_mut(&self.current_message){
-                            egui::ScrollArea::vertical().id_salt(("export",self.current_message)).max_height(space).show(ui,|ui|{
+                            let mut scroll=egui::ScrollArea::vertical().id_salt(("export",self.current_message)).max_height(space);
+                            if std::mem::take(&mut view.scroll_to_start){scroll=scroll.vertical_scroll_offset(0.);}
+                            scroll.show(ui,|ui|{
+                                if view.hits.is_empty(){ui.label(tr("No matching messages","Повідомлень не знайдено"));}
                                 std::mem::swap(&mut self.code.chat,&mut view.cards);
                                 self.code.theme.clone_from(&self.theme);
-                                super::transcript_at(ui,&mut self.code,accent,ui.visuals().strong_text_color(),&view.times);
+                                super::transcript_at(ui,&mut self.code,accent,ui.visuals().strong_text_color(),&view.times,view.visible_indices().iter().copied());
                                 std::mem::swap(&mut self.code.chat,&mut view.cards);
                             });
                         }else if !m.is_empty() && space>65.{
@@ -2256,11 +2322,41 @@ mod tests {
     }
 
     #[test]
+    fn export_filter_preserves_original_indices_and_resets_page(){
+        let mut md="# Demo\n\n- **Повідомлень:** 51\n\n".to_owned();
+        for i in 0..51{
+            md.push_str(&format!("**ВИ** · 01.01.2026 12:{i:02}\n\nПривіт {i}\n\n---\n\n"));
+        }
+        let mut view=ExportView::parse(&md[..md.len()-1]).unwrap();
+        assert_eq!(view.visible_indices().len(),24);
+        view.page=2;
+        assert_eq!(view.visible_indices(),[48,49,50]);
+        view.query=" ПРИВІТ 49 ".into();
+        view.filter_messages();
+        assert_eq!(view.visible_indices(),[49]);
+        view.query="missing".into();
+        view.filter_messages();
+        assert!(view.visible_indices().is_empty());
+        view.query.clear();
+        view.filter_messages();
+        assert_eq!(view.hits.len(),51);
+    }
+
+    #[test]
     fn exported_chat_validates_roles_count_and_code_boundaries(){
         let md="# Demo\n\n- **Створено:** 01.01.2026 12:00\n- **Повідомлень:** 2\n\n**ВИ** · 01.01.2026 12:00\n\nПривіт\n\n---\n\n**АГЕНТ** · 01.01.2026 12:01\n\nText\n```rs\nlet x=1;\n\n---\n\n**ВИ** · 00:00\n```\n\n---\n";
         let export=ExportView::parse(&md.replace('\n',"\r\n")).unwrap();
         let followed=md.replace("** 2\n","** 3\n")+"\n**ІНСТРУМЕНТ** · 01.01.2026 12:02\n\nOK\n\n---\n";
-        let three=ExportView::parse(&followed).unwrap();
+        let mut three=ExportView::parse(&followed).unwrap();
+        three.only_code=true;
+        three.filter_messages();
+        assert_eq!(three.visible_indices(),[1]);
+        three.query="LET X".into();
+        three.filter_messages();
+        assert_eq!(three.visible_indices(),[1]);
+        three.query="OK".into();
+        three.filter_messages();
+        assert!(three.visible_indices().is_empty());
         assert_eq!(three.cards.len(),3);
         assert_eq!(three.cards[2].role,3);
         assert_eq!(three.cards[2].blocks[0].body,"OK");
