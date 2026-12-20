@@ -14,6 +14,21 @@ Approved new roadmap functionality is implemented directly in the native Rust ar
 
 ## Standalone native workspace (IDE-06 candidate)
 
+Build once per platform from the repository root and rebuild after source updates with the default Cargo target directory.
+
+    cargo build --release --locked --manifest-path rust/native_menu/Cargo.toml
+
+| Platform | Root launcher |
+| --- | --- |
+| Windows | `run_native_ide.bat` |
+| Linux X11 / Wayland | `./run_native_ide.sh` |
+| macOS | `run_native_ide.command` in Finder or `./run_native_ide.sh` |
+
+The default workspace is the repository. Pass one quoted folder path to open another trusted project. For an archive without executable bits use `sh ./run_native_ide.sh`. These launchers never install dependencies or fall back to Python.
+
+Click a six-dot grip to swap sides or drag it to the desired half of the window. The explorer/chats, agent, project search and code cards move independently. Drag editor tabs to reorder. Use File to save or restore the layout including visibility, widths and composer height. Older sessions remain readable. Older builds cannot read custom BCSESSION3 layouts.
+
+
 After building the existing locked native crate, run the executable directly:
 `blackchpok-menu --native-workspace /absolute/path/to/trusted/workspace`.
 No Python, Tk, IPC or model server is started. This is a real manual editor
