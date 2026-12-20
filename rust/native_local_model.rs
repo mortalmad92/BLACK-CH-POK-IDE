@@ -8,6 +8,7 @@ use crate::{context_policy::bounded_output_tokens,native_migration::{decode_json
 use std::{io::{Read,Write},net::{TcpStream,SocketAddrV4,Ipv4Addr},sync::atomic::{AtomicBool,Ordering},
     time::{Duration,Instant}};
 
+const CHAT_SYSTEM:&str="You are a local coding assistant. Answer in the language of the user. Use fenced Markdown for code. You cannot execute commands or access files.";
 const MAX_BODY:usize=4*1024*1024;
 const MAX_HEADER:usize=32768;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -194,6 +195,9 @@ impl Client{
     pub fn host_cpu(&self)->HostCpu{self.cpu}
     pub fn last_generation_metrics(&self)->Option<GenerationMetrics>{self.metrics.lock().ok().and_then(|v|*v)}
     fn request(&self,path:&str,body:Option<&str>,stop:&AtomicBool)->Result<Vec<u8>,Error>{
+        self.exchange(path,body,stop,None)
+    }
+    fn exchange(&self,path:&str,body:Option<&str>,stop:&AtomicBool,mut events:Option<&mut ChatStream<'_>>)->Result<Vec<u8>,Error>{
         checked(stop)?;
         if body.is_some_and(|b|b.len()>MAX_BODY){return Err(Error::ContextFull);}
         let started=Instant::now();
@@ -228,6 +232,10 @@ impl Client{
                 Err(e) if matches!(e.kind(),std::io::ErrorKind::WouldBlock|std::io::ErrorKind::TimedOut|std::io::ErrorKind::Interrupted)=>(),
                 Err(_)=>return Err(Error::Unavailable),
             }
+            if let Some(parser)=events.as_deref_mut(){
+                if parser.consume(&raw)?{return Ok(Vec::new());}
+                continue;
+            }
             if let Some((offset,length))=header(&raw)?{
                 if let Some(n)=length{
                     if raw.len()>=offset+n{break;}
@@ -235,6 +243,7 @@ impl Client{
             }
         }
         checked(stop)?;
+        if events.is_some(){return Err(Error::InvalidResponse);}
         let (offset,length)=header(&raw)?.ok_or(Error::InvalidResponse)?;
         if length.is_some_and(|n|raw.len()!=offset+n)||raw.len()-offset>MAX_BODY{return Err(Error::InvalidResponse);}
         Ok(raw.split_off(offset))
@@ -358,8 +367,20 @@ impl Client{
     /// Interactive plain-text turn. No agent actions, tools, or implicit workspace context.
     pub fn chat_turn(&self,message:&str,stop:&AtomicBool)->Result<Completion,Error>{
         if message.trim().is_empty()||message.len()>131072{return Err(Error::InvalidConfig);}
-        let ids=self.prepare("You are a local coding assistant. Answer in the language of the user. Use fenced Markdown for code. You cannot execute commands or access files.",message,stop)?;
+        let ids=self.prepare(CHAT_SYSTEM,message,stop)?;
         self.generate_tokens(&ids,1024,stop)
+    }
+    pub fn stream_chat_turn(&self,message:&str,stop:&AtomicBool,mut emit:impl FnMut(&str))->Result<u32,Error>{
+        if message.trim().is_empty()||message.len()>131072{return Err(Error::InvalidConfig);}
+        let ids=self.prepare(CHAT_SYSTEM,message,stop)?;
+        let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
+        let max=bounded_output_tokens(self.window,used,1024,None).map_err(|_|Error::ContextFull)?;
+        let prompt=ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        let body=format!(r#"{{"prompt":[{prompt}],"n_predict":{max},"stream":true,"cache_prompt":false,"temperature":0.1}}"#);
+        if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
+        let mut parser=ChatStream::new(&self.model,max,&mut emit);
+        self.exchange("/completion",Some(&body),stop,Some(&mut parser))?;
+        parser.finished.ok_or(Error::InvalidResponse)
     }
 
     /// Local translation candidate only. No compiler or publication.
@@ -389,7 +410,72 @@ impl Client{
     }
 }
 pub struct Completion{pub text:String,pub prompt_tokens:u32,pub generated_tokens:u32,pub output_budget:u32}
+// The dedicated llama-server uses HTTP chunk framing for SSE even on HTTP/1.0.
+// Decode complete lines only, independent of UTF-8, TCP and chunk boundaries.
+struct ChatStream<'a>{
+    model:&'a str,limit:u32,emit:&'a mut dyn FnMut(&str),
+    offset:usize,line:Vec<u8>,bytes:usize,finished:Option<u32>,
+}
+impl<'a> ChatStream<'a>{
+    fn new(model:&'a str,limit:u32,emit:&'a mut dyn FnMut(&str))->Self{
+        Self{model,limit,emit,offset:0,line:Vec::new(),bytes:0,finished:None}
+    }
+    fn consume(&mut self,raw:&[u8])->Result<bool,Error>{
+        if self.offset==0{
+            let Some((start,_))=response_header(raw,true)? else{return Ok(false)};
+            self.offset=start;
+        }
+        loop{
+            let tail=&raw[self.offset..];
+            let Some(end)=tail.windows(2).position(|w|w==b"\r\n") else{
+                return if tail.len()>9{Err(Error::InvalidResponse)}else{Ok(false)};
+            };
+            if end==0||end>8||!tail[..end].iter().all(u8::is_ascii_hexdigit){return Err(Error::InvalidResponse);}
+            let size=usize::from_str_radix(std::str::from_utf8(&tail[..end]).map_err(|_|Error::InvalidResponse)?,16)
+                .ok().filter(|n|*n<=MAX_BODY).ok_or(Error::InvalidResponse)?;
+            let start=end+2;
+            let next=start+size+2;
+            if tail.len()<next{return Ok(false);}
+            if &tail[next-2..next]!=b"\r\n"{return Err(Error::InvalidResponse);}
+            self.offset+=next;
+            if size==0{
+                if self.finished.is_none()||!self.line.is_empty()||tail.len()!=next||self.bytes==0{return Err(Error::InvalidResponse);}
+                return Ok(true);
+            }
+            for &b in &tail[start..start+size]{
+                if b!=b'\n'{
+                    if self.line.len()>=131072{return Err(Error::InvalidResponse);}
+                    self.line.push(b);
+                    continue;
+                }
+                if self.line.last()==Some(&b'\r'){self.line.pop();}
+                if self.line.is_empty(){continue;}
+                if self.finished.is_some(){return Err(Error::InvalidResponse);}
+                let event=json(self.line.strip_prefix(b"data: ").ok_or(Error::InvalidResponse)?)?;
+                self.line.clear();
+                let part=text(&event,"content")?;
+                let n=event.field("tokens_predicted").and_then(number).filter(|&v|v<=self.limit).ok_or(Error::InvalidResponse)?;
+                if optional_bool(&event,"stop").ok_or(Error::InvalidResponse)?{
+                    if text(&event,"model")?!=self.model{return Err(Error::WrongModel);}
+                    if text(&event,"stop_type")?=="limit"||optional_bool(&event,"truncated")==Some(true){return Err(Error::Truncated);}
+                    if n==0||!matches!(text(&event,"stop_type")?,"eos"|"word"){return Err(Error::InvalidResponse);}
+                    self.finished=Some(n);
+                }
+                if !part.is_empty(){
+                    self.bytes+=part.len();
+                    if self.bytes>131072{return Err(Error::InvalidResponse);}
+                    (self.emit)(part);
+                }
+            }
+        }
+    }
+}
+
 fn header(raw:&[u8])->Result<Option<(usize,Option<usize>)>,Error>{
+    response_header(raw,false)
+}
+fn response_header(raw:&[u8],events:bool)->Result<Option<(usize,Option<usize>)>,Error>{
+    let mut chunked=false;
     let Some(end)=raw.windows(4).position(|w|w==b"\r\n\r\n")else{
         return if raw.len()>MAX_HEADER{Err(Error::InvalidResponse)}else{Ok(None)};
     };
@@ -402,6 +488,10 @@ fn header(raw:&[u8])->Result<Option<(usize,Option<usize>)>,Error>{
     for line in lines{
         let (name,value)=line.split_once(':').ok_or(Error::InvalidResponse)?;
         let value=value.trim();
+        if events && name.eq_ignore_ascii_case("transfer-encoding") && !chunked && value.eq_ignore_ascii_case("chunked"){
+            chunked=true;
+            continue;
+        }
         if name.eq_ignore_ascii_case("transfer-encoding")||name.eq_ignore_ascii_case("content-encoding"){
             return Err(Error::InvalidResponse);
         }
@@ -410,13 +500,13 @@ fn header(raw:&[u8])->Result<Option<(usize,Option<usize>)>,Error>{
             length=Some(value.parse::<usize>().ok().filter(|n|*n<=MAX_BODY).ok_or(Error::InvalidResponse)?);
         }
         if name.eq_ignore_ascii_case("content-type"){
-            if content_type||!value.split(';').next().is_some_and(|v|v.trim().eq_ignore_ascii_case("application/json")){
+            if content_type||!value.split(';').next().is_some_and(|v|v.trim().eq_ignore_ascii_case(if events{"text/event-stream"}else{"application/json"})){
                 return Err(Error::InvalidResponse);
             }
             content_type=true;
         }
     }
-    if !content_type{return Err(Error::InvalidResponse);}
+    if !content_type || (events && (!chunked || length.is_some())){return Err(Error::InvalidResponse);}
     Ok(Some((end+4,length)))
 }
 
@@ -502,6 +592,35 @@ mod tests{
         assert!(slow.reuse_observed()&&!slow.faster_prefill_observed());
         let old=json(br#"{"default_generation_settings":{"n_ctx":2048}}"#).unwrap();
         assert!(!runtime_info(&old).unwrap().dedicated_idle());
+    }
+    #[test]
+    fn stream_chat_utf8_boundaries_and_failed_frames(){
+        let head=b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let data="data: {\"content\":\"Привіт\",\"stop\":false,\"tokens_predicted\":1}\r\n\r\n";
+        let done="data: {\"model\":\"local\",\"content\":\"\",\"stop\":true,\"stop_type\":\"eos\",\"tokens_predicted\":2,\"truncated\":false}\n\n";
+        let mut wire=head.to_vec();
+        for byte in data.bytes(){
+            wire.extend_from_slice(b"1\r\n");
+            wire.push(byte);
+            wire.extend_from_slice(b"\r\n");
+        }
+        let mut result=String::new();
+        let mut append=|v:&str|result.push_str(v);
+        let mut parser=ChatStream::new("local",10,&mut append);
+        for n in 1..=wire.len(){assert!(!parser.consume(&wire[..n]).unwrap());}
+        assert_eq!(parser.bytes,"Привіт".len());
+        let partial=wire.clone();
+        wire.extend_from_slice(format!("{:x}\r\n{done}\r\n0\r\n\r\n",done.len()).as_bytes());
+        assert!(parser.consume(&wire).unwrap());
+        assert_eq!(parser.finished,Some(2));
+        assert_eq!(result,"Привіт");
+        for bad in [b"0\r\n\r\n".as_slice(),b"fffffff0\r\n",b"1\r\nX!!"]{
+            let mut broken=partial.clone();
+            broken.extend_from_slice(bad);
+            assert!(ChatStream::new("local",10,&mut |_|{}).consume(&broken).is_err());
+        }
+        assert_eq!(ChatStream::new("other",10,&mut |_|{}).consume(&wire),Err(Error::WrongModel));
+        assert!(header(head).is_err());
     }
     #[test]
     fn split_slot_state_requires_one_matching_idle_slot(){

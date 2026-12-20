@@ -120,7 +120,8 @@ fn launch(model: &Path, stop: &AtomicBool) -> Result<(Server, Client), Error> {
 
 enum Event {
     Ready,
-    Reply(usize, String, String, u32, f64),
+    Delta(String),
+    Reply(usize, String, u32, f64),
     Failed(Error),
 }
 struct Worker {
@@ -143,6 +144,9 @@ pub(super) struct Chat {
     pub name: String,
     pub ready: bool,
     pub waiting: Option<usize>,
+    submitted: String,
+    partial: String,
+    pub incomplete: std::collections::BTreeSet<usize>,
     pub error: Option<Error>,
     pub metrics: Option<(u32, f64)>,
     pub cards: BTreeMap<usize, Vec<ChatCard>>,
@@ -161,6 +165,13 @@ impl Chat {
         if let Some(w) = &self.worker {
             w.stop.store(true, Ordering::Release);
         }
+        if let Some(id) = self.waiting {
+            if !self.partial.is_empty() {
+                self.incomplete.insert(id);
+            }
+        }
+        self.partial.clear();
+        self.submitted.clear();
         self.ready = false;
         self.waiting = None;
         self.since = None;
@@ -203,14 +214,12 @@ impl Chat {
                 match rx.recv_timeout(Duration::from_millis(150)) {
                     Ok((id, text)) => {
                         let started = Instant::now();
-                        match client.chat_turn(&text, &halt) {
-                            Ok(reply) => notify(Event::Reply(
-                                id,
-                                text,
-                                reply.text,
-                                reply.generated_tokens,
-                                started.elapsed().as_secs_f64(),
-                            )),
+                        match client.stream_chat_turn(&text, &halt, |part| {
+                            notify(Event::Delta(part.to_owned()))
+                        }) {
+                            Ok(n) => {
+                                notify(Event::Reply(id, text, n, started.elapsed().as_secs_f64()))
+                            }
                             Err(e) => notify(Event::Failed(e)),
                         }
                     }
@@ -232,6 +241,8 @@ impl Chat {
         }
         if let Some(worker) = &self.worker {
             if worker.send.send((id, text.to_owned())).is_ok() {
+                self.submitted = text.to_owned();
+                self.partial.clear();
                 self.waiting = Some(id);
                 self.since = Some(Instant::now());
                 self.error = None;
@@ -257,16 +268,51 @@ impl Chat {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         let Some(w) = &self.worker else { return };
-        let event = match w.events.try_recv() {
-            Ok(v) => v,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => Event::Failed(Error::Unavailable),
+        let mut delta = String::new();
+        let event = loop {
+            match w.events.try_recv() {
+                Ok(Event::Delta(part)) => delta.push_str(&part),
+                Ok(v) => break Some(v),
+                Err(mpsc::TryRecvError::Empty) => break None,
+                Err(_) => break Some(Event::Failed(Error::Unavailable)),
+            }
         };
+        if let Some(id) = self.waiting.filter(|_| !delta.is_empty()) {
+            let cards = self.cards.entry(id).or_default();
+            if self.partial.is_empty() {
+                if cards.len() >= 128 {
+                    cards.drain(..2);
+                }
+                cards.push(ChatCard {
+                    role: 1,
+                    blocks: vec![ChatBlock {
+                        code: false,
+                        language: String::new(),
+                        body: std::mem::take(&mut self.submitted),
+                    }],
+                });
+                cards.push(ChatCard {
+                    role: 2,
+                    blocks: Vec::new(),
+                });
+                self.incomplete.remove(&id);
+            }
+            self.partial.push_str(&delta);
+            if let Some(last) = cards.last_mut() {
+                last.blocks = blocks(&self.partial);
+            }
+        }
+        let Some(event) = event else { return };
         self.since = None;
-        self.waiting = None;
         match event {
+            Event::Delta(_) => unreachable!(),
             Event::Ready => self.ready = true,
             Event::Failed(e) => {
+                if let Some(id) = self.waiting {
+                    if !self.partial.is_empty() {
+                        self.incomplete.insert(id);
+                    }
+                }
                 if !matches!(
                     e,
                     Error::ContextFull | Error::Truncated | Error::InvalidConfig
@@ -275,31 +321,18 @@ impl Chat {
                 }
                 self.error = Some(e);
             }
-            Event::Reply(id, text, reply, n, seconds) => {
-                let cards = self.cards.entry(id).or_default();
-                if cards.len() >= 128 {
-                    cards.drain(..2);
-                }
+            Event::Reply(id, text, n, seconds) => {
                 if let Some(draft) = drafts.get_mut(id) {
                     if draft == &text {
                         draft.clear();
                     }
                 }
-                cards.push(ChatCard {
-                    role: 1,
-                    blocks: vec![ChatBlock {
-                        code: false,
-                        language: String::new(),
-                        body: text,
-                    }],
-                });
-                cards.push(ChatCard {
-                    role: 2,
-                    blocks: blocks(&reply),
-                });
                 self.metrics = Some((n, seconds));
             }
         }
+        self.waiting = None;
+        self.partial.clear();
+        self.submitted.clear();
     }
 }
 fn blocks(text: &str) -> Vec<ChatBlock> {

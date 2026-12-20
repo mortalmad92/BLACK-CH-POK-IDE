@@ -1998,6 +1998,9 @@ impl NativeApp {
                                 self.code.theme.clone_from(&self.theme);
                                 super::transcript(ui,&mut self.code,accent,ui.visuals().strong_text_color());
                                 std::mem::swap(&mut self.code.chat,cards);
+                                if self.local.incomplete.contains(&self.current_message){
+                                    ui.weak(tr("Response interrupted · partial text","Відповідь перервана · неповний текст"));
+                                }
                             });
                         }else if !m.is_empty() && space>65.{
                             egui::ScrollArea::vertical().max_height(space).show(ui,|ui|{
@@ -2555,10 +2558,21 @@ mod tests {
         app.messages[0]="Write a long essay of at least 1000 words about the Rust programming language.".into();
         click(&mut app,"model-send");
         assert_eq!(app.local.waiting,Some(0));
+        let begin=std::time::Instant::now();
+        while app.local.cards[&0].len()<4{
+            assert!(begin.elapsed().as_secs()<30);
+            assert_eq!(app.local.error,None);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            frame(&mut app,vec![]);
+        }
+        assert_eq!(app.local.waiting,Some(0));
+        assert!(!app.local.cards[&0][3].blocks[0].body.is_empty());
+        println!("first visible fragment after {:?}",begin.elapsed());
         click(&mut app,"model-stop");
         wait(&mut app);
         assert!(!app.messages[0].is_empty());
-        assert_eq!(app.local.cards[&0].len(),2);
+        assert_eq!(app.local.cards[&0].len(),4);
+        assert!(app.local.incomplete.contains(&0));
         assert!(!app.local.active());
     }
 
