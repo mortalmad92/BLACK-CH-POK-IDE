@@ -160,21 +160,24 @@ fn backend_help(runtime:&Path,program:&Path,stop:&AtomicBool)->Result<profile::H
 }
 #[derive(Clone,Copy,Debug)]
 pub(super) struct BenchmarkResult {
-    pub baseline_ms:Option<f64>,pub candidate_ms:Option<f64>,pub decision:ProfileDecision,
+    pub context:u32,pub baseline_ms:Option<f64>,pub candidate_ms:Option<f64>,pub decision:ProfileDecision,
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(super) enum BenchmarkPhase { Inspecting, Baseline, Candidate }
 fn benchmark_candidates(layout:&blackchpok_point_edit::native_gguf::TensorLayout,
-                        help:&profile::HelpCaps,budget:u64)->Result<(Candidate,Candidate),Error>{
-    let baseline=Request{context:4096,kv_budget_bytes:budget,cache:CacheChoice::F16,
+                        help:&profile::HelpCaps,budget:u64,context:u32)->Result<(Candidate,Candidate),Error>{
+    let baseline=Request{context,kv_budget_bytes:budget,cache:CacheChoice::F16,
         loading:Loading::Default,placement:Placement::Default,flash_attention:false,ngram:false,cpu_moe:false};
     let candidate=Request{cache:CacheChoice::Q8,flash_attention:true,..baseline};
     Ok((profile::candidate(layout,baseline,help).map_err(|_|Error::InvalidConfig)?,
         profile::candidate(layout,candidate,help).map_err(|_|Error::InvalidConfig)?))
 }
-fn run_benchmark(model:&Path,budget:u64,stop:&AtomicBool)->Result<BenchmarkResult,Error>{
+fn run_benchmark(model:&Path,budget:u64,context:u32,stop:&AtomicBool,phase:impl Fn(BenchmarkPhase))->Result<BenchmarkResult,Error>{
+    phase(BenchmarkPhase::Inspecting);
     let (runtime,program)=installed_runtime()?;
     let layout=inspect_layout(model).map_err(|_|Error::InvalidConfig)?;
     let help=backend_help(&runtime,&program,stop)?;
-    let (baseline,candidate)=benchmark_candidates(&layout,&help,budget)?;
+    let (baseline,candidate)=benchmark_candidates(&layout,&help,budget,context)?;
     let stamp=|path:&Path|->Result<_,Error>{
         let m=std::fs::metadata(path).map_err(|_|Error::InvalidConfig)?;
         Ok((m.len(),m.modified().map_err(|_|Error::InvalidConfig)?))
@@ -186,20 +189,23 @@ fn run_benchmark(model:&Path,budget:u64,stop:&AtomicBool)->Result<BenchmarkResul
             return Err(Error::InvalidConfig);
         }
         let (mut server,mut client)=launch_profile(model,stop,&runtime,&program,Some(p))?;
-        let result=if client.context_window()==4096{client.benchmark_profile(stop)}else{Err(Error::WrongModel)};
+        let result=if client.context_window()==context{client.benchmark_profile(stop)}else{Err(Error::WrongModel)};
         server.finish()?; // Never launch the next model until this child is reaped.
         if stamp(model)?!=initial||stamp(&program)?!=binary{return Err(Error::InvalidConfig);}
         result
     };
+    phase(BenchmarkPhase::Baseline);
     let b=sample(&baseline)?;
+    phase(BenchmarkPhase::Candidate);
     let c=sample(&candidate)?;
-    Ok(BenchmarkResult{baseline_ms:b.median_request_ms(),candidate_ms:c.median_request_ms(),
+    Ok(BenchmarkResult{context,baseline_ms:b.median_request_ms(),candidate_ms:c.median_request_ms(),
         decision:compare_profiles(&b,&c)})
 }
 
 type Turns = Vec<(String, String)>;
 enum Event {
-    Ready,
+    Ready(u32),
+    BenchmarkProgress(BenchmarkPhase),
     Benchmark(Result<BenchmarkResult, Error>),
     Delta(String),
     Reply(usize, String, u32, f64, usize),
@@ -236,7 +242,9 @@ pub(super) struct Chat {
     pub cards: BTreeMap<usize, Vec<ChatCard>>,
     pub since: Option<Instant>,
     pub benchmarking: bool,
+    pub benchmark_phase: Option<BenchmarkPhase>,
     pub benchmark_result: Option<BenchmarkResult>,
+    pub runtime_context: Option<u32>,
 }
 impl Chat {
     pub fn active(&self) -> bool {
@@ -264,21 +272,25 @@ impl Chat {
         self.partial.clear();
         self.submitted.clear();
         self.ready = false;
+        self.runtime_context = None;
+        self.benchmark_phase = None;
         self.waiting = None;
         self.since = None;
         self.error = None;
 
     }
-    pub fn benchmark(&mut self,path:PathBuf,budget:u64,ctx:egui::Context){
-        if self.active()||budget==0{return;}
+    pub fn benchmark(&mut self,path:PathBuf,budget:u64,context:u32,ctx:egui::Context){
+        if self.active()||budget==0||context<256{return;}
         self.name=path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         self.error=None;self.ready=false;self.benchmark_result=None;
-        self.benchmarking=true;self.since=Some(Instant::now());
+        self.benchmarking=true;self.benchmark_phase=Some(BenchmarkPhase::Inspecting);self.runtime_context=None;self.since=Some(Instant::now());
         let (send,_rx)=mpsc::channel();
         let (tx,events)=mpsc::channel();
         let stop=Arc::new(AtomicBool::new(false));let halt=stop.clone();
         let thread=std::thread::spawn(move||{
-            let result=run_benchmark(&path,budget,&halt);
+            let result=run_benchmark(&path,budget,context,&halt,|phase|{
+                let _=tx.send(Event::BenchmarkProgress(phase));ctx.request_repaint();
+            });
             let _=tx.send(Event::Benchmark(result));ctx.request_repaint();
         });
         self.worker=Some(Worker{stop,send,events,thread:Some(thread)});
@@ -311,7 +323,7 @@ impl Chat {
                     return;
                 }
             };
-            notify(Event::Ready);
+            notify(Event::Ready(client.context_window()));
             while !halt.load(Ordering::Acquire) {
                 if !matches!(server.0.try_wait(), Ok(None)) {
                     notify(Event::Failed(Error::Unavailable));
@@ -376,6 +388,7 @@ impl Chat {
             {
                 self.worker = None;
                 self.benchmarking = false;
+                self.benchmark_phase = None;
             } else {
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
@@ -420,15 +433,22 @@ impl Chat {
             }
         }
         let Some(event) = event else { return };
+        if let Event::BenchmarkProgress(phase)=&event {
+            self.benchmark_phase=Some(*phase);ctx.request_repaint();return;
+        }
         self.since = None;
         match event {
             Event::Delta(_) => unreachable!(),
-            Event::Ready => self.ready = true,
+            Event::Ready(context) => {self.ready = true;self.runtime_context=Some(context);}
+            Event::BenchmarkProgress(_) => unreachable!(),
             Event::Benchmark(result) => {
-                self.worker = None;self.benchmarking=false;self.ready=false;
+                self.worker = None;self.benchmarking=false;self.benchmark_phase=None;self.ready=false;
                 match result {Ok(r)=>self.benchmark_result=Some(r),Err(e)=>self.error=Some(e)}
             }
             Event::Failed(e) => {
+                if self.benchmarking || !self.ready {
+                    self.stop();self.error=Some(e);return;
+                }
                 if let Some(id) = self.waiting {
                     if !self.partial.is_empty() {
                         self.mark_reply(id,5);
@@ -497,6 +517,26 @@ fn blocks(text: &str) -> Vec<ChatBlock> {
         });
     }
     out
+}
+#[test]
+fn benchmark_progress_does_not_clear_elapsed_clock_or_chat_drafts(){
+    let ctx=egui::Context::default();
+    let (send,_rx)=mpsc::channel();
+    let (tx,events)=mpsc::channel();
+    let mut chat=Chat::default();
+    chat.benchmarking=true;chat.since=Some(Instant::now());
+    chat.worker=Some(Worker{stop:Arc::new(AtomicBool::new(false)),send,events,thread:None});
+    let mut drafts=vec!["keep".to_owned()];
+    tx.send(Event::BenchmarkProgress(BenchmarkPhase::Candidate)).unwrap();
+    chat.poll(&ctx,&mut drafts);
+    assert_eq!(chat.benchmark_phase,Some(BenchmarkPhase::Candidate));
+    assert!(chat.since.is_some()&&chat.benchmarking);
+    assert_eq!(drafts,["keep"]);
+    tx.send(Event::Benchmark(Err(Error::InvalidConfig))).unwrap();
+    chat.poll(&ctx,&mut drafts);
+    assert!(!chat.active()&&!chat.benchmarking);
+    assert_eq!(chat.error,Some(Error::InvalidConfig));
+    assert!(chat.benchmark_phase.is_none()&&chat.since.is_none());
 }
 #[test]
 fn live_chat_preserves_code() {

@@ -742,6 +742,21 @@ impl ModelReport{
     }
 }
 
+// Read-only observations, collected on the existing workspace worker.
+struct HardwareSnapshot {
+    cpu:blackchpok_point_edit::native_local_model::HostCpu,
+    ram:blackchpok_point_edit::native_resources::HostMemory,
+    gpus:Option<Vec<blackchpok_point_edit::native_resources::GpuObservation>>,
+}
+impl HardwareSnapshot {
+    fn detect()->Self{
+        use blackchpok_point_edit::{native_local_model::HostCpu,native_resources::{HostMemory,gpu_observations}};
+        Self{cpu:HostCpu::detect(),ram:HostMemory::detect(),gpus:gpu_observations()}
+    }
+}
+fn observed_mib(bytes:Option<u64>,unknown:&str)->String{
+    bytes.map(|v|format!("{:.1} MiB",v as f64/1048576.)).unwrap_or_else(||unknown.to_owned())
+}
 struct ModelPanel {
     open:bool,
     files:Vec<PathBuf>,
@@ -750,13 +765,14 @@ struct ModelPanel {
     tokens:u32,
     slots:u32,
     budget_mib:u32,
+    hardware:Option<HardwareSnapshot>,
     failed:bool,
 }
 
 impl Default for ModelPanel {
     fn default()->Self{
         Self{open:false,files:Vec::new(),limited:false,selection:None,
-            tokens:4096,slots:1,budget_mib:0,failed:false}
+            tokens:4096,slots:1,budget_mib:0,hardware:None,failed:false}
     }
 }
 
@@ -779,7 +795,7 @@ impl Workspace {
 }
 
 enum Reply {
-    Models(io::Result<Listing>),
+    Models(io::Result<Listing>,HardwareSnapshot),
     Metadata(PathBuf,io::Result<ModelReport>),
     Export(Option<ExportView>),
     List(PathBuf, Listing),
@@ -1292,8 +1308,8 @@ impl NativeApp {
         self.elapsed=self.job_start.take().map(|t|t.elapsed());
         let operation=match &result{
             Ok(Reply::List(..))=>self.tr("Read folder","Читання теки"),
-            Ok(Reply::Models(Err(_))|Reply::Metadata(_,Err(_)))=>self.tr("Model inspection failed","Помилка перевірки моделі"),
-            Ok(Reply::Models(_))=>self.tr("Local models","Локальні моделі"),
+            Ok(Reply::Models(Err(_),_)|Reply::Metadata(_,Err(_)))=>self.tr("Model inspection failed","Помилка перевірки моделі"),
+            Ok(Reply::Models(..))=>self.tr("Local models","Локальні моделі"),
             Ok(Reply::Metadata(..))=>self.tr("Read GGUF metadata","Читання метаданих GGUF"),
             Ok(Reply::Export(_))=>self.tr("Read chat export","Читання експорту чату"),
             Ok(Reply::Open(..))=>self.tr("Open file","Відкриття файлу"),
@@ -1315,12 +1331,14 @@ impl NativeApp {
                 self.entries = listing.entries;
                 self.limited = listing.limited;
             }
-            Ok(Reply::Models(Ok(list)))=>{
+            Ok(Reply::Models(Ok(list),hardware))=>{
+                self.models.hardware=Some(hardware);
                 self.models.limited=list.limited;
                 self.models.files=list.entries.into_iter().map(|f|f.path).collect();
             }
             Ok(Reply::Metadata(path,Ok(meta)))=>self.models.selection=Some((path,meta)),
-            Ok(Reply::Models(Err(_))|Reply::Metadata(_,Err(_)))=>self.models.failed=true,
+            Ok(Reply::Models(Err(_),hardware))=>{self.models.hardware=Some(hardware);self.models.failed=true;}
+            Ok(Reply::Metadata(_,Err(_)))=>self.models.failed=true,
             Ok(Reply::Export(view))=>self.show_export(view),
             Ok(Reply::Open(buffer)) => self.tabs.insert(buffer),
             Ok(Reply::Copy(buffer))=>{
@@ -1371,7 +1389,8 @@ impl NativeApp {
         self.models.limited=false;
         self.models.selection=None;
         self.models.failed=false;
-        self.start(ctx,|w|Ok(Reply::Models(w.model_list())));
+        self.models.hardware=None;
+        self.start(ctx,|w|Ok(Reply::Models(w.model_list(),HardwareSnapshot::detect())));
     }
 
     fn model_window(&mut self,ctx:&egui::Context){
@@ -1392,7 +1411,27 @@ impl NativeApp {
                 refresh=ui.add_enabled(!busy,egui::Button::new(tr("Refresh","Оновити"))).clicked();
                 if busy{ui.spinner();}
             });
-            ui.weak(tr("Header and tensor directory only. No model is loaded by this panel.","Лише заголовок і каталог тензорів. Панель не завантажує модель."));
+            ui.weak(tr("Inspect models without loading weights; load and benchmark are explicit actions.","Перевірка моделей без завантаження ваг; запуск і тестування — окремі дії."));
+            if let Some(h)=&panel.hardware{
+                ui.collapsing(tr("Adaptive AI · Hardware","Adaptive AI · Обладнання"),|ui|{
+                    let unknown=tr("Unknown","Невідомо");
+                    ui.label(format!("{} / {} · {}: {}",h.cpu.os,h.cpu.arch,tr("CPU threads","Потоки CPU"),h.cpu.threads.map(|v|v.to_string()).unwrap_or_else(||unknown.into())));
+                    let simd=[("AVX2",h.cpu.avx2),("AVX-512F",h.cpu.avx512f),("NEON",h.cpu.neon)].into_iter().filter_map(|(n,on)|on.then_some(n)).collect::<Vec<_>>().join(" · ");
+                    ui.label(if simd.is_empty(){tr("No listed optional SIMD detected","Перелічені додаткові SIMD не виявлено").to_owned()}else{simd});
+                    ui.label(format!("RAM · {}: {} · {}: {}",tr("Total","Всього"),observed_mib(h.ram.total_bytes,unknown),tr("Available","Доступно"),observed_mib(h.ram.available_bytes,unknown)));
+                    match &h.gpus{
+                        None=>{ui.label(tr("GPU inventory unavailable","Перелік GPU недоступний"));}
+                        Some(gpus)=>{
+                            ui.label(format!("{}: {}",tr("Observed GPU adapters","Виявлено GPU"),gpus.len()));
+                            for g in gpus{
+                                let vendor=match g.vendor_id{0x10de=>"NVIDIA",0x1002=>"AMD",0x8086=>"Intel",_=>tr("Other","Інший")};
+                                ui.label(format!("{vendor} {:04x}:{:04x} · VRAM {} · {} {}",g.vendor_id,g.device_id,observed_mib(g.dedicated_bytes,unknown),tr("Unused","Незайнято"),observed_mib(g.unused_device_bytes,unknown)));
+                            }
+                        }
+                    }
+                    ui.weak(tr("Snapshot, not a model allocation budget or backend capability test. Refresh to update.","Знімок стану, не бюджет моделі й не тест підтримки рушія. Оновіть для свіжих даних."));
+                });
+            }
             if panel.failed{
                 ui.colored_label(ui.visuals().error_fg_color,tr("Cannot read models/ or the selected GGUF header.","Не вдалося прочитати models/ або заголовок GGUF."));
             }else if panel.files.is_empty() && !busy{
@@ -1412,7 +1451,17 @@ impl NativeApp {
             if self.local.active(){
                 ui.horizontal_wrapped(|ui|{
                     ui.label(&self.local.name);
-                    if self.local.benchmarking {ui.spinner();ui.label(tr("Comparing profiles…","Порівняння профілів…"));}
+                    if self.local.benchmarking {
+                        use crate::local_chat::BenchmarkPhase;
+                        ui.spinner();
+                        ui.label(match self.local.benchmark_phase{
+                            Some(BenchmarkPhase::Baseline)=>tr("Testing F16 baseline","Тест базового F16"),
+                            Some(BenchmarkPhase::Candidate)=>tr("Testing Q8 + Flash","Тест Q8 + Flash"),
+                            _=>tr("Inspecting runtime and model","Перевірка рушія та моделі"),
+                        });
+                        if let Some(s)=self.local.since{ui.weak(format!("{:.1} s",s.elapsed().as_secs_f64()));}
+                    }
+                    if let Some(n)=self.local.runtime_context{ui.label(format!("{}: {n}",tr("Runtime context","Контекст рушія")));}
                     if ui.button(if self.local.benchmarking{tr("Cancel benchmark","Скасувати тест")}else{tr("Unload model","Вивантажити модель")}).clicked(){self.local.stop();}
                 });
             }
@@ -1426,7 +1475,7 @@ impl NativeApp {
                 }
             }
             if let Some(r)=self.local.benchmark_result{
-                ui.label(format!("{} · {}: {:?} ms · {}: {:?} ms",self.local.name,tr("F16 baseline","Базовий F16"),r.baseline_ms,tr("Q8 + Flash","Q8 + Flash"),r.candidate_ms));
+                ui.label(format!("{} · {}: {} · {}: {:?} ms · {}: {:?} ms",self.local.name,tr("Test context","Тестовий контекст"),r.context,tr("F16 baseline","Базовий F16"),r.baseline_ms,tr("Q8 + Flash","Q8 + Flash"),r.candidate_ms));
                 use blackchpok_point_edit::native_local_model::ProfileDecision;
                 ui.label(match r.decision{
                     ProfileDecision::RecommendCandidate=>tr("Candidate recommended by synthetic test; not activated","Синтетичний тест рекомендує кандидата; не активовано"),
@@ -1436,10 +1485,11 @@ impl NativeApp {
             }
             if let Some(e)=self.local.error{ui.label(format!("{}: {e:?}",tr("Local runtime","Локальний рушій")));}
             if !self.local.active() && !self.migration.running() && matches!(report,ModelReport::Layout(_)){
-                ui.weak(tr("Optional synthetic benchmark: F16 vs Q8 + Flash at 4096 tokens. Set the KV budget after all other reserves. Stop other model workloads first. No automatic activation.",
-                    "Необов'язковий синтетичний тест: F16 проти Q8 + Flash, 4096 токенів. Задайте бюджет KV після всіх резервів. Зупиніть інші моделі. Без автоматичної активації."));
-                if ui.add_enabled(!busy&&panel.budget_mib>0,egui::Button::new(tr("Compare local profiles","Порівняти локальні профілі"))).clicked(){
-                    benchmark=Some((path.clone(),u64::from(panel.budget_mib)*1048576));
+                ui.weak(tr("Optional F16 vs Q8 + Flash test uses the context and KV budget below, one slot. Stop other model workloads first; reserve weights and buffers separately. No automatic activation.",
+                    "Тест F16 проти Q8 + Flash використовує контекст і бюджет KV нижче, один слот. Зупиніть інші моделі; окремо зарезервуйте ваги й буфери. Без автоматичної активації."));
+                let valid_context=panel.tokens>=256&&report.metadata().context_length.is_some_and(|n|panel.tokens<=n);
+                if ui.add_enabled(!busy&&panel.budget_mib>0&&panel.slots==1&&valid_context,egui::Button::new(tr("Compare local profiles","Порівняти локальні профілі"))).clicked(){
+                    benchmark=Some((path.clone(),u64::from(panel.budget_mib)*1048576,panel.tokens));
                 }
             }
             let m=report.metadata();
@@ -1512,8 +1562,8 @@ impl NativeApp {
                     self.current_message=self.messages.len();self.messages.push(String::new());
                 }
             }else{self.models.failed=true;}
-        }else if let Some((path,budget))=benchmark{
-            if let Ok(full)=self.workspace.checked(&path){self.local.benchmark(full,budget,ctx.clone());}
+        }else if let Some((path,budget,context))=benchmark{
+            if let Ok(full)=self.workspace.checked(&path){self.local.benchmark(full,budget,context,ctx.clone());}
             else{self.models.failed=true;}
         }else if refresh{self.refresh_models(ctx);}
         else if let Some(path)=selected{
@@ -2108,7 +2158,8 @@ impl NativeApp {
                     ui.horizontal(|ui|{
                         if let Some(&(n,secs))=self.local.metrics.get(&self.current_message){
                             let used=self.local.last_context.get(&self.current_message).copied().unwrap_or(0);
-                            ui.weak(format!("{n} {} · {secs:.2} s",tr("tokens","ток."))).on_hover_text(format!("{}: {used}",tr("Previous turns used","Використано попередніх обмінів")));
+                            let rate=if secs.is_finite()&&secs>0.{format!(" · {:.1} t/s",f64::from(n)/secs)}else{String::new()};
+                            ui.weak(format!("{n} {} · {secs:.2} s{rate}",tr("tokens","ток."))).on_hover_text(format!("{}: {used}\n{}",tr("Previous turns used","Використано попередніх обмінів"),tr("End-to-end rate, includes prompt processing","Загальна швидкість, включно з обробкою запиту")));
                         }
                         if !compact&&self.local.ready{ui.weak(tr("Enter · send   Shift+Enter · new line","Enter · надіслати   Shift+Enter · новий рядок"));}
                         ui.weak(format!("{}  {} / 32768",tr("Characters","Символів"),m.chars().count()));
@@ -2181,7 +2232,7 @@ impl NativeApp {
             });
             if let Some(p)=cards_result{self.panel_widths[3]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
         }
-        self.migration.draw(ctx, uk, &self.workspace.root, self.discard.is_none());
+        self.migration.draw(ctx, uk, &self.workspace.root, self.discard.is_none()&&!self.local.benchmarking);
         super::snippet_window(ctx,&mut self.code,ctx.style().visuals.text_color());
         let mut do_copy=false;
         let mut cancel_copy=false;
@@ -2694,6 +2745,13 @@ mod tests {
         assert!(Session::decode(&bytes).is_err());
     }
 
+    #[test]
+    fn hardware_observations_preserve_unknown_and_zero(){
+        assert_eq!(observed_mib(None,"Unknown"),"Unknown");
+        assert_eq!(observed_mib(Some(0),"Unknown"),"0.0 MiB");
+        assert_eq!(observed_mib(Some(1048576),"Unknown"),"1.0 MiB");
+        assert!(ModelPanel::default().hardware.is_none());
+    }
     #[test]
     fn local_model_list_is_scoped_and_rejects_invalid_metadata(){
         let f=Fixture::new();
