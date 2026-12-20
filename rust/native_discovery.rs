@@ -407,7 +407,9 @@ mod tests{
         }
         let w=W(std::sync::atomic::AtomicUsize::new(0));let mut r=routes();r[0].parallel=1;
         let out=route_audit_work(&r[0],&T,&|_|{},&||false,ProbeKind::Health,&w,true).unwrap();
-        assert_eq!((out.attempted,out.verified,out.held),(1,1,1));
+        // All catalog probes get their turn before queued public jobs;
+        // quota on the first job prevents the second job from dispatching.
+        assert_eq!((out.attempted,out.verified,out.held,out.available),(2,2,0,0));
         assert_eq!(out.fenced,Some(Failure::Quota));assert_eq!(w.0.load(std::sync::atomic::Ordering::SeqCst),1);
     }
 

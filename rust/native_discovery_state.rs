@@ -70,8 +70,17 @@ impl History{
         self.verified=self.verified.checked_add(summary.verified as u64).ok_or_else(invalid)?;
         self.rejected=self.rejected.checked_add(summary.rejected as u64).ok_or_else(invalid)?;
         self.held=self.held.checked_add(summary.held as u64).ok_or_else(invalid)?;
+        let previous_delay=self.next_due_ms.saturating_sub(self.last_finished_ms);
         self.last_finished_ms=now;
-        self.next_due_ms=now.checked_add(refresh_ms).ok_or_else(invalid)?;
+        // On temporary provider/catalog failure, back off from the last
+        // persisted delay. Never shorten the operator's refresh interval.
+        // A healthy cycle restores the configured interval.
+        let transient=matches!(summary.fenced,Some(Failure::Unavailable|Failure::Timeout|Failure::Rejected))
+            ||(summary.attempted>0&&summary.verified==0&&summary.fenced.is_none());
+        let delay=if transient{
+            refresh_ms.max(previous_delay.saturating_mul(2).clamp(30_000,900_000))
+        }else{refresh_ms};
+        self.next_due_ms=now.checked_add(delay).ok_or_else(invalid)?;
         self.hold=match summary.fenced{
             Some(Failure::QuotaRetry(delay))=>{
                 self.next_due_ms=self.next_due_ms.max(now.checked_add(delay).ok_or_else(invalid)?);
@@ -285,6 +294,24 @@ mod tests{
         assert_eq!(inspect(&p.0,&r[0].endpoint).unwrap(),out[0]);
         let out2=watch(&p.0,&r,60000,true,&f,|_|{},||false).unwrap();
         assert_eq!(out2,out);assert_eq!(f.calls.load(Ordering::SeqCst),1);
+    }
+    #[test]
+    fn transient_provider_backoff_survives_restart_and_health_resets_it(){
+        let p=Temp::new();let r=routes();let e=&r[0].endpoint;
+        let mut rec=Record::open(&p.0,e).unwrap();
+        let summary=|failure:Option<Failure>|Summary{endpoint:e.url(),eligible:1,attempted:1,verified:if failure.is_none(){1}else{0},
+            available:if failure.is_none(){1}else{0},rejected:if failure.is_none(){0}else{1},held:0,fenced:failure};
+        for (now,delay) in [(1000,30000),(31000,60000)]{
+            rec.history.in_flight=true;
+            rec.history.finish(&summary(Some(Failure::Unavailable)),now,1000).unwrap();
+            rec.save().unwrap();
+            assert_eq!(rec.history.next_due_ms,now+delay);
+            assert_eq!(rec.history.hold,None);
+            rec=Record::open(&p.0,e).unwrap();
+        }
+        rec.history.in_flight=true;
+        rec.history.finish(&summary(None),91000,1000).unwrap();
+        assert_eq!(rec.history.next_due_ms,92000);
     }
     #[test]
     fn retry_after_persists_across_restarts_without_restoring_authority(){

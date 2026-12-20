@@ -57,8 +57,12 @@ pub fn verify_handoff(path:&Path,revision:&str,sources:&[Source],image:&str)->io
     if read(&path.join("inventory.tsv"),MAX_MANIFEST)?.as_deref()!=Some(expected_inventory.as_bytes()){return Err(invalid());}
     let bytes=read(&path.join("handoff.tsv"),MAX_MANIFEST)?.ok_or_else(invalid)?;
     let manifest=std::str::from_utf8(&bytes).map_err(|_|invalid())?;
-    let mut lines=manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-1\n{image}\n")).ok_or_else(invalid)?
-        .strip_suffix('\n').ok_or_else(invalid)?.split('\n');
+    // V1 retains inert .rs.txt names; V2 exports real Rust source files.
+    // Both versions carry metadata-only evidence and zero acceptance.
+    let (body,extension)=if let Some(body)=manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-2\n{image}\n")){
+        (body,"rs")
+    }else{(manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-1\n{image}\n")).ok_or_else(invalid)?,"rs.txt")};
+    let mut lines=body.strip_suffix('\n').ok_or_else(invalid)?.split('\n');
     let mut count=0usize;
     let mut previous=None;
     let mut expected=std::collections::BTreeSet::from(["inventory.tsv".to_owned(),"handoff.tsv".to_owned()]);
@@ -75,7 +79,7 @@ pub fn verify_handoff(path:&Path,revision:&str,sources:&[Source],image:&str)->io
         if index.to_string()!=parts[0]||previous.is_some_and(|p|p>=index)||parts[1]!=s.blob||parts[2]!=s.path{return Err(invalid());}
         let attempt=parts[4].parse::<u64>().map_err(|_|invalid())?;
         if attempt.to_string()!=parts[4]{return Err(invalid());}
-        let name=format!("{index:06}-{}.rs.txt",s.blob);
+        let name=format!("{index:06}-{}.{extension}",s.blob);
         if parts[5]!=name{return Err(invalid());}
         let receipt_name=format!("{name}.receipt");
         let raw=read(&path.join(&name),MAX_DRAFT)?.ok_or_else(invalid)?;
@@ -305,7 +309,7 @@ impl Store{
         sync_directory(&self.root)?;
         let inventory=read(&self.root.join("inventory.tsv"),MAX_MANIFEST)?.ok_or_else(invalid)?;
         write_new(&path.join("inventory.tsv"),&inventory)?;
-        let mut manifest=format!("BC-LOCAL-HANDOFF-1\n{image}\n");
+        let mut manifest=format!("BC-LOCAL-HANDOFF-2\n{image}\n");
         let mut count=0;let mut invalid_count=0;
         for (index,s) in self.sources.iter().enumerate(){
             let candidate=match self.compiled_candidate(index,image){
@@ -314,7 +318,7 @@ impl Store{
                 Err(e)=>return Err(e),
             };
             if let Some((code,receipt,attempt))=candidate{
-                let filename=format!("{index:06}-{}.rs.txt",s.blob);
+                let filename=format!("{index:06}-{}.rs",s.blob);
                 write_new(&path.join(&filename),code.as_bytes())?;
                 write_new(&path.join(format!("{filename}.receipt")),receipt.encode().as_bytes())?;
                 manifest.push_str(&format!("{index}\t{}\t{}\t{}\t{}\t{}\n",s.blob,s.path,
@@ -675,12 +679,20 @@ mod tests{
         fs::write(out.join("handoff.tsv"),manifest.replace("COMPLETE\t1","COMPLETE\t2")).unwrap();
         assert!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).is_err());
         fs::write(out.join("handoff.tsv"),&manifest).unwrap();
-        let code_path=out.join(format!("000000-{}.rs.txt","a".repeat(40)));
+        let code_path=out.join(format!("000000-{}.rs","a".repeat(40)));
         fs::write(&code_path,b"changed").unwrap();
         assert!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).is_err());
         fs::write(&code_path,fixed).unwrap();
         assert!(fs::read_to_string(out.join("handoff.tsv")).unwrap().ends_with("COMPLETE\t1\taccepted=0\n"));
-        assert_eq!(fs::read_to_string(out.join(format!("000000-{}.rs.txt","a".repeat(40)))).unwrap(),fixed);
+        assert_eq!(fs::read_to_string(&code_path).unwrap(),fixed);
+        let name=format!("000000-{}.rs","a".repeat(40));
+        let legacy=format!("{name}.txt");
+        let v2=fs::read_to_string(out.join("handoff.tsv")).unwrap();
+        assert!(v2.starts_with("BC-LOCAL-HANDOFF-2\n"));
+        fs::rename(out.join(&name),out.join(&legacy)).unwrap();
+        fs::rename(out.join(format!("{name}.receipt")),out.join(format!("{legacy}.receipt"))).unwrap();
+        fs::write(out.join("handoff.tsv"),v2.replace("BC-LOCAL-HANDOFF-2","BC-LOCAL-HANDOFF-1").replace(&name,&legacy)).unwrap();
+        assert_eq!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).unwrap(),1);
         assert!(s.export_compiled(&image,"test").is_err());
         assert!(s.export_compiled(&image,"../bad").is_err());
         assert_eq!(s.verified_draft(0).unwrap(),original);
