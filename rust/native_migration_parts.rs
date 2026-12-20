@@ -120,6 +120,9 @@ fn ui_hints(code:&str,line:usize,out:&mut Vec<UiHint>){
 /// Walk physical lines without executing Python or installing dependencies.
 /// Strings, comments, bracket continuations and escaped line endings are
 /// excluded from header recognition. Imports are lexical hints, not edges.
+pub fn source_matches(source:&crate::native_migration::Source,text:&str)->bool{
+    crate::native_public_migration::git_blob(text.as_bytes())==source.blob
+}
 pub fn planning_outline(source:&str)->PlanningOutline{
     let mut out=PlanningOutline{declarations:Vec::new(),imports:Vec::new(),import_refs:Vec::new(),ui_hints:Vec::new(),lexical_scan_finished:false};
     if source.len()>1024*1024||source.contains('\0'){return out;}
