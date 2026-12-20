@@ -962,9 +962,19 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             }
             *local.client.borrow_mut()=Some(client);
         }
-        let read=|s:&blackchpok_point_edit::native_migration::Source|
-            String::from_utf8(git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?)
-                .map_err(std::io::Error::other);
+        let inspected=std::sync::Mutex::new(std::collections::BTreeSet::<String>::new());
+        let read=|s:&blackchpok_point_edit::native_migration::Source|{
+            let text=String::from_utf8(git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?)
+                .map_err(std::io::Error::other)?;
+            if blackchpok_point_edit::native_public_migration::git_blob(text.as_bytes())!=s.blob{
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"Pinned source identity mismatch"));
+            }
+            if inspected.lock().unwrap_or_else(|e|e.into_inner()).insert(s.path.clone()){
+                let o=blackchpok_point_edit::native_migration_parts::planning_outline(&text);
+                println!("MIGRATION_FIDELITY_INVENTORY\t{}\t{}\tdeclarations={}\tui_hints={}\tlexical_finished={}\taccepted=0",s.blob,s.path,o.declarations.len(),o.ui_hints.len(),o.lexical_scan_finished);
+            }
+            Ok(text)
+        };
         let stop=||cancel.load(Ordering::Acquire)||stopping();
         let emit=|e:pipeline::Event|{
             if e.phase==pipeline::Phase::MetadataReady{
@@ -1574,6 +1584,7 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
     let (mut exact_map,mut stale_map,mut missing_map)=(0,0,0);
     let (mut scanned,mut incomplete,mut unavailable,mut declarations,mut imports,mut unconfirmed_routes)=(0,0,0,0,0,0);
     let mut coverage=ReviewCounts::default();
+    let mut ui_counts=[0usize;4];let mut ui_sources=0usize;
     let import_index=ImportIndex::new(&sources).map_err(str::to_owned)?;
     let mut import_counts=ImportCounts::default();
     let mut modules=std::collections::BTreeMap::<String,ReviewCounts>::new();
@@ -1593,6 +1604,13 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
         }
         let outline=review.as_ref().map(|r|&r.outline);
         if let Some(o)=outline{
+            use blackchpok_point_edit::native_migration_parts::UiKind;
+            if !o.ui_hints.is_empty(){ui_sources+=1;}
+            for h in &o.ui_hints{
+                let slot=match h.kind{UiKind::Control=>0,UiKind::Layout=>1,UiKind::Interaction=>2,UiKind::Appearance=>3};
+                ui_counts[slot]+=1;
+                println!("MODULE_UI_OBLIGATION\t{}\t{}:{}:{}\t{:?}\t{}\tcandidate_only",source.blob,source.path,h.line,h.column,h.kind,h.symbol);
+            }
             for r in import_index.inspect(source,o){
                 import_counts.observe(&r);
                 let candidates=r.candidates.iter().map(|s|format!("{}@{}",s.path,s.blob)).collect::<Vec<_>>().join(",");
@@ -1634,6 +1652,7 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
     }
     println!("MODULE_IMPORT_SUMMARY\ttracked={}\tambiguous={}\tunresolved={}\tself_reference={}\tpartial={}\taccepted=0",
         import_counts.tracked,import_counts.ambiguous,import_counts.unresolved,import_counts.self_reference,import_counts.partial);
+    println!("MODULE_UI_SUMMARY\tsources_with_hints={ui_sources}\tcontrols={}\tlayout={}\tinteraction={}\tappearance={}\taccepted=0",ui_counts[0],ui_counts[1],ui_counts[2],ui_counts[3]);
     let c=coverage;
     println!("MODULE_REVIEW_SUMMARY\tsources={}\tdeclarations={}\treferenced={}\tneeds_route={}\tambiguous={}\tunmapped={}\tnon_product={}\tpartial={}\tincomplete={}\tunavailable={}\tunconfirmed_routes={}\tstale_routes={}\taccepted=0",
         c.sources,c.declarations,c.referenced,c.needs_route,c.ambiguous,c.unmapped,c.non_product,c.partial,c.incomplete,c.unavailable,c.unconfirmed_routes,c.stale_routes);

@@ -70,11 +70,17 @@ pub struct ImportRef {
     /// A from-import member might be an attribute, not a module.
     pub member:Option<String>,
 }
+/// A lexical UI obligation candidate, not a resolved widget or event.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum UiKind{Control,Layout,Interaction,Appearance}
+#[derive(Debug,PartialEq,Eq)]
+pub struct UiHint{pub line:usize,pub column:usize,pub kind:UiKind,pub symbol:String}
 #[derive(Debug,PartialEq,Eq)]
 pub struct PlanningOutline {
     pub declarations: Vec<Declaration>,
     pub imports: Vec<(usize,String)>,
     pub import_refs: Vec<ImportRef>,
+    pub ui_hints: Vec<UiHint>,
     /// False on unsupported input or unresolved lexical state. Even true
     /// only describes this scanner, not syntactic or semantic completeness.
     pub lexical_scan_finished: bool,
@@ -87,11 +93,35 @@ fn ascii_name(s:&str)->bool{
 fn import_name(s:&str)->bool{
     !s.is_empty()&&s.len()<=256&&s.bytes().all(|x|x==b'.'||x==b'_'||x.is_ascii_alphanumeric())
 }
+// Only inspect the already masked code: comments and string contents cannot
+// create obligations. Count occurrences, not just distinct widget names.
+fn ui_hints(code:&str,line:usize,out:&mut Vec<UiHint>){
+    let bytes=code.as_bytes();let mut i=0;
+    let ident=|b:u8|b.is_ascii_alphanumeric()||b==b'_';
+    while i<bytes.len(){
+        if !bytes[i].is_ascii_alphabetic()&&bytes[i]!=b'_'{i+=1;continue;}
+        let start=i;i+=1;while i<bytes.len()&&ident(bytes[i]){i+=1;}
+        let word=&code[start..i];
+        let next=bytes[i..].iter().copied().find(|b|!b.is_ascii_whitespace());
+        let member=bytes[..start].iter().rev().copied().find(|b|!b.is_ascii_whitespace())==Some(b'.');
+        let kind=if next==Some(b'('){
+            match word{
+                "Button"|"CTkButton"|"Label"|"CTkLabel"|"Frame"|"CTkFrame"|"LabelFrame"|"Entry"|"CTkEntry"|"Text"|"CTkTextbox"|"Treeview"|"Progressbar"|"CTkProgressBar"|"Notebook"|"Canvas"|"Menu"|"Menubutton"|"Checkbutton"|"CTkCheckBox"|"Radiobutton"|"CTkRadioButton"|"Scrollbar"|"CTkScrollbar"|"Combobox"|"CTkComboBox"|"Scale"|"CTkSlider"|"Spinbox"|"PanedWindow"|"Toplevel"|"CTkToplevel"|"CTkSwitch"|"CTkOptionMenu"|"CTkSegmentedButton"|"QPushButton"|"QLabel"|"QWidget"|"QLineEdit"|"QCheckBox"|"QComboBox"|"QTabWidget"=>Some(UiKind::Control),
+                "grid"|"pack"|"place"|"grid_configure"|"pack_configure"|"grid_remove"|"grid_forget"|"pack_forget"|"place_forget"|"grid_rowconfigure"|"grid_columnconfigure"|"rowconfigure"|"columnconfigure"|"addWidget"|"addLayout"|"setLayout"|"setGeometry"|"resize"|"geometry"|"create_window" if member=>Some(UiKind::Layout),
+                "bind"|"bind_all"|"unbind"|"unbind_all"|"protocol"|"after"|"after_cancel"|"trace_add"|"connect"|"setEnabled"|"setVisible"|"focus_set"|"focus_force" if member=>Some(UiKind::Interaction),
+                "configure"|"config"|"setStyleSheet"|"setFont"|"theme_use"|"create_rectangle"|"create_text"|"create_image" if member=>Some(UiKind::Appearance),
+                _=>None
+            }
+        }else{None};
+        if let Some(kind)=kind{out.push(UiHint{line,column:start+1,kind,symbol:word.to_owned()});}
+    }
+}
+
 /// Walk physical lines without executing Python or installing dependencies.
 /// Strings, comments, bracket continuations and escaped line endings are
 /// excluded from header recognition. Imports are lexical hints, not edges.
 pub fn planning_outline(source:&str)->PlanningOutline{
-    let mut out=PlanningOutline{declarations:Vec::new(),imports:Vec::new(),import_refs:Vec::new(),lexical_scan_finished:false};
+    let mut out=PlanningOutline{declarations:Vec::new(),imports:Vec::new(),import_refs:Vec::new(),ui_hints:Vec::new(),lexical_scan_finished:false};
     if source.len()>1024*1024||source.contains('\0'){return out;}
     let mut quote:Option<(u8,bool)>=None;
     let mut brackets=Vec::new();
@@ -136,6 +166,7 @@ pub fn planning_outline(source:&str)->PlanningOutline{
         if quote.is_some_and(|(_,triple)|!triple)&&!escaped_newline{return out;}
         let Ok(code)=std::str::from_utf8(&code)else{return out;};
         continued=quote.is_none()&&code.trim_end().ends_with('\\');
+        ui_hints(code,idx+1,&mut out.ui_hints);
         if ongoing{continue;}
         let statement=code.trim_start_matches(' ');
         if statement.starts_with(['\t','\x0c']){return out;}
@@ -189,6 +220,18 @@ pub fn planning_outline(source:&str)->PlanningOutline{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn ui_obligation_role_rehearsal_counts_controls_layout_and_handlers(){
+        let source="class Panel:\n    def draw(self):\n        # ttk.Button(fake)\n        note = 'x.grid(); self.bind()'\n        a = ttk.Button(\n            self.frame, command=self.run)\n        a.grid(row=0, column=1); a.bind('<Key>', self.run)\n        a.configure(state='disabled')\n        b = ttk.Button(self.frame)\n        b.pack()\n";
+        let o=planning_outline(source);
+        assert!(o.lexical_scan_finished);
+        let got=o.ui_hints.iter().map(|v|(v.line,v.kind,v.symbol.as_str())).collect::<Vec<_>>();
+        assert_eq!(got,vec![(5,UiKind::Control,"Button"),(7,UiKind::Layout,"grid"),(7,UiKind::Interaction,"bind"),(8,UiKind::Appearance,"configure"),(9,UiKind::Control,"Button"),(10,UiKind::Layout,"pack")]);
+        assert_eq!(o.declarations.len(),2);
+        assert!(planning_outline("message = '''Button(x)\nself.grid()\n'''\n").ui_hints.is_empty());
+        assert!(!planning_outline("ttk.Button(\n").lexical_scan_finished);
+        assert!(planning_outline("some_other_function()\n").ui_hints.is_empty());
+    }
     #[test]
     fn outline_ignores_strings_and_continuations_and_qualifies_declarations(){
         let s="from . import tools\nimport os, sys as system\n\"\"\"doc\nclass Fake:\n    def fake(): pass\n\"\"\"\nclass Real:\n    @decorator(\n        'def bogus(): pass')\n    async def run(self,\n                  value):\n        from pkg.sub import item\n        def nested(): pass\n        return value\n\ndef next():\n    return 'def ghost():'\n";
