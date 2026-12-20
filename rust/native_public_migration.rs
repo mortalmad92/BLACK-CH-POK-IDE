@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 use crate::{native_migration::{Source,Endpoint,decode_json,Json},native_migration_compiler::sha256,
     native_local_model::quote,native_migration_knowledge::local_advice,native_queue::plain_file,
-    native_durable::sync_directory,native_discovery::{Failure,Transport,PublicWork}};
+    native_durable::sync_directory,native_discovery::{Failure,Transport,PublicWork,PublicStep}};
 use std::{collections::BTreeMap,fs::{self,File,OpenOptions},io::{self,Read,Write},
     path::{Path,PathBuf},sync::atomic::{AtomicUsize,Ordering}};
 const MANIFEST:&str=include_str!("../docs/rust_public_sources.json");
@@ -332,7 +332,13 @@ pub struct CompileSummary{pub compiled:usize,pub failed:usize,pub held:usize,pub
 impl PublicWork for Work{
     fn allowed(&self,e:&Endpoint)->bool{!e.horde()&&permitted(&self.profile,e)}
     fn run(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<bool,Failure>{
-        if !self.allowed(e)||stop()||!model_ok(model){return Ok(false);}
+        match self.run_step(e,model,transport,stop)?{
+            PublicStep::Saved=>Ok(true),PublicStep::Exhausted=>Ok(false),
+            PublicStep::RejectedCompleted=>Err(Failure::Rejected),
+        }
+    }
+    fn run_step(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
+        if !self.allowed(e)||stop()||!model_ok(model){return Ok(PublicStep::Exhausted);}
         let start=self.cursor.fetch_add(1,Ordering::Relaxed)%self.fragments.len();
         for offset in 0..self.fragments.len(){
             let f=&self.fragments[(start+offset)%self.fragments.len()];
@@ -350,20 +356,26 @@ impl PublicWork for Work{
                 continue;
             }
             let payload=f.payload(model)?;
-            if !self.allowed(e)||stop(){return Ok(false);}
+            if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
             write_new(&intent,identity.as_bytes()).map_err(|_|Failure::Worker)?;
-            if !self.allowed(e)||stop(){return Ok(false);}
+            if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
             let raw=transport.probe(e,&payload)?;
-            let patch=answer(&raw,model)?;
-            let result=point_translation(f,&patch)?;
-            if !self.allowed(e)||stop(){return Ok(false);}
+            // A completed but malformed response is distinct from an
+            // unknown transport effect. Keep its original intent fenced;
+            // schedule another source rather than redispatching this one.
+            let result=match answer(&raw,model).and_then(|patch|point_translation(f,&patch)){
+                Ok(code)=>code,
+                Err(Failure::Rejected)=>return Ok(PublicStep::RejectedCompleted),
+                Err(e)=>return Err(e),
+            };
+            if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
             write_new(&draft,result.as_bytes()).map_err(|_|Failure::Worker)?;
             if read(&draft,MAX_DRAFT).map_err(|_|Failure::Worker)?!=result.as_bytes(){return Err(Failure::Worker);}
             let evidence=format!("{identity}{}\t{}\n",result.len(),sha256(result.as_bytes()));
             write_new(&receipt,evidence.as_bytes()).map_err(|_|Failure::Worker)?;
-            return Ok(true);
+            return Ok(PublicStep::Saved);
         }
-        Ok(false)
+        Ok(PublicStep::Exhausted)
     }
 }
 #[cfg(test)]
@@ -452,6 +464,59 @@ mod tests{
         assert!(!work.allowed(&e));
         assert!(Work::open_trial(&root,&trial,vec![f.clone()]).is_err());
         assert!(Work::open_trial(&root,&root,vec![f]).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn role_simulation_real_python_files_malformed_cloud_then_valid_other_source(){
+        use crate::native_discovery::{route_audit_work,ProbeKind,Event,parse_manifest};
+        use std::sync::Mutex;
+        let manifest=Manifest::embedded().unwrap();
+        let ctx=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
+        let durable=include_str!("../blackchpok_ide/durable_io.py").replace("\r\n","\n");
+        let source=|path:&str,code:&str|Source{path:path.into(),blob:git_blob(code.as_bytes())};
+        let a=manifest.admit(&source("blackchpok_ide/durable_io.py",&durable),durable.as_bytes()).unwrap();
+        let b=manifest.admit(&source("blackchpok_ide/context_policy.py",&ctx),ctx.as_bytes()).unwrap();
+        // Handwritten role-simulation answer; normalized policy only.
+        // Not a real provider, complete module parity or compiler receipt.
+        const CANDIDATE:&str="pub const fn migration_retention(mode:u32,intent:u32,steps:i32,flags:u32)->u32 {
+            if mode==1 {1} else if mode==2 || steps<0 || steps>=6 || flags&3!=0 {3}
+            else if flags&4!=0 || flags&8==0 || intent==2 {2} else {1}
+        }";
+        struct T{ctx:String,calls:AtomicUsize}
+        impl Transport for T{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(br#"{"data":[{"id":"m"}]}"#.to_vec())}
+            fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                let answer=if body.contains("exact source replacements"){
+                    self.calls.fetch_add(1,Ordering::SeqCst);
+                    if body.contains("def publish_staged"){ "not valid JSON".to_owned() }
+                    else{
+                        assert!(body.contains("def retention"));
+                        format!(r#"{{"base_sha256":"{}","edits":[{{"old":{},"new":{}}}]}}"#,
+                            sha256(self.ctx.as_bytes()),quote(&self.ctx),quote(CANDIDATE))
+                    }
+                }else{"CHPOK_OK".into()};
+                Ok(format!(r#"{{"model":"m","choices":[{{"finish_reason":"stop","message":{{"content":{}}}}}]}}"#,quote(&answer)).into_bytes())
+            }
+        }
+        let root=std::env::temp_dir().join(format!("bc-real-roles-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let work=Work::open(&root,vec![a.clone(),b.clone()]).unwrap();
+        let t=T{ctx,calls:AtomicUsize::new(0)};
+        let routes=parse_manifest(b"https://example.org/v1\tanonymous\t1\t0").unwrap();
+        let events=Mutex::new(Vec::new());
+        route_audit_work(&routes[0],&t,&|e|events.lock().unwrap().push(e),&||false,ProbeKind::Health,&work,true).unwrap();
+        assert_eq!(t.calls.load(Ordering::SeqCst),2);
+        let events=events.into_inner().unwrap();
+        assert_eq!(events.iter().filter(|e|matches!(e,Event::PublicFailed{reason:Failure::Rejected,..})).count(),1);
+        assert_eq!(events.iter().filter(|e|matches!(e,Event::PublicSaved{..})).count(),1);
+        let e=&routes[0].endpoint;
+        let (intent,draft,receipt)=work.paths(&Work::identity(&a,e,"m"));
+        assert!(intent.is_file()&&!draft.exists()&&!receipt.exists());
+        let (_,draft,receipt)=work.paths(&Work::identity(&b,e,"m"));
+        assert_eq!(fs::read_to_string(draft).unwrap(),CANDIDATE);assert!(receipt.is_file());
+        assert_eq!(work.run_step(e,"m",&t,&||false),Ok(PublicStep::Exhausted));
+        assert_eq!(t.calls.load(Ordering::SeqCst),2);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

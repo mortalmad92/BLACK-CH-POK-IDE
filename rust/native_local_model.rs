@@ -852,7 +852,7 @@ mod tests{
                 let body=String::from_utf8(body).unwrap();
                 let response=if h.starts_with("GET /v1/models "){r#"{"data":[{"id":"fixture"}]}"#}
                 else if h.starts_with("GET /props "){r#"{"default_generation_settings":{"n_ctx":2048}}"#}
-                else if h.starts_with("POST /apply-template "){assert!(body.contains("Python"));r#"{"prompt":"template"}"#}
+                else if h.starts_with("POST /apply-template "){assert!(body.contains("Python"));assert!(body.contains("def retention"));assert!(body.contains("migration_retention"));r#"{"prompt":"template"}"#}
                 else if h.starts_with("POST /tokenize "){assert!(body.contains("template"));r#"{"tokens":[1,2,3]}"#}
                 else{assert!(h.starts_with("POST /completion "));assert!(body.contains("\"prompt\":[1,2,3]"));assert!(body.contains("\"n_predict\":100"));
                     r#"{"model":"fixture","content":"fn f() {}","stop_type":"eos","truncated":false,"tokens_predicted":5,"timings":{"prompt_n":3,"cache_n":0,"predicted_n":5,"prompt_ms":12.0,"predicted_ms":250.0}}"#};
@@ -861,7 +861,10 @@ mod tests{
         });
         let stop=AtomicBool::new(false);
         let c=Client::connect(port,"fixture".into(),"fixture".into(),Duration::from_secs(3),&stop).unwrap();
-        let out=c.translate("def f(): pass",100,&stop).unwrap();
+        // Real repository source, simulated llama-server response. The
+        // measured token IDs are fixtures, not Qwen's actual tokenizer.
+        let source=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
+        let out=c.translate(&source,100,&stop).unwrap();
         assert_eq!((out.prompt_tokens,out.generated_tokens,out.output_budget),(3,5,100));
         assert_eq!(out.text,"fn f() {}");
         let metrics=c.last_generation_metrics().unwrap();

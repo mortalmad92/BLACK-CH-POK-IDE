@@ -89,9 +89,16 @@ pub fn parse_manifest(raw:&[u8])->Result<Vec<Route>,AuditError>{
     Ok(routes)
 }
 /// Trusted adapter for public source work, sharing probe quotas.
+/// RejectedCompleted consumes a distinct immutable request identity but
+/// produced no candidate. It permits scheduling another source, never replay.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum PublicStep{Saved,Exhausted,RejectedCompleted}
 pub trait PublicWork:Sync{
     fn allowed(&self,e:&Endpoint)->bool;
     fn run(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<bool,Failure>;
+    fn run_step(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
+        self.run(e,model,transport,stop).map(|saved|if saved{PublicStep::Saved}else{PublicStep::Exhausted})
+    }
 }
 pub(crate) struct NoWork;
 impl PublicWork for NoWork{
@@ -167,18 +174,25 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
                 }
             };
             let Some(lease)=lease else{
-                let result=work.run(&route.endpoint,&key.model,transport,&||stop()||
+                let result=work.run_step(&route.endpoint,&key.model,transport,&||stop()||
                     state.lock().map(|s|s.summary.fenced.is_some()).unwrap_or(true));
                 let mut s=state.lock().map_err(|_|AuditError::Worker)?;
                 match result{
-                    Ok(true)=>{
+                    Ok(PublicStep::Saved)=>{
                         emit(Event::PublicSaved{endpoint:endpoint.clone(),model:key.model.clone()});
                         // Finite distinct source/model identities are
                         // consumed one at a time; no arbitrary task ceiling.
                         // Queue at the tail so other models get their turn.
                         s.pending.push_back((key,true));
                     },
-                    Ok(false)=>(),
+                    Ok(PublicStep::Exhausted)=>(),
+                    Ok(PublicStep::RejectedCompleted)=>{
+                        emit(Event::PublicFailed{endpoint:endpoint.clone(),model:key.model.clone(),reason:Failure::Rejected});
+                        // The exact request already has an immutable intent.
+                        // The next turn observes provider spacing and may
+                        // only choose another source identity.
+                        s.pending.push_back((key,true));
+                    },
                     Err(reason)=>{
                         if reason.fences(){s.summary.fenced=reason.merge(s.summary.fenced);wake.notify_all();}
                         emit(Event::PublicFailed{endpoint:endpoint.clone(),model:key.model,reason});
