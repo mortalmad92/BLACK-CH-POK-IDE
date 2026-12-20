@@ -581,6 +581,30 @@ fn adaptive_placement(args:&[std::ffi::OsString])->Result<(),String>{
     println!("ADAPTIVE_PLACEMENT {plan:?}; byte feasibility only, no tensor placement or allocation");
     Ok(())
 }
+fn adaptive_compare(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::native_local_model::{Client,compare_profiles};
+    use std::{sync::atomic::AtomicBool,time::Duration};
+    if args.len()!=5||args[4]!="--dedicated-synthetic-servers"{
+        return Err("Usage: --adaptive-compare <baseline loopback port> <candidate loopback port> <same exact model id> --dedicated-synthetic-servers".into());
+    }
+    let port=|i:usize|args[i].to_str().and_then(|s|s.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port");
+    let baseline=port(1)?;let candidate=port(2)?;
+    if baseline==candidate{return Err("Distinct isolated endpoints required".into());}
+    let model=args[3].to_str().ok_or("Invalid model id")?.to_owned();
+    let stop=AtomicBool::new(false);
+    let key=env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default();
+    let sample=|p|->Result<_,String>{
+        let mut c=Client::connect(p,key.clone(),model.clone(),Duration::from_secs(120),&stop)
+            .map_err(|e|format!("Dedicated endpoint unavailable: {e:?}"))?;
+        c.benchmark_profile(&stop).map_err(|e|format!("Synthetic benchmark incomplete: {e:?}"))
+    };
+    // Sequential requests; both servers must already be independently
+    // authorized and safely provisioned by the operator.
+    let b=sample(baseline)?;let c=sample(candidate)?;
+    println!("ADAPTIVE_COMPARE baseline_ms={:?} candidate_ms={:?} decision={:?}; synthetic recommendation only, no activation",
+        b.median_request_ms(),c.median_request_ms(),compare_profiles(&b,&c));
+    Ok(())
+}
 fn adaptive_runtime(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::native_local_model::Client;
     use std::{sync::atomic::AtomicBool,time::Duration};
@@ -665,6 +689,7 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--adaptive-model"){return adaptive_model(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-layout"){return adaptive_layout(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-profile"){return adaptive_profile(&args);}
+    if args.first().is_some_and(|a|a=="--adaptive-compare"){return adaptive_compare(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-runtime"||a=="--adaptive-cache-probe"){return adaptive_runtime(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}

@@ -133,6 +133,46 @@ impl CacheProbe {
         c.prefill_ms>0.0 && w.prefill_ms<c.prefill_ms && r.prefill_ms<c.prefill_ms
     }
 }
+/// A small deterministic, public-only workload. Never contains user data.
+/// The token sequence is retained only in memory to compare identical work.
+#[derive(Clone,Debug,PartialEq)]
+pub struct ProfileBenchmark {
+    context:u32, prompt:Vec<u32>, outputs:Vec<Vec<u32>>,
+    pub samples:Vec<GenerationMetrics>,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ProfileDecision { KeepBaseline, RecommendCandidate, Incomparable }
+impl ProfileBenchmark {
+    pub fn median_request_ms(&self)->Option<f64>{
+        if self.samples.len()!=3{return None;}
+        let mut values=[0.;3];
+        for (v,s) in values.iter_mut().zip(&self.samples){
+            *v=s.request_elapsed.as_secs_f64()*1000.;
+            if *v<=0.||!v.is_finite(){return None;}
+        }
+        values.sort_by(f64::total_cmp);Some(values[1])
+    }
+    fn comparable(&self,other:&Self)->bool{
+        if self.context!=other.context||self.prompt!=other.prompt||self.outputs.len()!=3||other.outputs.len()!=3{return false;}
+        let Some(first)=self.outputs.first() else{return false;};
+        !first.is_empty()&&self.outputs.iter().chain(other.outputs.iter()).all(|v|v==first)
+            && self.samples.len()==3&&other.samples.len()==3
+            && self.samples.iter().chain(other.samples.iter()).all(|m|
+                m.prompt_tokens as usize==self.prompt.len()
+                && m.generated_tokens==self.samples[0].generated_tokens
+                && m.backend.is_some_and(|t|t.prompt_cached==0&&t.prompt_processed==m.prompt_tokens))
+    }
+}
+/// Require equal work, stable greedy outputs and a meaningful repeatable
+/// latency win. Overlapping ranges keep the known baseline. This decision
+/// is a synthetic recommendation, never authority to activate a profile.
+pub fn compare_profiles(baseline:&ProfileBenchmark,candidate:&ProfileBenchmark)->ProfileDecision{
+    if !baseline.comparable(candidate){return ProfileDecision::Incomparable;}
+    let (Some(b),Some(c))=(baseline.median_request_ms(),candidate.median_request_ms())else{return ProfileDecision::Incomparable;};
+    let fastest=baseline.samples.iter().map(|s|s.request_elapsed).min().unwrap();
+    let slowest=candidate.samples.iter().map(|s|s.request_elapsed).max().unwrap();
+    if c<=b*0.95&&slowest<fastest{ProfileDecision::RecommendCandidate}else{ProfileDecision::KeepBaseline}
+}
 /// No arbitrary URL or request path is accepted by public callers.
 pub struct Client {
     port:u16, key:String, model:String, timeout:Duration, window:u32,
@@ -294,6 +334,26 @@ impl Client{
         if !self.probe_slot_idle(stop)?{return Err(Error::InvalidConfig);}
         let backend=backend_timings(&reply,used,predicted);
         Ok((GenerationMetrics{prompt_tokens:used,generated_tokens:predicted,request_elapsed,backend},tokens))
+    }
+    /// Compare cold (no prompt reuse) requests on an explicitly dedicated,
+    /// idle, synthetic-only server. No real task, cache persistence or model
+    /// lifecycle operations. The owner must guarantee exclusive use.
+    pub fn benchmark_profile(&mut self,stop:&AtomicBool)->Result<ProfileBenchmark,Error>{
+        if !self.probe_slot_idle(stop)?{return Err(Error::InvalidConfig);}
+        let user=format!("{}Answer with the word READY.", "This is a public synthetic benchmark sentence. ".repeat(16));
+        let ids=self.prepare("Follow the requested short output format.",&user,stop)?;
+        let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
+        if used<16||bounded_output_tokens(self.window,used,8,None).map_err(|_|Error::ContextFull)?!=8{
+            return Err(Error::ContextFull);
+        }
+        let mut samples=Vec::new();let mut outputs=Vec::new();
+        // Warm up the process/device once; prompt cache remains disabled.
+        self.cache_sample(&ids,false,stop)?;
+        for _ in 0..3{
+            let (m,tokens)=self.cache_sample(&ids,false,stop)?;
+            samples.push(m);outputs.push(tokens);
+        }
+        Ok(ProfileBenchmark{context:self.window,prompt:ids,outputs,samples})
     }
     /// Local translation candidate only. No compiler or publication.
     pub fn translate(&self,source:&str,requested:u32,stop:&AtomicBool)->Result<Completion,Error>{
@@ -484,6 +544,34 @@ mod tests{
         assert!(probe.reuse_observed()&&probe.faster_prefill_observed());
         assert!(c.last_generation_metrics().is_none());
         server.join().unwrap();
+    }
+    #[test]
+    fn profile_comparison_needs_repeatable_equal_work_and_cold_counters(){
+        fn bench(times:[u64;3])->ProfileBenchmark{
+            ProfileBenchmark{context:2048,prompt:vec![1,2,3],outputs:vec![vec![42];3],
+                samples:times.into_iter().map(|ms|GenerationMetrics{prompt_tokens:3,generated_tokens:2,
+                    request_elapsed:Duration::from_millis(ms),backend:Some(BackendTimings{
+                        prompt_processed:3,prompt_cached:0,prefill_ms:1.,decode_ms:1.,decode_tokens_per_second:2000.
+                    })}).collect()}
+        }
+        let b=bench([100,110,120]);
+        let faster=bench([70,80,90]);
+        assert_eq!(compare_profiles(&b,&faster),ProfileDecision::RecommendCandidate);
+        assert_eq!(compare_profiles(&b,&bench([70,80,101])),ProfileDecision::KeepBaseline);
+        assert_eq!(compare_profiles(&b,&bench([97,98,99])),ProfileDecision::RecommendCandidate);
+        assert_eq!(compare_profiles(&b,&bench([105,106,107])),ProfileDecision::KeepBaseline);
+        let mut changed=faster.clone();changed.outputs[2]=vec![43];
+        assert_eq!(compare_profiles(&b,&changed),ProfileDecision::Incomparable);
+        let mut changed=faster.clone();changed.prompt[0]=99;
+        assert_eq!(compare_profiles(&b,&changed),ProfileDecision::Incomparable);
+        let mut changed=faster.clone();changed.context=4096;
+        assert_eq!(compare_profiles(&b,&changed),ProfileDecision::Incomparable);
+        let mut changed=faster.clone();changed.samples[0].backend=None;
+        assert_eq!(compare_profiles(&b,&changed),ProfileDecision::Incomparable);
+        let mut changed=faster.clone();changed.samples[0].backend.as_mut().unwrap().prompt_cached=1;
+        assert_eq!(compare_profiles(&b,&changed),ProfileDecision::Incomparable);
+        let mut changed=faster.clone();changed.samples[0].request_elapsed=Duration::ZERO;
+        assert_eq!(compare_profiles(&b,&changed),ProfileDecision::Incomparable);
     }
     #[test]
     fn cpu_probe_and_rate_are_portable() {
