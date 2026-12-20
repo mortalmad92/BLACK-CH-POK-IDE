@@ -27,6 +27,8 @@ pub mod native_discovery;
 pub mod native_discovery_state;
 #[path = "native_process.rs"]
 pub mod native_process;
+#[path = "native_embedded.rs"]
+pub mod native_embedded;
 #[path = "native_local_model.rs"]
 pub mod native_local_model;
 #[path = "native_resources.rs"]

@@ -262,6 +262,7 @@ pub struct Client {
     port:u16, key:String, model:String, timeout:Duration, window:u32,
     cpu: HostCpu, metrics: std::sync::Mutex<Option<GenerationMetrics>>,
     knowledge_profile:Option<std::path::PathBuf>,
+    embedded:Option<crate::native_embedded::Engine>,
 }
 impl Client{
     /// Connect to an already running, operator-owned llama-server.
@@ -271,9 +272,19 @@ impl Client{
             ||key.len()>4096||!key.bytes().all(|b|b.is_ascii_graphic())||timeout.is_zero(){
             return Err(Error::InvalidConfig);
         }
-        let mut c=Self{port,key,model,timeout,window:0,cpu:HostCpu::detect(),metrics:std::sync::Mutex::new(None),knowledge_profile:None};
+        let mut c=Self{port,key,model,timeout,window:0,cpu:HostCpu::detect(),metrics:std::sync::Mutex::new(None),knowledge_profile:None,embedded:None};
         c.window=c.readiness(stop)?;
         Ok(c)
+    }
+    pub fn embedded(model:&std::path::Path,stop:&AtomicBool)->Result<Self,Error>{
+        let engine=crate::native_embedded::Engine::from_env(model,stop)?;
+        let window=engine.window();
+        let model=model.file_name().and_then(|s|s.to_str()).ok_or(Error::InvalidConfig)?.to_owned();
+        Ok(Self{port:0,key:String::new(),model,timeout:Duration::from_secs(900),window,cpu:HostCpu::detect(),
+            metrics:std::sync::Mutex::new(None),knowledge_profile:None,embedded:Some(engine)})
+    }
+    pub fn address(&self)->String{
+        if self.embedded.is_some(){crate::native_embedded::ADDRESS.into()}else{format!("http://127.0.0.1:{}",self.port)}
     }
     pub fn context_window(&self)->u32{self.window}
     pub fn with_knowledge_profile(mut self,profile:&std::path::Path)->Self{
@@ -293,6 +304,7 @@ impl Client{
     pub fn host_cpu(&self)->HostCpu{self.cpu}
     pub fn last_generation_metrics(&self)->Option<GenerationMetrics>{self.metrics.lock().ok().and_then(|v|*v)}
     fn request(&self,path:&str,body:Option<&str>,stop:&AtomicBool)->Result<Vec<u8>,Error>{
+        if self.embedded.is_some(){return Err(Error::InvalidConfig);}
         self.exchange(path,body,stop,None)
     }
     fn exchange(&self,path:&str,body:Option<&str>,stop:&AtomicBool,mut events:Option<&mut ChatStream<'_>>)->Result<Vec<u8>,Error>{
@@ -346,7 +358,7 @@ impl Client{
         if length.is_some_and(|n|raw.len()!=offset+n)||raw.len()-offset>MAX_BODY{return Err(Error::InvalidResponse);}
         Ok(raw.split_off(offset))
     }
-    fn readiness(&self,stop:&AtomicBool)->Result<u32,Error>{Ok(self.read_runtime(stop)?.context_window)}
+    fn readiness(&self,stop:&AtomicBool)->Result<u32,Error>{checked(stop)?;if let Some(e)=&self.embedded{Ok(e.window())}else{Ok(self.read_runtime(stop)?.context_window)}}
     pub fn runtime_properties(&self,stop:&AtomicBool)->Result<RuntimeInfo,Error>{
         let info=self.read_runtime(stop)?;
         if info.context_window!=self.window{return Err(Error::WrongModel);}
@@ -375,6 +387,7 @@ impl Client{
         self.template_tokens(system,&[],user,stop)
     }
     fn template_tokens(&self,system:&str,turns:&[(String,String)],user:&str,stop:&AtomicBool)->Result<Vec<u32>,Error>{
+        if let Some(e)=&self.embedded{return e.tokens(system,turns,user,stop);}
         let messages=chat_messages(system,turns,user);
         let templated=json(&self.request("/apply-template",Some(&messages),stop)?)?;
         let prompt=text(&templated,"prompt")?;
@@ -391,6 +404,13 @@ impl Client{
     fn generate_tokens_mode(&self,ids:&[u32],requested:u32,stop:&AtomicBool,grammar:Option<&str>)->Result<Completion,Error>{
         let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
         let max=bounded_output_tokens(self.window,used,requested,None).map_err(|_|Error::ContextFull)?;
+        if let Some(e)=&self.embedded{
+            if grammar.is_some(){return Err(Error::InvalidConfig);}
+            let started=Instant::now();
+            let result=e.generate(ids,max,stop,|_|{})?;
+            if let Ok(mut metrics)=self.metrics.lock(){*metrics=Some(GenerationMetrics{prompt_tokens:used,generated_tokens:result.generated_tokens,request_elapsed:started.elapsed(),backend:None});}
+            return Ok(result);
+        }
         // Pass exact measured token IDs, not a newly templated string.
         let body=completion_body(ids,max,grammar);
         if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
@@ -535,6 +555,10 @@ impl Client{
                 _=>turns=&turns[1..],
             }
         };
+        if let Some(e)=&self.embedded{
+            let result=e.generate(&ids,max,stop,&mut emit)?;
+            return Ok((result.generated_tokens,turns.len()));
+        }
         let prompt=ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         let body=format!(r#"{{"prompt":[{prompt}],"n_predict":{max},"stream":true,"cache_prompt":false,"temperature":0.1}}"#);
         if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}

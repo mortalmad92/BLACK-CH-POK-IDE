@@ -659,7 +659,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
         native_migration_compiler::{Compiler,Receipt,Error as CompilerError}};
     use std::{sync::atomic::{AtomicBool,Ordering},time::Duration};
-    let repeated=args[0]=="--pipeline-watch";
+    let repeated=args[0]=="--pipeline-watch"||args[0]=="--pipeline-native-watch";
+    let embedded=args[0]=="--pipeline-native-watch";
     if args.len()!=8{return Err("Usage: --pipeline-pass|--pipeline-watch <trusted repository> <full commit SHA> <private profile> <loopback port> <exact model id> <output tokens> <repair attempt>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
     let revision=args[2].to_str().ok_or("Invalid revision")?;
@@ -669,7 +670,9 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let commit_ref=format!("{revision}^{{commit}}");
     if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
     let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
-    let port=args[4].to_str().and_then(|s|s.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?;
+    let port=if embedded{
+        if args[4]!="native://blackchpok"{return Err("Expected native://blackchpok".into());}0
+    }else{args[4].to_str().and_then(|s|s.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?};
     let model=args[5].to_str().ok_or("Invalid model")?.to_owned();
     let tokens=args[6].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output tokens")?;
     let attempt=args[7].to_str().and_then(|s|s.parse::<u64>().ok()).filter(|n|*n>0).ok_or("Invalid attempt")?;
@@ -736,8 +739,9 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     }
     impl Local<'_>{
         fn connect(&self)->Result<Client,ModelError>{
-            Client::connect(self.port,self.key.clone(),self.model.clone(),Duration::from_secs(900),self.cancel)
-                .map(|c|c.with_knowledge_profile(self.profile))
+            let client=if self.port==0{Client::embedded(Path::new(&self.model),self.cancel)}
+                else{Client::connect(self.port,self.key.clone(),self.model.clone(),Duration::from_secs(900),self.cancel)};
+            client.map(|c|c.with_knowledge_profile(self.profile))
         }
         fn infer(&self,mut op:impl FnMut(&Client)->Result<Completion,ModelError>)->Result<Completion,ModelError>{
             retry_local(self.repeated,self.cancel,||{
@@ -757,6 +761,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         }
         fn report_connection(client:&Client){
             let cpu=client.host_cpu();
+            println!("LOCAL_RUNTIME\taddress={}\tcontext={}",client.address(),client.context_window());
             println!("ADAPTIVE_CPU os={} arch={} threads={:?} avx2={} avx512f={} neon={} context_window={} storage=unprobed",cpu.os,cpu.arch,cpu.threads,cpu.avx2,cpu.avx512f,cpu.neon,client.context_window());
             adaptive_memory();adaptive_gpu();
         }
@@ -1592,7 +1597,7 @@ fn dispatch(args:&[std::ffi::OsString])->Result<(),String>{
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-watch"||a=="--public-compile"||a=="--public-local-repair"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--migration-export"){return export_migration(&args);}
     if args.first().is_some_and(|a|a=="--migration-verify-handoff"){return verify_migration_handoff(&args);}
-    if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}
+    if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"||a=="--pipeline-native-watch"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-pass"){return local_pass(&args);}
