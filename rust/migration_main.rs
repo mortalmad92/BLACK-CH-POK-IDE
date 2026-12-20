@@ -1357,7 +1357,28 @@ fn dispatch(args:&[std::ffi::OsString])->Result<(),String>{
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-pass"){return local_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-draft"){return local_draft(&args);}
-    if args.len()==1&&args[0]=="--migration-knowledge"{print!("{}",blackchpok_point_edit::native_migration_knowledge::handbook());return Ok(());}
+    if args.len()==1&&(args[0]=="--migration-knowledge"||args[0]=="--product-knowledge"){print!("{}",blackchpok_point_edit::native_migration_knowledge::handbook());return Ok(());}
+    if args.first().is_some_and(|a|a=="--model-knowledge-history"){
+        use blackchpok_point_edit::native_migration_knowledge::{KnowledgeIdentity,load_history,QUALITY_VERSION};
+        let id=match args.get(2).and_then(|a|a.to_str()){
+            Some("local") if args.len()==6=>{
+                let port=args[3].to_str().and_then(|s|s.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?;
+                let window=args[4].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid context")?;
+                KnowledgeIdentity::local(port,args[5].to_str().ok_or("Invalid model id")?,window)
+            },
+            Some("cloud") if args.len()==5=>{
+                let endpoint=Endpoint::parse(args[3].to_str().ok_or("Invalid endpoint")?).map_err(|_|"Invalid endpoint")?;
+                KnowledgeIdentity::cloud(&endpoint.url(),args[4].to_str().ok_or("Invalid model id")?)
+            },
+            _=>return Err("Usage: --model-knowledge-history <private profile> local <port> <context> <model> OR --model-knowledge-history <private profile> cloud <HTTPS API base> <model>".into()),
+        };
+        match load_history(Path::new(&args[1]),&id).map_err(|e|format!("Knowledge history refused: {e}"))?{
+            Some(h)=>{println!("KNOWLEDGE_HISTORY\tversion={QUALITY_VERSION}\tsamples={}\tlast_unix={}\tlast={}/{}",h.samples,h.last_unix,h.last.passed,h.last.total);
+                for (topic,correct,incorrect) in h.topics(){println!("KNOWLEDGE_TOPIC\t{topic}\tcorrect={correct}\tincorrect={incorrect}");}},
+            None=>println!("KNOWLEDGE_HISTORY\tunknown; no observed baseline"),
+        }
+        return Ok(());
+    }
     if args.first().is_some_and(|a|a=="--watch-pool"||a=="--watch-once"||a=="--knowledge-once"){return watch_pool(&args);}
     if args.first().is_some_and(|a|a=="--discovery-history"||a=="--acknowledge-discovery"){return history_command(&args);}
     if args.first().is_some_and(|a|a=="--probe-pool"){return probe_pool(&args);}

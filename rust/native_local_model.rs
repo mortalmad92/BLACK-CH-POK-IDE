@@ -752,8 +752,21 @@ impl LocalModel for AgentModel{
         // an explicit Python/Rust migration goal. This remains local.
         let goal=prompt.goal.to_ascii_lowercase();
         let migration=goal.contains("rust")&&(goal.contains("python")||goal.contains("migration")||goal.contains("перенес"));
-        let system=if migration{format!("{system}\n{}",crate::native_migration_knowledge::local_advice(prompt.goal,&[]))}else{system.to_owned()};
-        let ids=self.client.prepare(&system,&user,&AtomicBool::new(false)).map_err(agent_error)?;
+        let system=if migration{format!("{system}\n{}",self.client.migration_advice(prompt.goal,&[]))}else{system.to_owned()};
+        let stop=AtomicBool::new(false);
+        let mut ids=self.client.prepare(&system,&user,&stop).map_err(agent_error)?;
+        // Only attach one relevant product reference if the actual token
+        // budget retains the normal 1024-token response room. No new tools,
+        // model-controlled permissions or lossy observation truncation.
+        if repair_room(self.client.window,ids.len(),1024)==1024{
+            if let Some(hint)=crate::native_migration_knowledge::agent_tool_advice(prompt){
+                match self.client.prepare(&format!("{system}\nReviewed product reference: {hint}"),&user,&stop){
+                    Ok(rich) if repair_room(self.client.window,rich.len(),1024)==1024=>ids=rich,
+                    Ok(_)|Err(Error::ContextFull)=>(),
+                    Err(e)=>return Err(agent_error(e)),
+                }
+            }
+        }
         let count=u32::try_from(ids.len()).map_err(|_|ModelError::ContextUnavailable)?;
         self.prepared=Some((user,ids));Ok(count)
     }
