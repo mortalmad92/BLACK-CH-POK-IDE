@@ -391,6 +391,17 @@ class ProjectStateTests(unittest.TestCase):
         def verify(run=run, jobs=jobs):
             return state_tool.validate_component_ci(plan, run, jobs, run_id=123, head=head)
         receipt = verify()
+        push = {**run, "event": "push", "pull_requests": []}
+        self.assertTrue(verify(run=push)["ci_passed"])
+        with self.assertRaises(state_tool.StateError):
+            verify(run={**push, "head_branch": "main"})
+        with self.assertRaises(state_tool.StateError):
+            verify(run={**push, "event": "workflow_dispatch"})
+        newer = deepcopy(run)
+        newer["pull_requests"][0]["number"] = 59
+        with self.assertRaises(state_tool.StateError):
+            verify(run=newer)
+        self.assertTrue(state_tool.validate_component_ci(plan, newer, jobs, run_id=123, head=head, pr_number=59)["ci_passed"])
         self.assertTrue(receipt["ci_passed"])
         self.assertFalse(receipt["publication_authorized"])
         self.assertEqual(receipt["candidate"], plan["candidate"])

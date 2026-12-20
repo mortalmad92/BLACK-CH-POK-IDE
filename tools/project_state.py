@@ -662,7 +662,7 @@ _COMPONENT_JOBS = {
 }
 
 
-def validate_component_ci(plan, run, jobs, *, run_id, head):
+def validate_component_ci(plan, run, jobs, *, run_id, head, pr_number=51):
     """Check metadata from the authenticated GitHub API, never local assertions.
 
     Caller additionally verifies the historical recipe, workflow and live refs.
@@ -676,20 +676,24 @@ def validate_component_ci(plan, run, jobs, *, run_id, head):
             and run.get("head_sha") == head
             and run.get("head_branch") == "STABLE"
             and run.get("path") == _COMPONENT_WORKFLOW
-            and run.get("event") == "pull_request"
+            and run.get("event") in {"pull_request", "push"}
             and run.get("repository", {}).get("full_name") == _COMPONENT_REPO
             and run.get("head_repository", {}).get("full_name") == _COMPONENT_REPO,
             "component: CI run identity mismatch")
     require(run.get("status") == "completed" and run.get("conclusion") == "success",
             "component: CI run is not successful")
-    prs = run.get("pull_requests")
-    require(type(prs) is list and len(prs) == 1
-            and prs[0].get("number") == 51
-            and prs[0].get("head", {}).get("ref") == "STABLE"
-            and prs[0]["head"].get("sha") == head
-            and prs[0].get("base", {}).get("ref") == "main"
-            and prs[0]["base"].get("sha") == plan["base"],
-            "component: CI pull request/base mismatch")
+    if run["event"] == "pull_request":
+        prs = run.get("pull_requests")
+        require(type(pr_number) is int and pr_number > 0
+                and type(prs) is list and len(prs) == 1
+                and prs[0].get("number") == pr_number
+                and prs[0].get("head", {}).get("ref") == "STABLE"
+                and prs[0]["head"].get("sha") == head
+                and prs[0].get("base", {}).get("ref") == "main"
+                and prs[0]["base"].get("sha") == plan["base"],
+                "component: CI pull request/base mismatch")
+    # STABLE push route has no merge ref. The required component-plan job
+    # independently binds the recipe to the live main SHA before testing.
     attempt = run.get("run_attempt")
     require(type(attempt) is int and attempt > 0, "component: invalid run attempt")
     require(type(jobs) is dict and jobs.get("total_count") == len(_COMPONENT_JOBS)
@@ -751,23 +755,30 @@ def check_live_component_ci(root, plan, run_id, *, api=None):
         require(result.returncode == 0, "component: local Git objects unavailable or stale")
         return result.stdout
 
+    run = api("actions/runs/" + str(run_id))
+    event = run.get("event")
+    require(event in {"pull_request", "push"}, "component: unsupported CI event")
     def refs():
         base = api("branches/main")["commit"]["sha"]
         head = api("branches/STABLE")["commit"]["sha"]
-        pr = api("pulls/51")
-        require(pr.get("state") == "open" and pr["head"]["ref"] == "STABLE"
-                and pr["head"]["sha"] == head and pr["base"]["ref"] == "main"
-                and pr["base"]["sha"] == base
-                and pr["head"]["repo"]["full_name"] == _COMPONENT_REPO
-                and pr["base"]["repo"]["full_name"] == _COMPONENT_REPO,
-                "component: live PR/ref mismatch")
+        if event == "pull_request":
+            record = json.loads(git("show", head + ":" + STATE_PATH.as_posix()))["pull_request"]
+            number = record["number"]
+            require(type(number) is int and number > 0, "component: invalid PR number")
+            pr = api("pulls/" + str(number))
+            require(record.get("state") == "open" and pr.get("state") == "open"
+                    and pr["head"]["ref"] == "STABLE"
+                    and pr["head"]["sha"] == head and pr["base"]["ref"] == "main"
+                    and pr["base"]["sha"] == base
+                    and pr["head"]["repo"]["full_name"] == _COMPONENT_REPO
+                    and pr["base"]["repo"]["full_name"] == _COMPONENT_REPO,
+                    "component: live PR/ref mismatch")
         return base, head
 
     base, live_head = refs()
     check_component(root, plan, base=base, head=live_head)
     historical = json.loads(git("show", live_head + ":" + STATE_PATH.as_posix()))
     require(historical.get("rolling_component") == plan, "component: live recipe changed")
-    run = api("actions/runs/" + str(run_id))
     run_head = run.get("head_sha")
     sha(run_head, "component.ci_head")
     git("merge-base", "--is-ancestor", run_head, live_head)
@@ -780,7 +791,11 @@ def check_live_component_ci(root, plan, run_id, *, api=None):
     require(type(attempt) is int and attempt > 0, "component: invalid run attempt")
     jobs = api("actions/runs/" + str(run_id) + "/attempts/" + str(attempt)
                + "/jobs?per_page=100")
-    receipt = validate_component_ci(plan, run, jobs, run_id=run_id, head=run_head)
+    pr_number = historical["pull_request"]["number"] if event == "pull_request" else 51
+    if event == "pull_request":
+        live_record = json.loads(git("show", live_head + ":" + STATE_PATH.as_posix()))["pull_request"]
+        require(live_record["number"] == pr_number, "component: PR record changed")
+    receipt = validate_component_ci(plan, run, jobs, run_id=run_id, head=run_head, pr_number=pr_number)
     latest = api("actions/runs/" + str(run_id))
     require(latest.get("run_attempt") == attempt and latest.get("status") == "completed"
             and latest.get("conclusion") == "success" and latest.get("head_sha") == run_head,

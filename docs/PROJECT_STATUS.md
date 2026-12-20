@@ -14,12 +14,12 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-20T14:29:06Z`.
+- Оновлено: `2026-12-20T14:53:02Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
 - Остання база коду продукту: `d4e3fd5527c9b9fb4637fd0207c56600e210c0d5`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `0acd9ef6eac499012846d8e4b2d25705362420ec`.
 - Digest критеріїв §1–8.1: `b560addf1f16b097100728b3a0fcdd38585019f18b414574d0a8cc9ed8b1ae6f`.
-- [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51): `merged`.
+- [PR #59](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/59): `open`.
 
 ## Прогрес Stable — облік, не прогноз
 
@@ -139,9 +139,9 @@ CI snapshot `22bbe41244ba`: 3 successful, 0 failed, 0 cancelled, 0 pending. Obse
 
 ### Rolling main candidate (not accepted)
 
-- ID: `workspace-authoritative-settings`; main base: `12f465952ab479c1a34549c0348a0bd17bf8b953`.
-- Candidate: `2b5f243169ad5fe86fb5e941bce64a957f2ef5bb`; tree: `08744a08e3cb9feb33aa03d757b534ebec939d29`.
-- Scope: Authoritative settings workspace in IDE event and preview handlers; independent of later chat and Chain features. Acceptance pending.
+- ID: `point-edit-copy-optimization`; main base: `0f3948d67a2a97407d7a022afe612aeef6ac412c`.
+- Candidate: `77f5d625d4db8374b508a718da38706ccf4af019`; tree: `54dc3e3041810012c17d9eb7c196d6a1cff99f56`.
+- Scope: Exact original Rust matching and ABI copy optimization only; existing optional backend and Python remain unchanged. Prior workspace-authoritative-settings recipe retained in history at ed06c62 (its source is an ancestor of main, later file versions differ; no retrospective acceptance). Isolated CI, applicable physical/adapter and benchmark acceptance pending.
 - Candidate verification and independent functional acceptance required before any main update.
 
 ### Часткова / ще не опублікована робота
