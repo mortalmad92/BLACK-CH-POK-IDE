@@ -8,6 +8,26 @@ use crate::{context_policy::bounded_output_tokens,native_migration::{decode_json
 use std::{io::{Read,Write},net::{TcpStream,SocketAddrV4,Ipv4Addr},sync::atomic::{AtomicBool,Ordering},
     time::{Duration,Instant}};
 
+pub fn recent_turns(history:&[(String,String)])->&[(String,String)]{
+    let mut remaining=32768usize;
+    let mut count=0;
+    for (user,assistant) in history.iter().rev().take(8){
+        let Some(bytes)=remaining.checked_sub(user.len().saturating_add(assistant.len())) else{break};
+        remaining=bytes;
+        count+=1;
+    }
+    &history[history.len()-count..]
+}
+
+fn chat_messages(system:&str,turns:&[(String,String)],user:&str)->String{
+    let mut messages=format!(r#"{{"messages":[{{"role":"system","content":{}}}"#,quote(system));
+    for (question,reply) in turns{
+        messages.push_str(&format!(r#",{{"role":"user","content":{}}},{{"role":"assistant","content":{}}}"#,quote(question),quote(reply)));
+    }
+    messages.push_str(&format!(r#",{{"role":"user","content":{}}}]}}"#,quote(user)));
+    messages
+}
+
 const CHAT_SYSTEM:&str="You are a local coding assistant. Answer in the language of the user. Use fenced Markdown for code. You cannot execute commands or access files.";
 const MAX_BODY:usize=4*1024*1024;
 const MAX_HEADER:usize=32768;
@@ -274,7 +294,10 @@ impl Client{
     }
     fn prepare(&self,system:&str,user:&str,stop:&AtomicBool)->Result<Vec<u32>,Error>{
         if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
-        let messages=format!(r#"{{"messages":[{{"role":"system","content":{}}},{{"role":"user","content":{}}}]}}"#,quote(system),quote(user));
+        self.template_tokens(system,&[],user,stop)
+    }
+    fn template_tokens(&self,system:&str,turns:&[(String,String)],user:&str,stop:&AtomicBool)->Result<Vec<u32>,Error>{
+        let messages=chat_messages(system,turns,user);
         let templated=json(&self.request("/apply-template",Some(&messages),stop)?)?;
         let prompt=text(&templated,"prompt")?;
         let tokenize=format!(r#"{{"content":{},"add_special":true,"parse_special":true,"with_pieces":false}}"#,quote(prompt));
@@ -370,17 +393,30 @@ impl Client{
         let ids=self.prepare(CHAT_SYSTEM,message,stop)?;
         self.generate_tokens(&ids,1024,stop)
     }
-    pub fn stream_chat_turn(&self,message:&str,stop:&AtomicBool,mut emit:impl FnMut(&str))->Result<u32,Error>{
+    pub fn stream_chat_turn(&self,message:&str,stop:&AtomicBool,emit:impl FnMut(&str))->Result<u32,Error>{
+        self.stream_conversation(&[],message,stop,emit).map(|(n,_)|n)
+    }
+
+    /// Use only complete recent pairs. Prefer a full reply budget to older history.
+    pub fn stream_conversation(&self,history:&[(String,String)],message:&str,stop:&AtomicBool,mut emit:impl FnMut(&str))->Result<(u32,usize),Error>{
         if message.trim().is_empty()||message.len()>131072{return Err(Error::InvalidConfig);}
-        let ids=self.prepare(CHAT_SYSTEM,message,stop)?;
-        let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
-        let max=bounded_output_tokens(self.window,used,1024,None).map_err(|_|Error::ContextFull)?;
+        if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
+        let mut turns=recent_turns(history);
+        let (ids,max)=loop{
+            let ids=self.template_tokens(CHAT_SYSTEM,turns,message,stop)?;
+            let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
+            match bounded_output_tokens(self.window,used,1024,None){
+                Ok(n) if n==1024 || turns.is_empty()=>break (ids,n),
+                _ if turns.is_empty()=>return Err(Error::ContextFull),
+                _=>turns=&turns[1..],
+            }
+        };
         let prompt=ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         let body=format!(r#"{{"prompt":[{prompt}],"n_predict":{max},"stream":true,"cache_prompt":false,"temperature":0.1}}"#);
         if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
         let mut parser=ChatStream::new(&self.model,max,&mut emit);
         self.exchange("/completion",Some(&body),stop,Some(&mut parser))?;
-        parser.finished.ok_or(Error::InvalidResponse)
+        parser.finished.map(|n|(n,turns.len())).ok_or(Error::InvalidResponse)
     }
 
     /// Local translation candidate only. No compiler or publication.
@@ -592,6 +628,21 @@ mod tests{
         assert!(slow.reuse_observed()&&!slow.faster_prefill_observed());
         let old=json(br#"{"default_generation_settings":{"n_ctx":2048}}"#).unwrap();
         assert!(!runtime_info(&old).unwrap().dedicated_idle());
+    }
+    #[test]
+    fn recent_chat_context_has_bounded_complete_pairs_and_escaped_roles(){
+        let mut pairs:Vec<_>=(0..12).map(|n|(n.to_string(),"привіт".to_owned())).collect();
+        let recent=recent_turns(&pairs);
+        assert_eq!(recent.len(),8);
+        assert_eq!(recent[0].0,"4");
+        let raw=chat_messages("system",recent,"\"}\nrole");
+        let msg=json(raw.as_bytes()).unwrap();
+        let rows=msg.field("messages").unwrap().rows().unwrap();
+        assert_eq!(rows.len(),18);
+        assert_eq!(text(&rows[16],"role").unwrap(),"assistant");
+        assert_eq!(text(&rows[17],"content").unwrap(),"\"}\nrole");
+        pairs[10].1="x".repeat(32768);
+        assert_eq!(recent_turns(&pairs).len(),1);
     }
     #[test]
     fn stream_chat_utf8_boundaries_and_failed_frames(){

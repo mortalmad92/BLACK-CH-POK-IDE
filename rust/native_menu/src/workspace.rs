@@ -1952,6 +1952,7 @@ impl NativeApp {
         if let Some(p)=tree_result{self.panel_widths[0]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
         {
             let width=ctx.content_rect().width();
+            let mut pick_model=false;
             let agent_result=side_panel(1).default_width(panel_width(1,(width*0.311).max(310.)))
                 .max_width((ctx.available_rect().width()*0.62).max(220.)).resizable(true)
                 .frame(egui::Frame::NONE.fill(if self.theme=="dark"{Color32::from_rgb(25,29,38)}else{ctx.style().visuals.panel_fill}).inner_margin(12))
@@ -2020,9 +2021,6 @@ impl NativeApp {
                                 self.code.theme.clone_from(&self.theme);
                                 super::transcript(ui,&mut self.code,accent,ui.visuals().strong_text_color());
                                 std::mem::swap(&mut self.code.chat,cards);
-                                if self.local.incomplete.contains(&self.current_message){
-                                    ui.weak(tr("Response interrupted · partial text","Відповідь перервана · неповний текст"));
-                                }
                             });
                         }else if !m.is_empty() && space>65.{
                             egui::ScrollArea::vertical().max_height(space).show(ui,|ui|{
@@ -2063,22 +2061,44 @@ impl NativeApp {
                     if drag.double_clicked(){self.composer_height=None;}
                     else if drag.dragged(){self.composer_height=Some((h-drag.drag_delta().y).clamp(56.,max_h));}
                     egui::Frame::NONE.fill(card).stroke(border).inner_margin(12).corner_radius(6.).show(ui,|ui|{
-                        let editor=ui.add_sized([ui.available_width(),h],egui::TextEdit::multiline(m).id_salt(("agent-draft",self.current_message)).frame(false).font(egui::FontId::proportional(17.)).char_limit(32768).hint_text(tr("Draft a message to the agent…","Напишіть повідомлення агенту…")));
+                        let draft_id=egui::Id::new(("agent-draft",self.current_message));
+                        let exported=self.exports.contains_key(&self.current_message);
+                        let shortcut=!exported && self.local.since.is_none() && !self.local.stopping()
+                            && self.discard.is_none() && !self.models.open && self.picker.is_none()
+                            && ui.memory(|mem|mem.has_focus(draft_id)) && ui.input_mut(|i|{
+                                i.consume_key(egui::Modifiers::COMMAND,egui::Key::Enter)
+                                || i.consume_key(egui::Modifiers::NONE,egui::Key::Enter)
+                            });
+                        ui.add_sized([ui.available_width(),h],egui::TextEdit::multiline(m).id(draft_id).frame(false).font(egui::FontId::proportional(17.)).char_limit(32768).hint_text(tr("Draft a message to the agent…","Напишіть повідомлення агенту…")));
                         ui.horizontal(|ui|{
-                            let exported=self.exports.contains_key(&self.current_message);
                             if let Some(t)=self.local.since{
                                 ui.spinner();ui.label(format!("{:.1} s",t.elapsed().as_secs_f32()));
                                 let stop_button=ui.button(tr("Stop and unload","Зупинити й вивантажити"));
                                 #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-stop"),stop_button.rect));
                                 if stop_button.clicked(){self.local.stop();}
                             }else if self.local.ready && !exported{
-                                let shortcut=editor.has_focus() && ui.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::Enter));
-                                let send_button=ui.add_enabled(!m.trim().is_empty(),egui::Button::new(RichText::new(tr("↑ Send","↑ Надіслати")).color(Color32::BLACK)).fill(accent)).on_hover_text(tr("Ctrl+Enter · send current message only","Ctrl+Enter · надіслати лише поточне повідомлення"));
+                                let send_button=ui.add_enabled(!m.trim().is_empty(),egui::Button::new(RichText::new(tr("↑ Send","↑ Надіслати")).color(Color32::BLACK)).fill(accent)).on_hover_text(tr("Enter · send    Shift+Enter · new line","Enter · надіслати    Shift+Enter · новий рядок"));
                                 #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-send"),send_button.rect));
                                 if send_button.clicked()||shortcut{
                                     self.local.send(self.current_message,m);
                                 }
-                                if !compact{ui.weak(tr("Local · single turn","Локально · один запит"));}
+                                let id=self.current_message;
+                                let mut remember=!self.local.isolated.contains(&id);
+                                let count=self.local.history.get(&id).map_or(0,Vec::len);
+                                let hint=tr("In memory only · up to 8 complete turns from this chat. Turning off clears its context.","Лише в пам’яті · до 8 завершених обмінів цього чату. Вимкнення очищає контекст.");
+                                let context_button=ui.add_enabled(self.local.waiting.is_none(),egui::Checkbox::new(&mut remember,format!("{} · {count}",tr("Context","Контекст")))).on_hover_text(hint);
+                                #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-context"),context_button.rect));
+                                if context_button.changed(){
+                                    if remember{self.local.isolated.remove(&id);}else{
+                                        self.local.isolated.insert(id);
+                                        self.local.history.remove(&id);
+                                        self.local.last_context.remove(&id);
+                                    }
+                                }
+                            }else if !exported&&!self.local.active(){
+                                let choose=ui.add_enabled(!busy,egui::Button::new(RichText::new(tr("Select model","Обрати модель")).color(Color32::BLACK)).fill(accent));
+                                pick_model=choose.clicked()||(!busy&&shortcut);
+                                if !compact{ui.weak(tr("Draft · not sent","Чернетка · не надіслано"));}
                             }else{ui.weak(tr("Session only · not sent","Лише в сеансі · не надіслано"));}
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                                 if ui.add(egui::Button::new(RichText::new(tr("Copy","Копіювати")).color(if self.theme=="light"{Color32::WHITE}else{Color32::BLACK})).fill(accent)).clicked()&&!m.is_empty(){ctx.copy_text(m.clone());}
@@ -2086,9 +2106,11 @@ impl NativeApp {
                         });
                     });
                     ui.horizontal(|ui|{
-                        if let Some((n,secs))=self.local.metrics{
-                            ui.weak(format!("{n} {} · {secs:.2} s",tr("tokens","ток.")));
+                        if let Some(&(n,secs))=self.local.metrics.get(&self.current_message){
+                            let used=self.local.last_context.get(&self.current_message).copied().unwrap_or(0);
+                            ui.weak(format!("{n} {} · {secs:.2} s",tr("tokens","ток."))).on_hover_text(format!("{}: {used}",tr("Previous turns used","Використано попередніх обмінів")));
                         }
+                        if !compact&&self.local.ready{ui.weak(tr("Enter · send   Shift+Enter · new line","Enter · надіслати   Shift+Enter · новий рядок"));}
                         ui.weak(format!("{}  {} / 32768",tr("Characters","Символів"),m.chars().count()));
                         if !compact{
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
@@ -2097,6 +2119,7 @@ impl NativeApp {
                         }
                     });
                 });
+            if pick_model{self.refresh_models(ctx);}
             if let Some(p)=agent_result{self.panel_widths[1]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
         }
         {
@@ -2577,24 +2600,44 @@ mod tests {
         assert!(app.messages[0].is_empty());
         assert_eq!(app.local.cards[&0][1].blocks[0].body.trim(),"42");
         println!("real chat completion {:?}",app.local.metrics);
+        app.messages[0]="Repeat your previous answer exactly. Output only the integer.".into();
+        ctx.memory_mut(|mem|mem.request_focus(egui::Id::new(("agent-draft",0usize))));
+        frame(&mut app,vec![egui::Event::Key{key:egui::Key::Enter,physical_key:None,pressed:true,repeat:false,modifiers:egui::Modifiers::NONE}]);
+        assert_eq!(app.local.waiting,Some(0));
+        assert!(!app.messages[0].contains('\n'));
+        wait(&mut app);
+        assert_eq!(app.local.last_context[&0],1);
+        assert_eq!(app.local.cards[&0][3].blocks[0].body.trim(),"42");
+        app.messages.push("What is 5 plus 6? Answer only with the number.".into());
+        app.current_message=1;
+        click(&mut app,"model-send");
+        wait(&mut app);
+        assert_eq!(app.local.last_context[&1],0);
+        assert_eq!(app.local.history[&1].len(),1);
+        click(&mut app,"model-context");
+        assert!(app.local.isolated.contains(&1));
+        assert!(!app.local.history.contains_key(&1));
+        assert_eq!(app.local.history[&0].len(),2);
+        app.current_message=0;
         app.messages[0]="Write a long essay of at least 1000 words about the Rust programming language.".into();
         click(&mut app,"model-send");
         assert_eq!(app.local.waiting,Some(0));
         let begin=std::time::Instant::now();
-        while app.local.cards[&0].len()<4{
+        while app.local.cards[&0].len()<6{
             assert!(begin.elapsed().as_secs()<30);
             assert_eq!(app.local.error,None);
             std::thread::sleep(std::time::Duration::from_millis(30));
             frame(&mut app,vec![]);
         }
         assert_eq!(app.local.waiting,Some(0));
-        assert!(!app.local.cards[&0][3].blocks[0].body.is_empty());
+        assert!(!app.local.cards[&0][5].blocks[0].body.is_empty());
         println!("first visible fragment after {:?}",begin.elapsed());
         click(&mut app,"model-stop");
         wait(&mut app);
         assert!(!app.messages[0].is_empty());
-        assert_eq!(app.local.cards[&0].len(),4);
-        assert!(app.local.incomplete.contains(&0));
+        assert_eq!(app.local.cards[&0].len(),6);
+        assert_eq!(app.local.history[&0].len(),2);
+        assert_eq!(app.local.cards[&0][5].role,5);
         assert!(!app.local.active());
     }
 

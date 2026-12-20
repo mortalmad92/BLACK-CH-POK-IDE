@@ -2056,6 +2056,8 @@ fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lila
                         (1,true)=>"Ви",(1,false)=>"You",
                         (3,true)=>"Інструмент",(3,false)=>"Tool",
                         (4,true)=>"Система",(4,false)=>"System",
+                        (5,true)=>"Агент · перервано",(5,false)=>"Agent · interrupted",
+                        (6,true)=>"Агент · генерація…",(6,false)=>"Agent · generating…",
                         (_,true)=>"Агент",(_,false)=>"Agent",
                     };
                     ui.horizontal(|ui|{

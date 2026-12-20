@@ -197,16 +197,17 @@ fn run_benchmark(model:&Path,budget:u64,stop:&AtomicBool)->Result<BenchmarkResul
         decision:compare_profiles(&b,&c)})
 }
 
+type Turns = Vec<(String, String)>;
 enum Event {
     Ready,
     Benchmark(Result<BenchmarkResult, Error>),
     Delta(String),
-    Reply(usize, String, u32, f64),
+    Reply(usize, String, u32, f64, usize),
     Failed(Error),
 }
 struct Worker {
     stop: Arc<AtomicBool>,
-    send: Sender<(usize, String)>,
+    send: Sender<(usize, String, Turns)>,
     events: Receiver<Event>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -224,11 +225,14 @@ pub(super) struct Chat {
     pub name: String,
     pub ready: bool,
     pub waiting: Option<usize>,
+    pub history: BTreeMap<usize, Turns>,
+    pub isolated: std::collections::BTreeSet<usize>,
+    pub last_context: BTreeMap<usize, usize>,
     submitted: String,
     partial: String,
-    pub incomplete: std::collections::BTreeSet<usize>,
+
     pub error: Option<Error>,
-    pub metrics: Option<(u32, f64)>,
+    pub metrics: BTreeMap<usize,(u32, f64)>,
     pub cards: BTreeMap<usize, Vec<ChatCard>>,
     pub since: Option<Instant>,
     pub benchmarking: bool,
@@ -243,13 +247,18 @@ impl Chat {
             .as_ref()
             .is_some_and(|w| w.stop.load(Ordering::Acquire))
     }
+    fn mark_reply(&mut self,id:usize,role:u8){
+        if let Some(card)=self.cards.get_mut(&id).and_then(|v|v.last_mut()){
+            if card.role==6{card.role=role;}
+        }
+    }
     pub fn stop(&mut self) {
         if let Some(w) = &self.worker {
             w.stop.store(true, Ordering::Release);
         }
         if let Some(id) = self.waiting {
             if !self.partial.is_empty() {
-                self.incomplete.insert(id);
+                self.mark_reply(id,5);
             }
         }
         self.partial.clear();
@@ -258,14 +267,14 @@ impl Chat {
         self.waiting = None;
         self.since = None;
         self.error = None;
-        self.metrics = None;
+
     }
     pub fn benchmark(&mut self,path:PathBuf,budget:u64,ctx:egui::Context){
         if self.active()||budget==0{return;}
         self.name=path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        self.error=None;self.ready=false;self.benchmark_result=None;self.metrics=None;
+        self.error=None;self.ready=false;self.benchmark_result=None;
         self.benchmarking=true;self.since=Some(Instant::now());
-        let (send,_rx)=mpsc::channel::<(usize,String)>();
+        let (send,_rx)=mpsc::channel();
         let (tx,events)=mpsc::channel();
         let stop=Arc::new(AtomicBool::new(false));let halt=stop.clone();
         let thread=std::thread::spawn(move||{
@@ -286,7 +295,7 @@ impl Chat {
             .into_owned();
         self.error = None;
         self.since = Some(Instant::now());
-        let (send, rx) = mpsc::channel::<(usize, String)>();
+        let (send, rx) = mpsc::channel::<(usize, String, Turns)>();
         let (tx, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let halt = stop.clone();
@@ -309,14 +318,18 @@ impl Chat {
                     return;
                 }
                 match rx.recv_timeout(Duration::from_millis(150)) {
-                    Ok((id, text)) => {
+                    Ok((id, text, history)) => {
                         let started = Instant::now();
-                        match client.stream_chat_turn(&text, &halt, |part| {
+                        match client.stream_conversation(&history, &text, &halt, |part| {
                             notify(Event::Delta(part.to_owned()))
                         }) {
-                            Ok(n) => {
-                                notify(Event::Reply(id, text, n, started.elapsed().as_secs_f64()))
-                            }
+                            Ok((n, used)) => notify(Event::Reply(
+                                id,
+                                text,
+                                n,
+                                started.elapsed().as_secs_f64(),
+                                used,
+                            )),
                             Err(e) => notify(Event::Failed(e)),
                         }
                     }
@@ -337,13 +350,19 @@ impl Chat {
             return;
         }
         if let Some(worker) = &self.worker {
-            if worker.send.send((id, text.to_owned())).is_ok() {
+            let history = if self.isolated.contains(&id) {
+                Vec::new()
+            } else {
+                self.history.get(&id).cloned().unwrap_or_default()
+            };
+            if worker.send.send((id, text.to_owned(), history)).is_ok() {
                 self.submitted = text.to_owned();
                 self.partial.clear();
                 self.waiting = Some(id);
+                self.metrics.remove(&id);
                 self.since = Some(Instant::now());
                 self.error = None;
-                self.metrics = None;
+
             }
         }
     }
@@ -390,10 +409,10 @@ impl Chat {
                     }],
                 });
                 cards.push(ChatCard {
-                    role: 2,
+                    role: 6,
                     blocks: Vec::new(),
                 });
-                self.incomplete.remove(&id);
+
             }
             self.partial.push_str(&delta);
             if let Some(last) = cards.last_mut() {
@@ -412,7 +431,7 @@ impl Chat {
             Event::Failed(e) => {
                 if let Some(id) = self.waiting {
                     if !self.partial.is_empty() {
-                        self.incomplete.insert(id);
+                        self.mark_reply(id,5);
                     }
                 }
                 if !matches!(
@@ -423,13 +442,22 @@ impl Chat {
                 }
                 self.error = Some(e);
             }
-            Event::Reply(id, text, n, seconds) => {
+            Event::Reply(id, text, n, seconds, used) => {
                 if let Some(draft) = drafts.get_mut(id) {
                     if draft == &text {
                         draft.clear();
                     }
                 }
-                self.metrics = Some((n, seconds));
+                self.mark_reply(id,2);
+                self.last_context.insert(id, used);
+                if !self.isolated.contains(&id) {
+                    let history = self.history.entry(id).or_default();
+                    history.push((text, std::mem::take(&mut self.partial)));
+                    let remove = history.len()
+                        - blackchpok_point_edit::native_local_model::recent_turns(history).len();
+                    history.drain(..remove);
+                }
+                self.metrics.insert(id,(n,seconds));
             }
         }
         self.waiting = None;
