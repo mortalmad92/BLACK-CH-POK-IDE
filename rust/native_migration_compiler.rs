@@ -157,6 +157,7 @@ impl Compiler{
     fn control(&self,args:&[&str],stop:&impl Fn()->bool)->Result<Vec<u8>,Error>{
         command(self.cmd(args),None,1024*1024,Duration::from_secs(10),stop)
     }
+    pub fn verify_environment(&self,stop:&impl Fn()->bool)->Result<(),Error>{self.preflight(stop)}
     fn preflight(&self,stop:&impl Fn()->bool)->Result<(),Error>{
         let info=decode_json(&self.control(&["info","--format","{{json .}}"],stop)?).map_err(|_|Error::Preflight)?;
         if info.field("OSType").and_then(Json::text)!=Some("linux")

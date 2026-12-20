@@ -96,13 +96,24 @@ impl Config{
 struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode}
 #[derive(Default)]
 struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,replies:u64,compiler:u64,failures:u64,
-    inventory:Option<usize>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    inventory:Option<usize>,metadata_ready:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         let raw=String::from_utf8_lossy(bytes);
         let mut text=raw.trim_end_matches('\r').chars().map(|c|if c.is_control()&&c!='\t'{'�'}else{c}).collect::<String>();
         if !stderr&&!truncated{
             if let Some(n)=text.strip_prefix("Eligible Python source files: ").and_then(|v|v.parse().ok()){self.inventory=Some(n);}
+            if text.starts_with("PIPELINE_ROUND\t")||text.starts_with("PIPELINE_SUMMARY\t"){
+                self.metadata_ready=text.split('\t').find_map(|v|v.strip_prefix("metadata_ready=").and_then(|n|n.parse().ok()));
+            }
+            if let Some(row)=text.strip_prefix("MIGRATION_HANDOFF\t"){
+                let mut fields=row.splitn(3,'\t');
+                if let (Some(n),Some("accepted=0"),Some(path))=(fields.next(),fields.next(),fields.next()){
+                    if n.strip_prefix("metadata_compiled=").and_then(|n|n.parse::<usize>().ok()).is_some(){
+                        self.handoff=Some(path.to_owned());
+                    }
+                }
+            }
             if text.starts_with("LOCAL_DRAFT\t")||text.starts_with("PIPELINE\tDrafted\t")||text.starts_with("PUBLIC_MIGRATION\tProbe(PublicSaved {"){self.drafts=self.drafts.saturating_add(1);}
             if text.starts_with("DISCOVERY\tVerified {")||text.starts_with("KNOWLEDGE\tVerified {"){self.replies=self.replies.saturating_add(1);}
             if text.starts_with("METADATA\t")||text.starts_with("REPAIR_METADATA\t")||text.starts_with("PIPELINE\tMetadataReady\t")||text.starts_with("PUBLIC_METADATA\t"){self.compiler=self.compiler.saturating_add(1);}
@@ -229,6 +240,16 @@ impl Panel{
                     ui.label(format!("{}: {}",tr("Compiler events","Події компілятора"),s.compiler));
                     ui.label(format!("{}: {}",tr("Failure events","Події помилок"),s.failures));
                 });
+                if let (Some(n),Some(total))=(s.metadata_ready,s.inventory){
+                    if total>0&&n<=total{
+                        ui.add(egui::ProgressBar::new(n as f32/total as f32).text(format!("{}: {n}/{total}",tr("Metadata compiled, not accepted","Метадані скомпільовано, не прийнято"))));
+                    }
+                }
+                if let Some(path)=&s.handoff{
+                    ui.label(tr("Local candidate handoff (review before sharing)","Локальний пакет кандидатів (перевірте перед передаванням)"));
+                    ui.label(path);
+                    if ui.button(tr("Copy handoff path","Копіювати шлях пакета")).clicked(){ui.ctx().copy_text(path.clone());}
+                }
                 if let Some(outcome)=&s.outcome{ui.label(outcome);}
                 ui.small(format!("{}: {}/{}",tr("Log tail","Хвіст журналу"),s.rows.len(),s.lines));
                 egui::ScrollArea::vertical().id_salt(job.mode.flag()).max_height(180.).stick_to_bottom(true).show(ui,|ui|{
@@ -255,6 +276,10 @@ mod tests{
         drain(raw.as_bytes(),&s,false,&ctx);
         let mut s=lock(&s);assert_eq!(s.inventory,Some(369));assert_eq!((s.drafts,s.replies),(1,1));
         assert!(s.rows.back().unwrap().ends_with("[truncated]"));
+        s.line(b"PIPELINE_ROUND\tattempt=1\tmetadata_ready=5\theld=1\tfailed=0\taccepted=0",false,false);
+        assert_eq!(s.metadata_ready,Some(5));
+        s.line(b"MIGRATION_HANDOFF\tmetadata_compiled=5\taccepted=0\tprivate/path",false,false);
+        assert_eq!(s.handoff.as_deref(),Some("private/path"));
         for _ in 0..500{s.line(b"event",false,false);}assert_eq!(s.rows.len(),ROWS);
     }
     #[test]

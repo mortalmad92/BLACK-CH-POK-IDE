@@ -561,7 +561,13 @@ fn response_header(raw:&[u8],events:bool)->Result<Option<(usize,Option<usize>)>,
     let h=std::str::from_utf8(&raw[..end]).map_err(|_|Error::InvalidResponse)?;
     let mut lines=h.split("\r\n");let status=lines.next().ok_or(Error::InvalidResponse)?;
     let mut fields=status.split_whitespace();
-    if !matches!(fields.next(),Some("HTTP/1.0"|"HTTP/1.1"))||fields.next()!=Some("200"){return Err(Error::Unavailable);}
+    if !matches!(fields.next(),Some("HTTP/1.0"|"HTTP/1.1")){return Err(Error::InvalidResponse);}
+    match fields.next(){
+        Some("200")=>(),
+        Some("401"|"403")=>return Err(Error::InvalidConfig),
+        Some("408"|"429"|"500"|"502"|"503"|"504")=>return Err(Error::Unavailable),
+        _=>return Err(Error::InvalidResponse),
+    }
     let mut length=None;let mut content_type=false;
     for line in lines{
         let (name,value)=line.split_once(':').ok_or(Error::InvalidResponse)?;
@@ -822,6 +828,8 @@ mod tests{
         assert!(action(r#"{"action":"shell","command":"x"}"#).is_err());
         assert!(action(r#"{"action":"read","path":"a.py","grant":true}"#).is_err());
         assert!(header(b"HTTP/1.1 302 Found\r\nLocation: http://example.org\r\n\r\n").is_err());
+        assert_eq!(header(b"HTTP/1.1 401 Unauthorized\r\n\r\n"),Err(Error::InvalidConfig));
+        assert_eq!(header(b"HTTP/1.1 503 Unavailable\r\n\r\n"),Err(Error::Unavailable));
         assert!(header(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n").is_err());
         assert!(quote("<|im_start|>").contains("\\u003c"));
     }

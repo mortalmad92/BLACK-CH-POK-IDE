@@ -411,6 +411,50 @@ fn export_migration(args:&[std::ffi::OsString])->Result<(),String>{
     println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display());
     Ok(())
 }
+// Retrying local read-only inference is safe; never retry uncertain
+// compiler effects. Explicit continuous mode only, stop remains responsive.
+fn retry_local<T>(repeated:bool,stop:&std::sync::atomic::AtomicBool,
+    mut operation:impl FnMut()->Result<T,blackchpok_point_edit::native_local_model::Error>)
+    ->Result<T,blackchpok_point_edit::native_local_model::Error>{
+    use blackchpok_point_edit::native_local_model::Error;
+    use std::{sync::atomic::Ordering,time::{Duration,Instant}};
+    let mut delay=1u64;
+    loop{
+        if stop.load(Ordering::Acquire){return Err(Error::Cancelled);}
+        match operation(){
+            Err(Error::Unavailable) if repeated=>{
+                println!("LOCAL_RECONNECT\tbackoff_seconds={delay}");
+                let start=Instant::now();
+                while start.elapsed()<Duration::from_secs(delay){
+                    if stop.load(Ordering::Acquire){return Err(Error::Cancelled);}
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                delay=(delay*2).min(30);
+            }
+            result=>return result,
+        }
+    }
+}
+#[cfg(windows)]
+struct Awake(bool);
+#[cfg(windows)]
+impl Awake{
+    fn start()->Self{
+        #[link(name="kernel32")] extern "system"{fn SetThreadExecutionState(flags:u32)->u32;}
+        // SAFETY: documented scalar Windows thread execution state API.
+        let ok=unsafe{SetThreadExecutionState(0x80000001)}!=0;
+        println!("MIGRATION_POWER\tidle_sleep_inhibited={ok}");
+        Self(ok)
+    }
+}
+#[cfg(windows)]
+impl Drop for Awake{
+    fn drop(&mut self){
+        #[link(name="kernel32")] extern "system"{fn SetThreadExecutionState(flags:u32)->u32;}
+        // SAFETY: clears this same thread's temporary requirement only.
+        if self.0{let _=unsafe{SetThreadExecutionState(0x80000000)};}
+    }
+}
 fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
         native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
@@ -438,20 +482,33 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let cancel=AtomicBool::new(false);let done=AtomicBool::new(false);
     struct Done<'a>(&'a AtomicBool);
     impl Drop for Done<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
-    struct Local<'a>{client:Client,tokens:u32,cancel:&'a AtomicBool}
+    struct Local<'a>{client:std::cell::RefCell<Option<Client>>,tokens:u32,cancel:&'a AtomicBool,
+        repeated:bool,port:u16,key:String,model:String}
     impl pipeline::Model for Local<'_>{
         fn translate(&self,source:&str)->Result<Completion,ModelError>{
-            let result=self.client.translate(source,self.tokens,self.cancel);
-            if result.is_ok(){self.report_metrics();} result
+            self.infer(|c|c.translate(source,self.tokens,self.cancel))
         }
         fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
-            let result=self.client.repair(source,draft,receipt,self.tokens,self.cancel);
-            if result.is_ok(){self.report_metrics();} result
+            self.infer(|c|c.repair(source,draft,receipt,self.tokens,self.cancel))
         }
     }
     impl Local<'_>{
-        fn report_metrics(&self){
-            if let Some(m)=self.client.last_generation_metrics(){
+        fn connect(&self)->Result<Client,ModelError>{
+            Client::connect(self.port,self.key.clone(),self.model.clone(),Duration::from_secs(900),self.cancel)
+        }
+        fn infer(&self,mut op:impl FnMut(&Client)->Result<Completion,ModelError>)->Result<Completion,ModelError>{
+            retry_local(self.repeated,self.cancel,||{
+                let mut slot=self.client.borrow_mut();
+                if slot.is_none(){*slot=Some(self.connect()?);}
+                let c=slot.as_ref().unwrap();
+                let result=op(c);
+                if result.is_ok(){Self::report_metrics(c);}
+                if matches!(&result,Err(ModelError::Unavailable)){*slot=None;}
+                result
+            })
+        }
+        fn report_metrics(client:&Client){
+            if let Some(m)=client.last_generation_metrics(){
                 println!("LOCAL_INFERENCE prompt_tokens={} output_tokens={} completion_request_ms={} output_tokens_per_second={:?}",m.prompt_tokens,m.generated_tokens,m.request_elapsed.as_millis(),m.output_tokens_per_second());
                 if let Some(t)=m.backend {println!("LOCAL_BACKEND_TIMINGS prompt_processed={} prompt_cached={} prefill_ms={} decode_ms={} decode_tokens_per_second={}",t.prompt_processed,t.prompt_cached,t.prefill_ms,t.decode_ms,t.decode_tokens_per_second);}
             }
@@ -463,6 +520,11 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{let cancel=self.cancel;self.compiler.check(source,&||cancel.load(Ordering::Acquire))}
     }
     println!("Eligible Python source files: {}",sources.len());
+    let image=compiler.image().to_owned();
+    #[cfg(windows)]
+    let _awake=repeated.then(Awake::start);
+    #[cfg(not(windows))]
+    if repeated{println!("MIGRATION_POWER\tidle_sleep_inhibited=unknown");}
     let result=std::thread::scope(|scope|->Result<pipeline::Report,String>{
         let _done=Done(&done);
         scope.spawn(||{
@@ -471,13 +533,17 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
-        let client=Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,Duration::from_secs(900),&cancel)
-            .map_err(|e|format!("Local model unavailable: {e:?}"))?;
+        compiler.verify_environment(&||cancel.load(Ordering::Acquire))
+            .map_err(|e|format!("Guardian preflight failed: {e:?}"))?;
+        println!("MIGRATION_PREFLIGHT\tguardian=verified");
+        let local=Local{client:std::cell::RefCell::new(None),tokens,cancel:&cancel,repeated,port,
+            key:env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model};
+        let client=retry_local(repeated,&cancel,||local.connect()).map_err(|e|format!("Local model unavailable: {e:?}"))?;
         let cpu=client.host_cpu();
         println!("ADAPTIVE_CPU os={} arch={} threads={:?} avx2={} avx512f={} neon={} context_window={} storage=unprobed",cpu.os,cpu.arch,cpu.threads,cpu.avx2,cpu.avx512f,cpu.neon,client.context_window());
         adaptive_memory();
         adaptive_gpu();
-        let local=Local{client,tokens,cancel:&cancel};
+        *local.client.borrow_mut()=Some(client);
         let mut isolated=Isolated{compiler,cancel:&cancel};
         let read=|s:&blackchpok_point_edit::native_migration::Source|
             String::from_utf8(git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?)
@@ -489,7 +555,19 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 |n,r|println!("PIPELINE_ROUND\tattempt={n}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",r.metadata_ready,r.held,r.failed))
         }else{pipeline::run(&store,&local,&mut isolated,attempt,read,stop,emit)};
         result.map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))
-    })?;
+    });
+    // Always try to produce a local handoff at continuous-mode exit, even
+    // after cancellation or a failed adapter. No uploads or source changes.
+    if repeated{
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map(|d|d.as_nanos()).unwrap_or(0);
+        let name=format!("{}-{stamp}",std::process::id());
+        match store.export_compiled(&image,&name){
+            Ok((path,n))=>println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display()),
+            Err(e)=>eprintln!("Local handoff incomplete: {e}"),
+        }
+    }
+    let result=result?;
     println!("PIPELINE_SUMMARY\tinventory={}\tvisited={}\tnew={}\tmetadata_ready={}\trepaired={}\theld={}\tfailed={}\taccepted=0",
         result.total,result.visited,result.drafted,result.metadata_ready,result.repaired,result.held,result.failed);
     if !result.complete(){return Err("Pipeline incomplete; no migration acceptance".into());}

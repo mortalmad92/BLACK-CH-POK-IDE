@@ -28,7 +28,7 @@ pub trait Compiler {
     fn check(&mut self,source:&str)->Result<Receipt,CompilerError>;
 }
 fn model_fatal(e:ModelError)->bool{
-    matches!(e,ModelError::Unavailable|ModelError::WrongModel|ModelError::Cancelled)
+    matches!(e,ModelError::Unavailable|ModelError::WrongModel|ModelError::Cancelled|ModelError::InvalidConfig)
 }
 /// Each eligible file advances immediately through its own stages. Reuse
 /// exact receipts; do not recompile a retained successful candidate.
