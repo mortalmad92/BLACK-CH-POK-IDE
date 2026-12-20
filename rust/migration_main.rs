@@ -601,6 +601,13 @@ fn adaptive_runtime(args:&[std::ffi::OsString])->Result<(),String>{
     }
     Ok(())
 }
+fn adaptive_layout(args:&[std::ffi::OsString])->Result<(),String>{
+    if args.len()!=2{return Err("Usage: --adaptive-layout <trusted local GGUF>".into());}
+    let layout=blackchpok_point_edit::native_gguf::inspect_layout(Path::new(&args[1]))
+        .map_err(|e|format!("GGUF layout inspection failed: {:?}: {}",e.kind(),e))?;
+    println!("ADAPTIVE_LAYOUT {:?}; extent validation only, no model authentication or allocation",layout);
+    Ok(())
+}
 fn adaptive_model(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_gguf,context_policy::{estimate_kv,KvFormat}};
     if !matches!(args.len(),2|7){return Err("Usage: --adaptive-model <trusted local GGUF> [slots context remaining-KV-bytes key-format value-format]".into());}
@@ -636,6 +643,7 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--adaptive-placement"){return adaptive_placement(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-storage"){return adaptive_storage(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-model"){return adaptive_model(&args);}
+    if args.first().is_some_and(|a|a=="--adaptive-layout"){return adaptive_layout(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-runtime"||a=="--adaptive-cache-probe"){return adaptive_runtime(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}
