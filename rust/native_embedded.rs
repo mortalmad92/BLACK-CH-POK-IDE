@@ -250,9 +250,12 @@ impl Engine{
         let caps=unsafe{(api.capabilities)()};
         let observed=unsafe{(api.gpu_free)(folder_c.as_ptr())};
         let gpu=(observed>0).then_some(observed);
+        let require_gpu=std::env::var("BLACKCHPOK_NATIVE_REQUIRE_GPU").as_deref()==Ok("1");
+        if require_gpu&&gpu.is_none(){eprintln!("NATIVE_GPU_REQUIRED\tverified_backend_gpu_unavailable");return Err(Error::Unavailable);}
         let ram=crate::native_resources::HostMemory::detect().available_bytes;
         let options=Options::for_model(get,&report.metadata,report.tensor_data_bytes,report.expert_tensor_bytes,ram,gpu,caps)?;
         eprintln!("NATIVE_MODEL_BUDGET\tarchitecture={}\texperts={:?}\thost_available={ram:?}\tbackend_gpu_free={gpu:?}\texpert_payload_bytes={}\testimate_only=1",report.metadata.architecture,report.metadata.experts,report.expert_tensor_bytes);
+        if require_gpu&&options.layers==0{eprintln!("NATIVE_GPU_REQUIRED\tno_safe_gpu_placement; choose an explicit supported layer profile or smaller model");return Err(Error::Unavailable);}
         let (iq2,iq3)=iq_counts(&report.storage_type_counts);
         eprintln!("NATIVE_PROFILE_REQUEST\tcontext={}\tlayers={}\tk={:?}\tv={:?}\tmapping={:?}\tkv_gpu={}\tflash={}\tcpu_moe={}\tthreads={}\tiq2_tensors={iq2}\tiq3_tensors={iq3}\tweight_payload_bytes={}\tadapter_caps={caps}",
             options.context,options.layers,options.k,options.v,options.mapping,options.kv_gpu,options.flash,options.cpu_moe,options.threads,report.tensor_data_bytes);

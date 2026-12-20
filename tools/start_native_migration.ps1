@@ -22,13 +22,12 @@ function Guard-Directory([string]$p){
 }
 function Select-Backend([string]$choice,[string]$driverReport,[bool]$nvidiaPresent){
     if($choice -eq 'Cpu'){return 'cpu'}
-    if($driverReport -match 'CUDA Version:\s*(\d+)\.(\d+)'){
-        if(([int]$Matches[1] -gt 12) -or (([int]$Matches[1] -eq 12) -and ([int]$Matches[2] -ge 4))){
-            return 'cuda'
-        }
-        throw 'NVIDIA driver does not report CUDA 12.4 support; update driver or explicitly select -Backend Cpu'
+    if($driverReport -match '^CUDA_DRIVER_OK version=(\d+) devices=([1-9]\d*)\s*$'){
+        if([int]$Matches[1] -ge 12040){return 'cuda'}
+        throw 'CUDA driver API reports less than 12.4 support; update the driver or explicitly select -Backend Cpu'
     }
-    if($choice -eq 'Cuda' -or $nvidiaPresent){throw 'NVIDIA CUDA capability could not be confirmed; repair nvidia-smi or explicitly select -Backend Cpu'}
+    if($choice -eq 'Cuda' -or $nvidiaPresent){throw "CUDA driver API did not confirm an available NVIDIA device: $driverReport"}
+    if($driverReport -notmatch '^CUDA_DRIVER_MISSING error=126\s*$'){throw "CUDA driver probe failed; refusing silent CPU fallback: $driverReport"}
     return 'cpu'
 }
 function Assert-CoreDlls([string]$folder,[string]$reference){
@@ -42,16 +41,19 @@ function Assert-CoreDlls([string]$folder,[string]$reference){
 }
 if($SelfTest){
     if($OpenIde -or $BuildAdapterOnly){throw 'SelfTest must run alone'}
-    if((Select-Backend Auto 'CUDA Version: 13.0' $true) -ne 'cuda'){throw 'CUDA 13.0 regression'}
-    if((Select-Backend Auto 'CUDA Version: 12.4' $true) -ne 'cuda'){throw 'CUDA 12.4 regression'}
-    if((Select-Backend Auto '' $false) -ne 'cpu'){throw 'CPU regression'}
-    if((Select-Backend Cpu 'CUDA Version: 13.0' $true) -ne 'cpu'){throw 'Explicit CPU regression'}
+    if((Select-Backend Auto 'CUDA_DRIVER_OK version=13000 devices=1' $true) -ne 'cuda'){throw 'CUDA 13.0 regression'}
+    if((Select-Backend Auto 'CUDA_DRIVER_OK version=12040 devices=1' $true) -ne 'cuda'){throw 'CUDA 12.4 regression'}
+    if((Select-Backend Auto 'CUDA_DRIVER_MISSING error=126' $false) -ne 'cpu'){throw 'CPU regression'}
+    if((Select-Backend Cpu 'CUDA_DRIVER_OK version=13000 devices=1' $true) -ne 'cpu'){throw 'Explicit CPU regression'}
     $rejected=$false
-    try{$null=Select-Backend Auto 'CUDA Version: 12.3' $true}catch{$rejected=$true}
+    try{$null=Select-Backend Auto 'CUDA_DRIVER_OK version=12030 devices=1' $true}catch{$rejected=$true}
     if(!$rejected){throw 'Unsupported CUDA accepted'}
     $rejected=$false
     try{$null=Select-Backend Cuda '' $true}catch{$rejected=$true}
     if(!$rejected){throw 'Unconfirmed CUDA accepted'}
+    $rejected=$false
+    try{$null=Select-Backend Auto 'CUDA_DRIVER_INIT_FAILED code=100' $false}catch{$rejected=$true}
+    if(!$rejected){throw 'Driver failure silently fell back to CPU'}
     $temp=Join-Path ([IO.Path]::GetTempPath()) ('bc-bootstrap-test-'+[guid]::NewGuid().ToString('N'))
     try{
         $stage=Guard-Directory (Join-Path $temp 'stage')
@@ -75,27 +77,13 @@ if($SelfTest){
     return
 }
 if(-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64'){throw 'Windows x64 PowerShell required'}
-if($BuildAdapterOnly -and ($OpenIde -or $ModelPath)){throw 'BuildAdapterOnly does not start IDE, model or Guardian'}
+if($BuildAdapterOnly -and ($OpenIde -or $ModelPath -or $Backend -eq 'Auto')){throw 'BuildAdapterOnly requires explicit Cpu or Cuda and does not start IDE, model or Guardian'}
 if(!$BuildAdapterOnly -and @(Get-Process -Name 'llama-server','blackchpok-menu','blackchpok-migration' -ErrorAction SilentlyContinue).Count){throw 'Close IDE and existing model/migration processes first; no processes were killed'}
 $roots=@()
 if($env:BLACKCHPOK_HOME){$roots+=$env:BLACKCHPOK_HOME}
 $roots+=@(Join-Path $env:APPDATA 'BlackChpokIDE'),(Join-Path $repo 'userdata'),$repo
 # Explicit RuntimeDir is an optional strict reference check, never a DLL source.
 if($RuntimeDir){$RuntimeDir=(Resolve-Path -LiteralPath $RuntimeDir).Path}
-$driverReport=''
-$nvidiaPresent=$false
-if($Backend -ne 'Cpu'){
-    $smi=@((Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'),(Join-Path $env:ProgramFiles 'NVIDIA Corporation\NVSMI\nvidia-smi.exe')) | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
-    if($smi){
-        $nvidiaPresent=$true
-        $driverReport=(& (PlainFile $smi) 2>$null | Out-String)
-        if($LASTEXITCODE -ne 0){$driverReport=''}
-    }else{
-        try{$nvidiaPresent=@(Get-CimInstance Win32_VideoController -ErrorAction Stop|Where-Object {$_.PNPDeviceID -match 'VEN_10DE'}).Count -gt 0}catch{throw 'GPU inventory unavailable; explicitly select -Backend Cpu or repair nvidia-smi'}
-    }
-}
-$selectedBackend=Select-Backend $Backend $driverReport $nvidiaPresent
-Write-Host "Selected isolated pinned runtime: b12129 / $selectedBackend (no legacy DLL loading)"
     # Use installed MSVC tooling, never an automatic SDK/compiler download.
     $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if(!(Test-Path -LiteralPath $vswhere)){throw 'MSVC vswhere missing; Visual Studio C++ Build Tools required'}
@@ -136,6 +124,47 @@ if(!$BuildAdapterOnly -and $env:BLACKCHPOK_MIGRATION_PROFILE){$profile=Guard-Dir
 if(!$BuildAdapterOnly -and (Test-Path -LiteralPath (Join-Path $profile 'STOP-MIGRATION'))){throw 'STOP-MIGRATION present; inspect previous run before removing it'}
 $lock=[IO.File]::Open((Join-Path $base 'native-bootstrap.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
 try{
+    $cache=Guard-Directory (Join-Path $base 'native-b12129-cache')
+    $stage=Guard-Directory (Join-Path $base ('native-b12129-'+[guid]::NewGuid().ToString('N')))
+    $include=Guard-Directory (Join-Path $stage 'include')
+    $build=Guard-Directory (Join-Path $stage 'build')
+    # Only execute the trusted installed developer environment; import its variables locally.
+    $envCmd=Join-Path $build 'msvc-env.cmd'
+    @('@echo off',('call "'+$dev+'" -arch=x64 -host_arch=x64 >nul'),'if errorlevel 1 exit /b 1','set')|Set-Content -LiteralPath $envCmd -Encoding ASCII
+    $rows=& $env:ComSpec /d /c $envCmd
+    Check-NativeExit 'MSVC environment'
+    foreach($row in $rows){
+        if($row -match '^([A-Za-z_][A-Za-z0-9_()]*)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}
+    }
+    $cl=(Get-Command cl.exe -CommandType Application).Source
+    $lib=(Get-Command lib.exe -CommandType Application).Source
+    $dumpbin=(Get-Command dumpbin.exe -CommandType Application).Source
+    $source=Join-Path $repo 'rust\native_engine_bridge.c'
+    # Compile the trusted driver probe before any runtime download.
+    $driverProbe=Join-Path $build 'cuda-driver-probe.exe'
+    Push-Location -LiteralPath $build
+    try{
+        & $cl /nologo /std:c11 /MD /O2 /DBC_CUDA_DRIVER_PROBE=1 $source "/Fe:$driverProbe"
+        Check-NativeExit 'CUDA driver probe build'
+    }finally{Pop-Location}
+    $driverProbe=PlainFile $driverProbe
+    if($BuildAdapterOnly){
+        $selectedBackend=$Backend.ToLowerInvariant()
+        Write-Host "CI build-only $selectedBackend; no GPU or model acceptance"
+    }elseif($Backend -eq 'Cpu'){$selectedBackend='cpu'}
+    else{
+        $driverReport=(& $driverProbe | Out-String).Trim()
+        $probeExit=$LASTEXITCODE
+        if($probeExit -ne 0 -and $driverReport -match '^CUDA_DRIVER_OK'){throw 'Inconsistent CUDA driver probe result'}
+        if($probeExit -eq 0 -and $driverReport -notmatch '^CUDA_DRIVER_OK'){throw 'Inconsistent CUDA driver probe result'}
+        $nvidiaPresent=$true
+        if($Backend -eq 'Auto' -and $driverReport -match '^CUDA_DRIVER_MISSING error=126$'){
+            try{$nvidiaPresent=@(Get-CimInstance Win32_VideoController -ErrorAction Stop|Where-Object {$_.PNPDeviceID -match 'VEN_10DE'}).Count -gt 0}catch{throw 'GPU inventory unavailable; explicitly select -Backend Cpu if intended'}
+        }
+        Write-Host $driverReport
+        $selectedBackend=Select-Backend $Backend $driverReport $nvidiaPresent
+    }
+    Write-Host "Selected isolated pinned runtime: b12129 / $selectedBackend (no legacy DLL loading)"
     $backend=$selectedBackend
     $assets=@()
     switch($backend){
@@ -146,10 +175,6 @@ try{
         'cpu' {$assets+=@{name='llama-b12129-bin-win-cpu-x64.zip';sha='dc0a41cba90e986652d18c41675c01d316d2df1232138421172be129cac416b5'}}
         default {throw "Backend '$backend' is not in this reviewed Windows bootstrap"}
     }
-    $cache=Guard-Directory (Join-Path $base 'native-b12129-cache')
-    $stage=Guard-Directory (Join-Path $base ('native-b12129-'+[guid]::NewGuid().ToString('N')))
-    $include=Guard-Directory (Join-Path $stage 'include')
-    $build=Guard-Directory (Join-Path $stage 'build')
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     foreach($asset in $assets){
         $zip=Join-Path $cache $asset.name
@@ -195,18 +220,6 @@ try{
         Check-NativeExit 'Header blob hash'
         if($blob -cne $headers[$h]){throw "Header integrity mismatch: $h"}
     }
-    # Only execute the trusted installed developer environment; import its variables locally.
-    $envCmd=Join-Path $build 'msvc-env.cmd'
-    @('@echo off',('call "'+$dev+'" -arch=x64 -host_arch=x64 >nul'),'if errorlevel 1 exit /b 1','set')|Set-Content -LiteralPath $envCmd -Encoding ASCII
-    $rows=& $env:ComSpec /d /c $envCmd
-    Check-NativeExit 'MSVC environment'
-    foreach($row in $rows){
-        if($row -match '^([A-Za-z_][A-Za-z0-9_()]*)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}
-    }
-    $cl=(Get-Command cl.exe -CommandType Application).Source
-    $lib=(Get-Command lib.exe -CommandType Application).Source
-    $dumpbin=(Get-Command dumpbin.exe -CommandType Application).Source
-    $source=Join-Path $repo 'rust\native_engine_bridge.c'
     $symbols=@([regex]::Matches((Get-Content -LiteralPath $source -Raw),'\b(?:llama|ggml)_\w+(?=\s*\()')|ForEach-Object {$_.Value}|Sort-Object -Unique)
     $byDll=@{}
     foreach($dll in @(Get-ChildItem -LiteralPath $stage -File -Filter '*.dll'|Where-Object {$_.Name -match '^(llama|ggml)([-_.].*)?\.dll$'})){
@@ -249,6 +262,7 @@ try{
     Check-NativeExit 'Pin project revision'
     if(!$env:BLACKCHPOK_MIGRATION_REFRESH_SECONDS){$env:BLACKCHPOK_MIGRATION_REFRESH_SECONDS='60'}
     if(!$env:BLACKCHPOK_NATIVE_GPU_LAYERS){if($backend -eq 'cuda'){$env:BLACKCHPOK_NATIVE_GPU_LAYERS='auto'}else{$env:BLACKCHPOK_NATIVE_GPU_LAYERS='0'}}
+    if($backend -eq 'cuda'){$env:BLACKCHPOK_NATIVE_REQUIRE_GPU='1'}else{$env:BLACKCHPOK_NATIVE_REQUIRE_GPU='0'}
     # Resolve dependencies from the verified staged DLL directory, not the old installation.
     $env:PATH="$stage;$env:PATH"
     Write-Host "Native runtime: native://blackchpok; profile: $profile"

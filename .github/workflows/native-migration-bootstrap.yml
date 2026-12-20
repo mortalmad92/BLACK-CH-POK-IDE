@@ -12,7 +12,11 @@ permissions:
 jobs:
   bootstrap:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [Cpu, Cuda]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,7 +28,7 @@ jobs:
           $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'tools/start_native_migration.ps1'),[ref]$tokens,[ref]$errors)
           if($errors.Count){throw ($errors | Out-String)}
           & .\tools\start_native_migration.ps1 -SelfTest
-      - name: Compile real pinned CPU ABI adapter with MSVC (no model or Guardian)
+      - name: Compile pinned ABI adapter and CUDA driver probe (no GPU/model/Guardian)
         shell: powershell
         run: |
-          & .\tools\start_native_migration.ps1 -Backend Cpu -BuildAdapterOnly
+          & .\tools\start_native_migration.ps1 -Backend ${{ matrix.backend }} -BuildAdapterOnly

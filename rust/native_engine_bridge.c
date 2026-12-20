@@ -1,3 +1,30 @@
+#ifdef BC_CUDA_DRIVER_PROBE
+/* Read the installed CUDA driver API directly, without nvidia-smi, WMI
+ * version guesses, SDK headers or loading any legacy runtime DLL. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+typedef int (WINAPI *bc_cu_init)(unsigned int);
+typedef int (WINAPI *bc_cu_int)(int *);
+int main(void) {
+    HMODULE lib = LoadLibraryExW(L"nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!lib) { printf("CUDA_DRIVER_MISSING error=%lu\n", GetLastError()); return 10; }
+    bc_cu_init init = (bc_cu_init)GetProcAddress(lib, "cuInit");
+    bc_cu_int version = (bc_cu_int)GetProcAddress(lib, "cuDriverGetVersion");
+    bc_cu_int count = (bc_cu_int)GetProcAddress(lib, "cuDeviceGetCount");
+    int v = 0, n = 0;
+    if (!init || !version || !count) { puts("CUDA_DRIVER_EXPORT_MISSING"); FreeLibrary(lib); return 11; }
+    int rc = init(0);
+    if (rc) { printf("CUDA_DRIVER_INIT_FAILED code=%d\n", rc); FreeLibrary(lib); return 12; }
+    rc = version(&v);
+    if (rc) { printf("CUDA_DRIVER_VERSION_FAILED code=%d\n", rc); FreeLibrary(lib); return 13; }
+    rc = count(&n);
+    if (rc || n <= 0) { printf("CUDA_DRIVER_NO_DEVICE code=%d count=%d\n", rc, n); FreeLibrary(lib); return 14; }
+    printf("CUDA_DRIVER_OK version=%d devices=%d\n", v, n);
+    FreeLibrary(lib);
+    return 0;
+}
+#else
 /* Narrow C ABI adapter for the EXACT reviewed llama/GGML build.
  * Build against the matching headers and libraries, never a guessed struct.
  * Rust owns scheduling, token generation loop, policy and lifetimes.
@@ -150,3 +177,5 @@ BC bool bc_eog(void *h, int32_t token) { return llama_vocab_is_eog(((struct bc_e
 BC int32_t bc_piece(void *h, int32_t token, char *out, int32_t cap) {
     return llama_token_to_piece(((struct bc_engine *)h)->vocab,token,out,cap,0,false);
 }
+
+#endif /* BC_CUDA_DRIVER_PROBE */
