@@ -164,6 +164,32 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
     Ok(())
 }
 
+// Stable, metadata-only UI projection of existing discovery events.
+fn cloud_ui_event(event:&blackchpok_point_edit::native_discovery::Event){
+    use blackchpok_point_edit::native_discovery::Event;
+    let row=match event{
+        Event::Started{endpoint,model}=>Some((endpoint,model,"probe",String::new())),
+        Event::Verified{endpoint,model,latency_ms}=>Some((endpoint,model,"verified",latency_ms.to_string())),
+        Event::Failed{endpoint,model:Some(model),reason}=>Some((endpoint,model,"failed",format!("{reason:?}"))),
+        Event::Held{endpoint,model}=>Some((endpoint,model,"held",String::new())),
+        Event::PublicSaved{endpoint,model}=>Some((endpoint,model,"draft",String::new())),
+        Event::PublicPointSaved{endpoint,model}=>Some((endpoint,model,"point",String::new())),
+        Event::PublicCalibrated{endpoint,model,..}=>Some((endpoint,model,"calibrated",String::new())),
+        Event::PublicFailed{endpoint,model,reason}=>Some((endpoint,model,"failed",format!("{reason:?}"))),
+        _=>None,
+    };
+    if let Some((endpoint,model,status,detail))=row{
+        if !endpoint.chars().any(char::is_control)&&!model.chars().any(char::is_control){
+            println!("UI_CLOUD_MODEL\t{endpoint}\t{model}\t{status}\t{detail}");
+        }
+    }
+    if let Event::Finished(s)=event{
+        if !s.endpoint.chars().any(char::is_control){
+            println!("UI_CLOUD_CYCLE\t{}\t{}",s.endpoint,s.fenced.is_some());
+        }
+    }
+}
+
 fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_discovery,native_discovery_state::{self,WatchEvent}};
     let knowledge=args[0]=="--knowledge-once";
@@ -185,6 +211,7 @@ fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
     let histories=native_discovery_state::watch_kind(&profile,&routes,refresh,once,&Curl(curl),|e|{
         match e{
             WatchEvent::Probe(event)=>{
+                cloud_ui_event(&event);
                 if knowledge{
                     if let native_discovery::Event::KnowledgeScore{endpoint,model,passed,total,missed,..}=&event{
                         use blackchpok_point_edit::native_migration_knowledge::{KnowledgeIdentity,KnowledgeScore,save_score};
@@ -753,12 +780,15 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 if self.repeated&&(!migration_storage_ready(self.profile,self.reserve,self.cancel)||!self.load.inference_turn(self.cancel)){return Err(ModelError::Cancelled);}
                 let mut slot=self.client.borrow_mut();
                 if slot.is_none(){
-                    let client=self.connect()?;
+                    println!("UI_LOCAL_STATE\tloading");
+                    let client=match self.connect(){Ok(c)=>c,Err(e)=>{println!("UI_LOCAL_STATE\tfailed\t{e:?}");return Err(e);}};
                     Self::report_connection(&client);
                     *slot=Some(client);
                 }
                 let c=slot.as_ref().unwrap();
+                println!("UI_LOCAL_STATE\tgenerating");
                 let result=op(c);
+                match &result{Ok(_)=>println!("UI_LOCAL_STATE\tresponse"),Err(e)=>println!("UI_LOCAL_STATE\tfailed\t{e:?}")}
                 if result.is_ok(){Self::report_metrics(c);}
                 if matches!(&result,Err(ModelError::Unavailable)){*slot=None;}
                 result
@@ -907,12 +937,15 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             key:env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,profile:&profile,reserve,load:&load};
         if !repeated||embedded{
             if embedded&&image.is_none(){return Err("Direct native launch requires the existing approved Guardian configuration; no queue started".into());}
-            let client=local.connect().map_err(|e|format!("Local model unavailable: {e:?}; no queue started"))?;
+            println!("UI_LOCAL_STATE\tloading");
+            let client=local.connect().map_err(|e|{println!("UI_LOCAL_STATE\tfailed\t{e:?}");format!("Local model unavailable: {e:?}; no queue started")})?;
             Local::report_connection(&client);
             if embedded{
+                println!("UI_LOCAL_STATE\tgenerating");
                 println!("NATIVE_PREFLIGHT\tgeneration=starting");
                 let answer=client.translate("def add(a: int, b: int) -> int:\n    return a + b\n",256,&cancel)
-                    .map_err(|e|format!("Direct native inference preflight failed: {e:?}; no queue started"))?;
+                    .map_err(|e|{println!("UI_LOCAL_STATE\tfailed\t{e:?}");format!("Direct native inference preflight failed: {e:?}; no queue started")})?;
+                println!("UI_LOCAL_STATE\tresponse");
                 println!("NATIVE_PREFLIGHT\tgeneration=completed\tprompt_tokens={}\toutput_tokens={}\taccepted=0",answer.prompt_tokens,answer.generated_tokens);
                 Local::report_metrics(&client);
             }
@@ -1248,6 +1281,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let saved=std::sync::atomic::AtomicUsize::new(0);
     let emit=|e|{
         if matches!(&e,WatchEvent::Probe(Event::PublicSaved{..})){saved.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
+        if let WatchEvent::Probe(event)=&e{cloud_ui_event(event);}
         println!("PUBLIC_MIGRATION\t{e:?}");
     };
     if continuous{

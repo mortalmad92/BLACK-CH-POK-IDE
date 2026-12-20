@@ -1,11 +1,12 @@
 //! Additive native workspace adapter. Existing supervisor owns all domain
 //! logic and receipts. No shell, Python IPC, arbitrary commands or code execution.
 use eframe::egui;
-use std::{collections::VecDeque,ffi::OsString,fs::{self,OpenOptions},io::{self,Read,Write},
+use std::{collections::{VecDeque,BTreeMap},ffi::OsString,fs::{self,OpenOptions},io::{self,Read,Write},
     path::{Path,PathBuf},process::{Command,Stdio},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},
     thread,time::{Duration,Instant}};
 const ROWS:usize=240;
 const LINE:usize=2048;
+const MODEL_ROWS:usize=4096; // UI only; not a scheduler or provider limit.
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidInput,s)}
 fn env(k:&str)->String{std::env::var(k).unwrap_or_default()}
 fn executable(s:&str)->io::Result<PathBuf>{
@@ -133,14 +134,125 @@ impl Config{
     }
 }
 struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>,local_key:Option<String>}
+
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+enum ModelState{#[default] Unknown,Loading,Generating,Response,Failed,Held,Verified,Draft,Point,Calibrated}
+impl ModelState{
+    fn label(self,uk:bool)->&'static str{
+        match (self,uk){
+            (Self::Unknown,false)=>"Unconfirmed",(Self::Unknown,true)=>"Не підтверджено",
+            (Self::Loading,false)=>"Loading",(Self::Loading,true)=>"Завантаження",
+            (Self::Generating,false)=>"Request / generation",(Self::Generating,true)=>"Запит / генерація",
+            (Self::Response,false)=>"Response received",(Self::Response,true)=>"Відповідь отримано",
+            (Self::Failed,false)=>"Last event: error",(Self::Failed,true)=>"Остання подія: помилка",
+            (Self::Held,false)=>"Held",(Self::Held,true)=>"Відкладено",
+            (Self::Verified,false)=>"Verified test reply",(Self::Verified,true)=>"Перевірена тестова відповідь",
+            (Self::Draft,false)=>"Draft saved",(Self::Draft,true)=>"Чернетку збережено",
+            (Self::Point,false)=>"Point draft saved",(Self::Point,true)=>"Точкову чернетку збережено",
+            (Self::Calibrated,false)=>"Calibration completed",(Self::Calibrated,true)=>"Калібрування завершено",
+        }
+    }
+    fn color(self,ui:&egui::Ui)->egui::Color32{
+        match self{
+            Self::Failed=>ui.visuals().error_fg_color,Self::Held=>ui.visuals().warn_fg_color,
+            Self::Response|Self::Verified|Self::Draft|Self::Point|Self::Calibrated=>egui::Color32::from_rgb(62,168,106),
+            Self::Loading|Self::Generating=>ui.visuals().hyperlink_color,
+            Self::Unknown=>ui.visuals().weak_text_color(),
+        }
+    }
+}
 #[derive(Default)]
-struct Snapshot{rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
+struct ModelRow{state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>}
+#[derive(Default)]
+struct LocalTelemetry{state:ModelState,context:Option<u32>,address:String,detail:String,
+    replies:u64,errors:u64,prompt:u64,output:u64,last_ms:Option<u64>,rate:Option<f64>,
+    cached:Option<u64>,prefill:Option<u64>,decode:Option<u64>,last:Option<Instant>}
+fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_map(|s|s.strip_prefix(key))}
+fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end_matches(')').parse::<f64>().ok()?;(n.is_finite()&&n>=0.).then_some(n)}
+
+#[derive(Default)]
+struct Snapshot{local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         let raw=String::from_utf8_lossy(bytes);
         let mut text=raw.trim_end_matches('\r').chars().map(|c|if c.is_control()&&c!='\t'{'�'}else{c}).collect::<String>();
         if !stderr&&!truncated{
+
+            if let Some(row)=text.strip_prefix("UI_LOCAL_STATE\t"){
+                let mut fields=row.splitn(2,'\t');
+                let state=match fields.next(){
+                    Some("loading")=>Some(ModelState::Loading),Some("generating")=>Some(ModelState::Generating),
+                    Some("response")=>Some(ModelState::Response),Some("failed")=>Some(ModelState::Failed),_=>None};
+                if let Some(state)=state{
+                    self.local.state=state;self.local.last=Some(Instant::now());
+                    self.local.detail=fields.next().unwrap_or("").to_owned();
+                    if state==ModelState::Failed{self.local.errors=self.local.errors.saturating_add(1);}
+                    if state==ModelState::Response{self.local.replies=self.local.replies.saturating_add(1);}
+                }
+            }
+            if let Some(row)=text.strip_prefix("LOCAL_RUNTIME\t"){
+                if let (Some(address),Some(context))=(field(row,"address="),field(row,"context=").and_then(|v|v.parse::<u32>().ok()).filter(|n|*n>0)){
+                    self.local.address=address.to_owned();self.local.context=Some(context);
+                }
+            }
+            if let Some(row)=text.strip_prefix("LOCAL_INFERENCE "){
+                if let (Some(p),Some(o),Some(ms))=(field(row,"prompt_tokens=").and_then(|n|n.parse::<u64>().ok()),
+                    field(row,"output_tokens=").and_then(|n|n.parse::<u64>().ok()),field(row,"completion_request_ms=").and_then(|n|n.parse::<u64>().ok())){
+                    self.local.prompt=self.local.prompt.saturating_add(p);self.local.output=self.local.output.saturating_add(o);
+                    self.local.last_ms=Some(ms);self.local.rate=field(row,"output_tokens_per_second=").and_then(finite_rate);
+                }
+            }
+            if let Some(row)=text.strip_prefix("LOCAL_BACKEND_TIMINGS "){
+                self.local.cached=field(row,"prompt_cached=").and_then(|n|n.parse().ok());
+                self.local.prefill=field(row,"prefill_ms=").and_then(|n|n.parse().ok());
+                self.local.decode=field(row,"decode_ms=").and_then(|n|n.parse().ok());
+            }
+            if text=="MIGRATION_PREFLIGHT\tguardian=verified"{self.guardian_verified=true;}
+            if text.starts_with("MIGRATION_COMPILER_DEFERRED\t")||text.starts_with("MIGRATION_COMPILER_RECONNECT\t"){self.guardian_verified=false;}
+            if text.starts_with("NATIVE_PREFLIGHT\tgeneration=completed\t")&&text.ends_with("\taccepted=0"){self.preflight_done=true;}
+            if let Some(row)=text.strip_prefix("UI_CLOUD_MODEL\t"){
+                let fields:Vec<_>=row.split('\t').collect();
+                if let [endpoint,model,kind,detail]=fields.as_slice(){
+                    let state=match *kind{"probe"=>Some(ModelState::Generating),"verified"=>Some(ModelState::Verified),
+                        "failed"=>Some(ModelState::Failed),"held"=>Some(ModelState::Held),"draft"=>Some(ModelState::Draft),
+                        "point"=>Some(ModelState::Point),"calibrated"=>Some(ModelState::Calibrated),_=>None};
+                    if let Some(state)=state.filter(|_|endpoint.starts_with("https://")&&!model.is_empty()&&endpoint.len()<=512&&model.len()<=512){
+                        let key=(endpoint.to_string(),model.to_string());
+                        if self.models.contains_key(&key)||self.models.len()<MODEL_ROWS{
+                            let m=self.models.entry(key).or_default();
+                            m.state=state;m.last=Some(Instant::now());m.detail.clear();
+                            match state{
+                                ModelState::Verified=>{m.replies=m.replies.saturating_add(1);m.latency_ms=detail.parse().ok();},
+                                ModelState::Failed=>{m.errors=m.errors.saturating_add(1);m.detail=detail.to_string();},
+                                ModelState::Draft|ModelState::Point=>m.drafts=m.drafts.saturating_add(1),
+                                _=>(),
+                            }
+                        }else{self.model_overflow=self.model_overflow.saturating_add(1);}
+                    }
+                }
+            }
+            if let Some(row)=text.strip_prefix("UI_CLOUD_CYCLE\t"){
+                if let Some((endpoint,fenced))=row.split_once('\t'){
+                    if matches!(fenced,"true"|"false"){
+                        for ((e,_),m) in self.models.iter_mut(){
+                            if e!=endpoint{continue;}
+                            if fenced=="true"||m.state==ModelState::Generating{m.state=ModelState::Held;m.last=Some(Instant::now());}
+                        }
+                    }
+                }
+            }
+            if let Some(row)=text.strip_prefix("PIPELINE\t"){
+                let mut parts=row.splitn(3,'\t');
+                if let (Some(phase),Some(pos),Some(path))=(parts.next(),parts.next(),parts.next()){
+                    if let Some((index,total))=pos.split_once('/').and_then(|(a,b)|Some((a.parse::<usize>().ok()?,b.parse::<usize>().ok()?))){
+                        if index>0&&index<=total&&!path.is_empty(){self.active_file=Some((phase.to_owned(),index,total,path.to_owned()));}
+                    }
+                }
+            }
+            if text.starts_with("PIPELINE_ROUND\t")&&text.ends_with("\taccepted=0"){
+                if let (Some(h),Some(f))=(field(&text,"held=").and_then(|n|n.parse().ok()),field(&text,"failed=").and_then(|n|n.parse().ok())){self.round_counts=Some((h,f));}
+            }
             if let Some(row)=text.strip_prefix("KNOWLEDGE_REFRESH\t"){
                 self.knowledge_fresh=row.split('\t').find_map(|s|s.strip_prefix("fresh=").and_then(|n|n.parse().ok()));
                 self.knowledge_available=row.split('\t').find_map(|s|s.strip_prefix("available=").and_then(|n|n.parse().ok()));
@@ -292,6 +404,76 @@ impl Snapshot{
         self.lines=self.lines.saturating_add(1);if self.rows.len()>=ROWS{self.rows.pop_front();}self.rows.push_back(text);
     }
 }
+
+fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,filter:&str){
+    let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+    if mode.inference(){
+        ui.group(|ui|{
+            ui.horizontal_wrapped(|ui|{
+                ui.strong(tr("Local model · priority","Локальна модель · пріоритет"));
+                let state=if running{s.local.state}else{ModelState::Unknown};
+                ui.colored_label(state.color(ui),state.label(uk));
+                if !running{ui.small(tr("Historical metrics","Історичні показники"));}
+                if let Some(last)=s.local.last{ui.small(format!("{} {} s",tr("Last event","Остання подія"),last.elapsed().as_secs()));}
+            });
+            ui.horizontal_wrapped(|ui|{
+                if !s.local.address.is_empty(){ui.label(&s.local.address);}
+                if let Some(n)=s.local.context{ui.label(format!("{}: {n}",tr("Context","Контекст")));}
+                ui.label(format!("{}: {}",tr("Responses","Відповіді"),s.local.replies));
+                ui.label(format!("{}: {}",tr("Errors","Помилки"),s.local.errors));
+                ui.label(format!("{}: {} / {}",tr("Measured input/output tokens","Виміряні вхідні/вихідні токени"),s.local.prompt,s.local.output));
+                if let Some(n)=s.local.last_ms{ui.label(format!("{}: {:.2} s",tr("Last request","Останній запит"),n as f64/1000.));}
+                if let Some(n)=s.local.rate{ui.label(format!("{n:.2} tok/s"));}
+                if let Some(n)=s.local.cached{ui.label(format!("{}: {n}",tr("Cached tokens","Кешовані токени")));}
+                if let Some(n)=s.local.prefill{ui.label(format!("Prefill: {n} ms"));}
+                if let Some(n)=s.local.decode{ui.label(format!("Decode: {n} ms"));}
+            });
+            if !s.local.detail.is_empty(){ui.small(&s.local.detail);}
+        });
+        ui.horizontal_wrapped(|ui|{
+            ui.label(if s.guardian_verified&&running{tr("Guardian preflight verified","Guardian: передперевірка пройдена")}else{tr("Guardian preflight unconfirmed","Guardian: передперевірка не підтверджена")});
+            if mode==Mode::EmbeddedContinuous{ui.label(if s.preflight_done{tr("Native generation preflight observed","Нативна тестова генерація підтверджена")}else{tr("Native generation preflight pending","Нативна тестова генерація очікує")});}
+        });
+        if let Some((phase,index,total,path))=&s.active_file{
+            ui.label(format!("{} {index}/{total} · {phase}",tr("Last file event","Остання подія файла")));
+            ui.monospace(path);
+        }
+        if let Some((held,failed))=s.round_counts{ui.label(format!("{}: {held} / {failed}",tr("Last round held / failed","Останній прохід: відкладено / помилки")));}
+    }
+    if mode.discovery(){
+        ui.strong(tr("Cloud models · last observed events","Хмарні моделі · останні підтверджені події"));
+        ui.small(tr("A verified probe is not a live connection or an accepted translation. Cloud token usage is not reported by this protocol.","Тестова відповідь не є постійним підключенням чи прийнятим перекладом. Протокол не повідомляє витрати хмарних токенів."));
+        ui.label(format!("{}: {}",tr("Observed model identities","Моделі з подіями"),s.models.len()));
+        if s.model_overflow>0{ui.small(format!("{}: {}",tr("UI row overflow events (not a worker limit)","Події переповнення таблиці (не ліміт агентів)"),s.model_overflow));}
+        let query=filter.to_lowercase();
+        egui::ScrollArea::vertical().id_salt("cloud-model-rows").max_height(290.).show(ui,|ui|{
+            for ((endpoint,model),m) in &s.models{
+                if !query.is_empty()&&!endpoint.to_lowercase().contains(&query)&&!model.to_lowercase().contains(&query){continue;}
+                ui.group(|ui|{
+                    ui.horizontal_wrapped(|ui|{
+                        ui.strong(model);let state=if running{m.state}else{ModelState::Unknown};
+                        ui.colored_label(state.color(ui),state.label(uk));
+                        if let Some(last)=m.last{ui.small(format!("{} s",last.elapsed().as_secs()));}
+                        if ui.small_button(tr("Copy API","Копіювати API")).clicked(){ui.ctx().copy_text(endpoint.clone());}
+                    });
+                    ui.small(endpoint);
+                    ui.horizontal_wrapped(|ui|{
+                        ui.label(format!("{}: {}",tr("Verified probes","Перевірені запити"),m.replies));
+                        ui.label(format!("{}: {}",tr("Drafts","Чернетки"),m.drafts));
+                        ui.label(format!("{}: {}",tr("Errors","Помилки"),m.errors));
+                        if let Some(ms)=m.latency_ms{ui.label(format!("{}: {ms} ms",tr("Probe latency","Час тестового запиту")));}
+                    });
+                    if !m.detail.is_empty(){ui.small(&m.detail);}
+                });
+            }
+        });
+        if ui.button(tr("Copy model inventory","Копіювати список моделей")).clicked(){
+            let rows=s.models.iter().map(|((e,m),r)|format!("{e}\t{m}\t{:?}\t{}\t{}\t{}",r.state,r.replies,r.drafts,r.errors)).collect::<Vec<_>>().join("\n");
+            ui.ctx().copy_text(rows);
+        }
+    }
+}
+
 fn lock(s:&Mutex<Snapshot>)->std::sync::MutexGuard<'_,Snapshot>{s.lock().unwrap_or_else(|e|e.into_inner())}
 fn drain(mut input:impl Read,state:&Mutex<Snapshot>,stderr:bool,ctx:&egui::Context){
     let mut buf=[0;4096];let mut row=Vec::new();let mut truncated=false;
@@ -352,9 +534,9 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
     })?;
     Ok(Job{mode,started,state,stop,can_stop,worker})
 }
-pub struct Panel{pub open:bool,config:Config,local:Option<Job>,discovery:Option<Job>,message:String}
+pub struct Panel{pub open:bool,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool}
 impl Panel{
-    pub fn new(root:&Path)->Self{Self{open:false,config:Config::new(root),local:None,discovery:None,message:String::new()}}
+    pub fn new(root:&Path)->Self{Self{open:false,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true}}
     fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
     fn can_start(&self,mode:Mode)->bool{
         let trial_running=self.local.as_ref().is_some_and(|j|j.mode==Mode::LiveTest&&j.running());
@@ -392,7 +574,7 @@ impl Panel{
         let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
         let mut open=self.open;let running=self.running();let mut start=None;
         egui::Window::new(tr("BlackChpok Rust Migration · Supervisor","BlackChpok · Міграція на Rust")).id(egui::Id::new("native-migration"))
-            .open(&mut open).default_width(820.).resizable(true).show(ctx,|ui|{
+            .open(&mut open).default_width(820.).default_height(760.).resizable(true).vscroll(true).show(ctx,|ui|{
             ui.label(tr("Local generation and synthetic Discovery run independently. Drafts are not accepted migration.",
                 "Локальна генерація та тестовий Discovery працюють незалежно. Чернетки не є прийнятою міграцією."));
             egui::CollapsingHeader::new(tr("Configuration","Конфігурація")).default_open(!running).show(ui,|ui|{
@@ -426,11 +608,17 @@ impl Panel{
                 }
             });
             ui.horizontal_wrapped(|ui|{
+                if ui.add_enabled(allow_start&&self.config.approved&&self.can_start(Mode::EmbeddedContinuous)&&!model_loaded,egui::Button::new(tr("Start direct native 24/7","Запустити нативне перенесення 24/7"))).clicked(){start=Some(Mode::EmbeddedContinuous);}
+                if ui.add_enabled(running,egui::Button::new(tr("Stop both lanes","Зупинити обидва напрями"))).clicked(){for j in [&self.local,&self.discovery].into_iter().flatten(){if j.running()&&j.can_stop{j.stop.store(true,Ordering::Release);}}}
+            });
+            egui::CollapsingHeader::new(tr("Additional operations","Додаткові операції")).show(ui,|ui|{ui.horizontal_wrapped(|ui|{
                 for mode in [Mode::Inventory,Mode::ModulePlan,Mode::Pipeline,Mode::EmbeddedContinuous,Mode::Continuous,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge,Mode::Public,Mode::PublicWatch,Mode::PublicCompile,Mode::PublicRepair,Mode::LiveTest]{
                     if ui.add_enabled(allow_start&&self.config.approved&&self.can_start(mode)&&(mode!=Mode::EmbeddedContinuous||!model_loaded),egui::Button::new(mode.title(uk))).clicked(){start=Some(mode);}
                 }
-            });
+            });});
             ui.small(tr("Direct native mode is experimental and needs the matching approved ABI adapter. No server or automatic fallback.","Прямий нативний режим експериментальний і потребує відповідного схваленого ABI-адаптера. Без сервера й автоматичного відкату на HTTP."));
+            ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));ui.text_edit_singleline(&mut self.model_filter);});
+            ui.checkbox(&mut self.follow_log,tr("Follow activity log","Стежити за журналом"));
             for job in [&self.local,&self.discovery].into_iter().flatten(){
                 ui.separator();let s=lock(&job.state);let running=job.running();
                 ui.horizontal_wrapped(|ui|{
@@ -438,6 +626,7 @@ impl Panel{
                     ui.label(format!("{}: {} s",tr("Elapsed","Час"),s.elapsed.unwrap_or_else(||job.started.elapsed()).as_secs()));
                     if ui.add_enabled(running&&job.can_stop&&!job.stop.load(Ordering::Acquire),egui::Button::new(tr("Request stop","Зупинити"))).clicked(){job.stop.store(true,Ordering::Release);}
                 });
+                draw_telemetry(ui,&s,job.mode,running,uk,&self.model_filter);
                 ui.horizontal_wrapped(|ui|{
                     if let Some(n)=s.inventory{ui.label(format!("{}: {n}",tr("Files","Файли")));}
                     if let Some((exact,stale,unknown,fallback))=s.schedule{
@@ -519,8 +708,8 @@ impl Panel{
                     if ui.button(tr("Copy handoff path","Копіювати шлях пакета")).clicked(){ui.ctx().copy_text(path.clone());}
                 }
                 if let Some(outcome)=&s.outcome{ui.label(outcome);}
-                ui.small(format!("{}: {}/{}",tr("Log tail","Хвіст журналу"),s.rows.len(),s.lines));
-                egui::ScrollArea::vertical().id_salt(job.mode.flag()).max_height(180.).stick_to_bottom(true).show(ui,|ui|{
+                ui.horizontal_wrapped(|ui|{ui.small(format!("{}: {}/{}",tr("Log tail","Хвіст журналу"),s.rows.len(),s.lines));if ui.small_button(tr("Copy activity for debug","Копіювати журнал для діагностики")).clicked(){ui.ctx().copy_text(s.rows.iter().cloned().collect::<Vec<_>>().join("\n"));}});
+                egui::ScrollArea::vertical().id_salt(job.mode.flag()).max_height(240.).stick_to_bottom(self.follow_log).show(ui,|ui|{
                     for row in &s.rows{ui.add(egui::Label::new(egui::RichText::new(row).monospace()).wrap());}
                 });
             }
@@ -534,6 +723,52 @@ impl Panel{
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn role_telemetry_replay_separates_local_cloud_and_provider_fences(){
+        let mut local=Snapshot::default();
+        let mut cloud=Snapshot::default();
+        local.line(b"UI_LOCAL_STATE\tloading",false,false);
+        local.line(b"LOCAL_RUNTIME\taddress=native://blackchpok\tcontext=16384",false,false);
+        local.line(b"UI_LOCAL_STATE\tgenerating",false,false);
+        cloud.line(b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tprobe\t",false,false);
+        cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tverified\t42",false,false);
+        cloud.line(b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tfailed\tQuota",false,false);
+        cloud.line(b"UI_CLOUD_CYCLE\thttps://a.example/v1\ttrue",false,false);
+        assert_eq!(local.local.state,ModelState::Generating);
+        assert_eq!(local.local.context,Some(16384));
+        local.line(b"UI_LOCAL_STATE\tresponse",false,false);
+        local.line(b"LOCAL_INFERENCE prompt_tokens=100 output_tokens=20 completion_request_ms=500 output_tokens_per_second=Some(40.0)",false,false);
+        assert_eq!((local.local.replies,local.local.prompt,local.local.output),(1,100,20));
+        assert_eq!(local.local.rate,Some(40.));
+        let key=("https://a.example/v1".to_owned(),"m".to_owned());
+        assert_eq!(cloud.models[&key].state,ModelState::Held);assert_eq!(cloud.models[&key].errors,1);
+        let key=("https://b.example/v1".to_owned(),"m".to_owned());
+        assert_eq!(cloud.models[&key].state,ModelState::Verified);assert_eq!(cloud.models[&key].latency_ms,Some(42));
+        cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tdraft\t",false,false);
+        assert_eq!(cloud.models[&key].drafts,1);
+        cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tfailed\tbad",true,false);
+        cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tfailed\tbad",false,true);
+        assert_eq!(cloud.models[&key].errors,0);
+        local.line(b"PIPELINE\tRepairing\t2/7\tb.py",false,false);
+        assert_eq!(local.active_file.as_ref().unwrap().3,"b.py");
+        local.line(b"PIPELINE_ROUND\tattempt=1\tmetadata_ready=2\theld=1\tfailed=4\taccepted=0",false,false);
+        assert_eq!(local.round_counts,Some((1,4)));
+        local.line(b"MIGRATION_PREFLIGHT\tguardian=verified",false,false);
+        assert!(local.guardian_verified);
+        local.line(b"MIGRATION_COMPILER_DEFERRED\tPreflight",false,false);
+        assert!(!local.guardian_verified);
+        assert!(finite_rate("NaN").is_none());
+        assert!(local.models.is_empty());assert_eq!(cloud.local.replies,0);
+        let ctx=egui::Context::default();
+        let _=ctx.run(egui::RawInput::default(),|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                draw_telemetry(ui,&local,Mode::EmbeddedContinuous,true,true,"");
+                draw_telemetry(ui,&cloud,Mode::PublicWatch,false,false,"b.example");
+            });
+        });
+    }
+
     #[test]
     fn fixed_modes_bounded_log(){
         assert!(revision(&"a".repeat(40)));assert!(!revision("HEAD"));
