@@ -48,14 +48,42 @@ mod tests{
     use super::*;
     #[test]
     fn contract_is_pinned_and_never_replaces_candidate(){
-        let s=include_str!("../blackchpok_ide/context_policy.py");
+        // Test fixture may be checked out as CRLF on Windows. Runtime
+        // admission still uses exact git cat-file bytes, never normalization.
+        let s=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
         assert_eq!(crate::native_public_migration::git_blob(s.as_bytes()),BLOB);
-        assert!(!hint(s).is_empty());assert!(hint("def other(): pass").is_empty());
+        assert!(!hint(&s).is_empty());assert!(hint("def other(): pass").is_empty());
         let code="pub const fn migration_retention(_:u32,_:u32,_:i32,_:u32)->u32{0}";
         let full=probe_source(PATH,BLOB,code).unwrap();
         assert!(full.starts_with(code));assert!(full.contains("migration_retention(mode,intent,steps[i],flags)"));
         assert!(probe_source(PATH,"changed",code).is_none());
         assert!(probe_source("other.py",BLOB,code).is_none());
         assert_eq!(CASES,768);
+    }
+    #[test]
+    fn reviewed_const_reference_passes_and_wrong_reference_fails_compiler(){
+        // Only checked-in, trusted fixtures go to the host compiler in this
+        // test. Model-generated code goes exclusively to Guardian.
+        use std::{fs,process::Command};
+        let dir=std::env::temp_dir().join(format!("chpok-contract-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _guard=Cleanup(dir.clone());
+        let good="pub const fn migration_retention(mode:u32,intent:u32,steps:i32,flags:u32)->u32 {
+            match mode {1=>1,2=>3,_ if steps<0 || steps>=6 || flags&3!=0=>3,
+            _ if flags&4!=0 || flags&8==0 || intent==2=>2,_=>1}
+        }";
+        let bad="pub const fn migration_retention(_:u32,_:u32,_:i32,_:u32)->u32 {1}";
+        for (name,code,expected) in [("good",good,true),("bad",bad,false)]{
+            let source=dir.join(format!("{name}.rs"));
+            fs::write(&source,probe_source(PATH,BLOB,code).unwrap()).unwrap();
+            let rustc=std::env::var_os("RUSTC").unwrap_or_else(||"rustc".into());
+            let output=Command::new(rustc).args(["--edition=2021","--crate-type=lib","--emit=metadata","-F","unsafe_code","-o"])
+                .arg(dir.join(format!("{name}.rmeta"))).arg(source).output().unwrap();
+            assert_eq!(output.status.success(),expected,"{}",String::from_utf8_lossy(&output.stderr));
+            if !expected{assert!(String::from_utf8_lossy(&output.stderr).contains("E0080"));}
+        }
     }
 }
