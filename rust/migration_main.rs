@@ -670,7 +670,7 @@ fn migration_snapshot(store:&blackchpok_point_edit::native_migration_drafts::Sto
 fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts::Store,
     compiler:&mut impl blackchpok_point_edit::native_migration_pipeline::Compiler,stop:&impl Fn()->bool,
     repair:Option<(&dyn blackchpok_point_edit::native_migration_pipeline::Model,u64)>,
-    read:&impl Fn(&blackchpok_point_edit::native_migration::Source)->Result<String,std::io::Error>)->Result<(),String>{
+    read:&impl Fn(&blackchpok_point_edit::native_migration::Source)->Result<String,std::io::Error>)->Result<[usize;4],String>{
     use blackchpok_point_edit::native_migration_drafts::Screen;
     use blackchpok_point_edit::native_migration_contract as contract;
     let mut counts=[0usize;4];
@@ -694,7 +694,7 @@ fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts
         }
     }
     println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);
-    Ok(())
+    Ok(counts)
 }
 fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
@@ -865,18 +865,19 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     #[cfg(not(windows))]
     if repeated{println!("MIGRATION_POWER\tidle_sleep_inhibited=unknown");}
     let snapshot_slots=std::sync::Mutex::new(std::collections::BTreeSet::<usize>::new());
+    let snapshot_contract=std::sync::Mutex::new(None::<[usize;4]>);
     let result=std::thread::scope(|scope|->Result<pipeline::Report,String>{
         let _done=Done(&done);
         if let (true,Some(image))=(repeated,image.as_ref()){
             let store=&store;let done=&done;let cancel=&cancel;
-            let profile=&profile;let slots=&snapshot_slots;
+            let profile=&profile;let slots=&snapshot_slots;let contract=&snapshot_contract;
             scope.spawn(move||{
                 use std::time::Instant;
                 let mut last_count=None;let mut last_export=None;
                 let extra=(store.sources().len() as u64).saturating_mul(4*1024*1024+65536)
                     .saturating_add(64*1024*1024);
                 while !done.load(Ordering::Acquire)&&!cancel.load(Ordering::Acquire){
-                    let n=slots.lock().unwrap_or_else(|e|e.into_inner()).len();
+                    let n=(slots.lock().unwrap_or_else(|e|e.into_inner()).len(),*contract.lock().unwrap_or_else(|e|e.into_inner()));
                     if last_count!=Some(n)&&last_export.is_none_or(|t:Instant|t.elapsed()>=Duration::from_secs(300)){
                         if blackchpok_point_edit::native_resources::storage_below_reserve(
                             blackchpok_point_edit::native_resources::profile_storage(profile),reserve.saturating_add(extra))!=Some(true){
@@ -996,7 +997,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                     .map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))?;
                 println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",report.metadata_ready,report.held,report.failed);
                 if !report.stopped&&!stop(){
-                    screen_local_candidates(&store,compiler,&stop,Some((&local,next)),&read)?;
+                    let contract=screen_local_candidates(&store,compiler,&stop,Some((&local,next)),&read)?;
+                    *snapshot_contract.lock().unwrap_or_else(|e|e.into_inner())=Some(contract);
                     if let Some(work)=&cloud_work{
                         match work.compile_saved_round(compiler,&local,next,&stop,|path,state|println!("PUBLIC_WHOLE\t{path}\t{state:?}\taccepted=0")){
                             Ok(s)=>println!("PUBLIC_WHOLE_SUMMARY\tcompiled={}\tfailed={}\theld={}\trepaired={}\taccepted=0",s.compiled,s.failed,s.held,s.repaired),

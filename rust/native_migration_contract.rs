@@ -183,12 +183,26 @@ mod tests{
                 Ok(Completion{text,prompt_tokens:20,generated_tokens:10,output_budget:32})
             }
         }
-        struct Guardian{image:String,calls:usize}
+        // Only these four checked-in fixture byte strings may reach the host
+        // rustc. The real Guardian is not used or impersonated as evidence.
+        struct Guardian{image:String,calls:usize,folder:std::path::PathBuf}
         impl Compiler for Guardian{
             fn image(&self)->&str{&self.image}
             fn check(&mut self,code:&str)->Result<Receipt,Error>{
                 self.calls+=1;
-                let state=if code.ends_with(CHECK)&&code.starts_with(BAD){State::Failed}else{State::Compiled};
+                let bad_probe=probe_source(PATH,BLOB,BAD).unwrap();
+                let good_probe=probe_source(PATH,BLOB,GOOD).unwrap();
+                assert!([BAD,GOOD,bad_probe.as_str(),good_probe.as_str()].contains(&code),"only checked-in fixture text may be compiled");
+                let source=self.folder.join(format!("fixture_{}.rs",self.calls));
+                fs::write(&source,code).unwrap();
+                let rustc=std::env::var_os("RUSTC").unwrap_or_else(||"rustc".into());
+                let result=std::process::Command::new(rustc).args(["--edition=2021","--crate-type=lib","--emit=metadata","-F","unsafe_code","-o"])
+                    .arg(self.folder.join(format!("fixture_{}.rmeta",self.calls))).arg(&source).output().unwrap();
+                let state=if result.status.success(){State::Compiled}else{
+                    assert!(String::from_utf8_lossy(&result.stderr).contains("E0080"));
+                    State::Failed
+                };
+                assert_eq!(state,if code==bad_probe{State::Failed}else{State::Compiled});
                 Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state,
                     codes:if state==State::Failed{vec!["E0080".into()]}else{vec![]},locations:vec![],suggestions:vec![]})
             }
@@ -202,7 +216,7 @@ mod tests{
         let image=format!("sha256:{}","b".repeat(64));
         for lane in ["local","cloud"]{
             let folder=root.join(lane);fs::create_dir(&folder).unwrap();
-            let mut guardian=Guardian{image:image.clone(),calls:0};
+            let mut guardian=Guardian{image:image.clone(),calls:0,folder:folder.clone()};
             let bad=Local{calls:Cell::new(0),tamper:true};
             let good=Local{calls:Cell::new(0),tamper:false};
             assert_eq!(screen_round(&folder,PATH,BLOB,&source,BAD,&mut guardian,None,&||false).unwrap(),Screen::Failed);

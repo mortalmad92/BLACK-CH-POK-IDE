@@ -39,6 +39,18 @@ function Resume-NativeMarkers([string]$folder,[bool]$resume){
     }
     foreach($p in $markers){Remove-Item -LiteralPath $p;Write-Host "Cleared reviewed native UI stop marker: $p"}
 }
+function Default-ReviewedRoutes([string]$folder){
+    $existing=Join-Path $folder 'approved-routes.tsv'
+    if(Test-Path -LiteralPath $existing -PathType Leaf){return (PlainFile $existing)}
+    # UI creates immutable versioned manifests. Offer the newest as a
+    # configuration suggestion, never an automatic approval or API call.
+    $latest=Get-ChildItem -LiteralPath $folder -File -Filter 'approved-routes-*.tsv' |
+        Where-Object {$_.Name -cmatch '^approved-routes-[0-9]+-[0-9]+\.tsv$' -and !($_.Attributes -band [IO.FileAttributes]::ReparsePoint)} |
+        Sort-Object -Property @{Expression='LastWriteTimeUtc';Descending=$true},@{Expression='Name';Descending=$true} |
+        Select-Object -First 1
+    if($latest){return (PlainFile $latest.FullName)}
+    return ''
+}
 function Select-Backend([string]$choice,[string]$driverReport,[bool]$nvidiaPresent){
     if($choice -eq 'Cpu'){return 'cpu'}
     if($driverReport -match '^CUDA_DRIVER_OK version=(\d+) devices=([1-9]\d*)\s*$'){
@@ -101,6 +113,10 @@ if($SelfTest){
         [IO.File]::WriteAllText($cloud,("Operator requested stop."+[char]10))
         Resume-NativeMarkers $legacy $true
         if((Test-Path -LiteralPath $stop) -or (Test-Path -LiteralPath $cloud)){throw 'Native marker resume regression'}
+        $route=Join-Path $legacy 'approved-routes-1-10.tsv'
+        [IO.File]::WriteAllText($route,'test')
+        [IO.File]::WriteAllText((Join-Path $legacy 'approved-routes-unreviewed.tsv'),'ignore')
+        if((Default-ReviewedRoutes $legacy) -cne (PlainFile $route)){throw 'Reviewed route restore regression'}
     }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Recurse -Force}}
     Write-Host 'NATIVE_BOOTSTRAP_SELFTEST_OK (synthetic backend and core hash fixtures)'
     return
@@ -158,8 +174,8 @@ try{
         elseif(!$env:BLACKCHPOK_MIGRATION_ROUTES){
             # Only the conventional operator-created manifest; no automatic
             # admission from Python discovery caches or third-party docs.
-            $existing=Join-Path $profile 'approved-routes.tsv'
-            if(Test-Path -LiteralPath $existing -PathType Leaf){$env:BLACKCHPOK_MIGRATION_ROUTES=PlainFile $existing}
+            $existing=Default-ReviewedRoutes $profile
+            if($existing){$env:BLACKCHPOK_MIGRATION_ROUTES=$existing}
         }
         if($CurlPath){$env:BLACKCHPOK_MIGRATION_CURL=PlainFile (Resolve-Path -LiteralPath $CurlPath).Path}
         elseif(!$env:BLACKCHPOK_MIGRATION_CURL){

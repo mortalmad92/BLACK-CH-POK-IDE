@@ -238,6 +238,8 @@ impl Snapshot{
                     let key=(endpoint.to_string(),model.to_string());
                     if let (Some(m),Ok(ms))=(self.models.get_mut(&key),ms.parse::<u64>()){
                         m.requests=m.requests.saturating_add(1);m.request_ms=Some(ms);
+                        if m.state==ModelState::Generating{m.state=ModelState::Unknown;}
+                        m.last=Some(Instant::now());
                         if let (Ok(p),Ok(o))=(input.parse::<u64>(),output.parse::<u64>()){
                             m.usage_samples=m.usage_samples.saturating_add(1);m.prompt=m.prompt.saturating_add(p);m.output=m.output.saturating_add(o);
                         }
@@ -686,7 +688,7 @@ impl Panel{
                     });
                     changed|=ui.checkbox(&mut self.config.online_knowledge,tr("Refresh public Rust knowledge online","Оновлювати публічні знання Rust з інтернету")).changed();
                     changed|=ui.checkbox(&mut self.config.cloud_with_continuous,tr("Start approved public cloud lane with 24/7 migration","Запускати дозволені публічні хмарні ШІ разом із 24/7")).changed();
-                    if changed{self.config.approved=false;}
+                    if changed{self.config.approved=false;self.route_reviewed=false;}
                     ui.checkbox(&mut self.config.approved,tr("Trust this binary and settings","Довіряю збірці та налаштуванням"));
                 });
                 if self.config.session.is_some(){
