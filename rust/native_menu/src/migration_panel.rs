@@ -26,10 +26,10 @@ fn positive<T:std::str::FromStr+PartialOrd+Default>(s:&str)->io::Result<T>{
     s.parse::<T>().ok().filter(|n|*n>T::default()).ok_or_else(||invalid("Positive numeric value required"))
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Mode{Inventory,Local,Compile,Repair,Pipeline,Continuous,Probe,Watch,Knowledge,Public,PublicCompile}
+enum Mode{Inventory,Local,Compile,Repair,Pipeline,Continuous,Probe,Watch,Knowledge,Public,PublicCompile,PublicRepair}
 impl Mode{
     fn flag(self)->&'static str{match self{Self::Inventory=>"--inventory",Self::Local=>"--local-pass",
-        Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Pipeline=>"--pipeline-pass",Self::Continuous=>"--pipeline-watch",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool",Self::Knowledge=>"--knowledge-once",Self::Public=>"--public-pass",Self::PublicCompile=>"--public-compile"}}
+        Self::Compile=>"--compile-pass",Self::Repair=>"--repair-pass",Self::Pipeline=>"--pipeline-pass",Self::Continuous=>"--pipeline-watch",Self::Probe=>"--watch-once",Self::Watch=>"--watch-pool",Self::Knowledge=>"--knowledge-once",Self::Public=>"--public-pass",Self::PublicCompile=>"--public-compile",Self::PublicRepair=>"--public-local-repair"}}
     fn discovery(self)->bool{matches!(self,Self::Probe|Self::Watch|Self::Knowledge|Self::Public)}
     fn marker(self)->Option<&'static str>{if self.discovery(){Some("STOP-DISCOVERY")}else if self==Self::Inventory{None}else{Some("STOP-MIGRATION")}}
     fn title(self,uk:bool)->&'static str{match (self,uk){
@@ -44,6 +44,7 @@ impl Mode{
         (Self::Knowledge,false)=>"Knowledge exercise",(Self::Knowledge,true)=>"Перевірка знань ШІ",
         (Self::Public,false)=>"Translate public code",(Self::Public,true)=>"Хмарна генерація публічного коду",
         (Self::PublicCompile,false)=>"Compile cloud drafts",(Self::PublicCompile,true)=>"Компіляція хмарних чернеток",
+        (Self::PublicRepair,false)=>"Repair cloud drafts locally",(Self::PublicRepair,true)=>"Локальний ремонт хмарних чернеток",
     }}
 }
 fn binary_name()->&'static str{if cfg!(windows){"blackchpok-migration.exe"}else{"blackchpok-migration"}}
@@ -83,7 +84,7 @@ impl Config{
             if !revision(&self.revision){return Err(invalid("Full pinned Git SHA required"));}
             args.extend([root.clone().into_os_string(),self.revision.clone().into()]);
             if let Some(p)=&marker{args.push(p.parent().unwrap().as_os_str().to_owned());}
-            if matches!(mode,Mode::Local|Mode::Repair|Mode::Pipeline|Mode::Continuous){
+            if matches!(mode,Mode::Local|Mode::Repair|Mode::Pipeline|Mode::Continuous|Mode::PublicRepair){
                 let port=positive::<u16>(&self.port)?;let tokens=positive::<u32>(&self.tokens)?;
                 if self.model.trim().is_empty()||self.model.len()>4096||self.model.chars().any(char::is_control){return Err(invalid("Exact model ID required"));}
                 args.extend([port.to_string().into(),self.model.clone().into(),tokens.to_string().into()]);
@@ -225,7 +226,7 @@ impl Panel{
                 ui.small(tr("Existing model and Guardian environment is inherited. No keys entered here.","Використовується наявне середовище моделі та Guardian. Ключі тут не вводяться."));
             });
             ui.horizontal_wrapped(|ui|{
-                for mode in [Mode::Inventory,Mode::Pipeline,Mode::Continuous,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge,Mode::Public,Mode::PublicCompile]{
+                for mode in [Mode::Inventory,Mode::Pipeline,Mode::Continuous,Mode::Local,Mode::Compile,Mode::Repair,Mode::Probe,Mode::Watch,Mode::Knowledge,Mode::Public,Mode::PublicCompile,Mode::PublicRepair]{
                     if ui.add_enabled(allow_start&&self.config.approved&&!self.lane_running(mode),egui::Button::new(mode.title(uk))).clicked(){start=Some(mode);}
                 }
             });
@@ -276,7 +277,7 @@ mod tests{
     fn fixed_modes_bounded_log(){
         assert!(revision(&"a".repeat(40)));assert!(!revision("HEAD"));
         assert!(positive::<u16>("65536").is_err());
-        assert_eq!(Mode::Repair.flag(),"--repair-pass");assert_eq!(Mode::Pipeline.flag(),"--pipeline-pass");assert_eq!(Mode::Continuous.flag(),"--pipeline-watch");assert_eq!(Mode::Watch.marker(),Some("STOP-DISCOVERY"));assert_eq!(Mode::Public.flag(),"--public-pass");assert_eq!(Mode::PublicCompile.flag(),"--public-compile");
+        assert_eq!(Mode::Repair.flag(),"--repair-pass");assert_eq!(Mode::Pipeline.flag(),"--pipeline-pass");assert_eq!(Mode::Continuous.flag(),"--pipeline-watch");assert_eq!(Mode::Watch.marker(),Some("STOP-DISCOVERY"));assert_eq!(Mode::Public.flag(),"--public-pass");assert_eq!(Mode::PublicCompile.flag(),"--public-compile");assert_eq!(Mode::PublicRepair.flag(),"--public-local-repair");assert!(!Mode::PublicRepair.discovery());
         let ctx=egui::Context::default();let s=Mutex::new(Snapshot::default());
         let raw=format!("Eligible Python source files: 369\nLOCAL_DRAFT\t1\ta.py\t10\t20\nDISCOVERY\tVerified {{ model: \"m\" }}\n{}\n","x".repeat(10000));
         drain(raw.as_bytes(),&s,false,&ctx);

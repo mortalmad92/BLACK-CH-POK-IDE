@@ -171,6 +171,15 @@ impl Work{
     /// paths. Every receipt stays distinct from local drafts. The caller
     /// supplies the existing approved, isolated metadata compiler.
     pub fn compile_saved(&self,compiler:&mut impl crate::native_migration_pipeline::Compiler,
+        stop:impl Fn()->bool,emit:impl FnMut(&str,crate::native_migration_compiler::State))
+        ->io::Result<CompileSummary>{
+        self.compile_and_repair(compiler,None,stop,emit)
+    }
+    /// Local-only repair of a verified cloud alternative. No new provider
+    /// request, disclosure, overwrite or execution. Completed alternatives
+    /// are immutable and separate from the original cloud receipt.
+    pub fn compile_and_repair(&self,compiler:&mut impl crate::native_migration_pipeline::Compiler,
+        repair:Option<&dyn crate::native_migration_pipeline::Model>,
         stop:impl Fn()->bool,mut emit:impl FnMut(&str,crate::native_migration_compiler::State))
         ->io::Result<CompileSummary>{
         use crate::native_migration_compiler::{Receipt,State,Error};
@@ -214,14 +223,91 @@ impl Work{
                     Err(e)=>return Err(io::Error::other(format!("Public compiler stopped: {e:?}"))),
                 }
             };
-            match r.state{State::Compiled=>out.compiled+=1,State::Failed=>out.failed+=1,State::Blocked=>out.held+=1}
-            emit(&f.path,r.state);
+            let state=if r.state==State::Failed{
+                if let Some(model)=repair{
+                    match self.repair_local(base,f,source,&r,compiler,model,&stop){
+                        Ok((state,repaired))=>{if repaired{out.repaired+=1;}state},
+                        Err(e) if e.kind()==io::ErrorKind::InvalidData=>State::Blocked,
+                        Err(e)=>return Err(e),
+                    }
+                }else{r.state}
+            }else{r.state};
+            match state{State::Compiled=>out.compiled+=1,State::Failed=>out.failed+=1,State::Blocked=>out.held+=1}
+            emit(&f.path,state);
         }
         Ok(out)
     }
+    fn repair_local(&self,base:&str,f:&Fragment,original:&str,original_receipt:&crate::native_migration_compiler::Receipt,
+        compiler:&mut impl crate::native_migration_pipeline::Compiler,model:&dyn crate::native_migration_pipeline::Model,
+        stop:&impl Fn()->bool)->io::Result<(crate::native_migration_compiler::State,bool)>{
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        use crate::native_local_model::Error as ModelError;
+        let image=compiler.image().to_owned();
+        let mut draft=original.to_owned();let mut previous=original_receipt.clone();
+        let mut seen=std::collections::BTreeSet::from([previous.sha256.clone()]);
+        let mut attempt=1u64;
+        loop{
+            if stop(){return Ok((State::Blocked,false));}
+            // Bind every step to the previous independently compiled bytes,
+            // exact source/route identity and immutable compiler image.
+            let identity=format!("BC-PUBLIC-LOCAL-REPAIR-1\n{base}\n{}\n{}\n{image}\n{attempt}\n{}\n",
+                f.blob,f.digest,previous.sha256);
+            let key=sha256(identity.as_bytes());
+            let generated=self.root.join(format!("{key}.local-repair"));
+            let checked=self.root.join(format!("{key}.local-checked"));
+            let code=if plain_file(&generated)?{
+                let bytes=read(&generated,65536+8192)?;
+                let record=std::str::from_utf8(&bytes).map_err(|_|invalid())?;
+                let (header,text)=record.strip_prefix(&identity).and_then(|s|s.split_once('\n')).ok_or_else(invalid)?;
+                let expected=format!("{}\t{}",text.len(),sha256(text.as_bytes()));
+                if header!=expected||text.trim().is_empty()||text.contains('\0')||text.len()>65536{return Err(invalid());}
+                text.to_owned()
+            }else{
+                // Local inference has no external side effect. A torn file
+                // remains fenced; no retry of any uncertain cloud request.
+                if plain_file(&checked)?{return Err(invalid());}
+                let c=match model.repair(&f.text,&draft,&previous){
+                    Ok(c)=>c,
+                    Err(ModelError::Unavailable|ModelError::WrongModel|ModelError::InvalidConfig|ModelError::Cancelled)=>
+                        return Err(io::Error::other("Local repair stopped; previous evidence retained")),
+                    Err(_)=>return Ok((State::Blocked,false)),
+                };
+                if c.text.trim().is_empty()||c.text.contains('\0')||c.text.len()>65536||
+                    c.prompt_tokens==0||c.generated_tokens==0||c.generated_tokens>c.output_budget{return Ok((State::Blocked,false));}
+                let raw=format!("{identity}{}\t{}\n{}",c.text.len(),sha256(c.text.as_bytes()),c.text);
+                write_new(&generated,raw.as_bytes())?;
+                if read(&generated,65536+8192)?!=raw.as_bytes(){return Err(invalid());}
+                c.text
+            };
+            let digest=sha256(code.as_bytes());
+            if !seen.insert(digest){return Ok((State::Blocked,false));}
+            if stop(){return Ok((State::Blocked,false));}
+            let receipt=if plain_file(&checked)?{
+                Receipt::decode(&read(&checked,65536)?,&code,&image).map_err(|_|invalid())?
+            }else{
+                match compiler.check(&code){
+                    Ok(r) if r.state!=State::Blocked=>{
+                        let encoded=r.encode();
+                        Receipt::decode(encoded.as_bytes(),&code,&image).map_err(|_|invalid())?;
+                        write_new(&checked,encoded.as_bytes())?;
+                        if read(&checked,65536)?!=encoded.as_bytes(){return Err(invalid());}
+                        r
+                    },
+                    Ok(_)|Err(Error::Policy)=>return Ok((State::Blocked,false)),
+                    Err(e)=>return Err(io::Error::other(format!("Local repair compiler stopped: {e:?}"))),
+                }
+            };
+            match receipt.state{
+                State::Compiled=>return Ok((State::Compiled,true)),
+                State::Blocked=>return Ok((State::Blocked,false)),
+                State::Failed=>{draft=code;previous=receipt;}
+            }
+            attempt=attempt.checked_add(1).ok_or_else(invalid)?;
+        }
+    }
 }
 #[derive(Default,Debug,PartialEq,Eq)]
-pub struct CompileSummary{pub compiled:usize,pub failed:usize,pub held:usize,pub other_revision:usize,pub stopped:bool}
+pub struct CompileSummary{pub compiled:usize,pub failed:usize,pub held:usize,pub repaired:usize,pub other_revision:usize,pub stopped:bool}
 impl PublicWork for Work{
     fn allowed(&self,e:&Endpoint)->bool{!e.horde()&&permitted(&self.profile,e)}
     fn run(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<bool,Failure>{
@@ -281,6 +367,56 @@ mod tests{
         assert!(Manifest::embedded().is_ok());
         assert!(answer(br#"{"model":"other","choices":[{"finish_reason":"stop","message":{"content":"fn f() {}"}}]}"#,"m").is_err());
         assert!(answer(br#"{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"fn f() {}","tool_calls":[{}]}}]}"#,"m").is_err());
+    }
+    #[test]
+    fn local_repair_of_cloud_candidate_is_resumable_and_never_resubmitted(){
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        use crate::native_local_model::{Completion,Error as ModelError};
+        use std::cell::Cell;
+        struct Model(Cell<usize>);
+        impl crate::native_migration_pipeline::Model for Model{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{unreachable!()}
+            fn repair(&self,source:&str,draft:&str,r:&Receipt)->Result<Completion,ModelError>{
+                assert_eq!(source,"def f(): return 1\n");
+                assert_eq!(r.sha256,sha256(draft.as_bytes()));
+                self.0.set(self.0.get()+1);
+                let replacement=if draft.contains("false"){"true"}else{"1"};
+                let old=if draft.contains("false"){"false"}else{"true"};
+                let response=format!(r#"{{"base_sha256":"{}","edits":[{{"old":"{old}","new":"{replacement}"}}]}}"#,r.sha256);
+                Ok(Completion{text:crate::native_migration_point::apply(draft,r,&response).unwrap(),
+                    prompt_tokens:10,generated_tokens:5,output_budget:100})
+            }
+        }
+        struct Checker{calls:usize,image:String}
+        impl crate::native_migration_pipeline::Compiler for Checker{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,source:&str)->Result<Receipt,Error>{
+                self.calls+=1;
+                let ok=source.contains("{ 1 }");
+                Ok(Receipt{sha256:sha256(source.as_bytes()),image:self.image.clone(),
+                    state:if ok{State::Compiled}else{State::Failed},codes:if ok{vec![]}else{vec!["E0308".into()]}})
+            }
+        }
+        let (m,s,raw)=fixture();let f=m.admit(&s,&raw).unwrap();
+        let root=std::env::temp_dir().join(format!("bc-public-repair-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let w=Work::open(&root,vec![f.clone()]).unwrap();
+        let endpoint=Endpoint::parse("https://example.org/v1").unwrap();
+        let identity=Work::identity(&f,&endpoint,"m");
+        let (intent,path,evidence)=w.paths(&identity);
+        let original="fn f()->i32 { false }";
+        write_new(&intent,identity.as_bytes()).unwrap();write_new(&path,original.as_bytes()).unwrap();
+        write_new(&evidence,format!("{identity}{}\t{}\n",original.len(),sha256(original.as_bytes())).as_bytes()).unwrap();
+        let mut checker=Checker{calls:0,image:format!("sha256:{}","a".repeat(64))};
+        let model=Model(Cell::new(0));
+        let r=w.compile_and_repair(&mut checker,Some(&model),||false,|_,_|{}).unwrap();
+        assert_eq!((r.compiled,r.repaired,checker.calls,model.0.get()),(1,1,3,2));
+        drop(w);
+        let w=Work::open(&root,vec![f]).unwrap();
+        let r=w.compile_and_repair(&mut checker,Some(&model),||false,|_,_|{}).unwrap();
+        assert_eq!((r.compiled,r.repaired,checker.calls,model.0.get()),(1,1,3,2));
+        assert_eq!(fs::read_to_string(path).unwrap(),original);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn durable_alternative_not_dispatched_twice(){

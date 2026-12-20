@@ -594,8 +594,9 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
 fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_public_migration::{Manifest,Work},native_discovery::{self,Event},
         native_discovery_state::{self,WatchEvent}};
-    let compile=args[0]=="--public-compile";
-    if args.len()!=if compile{4}else{7}{return Err("Usage: --public-pass <trusted repository> <full commit SHA> <private profile> <trusted absolute curl> <approved routes.tsv> <refresh seconds> OR --public-compile <repository> <SHA> <profile>".into());}
+    let repair=args[0]=="--public-local-repair";
+    let compile=args[0]=="--public-compile"||repair;
+    if args.len()!=if repair{7}else if compile{4}else{7}{return Err("Usage: --public-pass <trusted repository> <full commit SHA> <private profile> <trusted absolute curl> <approved routes.tsv> <refresh seconds> OR --public-compile <repository> <SHA> <profile> OR --public-local-repair <repository> <SHA> <profile> <loopback port> <exact model ID> <output tokens>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
     let revision=args[2].to_str().ok_or("Invalid revision")?;
     if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
@@ -626,8 +627,35 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
         }
         let compiler=Compiler::from_env(&profile).map_err(|e|format!("Guardian unavailable: {e:?}"))?;
         let mut checker=Checker{compiler,stop:&stop};
-        let report=work.compile_saved(&mut checker,stop,|path,state|println!("PUBLIC_METADATA\t{path}\t{state:?}"))
-            .map_err(|e|e.to_string())?;
+        let report=if repair{
+            use blackchpok_point_edit::native_local_model::{Client,Completion,Error as ModelError};
+            use std::sync::atomic::{AtomicBool,Ordering};
+            struct Local<'a>{client:Client,tokens:u32,cancel:&'a AtomicBool}
+            impl native_migration_pipeline::Model for Local<'_>{
+                fn translate(&self,_:&str)->Result<Completion,ModelError>{Err(ModelError::InvalidConfig)}
+                fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
+                    self.client.repair(source,draft,receipt,self.tokens,self.cancel)
+                }
+            }
+            let port=args[4].to_str().and_then(|s|s.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?;
+            let model=args[5].to_str().ok_or("Invalid model")?.to_owned();
+            let tokens=args[6].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output tokens")?;
+            let cancel=AtomicBool::new(false);let done=AtomicBool::new(false);
+            struct Done<'a>(&'a AtomicBool);
+            impl Drop for Done<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
+            std::thread::scope(|scope|->Result<_,String>{
+                let _done=Done(&done);
+                scope.spawn(||while !done.load(Ordering::Acquire){
+                    if stop(){cancel.store(true,Ordering::Release);break;}
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                });
+                checker.compiler.verify_environment(&stop).map_err(|e|format!("Guardian preflight failed: {e:?}"))?;
+                let client=retry_local(true,&cancel,||Client::connect(port,env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),
+                    model.clone(),std::time::Duration::from_secs(900),&cancel)).map_err(|e|format!("Local model unavailable: {e:?}"))?;
+                let local=Local{client,tokens,cancel:&cancel};
+                work.compile_and_repair(&mut checker,Some(&local),&stop,|path,state|println!("PUBLIC_METADATA\t{path}\t{state:?}")).map_err(|e|e.to_string())
+            })?
+        }else{work.compile_saved(&mut checker,&stop,|path,state|println!("PUBLIC_METADATA\t{path}\t{state:?}")).map_err(|e|e.to_string())?};
         println!("PUBLIC_COMPILE\t{report:?}\taccepted=0");
         if report.stopped||report.failed!=0||report.held!=0||report.compiled==0{return Err("Public compilation incomplete; no acceptance".into());}
         return Ok(());
@@ -815,7 +843,7 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--adaptive-profile"||a=="--adaptive-profile-catalog"){return adaptive_profile(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-compare"){return adaptive_compare(&args);}
     if args.first().is_some_and(|a|a=="--adaptive-runtime"||a=="--adaptive-cache-probe"){return adaptive_runtime(&args);}
-    if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"){return public_pass(&args);}
+    if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-compile"||a=="--public-local-repair"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--migration-export"){return export_migration(&args);}
     if args.first().is_some_and(|a|a=="--migration-verify-handoff"){return verify_migration_handoff(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"){return pipeline_pass(&args);}
