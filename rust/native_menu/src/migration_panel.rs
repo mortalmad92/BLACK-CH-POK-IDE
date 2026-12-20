@@ -2,7 +2,7 @@
 //! logic and receipts. No shell, Python IPC, arbitrary commands or code execution.
 use eframe::egui;
 use std::{collections::{VecDeque,BTreeMap},ffi::OsString,fs::{self,OpenOptions},io::{self,Read,Write},
-    path::{Path,PathBuf},process::{Command,Stdio},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},
+    path::{Path,PathBuf},process::{Command,Stdio},sync::{Arc,Mutex,mpsc,atomic::{AtomicBool,Ordering}},
     thread,time::{Duration,Instant}};
 const ROWS:usize=240;
 const LINE:usize=2048;
@@ -162,7 +162,7 @@ impl ModelState{
     }
 }
 #[derive(Default)]
-struct ModelRow{state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>}
+struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>}
 #[derive(Default)]
 struct LocalTelemetry{state:ModelState,context:Option<u32>,address:String,detail:String,
     replies:u64,errors:u64,prompt:u64,output:u64,last_ms:Option<u64>,rate:Option<f64>,
@@ -214,7 +214,7 @@ impl Snapshot{
             if let Some(row)=text.strip_prefix("UI_CLOUD_MODEL\t"){
                 let fields:Vec<_>=row.split('\t').collect();
                 if let [endpoint,model,kind,detail]=fields.as_slice(){
-                    let state=match *kind{"probe"=>Some(ModelState::Generating),"verified"=>Some(ModelState::Verified),
+                    let state=match *kind{"catalog"=>Some(ModelState::Unknown),"probe"=>Some(ModelState::Generating),"verified"=>Some(ModelState::Verified),
                         "failed"=>Some(ModelState::Failed),"held"=>Some(ModelState::Held),"draft"=>Some(ModelState::Draft),
                         "point"=>Some(ModelState::Point),"calibrated"=>Some(ModelState::Calibrated),_=>None};
                     if let Some(state)=state.filter(|_|endpoint.starts_with("https://")&&!model.is_empty()&&endpoint.len()<=512&&model.len()<=512){
@@ -229,6 +229,18 @@ impl Snapshot{
                                 _=>(),
                             }
                         }else{self.model_overflow=self.model_overflow.saturating_add(1);}
+                    }
+                }
+            }
+            if let Some(row)=text.strip_prefix("UI_CLOUD_REQUEST\t"){
+                let fields:Vec<_>=row.split('\t').collect();
+                if let [endpoint,model,ms,input,output]=fields.as_slice(){
+                    let key=(endpoint.to_string(),model.to_string());
+                    if let (Some(m),Ok(ms))=(self.models.get_mut(&key),ms.parse::<u64>()){
+                        m.requests=m.requests.saturating_add(1);m.request_ms=Some(ms);
+                        if let (Ok(p),Ok(o))=(input.parse::<u64>(),output.parse::<u64>()){
+                            m.usage_samples=m.usage_samples.saturating_add(1);m.prompt=m.prompt.saturating_add(p);m.output=m.output.saturating_add(o);
+                        }
                     }
                 }
             }
@@ -442,7 +454,7 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
     }
     if mode.discovery(){
         ui.strong(tr("Cloud models · last observed events","Хмарні моделі · останні підтверджені події"));
-        ui.small(tr("A verified probe is not a live connection or an accepted translation. Cloud token usage is not reported by this protocol.","Тестова відповідь не є постійним підключенням чи прийнятим перекладом. Протокол не повідомляє витрати хмарних токенів."));
+        ui.small(tr("A verified probe is not a live connection or an accepted translation. Token counts cover only responses reporting valid usage.","Тестова відповідь не є постійним підключенням чи прийнятим перекладом. Токени враховано лише для відповідей із коректним usage."));
         ui.label(format!("{}: {}",tr("Observed model identities","Моделі з подіями"),s.models.len()));
         if s.model_overflow>0{ui.small(format!("{}: {}",tr("UI row overflow events (not a worker limit)","Події переповнення таблиці (не ліміт агентів)"),s.model_overflow));}
         let query=filter.to_lowercase();
@@ -462,6 +474,10 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
                         ui.label(format!("{}: {}",tr("Drafts","Чернетки"),m.drafts));
                         ui.label(format!("{}: {}",tr("Errors","Помилки"),m.errors));
                         if let Some(ms)=m.latency_ms{ui.label(format!("{}: {ms} ms",tr("Probe latency","Час тестового запиту")));}
+                        ui.label(format!("{}: {}",tr("Measured requests","Виміряні запити"),m.requests));
+                        if let Some(ms)=m.request_ms{ui.label(format!("{}: {ms} ms",tr("Last request","Останній запит")));}
+                        if m.usage_samples>0{ui.label(format!("{}: {} / {} ({}/{})",tr("Reported input/output tokens","Повідомлені вхідні/вихідні токени"),m.prompt,m.output,m.usage_samples,m.requests));}
+                        else{ui.small(tr("Token usage unavailable","Токени не повідомлено"));}
                     });
                     if !m.detail.is_empty(){ui.small(&m.detail);}
                 });
@@ -534,9 +550,30 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
     })?;
     Ok(Job{mode,started,state,stop,can_stop,worker})
 }
-pub struct Panel{pub open:bool,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool}
+
+struct ProviderRow{endpoint:String,enabled:Option<bool>,history:Option<blackchpok_point_edit::native_discovery_state::History>,history_error:bool}
+fn provider_snapshot(root:&Path,profile_text:&str,routes_text:&str,change:Option<(String,bool)>)->io::Result<Vec<ProviderRow>>{
+    use blackchpok_point_edit::{native_discovery::parse_manifest,native_migration::Endpoint,
+        native_public_migration::{api_enabled,set_api_enabled},native_discovery_state::historical_snapshot};
+    let private=profile(root,profile_text)?;
+    let path=executable(routes_text)?;
+    let mut raw=Vec::new();fs::File::open(path)?.take(1024*1024+1).read_to_end(&mut raw)?;
+    let routes=parse_manifest(&raw).map_err(|_|invalid("Invalid approved route manifest"))?;
+    if let Some((endpoint,enabled))=change{
+        let endpoint=Endpoint::parse(&endpoint).map_err(|_|invalid("Invalid API endpoint"))?;
+        set_api_enabled(&private,&routes,&endpoint,enabled)?;
+    }
+    Ok(routes.iter().map(|r|{
+        let history=historical_snapshot(&private,&r.endpoint);
+        let history_error=history.is_err();
+        ProviderRow{endpoint:r.endpoint.url(),enabled:api_enabled(&private,&r.endpoint).ok(),
+            history:history.ok().flatten(),history_error}
+    }).collect())
+}
+
+pub struct Panel{pub open:bool,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String}
 impl Panel{
-    pub fn new(root:&Path)->Self{Self{open:false,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true}}
+    pub fn new(root:&Path)->Self{Self{open:false,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new()}}
     fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
     fn can_start(&self,mode:Mode)->bool{
         let trial_running=self.local.as_ref().is_some_and(|j|j.mode==Mode::LiveTest&&j.running());
@@ -547,7 +584,32 @@ impl Panel{
     pub(super) fn sync_runtime(&mut self,session:Option<&super::local_chat::RuntimeSession>){
         if !self.lane_running(Mode::Local){self.config.sync_session(session);}
     }
-    pub fn poll(&mut self,ctx:&egui::Context){if self.running(){ctx.request_repaint_after(Duration::from_millis(200));}}
+    pub fn poll(&mut self,ctx:&egui::Context){
+        if self.running()||self.provider_rx.is_some(){ctx.request_repaint_after(Duration::from_millis(200));}
+        let result=self.provider_rx.as_ref().map(|rx|rx.try_recv());
+        match result{
+            Some(Ok(result))=>{
+                self.provider_rx=None;
+                if self.provider_identity.as_ref()!=Some(&(self.config.profile.clone(),self.config.routes.clone())){self.providers.clear();return;}
+                match result{Ok(rows)=>{self.providers=rows;self.provider_error.clear();},Err(e)=>self.provider_error=e.to_string()}
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected))=>{self.provider_rx=None;self.provider_error="Provider control worker disconnected".into();}
+            _=>()
+        }
+    }
+    fn refresh_providers(&mut self,root:&Path,ctx:&egui::Context,change:Option<(String,bool)>){
+        if self.provider_rx.is_some()||!self.config.approved{return;}
+        let (tx,rx)=mpsc::channel();
+        let root=root.to_owned();let private=self.config.profile.clone();let routes=self.config.routes.clone();
+        self.provider_identity=Some((private.clone(),routes.clone()));
+        self.provider_error.clear();let ctx=ctx.clone();
+        match thread::Builder::new().name("native-provider-controls".into()).spawn(move||{
+            let result=provider_snapshot(&root,&private,&routes,change);
+            let _=tx.send(result);ctx.request_repaint();
+        }){
+            Ok(_)=>self.provider_rx=Some(rx),Err(e)=>self.provider_error=e.to_string()
+        }
+    }
     fn start(&mut self,root:&Path,mode:Mode,ctx:&egui::Context){
         if !self.can_start(mode){return;}
         match self.config.plan(root,mode).and_then(|p|launch(p,ctx)){
@@ -619,6 +681,42 @@ impl Panel{
             ui.small(tr("Direct native mode is experimental and needs the matching approved ABI adapter. No server or automatic fallback.","Прямий нативний режим експериментальний і потребує відповідного схваленого ABI-адаптера. Без сервера й автоматичного відкату на HTTP."));
             ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));ui.text_edit_singleline(&mut self.model_filter);});
             ui.checkbox(&mut self.follow_log,tr("Follow activity log","Стежити за журналом"));
+            let mut refresh=false;let mut change=None;
+            if self.provider_identity.as_ref()!=Some(&(self.config.profile.clone(),self.config.routes.clone())){self.providers.clear();}
+            egui::CollapsingHeader::new(tr("Discovery · approved APIs and history","Discovery · дозволені API та історія")).default_open(true).show(ui,|ui|{
+                let ready=self.config.approved&&self.provider_rx.is_none();
+                if ui.add_enabled(ready,egui::Button::new(tr("Read / refresh approved routes","Прочитати / оновити дозволені API"))).clicked(){refresh=true;}
+                if self.provider_rx.is_some(){ui.spinner();}
+                if !self.provider_error.is_empty(){ui.colored_label(ui.visuals().error_fg_color,&self.provider_error);}
+                ui.small(tr("Toggle only the existing public-work permission. Re-enable does not clear quota fences or approve new APIs. In-flight requests may finish.","Перемикач змінює лише наявний дозвіл публічної роботи. Увімкнення не скасовує квоти й не схвалює нові API. Поточні запити можуть завершитися."));
+                let query=self.model_filter.to_lowercase();
+                egui::ScrollArea::vertical().id_salt("approved-api-history").max_height(240.).show(ui,|ui|{
+                    for row in &self.providers{
+                        if !query.is_empty()&&!row.endpoint.to_lowercase().contains(&query){continue;}
+                        ui.group(|ui|{
+                            ui.horizontal_wrapped(|ui|{
+                                ui.strong(&row.endpoint);
+                                if let Some(enabled)=row.enabled{
+                                    let mut next=enabled;
+                                    if ui.add_enabled(ready,egui::Checkbox::new(&mut next,tr("Public work enabled","Публічна робота дозволена"))).changed(){change=Some((row.endpoint.clone(),next));}
+                                }else{ui.small(tr("Permission evidence unavailable","Доказ дозволу недоступний"));}
+                                if ui.small_button(tr("Copy API","Копіювати API")).clicked(){ui.ctx().copy_text(row.endpoint.clone());}
+                            });
+                            if let Some(h)=&row.history{
+                                ui.label(format!("{}: {} / {} / {} / {}",tr("Historical cycles / probes / verified / rejected","Історія: цикли / запити / перевірені / відхилені"),h.cycles,h.attempted,h.verified,h.rejected));
+                                if h.in_flight{ui.small(tr("Last committed cycle in flight (not live proof)","Останній запис циклу незавершений (не доказ онлайн)"));}
+                                if let Some(hold)=h.hold{ui.small(format!("{}: {hold:?}",tr("Persisted hold","Збережене блокування")));}
+                                if h.next_due_ms>0{
+                                    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|v|v.as_millis().min(u64::MAX as u128) as u64).unwrap_or(0);
+                                    if now>0{ui.small(format!("{}: {} s",tr("Earliest next check (snapshot)","Найраніша наступна перевірка (знімок)"),h.next_due_ms.saturating_sub(now)/1000));}
+                                }
+                            }else if row.history_error{ui.small(tr("History invalid or temporarily unreadable","Історія пошкоджена або тимчасово недоступна"));}
+                            else{ui.small(tr("No recorded cycle","Немає записаних циклів"));}
+                        });
+                    }
+                });
+            });
+            if refresh||change.is_some(){self.refresh_providers(root,ctx,change);}
             for job in [&self.local,&self.discovery].into_iter().flatten(){
                 ui.separator();let s=lock(&job.state);let running=job.running();
                 ui.horizontal_wrapped(|ui|{
@@ -747,6 +845,11 @@ mod tests{
         assert_eq!(cloud.models[&key].state,ModelState::Verified);assert_eq!(cloud.models[&key].latency_ms,Some(42));
         cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tdraft\t",false,false);
         assert_eq!(cloud.models[&key].drafts,1);
+        cloud.line(b"UI_CLOUD_REQUEST\thttps://b.example/v1\tm\t101\t12\t4",false,false);
+        cloud.line(b"UI_CLOUD_REQUEST\thttps://b.example/v1\tm\t99\t-\t-",false,false);
+        let meter=&cloud.models[&key];
+        assert_eq!((meter.requests,meter.usage_samples,meter.prompt,meter.output),(2,1,12,4));
+        assert_eq!(meter.request_ms,Some(99));
         cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tfailed\tbad",true,false);
         cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tfailed\tbad",false,true);
         assert_eq!(cloud.models[&key].errors,0);

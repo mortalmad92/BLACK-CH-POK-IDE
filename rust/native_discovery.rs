@@ -46,6 +46,9 @@ pub trait Transport:Sync {
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub enum Event {
     Catalog{endpoint:String,models:usize},
+    CatalogModel{endpoint:String,model:String},
+    RequestStarted{endpoint:String,model:String},
+    RequestMeasured{endpoint:String,model:String,latency_ms:u64,usage:Option<(u64,u64)>},
     Started{endpoint:String,model:String},
     Verified{endpoint:String,model:String,latency_ms:u64},
     KnowledgeScore{endpoint:String,model:String,passed:usize,total:usize,missed:u16,latency_ms:u64},
@@ -127,6 +130,30 @@ pub(crate) fn route_audit_kind(route:&Route,transport:&impl Transport,emit:&(imp
     stop:&(impl Fn()->bool+Sync),kind:ProbeKind)->Result<Summary,AuditError>{
     route_audit_work(route,transport,emit,stop,kind,&NoWork,false)
 }
+// Observe real transport calls without retaining prompts or response bodies.
+fn measured_usage(raw:&[u8],model:&str)->Option<(u64,u64)>{
+    use crate::native_migration::{decode_json,Json};
+    let j=decode_json(raw).ok()?;
+    if j.field("model")?.text()?!=model{return None;}
+    let usage=j.field("usage")?;
+    let count=|key:&str|match usage.field(key)?{Json::Number(n)=>n.parse::<u64>().ok(),_=>None};
+    Some((count("prompt_tokens")?,count("completion_tokens")?))
+}
+struct Metered<'a,T,F>{inner:&'a T,emit:&'a F,model:&'a str}
+impl<T:Transport,F:Fn(Event)+Sync> Transport for Metered<'_,T,F>{
+    fn catalog(&self,e:&Endpoint)->Result<Vec<u8>,Failure>{self.inner.catalog(e)}
+    fn probe(&self,e:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+        let endpoint=e.url();let model=self.model.to_owned();
+        (self.emit)(Event::RequestStarted{endpoint:endpoint.clone(),model:model.clone()});
+        let began=Instant::now();
+        let result=self.inner.probe(e,body);
+        let latency_ms=millis(began);
+        let usage=result.as_ref().ok().and_then(|raw|measured_usage(raw,&model));
+        (self.emit)(Event::RequestMeasured{endpoint,model,latency_ms,usage});
+        result
+    }
+}
+
 pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync),
     stop:&(impl Fn()->bool+Sync),kind:ProbeKind,work:&impl PublicWork,public:bool)->Result<Summary,AuditError>{
     let endpoint=route.endpoint.url();
@@ -145,6 +172,7 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
     emit(Event::Catalog{endpoint:endpoint.clone(),models:catalog.len()});
     let mut pool=Pool::default();let mut pending=VecDeque::new();
     for model in catalog{
+        emit(Event::CatalogModel{endpoint:endpoint.clone(),model:model.clone()});
         let key=ModelKey{endpoint:endpoint.clone(),model};
         pool.register(key.clone(),Lane::Cloud).map_err(|_|AuditError::InvalidManifest)?;
         pool.set_allowed(&key,true).map_err(|_|AuditError::InvalidManifest)?;
@@ -177,7 +205,8 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
                 }
             };
             let Some(lease)=lease else{
-                let result=work.run_step(&route.endpoint,&key.model,transport,&||stop()||
+                let metered=Metered{inner:transport,emit,model:&key.model};
+                let result=work.run_step(&route.endpoint,&key.model,&metered,&||stop()||
                     state.lock().map(|s|s.summary.fenced.is_some()).unwrap_or(true));
                 let mut s=state.lock().map_err(|_|AuditError::Worker)?;
                 match result{
@@ -211,10 +240,11 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
                 }
                 continue;
             };
+            let metered=Metered{inner:transport,emit,model:&key.model};
             let began=Instant::now();
             let payload=match kind{ProbeKind::Health=>synthetic_probe_payload(&key.model),ProbeKind::Knowledge=>knowledge_probe_payload(&key.model)};
             let result=payload.map_err(|_|Failure::Rejected)
-                .and_then(|body|transport.probe(&route.endpoint,&body))
+                .and_then(|body|metered.probe(&route.endpoint,&body))
                 .and_then(|raw|match kind{
                     ProbeKind::Health=>verify_synthetic_reply(&raw,&key.model),
                     ProbeKind::Knowledge=>score_knowledge_reply(&raw,&key.model).and_then(|score|{
@@ -314,6 +344,19 @@ mod tests{
             let model=body.split('"').nth(3).unwrap();
             Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":"CHPOK_OK"}}}}]}}"#).into_bytes())
         }
+    }
+    #[test]
+    fn usage_is_provider_reported_and_bound_to_model(){
+        assert_eq!(measured_usage(br#"{"model":"a","usage":{"prompt_tokens":12,"completion_tokens":3}}"#,"a"),Some((12,3)));
+        assert_eq!(measured_usage(br#"{"model":"a","usage":{"prompt_tokens":12,"completion_tokens":3}}"#,"b"),None);
+        assert_eq!(measured_usage(br#"{"model":"a"}"#,"a"),None);
+        assert_eq!(measured_usage(br#"{"model":"a","usage":{"prompt_tokens":-1,"completion_tokens":3}}"#,"a"),None);
+        let f=Fixture{count:AtomicUsize::new(0),quota:false};
+        let events=Mutex::new(vec![]);
+        audit(&routes(),&f,|e|events.lock().unwrap().push(e)).unwrap();
+        let events=events.into_inner().unwrap();
+        assert_eq!(events.iter().filter(|e|matches!(e,Event::RequestMeasured{usage:None,..})).count(),6);
+        assert_eq!(events.iter().filter(|e|matches!(e,Event::CatalogModel{..})).count(),6);
     }
     #[test]
     fn every_unique_model_runs_and_manifest_rejects_ambiguous_quota_groups(){

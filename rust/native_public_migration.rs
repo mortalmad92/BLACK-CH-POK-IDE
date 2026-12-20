@@ -136,17 +136,39 @@ fn read(path:&Path,max:usize)->io::Result<Vec<u8>>{
     let mut b=Vec::new();File::open(path)?.take(max as u64+1).read_to_end(&mut b)?;
     if b.len()>max{return Err(invalid());}Ok(b)
 }
-fn permitted(profile:&Path,e:&Endpoint)->bool{
+fn permission_dir(profile:&Path,create:bool)->io::Result<PathBuf>{
     let dir=profile.join("api-permissions");
+    if create{
+        match fs::create_dir(&dir){Ok(())=>sync_directory(profile)?,Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>(),Err(e)=>return Err(e)}
+    }
     match fs::symlink_metadata(&dir){
         Ok(m) if m.is_dir()&&!m.file_type().is_symlink()=>{
-            #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return false;}}
+            #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err(invalid());}}
         },
-        Err(e) if e.kind()==io::ErrorKind::NotFound=>return true,
-        _=>return false,
+        Err(e) if !create&&e.kind()==io::ErrorKind::NotFound=>(),
+        _=>return Err(invalid()),
     }
-    let marker=dir.join(format!("{}.disabled",sha256(e.url().as_bytes())));
-    matches!(fs::symlink_metadata(marker),Err(e) if e.kind()==io::ErrorKind::NotFound)
+    Ok(dir)
+}
+fn permission_marker(dir:&Path,e:&Endpoint)->PathBuf{dir.join(format!("{}.disabled",sha256(e.url().as_bytes())))}
+pub fn api_enabled(profile:&Path,e:&Endpoint)->io::Result<bool>{
+    if e.horde(){return Ok(false);}
+    Ok(!plain_file(&permission_marker(&permission_dir(profile,false)?,e))?)
+}
+fn permitted(profile:&Path,e:&Endpoint)->bool{api_enabled(profile,e).unwrap_or(false)}
+/// Only alter the existing operator disable marker for an approved route.
+/// Does not grant admission, billing rights or clear provider fences.
+pub fn set_api_enabled(profile:&Path,routes:&[crate::native_discovery::Route],e:&Endpoint,enabled:bool)->io::Result<()>{
+    if e.horde()||!routes.iter().any(|r|&r.endpoint==e){return Err(invalid());}
+    let profile=fs::canonicalize(profile)?;
+    if !profile.is_dir(){return Err(invalid());}
+    let dir=permission_dir(&profile,!enabled)?;
+    let marker=permission_marker(&dir,e);
+    if enabled{
+        if plain_file(&marker)?{fs::remove_file(&marker)?;sync_directory(&dir)?;}
+    }else if !plain_file(&marker)?{write_new(&marker,b"")?;}
+    if api_enabled(&profile,e)?!=enabled{return Err(invalid());}
+    Ok(())
 }
 /// Each freshly verified model drains its eligible distinct jobs under the
 /// shared provider quota. Rotate modules, retain alternatives, never repeat
@@ -866,6 +888,22 @@ mod tests{
         let fourth=w.compile_saved_round(&mut checker,&direct,4,||false,|_,_|{}).unwrap();
         assert_eq!((fourth.compiled,fourth.repaired,checker.calls,direct.0.get()),(1,1,5,1));
         assert_eq!(fs::read_to_string(path).unwrap(),original);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn owner_toggle_only_changes_existing_approved_route_marker(){
+        let root=std::env::temp_dir().join(format!("bc-permission-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let routes=crate::native_discovery::parse_manifest(b"https://example.org/v1\tanonymous\t1\t0").unwrap();
+        let e=&routes[0].endpoint;let other=Endpoint::parse("https://other.example.org/v1").unwrap();
+        assert!(api_enabled(&root,e).unwrap());
+        set_api_enabled(&root,&routes,e,false).unwrap();assert!(!permitted(&root,e));
+        set_api_enabled(&root,&routes,e,false).unwrap();
+        assert!(set_api_enabled(&root,&routes,&other,true).is_err());
+        set_api_enabled(&root,&routes,e,true).unwrap();assert!(permitted(&root,e));
+        let marker=permission_marker(&root.join("api-permissions"),e);
+        fs::create_dir(&marker).unwrap();
+        assert!(!permitted(&root,e));assert!(set_api_enabled(&root,&routes,e,true).is_err());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

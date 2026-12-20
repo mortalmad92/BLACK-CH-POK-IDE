@@ -143,6 +143,7 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
     let routes=native_discovery::parse_manifest(&raw).map_err(|e|format!("Invalid route manifest: {e:?}"))?;
     let summaries=native_discovery::audit(&routes,&Curl(curl),|event|{
         match event{
+            e @ (Event::CatalogModel{..}|Event::RequestStarted{..}|Event::RequestMeasured{..})=>cloud_ui_event(&e),
             Event::Catalog{endpoint,models}=>println!("CATALOG\t{endpoint}\t{models}"),
             Event::Started{endpoint,model}=>println!("PROBE\t{endpoint}\t{model}"),
             Event::Verified{endpoint,model,latency_ms}=>println!("VERIFIED_SYNTHETIC\t{endpoint}\t{model}\t{latency_ms}ms"),
@@ -168,6 +169,8 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
 fn cloud_ui_event(event:&blackchpok_point_edit::native_discovery::Event){
     use blackchpok_point_edit::native_discovery::Event;
     let row=match event{
+        Event::CatalogModel{endpoint,model}=>Some((endpoint,model,"catalog",String::new())),
+        Event::RequestStarted{endpoint,model}=>Some((endpoint,model,"probe",String::new())),
         Event::Started{endpoint,model}=>Some((endpoint,model,"probe",String::new())),
         Event::Verified{endpoint,model,latency_ms}=>Some((endpoint,model,"verified",latency_ms.to_string())),
         Event::Failed{endpoint,model:Some(model),reason}=>Some((endpoint,model,"failed",format!("{reason:?}"))),
@@ -181,6 +184,12 @@ fn cloud_ui_event(event:&blackchpok_point_edit::native_discovery::Event){
     if let Some((endpoint,model,status,detail))=row{
         if !endpoint.chars().any(char::is_control)&&!model.chars().any(char::is_control){
             println!("UI_CLOUD_MODEL\t{endpoint}\t{model}\t{status}\t{detail}");
+        }
+    }
+    if let Event::RequestMeasured{endpoint,model,latency_ms,usage}=event{
+        if !endpoint.chars().any(char::is_control)&&!model.chars().any(char::is_control){
+            let (input,output)=usage.map(|(p,o)|(p.to_string(),o.to_string())).unwrap_or(("-".into(),"-".into()));
+            println!("UI_CLOUD_REQUEST\t{endpoint}\t{model}\t{latency_ms}\t{input}\t{output}");
         }
     }
     if let Event::Finished(s)=event{

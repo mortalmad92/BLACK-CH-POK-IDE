@@ -138,6 +138,13 @@ pub enum WatchEvent{
 }
 /// Private profile already created by the trusted host. Read-only inspection
 /// also takes the writer lease, so it cannot race a live watch process.
+/// Read only the last atomically committed history. Never acquires a
+/// writer lease, recovers an intent or confers live admission.
+pub fn historical_snapshot(profile:&Path,e:&Endpoint)->io::Result<Option<History>>{
+    let p=root(profile)?;
+    let path=p.join(format!("native-discovery-{:016x}.state",checksum(e.host().as_bytes())));
+    read(&path)?.map(|raw|History::decode(&raw,e)).transpose()
+}
 pub fn inspect(profile:&Path,e:&Endpoint)->io::Result<History>{
     let p=root(profile)?;let _lock=WriterLease::acquire_named(&p,LOCK)?;
     let r=Record::open(&p,e)?;Ok(r.history)
