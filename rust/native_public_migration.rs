@@ -825,6 +825,27 @@ mod tests{
         let w=Work::open(&root,vec![f]).unwrap();
         let r=w.compile_and_repair(&mut checker,Some(&model),||false,|_,_|{}).unwrap();
         assert_eq!((r.compiled,r.repaired,checker.calls,model.0.get()),(1,1,3,2));
+        assert_eq!(fs::read_to_string(&path).unwrap(),original);
+        // Recurring mode retains a distinct exact round record. Identical
+        // failed output from different rounds is compiled only once.
+        let first=w.compile_saved_round(&mut checker,&model,1,||false,|_,_|{}).unwrap();
+        assert_eq!((first.failed,checker.calls,model.0.get()),(1,4,3));
+        let second=w.compile_saved_round(&mut checker,&model,2,||false,|_,_|{}).unwrap();
+        assert_eq!((second.failed,checker.calls,model.0.get()),(1,4,4));
+        struct Direct(Cell<usize>);
+        impl crate::native_migration_pipeline::Model for Direct{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{unreachable!()}
+            fn repair(&self,_:&str,draft:&str,r:&Receipt)->Result<Completion,ModelError>{
+                self.0.set(self.0.get()+1);
+                assert_eq!(r.sha256,sha256(draft.as_bytes()));
+                Ok(Completion{text:"fn f()->i32 { 1 }".into(),prompt_tokens:10,generated_tokens:5,output_budget:100})
+            }
+        }
+        let direct=Direct(Cell::new(0));
+        let third=w.compile_saved_round(&mut checker,&direct,3,||false,|_,_|{}).unwrap();
+        assert_eq!((third.compiled,third.repaired,checker.calls,direct.0.get()),(1,1,5,1));
+        let fourth=w.compile_saved_round(&mut checker,&direct,4,||false,|_,_|{}).unwrap();
+        assert_eq!((fourth.compiled,fourth.repaired,checker.calls,direct.0.get()),(1,1,5,1));
         assert_eq!(fs::read_to_string(path).unwrap(),original);
         fs::remove_dir_all(root).unwrap();
     }
