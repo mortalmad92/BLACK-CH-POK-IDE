@@ -1064,6 +1064,7 @@ impl ExportView {
 struct NativeApp {
     workspace: Workspace,
     migration: super::migration_panel::Panel,
+    chain: super::chain_panel::Panel,
     folder: PathBuf,
     entries: Vec<Entry>,
     limited: bool,
@@ -1111,6 +1112,7 @@ impl NativeApp {
            smoke_ok: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         let mut app = Self {
             migration: super::migration_panel::Panel::new(&workspace.root),
+            chain: Default::default(),
             workspace, folder: PathBuf::new(), entries: Vec::new(), limited: false,
             tabs: Tabs::default(), pending: None, status: String::new(),
             uk: !smoke && saved_ukrainian(), theme: "dark".into(),
@@ -1599,6 +1601,7 @@ impl NativeApp {
         self.poll(ctx);
         self.local.poll(ctx,&mut self.messages);
         self.migration.poll(ctx);
+        if !self.smoke { self.chain.poll(ctx); }
         if self.pending.is_none(){
             if let Some((path,line,q))=self.navigate.take(){
                 if let Some(tab)=self.tabs.current_mut().filter(|t|t.buffer.path==path){
@@ -1702,6 +1705,10 @@ impl NativeApp {
                     ui.checkbox(&mut self.show_diff,tr("Changes","Зміни"));
                     ui.checkbox(&mut self.show_code,tr("Code cards","Блоки коду"));
                 });
+                ui.menu_button("CHPOK",|ui|{
+                    if ui.button(tr("Account cabinet…","Кабінет користувача…")).clicked(){self.chain.open=true;ui.close();}
+                    if ui.button(tr("Local chain status…","Стан локального блокчейну…")).clicked(){self.chain.open=true;ui.close();}
+                });
                 ui.menu_button(tr("Model","Модель"),|ui|{
                     if ui.add_enabled(!busy,egui::Button::new(tr("Local models · GGUF","Локальні моделі · GGUF"))).clicked(){
                         self.refresh_models(ctx);
@@ -1775,6 +1782,8 @@ impl NativeApp {
             ui.style_mut().text_styles.get_mut(&egui::TextStyle::Body).unwrap().size=13.;
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(accent,RichText::new("BlackChpok IDE").family(egui::FontFamily::Name("heading".into())));
+                ui.separator();
+                self.chain.badge(ui,uk);
                 ui.separator();
                 if let Some(timer)=self.job_start{ui.label(format!("{:.1} s",timer.elapsed().as_secs_f32()));}
                 else if let Some(t)=self.elapsed{ui.weak(format!("{} {:.2} ms",tr("Last I/O","Остання операція"),t.as_secs_f64()*1000.));}
@@ -2250,6 +2259,7 @@ impl NativeApp {
             if let Some(p)=cards_result{self.panel_widths[3]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
         }
         self.migration.draw(ctx, uk, &self.workspace.root, self.discard.is_none()&&!self.local.benchmarking);
+        self.chain.draw(ctx,uk,!self.smoke&&self.discard.is_none());
         super::snippet_window(ctx,&mut self.code,ctx.style().visuals.text_color());
         let mut do_copy=false;
         let mut cancel_copy=false;

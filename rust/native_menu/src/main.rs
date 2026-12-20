@@ -8,6 +8,7 @@ mod workspace;
 mod migration_panel;
 use blackchpok_point_edit::{context_policy, native_gguf};
 mod local_chat;
+mod chain_panel;
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
 

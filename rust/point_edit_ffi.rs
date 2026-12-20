@@ -57,6 +57,8 @@ mod native_durable;
 mod generated_local;
 #[path = "context_policy.rs"]
 pub mod context_policy;
+#[path = "native_chain.rs"]
+pub mod native_chain;
 
 #[cfg(feature = "local-formulas")]
 #[no_mangle]
