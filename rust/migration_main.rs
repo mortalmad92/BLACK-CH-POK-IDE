@@ -236,6 +236,7 @@ fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
             WatchEvent::History(h)=>println!("HISTORY\t{h:?}"),
             WatchEvent::ReviewRequired{endpoint,hold}=>println!("REVIEW_REQUIRED\t{endpoint}\t{hold:?}"),
             WatchEvent::StorageFault{endpoint}=>eprintln!("STORAGE_FAULT\t{endpoint}"),
+            WatchEvent::ActivityFault{endpoint}=>eprintln!("ACTIVITY_HISTORY_UNAVAILABLE\t{endpoint}"),
         }
     },stop,kind).map_err(|e|format!("Discovery watch incomplete: {e}"))?;
     println!("Discovery ended: {} historical endpoint records; no source-sharing permission",histories.len());

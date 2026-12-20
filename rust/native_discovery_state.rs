@@ -3,12 +3,14 @@
 //! from disk, infer provider quota rights, or retry an uncertain request cycle.
 //! Store only canonical endpoint, counters and typed failures; no raw replies,
 //! credentials, IP addresses, project data or model prompts.
+//! Separate bounded display-only activity contains canonical model IDs and
+//! typed request metrics. It never changes the authoritative quota record.
 #![forbid(unsafe_code)]
 use crate::{native_discovery::{Route,Transport,Event,Summary,Failure,route_audit_work,ProbeKind,PublicWork,NoWork},
     native_migration::Endpoint,native_durable::{publish_replace,sync_directory},
     native_queue::{WriterLease,plain_file,checksum}};
 use std::{fs::{self,File,OpenOptions},io::{self,Read,Write},path::{Path,PathBuf},
-    collections::BTreeSet,thread,time::{Duration,SystemTime,UNIX_EPOCH}};
+    collections::{BTreeSet,VecDeque},sync::Mutex,thread,time::{Duration,SystemTime,UNIX_EPOCH}};
 
 const MAX_BYTES:usize=16384;
 const MARKER:&str="BC-DISCOVERY-1";
@@ -135,6 +137,7 @@ pub enum WatchEvent{
     History(History),
     ReviewRequired{endpoint:String,hold:Hold},
     StorageFault{endpoint:String},
+    ActivityFault{endpoint:String},
 }
 /// Private profile already created by the trusted host. Read-only inspection
 /// also takes the writer lease, so it cannot race a live watch process.
@@ -159,6 +162,87 @@ pub fn acknowledge(profile:&Path,e:&Endpoint)->io::Result<History>{
     r.history.in_flight=false;r.history.hold=None;r.history.next_due_ms=now_ms()?;
     r.save()?;Ok(r.history)
 }
+const ACTIVITY_ROWS:usize=512;
+const ACTIVITY_BYTES:usize=256*1024;
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Activity{pub at_ms:u64,pub model:String,pub kind:String,pub detail:String}
+impl Activity{
+    fn valid(&self)->bool{
+        self.at_ms>0&&!self.model.is_empty()&&self.model.len()<=160
+            &&self.model.bytes().all(|b|b.is_ascii_alphanumeric()||b"._:/+-".contains(&b))
+            &&matches!(self.kind.as_str(),"request"|"verified"|"failed"|"held"|"draft"|"point"|"calibrated")
+            &&self.detail.len()<=128&&self.detail.bytes().all(|b|b.is_ascii_alphanumeric()||b" ._=-()/,".contains(&b))
+    }
+    fn line(&self)->String{format!("{}\t{}\t{}\t{}\n",self.at_ms,self.model,self.kind,self.detail)}
+    fn observe(e:&Event,endpoint:&str)->Option<Self>{
+        let (actual,model,kind,detail)=match e{
+            Event::RequestMeasured{endpoint,model,latency_ms,usage}=>{
+                let detail=match usage{Some((p,o))=>format!("ms={latency_ms} input={p} output={o}"),None=>format!("ms={latency_ms} usage=unknown")};
+                (endpoint,model,"request",detail)
+            },
+            Event::Verified{endpoint,model,latency_ms}=>(endpoint,model,"verified",format!("ms={latency_ms}")),
+            Event::Failed{endpoint,model:Some(model),reason}|Event::PublicFailed{endpoint,model,reason}=>(endpoint,model,"failed",format!("{reason:?}")),
+            Event::Held{endpoint,model}=>(endpoint,model,"held",String::new()),
+            Event::PublicSaved{endpoint,model}=>(endpoint,model,"draft",String::new()),
+            Event::PublicPointSaved{endpoint,model}=>(endpoint,model,"point",String::new()),
+            Event::PublicCalibrated{endpoint,model,..}=>(endpoint,model,"calibrated",String::new()),
+            _=>return None,
+        };
+        if actual!=endpoint{return None;}
+        let row=Self{at_ms:now_ms().ok()?,model:model.clone(),kind:kind.into(),detail};
+        row.valid().then_some(row)
+    }
+}
+fn activity_path(profile:&Path,e:&Endpoint)->PathBuf{
+    profile.join(format!("native-discovery-{:016x}.activity",checksum(e.host().as_bytes())))
+}
+fn activity_encode(e:&Endpoint,rows:&VecDeque<Activity>)->io::Result<Vec<u8>>{
+    if rows.len()>ACTIVITY_ROWS||rows.iter().any(|r|!r.valid()){return Err(invalid());}
+    let mut body=format!("BC-DISCOVERY-ACTIVITY-1\n{}\n",e.url());
+    for row in rows{body.push_str(&row.line());}
+    let hash=checksum(body.as_bytes());body.push_str(&format!("{hash:016x}\n"));
+    if body.len()>ACTIVITY_BYTES{return Err(invalid());}
+    Ok(body.into_bytes())
+}
+fn activity_decode(e:&Endpoint,raw:&[u8])->io::Result<VecDeque<Activity>>{
+    if raw.len()>ACTIVITY_BYTES{return Err(invalid());}
+    let text=std::str::from_utf8(raw).map_err(|_|invalid())?;
+    let text=text.strip_suffix('\n').ok_or_else(invalid)?;
+    let (body,_)=text.rsplit_once('\n').ok_or_else(invalid)?;
+    let prefix=format!("BC-DISCOVERY-ACTIVITY-1\n{}\n",e.url());
+    let full=format!("{body}\n");
+    let rows=full.strip_prefix(&prefix).ok_or_else(invalid)?;
+    let mut out=VecDeque::new();
+    for line in rows.lines(){
+        let mut cols=line.split('\t');
+        let row=Activity{at_ms:cols.next().and_then(|v|v.parse().ok()).ok_or_else(invalid)?,
+            model:cols.next().ok_or_else(invalid)?.into(),kind:cols.next().ok_or_else(invalid)?.into(),
+            detail:cols.next().ok_or_else(invalid)?.into()};
+        if cols.next().is_some()||!row.valid()||out.len()>=ACTIVITY_ROWS{return Err(invalid());}
+        out.push_back(row);
+    }
+    if activity_encode(e,&out)?!=raw{return Err(invalid());}
+    Ok(out)
+}
+/// Historical only, no recovery, live admission, raw provider text or prompts.
+pub fn model_activity(profile:&Path,e:&Endpoint)->io::Result<VecDeque<Activity>>{
+    let path=activity_path(&root(profile)?,e);
+    if !plain_file(&path)?{return Ok(VecDeque::new());}
+    let mut raw=Vec::new();File::open(path)?.take((ACTIVITY_BYTES+1)as u64).read_to_end(&mut raw)?;
+    activity_decode(e,&raw)
+}
+fn save_activity(profile:&Path,e:&Endpoint,rows:&VecDeque<Activity>)->io::Result<()>{
+    let path=activity_path(profile,e);let stage=path.with_extension("activity-stage");
+    let bytes=activity_encode(e,rows)?;
+    // Refuse an unexpected stage rather than deleting uncertain data.
+    let _=plain_file(&path)?;
+    let mut opts=OpenOptions::new();opts.write(true).create_new(true);
+    #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+    let mut file=opts.open(&stage)?;file.write_all(&bytes)?;file.sync_all()?;drop(file);
+    publish_replace(&stage,&path)?;sync_directory(profile)?;
+    Ok(())
+}
+
 fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:&impl Transport,
              emit:&(impl Fn(WatchEvent)+Sync),stop:&(impl Fn()->bool+Sync),kind:ProbeKind,work:&impl PublicWork,public:bool)->io::Result<()>{
     emit(WatchEvent::History(record.history.clone()));
@@ -169,6 +253,11 @@ fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:
     if let Some(hold)=record.history.hold{
         emit(WatchEvent::ReviewRequired{endpoint:record.history.endpoint.clone(),hold});return Ok(());
     }
+    let profile=record.path.parent().ok_or_else(invalid)?.to_owned();
+    let mut activity=match model_activity(&profile,&route.endpoint){
+        Ok(rows)=>Some(rows),
+        Err(_)=>{emit(WatchEvent::ActivityFault{endpoint:record.history.endpoint.clone()});None}
+    };
     loop{
         if stop(){return Ok(());}
         let now=now_ms()?;
@@ -178,7 +267,27 @@ fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:
             thread::sleep(Duration::from_millis((record.history.next_due_ms-now).min(200)));continue;
         }
         record.history.in_flight=true;record.save()?;
-        let summary=match route_audit_work(route,transport,&|e|emit(WatchEvent::Probe(e)),stop,kind,work,public){
+        let buffer=Mutex::new(activity.take());
+        let endpoint=route.endpoint.url();
+        let result=route_audit_work(route,transport,&|e|{
+            if let Some(row)=Activity::observe(&e,&endpoint){
+                if let Ok(mut guard)=buffer.lock(){
+                    if let Some(rows)=guard.as_mut(){
+                        if rows.len()>=ACTIVITY_ROWS{rows.pop_front();}
+                        rows.push_back(row);
+                    }
+                }
+            }
+            emit(WatchEvent::Probe(e));
+        },stop,kind,work,public);
+        activity=buffer.into_inner().unwrap_or(None);
+        if let Some(rows)=&activity{
+            if save_activity(&profile,&route.endpoint,rows).is_err(){
+                emit(WatchEvent::ActivityFault{endpoint:endpoint.clone()});
+                activity=None;
+            }
+        }
+        let summary=match result{
             Ok(s)=>s,
             Err(_)=>{
                 record.history.hold=Some(Hold::Worker);
@@ -301,6 +410,16 @@ mod tests{
         assert_eq!(inspect(&p.0,&r[0].endpoint).unwrap(),out[0]);
         let out2=watch(&p.0,&r,60000,true,&f,|_|{},||false).unwrap();
         assert_eq!(out2,out);assert_eq!(f.calls.load(Ordering::SeqCst),1);
+        assert_eq!(historical_snapshot(&p.0,&r[0].endpoint).unwrap(),Some(out[0].clone()));
+        let rows=model_activity(&p.0,&r[0].endpoint).unwrap();
+        assert_eq!(rows.len(),2);assert_eq!(rows[0].kind,"request");assert_eq!(rows[1].kind,"verified");
+        assert_eq!(rows[0].model,"m");assert!(rows[0].detail.contains("usage=unknown"));
+        let raw=fs::read(activity_path(&p.0,&r[0].endpoint)).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("CHPOK_OK"));
+        let mut corrupt=raw;corrupt[0]^=1;
+        fs::write(activity_path(&p.0,&r[0].endpoint),corrupt).unwrap();
+        assert!(model_activity(&p.0,&r[0].endpoint).is_err());
+        assert_eq!(inspect(&p.0,&r[0].endpoint).unwrap(),out[0]);
     }
     #[test]
     fn transient_provider_backoff_survives_restart_and_health_resets_it(){

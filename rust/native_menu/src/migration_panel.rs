@@ -551,10 +551,10 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
     Ok(Job{mode,started,state,stop,can_stop,worker})
 }
 
-struct ProviderRow{endpoint:String,enabled:Option<bool>,history:Option<blackchpok_point_edit::native_discovery_state::History>,history_error:bool}
-fn provider_snapshot(root:&Path,profile_text:&str,routes_text:&str,change:Option<(String,bool)>)->io::Result<Vec<ProviderRow>>{
+struct ProviderRow{endpoint:String,enabled:Option<bool>,history:Option<blackchpok_point_edit::native_discovery_state::History>,history_error:bool,activity:Option<VecDeque<blackchpok_point_edit::native_discovery_state::Activity>>,activity_error:bool}
+fn provider_snapshot(root:&Path,profile_text:&str,routes_text:&str,change:Option<(String,bool)>,selected:Option<String>)->io::Result<Vec<ProviderRow>>{
     use blackchpok_point_edit::{native_discovery::parse_manifest,native_migration::Endpoint,
-        native_public_migration::{api_enabled,set_api_enabled},native_discovery_state::historical_snapshot};
+        native_public_migration::{api_enabled,set_api_enabled},native_discovery_state::{historical_snapshot,model_activity}};
     let private=profile(root,profile_text)?;
     let path=executable(routes_text)?;
     let mut raw=Vec::new();fs::File::open(path)?.take(1024*1024+1).read_to_end(&mut raw)?;
@@ -566,14 +566,16 @@ fn provider_snapshot(root:&Path,profile_text:&str,routes_text:&str,change:Option
     Ok(routes.iter().map(|r|{
         let history=historical_snapshot(&private,&r.endpoint);
         let history_error=history.is_err();
-        ProviderRow{endpoint:r.endpoint.url(),enabled:api_enabled(&private,&r.endpoint).ok(),
-            history:history.ok().flatten(),history_error}
+        let endpoint=r.endpoint.url();
+        let activity=if selected.as_deref()==Some(endpoint.as_str()){model_activity(&private,&r.endpoint).map(Some)}else{Ok(None)};
+        let activity_error=activity.is_err();
+        ProviderRow{endpoint,enabled:api_enabled(&private,&r.endpoint).ok(),history:history.ok().flatten(),history_error,activity:activity.ok().flatten(),activity_error}
     }).collect())
 }
 
-pub struct Panel{pub open:bool,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String}
+pub struct Panel{pub open:bool,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String}
 impl Panel{
-    pub fn new(root:&Path)->Self{Self{open:false,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new()}}
+    pub fn new(root:&Path)->Self{Self{open:false,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new()}}
     fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
     fn can_start(&self,mode:Mode)->bool{
         let trial_running=self.local.as_ref().is_some_and(|j|j.mode==Mode::LiveTest&&j.running());
@@ -600,11 +602,11 @@ impl Panel{
     fn refresh_providers(&mut self,root:&Path,ctx:&egui::Context,change:Option<(String,bool)>){
         if self.provider_rx.is_some()||!self.config.approved{return;}
         let (tx,rx)=mpsc::channel();
-        let root=root.to_owned();let private=self.config.profile.clone();let routes=self.config.routes.clone();
+        let root=root.to_owned();let private=self.config.profile.clone();let routes=self.config.routes.clone();let selected=self.history_endpoint.clone();
         self.provider_identity=Some((private.clone(),routes.clone()));
         self.provider_error.clear();let ctx=ctx.clone();
         match thread::Builder::new().name("native-provider-controls".into()).spawn(move||{
-            let result=provider_snapshot(&root,&private,&routes,change);
+            let result=provider_snapshot(&root,&private,&routes,change,selected);
             let _=tx.send(result);ctx.request_repaint();
         }){
             Ok(_)=>self.provider_rx=Some(rx),Err(e)=>self.provider_error=e.to_string()
@@ -681,7 +683,7 @@ impl Panel{
             ui.small(tr("Direct native mode is experimental and needs the matching approved ABI adapter. No server or automatic fallback.","Прямий нативний режим експериментальний і потребує відповідного схваленого ABI-адаптера. Без сервера й автоматичного відкату на HTTP."));
             ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));ui.text_edit_singleline(&mut self.model_filter);});
             ui.checkbox(&mut self.follow_log,tr("Follow activity log","Стежити за журналом"));
-            let mut refresh=false;let mut change=None;
+            let mut refresh=false;let mut change=None;let mut selected=None;
             if self.provider_identity.as_ref()!=Some(&(self.config.profile.clone(),self.config.routes.clone())){self.providers.clear();}
             egui::CollapsingHeader::new(tr("Discovery · approved APIs and history","Discovery · дозволені API та історія")).default_open(true).show(ui,|ui|{
                 let ready=self.config.approved&&self.provider_rx.is_none();
@@ -701,6 +703,7 @@ impl Panel{
                                     if ui.add_enabled(ready,egui::Checkbox::new(&mut next,tr("Public work enabled","Публічна робота дозволена"))).changed(){change=Some((row.endpoint.clone(),next));}
                                 }else{ui.small(tr("Permission evidence unavailable","Доказ дозволу недоступний"));}
                                 if ui.small_button(tr("Copy API","Копіювати API")).clicked(){ui.ctx().copy_text(row.endpoint.clone());}
+                                if ui.add_enabled(ready,egui::Button::new(tr("Model history","Історія моделей"))).clicked(){selected=Some(row.endpoint.clone());}
                             });
                             if let Some(h)=&row.history{
                                 ui.label(format!("{}: {} / {} / {} / {}",tr("Historical cycles / probes / verified / rejected","Історія: цикли / запити / перевірені / відхилені"),h.cycles,h.attempted,h.verified,h.rejected));
@@ -716,6 +719,26 @@ impl Panel{
                     }
                 });
             });
+            if let Some(endpoint)=selected{self.history_endpoint=Some(endpoint);refresh=true;}
+            if let Some(endpoint)=&self.history_endpoint{
+                if let Some(row)=self.providers.iter().find(|r|&r.endpoint==endpoint){
+                    egui::CollapsingHeader::new(tr("Saved model activity (historical)","Збережена активність моделей (історична)")).default_open(true).show(ui,|ui|{
+                        ui.small(endpoint);
+                        ui.small(tr("Last 512 completed-cycle events per API. Not evidence of a live connection.","Останні 512 подій завершених циклів API. Не доказ підключення зараз."));
+                        ui.horizontal(|ui|{ui.label(tr("Filter model/events","Фільтр моделей/подій"));ui.text_edit_singleline(&mut self.activity_filter);});
+                        if let Some(rows)=&row.activity{
+                            let query=self.activity_filter.to_lowercase();
+                            let lines=rows.iter().filter(|r|query.is_empty()||r.model.to_lowercase().contains(&query)||r.kind.contains(&query)||r.detail.to_lowercase().contains(&query))
+                                .map(|r|format!("{}\t{}\t{}\t{}",r.at_ms,r.model,r.kind,r.detail)).collect::<Vec<_>>();
+                            if ui.button(tr("Copy filtered history","Копіювати відфільтровану історію")).clicked(){ui.ctx().copy_text(lines.join("\n"));}
+                            egui::ScrollArea::vertical().id_salt("persisted-model-history").max_height(220.).stick_to_bottom(self.follow_log).show(ui,|ui|{
+                                for line in lines{ui.add(egui::Label::new(egui::RichText::new(line).monospace()).wrap());}
+                            });
+                        }else if row.activity_error{ui.small(tr("Activity history invalid or unavailable","Історія активності пошкоджена або недоступна"));}
+                        else{ui.small(tr("Read / refresh to load the selected history","Оновіть для читання вибраної історії"));}
+                    });
+                }
+            }
             if refresh||change.is_some(){self.refresh_providers(root,ctx,change);}
             for job in [&self.local,&self.discovery].into_iter().flatten(){
                 ui.separator();let s=lock(&job.state);let running=job.running();
