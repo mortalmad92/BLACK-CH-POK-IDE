@@ -23,7 +23,51 @@ use std::{
 /// key; only an explicitly approved local worker receives it.
 #[derive(Clone,PartialEq,Eq)]
 pub(super) struct RuntimeSession{pub(super) port:u16,pub(super) model:String,pub(super) key:String}
-struct Server(Child);
+// Windows owns the actual process handle, not a PID or executable-name
+// search. A non-inheritable kill-on-close job releases the launched child
+// even if the UI process terminates without running Rust destructors.
+#[cfg(windows)]
+mod process_job{
+    use std::{ffi::c_void,io,mem::{size_of,zeroed},os::windows::io::AsRawHandle,process::Child,ptr};
+    type Handle=*mut c_void;
+    #[repr(C)]
+    struct BasicLimits{
+        process_time:i64,job_time:i64,flags:u32,min_working:usize,max_working:usize,
+        active_processes:u32,affinity:usize,priority:u32,scheduling:u32,
+    }
+    #[repr(C)]
+    struct ExtendedLimits{
+        basic:BasicLimits,io:[u64;6],process_memory:usize,job_memory:usize,peak_process:usize,peak_job:usize,
+    }
+    #[link(name="kernel32")]
+    extern "system"{
+        fn CreateJobObjectW(attributes:*const c_void,name:*const u16)->Handle;
+        fn SetInformationJobObject(job:Handle,class:i32,info:*const c_void,size:u32)->i32;
+        fn AssignProcessToJobObject(job:Handle,process:Handle)->i32;
+        fn CloseHandle(handle:Handle)->i32;
+    }
+    pub(super) struct Job(Handle);
+    impl Job{
+        pub(super) fn new()->io::Result<Self>{
+            let h=unsafe{CreateJobObjectW(ptr::null(),ptr::null())};
+            if h.is_null(){return Err(io::Error::last_os_error());}
+            let job=Self(h);
+            let mut limits:ExtendedLimits=unsafe{zeroed()};
+            limits.basic.flags=0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if unsafe{SetInformationJobObject(job.0,9,(&limits as *const ExtendedLimits).cast(),size_of::<ExtendedLimits>() as u32)}==0{
+                return Err(io::Error::last_os_error());
+            }
+            Ok(job)
+        }
+        pub(super) fn attach(&self,child:&Child)->io::Result<()>{
+            if unsafe{AssignProcessToJobObject(self.0,child.as_raw_handle().cast())}==0{
+                Err(io::Error::last_os_error())
+            }else{Ok(())}
+        }
+    }
+    impl Drop for Job{fn drop(&mut self){unsafe{CloseHandle(self.0);}}}
+}
+struct Server(Child,#[cfg(windows)] process_job::Job);
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -32,6 +76,22 @@ impl Drop for Server {
 }
 
 impl Server {
+    fn spawn(cmd:&mut Command)->Result<Self,Error>{
+        #[cfg(windows)]
+        let job=process_job::Job::new().map_err(|_|Error::Unavailable)?;
+        let child=cmd.spawn().map_err(|_|Error::Unavailable)?;
+        #[cfg(windows)]
+        {
+            let mut server=Self(child,job);
+            if server.1.attach(&server.0).is_err(){
+                let _=server.finish();
+                return Err(Error::Unavailable);
+            }
+            Ok(server)
+        }
+        #[cfg(not(windows))]
+        {Ok(Self(child))}
+    }
     fn finish(&mut self) -> Result<(), Error> {
         if self.0.try_wait().map_err(|_| Error::Unavailable)?.is_none() {
             self.0.kill().map_err(|_| Error::Unavailable)?;
@@ -64,21 +124,26 @@ fn installed_runtime() -> Result<(PathBuf, PathBuf), Error> {
 }
 fn launch(model: &Path, stop: &AtomicBool, migration:bool) -> Result<(Server, Client, RuntimeSession), Error> {
     let (runtime, program) = installed_runtime()?;
-    launch_profile(model, stop, &runtime, &program, None,migration)
+    launch_profile(model, stop, &runtime, &program, None,migration,None)
 }
 fn launch_profile(model: &Path, stop: &AtomicBool, runtime: &Path, program: &Path,
-                  candidate: Option<&Candidate>,migration:bool) -> Result<(Server, Client, RuntimeSession), Error> {
+                  candidate: Option<&Candidate>,migration:bool,resume:Option<&RuntimeSession>) -> Result<(Server, Client, RuntimeSession), Error> {
     let fail = |_| Error::Unavailable;
     if stop.load(Ordering::Acquire) { return Err(Error::Cancelled); }
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(fail)?;
-    let port = listener.local_addr().map_err(fail)?.port();
-    let mut random = [0u8; 32];
-    getrandom::fill(&mut random).map_err(|_| Error::Unavailable)?;
-    let key = random
-        .iter()
-        .map(|v| format!("{v:02x}"))
-        .collect::<String>();
-    let alias = format!("blackchpok-{port}");
+    // Same preferred loopback address as the reference runtime. A busy
+    // port is never seized; initial launch may select a free port.
+    // Recovery must retain the exact authorized port and credentials.
+    let listener=match resume{
+        Some(s)=>std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,s.port)).map_err(fail)?,
+        None=>std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,8080))
+            .or_else(|_|std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,0))).map_err(fail)?,
+    };
+    let port=listener.local_addr().map_err(fail)?.port();
+    let (alias,key)=if let Some(s)=resume{(s.model.clone(),s.key.clone())}else{
+        let mut random=[0u8;32];
+        getrandom::fill(&mut random).map_err(|_|Error::Unavailable)?;
+        (format!("blackchpok-{port}"),random.iter().map(|v|format!("{v:02x}")).collect::<String>())
+    };
     let mut file = tempfile::NamedTempFile::new().map_err(fail)?;
     writeln!(file, "{key}").map_err(fail)?;
     let mut cmd = Command::new(program);
@@ -110,7 +175,7 @@ fn launch_profile(model: &Path, stop: &AtomicBool, runtime: &Path, program: &Pat
     }
     scrub_runtime_env(&mut cmd);
     drop(listener);
-    let mut server = Server(cmd.spawn().map_err(fail)?);
+    let mut server = Server::spawn(&mut cmd)?;
     let start = Instant::now();
     while !stop.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(120) {
         if server.0.try_wait().map_err(fail)?.is_some() {return Err(Error::Unavailable);}
@@ -142,7 +207,7 @@ fn backend_help(runtime:&Path,program:&Path,stop:&AtomicBool)->Result<profile::H
     cmd.current_dir(runtime).arg("--help").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     scrub_runtime_env(&mut cmd);
     if stop.load(Ordering::Acquire){return Err(Error::Cancelled);}
-    let mut child=Server(cmd.spawn().map_err(|_|Error::Unavailable)?);
+    let mut child=Server::spawn(&mut cmd)?;
     let stdout=child.0.stdout.take().ok_or(Error::Unavailable)?;
     let reader=std::thread::spawn(move||{
         let mut raw=Vec::new();
@@ -237,7 +302,7 @@ fn run_benchmark(model:&Path,budget:u64,context:u32,extended:bool,stop:&AtomicBo
         if stamp(model)?!=initial||stamp(&program)?!=binary||inspect_layout(model).map_err(|_|Error::InvalidConfig)?!=layout{
             return Err(Error::InvalidConfig);
         }
-        let (mut server,mut client,_session)=launch_profile(model,stop,&runtime,&program,Some(p),false)?;
+        let (mut server,mut client,_session)=launch_profile(model,stop,&runtime,&program,Some(p),false,None)?;
         let result=if client.context_window()==context{
             client.benchmark_profile(stop).and_then(|speed|client.probe_profile_quality(stop).map(|quality|(speed,quality)))
         }else{Err(Error::WrongModel)};
@@ -332,12 +397,13 @@ pub(super) struct Chat {
     pub runtime_context: Option<u32>,
     session:Option<RuntimeSession>,
     migration_reserved:bool,
+    migration_lease:Arc<AtomicBool>,
 }
 impl Chat {
     pub(super) fn migration_session(&self)->Option<&RuntimeSession>{
         if self.ready&&!self.stopping()&&!self.benchmarking{self.session.as_ref()}else{None}
     }
-    pub(super) fn reserve_migration(&mut self,reserved:bool){self.migration_reserved=reserved;}
+    pub(super) fn reserve_migration(&mut self,reserved:bool){self.migration_reserved=reserved;self.migration_lease.store(reserved,Ordering::Release);}
     pub fn active(&self) -> bool {
         self.worker.is_some()
     }
@@ -406,23 +472,47 @@ impl Chat {
         let (tx, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let halt = stop.clone();
+        let lease=self.migration_lease.clone();
         let thread = std::thread::spawn(move || {
             let notify = |event| {
                 let _ = tx.send(event);
                 ctx.request_repaint();
             };
-            let (mut server, client, session) = match launch(&path, &halt,migration) {
+            let (mut server, mut client, session) = match launch(&path, &halt,migration) {
                 Ok(v) => v,
                 Err(e) => {
                     notify(Event::Failed(e));
                     return;
                 }
             };
-            notify(Event::Ready(client.context_window(),session));
+            notify(Event::Ready(client.context_window(),session.clone()));
             while !halt.load(Ordering::Acquire) {
-                if !matches!(server.0.try_wait(), Ok(None)) {
-                    notify(Event::Failed(Error::Unavailable));
-                    return;
+                match server.0.try_wait(){
+                    Ok(None)=>(),
+                    Ok(Some(_)) if lease.load(Ordering::Acquire)=>{
+                        drop(server);
+                        // A migration child can reconnect only to this exact
+                        // identity. Never change port or load an extra model.
+                        let mut delay=1u64;
+                        let recovered=loop{
+                            if halt.load(Ordering::Acquire)||!lease.load(Ordering::Acquire){notify(Event::Failed(Error::Unavailable));return;}
+                            let until=Instant::now()+Duration::from_secs(delay);
+                            while Instant::now()<until{
+                                if halt.load(Ordering::Acquire)||!lease.load(Ordering::Acquire){notify(Event::Failed(Error::Cancelled));return;}
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
+                            let result=installed_runtime().and_then(|(runtime,program)|
+                                launch_profile(&path,&halt,&runtime,&program,None,migration,Some(&session)));
+                            match result{
+                                Ok(v)=>break v,
+                                Err(Error::Unavailable)=>delay=(delay*2).min(30),
+                                Err(e)=>{notify(Event::Failed(e));return;},
+                            }
+                        };
+                        (server,client,_)=recovered;
+                        notify(Event::Ready(client.context_window(),session.clone()));
+                    },
+                    _=>{notify(Event::Failed(Error::Unavailable));return;}
                 }
                 match rx.recv_timeout(Duration::from_millis(150)) {
                     Ok((id, text, history, language, grant)) => {
@@ -648,6 +738,27 @@ fn blocks(text: &str) -> Vec<ChatBlock> {
     }
     out
 }
+#[cfg(windows)]
+#[test]
+fn owned_runtime_job_closes_child_without_pid_search(){
+    let mut cmd=Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact","local_chat::owned_runtime_job_child","--ignored"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child=cmd.spawn().unwrap();
+    let job=process_job::Job::new().unwrap();
+    if let Err(e)=job.attach(&child){let _=child.kill();let _=child.wait();panic!("job assignment: {e}");}
+    assert!(child.try_wait().unwrap().is_none());
+    drop(job);
+    let until=Instant::now()+Duration::from_secs(5);
+    while Instant::now()<until{
+        if child.try_wait().unwrap().is_some(){return;}
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let _=child.kill();let _=child.wait();panic!("owned child survived job close");
+}
+#[cfg(windows)]
+#[test]
+#[ignore="subprocess fixture for owned runtime job"]
+fn owned_runtime_job_child(){std::thread::sleep(Duration::from_secs(30));}
 #[test]
 fn benchmark_progress_does_not_clear_elapsed_clock_or_chat_drafts(){
     let ctx=egui::Context::default();
