@@ -41,6 +41,8 @@ pub mod native_migration_compiler;
 pub mod native_migration_pipeline;
 #[path = "native_migration_point.rs"]
 pub mod native_migration_point;
+#[path = "native_migration_contract.rs"]
+pub mod native_migration_contract;
 #[path = "native_migration_parts.rs"]
 pub mod native_migration_parts;
 #[path = "native_migration_knowledge.rs"]

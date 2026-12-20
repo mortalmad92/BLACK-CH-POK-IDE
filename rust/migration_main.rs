@@ -660,7 +660,36 @@ fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
         fn check(&mut self,s:&str)->Result<Receipt,CompilerError>{self.compiler.check(s,&||self.cancel.load(Ordering::Acquire))}
     }
     let image=compiler.image().to_owned();
-    let result=std::thread::scope(|scope|->Result<(usize,usize,usize,usize),String>{
+    fn contract<C:pipeline::Compiler>(checker:&mut C,dir:&Path,lane:&str,path:&str,blob:&str,code:&str,r:&Receipt)->std::io::Result<bool>{
+        use blackchpok_point_edit::{native_migration_contract as test,native_migration_compiler::sha256};
+        if path!=test::PATH{return Ok(false);}
+        if r.state!=State::Compiled||Receipt::decode(r.encode().as_bytes(),code,checker.image()).is_err(){
+            return Err(std::io::Error::other("Invalid original compiler evidence"));
+        }
+        let Some(probe)=test::probe_source(path,blob,code)else{return Ok(false);};
+        let checked=match checker.check(&probe){
+            Ok(r)=>r,
+            Err(CompilerError::Policy)=>return Ok(false),
+            Err(e)=>return Err(std::io::Error::other(format!("Behavior screen compiler stopped: {e:?}"))),
+        };
+        Receipt::decode(checked.encode().as_bytes(),&probe,checker.image()).map_err(|_|std::io::Error::other("Invalid behavior screen evidence"))?;
+        let name=format!("{lane}-{}-{}.contract",r.sha256,sha256(probe.as_bytes()));
+        let record=format!("BC-CONTEXT-CONTRACT-1\nsource_blob={blob}\ncandidate_sha256={}\ncases={}\n{}",r.sha256,test::CASES,checked.encode());
+        // Different providers may return identical code. Retain the first
+        // exact verified result without overwriting; compare repeated receipt.
+        let target=dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&target){
+            Ok(mut f)=>{f.write_all(record.as_bytes())?;f.sync_all()?;},
+            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{
+                if std::fs::read(&target)?!=record.as_bytes(){return Err(std::io::Error::other("Conflicting behavior receipt"));}
+            },
+            Err(e)=>return Err(e),
+        }
+        let passed=checked.state==State::Compiled;
+        println!("LIVE_TEST_CONTRACT\t{lane}\t{path}\tcandidate={}\tcases={}\tpassed={passed}",r.sha256,test::CASES);
+        Ok(passed)
+    }
+    let result=std::thread::scope(|scope|->Result<(usize,usize,usize,usize,bool,bool),String>{
         let _done=Done(&done);
         scope.spawn(||while !done.load(Ordering::Acquire){
             if stopping(){cancel.store(true,Ordering::Release);break;}
@@ -679,6 +708,14 @@ fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
         let calls=local.calls.load(Ordering::Relaxed);
         println!("LIVE_TEST_LOCAL_SUMMARY\tfresh_replies={calls}\tmetadata_ready={}\theld={}\tfailed={}",report.metadata_ready,report.held,report.failed);
         if stop(){return Err("Live test cancelled".into());}
+        let mut local_contract=false;
+        for (index,s) in sources.iter().enumerate(){
+            if s.path==blackchpok_point_edit::native_migration_contract::PATH{
+                if let Some((code,r,_))=store.compiled_candidate(index,&image).map_err(|e|e.to_string())?{
+                    local_contract=contract(&mut check,&trial,"local",&s.path,&s.blob,&code,&r).map_err(|e|e.to_string())?;
+                }
+            }
+        }
         let saved=AtomicUsize::new(0);
         native_discovery_state::watch_public(&profile,&routes,refresh,&Curl(curl),|e|{
             if matches!(&e,WatchEvent::Probe(Event::PublicSaved{..})){saved.fetch_add(1,Ordering::Relaxed);}
@@ -686,26 +723,30 @@ fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
         },&stop,&work).map_err(|e|format!("Cloud trial stopped: {e}"))?;
         let fresh=saved.load(Ordering::Relaxed);
         let mut covered=BTreeSet::new();
-        let cloud=work.compile_saved(&mut check,&stop,|path,state|{
+        let mut cloud_contract=false;
+        let cloud=work.compile_with_observer(&mut check,None,&stop,|path,state|{
             if state==State::Compiled{covered.insert(path.to_owned());}
             println!("LIVE_TEST_CLOUD_METADATA\t{path}\t{state:?}");
+        },|path,blob,code,r,checker|{
+            if contract(checker,&trial,"cloud",path,blob,code,r)?{cloud_contract=true;}
+            Ok(())
         }).map_err(|e|format!("Cloud compilation stopped: {e}"))?;
         println!("LIVE_TEST_CLOUD_SUMMARY\tfresh_replies={fresh}\tcompiled_alternatives={}\tcovered_files={}\tfailed={}\theld={}",cloud.compiled,covered.len(),cloud.failed,cloud.held);
         if stop()||report.stopped||cloud.stopped{return Err("Live test cancelled".into());}
-        Ok((calls,report.metadata_ready,fresh,covered.len()))
+        Ok((calls,report.metadata_ready,fresh,covered.len(),local_contract,cloud_contract))
     });
-    let (passed,details)=match result{
-        Ok((local_replies,local_ready,cloud_replies,cloud_ready))=>{
+    let (passed,screen,details)=match result{
+        Ok((local_replies,local_ready,cloud_replies,cloud_ready,local_contract,cloud_contract))=>{
             let passed=local_replies>=sources.len()&&local_ready==sources.len()&&cloud_replies>=sources.len()&&cloud_ready==sources.len();
-            (passed,format!("local_fresh_replies={local_replies}\nlocal_metadata_ready={local_ready}\ncloud_fresh_replies={cloud_replies}\ncloud_metadata_ready_files={cloud_ready}\n"))
+            (passed,local_contract&&cloud_contract,format!("local_fresh_replies={local_replies}\nlocal_metadata_ready={local_ready}\ncloud_fresh_replies={cloud_replies}\ncloud_metadata_ready_files={cloud_ready}\nlocal_context_contract={local_contract}\ncloud_context_contract={cloud_contract}\n"))
         },
-        Err(e)=>(false,format!("failure={}\n",e.replace(['\r','\n']," "))),
+        Err(e)=>(false,false,format!("failure={}\n",e.replace(['\r','\n']," "))),
     };
-    let report=format!("BC-LIVE-MIGRATION-1\nrevision={revision}\nimage={image}\nlocal_model={model}\nfiles={}\n{details}elapsed_ms={}\nmetadata_trial_passed={passed}\nbehavior_parity=unverified\novernight_approved=false\naccepted=0\n",sources.len(),start.elapsed().as_millis());
+    let report=format!("BC-LIVE-MIGRATION-1\nrevision={revision}\nimage={image}\nlocal_model={model}\nfiles={}\n{details}elapsed_ms={}\nmetadata_trial_passed={passed}\ncontext_contract_passed={screen}\nbehavior_parity=unverified\novernight_approved=false\naccepted=0\n",sources.len(),start.elapsed().as_millis());
     let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(trial.join("live-test-report.txt")).map_err(|e|e.to_string())?;
     f.write_all(report.as_bytes()).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;
-    println!("LIVE_TEST_RESULT\tmetadata_trial_passed={passed}\tbehavior_parity=unverified\taccepted=0\t{}",trial.display());
-    if !passed{return Err("Real trial incomplete: inspect actual model replies, quota state and compiler evidence; no overnight approval".into());}
+    println!("LIVE_TEST_RESULT\tmetadata_trial_passed={passed}\tcontext_contract_passed={screen}\tbehavior_parity=unverified\taccepted=0\t{}",trial.display());
+    if !passed||!screen{return Err("Real trial incomplete: inspect actual model replies, quota state, compiler and context contract evidence; no overnight approval".into());}
     Ok(())
 }
 fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
