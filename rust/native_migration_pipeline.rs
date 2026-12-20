@@ -7,7 +7,7 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
     native_migration_compiler::{Receipt,State,Error as CompilerError}};
 use std::io;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair }
+pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub index:usize,pub total:usize,pub path:String,pub phase:Phase }
 #[derive(Default,Clone,Debug,PartialEq,Eq)]
@@ -121,7 +121,15 @@ pub fn stage_originals<C:Compiler+Send>(store:&Store,model:&impl Model,compiler:
             let mut existing=vec![false;total];
             for (i,queued) in existing.iter_mut().enumerate(){
                 if stop(){report.stopped=true;return Ok(report);}
-                match store.status(i){
+                // Reconcile complete generation before scheduling inference.
+                let status=(||->io::Result<Status>{
+                    let status=store.status(i)?;
+                    if status==Status::ReviewRequired&&store.recover_original(i)?{
+                        event(i,Phase::DraftRecovered);return Ok(Status::VerifiedDraft);
+                    }
+                    Ok(status)
+                })();
+                match status{
                     Ok(Status::VerifiedDraft)=>{*queued=true;report.queued+=1;let _=tx.send(i);},
                     Ok(_)=>(),
                     Err(e) if e.kind()==io::ErrorKind::InvalidData=>{
@@ -199,7 +207,10 @@ fn run_mode(store:&Store,model:&impl Model,compiler:&mut impl Compiler,attempt:u
             }};
         }
         let mut original=None;
-        let status=evidence!(store.status(i));
+        let mut status=evidence!(store.status(i));
+        if recover&&status==Status::ReviewRequired&&evidence!(store.recover_original(i)){
+            status=Status::VerifiedDraft;event(Phase::DraftRecovered);
+        }
         if !generate&&status!=Status::VerifiedDraft{report.held+=1;event(Phase::Held);continue;}
         let resume=recover&&status==Status::ReviewRequired&&evidence!(store.retryable_intent(i));
         match status{
@@ -362,6 +373,31 @@ mod tests{
     fn sources()->Vec<Source>{vec![Source{path:"a.py".into(),blob:"a".repeat(40)}]}
     fn checker()->Checker{Checker{image:format!("sha256:{}","a".repeat(64)),calls:0}}
     fn read(_: &Source)->io::Result<String>{Ok("def f(): return 1".into())}
+    #[test]
+    fn producer_recovers_complete_original_before_inference_and_compiles_once(){
+        let p=Temp::new();let rev="c".repeat(40);let src=sources();
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        store.begin(0).unwrap();store.save_original_generation(0,&completion("fn f()->i32 { 1 }")).unwrap();
+        drop(store);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let model=Fixture{calls:Cell::new(0),fail:false};let mut compiler=checker();
+        let events=std::sync::Mutex::new(Vec::new());
+        let report=stage_originals(&store,&model,Some(&mut compiler),read,&||false,&|e|events.lock().unwrap().push(e.phase)).unwrap();
+        assert_eq!((report.generated,report.queued,model.calls.get(),compiler.calls),(0,1,0,1));
+        assert!(events.lock().unwrap().contains(&Phase::DraftRecovered));
+        assert_eq!(store.compile_receipt(0,&compiler.image).unwrap().unwrap().state,State::Compiled);
+        assert!(run_ready_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap().complete());
+        assert_eq!((model.calls.get(),compiler.calls),(0,1));
+    }
+    #[test]
+    fn repeated_sweep_recovers_original_without_generation(){
+        let p=Temp::new();let store=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();
+        store.begin(0).unwrap();store.save_original_generation(0,&completion("fn f()->i32 { 1 }")).unwrap();
+        let model=Fixture{calls:Cell::new(0),fail:false};let mut compiler=checker();let mut events=vec![];
+        let report=run_repeated(&store,&model,&mut compiler,1,read,||false,|e|events.push(e.phase),|_,_|{}).unwrap();
+        assert!(report.complete());assert_eq!((report.drafted,model.calls.get(),compiler.calls),(0,0,1));
+        assert!(events.contains(&Phase::DraftRecovered));
+    }
     #[test]
     fn compiler_outage_does_not_stop_producer_and_recovery_reuses_drafts(){
         struct Broken{image:String,calls:usize}

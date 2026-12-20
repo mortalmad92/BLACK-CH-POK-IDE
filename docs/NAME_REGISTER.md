@@ -155,3 +155,8 @@ Adopt descriptive display labels incrementally when the corresponding module is 
 Native Rust Migration Supervisor remains the immediate implementation priority. Integrate naming changes only where they are relevant to the active slice and do not delay real migration, verification or recovery. This policy alone changes no runtime behavior, gives no readiness credit and does not authorize premature MAIN publication.
 
 Register decision: the 43-row revision remains the candidate inventory. The gradual-adoption process is owner-approved; individual proposed labels retain their actual screening and approval status until documented separately. No display label, public brand, canonical identifier or trademark registration was changed by this policy update.
+
+
+### N-012 display adoption — 2026-12-20
+
+Individual public-web query `"BlackChpok Rust Migration" -mortalmad92 -site:github.com` returned no results, preliminary index observation only. Under the gradual naming directive, descriptive display title “BlackChpok Rust Migration · Supervisor” (Ukrainian “BlackChpok · Міграція на Rust”) in existing Supervisor window. Functional identifier, egui ID, executable, flags, profile paths and protocol unchanged. No separate trademark or legal clearance. CI/physical acceptance pending.

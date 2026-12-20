@@ -148,7 +148,7 @@ impl Store{
         let d=read(&draft,MAX_DRAFT)?;
         let r=read(&receipt,65536)?;
         match (p,d,r){
-            (None,None,None)=>Ok(Status::Pending),
+            (None,None,None)=>Ok(if plain_file(&self.original_generated_path(index)?)?{Status::ReviewRequired}else{Status::Pending}),
             (Some(p),Some(d),Some(r))=>{
                 if p!=identity.as_bytes(){return Ok(Status::ReviewRequired);}
                 let prefix=format!("{identity}{}\t{:016x}\t",d.len(),checksum(&d));
@@ -398,7 +398,7 @@ impl Store{
     pub fn retryable_intent(&self,index:usize)->io::Result<bool>{
         let (intent,draft,evidence)=self.paths(index)?;
         Ok(read(&intent,32768)?.as_deref()==Some(self.identity(index)?.as_bytes())
-            && !plain_file(&draft)? && !plain_file(&evidence)?)
+            && !plain_file(&draft)? && !plain_file(&evidence)? && !plain_file(&self.original_generated_path(index)?)?)
     }
     pub fn retryable_repair_intent(&self,index:usize,image:&str,attempt:u64)->io::Result<bool>{
         let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
@@ -464,22 +464,56 @@ impl Store{
         let (pending,_,_)=self.paths(index)?;
         write_new(&pending,self.identity(index)?.as_bytes())
     }
-    /// Commit inert bytes only. A complete receipt identifies the exact
-    /// inventory row and local result bytes, not behavioral parity.
-    pub fn finish(&self,index:usize,result:&Completion)->io::Result<()>{
+    fn original_generated_path(&self,index:usize)->io::Result<PathBuf>{
+        Ok(self.paths(index)?.0.with_extension("original-generated"))
+    }
+    fn original_generation_record(&self,index:usize,result:&Completion)->io::Result<String>{
+        if result.text.trim().is_empty()||result.text.len()>MAX_DRAFT||result.text.contains('\0')
+            ||result.prompt_tokens==0||result.generated_tokens==0||result.generated_tokens>result.output_budget{return Err(invalid());}
+        Ok(format!("BC-ORIGINAL-GENERATED-1\n{}{}\t{}\t{}\t{}\t{}\n{}",self.identity(index)?,
+            result.text.len(),crate::native_migration_compiler::sha256(result.text.as_bytes()),
+            result.prompt_tokens,result.generated_tokens,result.output_budget,result.text))
+    }
+    /// Commit completed inference before materializing the existing draft
+    /// and receipt. Preserve genuine counts; no overwrite or execution.
+    pub(crate) fn save_original_generation(&self,index:usize,result:&Completion)->io::Result<()>{
+        if !self.retryable_intent(index)?{return Err(invalid());}
+        let record=self.original_generation_record(index,result)?;
+        write_new(&self.original_generated_path(index)?,record.as_bytes())
+    }
+    /// Recover only complete canonical evidence and an exact existing draft
+    /// or absent draft. Never overwrite partial or different output.
+    pub(crate) fn recover_original(&self,index:usize)->io::Result<bool>{
+        let Some(raw)=read(&self.original_generated_path(index)?,MAX_DRAFT+65536)?else{return Ok(false);};
         let (pending,draft,receipt)=self.paths(index)?;
         let identity=self.identity(index)?;
-        if read(&pending,32768)?.as_deref()!=Some(identity.as_bytes())||plain_file(&draft)?||plain_file(&receipt)?
-            ||result.text.trim().is_empty()||result.text.len()>MAX_DRAFT||result.text.contains('\0')
-            ||result.prompt_tokens==0||result.generated_tokens==0||result.generated_tokens>result.output_budget{
-            return Err(invalid());
+        if read(&pending,32768)?.as_deref()!=Some(identity.as_bytes()){return Err(invalid());}
+        if plain_file(&receipt)?{return Ok(false);}
+        let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+        let tail=text.strip_prefix(&format!("BC-ORIGINAL-GENERATED-1\n{identity}")).ok_or_else(invalid)?;
+        let (header,code)=tail.split_once('\n').ok_or_else(invalid)?;
+        let fields=header.split('\t').collect::<Vec<_>>();
+        if fields.len()!=5||fields[0]!=code.len().to_string()
+            ||fields[1]!=crate::native_migration_compiler::sha256(code.as_bytes()){return Err(invalid());}
+        let tokens=fields[2..].iter().map(|s|s.parse::<u32>()).collect::<Result<Vec<_>,_>>().map_err(|_|invalid())?;
+        let result=Completion{text:code.to_owned(),prompt_tokens:tokens[0],generated_tokens:tokens[1],output_budget:tokens[2]};
+        if self.original_generation_record(index,&result)?.as_bytes()!=raw.as_slice(){return Err(invalid());}
+        match read(&draft,MAX_DRAFT)?{
+            Some(existing) if existing==code.as_bytes()=>(),
+            Some(_)=>return Err(invalid()),
+            None=>write_new(&draft,code.as_bytes())?,
         }
-        write_new(&draft,result.text.as_bytes())?;
-        if read(&draft,MAX_DRAFT)?.as_deref()!=Some(result.text.as_bytes()){return Err(invalid());}
-        let evidence=format!("{identity}{}\t{:016x}\t{}\t{}\t{}\n",result.text.len(),checksum(result.text.as_bytes()),
+        if read(&draft,MAX_DRAFT)?.as_deref()!=Some(code.as_bytes()){return Err(invalid());}
+        let evidence=format!("{identity}{}\t{:016x}\t{}\t{}\t{}\n",code.len(),checksum(code.as_bytes()),
             result.prompt_tokens,result.generated_tokens,result.output_budget);
         write_new(&receipt,evidence.as_bytes())?;
         if self.status(index)?!=Status::VerifiedDraft{return Err(invalid());}
+        Ok(true)
+    }
+    /// Commit inert bytes only. A complete receipt is not semantic parity.
+    pub fn finish(&self,index:usize,result:&Completion)->io::Result<()>{
+        self.save_original_generation(index,result)?;
+        if !self.recover_original(index)?{return Err(invalid());}
         Ok(())
     }
 }
@@ -513,6 +547,35 @@ mod tests{
         assert!(!s.retryable_intent(1).unwrap());
         let (_,draft,_)=s.paths(0).unwrap();fs::write(draft,b"changed").unwrap();
         assert_eq!(s.status(0).unwrap(),Status::ReviewRequired);
+    }
+    #[test]
+    fn complete_generation_survives_reopen_and_exact_draft_publication(){
+        let p=Temp::new();let rev="c".repeat(40);let src=sources();
+        let s=Store::open(&p.0,&rev,&src).unwrap();
+        let result=Completion{text:"// ї\r\nfn f() {}\r\n".into(),prompt_tokens:21,generated_tokens:9,output_budget:32};
+        for i in 0..2{s.begin(i).unwrap();s.save_original_generation(i,&result).unwrap();}
+        let (_,draft,_)=s.paths(1).unwrap();write_new(&draft,result.text.as_bytes()).unwrap();
+        assert!(!s.retryable_intent(0).unwrap());drop(s);
+        let s=Store::open(&p.0,&rev,&src).unwrap();
+        for i in 0..2{
+            assert_eq!(s.status(i).unwrap(),Status::ReviewRequired);
+            assert!(s.recover_original(i).unwrap());
+            assert_eq!(s.verified_draft(i).unwrap(),result.text);
+            assert!(!s.recover_original(i).unwrap());
+        }
+    }
+    #[test]
+    fn torn_or_conflicting_generation_is_not_overwritten_or_retried(){
+        let p=Temp::new();let s=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();
+        let c=Completion{text:"fn f() {}".into(),prompt_tokens:4,generated_tokens:5,output_budget:8};
+        for i in 0..2{s.begin(i).unwrap();s.save_original_generation(i,&c).unwrap();}
+        let marker=s.original_generated_path(0).unwrap();
+        let raw=fs::read(&marker).unwrap();fs::write(&marker,&raw[..raw.len()-1]).unwrap();
+        let (_,draft,receipt)=s.paths(1).unwrap();fs::write(&draft,b"partial").unwrap();
+        assert!(s.recover_original(0).is_err());assert!(s.recover_original(1).is_err());
+        assert!(!s.retryable_intent(0).unwrap());assert!(!s.retryable_intent(1).unwrap());
+        assert_eq!(fs::read(&draft).unwrap(),b"partial");
+        assert!(!receipt.exists());assert!(!s.paths(0).unwrap().1.exists());
     }
     #[test]
     fn compile_and_repair_evidence_preserve_original_and_detect_changes(){

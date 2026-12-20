@@ -250,7 +250,7 @@ impl Panel{
         if !self.open{return;}
         let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
         let mut open=self.open;let running=self.running();let mut start=None;
-        egui::Window::new(tr("Rust Migration Supervisor","Міграція на Rust")).id(egui::Id::new("native-migration"))
+        egui::Window::new(tr("BlackChpok Rust Migration · Supervisor","BlackChpok · Міграція на Rust")).id(egui::Id::new("native-migration"))
             .open(&mut open).default_width(820.).resizable(true).show(ctx,|ui|{
             ui.label(tr("Local generation and synthetic Discovery run independently. Drafts are not accepted migration.",
                 "Локальна генерація та тестовий Discovery працюють незалежно. Чернетки не є прийнятою міграцією."));
