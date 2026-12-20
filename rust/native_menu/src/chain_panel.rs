@@ -63,7 +63,7 @@ impl Panel{
     }
     pub fn badge(&mut self,ui:&mut egui::Ui,uk:bool){
         let(label,color)=self.presentation(uk);
-        if ui.add(egui::Button::new(egui::RichText::new(format!("● CHPOK · {label}")).color(color)).frame(false))
+        if ui.add(egui::Button::new(egui::RichText::new(format!("● BlackChpok Chain · {label}")).color(color)).frame(false))
             .on_hover_text(if uk{"Лише стан локального вузла. Публічна мережа та права гаманця не підтверджені."}else{"Local node only. Public network and wallet authority are not verified."}).clicked(){self.open=true;}
     }
     pub fn draw(&mut self,ctx:&egui::Context,uk:bool,enabled:bool){

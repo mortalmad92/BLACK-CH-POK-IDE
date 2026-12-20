@@ -879,12 +879,14 @@ fn agent_glyph(ui:&mut egui::Ui, color:egui::Color32){
 }
 
 #[derive(Clone,Copy)]
-enum Glyph { Modules, Chats, Files, Search, Changes, Code, Commands, Journal, Settings, Bot }
+enum Glyph { Layers, Progress, Engine, Expand, Refresh, Wallet, Modules, Chats, Files, Search, Changes, Code, Commands, Journal, Settings, Bot }
 
 fn action(ui:&mut egui::Ui, kind:Glyph, label:&str, width:f32, height:f32, selected:bool, accent:egui::Color32)->bool {
     use egui::{vec2,Stroke,Rect,StrokeKind};
     let (rect,r)=ui.allocate_exact_size(vec2(width,height),egui::Sense::click());
     r.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::Button,true,selected,label));
+    #[cfg(test)]
+    ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("action-test",label,height as u32)),rect));
     #[cfg(test)]
     if matches!(kind,Glyph::Journal)&&height==38.{
         ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("journal-button"),rect.center()));
@@ -902,6 +904,12 @@ fn action(ui:&mut egui::Ui, kind:Glyph, label:&str, width:f32, height:f32, selec
     let line=|a,b,c,d|{p.line_segment([at(a,b),at(c,d)],pen);};
     let outline=|x,y,w,h|{p.rect_stroke(Rect::from_min_size(at(x,y),vec2(w,h)),1.,pen,StrokeKind::Inside);};
     match kind{
+        Glyph::Layers=>{for sign in [-1.,1.]{line(0.,-7.,8.*sign,-3.);for y in [-3.,1.,5.]{line(8.*sign,y,0.,y+3.);}}}
+        Glyph::Progress=>{outline(-6.,-7.,12.,14.);for y in [-3.,2.]{line(-4.,y,-3.,y+1.);line(-3.,y+1.,-1.,y-1.);line(1.,y,4.,y);}}
+        Glyph::Engine=>{outline(-6.,-6.,12.,12.);outline(-3.,-3.,6.,6.);for sign in [-1.,1.]{for a in [-3.,0.,3.]{line(a,6.*sign,a,8.*sign);line(6.*sign,a,8.*sign,a);}}}
+        Glyph::Expand=>{for x in [-1.,1.]{for y in [-1.,1.]{line(7.*x,7.*y,7.*x,3.*y);line(7.*x,7.*y,3.*x,7.*y);}}}
+        Glyph::Refresh=>{let points=(0..25).map(|i|center+egui::Vec2::angled(i as f32*0.22)*6.).collect();p.add(egui::Shape::line(points,pen));line(3.,-8.,4.,-5.);line(4.,-5.,0.,-5.);}
+        Glyph::Wallet=>{outline(-8.,-5.,16.,11.);line(-8.,-5.,4.,-8.);line(4.,-8.,5.,-5.);outline(2.,-2.,6.,5.);}
         Glyph::Modules=>{for x in [-8.,1.]{for y in [-8.,1.]{outline(x,y,7.,7.);}}}
         Glyph::Chats=>{outline(-7.,-6.,14.,11.);line(-6.,4.,-6.,7.);line(-6.,7.,-2.,4.);line(-4.,-2.,4.,-2.);line(-4.,1.,1.,1.);}
         Glyph::Files=>{outline(-7.,-7.,10.,11.);line(-3.,5.,-3.,7.);line(-3.,7.,7.,7.);line(7.,7.,7.,-3.);line(7.,-3.,4.,-3.);}
@@ -1094,7 +1102,7 @@ struct NativeApp {
     theme: String,
     discard: Option<Discard>,
     show_diff: bool,
-    journal:std::collections::VecDeque<(&'static str,f64)>,show_journal:bool,
+    journal:std::collections::VecDeque<(&'static str,f64)>,show_journal:bool,agent_detail:Option<bool>,
     panel_widths:[u16;4], panel_sides:u8, layout_epoch:u32,
     composer_height:Option<f32>,
     exports:std::collections::BTreeMap<usize,ExportView>,
@@ -1138,7 +1146,7 @@ impl NativeApp {
             tabs: Tabs::default(), pending: None, status: String::new(),
             uk: !smoke && saved_ukrainian(), theme: "dark".into(),
             discard: None, show_diff: false,
-            journal:Default::default(),show_journal:false,panel_widths:[0;4],panel_sides:0,layout_epoch:0,composer_height:None,exports:Default::default(),archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
+            journal:Default::default(),show_journal:false,agent_detail:None,panel_widths:[0;4],panel_sides:0,layout_epoch:0,composer_height:None,exports:Default::default(),archived:Default::default(),archive_view:false,chats:true,agent:true,messages:vec![String::new()],current_message:0,
             filter:String::new(),picker:None,lookup:String::new(),
             editor:EditorPrefs::default(),settings_open:false,settings_page:0,
             local:Default::default(),
@@ -1676,6 +1684,12 @@ impl NativeApp {
         if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::B)){self.show_files=!self.show_files;}
         if ctx.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND|egui::Modifiers::SHIFT,egui::Key::F)){self.show_search=!self.show_search;}
         let wide=ctx.content_rect().width()>=1100.;
+        let mut chain_in_header=false;
+        let panoramic=ctx.content_rect().width()>=2050.;
+        let fullscreen=ctx.input(|i|i.viewport().fullscreen.unwrap_or(false));
+        if ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::F11)){
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+        }
         egui::TopBottomPanel::top("native-workspace-header").frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(9)).show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let phase=(self.started.elapsed().as_secs_f32()/0.48).min(1.);
@@ -1771,6 +1785,12 @@ impl NativeApp {
                     save |= ui.add_enabled(!locked,egui::Button::new(RichText::new(tr("Save","Зберегти")).color(Color32::BLACK)).fill(accent)).clicked();
                 }
                 if busy {ui.spinner();}
+                if panoramic && ui.available_size_before_wrap().x>1150.{
+                    ui.add_space((ui.available_size_before_wrap().x-1040.).max(0.));
+                    self.chain.badge(ui,uk);
+                    chain_in_header=true;
+                    if action(ui,Glyph::Wallet,tr("Wallet","Гаманець"),116.,32.,self.chain.open,accent){self.chain.open=true;}
+                }
                 if ui.available_size_before_wrap().x>590.{
                     ui.add_space((ui.available_size_before_wrap().x-535.).max(0.));
                     if action(ui,Glyph::Commands,tr("Commands","Команди"),108.,32.,false,accent){self.picker=Some(2);self.lookup.clear();}
@@ -1795,13 +1815,16 @@ impl NativeApp {
             ui.horizontal_wrapped(|ui|{
                 ui.visuals_mut().button_frame=false;ui.set_min_height(41.);ui.spacing_mut().button_padding=egui::vec2(7.,4.);
                 if ui.button(if self.show_files{"«"}else{"»"}).on_hover_text(tr("Toggle files","Показати або сховати файли")).clicked(){self.show_files=!self.show_files;}
+                if action(ui,Glyph::Refresh,tr("Refresh files","Оновити файли"),30.,34.,false,accent)&&!locked{refresh=true;}
                 if ui.button("A−").clicked(){ctx.set_zoom_factor((ctx.zoom_factor()-0.1).max(0.7));}
                 if ui.button("A+").clicked(){ctx.set_zoom_factor((ctx.zoom_factor()+0.1).min(2.));}
                 if ui.button(format!("{:.0}%",ctx.zoom_factor()*100.)).clicked(){ctx.set_zoom_factor(1.);}
                 ui.separator();
+                if action(ui,Glyph::Expand,tr("Full screen · F11","На весь екран · F11"),30.,34.,fullscreen,accent){ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));}
                 if action(ui,Glyph::Code,tr("Code","Код"),74.,36.,false,accent){self.studio.open=false;self.show_files=true;self.chats=false;self.agent=false;self.show_search=false;}
                 if action(ui,Glyph::Bot,tr("AI agent","AI агент"),104.,36.,false,accent){self.agent=!self.agent;}
                 if action(ui,Glyph::Chats,tr("Chat","Чат"),76.,36.,false,accent){self.agent=true;self.chats=true;self.show_files=true;}
+                if action(ui,Glyph::Layers,tr("Models","Моделі"),104.,36.,self.models.open,accent)&&!locked{self.refresh_models(ctx);}
                 if action(ui,Glyph::Search,tr("Search","Пошук"),96.,36.,self.show_search,accent){self.show_search=!self.show_search;}
                 if action(ui,Glyph::Changes,tr("Changes","Зміни"),94.,36.,self.show_diff,accent){self.show_diff=!self.show_diff;}
                 if action(ui,Glyph::Commands,tr("Commands","Команди"),118.,36.,false,accent){self.picker=Some(2);self.lookup.clear();}
@@ -1818,8 +1841,7 @@ impl NativeApp {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(accent,RichText::new("BlackChpok IDE").family(egui::FontFamily::Name("heading".into())));
                 ui.separator();
-                self.chain.badge(ui,uk);
-                ui.separator();
+                if !chain_in_header{self.chain.badge(ui,uk);ui.separator();}
                 if let Some(timer)=self.job_start{ui.label(format!("{:.1} s",timer.elapsed().as_secs_f32()));}
                 else if let Some(t)=self.elapsed{ui.weak(format!("{} {:.2} ms",tr("Last I/O","Остання операція"),t.as_secs_f64()*1000.));}
                 ui.label(&self.status);
@@ -1944,6 +1966,7 @@ impl NativeApp {
                     (Glyph::Journal,tr("Journal","Журнал"),&mut self.show_journal)]{
                     if action(ui,icon,label,104.,38.,*shown,accent){*shown=!*shown;}
                 }
+                if action(ui,Glyph::Engine,tr("Engine","Рушій"),104.,38.,self.models.open,accent)&&!locked{self.refresh_models(ctx);}
                 ui.add_space((ui.available_height()-42.).max(0.));
                 ui.horizontal(|ui|{
                     ui.add_space(30.);
@@ -2095,14 +2118,14 @@ impl NativeApp {
                         }
                     });
                     ui.add_space(9.);
-                    egui::Frame::NONE.fill(card).stroke(border).inner_margin(9).show(ui,|ui|{
+                    egui::Frame::NONE.fill(card).stroke(border).inner_margin(6).show(ui,|ui|{
                         ui.set_width(ui.available_width());
                         ui.collapsing(RichText::new(tr("Session context","Контекст сеансу")).family(heading.clone()),|ui|{
                             ui.label(self.workspace.root.display().to_string());
                             ui.label(format!("{}  {}",tr("Open files","Відкриті файли"),self.tabs.items.len()));
                         });
                     });
-                    let default_h=(ui.available_height()*0.21).clamp(56.,205.);
+                    let default_h=(ui.available_height()*0.17).clamp(56.,178.);
                     let max_h=(ui.available_height()-282.).max(56.);
                     let h=self.composer_height.unwrap_or(default_h).clamp(56.,max_h);
                     if self.exports.get_mut(&self.current_message).is_some_and(|v|v.navigation(ui,uk)){
@@ -2118,12 +2141,42 @@ impl NativeApp {
                         ui.colored_label(ui.visuals().error_fg_color,format!("{msg} · {e:?}"));
                     }
                     let m=&mut self.messages[self.current_message];
-                    let space=(ui.available_height()-h-190.).max(0.);
+                    let space=(ui.available_height()-h-if ui.available_width()<530.{192.}else{214.}).max(0.);
                     ui.allocate_ui(egui::vec2(ui.available_width(),space),|ui|{
                         ui.set_min_height(space);
                         #[cfg(test)]
                         ctx.data_mut(|d|d.insert_temp(egui::Id::new("chat-space"),space));
-                        if let Some(view)=self.exports.get_mut(&self.current_message){
+                        if let Some(results)=self.agent_detail{
+                            egui::ScrollArea::vertical().id_salt(("agent-detail",results,self.current_message)).max_height(space).show(ui,|ui|{
+                                ui.horizontal(|ui|{
+                                    ui.heading(if results{tr("Results","Результати")}else{tr("Progress","Хід роботи")});
+                                    if ui.button(tr("← Chat","← Чат")).clicked(){self.agent_detail=None;}
+                                });
+                                ui.separator();
+                                if results{
+                                    let mut found=false;
+                                    if let Some(cards)=self.local.cards.get_mut(&self.current_message){
+                                        let indices:Vec<_>=cards.iter().enumerate().rev().filter_map(|(i,c)|(c.role==2).then_some(i)).collect();
+                                        found=!indices.is_empty();
+                                        std::mem::swap(&mut self.code.chat,cards);
+                                        self.code.theme.clone_from(&self.theme);
+                                        super::transcript_at(ui,&mut self.code,accent,ui.visuals().strong_text_color(),&[],indices.into_iter());
+                                        std::mem::swap(&mut self.code.chat,cards);
+                                    }
+                                    if !found{ui.weak(tr("No completed local replies in this chat.","У цьому чаті ще немає завершених локальних відповідей."));}
+                                }else{
+                                    if let Some(t)=self.local.since{
+                                        ui.horizontal(|ui|{ui.spinner();ui.label(format!("{} · {:.1} s",tr("Local runtime","Локальний рушій"),t.elapsed().as_secs_f32()));});
+                                    }
+                                    if let Some((n,seconds))=self.local.metrics.get(&self.current_message){ui.label(format!("{} · {n} {} · {seconds:.2} s",tr("Last response","Остання відповідь"),tr("tokens","ток.")));}
+                                    ui.strong(tr("Workspace operations","Операції робочої області"));
+                                    if self.journal.is_empty(){ui.weak(tr("No completed operations.","Завершених операцій немає."));}
+                                    for (label,ms) in self.journal.iter().rev().take(16){
+                                        ui.horizontal(|ui|{ui.label(*label);ui.weak(format!("{ms:.2} ms"));});
+                                    }
+                                }
+                            });
+                        }else if let Some(view)=self.exports.get_mut(&self.current_message){
                             let mut scroll=egui::ScrollArea::vertical().id_salt(("export",self.current_message)).max_height(space);
                             if std::mem::take(&mut view.scroll_to_start){scroll=scroll.vertical_scroll_offset(0.);}
                             scroll.show(ui,|ui|{
@@ -2155,22 +2208,56 @@ impl NativeApp {
                         ui.spacing_mut().item_spacing.x=3.;
                         let width=if compact{32.}else{(ui.available_width()-12.)/5.};
                         for (index,(icon,title)) in [
-                            (Glyph::Files,tr("Files","Файли")),(Glyph::Commands,tr("Commands","Команди")),
-                            (Glyph::Search,tr("Search","Пошук")),(Glyph::Changes,tr("Changes","Зміни")),
+                            (Glyph::Progress,tr("Progress","Хід роботи")),(Glyph::Files,tr("Files","Файли")),
+                            (Glyph::Commands,tr("Commands","Команди")),(Glyph::Layers,tr("Results","Результати")),
                             (Glyph::Journal,tr("Journal","Журнал"))].into_iter().enumerate(){
                             let bg=ui.available_rect_before_wrap().min;
                             ui.painter().rect_filled(egui::Rect::from_min_size(bg,egui::vec2(width,31.)),1.,card);
-                            if action(ui,icon,title,width,31.,false,accent){
+                            let active=matches!((index,self.agent_detail),(0,Some(false))|(3,Some(true)));
+                            if action(ui,icon,title,width,31.,active,accent){
                                 match index{
-                                    0=>{self.chats=false;self.show_files=true;}
-                                    1=>{self.picker=Some(2);self.lookup.clear();}
-                                    2=>self.show_search=!self.show_search,
-                                    3=>self.show_diff=!self.show_diff,
+                                    0|3=>self.agent_detail=if active{None}else{Some(index==3)},
+                                    1=>{self.chats=false;self.show_files=true;}
+                                    2=>{self.picker=Some(2);self.lookup.clear();}
                                     _=>self.show_journal=!self.show_journal,
                                 }
                             }
                         }
                     });
+                    let id=self.current_message;
+                    let exported=self.exports.contains_key(&id);
+                    if !exported{
+                        ui.horizontal(|ui|{
+                            let remember=!self.local.isolated.contains(&id);
+                            let count=self.local.history.get(&id).map_or(0,Vec::len);
+                            let label=if remember{tr("Memory ON","Пам’ять ВКЛ")}else{tr("Memory OFF","Пам’ять ВИКЛ")};
+                            let hint=tr("In memory only · up to 8 complete turns from this chat. Turning off clears its context.","Лише в пам’яті · до 8 завершених обмінів цього чату. Вимкнення очищає контекст.");
+                            let context_button=ui.add_enabled_ui(self.local.waiting.is_none(),|ui|{
+                                let (rect,mut response)=ui.allocate_exact_size(egui::vec2(156.,25.),egui::Sense::click());
+                                response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::Checkbox,true,remember,label));
+                                let t=ui.ctx().animate_bool(response.id,remember);
+                                let rail=egui::Rect::from_center_size(rect.left_center()+egui::vec2(17.,0.),egui::vec2(30.,14.));
+                                let paint=ui.painter();
+                                paint.rect_filled(rail,7.,if remember{accent}else{ui.visuals().weak_text_color()});
+                                paint.circle_filled(rail.left_center()+egui::vec2(7.+16.*t,0.),5.,card);
+                                paint.text(rect.left_center()+egui::vec2(39.,0.),egui::Align2::LEFT_CENTER,label,egui::FontId::proportional(14.),ui.visuals().text_color());
+                                if response.has_focus()||response.hovered(){paint.rect_stroke(rect,3.,egui::Stroke::new(1.,accent),egui::StrokeKind::Inside);}
+                                if response.clicked(){response.mark_changed();}
+                                response
+                            }).inner.on_hover_text(hint);
+                            #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-context"),context_button.rect));
+                            if context_button.changed(){
+                                if remember{self.local.isolated.insert(id);self.local.history.remove(&id);self.local.last_context.remove(&id);}
+                                else{self.local.isolated.remove(&id);}
+                            }
+                            if !compact{
+                                ui.weak(format!("{} · {count}",tr("Retained turns","Збережено обмінів")));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                                    ui.weak(tr("Local model","Локальна модель"));
+                                });
+                            }
+                        });
+                    }
                     let (bar,drag)=ui.allocate_exact_size(egui::vec2(ui.available_width(),7.),egui::Sense::click_and_drag());
                     let drag=drag.on_hover_cursor(egui::CursorIcon::ResizeVertical)
                         .on_hover_text(tr("Drag to resize · double-click to reset","Потягніть для зміни висоти · подвійне клацання скидає розмір"));
@@ -2180,7 +2267,6 @@ impl NativeApp {
                     else if drag.dragged(){self.composer_height=Some((h-drag.drag_delta().y).clamp(56.,max_h));}
                     egui::Frame::NONE.fill(card).stroke(border).inner_margin(12).corner_radius(6.).show(ui,|ui|{
                         let draft_id=egui::Id::new(("agent-draft",self.current_message));
-                        let exported=self.exports.contains_key(&self.current_message);
                         let shortcut=!exported && self.local.since.is_none() && !self.local.stopping()
                             && self.discard.is_none() && !self.models.open && self.picker.is_none()
                             && ui.memory(|mem|mem.has_focus(draft_id)) && ui.input_mut(|i|{
@@ -2189,39 +2275,30 @@ impl NativeApp {
                             });
                         ui.add_sized([ui.available_width(),h],egui::TextEdit::multiline(m).id(draft_id).frame(false).font(egui::FontId::proportional(17.)).char_limit(32768).hint_text(tr("Draft a message to the agent…","Напишіть повідомлення агенту…")));
                         ui.horizontal(|ui|{
-                            if let Some(t)=self.local.since{
-                                ui.spinner();ui.label(format!("{:.1} s",t.elapsed().as_secs_f32()));
-                                let stop_button=ui.button(tr("Stop and unload","Зупинити й вивантажити"));
-                                #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-stop"),stop_button.rect));
-                                if stop_button.clicked(){self.local.stop();}
-                            }else if self.local.ready && !exported{
-                                let send_button=ui.add_enabled(!m.trim().is_empty(),egui::Button::new(RichText::new(tr("↑ Send","↑ Надіслати")).color(Color32::BLACK)).fill(accent)).on_hover_text(tr("Enter · send    Shift+Enter · new line","Enter · надіслати    Shift+Enter · новий рядок"));
-                                #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-send"),send_button.rect));
-                                if send_button.clicked()||shortcut{
-                                    self.local.send(self.current_message,m,uk);
-                                }
-                                let id=self.current_message;
-                                let mut remember=!self.local.isolated.contains(&id);
-                                let count=self.local.history.get(&id).map_or(0,Vec::len);
-                                let hint=tr("In memory only · up to 8 complete turns from this chat. Turning off clears its context.","Лише в пам’яті · до 8 завершених обмінів цього чату. Вимкнення очищає контекст.");
-                                let context_button=ui.add_enabled(self.local.waiting.is_none(),egui::Checkbox::new(&mut remember,format!("{} · {count}",tr("Context","Контекст")))).on_hover_text(hint);
-                                #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-context"),context_button.rect));
-                                if context_button.changed(){
-                                    if remember{self.local.isolated.remove(&id);}else{
-                                        self.local.isolated.insert(id);
-                                        self.local.history.remove(&id);
-                                        self.local.last_context.remove(&id);
-                                    }
-                                }
-                            }else if !exported&&!self.local.active(){
-                                let choose=ui.add_enabled(!busy,egui::Button::new(RichText::new(tr("Select model","Обрати модель")).color(Color32::BLACK)).fill(accent));
-                                pick_model=choose.clicked()||(!busy&&shortcut);
-                                if !compact{ui.weak(tr("Draft · not sent","Чернетка · не надіслано"));}
-                            }else{ui.weak(tr("Session only · not sent","Лише в сеансі · не надіслано"));}
+                            if action(ui,Glyph::Files,tr("Copy draft","Копіювати чернетку"),30.,30.,false,accent)&&!m.is_empty(){ctx.copy_text(m.clone());}
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                                if ui.add(egui::Button::new(RichText::new(tr("Copy","Копіювати")).color(if self.theme=="light"{Color32::WHITE}else{Color32::BLACK})).fill(accent)).clicked()&&!m.is_empty(){ctx.copy_text(m.clone());}
+                                if let Some(t)=self.local.since{
+                                    let stop_button=ui.button(RichText::new("■").color(ui.visuals().error_fg_color).size(20.)).on_hover_text(tr("Stop and unload","Зупинити й вивантажити"));
+                                    #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-stop"),stop_button.rect));
+                                    if stop_button.clicked(){self.local.stop();}
+                                    ui.spinner();ui.label(format!("{:.1} s",t.elapsed().as_secs_f32()));
+                                }else if !exported{
+                                    let ready=self.local.ready;
+                                    let enabled=ready&&!m.trim().is_empty()&&!self.local.stopping();
+                                    let hint=tr("Send · Enter    New line · Shift+Enter","Надіслати · Enter    Новий рядок · Shift+Enter");
+                                    let send_button=ui.add_enabled(enabled,egui::Button::new(RichText::new("↑").size(22.).color(if self.theme=="light"{Color32::WHITE}else{Color32::BLACK})).min_size(egui::vec2(32.,30.)).fill(accent)).on_hover_text(hint);
+                                    #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("model-send"),send_button.rect));
+                                    if enabled&&(send_button.clicked()||shortcut){
+                                        self.agent_detail=None;
+                                        self.local.send(id,m,uk);
+                                    }
+                                    let name=if self.local.active(){self.local.name.as_str()}else{tr("Select model","Обрати модель")};
+                                    let choose=ui.add_enabled(!busy,egui::Button::new(format!("{name} ▾")).truncate()).on_hover_text(name);
+                                    pick_model=choose.clicked()||(!busy&&!self.local.active()&&shortcut);
+                                }else{ui.weak(tr("Read-only export","Експорт лише для читання"));}
                             });
                         });
+                        if !compact&&!exported{ui.weak(tr("Enter · send    Shift+Enter · new line","Enter · надіслати    Shift+Enter · новий рядок"));}
                     });
                     ui.horizontal(|ui|{
                         if let Some(&(n,secs))=self.local.metrics.get(&self.current_message){
@@ -2229,7 +2306,6 @@ impl NativeApp {
                             let rate=if secs.is_finite()&&secs>0.{format!(" · {:.1} t/s",f64::from(n)/secs)}else{String::new()};
                             ui.weak(format!("{n} {} · {secs:.2} s{rate}",tr("tokens","ток."))).on_hover_text(format!("{}: {used}\n{}",tr("Previous turns used","Використано попередніх обмінів"),tr("End-to-end rate, includes prompt processing","Загальна швидкість, включно з обробкою запиту")));
                         }
-                        if !compact&&self.local.ready{ui.weak(tr("Enter · send   Shift+Enter · new line","Enter · надіслати   Shift+Enter · новий рядок"));}
                         ui.weak(format!("{}  {} / 32768",tr("Characters","Символів"),m.chars().count()));
                         if !compact{
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
@@ -2431,9 +2507,9 @@ impl NativeApp {
                         ui.add_space(left.max(0.));
                         ui.vertical(|ui|{
                             ui.set_width((width-8.).max(1.));
-                            ui.colored_label(accent,RichText::new(tr("WORKSPACE","РОБОЧА ОБЛАСТЬ")).size(15.).strong());
+                            ui.colored_label(accent,RichText::new(tr("WORKSPACE","РОБОЧА ОБЛАСТЬ")).family(egui::FontFamily::Name("heading".into())).size(15.).strong());
                             ui.add_space(10.);
-                            ui.label(RichText::new(tr("Start working on your project","Почни роботу над проєктом")).size(if width>=620.{30.}else{22.}).strong());
+                            ui.label(RichText::new(tr("Start working on your project","Почни роботу над проєктом")).family(egui::FontFamily::Name("heading".into())).size(if width>=620.{30.}else{22.}).strong());
                             ui.add_space(8.);
                             ui.label(RichText::new(tr("Open a file in Explorer or choose an action below.","Відкрий файл у провіднику або вибери одну з дій нижче.")).size(17.));
                             ui.add_space(18.);
@@ -2450,22 +2526,32 @@ impl NativeApp {
                                         let hot=response.hovered()||response.has_focus();
                                         let p=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
                                         let v=ui.visuals();
-                                        let fill=if hot{v.widgets.hovered.bg_fill}else if self.theme=="dark"{Color32::from_rgb(34,40,50)}else{v.widgets.inactive.weak_bg_fill};
+                                        let base=if self.theme=="dark"{Color32::from_rgb(34,40,50)}else{v.widgets.inactive.weak_bg_fill};
+                                        let hover=ctx.animate_bool_with_time(response.id,hot,0.13);
+                                        let fill=base.lerp_to_gamma(v.widgets.hovered.bg_fill,hover);
                                         p.rect(rect,5.,fill,egui::Stroke::new(1_f32,if hot{accent}else{v.widgets.noninteractive.bg_stroke.color}),egui::StrokeKind::Inside);
                                         let pos=rect.min+egui::vec2(17.,14.);
                                         let icon=egui::Rect::from_min_size(pos,egui::vec2(17.,16.));
                                         let pen=egui::Stroke::new(1.5_f32,accent);
-                                        if idx==2 {
-                                            for x in [0.,11.] {for y in [0.,11.] {
-                                                p.rect_stroke(egui::Rect::from_min_size(pos+egui::vec2(x,y),egui::vec2(5.,5.)),1.,pen,egui::StrokeKind::Inside);
-                                            }}
-                                        } else {
-                                            p.rect_stroke(icon,2.,pen,egui::StrokeKind::Inside);
-                                            if idx==0{p.line_segment([pos+egui::vec2(4.,8.),pos+egui::vec2(13.,8.)],pen);}
-                                            if idx==1{p.line_segment([pos+egui::vec2(0.,5.),pos+egui::vec2(17.,5.)],pen);}
-                                            else{let x=if idx==0{8.5}else{6.};let y=if idx==0{4.}else{0.};p.line_segment([pos+egui::vec2(x,y),pos+egui::vec2(x,16.-y)],pen);}
+                                        let line=|x,y,u,v|{p.line_segment([pos+egui::vec2(x,y),pos+egui::vec2(u,v)],pen);};
+                                        match idx{
+                                            0=>{
+                                                for (a,b,c,d) in [(2.,0.,10.,0.),(10.,0.,16.,6.),(16.,6.,16.,18.),(16.,18.,2.,18.),(2.,18.,2.,0.),(10.,0.,10.,6.),(10.,6.,16.,6.),(9.,9.,9.,15.),(6.,12.,12.,12.)]{line(a,b,c,d);}
+                                            }
+                                            1=>{
+                                                for (a,b,c,d) in [(0.,16.,0.,2.),(0.,2.,7.,2.),(7.,2.,10.,5.),(10.,5.,17.,5.),(17.,5.,17.,8.),(4.,8.,19.,8.),(19.,8.,15.,16.),(15.,16.,0.,16.),(0.,16.,4.,8.)]{line(a,b,c,d);}
+                                            }
+                                            2=>{
+                                                for x in [2.,15.] {for y in [2.,15.] {p.circle_stroke(pos+egui::vec2(x,y),2.,pen);}}
+                                                p.rect_stroke(egui::Rect::from_min_size(pos+egui::vec2(5.,5.),egui::vec2(7.,7.)),1.,pen,egui::StrokeKind::Inside);
+                                            }
+                                            _=>{p.rect_stroke(icon,2.,pen,egui::StrokeKind::Inside);line(6.,0.,6.,16.);}
                                         }
                                         let offset=if cols==2{36.}else{25.};
+                                        if cols==2{
+                                            let chip=egui::Rect::from_min_size(pos+egui::vec2(-5.,height-49.),egui::vec2(if idx==2{111.}else{65.},26.));
+                                            p.rect_filled(chip,2.,v.faint_bg_color);
+                                        }
                                         for (label,y,size,color) in [(*title,offset,18.,v.strong_text_color()),(*description,offset*2.,15.,v.text_color()),(*key,height-44.,13.,v.weak_text_color())]{
                                             p.text(pos+egui::vec2(0.,y),egui::Align2::LEFT_TOP,if cfg!(target_os="macos"){label.replace("Ctrl","Cmd")}else{label.to_owned()},if y==offset{egui::FontId::new(size,egui::FontFamily::Name("heading".into()))}else{egui::FontId::proportional(size)},color);
                                         }
@@ -2760,6 +2846,41 @@ mod tests {
         assert_eq!(app.local.history[&0].len(),2);
         assert_eq!(app.local.cards[&0][5].role,5);
         assert!(!app.local.active());
+    }
+
+    #[test]
+    fn python_agent_controls_navigate_and_keep_draft_at_desktop_sizes(){
+        for (width,height,uk) in [(1390.,880.,false),(3440.,1440.,true)]{
+            let fixture=Fixture::new();
+            let ctx=egui::Context::default();
+            let mut app=NativeApp::new(Workspace::new(&fixture.0).unwrap(),&ctx,false,
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+            app.uk=uk;
+            app.messages[0]="draft retained".into();
+            app.local.history.insert(0,vec![("question".into(),"answer".into())]);
+            let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,height));
+            let frame=|app:&mut NativeApp,events|{
+                let _=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|app.draw(ctx));
+            };
+            for _ in 0..5{frame(&mut app,vec![]);}
+            let click=|app:&mut NativeApp,id:egui::Id|{
+                let rect=ctx.data(|d|d.get_temp::<egui::Rect>(id)).unwrap();
+                assert!(screen.contains_rect(rect),"{rect:?} {screen:?}");
+                let pos=rect.center();
+                for pressed in [true,false]{
+                    frame(app,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);
+                }
+            };
+            for (label,expected) in [(if uk{"Хід роботи"}else{"Progress"},Some(false)),(if uk{"Результати"}else{"Results"},Some(true)),(if uk{"Результати"}else{"Results"},None)]{
+                click(&mut app,egui::Id::new(("action-test",label,31u32)));
+                assert_eq!(app.agent_detail,expected);
+            }
+            click(&mut app,egui::Id::new("model-context"));
+            assert!(app.local.isolated.contains(&0)&&!app.local.history.contains_key(&0));
+            click(&mut app,egui::Id::new("model-context"));
+            assert!(!app.local.isolated.contains(&0));
+            assert_eq!(app.messages[0],"draft retained");
+        }
     }
 
     #[test]
