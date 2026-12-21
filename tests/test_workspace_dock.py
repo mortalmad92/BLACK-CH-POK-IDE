@@ -529,9 +529,12 @@ class WorkspaceDockTests(unittest.TestCase):
         restart.assert_called_once_with()
 
     def test_neuromesh_maintenance_and_results_survive_refresh(self):
-        from blackchpok_ide import theme
+        from blackchpok_ide import theme, i18n
         from blackchpok_ide.neuromesh_panel import NeuromeshPanel
         from unittest.mock import patch
+        locale = patch.object(i18n, "_CURRENT_LANG", "uk")
+        locale.start()
+        self.addCleanup(locale.stop)
         opened = Mock()
         with patch.object(NeuromeshPanel, "refresh"):
             panel = NeuromeshPanel(self.root, theme.Theme(self.root), lambda: None,
@@ -1124,8 +1127,12 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertEqual(seen, [(None, None)])
 
     def test_palette_live_filter_and_empty_enter(self):
-        from blackchpok_ide import theme
+        from blackchpok_ide import theme, i18n
         from blackchpok_ide.palette import Palette
+        from unittest.mock import patch
+        locale = patch.object(i18n, "_CURRENT_LANG", "uk")
+        locale.start()
+        self.addCleanup(locale.stop)
         self.root.deiconify()
         first, second = Mock(), Mock()
         palette = Palette(self.root, theme.Theme(self.root), "Files",
@@ -2210,31 +2217,26 @@ class WorkspaceDockTests(unittest.TestCase):
         ui.stop_site.assert_called_once_with()
         ui.stop_plan.assert_not_called()
 
-    def test_night_shift_sets_deadline_only_after_engine_starts(self):
-        from unittest.mock import patch
-        engine = SimpleNamespace(active=False)
-        ui = SimpleNamespace(autonomous_engine=engine, set_status=Mock(),
-                             start_autonomous=Mock())
-        with patch("blackchpok_ide.main_window.messagebox.askyesno", return_value=True), \
-             patch("blackchpok_ide.main_window.time.monotonic", return_value=100.0):
-            BlackChpokIDE.start_night_shift(ui)
-            self.assertFalse(hasattr(ui, "_night_shift_deadline"))
-            ui.start_autonomous.side_effect = lambda: setattr(engine, "active", True)
-            BlackChpokIDE.start_night_shift(ui)
-            self.assertEqual(ui._night_shift_deadline, 14500.0)
+    def test_night_shift_starts_continuous_authorized_queue(self):
+        ui = SimpleNamespace(start_autonomous=Mock())
+        BlackChpokIDE.start_night_shift(ui)
+        ui.start_autonomous.assert_called_once_with(queue_only=True)
+        self.assertFalse(hasattr(ui, "_night_shift_deadline"))
 
-    def test_night_shift_requests_graceful_stop_at_deadline(self):
+    def test_night_shift_finishes_explicit_graceful_stop_even_without_active_chat(self):
         from blackchpok_ide import autonomous
-        from unittest.mock import patch
-        engine = SimpleNamespace(active=True, state=autonomous.STATE_RUNNING)
-        ui = SimpleNamespace(autonomous_engine=engine, _night_shift_deadline=100,
-                             _autonomous_after="timer", stop_autonomous=Mock())
-        ui.stop_autonomous.side_effect = lambda: setattr(engine, "active", False)
-        with patch("blackchpok_ide.main_window.time.monotonic", return_value=100):
-            BlackChpokIDE._autonomous_tick(ui)
-        ui.stop_autonomous.assert_called_once_with()
-        self.assertIsNone(ui._night_shift_deadline)
+        engine = SimpleNamespace(active=True, state=autonomous.STATE_STOPPING,
+                                 tick=Mock(return_value="stop_finish"))
+        ui = SimpleNamespace(autonomous_engine=engine, _autonomous_after="timer",
+                             _agent_working=Mock(return_value=False),
+                             agent=SimpleNamespace(busy=False), executor=SimpleNamespace(busy=False),
+                             _finish_autonomous_stop=Mock(), set_status=Mock())
+        ui._finish_autonomous_stop.side_effect = lambda: setattr(engine, "active", False)
+        BlackChpokIDE._autonomous_tick(ui)
+        engine.tick.assert_called_once_with(busy=False, has_pending=False)
+        ui._finish_autonomous_stop.assert_called_once_with()
         self.assertIsNone(ui._autonomous_after)
+        ui.set_status.assert_not_called()
 
     def test_clear_current_chat_requires_confirmation_and_targets_one_chat(self):
         from unittest.mock import patch

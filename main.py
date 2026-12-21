@@ -280,7 +280,12 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 stop.set()
         threading.Thread(target=watch_parent,name="chain-parent-lease",daemon=True).start()
-        return chain_server.main(actual[1:],parent_stop=stop)
+        def load_account_ui():
+            # Optional IDE-only view. Standalone chain exports no Tk/wallet UI.
+            import tkinter as tk
+            from blackchpok_ide import wallet_dialog
+            return tk, wallet_dialog
+        return chain_server.main(actual[1:],parent_stop=stop,load_account_ui=load_account_ui)
     parser = argparse.ArgumentParser(prog="blackchpok", description="BlackChpok IDE")
     parser.add_argument("workspace", nargs="?", default="", help="Папка проєкту")
     parser.add_argument("--audit-tools", nargs="?", const=0, type=int, default=None, help="Run in-app E2E tool audit")

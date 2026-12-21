@@ -117,7 +117,7 @@ def _review_server(directory: Path, port: int, *, authenticated: bool = False,pa
     return 0
 
 
-def _serve_account_windows(engine, node, stop, requests):
+def _serve_account_windows(engine, node, stop, requests, *, load_account_ui=None):
     """Tk stays in the single chain-owning process, never in an HTTP worker.
 
     Only an IDE-owned authenticated service receives these display requests.
@@ -149,8 +149,10 @@ def _serve_account_windows(engine, node, stop, requests):
             except queue.Empty:
                 continue
             try:
-                import tkinter as tk
-                from . import wallet_dialog
+                if load_account_ui is None:
+                    print(json.dumps({"status": "ACCOUNT_UI_UNAVAILABLE", "code": "LOCAL_WINDOW_UNAVAILABLE"}), flush=True)
+                    continue
+                tk, wallet_dialog = load_account_ui()
                 if root is None:
                     root = tk.Tk()
                     root.withdraw()
@@ -180,7 +182,7 @@ def _serve_account_windows(engine, node, stop, requests):
     return None
 
 
-def main(argv=None,*,parent_stop=None) -> int:
+def main(argv=None,*,parent_stop=None,load_account_ui=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("audit", "review", "serve", "status", "secure-status"), nargs="?", default="audit")
     parser.add_argument("--port", type=int, default=39930)
@@ -242,7 +244,7 @@ def main(argv=None,*,parent_stop=None) -> int:
             options["authenticated_control"] = True
         engine = SwarmP2PEngine(node, **options)
         requests = queue.Queue(maxsize=2)
-        if parent_stop is not None and args.authenticated:
+        if parent_stop is not None and args.authenticated and load_account_ui is not None:
             def open_account(view):
                 if parent_stop.is_set() or not engine.is_running():
                     return False
@@ -262,7 +264,7 @@ def main(argv=None,*,parent_stop=None) -> int:
                               "url": f"http://127.0.0.1:{engine.port}",
                               "gpu_worker": False, "authenticated_control": args.authenticated,
                               "activation_authorized": False}), flush=True)
-            reason = _serve_account_windows(engine, node, stop, requests)
+            reason = _serve_account_windows(engine, node, stop, requests, load_account_ui=load_account_ui)
             if reason is not None:
                 print(json.dumps({"status": "STOPPED", "code": reason}), flush=True)
                 return 2
