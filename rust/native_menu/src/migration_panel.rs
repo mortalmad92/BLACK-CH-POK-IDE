@@ -668,6 +668,12 @@ fn monitor_palette(ui:&egui::Ui)->MonitorPalette{
         MonitorPalette{bg:if black{c(9,9,9)}else{c(29,34,44)},card:if black{c(23,23,27)}else{c(34,40,50)},border:if black{c(48,48,48)}else{c(51,61,75)},accent:c(101,231,172),success:c(109,213,162),fg:c(229,233,240),dim:c(182,192,205),error:c(240,138,150),warn:c(242,189,117),purple:c(185,173,250)}
     }
 }
+// Like Python AutonomousPanel (bd=0, highlightthickness=0), the
+// dock has no exterior border or transparent gutter. Internal cards keep
+// their own reference strokes; the resize handle remains interactive.
+fn monitor_dock_frame(background:egui::Color32)->egui::Frame{
+    egui::Frame::NONE.fill(background)
+}
 fn monitor_green(ui:&egui::Ui)->egui::Color32{monitor_palette(ui).success}
 fn monitor_card(ui:&mut egui::Ui,bordered:bool,body:impl FnOnce(&mut egui::Ui)){
     let p=monitor_palette(ui);
@@ -1008,7 +1014,8 @@ impl Panel{
         let default_width=(width*0.58).clamp(280.,980.).min(max_width);
         egui::SidePanel::left("native-autonomous-monitor").resizable(true)
             .default_width(default_width).min_width(180.).max_width(max_width)
-            .frame(egui::Frame::new().inner_margin(egui::Margin::same(8)))
+            .show_separator_line(false)
+            .frame(monitor_dock_frame(ctx.style().visuals.panel_fill))
             .show(ctx,|ui|{
                 self.draw_body(ui,ctx,uk,root,allow_start,model_loaded);
             });
@@ -1483,6 +1490,16 @@ mod tests{
         assert!(p.can_start(Mode::PublicWatch));
     }
 
+    #[test]
+    fn autonomous_dock_has_no_outer_frame_or_transparent_gutter(){
+        for background in [egui::Color32::from_rgb(29,34,44),egui::Color32::from_rgb(240,239,233),egui::Color32::from_rgb(9,9,9)]{
+            let frame=monitor_dock_frame(background);
+            assert_eq!(frame.fill,background);
+            assert_eq!(frame.stroke,egui::Stroke::NONE);
+            assert_eq!(frame.inner_margin,egui::Margin::same(0));
+            assert_eq!(frame.outer_margin,egui::Margin::same(0));
+        }
+    }
     #[test]
     fn monitor_role_rehearsal_progress_unknown_and_verified_counts(){
         let mut s=Snapshot::default();
