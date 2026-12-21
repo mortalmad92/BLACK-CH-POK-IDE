@@ -993,6 +993,9 @@ mod tests{
         let rows=j.field("messages").and_then(Json::rows).unwrap();
         let system=rows[0].field("content").and_then(Json::text).unwrap();
         assert!(system.contains(MIGRATION_RULES));
+        for step in ["Read all supplied Python","Map each function","Identify gaps","Reuse existing Rust","Check behavior against Python"]{
+            assert!(system.contains(step),"missing worker instruction: {step}");
+        }
         assert!(system.contains(crate::native_migration_knowledge::VISUAL_PARITY_RULES));
         assert!(!system.contains("button.grid(row=1,column=2)"));
         assert!(rows[1].field("content").and_then(Json::text).unwrap().contains("button.grid(row=1,column=2)"));

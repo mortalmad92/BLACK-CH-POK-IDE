@@ -1,5 +1,17 @@
 # BLACKCHPOK IDE — repository development rules
 
+## Mandatory before writing Rust · all AI contributors and Supervisor workers
+
+Apply this five-step method to every Rust task, including local agents, delegated work, repairs, Gemini and free API subagents. The coordinator owns the complete comparison and verification.
+
+1. Read the entire relevant Python module at a pinned revision, its callers, tests, data contracts and UI states. For genuinely new features document the absence of a Python counterpart and use the approved roadmap contract.
+2. Map every Python function and method to its existing Rust symbol or explicitly mark it missing. Include shared services and previously migrated implementations.
+3. Classify each mapping as equivalent, partial, missing or conflicting. Identify the observable gap and reproduce it with a test before implementation.
+4. Implement only the verified gap through the existing architecture. Reuse shared services and preserve approved Rust improvements. Never duplicate a working subsystem.
+5. Compare original and candidate behavior, including failures, recovery and applicable visual states. Record revisions, mappings, tests, results and outstanding checks in the existing project records. Require Guardian and applicable acceptance checks before integration.
+
+For bounded delegation keep the full mapping local. Send only authorized inputs. A worker checks the supplied scope, preserves the response schema and leaves unavailable comparisons to the coordinator. Never expand source access or claim parity from a model response. Keep the worker instructions in the existing shared MIGRATION_RULES.
+
 ## Start here: resume and save progress
 
 These instructions apply to every human or AI contributor, regardless of provider or chat history. At the start of a session or after losing context, read these three sources in order:
