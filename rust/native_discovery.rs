@@ -301,7 +301,7 @@ pub fn gemini_reply(raw:&[u8],model:&str)->Result<Vec<u8>,Failure>{
 
 pub fn free_access(e:&Endpoint)->FreeAccess{
     match e.host(){
-        "api-inference.modelscope.cn"|"api.groq.com"|"api.sambanova.ai"|"integrate.api.nvidia.com"|"openrouter.ai"|"api.llm7.io"=>FreeAccess::KeyRequired,
+        "api-inference.modelscope.cn"|"api.groq.com"|"api.sambanova.ai"|"integrate.api.nvidia.com"|"openrouter.ai"|"api.llm7.io"|"generativelanguage.googleapis.com"=>FreeAccess::KeyRequired,
         "synap402.com"=>FreeAccess::Paid,
         "oai.endpoints.kepler.ai.cloud.ovh.net" if e.url()==DISCOVERY_SEEDS[5]=>FreeAccess::DocumentedAnonymous,
         "ai-gateway.kilo.ai" if e.url()==KILO_FREE_BASE=>FreeAccess::DocumentedAnonymous,
@@ -808,7 +808,10 @@ mod tests{
         assert!(verify_synthetic_reply(&normalized,model).is_ok());
         assert_eq!(measured_usage(&normalized,model),None);
         for bad in [br#"{"candidates":[{"finishReason":"MAX_TOKENS"}]}"#.as_slice(),br#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"functionCall":{},"text":"CHPOK_OK"}]}}]}"#.as_slice(),br#"{"modelVersion":"paid","candidates":[]}"#.as_slice()]{assert!(gemini_reply(bad,model).is_err());}
-        assert!(free_rule(&Endpoint::parse(GEMINI_BASE).unwrap()).is_none());
+        let endpoint=Endpoint::parse(GEMINI_BASE).unwrap();
+        assert_eq!(free_access(&endpoint),FreeAccess::KeyRequired);
+        assert!(free_rule(&endpoint).is_none());
+        assert!(route_policy(&Route{endpoint,rule:CatalogRule::AnonymousSynthetic,parallel:1,spacing_ms:60000}).is_none());
         assert!(Endpoint::parse("https://other.example/v1beta").is_err());
     }
     #[test]
