@@ -22,6 +22,93 @@ At [d94d0fc](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d94d0fc73243
 
 Before a new implementation, document the searched canonical contract, semantic differences, existing tests and why extension/reuse is not sufficient. Use dependency direction (contracts -> pure shared functions -> authorized adapters -> orchestration -> UI; lower layer never imports UI). Keep platform-specific code behind narrow interfaces and independently implemented test oracles where necessary. Do not merge functions with different semantics or permission boundaries; DRY does not mean a giant global service. Review duplicate schemas, tools, storage formats and dependency versions as well as source. Legacy Python stays as migration reference until accepted Rust replacement. Do not delete prior work based on textual similarity.
 
+## Universal execution architecture — owner standard 2026-12-21
+
+Normative across the product, self-development, local agent, eligible cloud/remote subagents, tools and migration. The four logical areas below are not prescribed folder names, four processes or a reason to rewrite existing Rust. Adopt incrementally in canonical services; no new external dependencies are required by this decision.
+
+```mermaid
+flowchart TB
+  UI["Driving adapters: UI / CLI / local agent / approved subagent"]
+  APP["Application: typed commands, workflow state, orchestration"]
+  CORE["Domain: behavior, invariants, typed ports"]
+  AD["Driven adapters: model / Guardian / storage / OS / network"]
+  ROOT["Trusted composition root: grants, configuration, binding"]
+  UI --> APP
+  APP --> CORE
+  AD --> CORE
+  ROOT --> UI
+  ROOT --> APP
+  ROOT --> AD
+```
+
+Arrows above denote source dependencies, not the direction of runtime requests. Inner application/domain code may invoke a port at runtime; it must not import a concrete provider/UI/OS implementation to do so. Ports belong to the consuming contract; a pure function can be called directly without a trait or adapter when substitution is not needed. Four logical areas: (1) domain/contracts, (2) application/use cases, (3) infrastructure/driven adapters, (4) presentation/driving adapters. Composition root binds implementations outside those rules; cross-cutting policy has a canonical owner, not a fifth duplicated engine. Use typed Rust enums/structs/traits and Result; maintain existing workspace and build boundaries.
+
+### Reuse map at pinned source 5e400b8a54e3195df7050ec3dd11841d53ae461b
+
+This is a preliminary architectural inventory, not a complete migration symbol mapping or accepted implementation. Inspect pinned bodies, callers and tests for each implementation slice.
+
+| Contract | Existing Python reference | Current native implementation / gap |
+|---|---|---|
+| Workflow state, dependency order, cancellation | agent.py, autonomous.py, autonomy.py, autonomous_migration.py, queue_engine.py | rust/native_agent.rs (Action, LocalModel, Phase, Agent::step), rust/autonomous_policy.rs (decide, migration_order, order_indices), rust/native_queue.rs; shared transition/retry contract still needs gap audit |
+| Typed commands, tool catalog and route | tool_specs.py (ToolSpec, arg_issues), tool_protocol.py, tool_router.py (route), tool_select.py, tool_orchestrator.py | rust/native_guardian.rs (NativeTool, Request, Observation, ToolCode, WorkspaceTools), rust/native_agent.rs (Action); existing bounded subset, not the complete Python tool catalog/router |
+| Context / token admission | context_policy.py, context_budget.py, context_flow.py | rust/context_policy.rs, rust/native_local_model.rs, rust/native_rag.rs; exact backend tokenizer and retained mandatory context; no second budget engine |
+| Model / provider ports and capability admission | runtime.py, provider_adapters.py, provider_admission.py, web_ai.py, cloud_agents.py | rust/native_local_model.rs, rust/native_runtime_profile.rs, rust/native_resources.rs, rust/native_discovery.rs, rust/native_discovery_state.rs, rust/native_public_migration.rs; separate permissions/health, shared policy where semantics match |
+| Durable effect identity and authorization | queue_engine.py, durable_io.py, guardian_sandbox.py | rust/native_queue.rs (Ticket, OperationClaim, OperationState, OperationReceipt), rust/native_durable.rs, rust/native_guardian.rs; never substitute an untrusted model response for a receipt |
+| Migration specialization | tools/rust_migration_nightly.py (module_parts, draft_review, compiler_hints, compiler_repair_focus), autonomous_migration.py, migration_mesh.py | rust/native_module_migration.rs, rust/native_migration_parts.rs, rust/native_migration_pipeline.rs, rust/native_migration_drafts.rs, rust/native_migration_point.rs, rust/native_migration_compiler.rs, rust/native_migration_contract.rs, rust/native_migration_knowledge.rs; existing whole-file candidate pipeline is transitional; exact dependency-aware modular dispatch/semantic acceptance remains open |
+| Driving adapters / UI | existing Python UI and tool panels | rust/native_menu and migration_main.rs; retain Python visual/behavioral contracts and existing Codex/Astra work |
+
+### Canonical command and middleware contract
+
+Stable capability ID plus presentation aliases; contract/schema version; description and typed input/output/error; read/write/external-effect class; required grants and scope; dependency and backend capabilities; cancellation/deadline/resources; operation identity and evidence. The registry exposes only eligible tools to a model; host authority does not depend on the model list. Generate or verify model-facing JSON Schema against the actual typed validator (including required/unknown fields, value ranges and bounds); serialization alone does not validate semantic constraints. Reuse existing protocol types rather than register a competing ITool hierarchy. A deterministic operation does not need an LLM; do not wrap every internal function as a model tool.
+
+```mermaid
+flowchart TD
+  A["Request / scoped task"] --> B["Authorize and select eligible capability"]
+  B --> C["Measure context, reserve budget and resources"]
+  C --> D["Plan / model proposes typed command or inert code"]
+  D --> E{"Decode, schema, semantic and scope validation"}
+  E -->|Invalid| F["Bounded corrective trial with typed feedback"]
+  F --> C
+  E -->|Valid| G["Revalidate grants and claim operation identity"]
+  G --> H["Execute authorized tool / stage candidate"]
+  H --> I["Independent verification"]
+  I -->|Verified| J["Durable outcome, commit if authorized"]
+  I -->|Candidate failed| F
+  H -->|Uncertain effect| K["Recovery fence"]
+  J --> L["Complete / next independent task"]
+```
+
+States are conceptual roles, not a forced rename of existing enums: Idle/Queued, Planning, Validating, Executing/Generating, Verifying, Correcting, Waiting/Retry/Fallback, AwaitingApproval/Review, Completed, Failed/Held, Cancelled, RecoveryFenced. Use explicit transition guards and terminal outcomes; no infinite same-input retries. Cancellation, stale generation and lost authority fence effects at every boundary. Recheck authorization and exact task identity at dispatch, not just when assembling a prompt. Emit typed reason codes and bounded privacy-safe telemetry on transitions and significant events; avoid logging raw private source, secrets or full responses. Independently reconcile ambiguous side effects before retries. Do not treat a caught Rust panic as proof that state is safe; fence the affected scope and use isolation/recovery.
+
+Use stable host-owned operation identity bound to validated arguments and scope, reuse it across retry/resume and retain effect evidence. A new candidate/attempt gets its own evidence identity, not permission to repeat confirmed effects. For transient failures use bounded backoff/jitter, provider Retry-After/quota and health-specific circuit breaker/half-open probes; permanent or policy failures are held, not retried blindly. Budgets apply per task/attempt or progress epoch (steps, tokens, wall time, resource use, repeated non-progress); 24/7 service can process independent ready work indefinitely. Unknown limits do not grant infinite resources. Preserve the user-selected autonomy mode, local priority, existing provider-admission terms and privacy. No fallback across a scope boundary without existing authorization.
+
+### Adaptive capability routing, not parameter-count rules
+
+Measure actual context/tokenizer, structured output and tool-call support, permitted tools, latency, VRAM/RAM, task quality/verification results, health and quota. Default small relevant tool shortlist (for example 3–5) is a tunable heuristic, not a universal hard limit or a reason to drop a required tool. Include mandatory policy, task and source constraints and exact evidence; compact dispensable history or retrieve scoped evidence. If mandatory inputs cannot fit, decompose into independently verifiable tasks, choose an eligible backend, or report a typed hold. Never silently truncate instructions, digests, recovery state or required source behavior. Validate all model outputs at the same trust boundary regardless of size. Select direct deterministic code, tool command, multi-step workflow, or evaluator/repair according to actual risk/complexity. Do not require an LLM where deterministic code suffices. Local-only remains local; an external provider never inherits local workspace grants, keys or private context.
+
+### Apply the same scheme to Python→Rust
+
+1. Pin source and dependencies; inspect full Python reference, callers, tests, UI, and canonical Rust capabilities. Classify equivalence/gaps; assign ownership of symbols, types, state and imports. A file is provenance, not the required destination.
+2. Plan dependency-closed tasks with explicit versioned interfaces, available verified dependencies, cross-part symbol context and semantic acceptance obligations. Reuse existing Rust components; partition when measured context requires, but preserve lexical/semantic boundaries and record unresolved dependencies rather than inventing stubs.
+3. Generate only the assigned missing behavior; stage exact inert bytes with source/revision/part/digest evidence. Detect ambiguous assembly, duplicates and placeholders with bounded independent analysis and compiler diagnostics; never automatically drop differing definitions or replace identity checks with constants.
+4. Validate format, permissions, preimages and actual dependency availability. Distinguish an isolated metadata harness lacking a legitimate dependency from invented or broken imports; use the existing approved dependency/isolated-build admission gate, not model-chosen installation or removal.
+5. Independently verify with Guardian and applicable behavioral/differential/UI tests. Feed typed codes and exact coordinates into the same bounded correction policy; small diagnostic views are trials, not proof that all problems were covered. Recompile the full edited candidate; preserve original and previous receipts, distinguish protocol rejection/context exhaustion/truncation/compiler failure/semantic failure. Revisit failed jobs fairly without starving generation or local-agent priority.
+6. Only a candidate with required independent semantic, integration, security and visual evidence is eligible for authorized promotion. Immutable staged drafts, verified metadata, simulated roles and CI are separate evidence classes; no automatic execution or acceptance. Resume or rollback through current durable checkpoints.
+
+Immediate practical application: use the existing pipeline/Point Edit/compiler/model adapter to address owner-PC evidence from 01bdedb (14/14 failed metadata receipts; 23 repair attempts, zero saved repairs; context overflow, invalid response and truncation). Changes 111c580, edfd318, b12bdd4 and 5e400b8 are development attempts at bounded cross-part context and diagnostic views; do not mark them live-accepted. Next functional work must distinguish the exact InvalidResponse stage, preserve strict schema/preimage validation, test bounded corrective feedback and dependency admission in the same canonical services. Shared improvements must connect each safe applicable current consumer, with specific tests and documented disabled/missing adapters. No mass rearrangement, new parallel router/engine or expansion of current permissions.
+
+### References and universality limits
+
+- [Ports & Adapters, original 2005 article](https://alistair.cockburn.us/hexagonal-architecture): technology-neutral application boundary, interchangeable adapters and testability; no prescribed count of ports or directories.
+- [Command handling and pipeline behaviors](https://learn.microsoft.com/en-us/dotnet/architecture/microservices/microservice-ddd-cqrs-patterns/microservice-application-layer-implementation-web-api): separate typed requests and cross-cutting behaviors from domain logic; concept only, no required external framework.
+- [W3C SCXML](https://www.w3.org/TR/scxml/): explicit states, event/guard transitions and run-to-completion semantics; no XML runtime mandated.
+- [JSON Schema object validation](https://json-schema.org/understanding-json-schema/reference/object): required properties and additional-property controls; validate actual arguments and semantic constraints independently.
+- [Retry](https://learn.microsoft.com/en-us/azure/architecture/patterns/retry) and [Circuit Breaker](https://learn.microsoft.com/en-us/azure/architecture/patterns/circuit-breaker): distinct transient-retry and health isolation roles, effect idempotency.
+- [Idempotent tool actions](https://github.com/microsoft/agentdesignpatterns/blob/main/docs/patterns/idempotent-tool-actions.md): host-owned logical operation ID and durable outcomes.
+- [Effective agent workflows](https://www.anthropic.com/research/building-effective-agents): measured routing, orchestration and evaluator feedback; add complexity only where justified.
+
+These are complementary, language-independent design principles, not a universal guarantee of model intelligence, platform support, zero migration cost or correct output. No particular vendor, framework or library is required. Existing naming, reference-first, privacy, Guardian, release and pre-PC role rehearsal rules remain binding. This section records an owner-approved architectural requirement and reuse inventory only; implementation and readiness require separately verified evidence.
+
 ## Execution boundaries
 
 - Static Rust modules/crates: data structures, pure operations, exact edits, serialization, reusable policy and performance-critical code; compile once per executable, call directly. Not individually hot reloadable without a service/extension boundary. A Rust crate alone is not a dynamically reloadable component.
