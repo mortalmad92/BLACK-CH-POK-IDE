@@ -54,6 +54,7 @@ impl Mode{
     }}
 }
 fn binary_name()->&'static str{if cfg!(windows){"blackchpok-migration.exe"}else{"blackchpok-migration"}}
+#[derive(Clone,PartialEq,Eq)]
 struct Config{exe:String,profile:String,revision:String,port:String,model:String,tokens:String,attempt:String,
     native_model:String,curl:String,routes:String,refresh:String,approved:bool,online_knowledge:bool,cloud_with_continuous:bool,session:Option<super::local_chat::RuntimeSession>}
 impl Config{
@@ -87,7 +88,7 @@ impl Config{
         self.session=session.cloned();self.approved=false;
     }
     fn plan(&self,root:&Path,mode:Mode)->io::Result<Plan>{
-        if !self.approved{return Err(invalid("Approve the trusted locally built binary and settings first"));}
+        if !self.approved&&!(mode==Mode::EmbeddedContinuous&&self.automatic_start(root)){return Err(invalid("Approve the trusted locally built binary and settings first"));}
         let exe=executable(&self.exe)?;
         if exe.file_name().and_then(|n|n.to_str())!=Some(binary_name()){return Err(invalid("Wrong supervisor binary name"));}
         let root=root.canonicalize()?;
@@ -684,10 +685,13 @@ fn monitor_card(ui:&mut egui::Ui,bordered:bool,body:impl FnOnce(&mut egui::Ui)){
     });
 }
 fn monitor_link(ui:&mut egui::Ui,label:&str)->egui::Response{
-    ui.add(egui::Button::new(egui::RichText::new(label).size(12.).color(monitor_palette(ui).accent)).frame(false))
+    ui.add(egui::Button::new(egui::RichText::new(label).size(13.).color(monitor_palette(ui).accent)).frame(false))
 }
 fn monitor_action(ui:&mut egui::Ui,label:&str,enabled:bool,start:bool)->egui::Response{
-    let response=ui.add_enabled(enabled,egui::Button::new(egui::RichText::new(format!("     {label}")).size(14.)).frame(false));
+    let width=if ui.available_width()<205.{76.}else{96.};
+    let response=ui.add_enabled(enabled,egui::Button::new(egui::RichText::new(format!("    {label}")).size(14.)).min_size(egui::vec2(width,30.)));
+    #[cfg(test)]
+    ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("monitor-action",start)),(response.rect,response.enabled())));
     let center=egui::pos2(response.rect.left()+10.,response.rect.center().y);
     let color=ui.style().interact(&response).fg_stroke.color;
     let stroke=egui::Stroke::new(1.2,color);
@@ -701,7 +705,7 @@ fn processed_coverage(s:&Snapshot)->Option<(usize,usize)>{
     s.inventory.filter(|n|*n>0&&s.processed.len()<=*n).map(|n|(s.processed.len(),n))
 }
 fn monitor_section(ui:&mut egui::Ui,label:&str){
-    ui.label(egui::RichText::new(label).size(12.).strong().color(monitor_palette(ui).dim));
+    ui.label(egui::RichText::new(label).size(13.).strong().color(monitor_palette(ui).dim));
 }
 fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:&str){
     let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
@@ -794,8 +798,8 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
         ui.label(egui::RichText::new(mode).size(13.).color(p.fg));
         let progress=s.and_then(processed_coverage);
         ui.horizontal(|ui|{
-            let text=match progress{Some((n,total))=>format!("{} {n} / {total}",tr("Files processed","Оброблено файлів")),None=>tr("Preparing queue…","Підготовка черги…").into()};
-            ui.label(egui::RichText::new(text).size(15.).strong().color(p.fg));
+            let text=match progress{Some((n,total))=>format!("{} {n} / {total}",tr("Files processed","Оброблено файлів")),None=>tr("Files processed · —","Оброблено файлів · —").into()};
+            ui.label(egui::RichText::new(text).size(16.).strong().color(p.fg));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                 let value=progress.map(|(n,total)|format!("{:.1}%",n as f64*100./total as f64)).unwrap_or_else(||"—".into());
                 ui.label(egui::RichText::new(value).size(18.).strong().color(p.success));
@@ -808,7 +812,7 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
         response.on_hover_text(tr("Unique source slots with a terminal event in this session, including held or failed. Not integration.","Унікальні файли з кінцевою подією сеансу, включно з помилками та відкладеними. Не інтеграція."));
         if let Some((phase,index,total,path))=s.and_then(|s|s.active_file.as_ref()){
             ui.label(egui::RichText::new(format!("{index}/{total} · {phase} · {path}")).size(14.).color(p.accent));
-        }else{ui.label(egui::RichText::new(tr("Preparing queue…","Підготовка черги…")).size(14.).color(p.accent));}
+        }else if s.is_some_and(|v|v.outcome.is_none()){ui.label(egui::RichText::new(tr("Waiting for file data","Очікування даних про файли")).size(14.).color(p.accent));}
         let metrics=[
             (tr("Drafts","Чернетки"),number(s.map(|s|s.draft_slots.len())),p.accent),
             (tr("Builds (meta)","Збірки (meta)"),number(s.and_then(|s|s.metadata_ready)),p.success),
@@ -825,7 +829,7 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
                         ui.set_min_width(ui.available_width());
                         ui.vertical_centered(|ui|{
                             ui.label(egui::RichText::new(value).size(18.).strong().color(*color));
-                            ui.label(egui::RichText::new(*label).size(12.).color(p.dim));
+                            ui.label(egui::RichText::new(*label).size(13.).color(p.dim));
                         });
                     });
                 }
@@ -849,9 +853,47 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 enum SupervisorView{#[default] Monitor,Discovery,Activity,Settings}
 
-pub struct Panel{pub open:bool,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String}
+// Read-only preflight. Never transfers authority or a launch plan to the renderer.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Preparation{Checking,Launcher,Supervisor,Profile,Revision,Adapter,Model,Stopped,Invalid,Ready}
+impl Preparation{
+    fn inspect(c:&Config,root:&Path)->Self{
+        if !c.approved&&env("BLACKCHPOK_MIGRATION_OPEN_PANEL")!="1"{return Self::Launcher;}
+        if !revision(&c.revision){return Self::Revision;}
+        if executable(&c.exe).is_err(){return Self::Supervisor;}
+        if profile(root,&c.profile).is_err(){return Self::Profile;}
+        if executable(&c.native_model).is_err(){return Self::Model;}
+        if !c.approved&&!c.automatic_start(root){return Self::Launcher;}
+        match c.plan(root,Mode::EmbeddedContinuous){
+            Ok(_)=>Self::Ready,
+            Err(e)=>match e.to_string().as_str(){
+                "Stop marker present; inspect previous run before removing it"=>Self::Stopped,
+                "Matching reviewed native ABI adapter required; no HTTP fallback"=>Self::Adapter,
+                "Select an absolute GGUF model path"=>Self::Model,
+                _=>Self::Invalid,
+            }
+        }
+    }
+    fn reason(self,uk:bool)->Result<(),&'static str>{
+        let tr=|en,ua|if uk{ua}else{en};
+        Err(match self{
+            Self::Ready=>return Ok(()),
+            Self::Checking=>tr("Checking local launch settings…","Перевірка параметрів запуску…"),
+            Self::Launcher=>tr("Native launcher preparation required","Потрібна підготовка нативного запуску"),
+            Self::Supervisor=>tr("Supervisor executable unavailable","Виконуваний файл Supervisor недоступний"),
+            Self::Profile=>tr("A separate private profile is required","Потрібен окремий приватний профіль"),
+            Self::Revision=>tr("Missing or invalid pinned revision","Немає коректної зафіксованої ревізії"),
+            Self::Adapter=>tr("Reviewed native adapter required","Потрібен перевірений нативний адаптер"),
+            Self::Model=>tr("Local GGUF file unavailable","Локальний файл GGUF недоступний"),
+            Self::Stopped=>tr("Previous stop marker requires review","Перевірте маркер попередньої зупинки"),
+            Self::Invalid=>tr("Launch validation failed","Перевірку запуску не пройдено"),
+        })
+    }
+}
+struct Preflight{root:PathBuf,config:Config,rx:Option<mpsc::Receiver<Preparation>>,state:Preparation}
+pub struct Panel{pub open:bool,preflight:Option<Preflight>,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String}
 impl Panel{
-    pub fn new(root:&Path)->Self{Self{open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new()}}
+    pub fn new(root:&Path)->Self{Self{preflight:None,open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new()}}
     fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
     fn can_start(&self,mode:Mode)->bool{
         let trial_running=self.local.as_ref().is_some_and(|j|j.mode==Mode::LiveTest&&j.running());
@@ -997,14 +1039,9 @@ impl Panel{
     }
     fn start(&mut self,root:&Path,mode:Mode,ctx:&egui::Context){
         if !self.can_start(mode)||self.route_rx.is_some(){return;}
-        if mode==Mode::EmbeddedContinuous&&!self.config.approved&&self.config.automatic_start(root){
-            self.config.approved=true;
-        }
-        if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous)&&self.config.approved{
-            self.directory_auto=self.config.cloud_with_continuous;
-        }
         match self.config.plan(root,mode).and_then(|p|launch(p,ctx)){
             Ok(j)=>{
+                if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous){self.config.approved=true;self.cloud_pending=false;self.directory_auto=self.config.cloud_with_continuous;}
                 if mode.discovery(){self.discovery=Some(j);}else{self.local=Some(j);}
                 self.message.clear();
                 if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous)&&self.config.online_knowledge&&executable(&self.config.curl).is_err(){
@@ -1016,7 +1053,7 @@ impl Panel{
                     self.provision_documented_route(root,ctx);
                 }
             },
-            Err(e)=>self.message=e.to_string(),
+            Err(e)=>{self.preflight=None;self.message=e.to_string();},
         }
     }
     /// Explicit display-smoke only. Replays synthetic typed events, never
@@ -1047,8 +1084,71 @@ impl Panel{
         self.directory_hints.insert("https://fixture-a.example/v1".into());
         self.directory_hints.insert("https://fixture-b.example/v1".into());
     }
+    // Called after UI actions (Stop wins), even when the dock is collapsed.
+    fn advance_cloud(&mut self,root:&Path,ctx:&egui::Context,allow_start:bool){
+        if !self.directory_auto||!self.config.approved||!self.config.cloud_with_continuous{
+            self.cloud_pending=false;
+            return;
+        }
+        if !self.local.as_ref().is_some_and(|job|matches!(job.mode,Mode::Continuous|Mode::EmbeddedContinuous)
+            &&job.running()&&!job.stop.load(Ordering::Acquire)){
+            self.cloud_pending=false;
+            return;
+        }
+        if !allow_start{return;}
+        if self.cloud_pending&&self.route_rx.is_none()&&self.can_start(Mode::PublicWatch){
+            self.cloud_pending=false;
+            self.start(root,Mode::PublicWatch,ctx);
+        }
+    }
+    fn maintain_directory(&mut self,root:&Path,ctx:&egui::Context){
+        if !self.open&&!(self.directory_auto&&self.lane_running(Mode::Local)){return;}
+        if self.directory_auto&&!self.lane_running(Mode::Local)&&!self.lane_running(Mode::PublicWatch){self.directory_auto=false;}
+            if self.directory_rx.is_none()&&self.directory_identity.as_deref()!=Some(self.config.profile.as_str()){
+                self.directory_hints.clear();self.directory_at=None;self.directory_identity=None;
+                if self.config.approved{self.scan_directories(root,ctx,false);}
+            }
+            if self.directory_auto&&self.config.approved&&self.directory_rx.is_none()&&self.directory_identity.as_deref()==Some(self.config.profile.as_str())&&self.directory_at.is_none_or(|t|t.elapsed()>=Duration::from_secs(900)){
+                self.scan_directories(root,ctx,true);
+            }
+    }
+    fn preparation(&mut self,root:&Path,ctx:&egui::Context)->Preparation{
+        // Compatibility sessions contain a secret and cannot run the embedded lane.
+        if self.config.session.is_some(){self.preflight=None;return Preparation::Invalid;}
+        if let Some(p)=self.preflight.as_mut().filter(|p|p.root==root&&p.config==self.config){
+            if let Some(rx)=&p.rx{
+                p.state=match rx.try_recv(){
+                    Ok(v)=>v,
+                    Err(mpsc::TryRecvError::Empty)=>{ctx.request_repaint_after(Duration::from_millis(200));return Preparation::Checking;}
+                    Err(_)=>Preparation::Invalid,
+                };
+                p.rx=None;
+            }
+            return p.state;
+        }
+        let config=self.config.clone();let path=root.to_owned();
+        let gui=ctx.clone();let (tx,rx)=mpsc::channel();
+        let _=thread::Builder::new().name("migration-preflight".into()).spawn(move||{
+            let _=tx.send(Preparation::inspect(&config,&path));gui.request_repaint();
+        });
+        self.preflight=Some(Preflight{root:root.into(),config:self.config.clone(),rx:Some(rx),state:Preparation::Checking});
+        ctx.request_repaint_after(Duration::from_millis(200));
+        Preparation::Checking
+    }
+    fn start_status(&self,allow:bool,loaded:bool,preparation:Preparation,uk:bool)->Result<(),&'static str>{
+        let tr=|en,ua|if uk{ua}else{en};
+        if !self.can_start(Mode::EmbeddedContinuous){return Err(tr("Local worker busy","Локальний процес зайнятий"));}
+        if self.route_rx.is_some(){return Err(tr("Preparing free API routes","Підготовка маршрутів безкоштовних API"));}
+        if loaded{return Err(tr("Unload the chat model before starting the dedicated migration runtime.","Спочатку вивантажте модель чату для запуску окремого рушія міграції."));}
+        if !allow{return Err(tr("Finish the current operation before starting.","Спочатку завершіть поточну операцію."));}
+        preparation.reason(uk)
+    }
     pub fn draw(&mut self,ctx:&egui::Context,uk:bool,root:&Path,allow_start:bool,model_loaded:bool){
-        if !self.open{return;}
+        if !self.open{
+            self.advance_cloud(root,ctx,allow_start);
+            if allow_start{self.maintain_directory(root,ctx);}
+            return;
+        }
         let width=ctx.content_rect().width();
         let max_width=(width-40.).max(220.);
         let default_width=(width*0.58).clamp(280.,980.).min(max_width);
@@ -1063,7 +1163,10 @@ impl Panel{
     pub(crate) fn draw_body(&mut self,ui:&mut egui::Ui,ctx:&egui::Context,uk:bool,root:&Path,allow_start:bool,model_loaded:bool){
         let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
         let running=self.running();let mut start=None;let mut stop_requested=false;
-        let automatic=self.config.automatic_start(root);
+        let preparation=if self.lane_running(Mode::Local){self.preflight=None;Preparation::Checking}else{self.preparation(root,ctx)};
+        let automatic=preparation==Preparation::Ready;
+        let readiness=self.start_status(allow_start,model_loaded,preparation,uk);
+        let can_start=readiness.is_ok();
         let palette=monitor_palette(ui);
         egui::Frame::new().fill(palette.bg).inner_margin(egui::Margin::same(2)).show(ui,|ui|{
         ui.set_min_size(ui.available_size());
@@ -1076,7 +1179,7 @@ impl Panel{
             });ui.separator();}
             if self.view!=SupervisorView::Monitor{
             ui.horizontal_wrapped(|ui|{
-                if ui.add_enabled(allow_start&&(self.config.approved||automatic)&&self.can_start(Mode::EmbeddedContinuous)&&!model_loaded,egui::Button::new(tr("▷ Start","▷ Старт"))).clicked(){start=Some(Mode::EmbeddedContinuous);}
+                if ui.add_enabled(can_start,egui::Button::new(tr("▷ Start","▷ Старт"))).clicked(){start=Some(Mode::EmbeddedContinuous);}
                 if ui.add_enabled(running,egui::Button::new(tr("□ Stop","□ Зупинити"))).clicked(){stop_requested=true;}
             });
             }
@@ -1087,13 +1190,6 @@ impl Panel{
                 });
             }
             if !self.message.is_empty(){ui.colored_label(ui.visuals().warn_fg_color,&self.message);}
-            if self.directory_rx.is_none()&&self.directory_identity.as_deref()!=Some(self.config.profile.as_str()){
-                self.directory_hints.clear();self.directory_at=None;self.directory_identity=None;
-                if self.config.approved{self.scan_directories(root,ctx,false);}
-            }
-            if self.directory_auto&&self.config.approved&&self.directory_rx.is_none()&&self.directory_identity.as_deref()==Some(self.config.profile.as_str())&&self.directory_at.is_none_or(|t|t.elapsed()>=Duration::from_secs(900)){
-                self.scan_directories(root,ctx,true);
-            }
             if self.open&&self.config.approved&&!self.config.routes.is_empty()&&self.route_rx.is_none()&&self.provider_rx.is_none()&&self.provider_refresh.is_none_or(|at|at.elapsed()>=Duration::from_secs(5)){
                 self.refresh_providers(root,ctx,None);
             }
@@ -1108,11 +1204,14 @@ impl Panel{
                         });
                     });
                     let project=root.file_name().and_then(|s|s.to_str()).unwrap_or("BlackChpokIDE");
-                    let can_start=allow_start&&(self.config.approved||automatic)&&self.can_start(Mode::EmbeddedContinuous)&&!model_loaded;
+                    let mut hide=false;
                     let buttons=|ui:&mut egui::Ui|{
-                        ui.horizontal(|ui|{
+                        ui.horizontal_wrapped(|ui|{
                             if monitor_action(ui,tr("Start","Старт"),can_start,true).clicked(){start=Some(Mode::EmbeddedContinuous);}
                             if monitor_action(ui,tr("Stop","Зупинити"),running,false).clicked(){stop_requested=true;}
+                            let close=monitor_link(ui,tr("Hide panel","Сховати панель"));
+                            #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("monitor-hide"),close.rect));
+                            hide=close.clicked();
                         });
                     };
                     if let Some(job)=&self.local{
@@ -1120,11 +1219,23 @@ impl Panel{
                         let mode=format!("{}: {} · {}",tr("Now","Зараз"),job.mode.title(uk),if job.running(){tr("running","працює")}else{tr("stopped","зупинено")});
                         progress_panel(ui,Some(&s),Some(s.elapsed.unwrap_or_else(||job.started.elapsed())),uk,project,&mode,buttons);
                         if let Some(note)=&s.outcome{ui.label(note);}
-                    }else{progress_panel(ui,None,None,uk,project,tr("Ready","Готовий до запуску"),buttons);}
-                    if !automatic&&!self.config.approved&&!running{
+                    }else{progress_panel(ui,None,None,uk,project,readiness.err().unwrap_or(tr("Ready","Готовий до запуску")),buttons);}
+                    if hide{self.open=false;}
+                    if let Some(reason)=readiness.err().filter(|_|!self.lane_running(Mode::Local)){
                         ui.horizontal_wrapped(|ui|{
-                            ui.small(tr("Native launch preparation required","Потрібна підготовка нативного запуску"));
-                            ui.small(tr("Use native launcher; no manual fields required.","Запусти нативний launcher; ручні поля не потрібні."));
+                            if self.local.is_some(){ui.label(reason);}
+                            if preparation!=Preparation::Checking{
+                                if ui.button(tr("Recheck","Перевірити знову")).clicked(){self.preflight=None;ctx.request_repaint();}
+                                ui.collapsing(tr("Launch checklist","Що потрібно для запуску"),|ui|{
+                                    ui.label(tr("The native launcher prepares the binary, profile, revision and model. Approval is never inferred from a file name.","Нативний запуск готує програму, профіль, ревізію й модель. Назва файлу не підтверджує дозвіл."));
+                                    for (label,present) in [
+                                        (tr("Pinned revision","Зафіксована ревізія"),revision(&self.config.revision)),
+                                        (tr("Private profile","Приватний профіль"),!self.config.profile.is_empty()),
+                                        (tr("Native model","Нативна модель"),!self.config.native_model.is_empty()),
+                                        (tr("Runtime approval","Дозвіл на рушій"),env("BLACKCHPOK_NATIVE_ABI_APPROVED")=="1")
+                                    ]{ui.label(format!("{label} · {}",if present{tr("provided","вказано")}else{tr("missing","відсутнє")}));}
+                                });
+                            }
                         });
                     }
                     ui.horizontal_wrapped(|ui|{
@@ -1183,7 +1294,9 @@ impl Panel{
                             let rows=self.providers.iter().filter(|_|providers_current).map(|r|format!("{}\t{:?}\t{:?}",r.endpoint,r.enabled,r.history.as_ref().and_then(|h|h.hold))).collect::<Vec<_>>();
                             ui.ctx().copy_text(rows.join("\n"));
                         }
-                        if self.config.routes.is_empty(){ui.small(tr("Searching for candidates; cloud translation needs a reviewed free route. Local work continues.","Пошук кандидатів; хмарний переклад очікує перевірених безкоштовних API. Локальна робота триває."));}
+                        if !self.config.cloud_with_continuous{ui.label(tr("Automatic cloud assistance disabled","Автоматичну хмарну допомогу вимкнено"));}
+                        else if self.config.routes.is_empty(){ui.label(tr("Cloud translation requires a verified free API.","Для хмарного перекладу потрібен перевірений безкоштовний API."));}
+                        if !self.route_error.is_empty(){ui.colored_label(ui.visuals().warn_fg_color,tr("Free route setup failed. See diagnostics.","Не вдалося підготувати безкоштовний маршрут. Перевірте діагностику."));}
                         else{ui.small(tr("Approved route configuration found; see actual cloud events below.","Знайдено конфігурацію дозволених API; фактичні події нижче."));}
                         if let Some(job)=&self.discovery{let s=lock(&job.state);
                             ui.small(format!("{}: {} · {}: {}",tr("Observed models","Моделі з подіями"),s.models.len(),tr("Session","Сеанс"),clock(s.elapsed.unwrap_or_else(||job.started.elapsed()))));
@@ -1226,7 +1339,11 @@ impl Panel{
                     if let Some(job)=&self.discovery{let s=lock(&job.state);compact_cloud_cards(ui,&s,job.running(),uk,&self.model_filter);}
                     else{ui.group(|ui|{
                         ui.strong(tr("Cloud models","Хмарні моделі"));
-                        ui.small(if self.config.routes.is_empty(){tr("Waiting for a reviewed route","Очікують перевіреного API")}else{tr("Cloud worker not started","Хмарний процес не запущено")});
+                        ui.label(if self.route_rx.is_some(){tr("Checking free API routes","Перевірка маршрутів безкоштовних API")}
+                            else if self.cloud_pending{tr("Waiting for local launch clearance","Очікування дозволу на запуск")}
+                            else if !self.config.cloud_with_continuous{tr("Automatic start disabled","Автозапуск вимкнено")}
+                            else if self.config.routes.is_empty(){tr("Waiting for a reviewed route","Очікують перевіреного API")}
+                            else{tr("Cloud worker not started","Хмарний процес не запущено")});
                         if self.route_rx.is_some(){ui.spinner();}
                     });}
                     if ui.add_sized([ui.available_width(),28.],egui::Button::new(tr("AI Live Activity · Open","AI Live Activity · Відкрити"))).clicked(){self.view=SupervisorView::Activity;}
@@ -1510,17 +1627,103 @@ impl Panel{
             }
                 },
             }
-            if !stop_requested&&self.directory_auto&&self.cloud_pending&&self.config.approved&&self.route_rx.is_none()&&self.can_start(Mode::PublicWatch)&&self.lane_running(Mode::Local)&&allow_start&&start.is_none(){self.cloud_pending=false;start=Some(Mode::PublicWatch);}
             ui.small(tr("Stop is cooperative; inspect and manually remove stop files before restarting. IDE close waits for workers.",
                 "Зупинка кооперативна; перевірте та видаліть стоп-файли перед повторним запуском. IDE не закривається під час роботи."));
         });
         });
-        if stop_requested{self.request_stop();}else if let Some(mode)=start{self.start(root,mode,ctx);}
+        if stop_requested{self.request_stop();return;}
+        if let Some(mode)=start{self.start(root,mode,ctx);}else{self.advance_cloud(root,ctx,allow_start);}
+        if allow_start{self.maintain_directory(root,ctx);}
     }
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn monitor_unprepared_is_disabled_and_hide_is_not_stop(){
+        for (width,uk) in [(980.,true),(360.,false)]{
+            let root=Path::new(".");
+            let mut p=Panel::new(root);p.open=true;p.config.approved=false;p.config.revision.clear();
+            let ctx=egui::Context::default();
+            let frame=|p:&mut Panel,events|{
+                let _=ctx.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,1276.))),events,..Default::default()},|ctx|{
+                    egui::CentralPanel::default().show(ctx,|ui|p.draw_body(ui,ctx,uk,root,true,false));
+                });
+            };
+            for _ in 0..4{frame(&mut p,vec![]);}
+            for start in [false,true]{
+                let (rect,enabled)=ctx.data(|d|d.get_temp::<(egui::Rect,bool)>(egui::Id::new(("monitor-action",start))).unwrap());
+                assert!(!enabled&&rect.right()<=width);
+            }
+            let pos=ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new("monitor-hide")).unwrap()).center();
+            for pressed in [true,false]{
+                frame(&mut p,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);
+            }
+            assert!(!p.open&&!p.config.approved&&!p.running()&&p.route_rx.is_none());
+        }
+    }
+
+    #[test]
+    fn preflight_cannot_approve_or_ignore_stop_marker(){
+        let temp=tempfile::tempdir().unwrap();
+        let root=temp.path().join("repo");let private=temp.path().join("private");
+        fs::create_dir(&root).unwrap();fs::create_dir(&private).unwrap();
+        let mut p=Panel::new(&root);
+        let c=&mut p.config;c.approved=true;c.revision.clear();
+        assert_eq!(Preparation::inspect(c,&root),Preparation::Revision);
+        c.revision="a".repeat(40);c.exe=root.join(binary_name()).display().to_string();
+        assert_eq!(Preparation::inspect(c,&root),Preparation::Supervisor);
+        fs::write(&c.exe,b"fixture only").unwrap();
+        c.profile=root.display().to_string();
+        assert_eq!(Preparation::inspect(c,&root),Preparation::Profile);
+        c.profile=private.display().to_string();c.native_model=private.join("fake.gguf").display().to_string();
+        assert_eq!(Preparation::inspect(c,&root),Preparation::Model);
+        fs::write(&c.native_model,b"fixture only").unwrap();
+        let marker=private.join(Mode::EmbeddedContinuous.marker().unwrap());
+        stop_marker(&marker).unwrap();
+        assert_eq!(Preparation::inspect(c,&root),Preparation::Stopped);
+        assert!(marker.exists());
+        c.approved=false;
+        assert_ne!(Preparation::inspect(c,&root),Preparation::Ready);
+        assert!(!c.approved);
+        assert!(p.start_status(true,false,Preparation::Checking,false).is_err());
+        assert!(p.start_status(true,true,Preparation::Ready,true).is_err());
+        assert!(p.start_status(true,false,Preparation::Ready,true).is_ok());
+    }
+
+    #[test]
+    fn hidden_monitor_dispatches_completed_route_once_and_respects_stop(){
+        let root=Path::new(".");
+        let ctx=egui::Context::default();
+        let mut p=Panel::new(root);
+        p.open=false;
+        p.config.approved=true;p.config.cloud_with_continuous=true;p.directory_auto=true;
+        p.config.exe=String::new(); // force preflight refusal, no executable/network
+        p.config.profile.clear();p.config.routes.clear();
+        let (done,wait)=mpsc::channel::<()>();
+        p.local=Some(Job{mode:Mode::EmbeddedContinuous,started:Instant::now(),
+            state:Arc::new(Mutex::new(Snapshot::default())),stop:Arc::new(AtomicBool::new(false)),
+            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();})});
+        let route=|p:&mut Panel|{
+            let (tx,rx)=mpsc::channel();p.route_rx=Some(rx);
+            p.route_identity=Some((p.config.profile.clone(),p.config.routes.clone()));
+            tx.send(Ok(PathBuf::from("fixture-route"))).unwrap();
+            p.poll(&ctx);
+        };
+        route(&mut p);assert!(p.cloud_pending);
+        p.draw(&ctx,false,root,false,false);
+        assert!(p.cloud_pending&&p.message.is_empty());
+        p.draw(&ctx,false,root,true,false);
+        assert!(!p.cloud_pending&&!p.message.is_empty());
+        assert!(p.lane_running(Mode::Local)&&p.discovery.is_none());
+        p.message.clear();p.draw(&ctx,false,root,true,false);
+        assert!(p.message.is_empty());
+        route(&mut p);p.request_stop();route(&mut p);
+        p.draw(&ctx,false,root,true,false);
+        assert!(!p.cloud_pending&&p.message.is_empty());
+        done.send(()).unwrap();p.local.take().unwrap().worker.join().unwrap();
+    }
 
     #[test]
     fn critical_report_never_exports_raw_stderr_or_secrets(){
