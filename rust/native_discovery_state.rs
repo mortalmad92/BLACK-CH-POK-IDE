@@ -6,7 +6,7 @@
 //! Separate bounded display-only activity contains canonical model IDs and
 //! typed request metrics. It never changes the authoritative quota record.
 #![forbid(unsafe_code)]
-use crate::{native_discovery::{Route,Transport,Event,Summary,Failure,route_audit_cycle,ProbeKind,PublicWork,NoWork},
+use crate::{native_discovery::{Route,Transport,Event,Summary,Failure,route_audit_recovering,ModelRecovery,ProbeKind,PublicWork,NoWork},
     native_migration::Endpoint,native_durable::{publish_replace,sync_directory},
     native_queue::{WriterLease,plain_file,checksum}};
 use std::{fs::{self,File,OpenOptions},io::{self,Read,Write},path::{Path,PathBuf},
@@ -229,7 +229,7 @@ impl Activity{
     fn valid(&self)->bool{
         self.at_ms>0&&!self.model.is_empty()&&self.model.len()<=160
             &&self.model.bytes().all(|b|b.is_ascii_alphanumeric()||b"._:/+-".contains(&b))
-            &&matches!(self.kind.as_str(),"request"|"verified"|"failed"|"held"|"draft"|"point"|"calibrated")
+            &&matches!(self.kind.as_str(),"request"|"verified"|"failed"|"held"|"draft"|"point"|"calibrated"|"cooldown")
             &&self.detail.len()<=128&&self.detail.bytes().all(|b|b.is_ascii_alphanumeric()||b" ._=-()/,".contains(&b))
     }
     fn line(&self)->String{format!("{}\t{}\t{}\t{}\n",self.at_ms,self.model,self.kind,self.detail)}
@@ -242,6 +242,7 @@ impl Activity{
             Event::Verified{endpoint,model,latency_ms}=>(endpoint,model,"verified",format!("ms={latency_ms}")),
             Event::Failed{endpoint,model:Some(model),reason}|Event::PublicFailed{endpoint,model,reason}=>(endpoint,model,"failed",format!("{reason:?}")),
             Event::Held{endpoint,model}=>(endpoint,model,"held",String::new()),
+            Event::ModelCooldown{endpoint,model,retry_ms,streak}=>(endpoint,model,"cooldown",format!("retry_ms={retry_ms} streak={streak}")),
             Event::PublicSaved{endpoint,model}=>(endpoint,model,"draft",String::new()),
             Event::PublicPointSaved{endpoint,model}=>(endpoint,model,"point",String::new()),
             Event::PublicCalibrated{endpoint,model,..}=>(endpoint,model,"calibrated",String::new()),
@@ -317,6 +318,7 @@ fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:
         Ok(rows)=>Some(rows),
         Err(_)=>{emit(WatchEvent::ActivityFault{endpoint:record.history.endpoint.clone()});None}
     };
+    let health=Mutex::new(ModelRecovery::default());
     loop{
         if stop(){return Ok(());}
         let now=now_ms()?;
@@ -328,7 +330,7 @@ fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:
         record.history.in_flight=true;record.save()?;
         let buffer=Mutex::new(activity.take());
         let endpoint=route.endpoint.url();
-        let result=route_audit_cycle(route,transport,&|e|{
+        let result=route_audit_recovering(route,transport,&|e|{
             if let Some(row)=Activity::observe(&e,&endpoint){
                 if let Ok(mut guard)=buffer.lock(){
                     if let Some(rows)=guard.as_mut(){
@@ -338,7 +340,7 @@ fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:
                 }
             }
             emit(WatchEvent::Probe(e));
-        },stop,kind,work,public,(!once&&public).then_some(record.history.cycles));
+        },stop,kind,work,public,(!once&&public).then_some(record.history.cycles),(!once&&public).then_some(&health));
         activity=buffer.into_inner().unwrap_or(None);
         if let Some(rows)=&activity{
             if save_activity(&profile,&route.endpoint,rows).is_err(){

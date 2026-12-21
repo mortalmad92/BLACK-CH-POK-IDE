@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 use crate::native_migration::{Endpoint,CatalogRule,Pool,ModelKey,Lane,Admission,
     catalog_models,synthetic_probe_payload,verify_synthetic_reply,knowledge_probe_payload,score_knowledge_reply};
-use std::{collections::{BTreeSet,VecDeque},sync::{Mutex,Condvar},thread,time::{Instant,Duration}};
+use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::{Mutex,Condvar},thread,time::{Instant,Duration}};
 
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Route {
@@ -54,6 +54,7 @@ pub enum Event {
     KnowledgeScore{endpoint:String,model:String,passed:usize,total:usize,missed:u16,latency_ms:u64},
     Failed{endpoint:String,model:Option<String>,reason:Failure},
     Held{endpoint:String,model:String},
+    ModelCooldown{endpoint:String,model:String,retry_ms:u64,streak:u32},
     PublicSaved{endpoint:String,model:String},
     PublicPointSaved{endpoint:String,model:String},
     PublicCalibrated{endpoint:String,model:String,score:Option<crate::native_migration_knowledge::KnowledgeScore>},
@@ -297,8 +298,50 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
     stop:&(impl Fn()->bool+Sync),kind:ProbeKind,work:&impl PublicWork,public:bool)->Result<Summary,AuditError>{
     route_audit_cycle(route,transport,emit,stop,kind,work,public,None)
 }
+/// Python web_ai.py consult_model_health / eligible_text_models parity:
+/// model-local malformed/removed replies cool down independently. A
+/// successful useful reply clears the streak, never provider quota fences.
+/// This session-local health is not durable authorization.
+#[derive(Default)]
+pub(crate) struct ModelRecovery{models:BTreeMap<String,(u32,Instant)>}
+impl ModelRecovery{
+    fn remaining(&self,model:&str,now:Instant)->Option<(u64,u32)>{
+        let &(streak,due)=self.models.get(model)?;
+        (due>now).then(||((due-now).as_millis().try_into().unwrap_or(u64::MAX),streak))
+    }
+    fn failed(&mut self,model:&str,now:Instant)->(u64,u32){
+        let streak=self.models.get(model).map_or(1,|(n,_)|n.saturating_add(1).min(16));
+        let ms=(60_000u64<<((streak-1).min(5))).min(1_800_000);
+        self.models.insert(model.to_owned(),(streak,now+Duration::from_millis(ms)));
+        (ms,streak)
+    }
+    fn success(&mut self,model:&str){self.models.remove(model);}
+}
+fn model_failure(reason:Failure)->bool{matches!(reason,Failure::Rejected|Failure::HttpRejected(_))}
+fn cooldown(health:Option<&Mutex<ModelRecovery>>,endpoint:&str,model:&str,emit:&(impl Fn(Event)+Sync))->Result<(),AuditError>{
+    if let Some(health)=health{
+        let (retry_ms,streak)=health.lock().map_err(|_|AuditError::Worker)?.failed(model,Instant::now());
+        emit(Event::ModelCooldown{endpoint:endpoint.to_owned(),model:model.to_owned(),retry_ms,streak});
+    }
+    Ok(())
+}
+fn recovered(health:Option<&Mutex<ModelRecovery>>,model:&str)->Result<(),AuditError>{
+    if let Some(health)=health{health.lock().map_err(|_|AuditError::Worker)?.success(model);}
+    Ok(())
+}
+fn fence_for_cycle(reason:Failure,old:Option<Failure>,continuous:bool)->Option<Failure>{
+    // A timed-out or 5xx request may still have consumed provider quota.
+    // Python connection_recovery treats these as endpoint reconnect faults.
+    // Preserve any stronger quota/auth/storage fence.
+    if continuous&&matches!(reason,Failure::Timeout|Failure::HttpTemporary(_)){old.or(Some(reason))}
+    else{reason.merge(old)}
+}
 pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync),
     stop:&(impl Fn()->bool+Sync),kind:ProbeKind,work:&impl PublicWork,public:bool,cycle:Option<u64>)->Result<Summary,AuditError>{
+    route_audit_recovering(route,transport,emit,stop,kind,work,public,cycle,None)
+}
+pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync),
+    stop:&(impl Fn()->bool+Sync),kind:ProbeKind,work:&impl PublicWork,public:bool,cycle:Option<u64>,health:Option<&Mutex<ModelRecovery>>)->Result<Summary,AuditError>{
     let endpoint=route.endpoint.url();
     let mut summary=Summary{endpoint:endpoint.clone(),eligible:0,attempted:0,verified:0,available:0,rejected:0,held:0,fenced:None};
     if stop()||(public&&!work.allowed(&route.endpoint)){emit(Event::Finished(summary.clone()));return Ok(summary);}
@@ -314,8 +357,19 @@ pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(im
     summary.eligible=catalog.len();
     emit(Event::Catalog{endpoint:endpoint.clone(),models:catalog.len()});
     let mut pool=Pool::default();let mut pending=VecDeque::new();
+    if let Some(health)=health{
+        let present:BTreeSet<_>=catalog.iter().map(String::as_str).collect();
+        health.lock().map_err(|_|AuditError::Worker)?.models.retain(|model,_|present.contains(model.as_str()));
+    }
     for model in catalog{
         emit(Event::CatalogModel{endpoint:endpoint.clone(),model:model.clone()});
+        if let Some(health)=health{
+            if let Some((retry_ms,streak))=health.lock().map_err(|_|AuditError::Worker)?.remaining(&model,Instant::now()){
+                summary.held+=1;
+                emit(Event::ModelCooldown{endpoint:endpoint.clone(),model,retry_ms,streak});
+                continue;
+            }
+        }
         let key=ModelKey{endpoint:endpoint.clone(),model};
         pool.register(key.clone(),Lane::Cloud).map_err(|_|AuditError::InvalidManifest)?;
         pool.set_allowed(&key,true).map_err(|_|AuditError::InvalidManifest)?;
@@ -361,6 +415,7 @@ pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(im
                 let mut s=state.lock().map_err(|_|AuditError::Worker)?;
                 match result{
                     Ok(PublicStep::Saved)=>{
+                        recovered(health,&key.model)?;
                         emit(Event::PublicSaved{endpoint:endpoint.clone(),model:key.model.clone()});
                         // Finite distinct source/model identities are
                         // consumed one at a time; no arbitrary task ceiling.
@@ -368,6 +423,7 @@ pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(im
                         s.pending.push_back((key,true));
                     },
                     Ok(PublicStep::PointSaved)=>{
+                        recovered(health,&key.model)?;
                         emit(Event::PublicPointSaved{endpoint:endpoint.clone(),model:key.model.clone()});
                         s.pending.push_back((key,true));
                     },
@@ -384,11 +440,14 @@ pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(im
                         // The exact request already has an immutable intent.
                         // The next turn observes provider spacing and may
                         // only choose another source identity.
-                        s.pending.push_back((key,true));
+                        if health.is_some(){cooldown(health,&endpoint,&key.model,emit)?;}
+                        else{s.pending.push_back((key,true));}
                     },
                     Err(reason)=>{
-                        if reason.fences(){s.summary.fenced=reason.merge(s.summary.fenced);wake.notify_all();}
-                        emit(Event::PublicFailed{endpoint:endpoint.clone(),model:key.model,reason});
+                        s.summary.fenced=fence_for_cycle(reason,s.summary.fenced,health.is_some());
+                        if s.summary.fenced.is_some(){wake.notify_all();}
+                        emit(Event::PublicFailed{endpoint:endpoint.clone(),model:key.model.clone(),reason});
+                        if model_failure(reason){cooldown(health,&endpoint,&key.model,emit)?;}
                     }
                 }
                 continue;
@@ -413,6 +472,7 @@ pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(im
                         if s.summary.fenced.is_none()&&!stop()&&work.allowed(&route.endpoint){
                             s.pool.finish_probe(&lease,Admission::PublicMigration,true,millis(start),0).map_err(|_|AuditError::Worker)?;
                             s.summary.verified+=1;
+                            recovered(health,&key.model)?;
                             emit(Event::Verified{endpoint:endpoint.clone(),model:key.model.clone(),latency_ms:elapsed});
                             s.pending.push_back((key.clone(),true));
                         }else{
@@ -428,10 +488,12 @@ pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(im
                     },
                     other=>{
                         let reason=match other{Err(reason)=>reason,Ok(PublicStep::Saved|PublicStep::PointSaved)=>Failure::Worker,_=>Failure::Rejected};
-                        if reason.fences(){s.summary.fenced=reason.merge(s.summary.fenced);wake.notify_all();}
+                        s.summary.fenced=fence_for_cycle(reason,s.summary.fenced,health.is_some());
+                        if s.summary.fenced.is_some(){wake.notify_all();}
                         s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX).map_err(|_|AuditError::Worker)?;
                         if called{s.summary.rejected+=1;}else{s.summary.held+=1;}
-                        emit(Event::Failed{endpoint:endpoint.clone(),model:Some(key.model),reason});
+                        emit(Event::Failed{endpoint:endpoint.clone(),model:Some(key.model.clone()),reason});
+                        if called&&model_failure(reason){cooldown(health,&endpoint,&key.model,emit)?;}
                     }
                 }
                 continue;
@@ -452,13 +514,13 @@ pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(im
             // A simultaneous late success is still a real response, but it
             // cannot undo a provider-wide quota/authorization fence.
             if let Err(reason)=result{
-                if reason.fences(){
-                    s.summary.fenced=reason.merge(s.summary.fenced);wake.notify_all();
-                }
+                s.summary.fenced=fence_for_cycle(reason,s.summary.fenced,health.is_some());
+                if s.summary.fenced.is_some(){wake.notify_all();}
                 s.summary.rejected+=1;
                 s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX)
                     .map_err(|_|AuditError::Worker)?;
-                emit(Event::Failed{endpoint:endpoint.clone(),model:Some(key.model),reason});
+                emit(Event::Failed{endpoint:endpoint.clone(),model:Some(key.model.clone()),reason});
+                if model_failure(reason){cooldown(health,&endpoint,&key.model,emit)?;}
             }else if s.summary.fenced.is_some(){
                 s.summary.held+=1;
                 s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX)
@@ -468,6 +530,7 @@ pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(im
                 s.pool.finish_probe(&lease,Admission::SyntheticOnly,true,millis(start),0)
                     .map_err(|_|AuditError::Worker)?;
                 s.summary.verified+=1;
+                recovered(health,&key.model)?;
                 emit(Event::Verified{endpoint:endpoint.clone(),model:key.model.clone(),latency_ms:elapsed});
                 if interleave{s.pending.push_front((key,true));}
                 else if public&&kind==ProbeKind::Health{s.pending.push_back((key,true));}
@@ -722,6 +785,48 @@ mod tests{
         assert_eq!((out.attempted,out.verified,out.rejected),(2,1,1));
     }
 
+    #[test]
+    fn python_model_recovery_isolated_and_rechecked_after_cooldown(){
+        let start=Instant::now();let mut health=ModelRecovery::default();
+        assert_eq!(health.failed("bad",start),(60_000,1));
+        assert_eq!(health.remaining("bad",start),Some((60_000,1)));
+        assert_eq!(health.remaining("good",start),None);
+        let due=start+Duration::from_secs(60);
+        assert_eq!(health.remaining("bad",due),None);
+        assert_eq!(health.failed("bad",due),(120_000,2));
+        health.success("bad");assert_eq!(health.remaining("bad",due),None);
+        assert_eq!(health.failed("bad",due),(60_000,1));
+        assert_eq!(fence_for_cycle(Failure::Timeout,None,true),Some(Failure::Timeout));
+        assert_eq!(fence_for_cycle(Failure::HttpTemporary(503),Some(Failure::Quota),true),Some(Failure::Quota));
+        assert_eq!(fence_for_cycle(Failure::HttpRejected(404),None,true),None);
+        struct T(Mutex<Vec<String>>);
+        impl Transport for T{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(br#"{"data":[{"id":"bad:free"},{"id":"good:free"}]}"#.to_vec())}
+            fn probe(&self,_:&Endpoint,model:&str)->Result<Vec<u8>,Failure>{self.0.lock().unwrap().push(model.into());Ok(vec![])}
+        }
+        struct W(Mutex<BTreeSet<String>>);
+        impl PublicWork for W{
+            fn allowed(&self,_:&Endpoint)->bool{true}
+            fn work_first(&self,_:&Endpoint)->bool{true}
+            fn run(&self,_:&Endpoint,_:&str,_:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{unreachable!()}
+            fn useful_step(&self,e:&Endpoint,m:&str,t:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
+                if m=="good:free"&&!self.0.lock().unwrap().insert(m.into()){return Ok(PublicStep::Exhausted);}
+                t.probe(e,m)?;
+                Ok(if m=="bad:free"{PublicStep::RejectedCompleted}else{PublicStep::Saved})
+            }
+        }
+        let r=parse_manifest(format!("{KILO_FREE_BASE}\tsuffix\t1\t0\n").as_bytes()).unwrap().remove(0);
+        let health=Mutex::new(ModelRecovery::default());
+        let t=T(Mutex::new(vec![]));let events=Mutex::new(vec![]);
+        let w=W(Mutex::new(BTreeSet::new()));
+        let out=route_audit_recovering(&r,&t,&|e|events.lock().unwrap().push(e),&||false,ProbeKind::Health,&w,true,Some(0),Some(&health)).unwrap();
+        assert_eq!((out.attempted,out.verified,out.rejected),(2,1,1));
+        assert!(events.lock().unwrap().iter().any(|e|matches!(e,Event::ModelCooldown{model,streak:1,..} if model=="bad:free")));
+        let w=W(Mutex::new(BTreeSet::new()));
+        let out=route_audit_recovering(&r,&t,&|_|{},&||false,ProbeKind::Health,&w,true,Some(1),Some(&health)).unwrap();
+        assert_eq!((out.attempted,out.verified,out.held),(1,1,1));
+        assert_eq!(t.0.into_inner().unwrap(),["bad:free","good:free","good:free"]);
+    }
     #[test]
     fn documented_continuous_first_request_is_useful_work(){
         struct T(Mutex<Vec<String>>);

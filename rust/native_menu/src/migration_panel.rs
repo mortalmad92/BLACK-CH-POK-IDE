@@ -177,8 +177,12 @@ impl ModelState{
     }
 }
 #[derive(Default)]
-struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>,last_request_rate:Option<f64>,generation_rate:Option<f64>}
+struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>,last_request_rate:Option<f64>,generation_rate:Option<f64>,cooldown:Option<(Instant,u32)>}
 impl ModelRow{
+    fn cooldown_label(&self,uk:bool)->Option<String>{
+        let (due,streak)=self.cooldown?;let seconds=due.saturating_duration_since(Instant::now()).as_secs();
+        Some(if uk{format!("Повторна перевірка: {seconds} с · поспіль помилок: {streak}")}else{format!("Recheck: {seconds} s · failure streak: {streak}")})
+    }
     fn rate_label(&self,uk:bool)->String{
         let label=if uk{"Ост. генерація з очікуванням"}else{"Last generation incl. wait"};
         self.generation_rate.map_or_else(||format!("{label}: —"),|n|format!("{label}: {n:.1} tok/s"))
@@ -254,7 +258,7 @@ impl Snapshot{
                 let fields:Vec<_>=row.split('\t').collect();
                 if let [endpoint,model,kind,detail]=fields.as_slice(){
                     let state=match *kind{"catalog"=>Some(ModelState::Unknown),"probe"=>Some(ModelState::Generating),"verified"=>Some(ModelState::Verified),
-                        "failed"=>Some(ModelState::Failed),"held"=>Some(ModelState::Held),"draft"=>Some(ModelState::Draft),
+                        "failed"=>Some(ModelState::Failed),"held"|"cooldown"=>Some(ModelState::Held),"draft"=>Some(ModelState::Draft),
                         "point"=>Some(ModelState::Point),"calibrated"=>Some(ModelState::Calibrated),_=>None};
                     if let Some(state)=state.filter(|_|endpoint.starts_with("https://")&&!model.is_empty()&&endpoint.len()<=512&&model.len()<=512){
                         let key=(endpoint.to_string(),model.to_string());
@@ -262,10 +266,15 @@ impl Snapshot{
                             let m=self.models.entry(key).or_default();
                             m.state=state;m.last=Some(Instant::now());m.detail.clear();
                             match state{
-                                ModelState::Verified=>{m.replies=m.replies.saturating_add(1);m.latency_ms=detail.parse().ok();},
+                                ModelState::Verified=>{m.replies=m.replies.saturating_add(1);m.latency_ms=detail.parse().ok();m.cooldown=None;},
                                 ModelState::Failed=>{m.errors=m.errors.saturating_add(1);m.detail=detail.to_string();},
-                                ModelState::Generating=>m.last_request_rate=None,
-                                ModelState::Draft|ModelState::Point=>{m.drafts=m.drafts.saturating_add(1);m.generation_rate=m.last_request_rate.take();},
+                                ModelState::Generating=>{m.last_request_rate=None;m.cooldown=None;},
+                                ModelState::Held if *kind=="cooldown"=>{
+                                    if let Some((ms,streak))=detail.split_once(' ').and_then(|(a,b)|Some((a.parse::<u64>().ok()?,b.parse::<u32>().ok()?))){
+                                        if (1..=1_800_000).contains(&ms)&&(1..=16).contains(&streak){m.cooldown=Instant::now().checked_add(Duration::from_millis(ms)).map(|due|(due,streak));}
+                                    }
+                                },
+                                ModelState::Draft|ModelState::Point=>{m.drafts=m.drafts.saturating_add(1);m.generation_rate=m.last_request_rate.take();m.cooldown=None;},
                                 _=>(),
                             }
                         }else{self.model_overflow=self.model_overflow.saturating_add(1);}
@@ -557,6 +566,7 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
                         if m.usage_samples>0{ui.label(format!("{}: {} / {} ({}/{})",tr("Reported input/output tokens","Повідомлені вхідні/вихідні токени"),m.prompt,m.output,m.usage_samples,m.requests));}
                         else{ui.small(tr("Token usage unavailable","Токени не повідомлено"));}
                     });
+                    if let Some(label)=m.cooldown_label(uk){ui.small(label);}
                     if !m.detail.is_empty(){ui.small(&m.detail);}
                 });
             }
@@ -789,6 +799,7 @@ fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:
                     if let Some(ms)=r.request_ms{ui.small(format!("{}: {ms} ms",tr("Last request","Останній запит")));}
                     if r.usage_samples>0{ui.small(format!("{}: {} / {} ({}/{})",tr("Reported tokens","Повідомлені токени"),r.prompt,r.output,r.usage_samples,r.requests));}
                     else{ui.small(tr("Token usage unavailable","Токени не повідомлено"));}
+                    if let Some(label)=r.cooldown_label(uk){ui.small(label);}
                     if !r.detail.is_empty(){ui.small(&r.detail);}
                 }
             });
@@ -2150,6 +2161,10 @@ mod tests{
         cloud.line(b"UI_CLOUD_REQUEST\thttps://b.example/v1\tm\t500\t12\t20",false,false);
         cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tpoint\t",false,false);
         assert_eq!(cloud.models[&key].generation_rate,Some(40.));
+        cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tcooldown\t60000 1",false,false);
+        assert_eq!(cloud.models[&key].cooldown.map(|(_,n)|n),Some(1));
+        cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tprobe\t",false,false);
+        assert!(cloud.models[&key].cooldown.is_none());
         cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tfailed\tbad",true,false);
         cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tfailed\tbad",false,true);
         assert_eq!(cloud.models[&key].errors,0);
