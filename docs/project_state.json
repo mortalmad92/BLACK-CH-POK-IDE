@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-21T08:41:39Z",
-  "last_code_sha": "4511fa2f6e1e406229363ab481cc0f26478662d3",
+  "updated_at": "2026-12-21T08:48:53Z",
+  "last_code_sha": "3f6b4161d75dc9370d45d9f919396e4153b9df3f",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -6149,6 +6149,27 @@
       "observed_at": "2026-12-21T08:41:39Z",
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/4511fa2f6e1e406229363ab481cc0f26478662d3",
       "summary": "ca56331 baseline omitted saved point work in public summary and cut 4096-token requests at 25s. saved_cloud_results_exclude_admission and migration_generation_has_time_beyond_health_check failed before and passed after. 75s for long requests, 25s probes. gemini_configuration_is_not_generation rejects stderr and truncated status. 219 library, 4 CLI, 60 native UI tests passed including simulated model/queue/Guardian paths. Both release builds passed. Prior provider timeout and rejection observations only. Exact CI, physical Gemini generation, isolated compilation, restart, UI and overnight acceptance pending."
+    },
+    {
+      "id": "gemini-catalog-3f6b416",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Locked offline Rust and Python reference tests",
+      "outcome": "recorded",
+      "skips": 5,
+      "checks": [],
+      "subject_sha": "3f6b4161d75dc9370d45d9f919396e4153b9df3f",
+      "subject_tree_sha": "ee28e8ac21cbf7bb49d07c0d24959b8db51f445d",
+      "observed_at": "2026-12-21T08:48:53Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3f6b4161d75dc9370d45d9f919396e4153b9df3f",
+      "summary": "See NATIVE_MIGRATION_OVERNIGHT Gemini comparison. Python mock catalog 0/299/300s, changed key. Rust gemini_session_catalog_matches_python_expiry failed at 299s before caching, passed with session isolation, quota expiry and revocation. TTL starts at request, conservatively earlier than Python completion. No persisted key or permissions. 219 library + 5 CLI + 60 UI tests passed including simulated queue and provider failures. 125 test_autonomous_continuous tests passed. Release Supervisor built. Exact CI, live Gemini receipt, Guardian and overnight validation pending."
     }
   ],
   "requirements": [
@@ -8173,7 +8194,8 @@
         "embedded-stop-fef09fd",
         "in-ide-embedded-8eed559",
         "nvml-monitor-a018f89",
-        "cloud-results-4511fa2"
+        "cloud-results-4511fa2",
+        "gemini-catalog-3f6b416"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -8591,7 +8613,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "4511fa2f6e1e406229363ab481cc0f26478662d3",
+    "expected_ref": "3f6b4161d75dc9370d45d9f919396e4153b9df3f",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
