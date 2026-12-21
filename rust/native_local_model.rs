@@ -119,6 +119,30 @@ impl GenerationMetrics {
         if elapsed > 0.0 { Some(f64::from(self.generated_tokens) / elapsed) } else { None }
     }
 }
+/// SR-08: per-request redacted observations, independent of successful
+/// generation metrics. Unknown counts stay None; never borrow counters
+/// from a previous call or interpret an invalid response as a completion.
+/// Fixture: request_observation_keeps_unknown_counts_and_clears_old_metrics.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum RequestStage{Preparation,Admission,Identity,Backend,Output}
+#[derive(Default)]
+struct RequestObservation{
+    prompt_tokens:Option<u32>,prompt_ready:Option<u32>,generated:Option<u32>,budget:Option<u32>,
+}
+impl RequestObservation{
+    fn observe(&mut self,ready:u32,total:u32,generated:u32){
+        if self.prompt_tokens==Some(total)&&ready<=total&&self.budget.is_some_and(|max|generated<=max){
+            self.prompt_ready=Some(ready);self.generated=Some(generated);
+        }
+    }
+    fn line(&self,stage:RequestStage,error:Option<Error>,elapsed:Duration)->String{
+        format!("LOCAL_REQUEST\tstage={stage:?}\toutcome={error:?}\tprompt_tokens={:?}\tprompt_ready={:?}\tgenerated={:?}\tbudget={:?}\telapsed_ms={}",
+            self.prompt_tokens,self.prompt_ready,self.generated,self.budget,elapsed.as_millis())
+    }
+}
+fn clear_generation_metrics(metrics:&std::sync::Mutex<Option<GenerationMetrics>>){
+    if let Ok(mut value)=metrics.lock(){*value=None;}
+}
 /// Advertised server properties, not verified startup flags or hardware support.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimeInfo {
@@ -308,6 +332,7 @@ impl Client{
     }
     pub fn host_cpu(&self)->HostCpu{self.cpu}
     pub fn last_generation_metrics(&self)->Option<GenerationMetrics>{self.metrics.lock().ok().and_then(|v|*v)}
+    pub fn reset_generation_metrics(&self){clear_generation_metrics(&self.metrics);}
     fn request(&self,path:&str,body:Option<&str>,stop:&AtomicBool)->Result<Vec<u8>,Error>{
         if self.embedded.is_some(){return Err(Error::InvalidConfig);}
         self.exchange(path,body,stop,None)
@@ -388,8 +413,15 @@ impl Client{
         runtime_info(&props)
     }
     fn prepare(&self,system:&str,user:&str,stop:&AtomicBool)->Result<Vec<u32>,Error>{
-        if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
-        self.template_tokens(system,&[],user,stop)
+        self.reset_generation_metrics();
+        let started=Instant::now();
+        let result=(||{
+            if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
+            self.template_tokens(system,&[],user,stop)
+        })();
+        let observation=RequestObservation{prompt_tokens:result.as_ref().ok().and_then(|v|u32::try_from(v.len()).ok()),..Default::default()};
+        if let Err(e)=&result{println!("{}",observation.line(RequestStage::Preparation,Some(*e),started.elapsed()));}
+        result
     }
     fn template_tokens(&self,system:&str,turns:&[(String,String)],user:&str,stop:&AtomicBool)->Result<Vec<u32>,Error>{
         if let Some(e)=&self.embedded{return e.tokens(system,turns,user,stop);}
@@ -407,42 +439,63 @@ impl Client{
         self.generate_tokens_mode(ids,requested,stop,None)
     }
     fn generate_tokens_mode(&self,ids:&[u32],requested:u32,stop:&AtomicBool,grammar:Option<&str>)->Result<Completion,Error>{
-        let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
-        let max=bounded_output_tokens(self.window,used,requested,None).map_err(|_|Error::ContextFull)?;
-        if let Some(e)=&self.embedded{
-            if grammar.is_some(){return Err(Error::InvalidConfig);}
+        self.reset_generation_metrics();
+        let request_started=Instant::now();
+        let mut observation=RequestObservation::default();
+        let mut stage=RequestStage::Admission;
+        let result=(||->Result<Completion,Error>{
+            let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
+            observation.prompt_tokens=Some(used);
+            let max=bounded_output_tokens(self.window,used,requested,None).map_err(|_|Error::ContextFull)?;
+            observation.budget=Some(max);
+            checked(stop)?;
+            if let Some(e)=&self.embedded{
+                if grammar.is_some(){return Err(Error::InvalidConfig);}
+                let started=Instant::now();
+                let observed=std::env::var_os("BLACKCHPOK_MIGRATION_PROGRESS").is_some_and(|v|v=="1");
+                let mut last=None::<Instant>;
+                stage=RequestStage::Backend;
+                let result=e.generate_observed(ids,max,stop,|_|{},|ready,total,generated|{
+                    observation.observe(ready,total,generated);
+                    if !observed{return;}
+                    let now=Instant::now();
+                    if last.is_none_or(|at|now.duration_since(at)>=Duration::from_secs(1))||generated==1||(ready==total&&generated==0){
+                        last=Some(now);
+                        println!("UI_LOCAL_PROGRESS\tprompt_ready={ready}\tprompt_total={total}\tgenerated={generated}\tbudget={max}\telapsed_ms={}",started.elapsed().as_millis());
+                    }
+                })?;
+                observation.observe(used,used,result.generated_tokens);
+                if let Ok(mut metrics)=self.metrics.lock(){*metrics=Some(GenerationMetrics{prompt_tokens:used,generated_tokens:result.generated_tokens,request_elapsed:started.elapsed(),backend:e.last_timings()});}
+                return Ok(result);
+            }
+            let body=completion_body(ids,max,grammar);
+            stage=RequestStage::Identity;
+            if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
             let started=Instant::now();
-            let observed=std::env::var_os("BLACKCHPOK_MIGRATION_PROGRESS").is_some_and(|v|v=="1");
-            let mut last=None::<Instant>;
-            let result=e.generate_observed(ids,max,stop,|_|{},|ready,total,generated|{
-                if !observed{return;}
-                let now=Instant::now();
-                if last.is_none_or(|at|now.duration_since(at)>=Duration::from_secs(1))||generated==1||(ready==total&&generated==0){
-                    last=Some(now);
-                    println!("UI_LOCAL_PROGRESS\tprompt_ready={ready}\tprompt_total={total}\tgenerated={generated}\tbudget={max}\telapsed_ms={}",started.elapsed().as_millis());
-                }
-            })?;
-            if let Ok(mut metrics)=self.metrics.lock(){*metrics=Some(GenerationMetrics{prompt_tokens:used,generated_tokens:result.generated_tokens,request_elapsed:started.elapsed(),backend:e.last_timings()});}
-            return Ok(result);
-        }
-        // Pass exact measured token IDs, not a newly templated string.
-        let body=completion_body(ids,max,grammar);
-        if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
-        let started=Instant::now();
-        let reply=json(&self.request("/completion",Some(&body),stop)?)?;
-        let request_elapsed=started.elapsed();
-        if text(&reply,"model")?!=self.model{return Err(Error::WrongModel);}
-        if reply.field("truncated")==Some(&Json::Bool(true))||text(&reply,"stop_type")?=="limit"{
-            return Err(Error::Truncated);
-        }
-        if !matches!(text(&reply,"stop_type")?,"eos"|"word"){return Err(Error::InvalidResponse);}
-        let predicted=reply.field("tokens_predicted").and_then(number).ok_or(Error::InvalidResponse)?;
-        if predicted==0||predicted>max{return Err(Error::InvalidResponse);}
-        let content=text(&reply,"content")?;
-        if content.trim().is_empty()||content.contains('\0'){return Err(Error::InvalidResponse);}
-        if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
-        if let Ok(mut metrics)=self.metrics.lock(){*metrics=Some(GenerationMetrics{prompt_tokens:used,generated_tokens:predicted,request_elapsed,backend:backend_timings(&reply,used,predicted)});}
-        Ok(Completion{text:content.to_owned(),prompt_tokens:used,generated_tokens:predicted,output_budget:max})
+            stage=RequestStage::Backend;
+            let raw=self.request("/completion",Some(&body),stop)?;
+            let request_elapsed=started.elapsed();
+            stage=RequestStage::Output;
+            let reply=json(&raw)?;
+            if text(&reply,"model")?!=self.model{stage=RequestStage::Identity;return Err(Error::WrongModel);}
+            // Report only explicitly supplied, bounded counters for the
+            // exact expected model. Missing or invalid counters stay unknown.
+            let predicted=reply.field("tokens_predicted").and_then(number).filter(|&n|n<=max);
+            observation.generated=predicted;
+            if reply.field("truncated")==Some(&Json::Bool(true))||text(&reply,"stop_type")?=="limit"{
+                return Err(Error::Truncated);
+            }
+            if !matches!(text(&reply,"stop_type")?,"eos"|"word"){return Err(Error::InvalidResponse);}
+            let predicted=predicted.filter(|&n|n>0).ok_or(Error::InvalidResponse)?;
+            let content=text(&reply,"content")?;
+            if content.trim().is_empty()||content.contains('\0'){return Err(Error::InvalidResponse);}
+            stage=RequestStage::Identity;
+            if self.readiness(stop)?!=self.window{return Err(Error::WrongModel);}
+            if let Ok(mut metrics)=self.metrics.lock(){*metrics=Some(GenerationMetrics{prompt_tokens:used,generated_tokens:predicted,request_elapsed,backend:backend_timings(&reply,used,predicted)});}
+            Ok(Completion{text:content.to_owned(),prompt_tokens:used,generated_tokens:predicted,output_budget:max})
+        })();
+        if let Err(e)=&result{println!("{}",observation.line(stage,Some(*e),request_started.elapsed()));}
+        result
     }
     /// Explicit opt-in synthetic-only experiment on a dedicated single-user,
     /// single-slot server. Never call on a live migration/agent server. The
@@ -604,7 +657,9 @@ impl Client{
         let reference=self.focused_migration_advice(source,&[]).map(|s|format!("{user}\nReviewed technical reference: {s}"));
         let ids=self.prepare_with_reference(&system,&user,reference.as_deref().map(|s|(system.as_str(),s)),requested,stop)?;
         let mut completion=self.generate_tokens(&ids,requested,stop)?;
-        completion.text=translation_source(&completion.text)?.to_owned();
+        completion.text=translation_source(&completion.text).map_err(|e|{
+            println!("MIGRATION_TRANSLATION_VALIDATION\terror={e:?}");e
+        })?.to_owned();
         Ok(completion)
     }
 
@@ -998,6 +1053,24 @@ impl LocalModel for AgentModel{
 mod tests{
     use super::*;
     use std::{net::TcpListener,thread};
+    #[test]
+    fn request_observation_keeps_unknown_counts_and_clears_old_metrics(){
+        let previous=GenerationMetrics{prompt_tokens:200,generated_tokens:20,request_elapsed:Duration::from_secs(1),backend:None};
+        let metrics=std::sync::Mutex::new(Some(previous));
+        clear_generation_metrics(&metrics);assert!(metrics.lock().unwrap().is_none());
+        for error in [Error::Cancelled,Error::Truncated,Error::InvalidResponse,Error::Unavailable,Error::ContextFull]{
+            let mut o=RequestObservation{prompt_tokens:Some(100),budget:Some(16),..Default::default()};
+            let unknown=o.line(RequestStage::Admission,Some(error),Duration::ZERO);
+            assert!(unknown.contains("prompt_ready=None")&&unknown.contains("generated=None"));
+            o.observe(101,100,17);assert_eq!(o.generated,None);
+            o.observe(80,100,0);assert_eq!(o.prompt_ready,Some(80));
+            o.observe(100,100,16);
+            let line=o.line(RequestStage::Backend,Some(error),Duration::from_millis(25));
+            assert!(line.contains("generated=Some(16)")&&line.contains("elapsed_ms=25"));
+            assert!(line.contains(&format!("outcome=Some({error:?})")));
+            assert!(!line.contains("200"));
+        }
+    }
     #[test]
     fn reply_language_is_host_selected_without_translating_tool_schema(){
         assert_eq!(ReplyLanguage::MatchUser.chat_system(),CHAT_SYSTEM);

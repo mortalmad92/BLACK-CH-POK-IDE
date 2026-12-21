@@ -332,13 +332,15 @@ impl Engine{
     }
     /// Report completed decoder work, never prompt or generated text.
     pub fn generate_observed(&self,ids:&[u32],max:u32,stop:&AtomicBool,mut emit:impl FnMut(&str),mut progress:impl FnMut(u32,u32,u32))->Result<Completion,Error>{
+        // SR-08: no stale successful timings after early cancellation or
+        // admission failure. The observer reports completed work only.
+        *self.timings.borrow_mut()=None;
         checked(stop)?;
         let mut guard=self.session.try_borrow_mut().map_err(|_|Error::Unavailable)?;
         let s=&mut *guard;
         let used=u32::try_from(ids.len()).map_err(|_|Error::ContextFull)?;
         if used==0||max==0||used.checked_add(max).is_none_or(|n|n>s.window){return Err(Error::ContextFull);}
         let ids=ids.iter().map(|n|i32::try_from(*n).map_err(|_|Error::InvalidResponse)).collect::<Result<Vec<_>,_>>()?;
-        *self.timings.borrow_mut()=None;
         let started=std::time::Instant::now();
         // Never trust an old cache label after interrupted/failed decode.
         // Reuse exact token prefix only; always regenerate final logits.

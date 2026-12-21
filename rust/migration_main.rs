@@ -955,10 +955,20 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                     *slot=Some(client);
                 }
                 let c=slot.as_ref().unwrap();
+                c.reset_generation_metrics();
+                let started=std::time::Instant::now();
                 println!("UI_LOCAL_STATE\tgenerating");
                 let result=op(c);
-                match &result{Ok(_)=>println!("UI_LOCAL_STATE\tresponse"),Err(e)=>println!("UI_LOCAL_STATE\tfailed\t{e:?}")}
-                if result.is_ok(){Self::report_metrics(c);}
+                match &result{
+                    Ok(_)=>println!("UI_LOCAL_STATE\tresponse"),
+                    Err(e)=>{
+                        println!("UI_LOCAL_STATE\tfailed\t{e:?}");
+                        println!("MIGRATION_LOCAL_OPERATION\toutcome={e:?}\telapsed_ms={}\tcompleted_inference={}",started.elapsed().as_millis(),c.last_generation_metrics().is_some());
+                    },
+                }
+                // A completed inference may still fail exact output
+                // validation. Count its measured tokens, not a success.
+                Self::report_metrics(c);
                 if matches!(&result,Err(ModelError::Unavailable)){*slot=None;}
                 result
             })
