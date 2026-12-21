@@ -992,7 +992,13 @@ fn bootstrap_files(root:&Path,exe:&Path)->io::Result<()>{
 }
 fn decode_prepared(root:&Path,line:&str)->io::Result<Config>{
     let row:Vec<_>=line.split('\t').collect();
-    if row.len()!=14||row[0]!="BC_NATIVE_READY_1"||row[13]!="END"||row.iter().any(|v|v.len()>4096||v.chars().any(char::is_control)){
+    let cargo=match row.as_slice(){
+        ["BC_NATIVE_READY_1",_,_,_,_,_,_,_,_,_,_,_,_,"END"]=>"",
+        ["BC_NATIVE_READY_2",_,_,_,_,_,_,_,_,_,_,_,_,profile,"END"]=>*profile,
+        _=>return Err(invalid("Malformed preparation response")),
+    };
+    if (!cargo.is_empty()&&(cargo.len()!=64||!cargo.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))))||
+        row.iter().any(|v|v.len()>4096||v.chars().any(char::is_control)){
         return Err(invalid("Malformed preparation response"));
     }
     let hash=|v:&str|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit());
@@ -1012,6 +1018,9 @@ fn decode_prepared(root:&Path,line:&str)->io::Result<Config>{
         ("NATIVE_REQUIRE_GPU",row[7]),("GUARDIAN_DOCKER",row[8]),("GUARDIAN_IMAGE",row[9]),
         ("GUARDIAN_APPROVED","1"),("GUARDIAN_RUST","1"),("NATIVE_ABI_APPROVED","1")
     ]{c.prepared.insert(format!("BLACKCHPOK_{key}"),value.into());}
+    // The optional profile is scoped to the exact approved image supplied
+    // by the trusted bootstrap. Legacy descriptors carry no cargo grant.
+    c.prepared.insert("BLACKCHPOK_GUARDIAN_CARGO_PROFILE".into(),cargo.into());
     let bridge=executable(row[4])?;
     if bridge.file_name().and_then(|n|n.to_str())!=Some("blackchpok_native_bridge.dll")
         ||fs::metadata(&bridge)?.len()>32*1024*1024
@@ -1900,6 +1909,11 @@ mod tests{
         assert_eq!(plan.args[4],"native://blackchpok");
         assert!(plan.local_key.is_none());
         assert!(!plan.prepared.contains_key("PATH"));
+        assert_eq!(plan.prepared.get("BLACKCHPOK_GUARDIAN_CARGO_PROFILE").map(String::as_str),Some(""));
+        let v2=line.replacen("BC_NATIVE_READY_1","BC_NATIVE_READY_2",1).replace("\tEND",&format!("\t{}\tEND","c".repeat(64)));
+        let configured=decode_prepared(&root,&v2).unwrap();
+        assert_eq!(configured.prepared.get("BLACKCHPOK_GUARDIAN_CARGO_PROFILE").map(String::as_str),Some("c".repeat(64).as_str()));
+        assert!(decode_prepared(&root,&v2.replace(&"c".repeat(64),"invalid")).is_err());
         for bad in [line.replace("END",""),format!("{line}\tEXTRA"),line.replace("auto","-x"),line.replace("sha256:","other:")]{
             assert!(decode_prepared(&root,&bad).is_err());
         }
