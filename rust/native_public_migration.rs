@@ -412,7 +412,7 @@ impl Work{
                     let receipt=Receipt::decode(&read(&checked,65536)?,&code,&image).map_err(|_|invalid())?;
                     out.reused+=1;
                     if receipt.state==State::Compiled && repair.is_some(){
-                        let screen=crate::native_migration_contract::screen_round(&self.root,&f.path,&f.blob,&f.text,&code,compiler,repair,&stop)?;
+                        let screen=crate::native_migration_contract::screen_reviewed_round(&self.root,&f.path,&f.blob,&f.text,&code,&receipt,compiler,repair,&stop)?;
                         let state=crate::native_migration_contract::screen_as_state(screen);
                         match state{State::Compiled=>(),State::Failed=>out.repair_failed+=1,State::Blocked=>out.repair_held+=1}
                         emit(&f.path,state);
@@ -433,7 +433,7 @@ impl Work{
                             Receipt::decode(raw.as_bytes(),&code,&image).map_err(|_|invalid())?;
                             write_new(&checked,raw.as_bytes())?;
                             let state=if r.state==State::Compiled && repair.is_some(){
-                                let screen=crate::native_migration_contract::screen_round(&self.root,&f.path,&f.blob,&f.text,&code,compiler,repair,&stop)?;
+                                let screen=crate::native_migration_contract::screen_reviewed_round(&self.root,&f.path,&f.blob,&f.text,&code,&r,compiler,repair,&stop)?;
                                 crate::native_migration_contract::screen_as_state(screen)
                             }else{r.state};
                             match state{State::Compiled=>out.compiled+=1,State::Failed=>out.failed+=1,State::Blocked=>out.held+=1}
@@ -491,7 +491,7 @@ impl Work{
             let digest=String::from_utf8(read(&winner,64)?).map_err(|_|invalid())?;
             let (code,checked)=check_candidate(&digest)?;
             if checked.state!=State::Compiled{return Err(invalid());}
-            let screen=crate::native_migration_contract::screen_round(&self.root,&f.path,&f.blob,&f.text,&code,compiler,Some((model,round)),stop)?;
+            let screen=crate::native_migration_contract::screen_reviewed_round(&self.root,&f.path,&f.blob,&f.text,&code,&checked,compiler,Some((model,round)),stop)?;
             return Ok(crate::native_migration_contract::screen_as_state(screen));
         }
         if stop(){return Ok(State::Blocked);}
@@ -543,7 +543,7 @@ impl Work{
         };
         if result.state==State::Compiled{
             write_new(&winner,digest.as_bytes())?;
-            let screen=crate::native_migration_contract::screen_round(&self.root,&f.path,&f.blob,&f.text,&code,compiler,Some((model,round)),stop)?;
+            let screen=crate::native_migration_contract::screen_reviewed_round(&self.root,&f.path,&f.blob,&f.text,&code,&result,compiler,Some((model,round)),stop)?;
             return Ok(crate::native_migration_contract::screen_as_state(screen));
         }
         Ok(result.state)
@@ -637,7 +637,7 @@ impl Work{
             };
             if r.state==State::Compiled{observe(&f.path,&f.blob,source,&r,compiler)?;}
             let state=if r.state==State::Compiled && round.is_some(){
-                let screen=crate::native_migration_contract::screen_round(&self.root,&f.path,&f.blob,&f.text,source,compiler,round,&stop)?;
+                let screen=crate::native_migration_contract::screen_reviewed_round(&self.root,&f.path,&f.blob,&f.text,source,&r,compiler,round,&stop)?;
                 crate::native_migration_contract::screen_as_state(screen)
             }else if r.state==State::Failed{
                 if let Some((model,n))=round{

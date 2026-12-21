@@ -238,6 +238,87 @@ pub(crate) fn winner(root:&Path,image:&str,path:&str,blob:&str,original:&str)->i
     let bare=load(&code)?;load(&probe)?;
     Ok(Some((code,bare,round)))
 }
+/// Review-only alternatives for compilable lexical stub findings. No
+/// compiler result is forged, no existing candidate or receipt is replaced,
+/// and no metadata/semantic acceptance counter is changed. At most two
+/// completed trials per exact source, original bytes and compiler image.
+/// A clean lexical result is not evidence that a stub was truly implemented.
+pub(crate) fn review_compiled_trial(root:&Path,path:&str,blob:&str,source:&str,original:&str,meta:&Receipt,
+    compiler:&mut impl Compiler,model:&dyn Model,stop:&impl Fn()->bool)->io::Result<()>{
+    use crate::native_local_model::Error as ModelError;
+    if !has_stub_marker(original)||stop(){return Ok(());}
+    if crate::native_public_migration::git_blob(source.as_bytes())!=blob||
+        meta.state!=State::Compiled||Receipt::decode(meta.encode().as_bytes(),original,compiler.image()).is_err(){return Err(invalid());}
+    if oracle_is_appended(original){return Ok(());}
+    let image=compiler.image().to_owned();
+    let key=sha256(format!("BC-STATIC-REVIEW-1\n{path}\n{blob}\n{}\n{image}\n",meta.sha256).as_bytes());
+    let before=static_findings(source,original);
+    let improved=|code:&str|->bool{
+        let after=static_findings(source,code);
+        code!=original&&!code.trim().is_empty()&&!code.contains('\0')&&code.len()<=65536&&
+            !after.contains(&ReviewFinding::Stub)&&after.iter().all(|f|before.contains(f))
+    };
+    for attempt in 1..=2{
+        if stop(){return Ok(());}
+        let identity=format!("BC-STATIC-REVIEW-TRIAL-1\n{key}\n{attempt}\n");
+        let request=root.join(format!("static-review-{key}-{attempt}.trial"));
+        let rejection=root.join(format!("static-review-{key}-{attempt}.rejected"));
+        if let Some(raw)=read(&rejection,1024)?{
+            if read(&request,66560)?.is_some(){return Err(invalid());}
+            let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+            if !matches!(text.strip_prefix(&identity),Some("InvalidResponse\n"|"ContextFull\n"|"Truncated\n")){return Err(invalid());}
+            continue;
+        }
+        let (code,fresh)=if let Some(raw)=read(&request,66560)?{
+            let record=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+            let (header,code)=record.strip_prefix(&identity).and_then(|v|v.split_once('\n')).ok_or_else(invalid)?;
+            if header!=format!("{}\t{}",code.len(),sha256(code.as_bytes()))||code.len()>65536{return Err(invalid());}
+            (code.to_owned(),false)
+        }else{
+            let c=match model.review_compiled(source,original,meta){
+                Ok(c)=>c,
+                Err(e @ (ModelError::InvalidResponse|ModelError::ContextFull|ModelError::Truncated))=>{
+                    write_new(&rejection,format!("{identity}{e:?}\n").as_bytes())?;
+                    println!("MIGRATION_STATIC_REPAIR\tstate=held\treason={e:?}\taccepted=0");
+                    return Ok(());
+                },
+                Err(_)=>return Ok(()),
+            };
+            if stop(){return Ok(());}
+            if c.prompt_tokens==0||c.generated_tokens==0||c.generated_tokens>c.output_budget||
+                c.text.len()>65536||c.text.contains('\0')||c.text.trim().is_empty(){
+                write_new(&rejection,format!("{identity}InvalidResponse\n").as_bytes())?;
+                return Ok(());
+            }
+            let raw=format!("{identity}{}\t{}\n{}",c.text.len(),sha256(c.text.as_bytes()),c.text);
+            write_new(&request,raw.as_bytes())?;
+            (c.text,true)
+        };
+        if !improved(&code){
+            if fresh{println!("MIGRATION_STATIC_REPAIR\tstate=findings_remain\taccepted=0");return Ok(());}
+            continue;
+        }
+        if stop(){return Ok(());}
+        let Some(r)=checked(root,&code,compiler)?else{return Ok(());};
+        if r.state==State::Compiled{
+            if let Some(probe)=probe_source(path,blob,&code){
+                if stop(){return Ok(());}
+                let Some(screen)=checked(root,&probe,compiler)?else{return Ok(());};
+                if screen.state!=State::Compiled{if fresh{return Ok(());}continue;}
+            }
+            if fresh{println!("MIGRATION_STATIC_REPAIR\tstate=review_only\tsha256={}\taccepted=0",r.sha256);}
+            return Ok(());
+        }
+        if fresh{return Ok(());}
+    }
+    Ok(())
+}
+/// Shared public/local wrapper when an actual compiled receipt is known.
+pub(crate) fn screen_reviewed_round(root:&Path,path:&str,blob:&str,source:&str,original:&str,meta:&Receipt,
+    compiler:&mut impl Compiler,repair:Option<(&dyn Model,u64)>,stop:&impl Fn()->bool)->io::Result<Screen>{
+    if let Some((model,_))=repair{review_compiled_trial(root,path,blob,source,original,meta,compiler,model,stop)?;}
+    screen_round(root,path,blob,source,original,compiler,repair,stop)
+}
 /// One local-only exact-edit repair per durable round. Model input is the
 /// original Python and failed probe; reject any change to the oracle suffix.
 /// Always compile corrected bare bytes AND a fresh trusted appended probe.
@@ -286,12 +367,58 @@ pub(crate) fn screen_round(root:&Path,path:&str,blob:&str,source:&str,original:&
 pub(crate) fn screen_as_state(screen:Screen)->State{
     match screen{Screen::Passed|Screen::Unsupported=>State::Compiled,Screen::Failed=>State::Failed,Screen::Pending=>State::Blocked}
 }
-pub(crate) fn oracle_is_appended(draft:&str)->bool{draft.ends_with(CHECK)||draft.ends_with(BUDGET_CHECK)||draft.ends_with(GEOMETRY_CHECK)}
+pub(crate) fn oracle_start(draft:&str)->Option<usize>{
+    [CHECK,BUDGET_CHECK,GEOMETRY_CHECK].into_iter().find_map(|check|draft.strip_suffix(check).map(str::len))
+}
+pub(crate) fn oracle_is_appended(draft:&str)->bool{oracle_start(draft).is_some()}
 
 #[cfg(test)]
 mod tests{
     use super::*;
 
+    #[test]
+    fn compiled_stub_review_trials_are_separate_bounded_and_resume(){
+        use crate::native_local_model::{Completion,Error as ModelError};
+        use std::{cell::Cell,fs};
+        const OLD:&str="fn f()->i32 { /* Placeholder */ 0 }";
+        const NEW:&str="fn f()->i32 { 1 }";
+        struct Local(Cell<usize>);
+        impl Model for Local{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{unreachable!()}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{unreachable!()}
+            fn review_compiled(&self,source:&str,draft:&str,r:&Receipt)->Result<Completion,ModelError>{
+                self.0.set(self.0.get()+1);
+                assert_eq!(source,"def f(): return 1");assert_eq!(draft,OLD);assert_eq!(r.state,State::Compiled);
+                Ok(Completion{text:NEW.into(),prompt_tokens:20,generated_tokens:10,output_budget:32})
+            }
+        }
+        struct Guardian{image:String,calls:usize,allow:bool}
+        impl Compiler for Guardian{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,Error>{
+                self.calls+=1;assert_eq!(code,NEW);
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),
+                    state:if self.allow{State::Compiled}else{State::Failed},
+                    codes:if self.allow{vec![]}else{vec!["E0308".into()]},locations:vec![],suggestions:vec![]})
+            }
+        }
+        let source="def f(): return 1";let blob=crate::native_public_migration::git_blob(source.as_bytes());
+        let root=std::env::temp_dir().join(format!("bc-static-roles-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(std::path::PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        for allow in [true,false]{
+            let folder=root.join(if allow{"local"}else{"cloud"});fs::create_dir(&folder).unwrap();
+            let mut guardian=Guardian{image:format!("sha256:{}","b".repeat(64)),calls:0,allow};
+            let meta=Receipt{sha256:sha256(OLD.as_bytes()),image:guardian.image.clone(),state:State::Compiled,codes:vec![],locations:vec![],suggestions:vec![]};
+            let model=Local(Cell::new(0));
+            for _ in 0..3{review_compiled_trial(&folder,"a.py",&blob,source,OLD,&meta,&mut guardian,&model,&||false).unwrap();}
+            assert_eq!(model.0.get(),if allow{1}else{2});assert_eq!(guardian.calls,1);
+            assert_eq!(meta.sha256,sha256(OLD.as_bytes()));
+            assert!(review_compiled_trial(&folder,"a.py",&blob,"changed",OLD,&meta,&mut guardian,&model,&||false).is_err());
+        }
+    }
     #[test]
     fn reference_static_triage_distinguishes_stub_missing_and_risk_without_acceptance(){
         use ReviewFinding::*;

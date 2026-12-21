@@ -822,6 +822,13 @@ fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts
     let mut counts=[0usize;4];
     for (i,s) in store.sources().iter().enumerate(){
         if stop(){break;}
+        if let Some((model,_))=repair{
+            match store.review_static(i,compiler,model,stop,||read(s)){
+                Ok(())=>(),
+                Err(e) if e.kind()==std::io::ErrorKind::InvalidData=>eprintln!("Static review evidence held: {}",s.path),
+                Err(e)=>return Err(e.to_string()),
+            }
+        }
         // Only the existing exact reviewed contract is executable as a
         // compile-time screen. Do not claim parity on all other files.
         let Some(cases)=contract::cases(&s.path,&s.blob)else{continue;};
@@ -926,6 +933,9 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         }
         fn repair_with_strategy(&self,source:&str,draft:&str,receipt:&Receipt,strategy:blackchpok_point_edit::native_migration_point::RepairStrategy)->Result<Completion,ModelError>{
             self.infer(|c|c.repair_with_strategy(source,draft,receipt,self.tokens,self.cancel,strategy))
+        }
+        fn review_compiled(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
+            self.infer(|c|c.review_compiled(source,draft,receipt,self.tokens,self.cancel))
         }
     }
     impl Local<'_>{

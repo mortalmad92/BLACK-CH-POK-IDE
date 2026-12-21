@@ -29,6 +29,10 @@ pub trait Model {
         self.translate_with_strategy(source,strategy)
     }
     fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>;
+    /// Optional review-only repair capability, never imply compiler failure.
+    fn review_compiled(&self,_source:&str,_draft:&str,_receipt:&Receipt)->Result<Completion,ModelError>{
+        Err(ModelError::InvalidConfig)
+    }
     fn repair_with_strategy(&self,source:&str,draft:&str,receipt:&Receipt,strategy:RepairStrategy)->Result<Completion,ModelError>{
         let _=strategy;self.repair(source,draft,receipt)
     }

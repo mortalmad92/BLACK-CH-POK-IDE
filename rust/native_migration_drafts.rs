@@ -361,6 +361,15 @@ impl Store{
         sync_directory(&self.root)?;
         Ok(Some(self.screen_evidence(source,&code,&image)?.0))
     }
+    /// Read source only for a verified compiled candidate with a stub marker.
+    pub fn review_static(&self,index:usize,compiler:&mut impl crate::native_migration_pipeline::Compiler,
+        model:&dyn crate::native_migration_pipeline::Model,stop:&impl Fn()->bool,
+        source:impl FnOnce()->io::Result<String>)->io::Result<()>{
+        let Some((code,meta,_))=self.compiled_candidate(index,compiler.image())?else{return Ok(());};
+        if !crate::native_migration_contract::has_stub_marker(&code)||stop(){return Ok(());}
+        let item=self.sources.get(index).ok_or_else(invalid)?;
+        crate::native_migration_contract::review_compiled_trial(&self.root,&item.path,&item.blob,&source()?,&code,&meta,compiler,model,stop)
+    }
     pub fn repair_screened(&self,index:usize,source:&str,compiler:&mut impl crate::native_migration_pipeline::Compiler,
         model:&dyn crate::native_migration_pipeline::Model,round:u64,stop:&impl Fn()->bool)->io::Result<Option<Screen>>{
         let Some((code,_,_))=self.compiled_candidate(index,compiler.image())?else{return Ok(None);};

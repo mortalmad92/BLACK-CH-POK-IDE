@@ -222,11 +222,29 @@ pub fn apply_checked(draft:&str,receipt:&Receipt,response:&str)->Result<String,R
     use Rejection as R;
     if draft.len()>LIMIT||receipt.state!=State::Failed||
         Receipt::decode(receipt.encode().as_bytes(),draft,&receipt.image).is_err(){return Err(R::Evidence);}
+    apply_exact(draft,&receipt.sha256,response)
+}
+/// A separate review-only command for a real compiled receipt with a
+/// lexical stub finding. Never manufacture a failed compiler receipt.
+pub(crate) fn review_prompt(source:&str,draft:&str,receipt:&Receipt)->Option<String>{
+    if source.trim().is_empty()||source.contains('\0')||draft.len()>LIMIT||
+        receipt.state!=State::Compiled||Receipt::decode(receipt.encode().as_bytes(),draft,&receipt.image).is_err()||
+        !crate::native_migration_contract::has_stub_marker(draft)||crate::native_migration_contract::oracle_is_appended(draft){return None;}
+    Some(format!("Review-only repair of a compiled candidate with a possible incomplete implementation. Do not merely erase comments, rename missing behavior, or remove working code. Investigate and implement the actual Python behavior. Return exactly one JSON object {{\"base_sha256\":\"{}\",\"edits\":[{{\"old\":\"unique exact nonempty substring\",\"new\":\"replacement\"}}]}}. Disjoint exact edits against the original bytes only, no whole file rewrite. Python source data: {}\nRust candidate data: {}",receipt.sha256,quote(source),quote(draft)))
+}
+pub(crate) fn apply_review_checked(draft:&str,receipt:&Receipt,response:&str)->Result<String,Rejection>{
+    if draft.len()>LIMIT||receipt.state!=State::Compiled||
+        Receipt::decode(receipt.encode().as_bytes(),draft,&receipt.image).is_err()||
+        !crate::native_migration_contract::has_stub_marker(draft)||crate::native_migration_contract::oracle_is_appended(draft){return Err(Rejection::Evidence);}
+    apply_exact(draft,&receipt.sha256,response)
+}
+fn apply_exact(draft:&str,digest:&str,response:&str)->Result<String,Rejection>{
+    use Rejection as R;
     if response.len()>LIMIT{return Err(R::Bounds);}
     let doc=decode_json(response.as_bytes()).map_err(|_|R::Json)?;
     let Json::Object(fields)=&doc else{return Err(R::Schema);};
     if fields.len()!=2{return Err(R::Schema);}
-    if doc.field("base_sha256").and_then(Json::text).ok_or(R::Schema)?!=receipt.sha256{return Err(R::Revision);}
+    if doc.field("base_sha256").and_then(Json::text).ok_or(R::Schema)?!=digest{return Err(R::Revision);}
     let edits=doc.field("edits").and_then(Json::rows).ok_or(R::Schema)?;
     if edits.is_empty(){return Err(R::EmptyEdits);}
     let mut changes=Vec::new();let mut touched=0usize;
@@ -246,6 +264,7 @@ pub fn apply_checked(draft:&str,receipt:&Receipt,response:&str)->Result<String,R
     if touched>=draft.len(){return Err(R::WholeDraft);}
     changes.sort_by_key(|c|(c.start,c.end));
     if changes.windows(2).any(|w|w[0].end>w[1].start){return Err(R::Overlap);}
+    if crate::native_migration_contract::oracle_start(draft).is_some_and(|start|changes.iter().any(|c|c.end>start)){return Err(R::Preimage);}
     let result=apply_changes(draft.as_bytes(),&changes).map_err(|_|R::Result)?;
     if result.len()>LIMIT||result==draft.as_bytes()||result.contains(&0){return Err(R::Result);}
     let text=String::from_utf8(result).map_err(|_|R::Result)?;
@@ -281,6 +300,29 @@ mod tests{
         assert!(line_repair("def second(): return 1",draft,&absent).is_none());
         absent.locations.push(Location{code:"E0308".into(),line:99,column:1});
         assert!(line_repair("def second(): return 1",draft,&absent).is_none());
+    }
+    #[test]
+    fn review_only_edit_requires_real_compiled_receipt_and_stub(){
+        let draft="fn f()->i32 { /* Placeholder */ 0 }";
+        let mut r=failed(draft);
+        let response=patch(&r,r#"[{"old":"/* Placeholder */ 0","new":"1"}]"#);
+        assert!(review_prompt("def f(): return 1",draft,&r).is_none());
+        assert_eq!(apply_review_checked(draft,&r,&response),Err(Rejection::Evidence));
+        r.state=State::Compiled;r.codes.clear();
+        assert!(review_prompt("def f(): return 1",draft,&r).is_some());
+        assert_eq!(apply_review_checked(draft,&r,&response).unwrap(),"fn f()->i32 { 1 }");
+        assert_eq!(apply_checked(draft,&r,&response),Err(Rejection::Evidence));
+        assert_eq!(apply_review_checked("changed",&r,&response),Err(Rejection::Evidence));
+    }
+    #[test]
+    fn exact_edit_cannot_modify_controller_owned_oracle(){
+        use crate::native_migration_contract::{probe_source,PATH,BLOB};
+        let draft=probe_source(PATH,BLOB,"fn f() {}").unwrap();
+        let r=failed(&draft);
+        let old="let expected";
+        assert!(draft.contains(old));
+        let response=patch(&r,&format!("[{{\"old\":{},\"new\":{}}}]",quote(old),quote("let altered")));
+        assert!(apply_checked(&draft,&r,&response).is_err());
     }
     #[test]
     fn exact_repair_reports_fixed_rejection_categories_without_relaxing_validation(){
