@@ -6,7 +6,7 @@
 //! Separate bounded display-only activity contains canonical model IDs and
 //! typed request metrics. It never changes the authoritative quota record.
 #![forbid(unsafe_code)]
-use crate::{native_discovery::{Route,Transport,Event,Summary,Failure,route_audit_work,ProbeKind,PublicWork,NoWork},
+use crate::{native_discovery::{Route,Transport,Event,Summary,Failure,route_audit_cycle,ProbeKind,PublicWork,NoWork},
     native_migration::Endpoint,native_durable::{publish_replace,sync_directory},
     native_queue::{WriterLease,plain_file,checksum}};
 use std::{fs::{self,File,OpenOptions},io::{self,Read,Write},path::{Path,PathBuf},
@@ -328,7 +328,7 @@ fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:
         record.history.in_flight=true;record.save()?;
         let buffer=Mutex::new(activity.take());
         let endpoint=route.endpoint.url();
-        let result=route_audit_work(route,transport,&|e|{
+        let result=route_audit_cycle(route,transport,&|e|{
             if let Some(row)=Activity::observe(&e,&endpoint){
                 if let Ok(mut guard)=buffer.lock(){
                     if let Some(rows)=guard.as_mut(){
@@ -338,7 +338,7 @@ fn run_route(record:&mut Record,route:&Route,refresh_ms:u64,once:bool,transport:
                 }
             }
             emit(WatchEvent::Probe(e));
-        },stop,kind,work,public);
+        },stop,kind,work,public,(!once&&public).then_some(record.history.cycles));
         activity=buffer.into_inner().unwrap_or(None);
         if let Some(rows)=&activity{
             if save_activity(&profile,&route.endpoint,rows).is_err(){
@@ -444,6 +444,29 @@ mod tests{
         }
     }
     fn routes()->Vec<Route>{parse_manifest(b"https://example.org/v1\tanonymous\t1\t0").unwrap()}
+    #[test]
+    fn verified_model_gets_work_before_later_catalog_quota(){
+        use crate::native_discovery::PublicStep;
+        struct Meter(AtomicUsize);
+        impl Transport for Meter{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(br#"{"data":[{"id":"a"},{"id":"b"}]}"#.to_vec())}
+            fn probe(&self,_:&Endpoint,_:&str)->Result<Vec<u8>,Failure>{
+                if self.0.fetch_add(1,Ordering::SeqCst)>0{return Err(Failure::Quota);}
+                Ok(br#"{"model":"a","choices":[{"finish_reason":"stop","message":{"content":"CHPOK_OK"}}]}"#.to_vec())
+            }
+        }
+        impl PublicWork for Meter{
+            fn allowed(&self,_:&Endpoint)->bool{true}
+            fn run(&self,_:&Endpoint,_:&str,_:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{unreachable!()}
+            fn run_step(&self,_:&Endpoint,m:&str,_:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
+                assert_eq!(m,"a");
+                Ok(match self.0.fetch_add(1,Ordering::SeqCst){0=>PublicStep::Calibrated(None),1=>PublicStep::PointSaved,_=>panic!("quota fence bypassed")})
+            }
+        }
+        let p=Temp::new();let probes=Meter(AtomicUsize::new(0));let work=Meter(AtomicUsize::new(0));
+        watch_public_continuous(&p.0,&routes(),1,&probes,|_|{},||probes.0.load(Ordering::SeqCst)>=2,&work).unwrap();
+        assert_eq!(work.0.load(Ordering::SeqCst),2);
+    }
     #[test]
     fn public_watch_refreshes_without_a_cycle_ceiling_and_stops_cooperatively(){
         struct Work(AtomicUsize);

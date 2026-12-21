@@ -293,6 +293,10 @@ impl<T:Transport,F:Fn(Event)+Sync> Transport for Metered<'_,T,F>{
 
 pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync),
     stop:&(impl Fn()->bool+Sync),kind:ProbeKind,work:&impl PublicWork,public:bool)->Result<Summary,AuditError>{
+    route_audit_cycle(route,transport,emit,stop,kind,work,public,None)
+}
+pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(impl Fn(Event)+Sync),
+    stop:&(impl Fn()->bool+Sync),kind:ProbeKind,work:&impl PublicWork,public:bool,cycle:Option<u64>)->Result<Summary,AuditError>{
     let endpoint=route.endpoint.url();
     let mut summary=Summary{endpoint:endpoint.clone(),eligible:0,attempted:0,verified:0,available:0,rejected:0,held:0,fenced:None};
     if stop()||(public&&!work.allowed(&route.endpoint)){emit(Event::Finished(summary.clone()));return Ok(summary);}
@@ -314,6 +318,12 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
         pool.register(key.clone(),Lane::Cloud).map_err(|_|AuditError::InvalidManifest)?;
         pool.set_allowed(&key,true).map_err(|_|AuditError::InvalidManifest)?;
         pending.push_back((key,false));
+    }
+    // Rotate the first probe across persisted watch cycles. A fixed prefix
+    // must not consume the provider quota forever. Admission is still fresh.
+    let interleave=public&&kind==ProbeKind::Health&&cycle.is_some();
+    if interleave&&!pending.is_empty(){
+        pending.rotate_left((cycle.unwrap_or_default()%pending.len() as u64) as usize);
     }
     let count=route.parallel.min(pending.len());
     let start=Instant::now();
@@ -360,7 +370,10 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
                     },
                     Ok(PublicStep::Calibrated(score))=>{
                         emit(Event::PublicCalibrated{endpoint:endpoint.clone(),model:key.model.clone(),score});
-                        s.pending.push_back((key,true));
+                        // Calibration is not a translation. Give this model
+                        // its first source turn before probing the next one.
+                        if interleave{s.pending.push_front((key,true));}
+                        else{s.pending.push_back((key,true));}
                     },
                     Ok(PublicStep::Exhausted)=>(),
                     Ok(PublicStep::RejectedCompleted)=>{
@@ -411,7 +424,8 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
                     .map_err(|_|AuditError::Worker)?;
                 s.summary.verified+=1;
                 emit(Event::Verified{endpoint:endpoint.clone(),model:key.model.clone(),latency_ms:elapsed});
-                if public&&kind==ProbeKind::Health{s.pending.push_back((key,true));}
+                if interleave{s.pending.push_front((key,true));}
+                else if public&&kind==ProbeKind::Health{s.pending.push_back((key,true));}
             }
         }
     };
@@ -686,6 +700,21 @@ mod tests{
         // quota on the first job prevents the second job from dispatching.
         assert_eq!((out.attempted,out.verified,out.held,out.available),(2,2,0,0));
         assert_eq!(out.fenced,Some(Failure::Quota));assert_eq!(w.0.load(std::sync::atomic::Ordering::SeqCst),1);
+        // In continuous mode a quota-limited route must not always give
+        // its first public work turn to the same model after restart.
+        for (cycle,expected) in [(0,"a"),(1,"b"),(2,"a")]{
+            let seen=Mutex::new(Vec::new());
+            struct Limited<'a>(&'a Mutex<Vec<String>>);
+            impl PublicWork for Limited<'_>{
+                fn allowed(&self,_:&Endpoint)->bool{true}
+                fn run(&self,_:&Endpoint,m:&str,_:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{
+                    self.0.lock().unwrap().push(m.to_owned());Err(Failure::Quota)
+                }
+            }
+            let out=route_audit_cycle(&r[0],&T,&|_|{},&||false,ProbeKind::Health,&Limited(&seen),true,Some(cycle)).unwrap();
+            assert_eq!(seen.into_inner().unwrap(),[expected]);
+            assert_eq!((out.attempted,out.verified,out.held,out.available,out.fenced),(1,1,1,0,Some(Failure::Quota)));
+        }
     }
 
 }
