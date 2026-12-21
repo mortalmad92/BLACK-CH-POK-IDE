@@ -1,5 +1,5 @@
-//! Event-driven, synthetic-only native Discovery audit. No automatic source
-//! disclosure, credentials, billing permission, or execution of provider text.
+//! Event-driven Discovery. Standalone audit is synthetic-only; continuous
+//! reviewed free routes may start with exact authorized public work.
 //! Every eligible model is queued once. The trusted operator supplies actual
 //! provider concurrency and pacing limits; a quota/auth failure stops that
 //! endpoint for the remainder of this audit, not other providers.
@@ -238,6 +238,8 @@ pub fn create_reviewed_manifest(profile:&std::path::Path,raw:&[u8])->std::io::Re
 pub enum PublicStep{Saved,PointSaved,Calibrated(Option<crate::native_migration_knowledge::KnowledgeScore>),Exhausted,RejectedCompleted}
 pub trait PublicWork:Sync{
     fn allowed(&self,e:&Endpoint)->bool;
+    fn work_first(&self,_:&Endpoint)->bool{false}
+    fn useful_step(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{self.run_step(e,model,transport,stop)}
     fn run(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<bool,Failure>;
     fn run_step(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
         self.run(e,model,transport,stop).map(|saved|if saved{PublicStep::Saved}else{PublicStep::Exhausted})
@@ -322,6 +324,8 @@ pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(im
     // Rotate the first probe across persisted watch cycles. A fixed prefix
     // must not consume the provider quota forever. Admission is still fresh.
     let interleave=public&&kind==ProbeKind::Health&&cycle.is_some();
+    // Only documented anonymous free routes with explicit public-work permission.
+    let work_first=interleave&&route_policy(route).is_some()&&work.work_first(&route.endpoint);
     if interleave&&!pending.is_empty(){
         pending.rotate_left((cycle.unwrap_or_default()%pending.len() as u64) as usize);
     }
@@ -345,16 +349,15 @@ pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(im
                     s.next=now.checked_add(Duration::from_millis(route.spacing_ms)).ok_or(AuditError::Worker)?;
                     let lease=if translate{None}else{
                         let lease=s.pool.reserve_probe(&key,millis(start),true).map_err(|_|AuditError::Worker)?;
-                        s.summary.attempted+=1;
-                        emit(Event::Started{endpoint:endpoint.clone(),model:key.model.clone()});Some(lease)
+                        if !work_first{s.summary.attempted+=1;emit(Event::Started{endpoint:endpoint.clone(),model:key.model.clone()});}Some(lease)
                     };
                     break (key,lease);
                 }
             };
             let Some(lease)=lease else{
                 let metered=Metered{inner:transport,emit,model:&key.model};
-                let result=work.run_step(&route.endpoint,&key.model,&metered,&||stop()||
-                    state.lock().map(|s|s.summary.fenced.is_some()).unwrap_or(true));
+                let cancelled=||stop()||!work.allowed(&route.endpoint)||state.lock().map(|s|s.summary.fenced.is_some()).unwrap_or(true);
+                let result=if work_first{work.useful_step(&route.endpoint,&key.model,&metered,&cancelled)}else{work.run_step(&route.endpoint,&key.model,&metered,&cancelled)};
                 let mut s=state.lock().map_err(|_|AuditError::Worker)?;
                 match result{
                     Ok(PublicStep::Saved)=>{
@@ -390,8 +393,50 @@ pub(crate) fn route_audit_cycle(route:&Route,transport:&impl Transport,emit:&(im
                 }
                 continue;
             };
-            let metered=Metered{inner:transport,emit,model:&key.model};
             let began=Instant::now();
+            if work_first{
+                use std::sync::atomic::{AtomicBool,Ordering};
+                let called=AtomicBool::new(false);
+                let observe=|event:Event|{
+                    if matches!(&event,Event::RequestStarted{..}){called.store(true,Ordering::Relaxed);}
+                    emit(event);
+                };
+                let metered=Metered{inner:transport,emit:&observe,model:&key.model};
+                let cancelled=||stop()||!work.allowed(&route.endpoint)||state.lock().map(|s|s.summary.fenced.is_some()).unwrap_or(true);
+                let result=work.useful_step(&route.endpoint,&key.model,&metered,&cancelled);
+                let elapsed=millis(began);
+                let called=called.load(Ordering::Relaxed);
+                let mut s=state.lock().map_err(|_|AuditError::Worker)?;
+                if called{s.summary.attempted+=1;}
+                match result{
+                    Ok(step @ (PublicStep::Saved|PublicStep::PointSaved)) if called=>{
+                        if s.summary.fenced.is_none()&&!stop()&&work.allowed(&route.endpoint){
+                            s.pool.finish_probe(&lease,Admission::PublicMigration,true,millis(start),0).map_err(|_|AuditError::Worker)?;
+                            s.summary.verified+=1;
+                            emit(Event::Verified{endpoint:endpoint.clone(),model:key.model.clone(),latency_ms:elapsed});
+                            s.pending.push_back((key.clone(),true));
+                        }else{
+                            s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX).map_err(|_|AuditError::Worker)?;
+                            s.summary.held+=1;
+                        }
+                        emit(if step==PublicStep::Saved{Event::PublicSaved{endpoint:endpoint.clone(),model:key.model}}
+                            else{Event::PublicPointSaved{endpoint:endpoint.clone(),model:key.model}});
+                    },
+                    Ok(PublicStep::Exhausted)=>{
+                        s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX).map_err(|_|AuditError::Worker)?;
+                        s.summary.held+=1;emit(Event::Held{endpoint:endpoint.clone(),model:key.model});
+                    },
+                    other=>{
+                        let reason=match other{Err(reason)=>reason,Ok(PublicStep::Saved|PublicStep::PointSaved)=>Failure::Worker,_=>Failure::Rejected};
+                        if reason.fences(){s.summary.fenced=reason.merge(s.summary.fenced);wake.notify_all();}
+                        s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX).map_err(|_|AuditError::Worker)?;
+                        if called{s.summary.rejected+=1;}else{s.summary.held+=1;}
+                        emit(Event::Failed{endpoint:endpoint.clone(),model:Some(key.model),reason});
+                    }
+                }
+                continue;
+            }
+            let metered=Metered{inner:transport,emit,model:&key.model};
             let payload=match kind{ProbeKind::Health=>synthetic_probe_payload(&key.model),ProbeKind::Knowledge=>knowledge_probe_payload(&key.model)};
             let result=payload.map_err(|_|Failure::Rejected)
                 .and_then(|body|metered.probe(&route.endpoint,&body))
@@ -677,6 +722,35 @@ mod tests{
         assert_eq!((out.attempted,out.verified,out.rejected),(2,1,1));
     }
 
+    #[test]
+    fn documented_continuous_first_request_is_useful_work(){
+        struct T(Mutex<Vec<String>>);
+        impl Transport for T{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(br#"{"data":[{"id":"a:free"},{"id":"b:free"},{"id":"paid"}]}"#.to_vec())}
+            fn probe(&self,_:&Endpoint,payload:&str)->Result<Vec<u8>,Failure>{self.0.lock().unwrap().push(payload.into());Ok(vec![])}
+        }
+        struct W(Mutex<Vec<String>>,bool);
+        impl PublicWork for W{
+            fn allowed(&self,_:&Endpoint)->bool{self.1}
+            fn work_first(&self,_:&Endpoint)->bool{true}
+            fn run(&self,_:&Endpoint,_:&str,_:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{panic!("unexpected legacy request")}
+            fn useful_step(&self,e:&Endpoint,m:&str,t:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
+                assert!(!stop());let mut seen=self.0.lock().unwrap();seen.push(m.to_owned());
+                if seen.len()>2{return Ok(PublicStep::Exhausted);}
+                t.probe(e,m)?;
+                Ok(if seen.len()==1{PublicStep::PointSaved}else{PublicStep::RejectedCompleted})
+            }
+        }
+        let r=parse_manifest(format!("{KILO_FREE_BASE}\tsuffix\t1\t0\n").as_bytes()).unwrap().remove(0);
+        let t=T(Mutex::new(vec![]));let w=W(Mutex::new(vec![]),true);
+        let out=route_audit_cycle(&r,&t,&|_|{},&||false,ProbeKind::Health,&w,true,Some(0)).unwrap();
+        assert_eq!(w.0.into_inner().unwrap(),["a:free","b:free","a:free"]);
+        assert_eq!(t.0.into_inner().unwrap(),["a:free","b:free"]);
+        assert_eq!((out.verified,out.rejected,out.attempted),(1,1,2));
+        let t=T(Mutex::new(vec![]));let w=W(Mutex::new(vec![]),false);
+        assert_eq!(route_audit_cycle(&r,&t,&|_|{},&||false,ProbeKind::Health,&w,true,Some(0)).unwrap().attempted,0);
+        assert!(t.0.into_inner().unwrap().is_empty());
+    }
     #[test]
     fn public_jobs_follow_probe_and_share_quota_fence(){
         struct T;

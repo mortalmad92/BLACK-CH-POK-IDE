@@ -161,7 +161,7 @@ impl ModelState{
             (Self::Response,false)=>"Response received",(Self::Response,true)=>"Відповідь отримано",
             (Self::Failed,false)=>"Last event: error",(Self::Failed,true)=>"Остання подія: помилка",
             (Self::Held,false)=>"Held",(Self::Held,true)=>"Відкладено",
-            (Self::Verified,false)=>"Verified test reply",(Self::Verified,true)=>"Перевірена тестова відповідь",
+            (Self::Verified,false)=>"Verified reply",(Self::Verified,true)=>"Перевірена відповідь",
             (Self::Draft,false)=>"Draft saved",(Self::Draft,true)=>"Чернетку збережено",
             (Self::Point,false)=>"Point draft saved",(Self::Point,true)=>"Точкову чернетку збережено",
             (Self::Calibrated,false)=>"Calibration completed",(Self::Calibrated,true)=>"Калібрування завершено",
@@ -177,7 +177,13 @@ impl ModelState{
     }
 }
 #[derive(Default)]
-struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>}
+struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>,last_request_rate:Option<f64>,generation_rate:Option<f64>}
+impl ModelRow{
+    fn rate_label(&self,uk:bool)->String{
+        let label=if uk{"Ост. генерація з очікуванням"}else{"Last generation incl. wait"};
+        self.generation_rate.map_or_else(||format!("{label}: —"),|n|format!("{label}: {n:.1} tok/s"))
+    }
+}
 #[derive(Default)]
 struct LocalTelemetry{state:ModelState,context:Option<u32>,address:String,detail:String,progress:Option<(u32,u32,u32,u32,u64)>,progress_at:Option<Instant>,
     gpu_layers:Option<i32>,replies:u64,errors:u64,prompt:u64,output:u64,last_ms:Option<u64>,rate:Option<f64>,
@@ -258,7 +264,8 @@ impl Snapshot{
                             match state{
                                 ModelState::Verified=>{m.replies=m.replies.saturating_add(1);m.latency_ms=detail.parse().ok();},
                                 ModelState::Failed=>{m.errors=m.errors.saturating_add(1);m.detail=detail.to_string();},
-                                ModelState::Draft|ModelState::Point=>m.drafts=m.drafts.saturating_add(1),
+                                ModelState::Generating=>m.last_request_rate=None,
+                                ModelState::Draft|ModelState::Point=>{m.drafts=m.drafts.saturating_add(1);m.generation_rate=m.last_request_rate.take();},
                                 _=>(),
                             }
                         }else{self.model_overflow=self.model_overflow.saturating_add(1);}
@@ -273,8 +280,10 @@ impl Snapshot{
                         m.requests=m.requests.saturating_add(1);m.request_ms=Some(ms);
                         if m.state==ModelState::Generating{m.state=ModelState::Unknown;}
                         m.last=Some(Instant::now());
+                        m.last_request_rate=None;
                         if let (Ok(p),Ok(o))=(input.parse::<u64>(),output.parse::<u64>()){
                             m.usage_samples=m.usage_samples.saturating_add(1);m.prompt=m.prompt.saturating_add(p);m.output=m.output.saturating_add(o);
+                            if ms>0{m.last_request_rate=Some(o as f64*1000./ms as f64);}
                         }
                     }
                 }
@@ -533,6 +542,7 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
                     ui.horizontal_wrapped(|ui|{
                         ui.strong(model);let state=if running{m.state}else{ModelState::Unknown};
                         ui.colored_label(state.color(ui),format!("● {}",state.label(uk)));
+                        ui.small(m.rate_label(uk));
                         if let Some(last)=m.last{ui.small(format!("{} s",last.elapsed().as_secs()));}
                         if ui.small_button(tr("Copy API","Копіювати API")).clicked(){ui.ctx().copy_text(endpoint.clone());}
                     });
@@ -762,7 +772,16 @@ fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:
         let state=if !running{ModelState::Unknown}else if active>0{ModelState::Generating}else{latest.map_or(ModelState::Unknown,|(_,r)|r.state)};
         monitor_card(ui,false,|ui|{
             let title=egui::RichText::new(format!("● {endpoint} · {}",state.label(uk))).strong().color(state.color(ui));
-            egui::CollapsingHeader::new(title).id_salt(("monitor-provider",endpoint)).default_open(false).show(ui,|ui|{
+            ui.label(title);
+            for (model,r) in &rows{
+                if r.replies==0&&r.drafts==0{continue;}
+                let state=if running{r.state}else{ModelState::Unknown};
+                ui.horizontal_wrapped(|ui|{
+                    ui.colored_label(state.color(ui),format!("● {model} · {}",state.label(uk)));
+                    ui.colored_label(ModelState::Draft.color(ui),r.rate_label(uk));
+                });
+            }
+            egui::CollapsingHeader::new(tr("Model details","Деталі моделей")).id_salt(("monitor-provider",endpoint)).default_open(false).show(ui,|ui|{
                 for (model,r) in &rows{
                     let state=if running{r.state}else{ModelState::Unknown};
                     ui.colored_label(state.color(ui),format!("● {model} · {}",state.label(uk)));
@@ -2126,6 +2145,11 @@ mod tests{
         let meter=&cloud.models[&key];
         assert_eq!((meter.requests,meter.usage_samples,meter.prompt,meter.output),(2,1,12,4));
         assert_eq!(meter.request_ms,Some(99));
+        assert_eq!(meter.generation_rate,None);
+        cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tprobe\t",false,false);
+        cloud.line(b"UI_CLOUD_REQUEST\thttps://b.example/v1\tm\t500\t12\t20",false,false);
+        cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tpoint\t",false,false);
+        assert_eq!(cloud.models[&key].generation_rate,Some(40.));
         cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tfailed\tbad",true,false);
         cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tfailed\tbad",false,true);
         assert_eq!(cloud.models[&key].errors,0);

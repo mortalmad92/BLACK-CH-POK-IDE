@@ -732,17 +732,22 @@ impl Work{
 pub struct CompileSummary{pub compiled:usize,pub failed:usize,pub held:usize,pub repaired:usize,pub other_revision:usize,pub stopped:bool}
 impl PublicWork for Work{
     fn allowed(&self,e:&Endpoint)->bool{!e.horde()&&permitted(&self.profile,e)}
+    fn work_first(&self,e:&Endpoint)->bool{self.specialized&&self.allowed(e)}
+    fn useful_step(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{self.run_step_mode(e,model,transport,stop,false)}
     fn run(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<bool,Failure>{
         match self.run_step(e,model,transport,stop)?{
             PublicStep::Saved|PublicStep::PointSaved=>Ok(true),PublicStep::Exhausted|PublicStep::Calibrated(_)=>Ok(false),
             PublicStep::RejectedCompleted=>Err(Failure::Rejected),
         }
     }
-    fn run_step(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
+    fn run_step(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{self.run_step_mode(e,model,transport,stop,true)}
+}
+impl Work{
+    fn run_step_mode(&self,e:&Endpoint,model:&str,transport:&impl Transport,stop:&(impl Fn()->bool+Sync),calibrate:bool)->Result<PublicStep,Failure>{
         if !self.allowed(e)||stop()||!model_ok(model){return Ok(PublicStep::Exhausted);}
         let identity=KnowledgeIdentity::cloud(&e.url(),model);
         let score=load_score(&self.profile,&identity).ok().flatten();
-        if self.specialized&&score.is_none()&&self.calibration_due(e,model)?{
+        if calibrate&&self.specialized&&score.is_none()&&self.calibration_due(e,model)?{
             // A separate scheduler turn, so calibration shares provider
             // pacing and quota fences. No project bytes in this exercise.
             if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
