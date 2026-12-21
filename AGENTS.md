@@ -1,5 +1,15 @@
 # BLACKCHPOK IDE — repository development rules
 
+## Mandatory intuitive UX, automation and autonomy — owner decision 2026-12-21
+
+**Less manual configuration, more safe automation and autonomy; an intuitive interface understandable to everyone, including beginners.** This is a product-wide requirement for all existing and future BLACK CH·POK IDE capabilities, desktop and mobile interfaces, ordinary chat/local agent, Supervisor, Model Runtime, authorized subagents, tools, and all human and AI contributors.
+
+- Default to automatic discovery of available hardware, models, capabilities and permitted services; choose safe, measured settings, context/resource budgets, routing, recovery and fallback through existing shared services. Handle unknown or unavailable capabilities honestly. Avoid requiring users to know implementation details or repeatedly enter configuration that can safely be inferred.
+- Keep the normal workflow clear and minimal: obvious primary actions, understandable UA/EN labels, progressive disclosure of advanced controls and useful state/progress/error feedback. Expose optional expert overrides only where they serve a real need; preserve existing preferences and make automatic behavior transparent and reversible. Never hide required stop/cancel, consent, authorization, security, privacy, spending constraints, owner controls, diagnostics or recovery controls.
+- Automate repetitive steps and safe routine decisions end to end within existing permission, resource, quota and approval boundaries. Keep independent local work progressing when a remote service is unavailable. Do not equate autonomy with unrestricted authority, paid services, bypassing provider limits, enabling disabled external automations or unattended publication.
+- Preserve all working functionality, the Python reference and verified Rust contributions. During migration, compare actual Python behavior and visual states with Rust before implementing missing behavior; apply UX improvements as explicit, reviewed changes, not as a pretext to delete controls or weaken parity. Reuse canonical shared modules rather than creating parallel settings, automation or runtime stacks.
+- Every applicable change must consider the first-use experience, the default no-manual-configuration path, relevant automatic decisions, optional overrides, unavailable resources, errors, cancellation and recovery. Verify these scenarios with existing tests and role rehearsals; include real UI and device evidence where required. Record remaining gaps and do not award implementation or acceptance credit for this policy alone.
+
 ## Mandatory engineering diligence — owner decision 2026-12-21
 
 **Do not be lazy when writing, reviewing, repairing or migrating code.** This applies to every human or AI contributor, all external development assistants, the local agent, Supervisor, cloud/remote subagents, tool authors and coordinators, regardless of model size or provider. Complete the maximum useful, safe, independently verifiable work within the authorized scope of the current task rather than leaving avoidable work to the owner or another worker.
