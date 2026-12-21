@@ -616,6 +616,12 @@ fn provider_snapshot(root:&Path,profile_text:&str,routes_text:&str,change:Option
     use blackchpok_point_edit::{native_discovery::parse_manifest,native_migration::Endpoint,
         native_public_migration::{api_enabled,set_api_enabled},native_discovery_state::{historical_snapshot,model_activity}};
     let private=profile(root,profile_text)?;
+    // No approved list is a normal Discovery state, not an invalid path.
+    // It grants no permission and must not allow a toggle or history action.
+    if routes_text.is_empty(){
+        if change.is_some()||selected.is_some(){return Err(invalid("No approved route list"));}
+        return Ok(Vec::new());
+    }
     let path=executable(routes_text)?;
     let mut raw=Vec::new();fs::File::open(path)?.take(1024*1024+1).read_to_end(&mut raw)?;
     let routes=parse_manifest(&raw).map_err(|_|invalid("Invalid approved route manifest"))?;
@@ -1287,6 +1293,7 @@ impl Panel{
                 let ready=self.config.approved&&self.provider_rx.is_none();
                 if ui.add_enabled(ready,egui::Button::new(tr("Read / refresh approved routes","Прочитати / оновити дозволені API"))).clicked(){refresh=true;}
                 if self.provider_rx.is_some(){ui.spinner();}
+                if self.config.routes.is_empty(){ui.small(tr("No approved APIs yet. Discovery candidates remain available for review; local migration is independent.","Дозволених API ще немає. Знайдені адреси доступні для перевірки; локальна міграція працює незалежно."));}
                 if !self.provider_error.is_empty(){ui.colored_label(ui.visuals().error_fg_color,&self.provider_error);}
                 ui.small(tr("Toggle only the existing public-work permission. Re-enable does not clear quota fences or approve new APIs. In-flight requests may finish.","Перемикач змінює лише наявний дозвіл публічної роботи. Увімкнення не скасовує квоти й не схвалює нові API. Поточні запити можуть завершитися."));
                 let query=self.model_filter.to_lowercase();
@@ -1449,6 +1456,20 @@ impl Panel{
 mod tests{
     use super::*;
 
+    #[test]
+    fn empty_approved_route_list_is_normal_but_never_admits(){
+        let base=std::env::temp_dir().join(format!("bc-empty-routes-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let root=base.join("repo");let private=base.join("private");
+        fs::create_dir_all(&root).unwrap();fs::create_dir_all(&private).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(base);
+        let p=private.to_str().unwrap();
+        assert!(provider_snapshot(&root,p,"",None,None).unwrap().is_empty());
+        assert!(provider_snapshot(&root,p,"",Some(("https://example.org/v1".into(),true)),None).is_err());
+        assert!(provider_snapshot(&root,p,"",None,Some("https://example.org/v1".into())).is_err());
+        assert!(provider_snapshot(&root,p,"missing.tsv",None,None).is_err());
+        assert_eq!(fs::read_dir(&private).unwrap().count(),0);
+    }
     #[test]
     fn route_form_role_rehearsal_never_guesses_quota(){
         assert!(reviewed_route_line("https://example.org/v1","anonymous","","").is_err());
