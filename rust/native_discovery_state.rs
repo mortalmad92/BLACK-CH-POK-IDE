@@ -77,14 +77,15 @@ impl History{
         // On temporary provider/catalog failure, back off from the last
         // persisted delay. Never shorten the operator's refresh interval.
         // A healthy cycle restores the configured interval.
-        let transient=matches!(summary.fenced,Some(Failure::Unavailable|Failure::Timeout|Failure::Rejected|Failure::HttpRejected(_)|Failure::HttpTemporary(_)))
+        let transient=matches!(summary.fenced,Some(Failure::Dns|Failure::Tls|Failure::UnsafeTarget|Failure::Unavailable|Failure::Timeout|Failure::Rejected|Failure::HttpRejected(_)|Failure::HttpTemporary(_)))
             ||(summary.attempted>0&&summary.verified==0&&summary.fenced.is_none());
         // web_ai.connection_recovery floors apply to endpoint failures only.
         let floor=match summary.fenced{
-            Some(Failure::QuotaRetry(_))=>120_000,
+            Some(Failure::Rejected) if summary.attempted==0=>300_000,
             Some(Failure::HttpRejected(404|405|410)) if summary.attempted==0=>300_000,
             Some(Failure::HttpRejected(400|406|415|422|501)) if summary.attempted==0=>120_000,
-            _=>0,
+            Some(reason)=>reason.retry_floor_ms(),
+            None=>0,
         };
         let refresh_ms=refresh_ms.max(floor);
         let delay=if transient{
@@ -92,10 +93,6 @@ impl History{
         }else{refresh_ms};
         self.next_due_ms=now.checked_add(delay).ok_or_else(invalid)?;
         self.hold=match summary.fenced{
-            Some(Failure::QuotaRetry(delay))=>{
-                self.next_due_ms=self.next_due_ms.max(now.checked_add(delay).ok_or_else(invalid)?);
-                None
-            },
             Some(Failure::Quota)=>Some(Hold::Quota),
             Some(Failure::Authorization)=>Some(Hold::Authorization),
             Some(Failure::Worker)=>Some(Hold::Worker),
@@ -553,6 +550,28 @@ mod tests{
         assert_eq!(rec.history.next_due_ms,92000);
     }
     #[test]
+    fn unusable_catalog_waits_then_recovers_without_resurrecting_models(){
+        struct Bad(&'static [u8]);
+        impl Transport for Bad{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(self.0.to_vec())}
+            fn probe(&self,_:&Endpoint,_:&str)->Result<Vec<u8>,Failure>{panic!("unusable catalog")}
+        }
+        for raw in [br#"{"data":[]}"#.as_slice(),br#"{"data":[{"id":"paid","paid":true}]}"#,b"broken"]{
+            let p=Temp::new();let r=routes();
+            let rows=watch(&p.0,&r,1,true,&Bad(raw),|_|{},||false).unwrap();
+            let mut h=rows[0].clone();
+            assert_eq!(h.next_due_ms-h.last_finished_ms,300_000);
+            assert_eq!(h.verified,0);
+            let f=Fixture{calls:AtomicUsize::new(0),quota:false};
+            assert_eq!(watch(&p.0,&r,1,true,&f,|_|{},||false).unwrap(),rows);
+            assert_eq!(f.calls.load(Ordering::SeqCst),0);
+            h.in_flight=true;
+            let ok=Summary{endpoint:h.endpoint.clone(),eligible:1,attempted:1,verified:1,available:1,rejected:0,held:0,fenced:None};
+            h.finish(&ok,h.next_due_ms,1000).unwrap();
+            assert_eq!(h.next_due_ms-h.last_finished_ms,1000);
+        }
+    }
+    #[test]
     fn retry_after_persists_across_restarts_without_restoring_authority(){
         struct Limited;
         impl Transport for Limited{
@@ -569,6 +588,9 @@ mod tests{
             fn probe(&self,_:&Endpoint,_:&str)->Result<Vec<u8>,Failure>{panic!("no catalog")}
         }
         for (failure,refresh,expected) in [
+            (Failure::Dns,1,120_000),
+            (Failure::Tls,1,900_000),
+            (Failure::UnsafeTarget,1,1_800_000),
             (Failure::HttpRejected(404),1,300_000),
             (Failure::HttpRejected(422),1,120_000),
             (Failure::QuotaRetry(181_000),1,181_000),

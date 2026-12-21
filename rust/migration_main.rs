@@ -72,7 +72,12 @@ fn request_url_inner(curl:&Path,endpoint:&Endpoint,url:&str,payload:Option<&str>
     let status=child.wait().map_err(|_|"curl failed")?;
     if !status.success(){
         // A curl timeout cannot establish that all models on the host failed.
-        return Err(if status.code()==Some(28){"HTTPS request timeout"}else{"HTTPS transport failed"}.into());
+        return Err(match status.code(){
+            Some(28)=>"HTTPS request timeout",
+            Some(35|51|58|59|60|77|83|90|91)=>"TLS handshake failed",
+            Some(6)=>"DNS resolution failed",
+            _=>"HTTPS transport failed",
+        }.into());
     }
     let body=parse_http_output(raw)?;
     if body.len()>limit{return Err("HTTP response exceeds bound".into());}
@@ -251,6 +256,9 @@ fn classify(error:String)->blackchpok_point_edit::native_discovery::Failure{
         "HTTP status 401"|"HTTP status 403"|"HTTP status 402"|"HTTP status 407"=>Failure::Authorization,
         e if e.starts_with("Free API policy: ")=>Failure::Authorization,
         "HTTPS request timeout"=>Failure::Timeout,
+        "DNS resolution failed"|"No public IPv4 target"=>Failure::Dns,
+        "Non-public target refused"=>Failure::UnsafeTarget,
+        "TLS handshake failed"=>Failure::Tls,
         _=>match error.strip_prefix("HTTP status ").and_then(|v|v.parse::<u16>().ok()){
             Some(code @ (400|404|405|406|409|410|415|422|501))=>Failure::HttpRejected(code),
             Some(code @ (408|500..=599))=>Failure::HttpTemporary(code),
@@ -342,7 +350,17 @@ fn cloud_ui_event(event:&blackchpok_point_edit::native_discovery::Event){
     }
     if let Event::Finished(s)=event{
         if !s.endpoint.chars().any(char::is_control){
-            println!("UI_CLOUD_CYCLE\t{}\t{}",s.endpoint,s.fenced.is_some());
+            use blackchpok_point_edit::native_discovery::Failure;
+            let tag=match s.fenced{
+                Some(Failure::Dns)=>"dns",
+                Some(Failure::Tls)=>"tls",
+                Some(Failure::UnsafeTarget)=>"target",
+                Some(Failure::Rejected) if s.attempted==0=>"catalog",
+                Some(Failure::QuotaRetry(_))=>"quota",
+                Some(Failure::HttpTemporary(_)|Failure::Timeout)=>"temporary",
+                _=>"-",
+            };
+            println!("UI_CLOUD_CYCLE\t{}\t{}\t{tag}",s.endpoint,s.fenced.is_some());
         }
     }
 }
@@ -2109,6 +2127,13 @@ mod tests{
         }
         assert!(gemini_curl_config("fixture_key",Some("@file")).is_err());
         assert!(gemini_curl_config("fixture_key",Some("{\n}")).is_err());
+    }
+    #[test]
+    fn transport_failures_keep_endpoint_recovery_scope(){
+        for (reason,tag) in [("DNS resolution failed","Dns"),("No public IPv4 target","Dns"),
+            ("Non-public target refused","UnsafeTarget"),("TLS handshake failed","Tls")]{
+            assert_eq!(format!("{:?}",classify(reason.into())),tag);
+        }
     }
     #[test]
     fn retry_after_is_exact_numeric_and_unknown_values_stay_fenced(){

@@ -16,9 +16,18 @@ pub struct Route {
     pub spacing_ms:u64,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Failure { Quota, QuotaRetry(u64), Authorization, Unavailable, Timeout, Rejected, HttpRejected(u16), HttpTemporary(u16), Worker }
+pub enum Failure { Quota, QuotaRetry(u64), Authorization, Dns, Tls, UnsafeTarget, Unavailable, Timeout, Rejected, HttpRejected(u16), HttpTemporary(u16), Worker }
 impl Failure {
-    fn fences(self)->bool{matches!(self,Self::Quota|Self::QuotaRetry(_)|Self::Authorization|Self::Unavailable|Self::Worker)}
+    pub(crate) fn retry_floor_ms(self)->u64{
+        match self{
+            Self::QuotaRetry(ms)=>ms.max(120_000),
+            Self::Dns=>120_000,
+            Self::Tls=>900_000,
+            Self::UnsafeTarget=>1_800_000,
+            _=>0,
+        }
+    }
+    fn fences(self)->bool{matches!(self,Self::Quota|Self::QuotaRetry(_)|Self::Authorization|Self::Dns|Self::Tls|Self::UnsafeTarget|Self::Unavailable|Self::Worker)}
     // Preserve the strongest observed provider fence. An unknown quota or
     // authorization failure must never be replaced by a timed retry.
     fn merge(self,old:Option<Self>)->Option<Self>{
@@ -27,9 +36,7 @@ impl Failure {
             (Some(Self::Authorization),_)|(_,Self::Authorization)=>Self::Authorization,
             (Some(Self::Worker),_)|(_,Self::Worker)=>Self::Worker,
             (Some(Self::Quota),_)|(_,Self::Quota)=>Self::Quota,
-            (Some(Self::QuotaRetry(a)),Self::QuotaRetry(b))=>Self::QuotaRetry(a.max(b)),
-            (Some(Self::QuotaRetry(a)),_)=>Self::QuotaRetry(a),
-            (_,Self::QuotaRetry(b))=>Self::QuotaRetry(b),
+            (Some(previous),current) if previous.retry_floor_ms()>current.retry_floor_ms()=>previous,
             _=>self,
         })
     }
@@ -505,7 +512,7 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
     let mut summary=Summary{endpoint:endpoint.clone(),eligible:0,attempted:0,verified:0,available:0,rejected:0,held:0,fenced:None};
     if stop()||(public&&!work.allowed(&route.endpoint)){emit(Event::Finished(summary.clone()));return Ok(summary);}
     let catalog=match transport.catalog(&route.endpoint).and_then(|raw|
-        catalog_models(&raw,route.rule).map_err(|_|Failure::Rejected)){
+        catalog_models(&raw,route.rule).map_err(|_|Failure::Rejected).and_then(|v|if v.is_empty(){Err(Failure::Rejected)}else{Ok(v)})){
         Ok(models)=>models,
         Err(reason)=>{
             summary.fenced=Some(reason);
@@ -993,6 +1000,15 @@ mod tests{
         assert_eq!((out.attempted,out.verified,out.rejected),(2,1,1));
     }
 
+    #[test]
+    fn parallel_failures_keep_longest_endpoint_pause(){
+        use Failure::*;
+        for (a,b,want) in [(QuotaRetry(2_000_000),UnsafeTarget,QuotaRetry(2_000_000)),
+            (QuotaRetry(180_000),Tls,Tls),(Tls,Dns,Tls),(Dns,Unavailable,Dns),(Quota,Tls,Quota)]{
+            assert_eq!(a.merge(Some(b)),Some(want));
+            assert_eq!(b.merge(Some(a)),Some(want));
+        }
+    }
     #[test]
     fn python_model_recovery_isolated_and_rechecked_after_cooldown(){
         let start=Instant::now();let mut health=ModelRecovery::default();
