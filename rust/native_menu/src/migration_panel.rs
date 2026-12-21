@@ -257,6 +257,11 @@ impl Snapshot{
             if let (Some(url),Some(ms),Some(reason),None)=(fields.next(),fields.next(),fields.next(),fields.next()){
                 if let (Ok(e),Ok(due),Ok(hold))=(Endpoint::parse(url),ms.parse::<u64>(),Hold::parse(reason)){
                     if !e.horde()&&e.url()==url&&(self.schedules.len()<MODEL_ROWS||self.schedules.contains_key(url)){
+                        if hold.is_some(){
+                            for ((endpoint,_),row) in &mut self.models{
+                                if endpoint==url{row.last_verified=None;}
+                            }
+                        }
                         self.schedules.insert(url.to_owned(),(due,hold));
                     }
                 }
@@ -337,7 +342,11 @@ impl Snapshot{
                     let state=match *kind{"catalog"=>Some(ModelState::Unknown),"probe"=>Some(ModelState::Generating),"verified"=>Some(ModelState::Verified),
                         "failed"=>Some(ModelState::Failed),"held"|"cooldown"=>Some(ModelState::Held),"draft"=>Some(ModelState::Draft),
                         "point"=>Some(ModelState::Point),"calibrated"=>Some(ModelState::Calibrated),_=>None};
-                    if let Some(state)=state.filter(|_|endpoint.starts_with("https://")&&!model.is_empty()&&endpoint.len()<=512&&model.len()<=512){
+                    if let Some(state)=state.filter(|state|{
+                        use blackchpok_point_edit::native_migration::{Endpoint,model_id};
+                        endpoint.len()<=512&&Endpoint::parse(endpoint).is_ok_and(|e|!e.horde()&&e.url()==*endpoint)
+                            &&model_id(model)&&(*state!=ModelState::Verified||detail.parse::<u64>().is_ok())
+                    }){
                         let key=(endpoint.to_string(),model.to_string());
                         if self.models.contains_key(&key)||self.models.len()<MODEL_ROWS{
                             let m=self.models.entry(key).or_default();
@@ -370,8 +379,10 @@ impl Snapshot{
                         m.last=Some(Instant::now());
                         m.last_request_rate=None;
                         if let (Ok(p),Ok(o))=(input.parse::<u64>(),output.parse::<u64>()){
-                            m.usage_samples=m.usage_samples.saturating_add(1);m.prompt=m.prompt.saturating_add(p);m.output=m.output.saturating_add(o);
-                            if ms>0{m.last_request_rate=Some(o as f64*1000./ms as f64);}
+                            if p<=10_000_000&&o<=10_000_000{
+                                m.usage_samples=m.usage_samples.saturating_add(1);m.prompt=m.prompt.saturating_add(p);m.output=m.output.saturating_add(o);
+                                if ms>0{m.last_request_rate=Some(o as f64*1000./ms as f64);}
+                            }
                         }
                     }
                 }
@@ -2410,6 +2421,7 @@ mod tests{
         s.line(b"UI_CLOUD_SCHEDULE\thttps://a.example/v1\t0\tquota",false,false);
         assert!(!s.fresh_cloud_reply(endpoint,&s.models[&key],true,stamp));
         s.line(b"UI_CLOUD_SCHEDULE\thttps://a.example/v1\t0\t-",false,false);
+        assert!(!s.fresh_cloud_reply(endpoint,&s.models[&key],true,stamp));
         s.line(b"UI_CLOUD_CYCLE\thttps://a.example/v1\ttrue\ttls",false,false);
         assert!(s.models[&key].last_verified.is_none());
         s.line(b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tverified\t43",true,false);
@@ -2422,6 +2434,21 @@ mod tests{
         s.line(b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tfailed\tTimeout",false,false);
         assert!(!s.fresh_cloud_reply(endpoint,&s.models[&key],true,Instant::now()));
         assert_eq!(s.models[&key].replies,2);
+    }
+    #[test]
+    fn cloud_monitor_rejects_invalid_identity_and_unbounded_usage(){
+        let mut s=Snapshot::default();
+        for event in [
+            b"UI_CLOUD_MODEL\thttps://a.example/v1?key=fixture\tm\tverified\t42".as_slice(),
+            b"UI_CLOUD_MODEL\thttps://a.example/v1\tbad model\tverified\t42".as_slice(),
+            b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tverified\tNaN".as_slice(),
+        ]{s.line(event,false,false);}
+        assert!(s.models.is_empty());
+        s.line(b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tverified\t42",false,false);
+        s.line(b"UI_CLOUD_REQUEST\thttps://a.example/v1\tm\t100\t12\t10000001",false,false);
+        let key=("https://a.example/v1".to_owned(),"m".to_owned());
+        assert_eq!((s.models[&key].requests,s.models[&key].usage_samples,s.models[&key].output),(1,0,0));
+        assert_eq!(s.models[&key].last_request_rate,None);
     }
     #[test]
     fn role_telemetry_replay_separates_local_cloud_and_provider_fences(){

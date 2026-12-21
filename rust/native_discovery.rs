@@ -579,10 +579,23 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
                 }
             };
             let Some(lease)=lease else{
-                let metered=Metered{inner:transport,emit,model:&key.model};
+                use std::sync::atomic::{AtomicBool,Ordering};
+                let called=AtomicBool::new(false);
+                let observe=|event:Event|{
+                    if matches!(&event,Event::RequestStarted{..}){called.store(true,Ordering::Relaxed);}
+                    emit(event);
+                };
+                let metered=Metered{inner:transport,emit:&observe,model:&key.model};
                 let cancelled=||stop()||!work.allowed(&route.endpoint)||state.lock().map(|s|s.summary.fenced.is_some()).unwrap_or(true);
                 let result=if work_first{work.useful_step(&route.endpoint,&key.model,&metered,&cancelled)}else{work.run_step(&route.endpoint,&key.model,&metered,&cancelled)};
                 let mut s=state.lock().map_err(|_|AuditError::Worker)?;
+                // SM-11: a successful new useful request can restore the
+                // previously reviewed slot, but never grant new route authority.
+                if matches!(result,Ok(PublicStep::Saved|PublicStep::PointSaved))
+                    &&called.load(Ordering::Relaxed)&&s.summary.fenced.is_none()&&!stop()&&work.allowed(&route.endpoint){
+                    let admission=if work_first{Admission::PublicMigration}else{Admission::SyntheticOnly};
+                    s.pool.probe(&key,admission,true,millis(start),0).map_err(|_|AuditError::Worker)?;
+                }
                 match result{
                     Ok(PublicStep::Saved)=>{
                         recovered(health,&key.model)?;
@@ -606,6 +619,7 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
                     },
                     Ok(PublicStep::Exhausted)=>(),
                     Ok(PublicStep::RejectedCompleted)=>{
+                        s.pool.probe(&key,Admission::Unknown,false,millis(start),u64::MAX).map_err(|_|AuditError::Worker)?;
                         emit(Event::PublicFailed{endpoint:endpoint.clone(),model:key.model.clone(),reason:Failure::Rejected});
                         // The exact request already has an immutable intent.
                         // The next turn observes provider spacing and may
@@ -614,6 +628,7 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
                         else{s.pending.push_back((key,true));}
                     },
                     Err(reason)=>{
+                        s.pool.probe(&key,Admission::Unknown,false,millis(start),u64::MAX).map_err(|_|AuditError::Worker)?;
                         s.summary.fenced=fence_for_cycle(reason,s.summary.fenced,health.is_some());
                         if s.summary.fenced.is_some(){wake.notify_all();}
                         emit(Event::PublicFailed{endpoint:endpoint.clone(),model:key.model.clone(),reason});
@@ -727,8 +742,11 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
         s.summary.held+=1;
         emit(Event::Held{endpoint:endpoint.clone(),model:key.model});
     }
-    // Verified before a fence is a historical reply, not present permission.
-    s.summary.available=if s.summary.fenced.is_none(){s.summary.verified}else{0};
+    // SM-11: historical successful probes stay in verified; later public
+    // failure revokes only the affected slot, while endpoint fences win.
+    s.summary.available=if s.summary.fenced.is_none()&&!stop()&&(!public||work.allowed(&route.endpoint)){
+        s.pool.available_count()
+    }else{0};
     emit(Event::Finished(s.summary.clone()));
     Ok(s.summary)
 }
@@ -1086,6 +1104,45 @@ mod tests{
         let t=T(Mutex::new(vec![]));let w=W(Mutex::new(vec![]),false);
         assert_eq!(route_audit_cycle(&r,&t,&|_|{},&||false,ProbeKind::Health,&w,true,Some(0)).unwrap().attempted,0);
         assert!(t.0.into_inner().unwrap().is_empty());
+    }
+    #[test]
+    fn useful_failure_revokes_only_its_current_slot_and_verified_is_historical(){
+        struct T;
+        impl Transport for T{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Ok(br#"{"data":[{"id":"a"},{"id":"b"}]}"#.to_vec())}
+            fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                let m=body.split('"').nth(3).unwrap();
+                Ok(format!(r#"{{"model":"{m}","choices":[{{"finish_reason":"stop","message":{{"content":"CHPOK_OK"}}}}]}}"#).into_bytes())
+            }
+        }
+        struct W;
+        impl PublicWork for W{
+            fn allowed(&self,_:&Endpoint)->bool{true}
+            fn run(&self,_:&Endpoint,m:&str,_:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{
+                if m=="a"{Err(Failure::Rejected)}else{Ok(false)}
+            }
+        }
+        let mut r=routes();r[0].parallel=1;
+        let out=route_audit_work(&r[0],&T,&|_|{},&||false,ProbeKind::Health,&W,true).unwrap();
+        assert_eq!((out.verified,out.available,out.fenced),(2,1,None));
+        // A subsequent measured successful request may restore a slot.
+        struct Recover(std::sync::atomic::AtomicUsize);
+        impl PublicWork for Recover{
+            fn allowed(&self,_:&Endpoint)->bool{true}
+            fn run(&self,_:&Endpoint,_:&str,_:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{unreachable!()}
+            fn run_step(&self,e:&Endpoint,m:&str,t:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
+                if m!="a"{return Ok(PublicStep::Exhausted);}
+                match self.0.fetch_add(1,std::sync::atomic::Ordering::SeqCst){
+                    0=>Ok(PublicStep::RejectedCompleted),
+                    1=>{t.probe(e,&synthetic_probe_payload(m).unwrap())?;Ok(PublicStep::Saved)},
+                    _=>Ok(PublicStep::Exhausted),
+                }
+            }
+        }
+        let recovery=Recover(std::sync::atomic::AtomicUsize::new(0));
+        let out=route_audit_work(&r[0],&T,&|_|{},&||false,ProbeKind::Health,&recovery,true).unwrap();
+        assert_eq!((out.verified,out.available,out.fenced),(2,2,None));
+        assert_eq!(recovery.0.load(std::sync::atomic::Ordering::SeqCst),3);
     }
     #[test]
     fn public_jobs_follow_probe_and_share_quota_fence(){

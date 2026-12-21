@@ -123,6 +123,10 @@ impl Pool {
         Ok(())
     }
     pub fn status(&self,key:&ModelKey)->Option<&ModelStatus>{self.slots.get(key).map(|s|&s.status)}
+    /// SM-11: current admitted/allowed slots, not historical successful probes.
+    pub(crate) fn available_count(&self)->usize{
+        self.slots.values().filter(|slot|slot.status.allowed&&slot.status.online).count()
+    }
     pub fn set_allowed(&mut self,key:&ModelKey,allowed:bool)->Result<(),Error>{
         self.slots.get_mut(key).ok_or(Error::InvalidRoute)?.status.allowed=allowed;Ok(())
     }
@@ -362,7 +366,8 @@ pub(crate) fn decode_json(raw:&[u8])->Result<Json,Error>{
     let mut d=Decoder{raw,pos:0,nodes:0};let v=d.value(0)?;d.ws();
     if d.pos!=raw.len(){return Err(Error::InvalidResponse);}Ok(v)
 }
-fn model_id(s:&str)->bool{
+/// Canonical public model identifier, shared with display/event adapters.
+pub fn model_id(s:&str)->bool{
     !s.is_empty()&&s.len()<=160&&s.as_bytes()[0].is_ascii_alphanumeric()
         &&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._:/+-".contains(&b))
 }
