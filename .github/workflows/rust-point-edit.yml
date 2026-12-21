@@ -2,7 +2,7 @@ name: Rust Point Edit candidate
 
 on:
   pull_request:
-    branches: [main]
+    branches: [STABLE, main]
     paths:
       - rust/*.rs
       - tools/rust_migration*.py

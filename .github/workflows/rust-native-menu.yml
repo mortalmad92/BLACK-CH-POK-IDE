@@ -1,6 +1,19 @@
 name: Rust main menu candidate
 
 on:
+  pull_request:
+    branches: [STABLE]
+    paths:
+      - rust/native_menu/**
+      - rust/migration_main.rs
+      - rust/native_*.rs
+      - rust/point_edit_ffi.rs
+      - Cargo.toml
+      - Cargo.lock
+      - blackchpok_ide/native_menu.py
+      - blackchpok_ide/main_window.py
+      - tests/test_native_menu.py
+      - .github/workflows/rust-native-menu.yml
   push:
     branches: [STABLE, main]
     paths:
