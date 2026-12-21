@@ -193,6 +193,27 @@ if($env:BLACKCHPOK_GUARDIAN_APPROVED -ne '1' -or $env:BLACKCHPOK_GUARDIAN_RUST -
 $null=PlainFile $env:BLACKCHPOK_GUARDIAN_DOCKER
 & $env:BLACKCHPOK_GUARDIAN_DOCKER image inspect $env:BLACKCHPOK_GUARDIAN_IMAGE --format '{{.Id}}'
 Check-NativeExit 'Approved Guardian image lookup'
+# Reuse the Python-reference optional Cargo pin only for the approved image.
+$cargoProfile=$env:BLACKCHPOK_GUARDIAN_CARGO_PROFILE
+if(!$cargoProfile){
+    $saved=Get-ItemProperty -LiteralPath 'HKCU:\Software\BlackChpokIDE\RustMigration' -ErrorAction SilentlyContinue
+    if($saved){
+        $imageProperty=$saved.PSObject.Properties['IMAGE']
+        $approvalProperty=$saved.PSObject.Properties['APPROVED']
+        $rustProperty=$saved.PSObject.Properties['RUST']
+        $cargoProperty=$saved.PSObject.Properties['CARGO_PROFILE']
+        if($imageProperty -and $approvalProperty -and $rustProperty -and $cargoProperty -and $imageProperty.Value -ceq $env:BLACKCHPOK_GUARDIAN_IMAGE -and $approvalProperty.Value -eq '1' -and $rustProperty.Value -eq '1' -and $cargoProperty.Value -is [string]){
+            $cargoProfile=$cargoProperty.Value
+        }
+    }
+}
+if($cargoProfile -cmatch '^[0-9a-f]{64}$'){
+    $env:BLACKCHPOK_GUARDIAN_CARGO_PROFILE=$cargoProfile
+    Write-Host 'Approved offline dependency profile configured'
+}else{
+    Remove-Item Env:BLACKCHPOK_GUARDIAN_CARGO_PROFILE -ErrorAction SilentlyContinue
+    Write-Host 'Offline dependency profile unavailable; ordinary metadata checks remain active'
+}
 }
 $base=Guard-Directory (Join-Path $env:LOCALAPPDATA 'BlackChpokMigration')
 if(!$BuildAdapterOnly -and $env:BLACKCHPOK_MIGRATION_PROFILE){$profile=Guard-Directory $env:BLACKCHPOK_MIGRATION_PROFILE}else{$profile=$base}
@@ -366,7 +387,11 @@ try{
             $env:BLACKCHPOK_NATIVE_GPU_LAYERS,$env:BLACKCHPOK_NATIVE_REQUIRE_GPU,$env:BLACKCHPOK_GUARDIAN_DOCKER,
             $env:BLACKCHPOK_GUARDIAN_IMAGE,$env:BLACKCHPOK_MIGRATION_CURL,$env:BLACKCHPOK_MIGRATION_ROUTES,$env:BLACKCHPOK_MIGRATION_REFRESH_SECONDS)
         [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-        [Console]::WriteLine("BC_NATIVE_READY_1`t"+($fields -join "`t")+"`tEND")
+        if($env:BLACKCHPOK_GUARDIAN_CARGO_PROFILE){
+            [Console]::WriteLine("BC_NATIVE_READY_2`t"+($fields -join "`t")+"`t"+$env:BLACKCHPOK_GUARDIAN_CARGO_PROFILE+"`tEND")
+        }else{
+            [Console]::WriteLine("BC_NATIVE_READY_1`t"+($fields -join "`t")+"`tEND")
+        }
         return
     }
     & cargo build --release --locked --offline --bin blackchpok-migration
