@@ -180,7 +180,7 @@ impl ModelState{
 struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>}
 #[derive(Default)]
 struct LocalTelemetry{state:ModelState,context:Option<u32>,address:String,detail:String,progress:Option<(u32,u32,u32,u32,u64)>,progress_at:Option<Instant>,
-    gpu_layers:Option<u32>,replies:u64,errors:u64,prompt:u64,output:u64,last_ms:Option<u64>,rate:Option<f64>,
+    gpu_layers:Option<i32>,replies:u64,errors:u64,prompt:u64,output:u64,last_ms:Option<u64>,rate:Option<f64>,
     cached:Option<u64>,prefill:Option<u64>,decode:Option<u64>,last:Option<Instant>}
 fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_map(|s|s.strip_prefix(key))}
 fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end_matches(')').parse::<f64>().ok()?;(n.is_finite()&&n>=0.).then_some(n)}
@@ -198,7 +198,7 @@ impl Snapshot{
         if !stderr&&!truncated{
 
             if let Some(value)=text.strip_prefix("UI_LOCAL_PROFILE\tgpu_layers="){
-                self.local.gpu_layers=value.parse().ok();
+                self.local.gpu_layers=value.parse().ok().filter(|n|(-1..=65536).contains(n));
             }
             if let Some(row)=text.strip_prefix("UI_LOCAL_STATE\t"){
                 let mut fields=row.splitn(2,'\t');
@@ -1500,6 +1500,7 @@ impl Panel{
                             ui.horizontal_wrapped(|ui|{
                                 if let Some(n)=s.local.gpu_layers{
                                     if n==0{ui.label(tr("CPU profile","Профіль CPU"));}
+                                    else if n==-1{ui.colored_label(monitor_green(ui),tr("GPU profile · all layers requested","Профіль GPU · запитано всі шари"));}
                                     else{ui.colored_label(monitor_green(ui),format!("{} {n}",tr("GPU profile · requested layers","Профіль GPU · запитано шарів")));}
                                 }
                                 if let Some(n)=s.gpu_busy{ui.label(format!("GPU {n}%"));}
@@ -2087,6 +2088,10 @@ mod tests{
         assert!(local.local.gpu_layers.is_none());
         local.line(b"UI_LOCAL_PROFILE\tgpu_layers=48",false,false);
         assert_eq!(local.local.gpu_layers,Some(48));
+        local.line(b"UI_LOCAL_PROFILE\tgpu_layers=-1",false,false);
+        assert_eq!(local.local.gpu_layers,Some(-1));
+        local.line(b"UI_LOCAL_PROFILE\tgpu_layers=-2",false,false);
+        assert!(local.local.gpu_layers.is_none());
         local.line(b"LOCAL_RUNTIME\taddress=native://blackchpok\tcontext=16384",false,false);
         local.line(b"UI_LOCAL_STATE\tgenerating",false,false);
         local.line(b"UI_LOCAL_PROGRESS\tprompt_ready=100\tprompt_total=100\tgenerated=12\tbudget=256\telapsed_ms=2000",false,false);
