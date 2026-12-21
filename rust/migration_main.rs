@@ -1037,6 +1037,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let snapshot_contract=std::sync::Mutex::new(None::<[usize;4]>);
     let result=std::thread::scope(|scope|->Result<pipeline::Report,String>{
         let _done=Done(&done);
+        let stopped_report=||pipeline::Report{total:sources.len(),stopped:true,..Default::default()};
+        let operator_stop=||repeated&&pipeline::clean_operator_stop(&profile);
         if let (true,Some(image))=(repeated,image.as_ref()){
             let store=&store;let done=&done;let cancel=&cancel;
             let profile=&profile;let slots=&snapshot_slots;let contract=&snapshot_contract;
@@ -1118,13 +1120,20 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         if !repeated||embedded{
             if embedded&&image.is_none(){return Err("Direct native launch requires the existing approved Guardian configuration; no queue started".into());}
             println!("UI_LOCAL_STATE\tloading");
-            let client=local.connect().map_err(|e|{println!("UI_LOCAL_STATE\tfailed\t{e:?}");format!("Local model unavailable: {e:?}; no queue started")})?;
+            let client=match local.connect(){
+                Ok(c)=>c,
+                Err(ModelError::Cancelled) if operator_stop()=>return Ok(stopped_report()),
+                Err(e)=>{println!("UI_LOCAL_STATE\tfailed\t{e:?}");return Err(format!("Local model unavailable: {e:?}; no queue started"));}
+            };
             Local::report_connection(&client);
             if embedded{
                 println!("UI_LOCAL_STATE\tgenerating");
                 println!("NATIVE_PREFLIGHT\tgeneration=starting");
-                let answer=client.translate("def add(a: int, b: int) -> int:\n    return a + b\n",256,&cancel)
-                    .map_err(|e|{println!("UI_LOCAL_STATE\tfailed\t{e:?}");format!("Direct native inference preflight failed: {e:?}; no queue started")})?;
+                let answer=match client.translate("def add(a: int, b: int) -> int:\n    return a + b\n",256,&cancel){
+                    Ok(c)=>c,
+                    Err(ModelError::Cancelled) if operator_stop()=>return Ok(stopped_report()),
+                    Err(e)=>{println!("UI_LOCAL_STATE\tfailed\t{e:?}");return Err(format!("Direct native inference preflight failed: {e:?}; no queue started"));}
+                };
                 println!("UI_LOCAL_STATE\tresponse");
                 println!("NATIVE_PREFLIGHT\tgeneration=completed\tprompt_tokens={}\toutput_tokens={}\taccepted=0",answer.prompt_tokens,answer.generated_tokens);
                 Local::report_metrics(&client);
@@ -1163,17 +1172,27 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             println!("MIGRATION_LOCAL_PRIMARY\tgeneration=direct\tcloud_required=0\twindow=4");
             'rounds:loop{
                 let window=isolated.is_some().then_some((4,next));
-                let staged=pipeline::stage_originals_window(&store,&schedule,&local,isolated.as_mut(),
-                    blackchpok_point_edit::native_migration_point::GenerationStrategy::for_attempt(next),window,&read,&stop,&emit)
-                    .map_err(|e|format!("Generation stage stopped: {e:?}; evidence retained"))?;
+                let staged=match pipeline::stage_originals_window(&store,&schedule,&local,isolated.as_mut(),
+                    blackchpok_point_edit::native_migration_point::GenerationStrategy::for_attempt(next),window,&read,&stop,&emit){
+                    Ok(s)=>s,
+                    Err(e) if pipeline::cancelled(&e)&&operator_stop()=>return Ok(stopped_report()),
+                    Err(e)=>return Err(format!("Generation stage stopped: {e:?}; evidence retained")),
+                };
                 println!("MIGRATION_STAGE\tgenerated={}\tqueued={}\theld={}\tcompiler_error={:?}",staged.generated,staged.queued,staged.held,staged.compiler_error);
-                if staged.stopped||stop(){return Err("Stopped; durable originals retained".into());}
                 if let Some(e)=staged.compiler_error{
+                    if e==CompilerError::Cancelled&&operator_stop(){return Ok(stopped_report());}
                     return Err(format!("Compiler requires review: {e:?}; completed drafts retained"));
                 }
+                if staged.stopped||stop(){
+                    if operator_stop(){return Ok(stopped_report());}
+                    return Err("Stop evidence requires review; durable originals retained".into());
+                }
                 let compiler=isolated.as_mut().ok_or("Compiler approval missing; durable originals retained")?;
-                let report=pipeline::run_ready_round_ordered(&store,&schedule,&local,compiler,next,&read,&stop,&emit)
-                    .map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))?;
+                let mut report=match pipeline::run_ready_round_ordered(&store,&schedule,&local,compiler,next,&read,&stop,&emit){
+                    Ok(r)=>r,
+                    Err(e) if pipeline::cancelled(&e)&&operator_stop()=>return Ok(stopped_report()),
+                    Err(e)=>return Err(format!("Pipeline stopped: {e:?}; evidence retained")),
+                };
                 println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",report.metadata_ready,report.held,report.failed);
                 if !report.stopped&&!stop(){
                     let contract=screen_local_candidates(&store,compiler,&stop,Some((&local,next)),&read)?;
@@ -1193,7 +1212,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                         }
                     }
                 }
-                if report.stopped||stop(){break Ok(report);}
+                if report.stopped||stop(){report.stopped=true;break Ok(report);}
                 if report.complete(){
                     println!("MIGRATION_IDLE_WATCH\tlocal_metadata_complete=1\taccepted=0");
                 }
@@ -1201,16 +1220,14 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 // Failed/held work remains inspectable. Retry only through
                 // existing evidence gates, never erase or replay uncertainty.
                 let local_progress=staged.generated>0||report.metadata_ready>previous_ready;
-                if local_progress{idle=30;}
                 previous_ready=report.metadata_ready;
-                if !local_progress&&report.failed==0{
-                    println!("MIGRATION_RETRY_WAIT\tseconds={idle}");
-                    let until=std::time::Instant::now()+Duration::from_secs(idle);
+                if let Some(seconds)=pipeline::next_round_wait(&mut idle,local_progress){
+                    println!("MIGRATION_RETRY_WAIT\tseconds={seconds}");
+                    let until=std::time::Instant::now()+Duration::from_secs(seconds);
                     while std::time::Instant::now()<until{
-                        if stop(){break 'rounds Ok(report);}
+                        if stop(){report.stopped=true;break 'rounds Ok(report);}
                         std::thread::sleep(Duration::from_millis(100));
                     }
-                    idle=(idle*2).min(300);
                 }
             }
         }else{
@@ -1229,6 +1246,10 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let result=result?;
     println!("PIPELINE_SUMMARY\tinventory={}\tvisited={}\tnew={}\tmetadata_ready={}\trepaired={}\theld={}\tfailed={}\taccepted=0",
         result.total,result.visited,result.drafted,result.metadata_ready,result.repaired,result.held,result.failed);
+    if repeated&&result.stopped&&pipeline::clean_operator_stop(&profile){
+        println!("MIGRATION_STOPPED\treason=operator\tevidence_retained=1\taccepted=0");
+        return Ok(());
+    }
     if !result.complete(){return Err("Pipeline incomplete; no migration acceptance".into());}
     Ok(())
 }

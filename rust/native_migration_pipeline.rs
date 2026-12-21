@@ -20,6 +20,27 @@ impl Report{
 #[derive(Debug)]
 pub enum Error{Storage(io::Error),Model(ModelError),Compiler(CompilerError),InvalidConfig}
 impl From<io::Error> for Error{fn from(e:io::Error)->Self{Self::Storage(e)}}
+/// SR-10: distinguish a controller-requested stop from incomplete work.
+/// Only an exact plain operator marker plus a clear compiler fence permits
+/// a normal stop; an uncertain Guardian cleanup always requires review.
+/// Fixtures: stop_marker_and_backoff_are_bounded_and_fail_closed.
+pub fn clean_operator_stop(profile:&std::path::Path)->bool{
+    crate::native_migration_drafts::read(&profile.join("STOP-MIGRATION"),128).ok().flatten().as_deref()==Some(b"Operator requested stop.\n")&&
+        matches!(std::fs::symlink_metadata(profile.join("native-compiler.inflight")),Err(e) if e.kind()==io::ErrorKind::NotFound)
+}
+pub fn cancelled(error:&Error)->bool{
+    matches!(error,Error::Model(ModelError::Cancelled)|Error::Compiler(CompilerError::Cancelled))
+}
+/// Bounded backoff for a round without a new original or more verified
+/// metadata. Failed compilations do not bypass pacing. Retry indefinitely
+/// with the existing durable round identities and cancellation checks.
+pub fn next_round_wait(idle:&mut u64,progress:bool)->Option<u64>{
+    if progress{*idle=30;None}else{
+        let seconds=(*idle).clamp(30,300);
+        *idle=(seconds*2).min(300);
+        Some(seconds)
+    }
+}
 pub trait Model {
     fn translate(&self,source:&str)->Result<Completion,ModelError>;
     fn translate_with_strategy(&self,source:&str,strategy:GenerationStrategy)->Result<Completion,ModelError>{
@@ -269,8 +290,17 @@ pub fn stage_originals_window<C:Compiler+Send>(store:&Store,schedule:&SourceSche
         })();
         drop(tx);
         let consumed=worker.join().map_err(|_|Error::InvalidConfig)?;
-        let mut report=produced?;
-        report.compiler_error=consumed?;
+        // Do not let a simultaneous model cancellation hide uncertainty
+        // from the compiler consumer. Retain all immutable originals.
+        let compiler_error=consumed?;
+        let mut report=match produced{
+            Err(Error::Model(ModelError::Cancelled)) if stop()=>{
+                if let Some(e)=compiler_error.filter(|e|*e!=CompilerError::Cancelled){return Err(Error::Compiler(e));}
+                StageReport{stopped:true,..Default::default()}
+            },
+            other=>other?,
+        };
+        report.compiler_error=compiler_error;
         Ok(report)
     })
 }
@@ -510,6 +540,25 @@ mod tests{
     fn sources()->Vec<Source>{vec![Source{path:"a.py".into(),blob:"a".repeat(40)}]}
     fn checker()->Checker{Checker{image:format!("sha256:{}","a".repeat(64)),calls:0}}
     fn read(_: &Source)->io::Result<String>{Ok("def f(): return 1".into())}
+    #[test]
+    fn stop_marker_and_backoff_are_bounded_and_fail_closed(){
+        let p=Temp::new();let marker=p.0.join("STOP-MIGRATION");let fence=p.0.join("native-compiler.inflight");
+        assert!(!clean_operator_stop(&p.0));
+        fs::write(&marker,b"foreign marker").unwrap();assert!(!clean_operator_stop(&p.0));
+        fs::write(&marker,b"Operator requested stop.\n").unwrap();assert!(clean_operator_stop(&p.0));
+        fs::write(&fence,b"uncertain").unwrap();assert!(!clean_operator_stop(&p.0));
+        fs::remove_file(&fence).unwrap();assert!(clean_operator_stop(&p.0));
+        assert!(marker.is_file());assert!(cancelled(&Error::Model(ModelError::Cancelled)));
+        assert!(cancelled(&Error::Compiler(CompilerError::Cancelled)));
+        assert!(!cancelled(&Error::Compiler(CompilerError::Uncertain)));
+        assert!(!cancelled(&Error::Storage(io::Error::other("failure"))));
+        let mut idle=30;
+        let waits=(0..7).map(|_|next_round_wait(&mut idle,false).unwrap()).collect::<Vec<_>>();
+        assert_eq!(waits,[30,60,120,240,300,300,300]);
+        assert_eq!(next_round_wait(&mut idle,true),None);
+        assert_eq!(next_round_wait(&mut idle,false),Some(30));
+        assert_eq!(fs::read(&marker).unwrap(),b"Operator requested stop.\n");
+    }
     #[test]
     fn offline_local_windows_rotate_and_repair_before_full_inventory(){
         let p=Temp::new();let src=(0..3).map(|i|Source{path:format!("{i}.py"),blob:format!("{i:040x}")}).collect::<Vec<_>>();

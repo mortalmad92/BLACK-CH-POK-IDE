@@ -197,7 +197,7 @@ fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end
 
 #[derive(Default)]
 struct Snapshot{gemini_attested:Option<bool>,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
-    inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         // Exact noisy upstream informational line only. Never hide a real
@@ -259,6 +259,7 @@ impl Snapshot{
                 self.local.prefill=field(row,"prefill_ms=").and_then(|n|n.parse().ok());
                 self.local.decode=field(row,"decode_ms=").and_then(|n|n.parse().ok());
             }
+            if text=="MIGRATION_STOPPED\treason=operator\tevidence_retained=1\taccepted=0"{self.operator_stopped=true;}
             if text=="MIGRATION_PREFLIGHT\tguardian=verified"{self.guardian_verified=true;}
             if text.starts_with("MIGRATION_COMPILER_DEFERRED\t")||text.starts_with("MIGRATION_COMPILER_RECONNECT\t"){self.guardian_verified=false;}
             if text.starts_with("NATIVE_PREFLIGHT\tgeneration=completed\t")&&text.ends_with("\taccepted=0"){self.preflight_done=true;}
@@ -671,7 +672,8 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
             })
         };
         let result=run();let mut s=lock(&shared);if result.is_err(){s.own_stop=None;}s.success=matches!(&result,Ok(true));s.elapsed=Some(started.elapsed());
-        s.outcome=Some(match result{Ok(true)=>"Process finished (not migration acceptance).".into(),
+        s.outcome=Some(match result{Ok(true) if s.operator_stopped=>"Stopped by operator; evidence retained (not migration acceptance).".into(),
+            Ok(true)=>"Process finished (not migration acceptance).".into(),
             Ok(false)=>"Process incomplete or stopped; review evidence.".into(),Err(e)=>format!("Process error: {e}")});
         gui.request_repaint();
     })?;
