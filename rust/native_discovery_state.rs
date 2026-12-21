@@ -550,6 +550,20 @@ mod tests{
         assert_eq!(rec.history.next_due_ms,92000);
     }
     #[test]
+    fn paused_catalog_has_no_probe_rejection_or_review_hold(){
+        struct Paused;
+        impl Transport for Paused{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Err(Failure::CatalogStopped)}
+            fn probe(&self,_:&Endpoint,_:&str)->Result<Vec<u8>,Failure>{panic!("paused")}
+        }
+        let p=Temp::new();
+        let rows=watch(&p.0,&routes(),1,true,&Paused,|event|{
+            assert!(!matches!(event,WatchEvent::Probe(Event::Failed{..})));
+        },||false).unwrap();
+        let h=&rows[0];
+        assert_eq!((h.attempted,h.rejected,h.verified,h.hold,h.in_flight),(0,0,0,None,false));
+    }
+    #[test]
     fn unusable_catalog_waits_then_recovers_without_resurrecting_models(){
         struct Bad(&'static [u8]);
         impl Transport for Bad{

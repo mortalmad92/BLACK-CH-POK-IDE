@@ -16,7 +16,7 @@ pub struct Route {
     pub spacing_ms:u64,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Failure { Quota, QuotaRetry(u64), Authorization, Dns, Tls, UnsafeTarget, Unavailable, Timeout, Rejected, HttpRejected(u16), HttpTemporary(u16), Worker }
+pub enum Failure { CatalogStopped, Quota, QuotaRetry(u64), Authorization, Dns, Tls, UnsafeTarget, Unavailable, Timeout, Rejected, HttpRejected(u16), HttpTemporary(u16), Worker }
 impl Failure {
     pub(crate) fn retry_floor_ms(self)->u64{
         match self{
@@ -514,6 +514,10 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
     let catalog=match transport.catalog(&route.endpoint).and_then(|raw|
         catalog_models(&raw,route.rule).map_err(|_|Failure::Rejected).and_then(|v|if v.is_empty(){Err(Failure::Rejected)}else{Ok(v)})){
         Ok(models)=>models,
+        Err(Failure::CatalogStopped)=>{
+            // No probe started. A paused catalog is not a rejection or quota event.
+            emit(Event::Finished(summary.clone()));return Ok(summary);
+        }
         Err(reason)=>{
             summary.fenced=Some(reason);
             emit(Event::Failed{endpoint,model:None,reason});

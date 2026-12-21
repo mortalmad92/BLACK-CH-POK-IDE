@@ -171,6 +171,23 @@ type CatalogResult=Result<Vec<u8>,blackchpok_point_edit::native_discovery::Failu
 #[derive(Default)]
 struct GeminiCatalog(std::sync::Mutex<Option<(std::time::Instant,Vec<u8>)>>);
 impl GeminiCatalog{
+    fn pages(pause:impl Fn()->bool,mut fetch:impl FnMut(&str)->CatalogResult)->CatalogResult{
+        use blackchpok_point_edit::native_discovery::{self as d,Failure};
+        let mut found=std::collections::BTreeSet::new();let mut next=None;
+        let mut tokens=std::collections::BTreeSet::new();
+        for _ in 0..5{
+            if pause(){return Err(Failure::CatalogStopped);}
+            let url=format!("{}/models?pageSize=100{}",d::GEMINI_BASE,next.take().map(|s:String|format!("&pageToken={s}")).unwrap_or_default());
+            let raw=fetch(&url)?;
+            // Preserve transport failures (particularly 429) even if stop races the reply.
+            if pause(){return Err(Failure::CatalogStopped);}
+            let (models,token)=d::gemini_catalog_page(&raw)?;found.extend(models);next=token;
+            let Some(token)=next.as_ref()else{break};
+            if !tokens.insert(token.clone()){return Err(Failure::Rejected);}
+        }
+        if next.is_some()||found.is_empty(){return Err(Failure::Rejected);}
+        Ok(d::gemini_catalog_wire(&found))
+    }
     fn read(&self,now:std::time::Instant,authorized:bool,fetch:impl FnOnce()->CatalogResult)->CatalogResult{
         use blackchpok_point_edit::native_discovery::Failure;
         // One cache per immutable configured session. Never cache a key,
@@ -210,7 +227,7 @@ impl GeminiSession{
     }
 }
 struct Curl<'a>(&'a Path);
-struct ConfiguredCurl<'a>{curl:&'a Path,gemini:Option<GeminiSession>}
+struct ConfiguredCurl<'a>{curl:&'a Path,gemini:Option<GeminiSession>,paused:&'a (dyn Fn(&Endpoint)->bool+Sync)}
 impl blackchpok_point_edit::native_discovery::Transport for ConfiguredCurl<'_>{
     fn configured_public_route(&self,e:&Endpoint)->bool{
         e.url()==blackchpok_point_edit::native_discovery::GEMINI_BASE&&self.gemini.is_some()
@@ -220,17 +237,11 @@ impl blackchpok_point_edit::native_discovery::Transport for ConfiguredCurl<'_>{
         if e.url()!=d::GEMINI_BASE{return request(self.curl,e,None).map_err(classify);}
         let session=self.gemini.as_ref().ok_or(Failure::Authorization)?;
         session.catalog.read(std::time::Instant::now(),session.key().is_some(),||{
-        let mut found=std::collections::BTreeSet::new();let mut next=None;
-        for _ in 0..5{
-            let key=session.key().ok_or(Failure::Authorization)?;
-            let key=std::str::from_utf8(&key.0).map_err(|_|Failure::Authorization)?;
-            let url=format!("{}/models?pageSize=100{}",d::GEMINI_BASE,next.take().map(|s:String|format!("&pageToken={s}")).unwrap_or_default());
-            let raw=request_url_inner(self.curl,e,&url,None,4*1024*1024,"25","application/json",Some(key)).map_err(classify)?;
-            let (models,token)=d::gemini_catalog_page(&raw)?;found.extend(models);next=token;
-            if next.is_none(){break;}
-        }
-        if next.is_some()||found.is_empty(){return Err(Failure::Rejected);}
-        Ok(d::gemini_catalog_wire(&found))
+            GeminiCatalog::pages(||(self.paused)(e),|url|{
+                let key=session.key().ok_or(Failure::Authorization)?;
+                let key=std::str::from_utf8(&key.0).map_err(|_|Failure::Authorization)?;
+                request_url_inner(self.curl,e,url,None,4*1024*1024,"25","application/json",Some(key)).map_err(classify)
+            })
         })
     }
     fn probe(&self,e:&Endpoint,body:&str)->Result<Vec<u8>,blackchpok_point_edit::native_discovery::Failure>{
@@ -1601,7 +1612,8 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
         routes.push(native_discovery::Route{endpoint,rule:CatalogRule::AnonymousSynthetic,parallel:1,spacing_ms:60_000});
         println!("CONFIGURED_GEMINI\tfree-tier-attestation-present; live catalog required");
     }else if continuous{println!("CONFIGURED_GEMINI\tunavailable-or-free-tier-not-confirmed");}
-    let transport=ConfiguredCurl{curl,gemini};
+    let paused=|endpoint:&Endpoint|stop()||!native_discovery::PublicWork::allowed(&work,endpoint);
+    let transport=ConfiguredCurl{curl,gemini,paused:&paused};
     let refresh=args[6].to_str().and_then(|s|s.parse::<u64>().ok()).and_then(|n|n.checked_mul(1000))
         .filter(|n|*n>0).ok_or("Provider-authorized refresh required")?;
     let saved=std::sync::atomic::AtomicUsize::new(0);
@@ -2082,6 +2094,48 @@ mod tests{
         assert_eq!(selected[1].path,TRIAL_FILES[1]);
         assert!(native_trial_sources(vec![source(TRIAL_FILES[0])]).is_err());
         assert!(native_trial_sources(vec![source(TRIAL_FILES[0]),source(TRIAL_FILES[0])]).is_err());
+    }
+    #[test]
+    fn gemini_pages_stop_before_followup_and_detect_cycles(){
+        use std::cell::Cell;
+        for (cancel,expected) in [(true,1),(false,2)]{
+            let n=Cell::new(0);
+            let r=GeminiCatalog::pages(||cancel&&n.get()>0,|_|{
+                n.set(n.get()+1);
+                Ok(br#"{"models":[],"nextPageToken":"same"}"#.to_vec())
+            });
+            use blackchpok_point_edit::native_discovery::Failure;
+            assert_eq!(r,Err(if cancel{Failure::CatalogStopped}else{Failure::Rejected}));
+            assert_eq!(n.get(),expected);
+        }
+    }
+    #[test]
+    fn gemini_page_pause_never_caches_partial_results_or_discards_quota(){
+        use blackchpok_point_edit::native_discovery::Failure;
+        let now=std::time::Instant::now();
+        let cache=GeminiCatalog::default();
+        let paused=std::cell::Cell::new(false);
+        let first=br#"{"models":[{"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"a&b"}"#;
+        let second=br#"{"models":[]}"#;
+        assert_eq!(cache.read(now,true,||GeminiCatalog::pages(||paused.get(),|_|{
+            paused.set(true);Ok(first.to_vec())
+        })),Err(Failure::CatalogStopped));
+        assert_eq!(GeminiCatalog::pages(||true,|_|panic!("paused")),Err(Failure::CatalogStopped));
+        paused.set(false);
+        assert_eq!(GeminiCatalog::pages(||paused.get(),|_|{
+            paused.set(true);Err(Failure::QuotaRetry(300_000))
+        }),Err(Failure::QuotaRetry(300_000)));
+        let mut calls=0;
+        let wire=cache.read(now,true,||GeminiCatalog::pages(||false,|url|{
+            calls+=1;
+            match calls{
+                1=>Ok(first.to_vec()),
+                2=>{assert!(url.ends_with("&pageToken=a%26b"));Ok(second.to_vec())}
+                _=>panic!("extra catalog page"),
+            }
+        })).unwrap();
+        assert_eq!(calls,2);
+        assert_eq!(cache.read(now,true,||panic!("should reuse complete catalog")).unwrap(),wire);
     }
     #[test]
     fn gemini_session_catalog_matches_python_expiry(){
