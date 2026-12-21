@@ -258,7 +258,11 @@ pub fn gemini_payload(body:&str)->Result<(String,String),Failure>{
         }
     }
     let system=system.map(|s|format!(r#""systemInstruction":{{"parts":[{{"text":{}}}]}},"#,quote(s))).unwrap_or_default();
-    Ok((model.into(),format!(r#"{{{system}"contents":[{{"role":"user","parts":[{{"text":{}}}]}}],"generationConfig":{{"maxOutputTokens":{tokens},"temperature":0}}}}"#,quote(user.ok_or(Failure::Rejected)?))))
+    let user=user.ok_or(Failure::Rejected)?;
+    let format=if tokens==4096&&user.contains("Return only JSON {\"base_sha256\""){
+        r#","responseMimeType":"application/json""#
+    }else{""};
+    Ok((model.into(),format!(r#"{{{system}"contents":[{{"role":"user","parts":[{{"text":{}}}]}}],"generationConfig":{{"maxOutputTokens":{tokens},"temperature":0{format}}}}}"#,quote(user))))
 }
 /// Normalize only a complete text response for the existing Guardian and
 /// immutable draft validator. Never promote tools or provider thoughts.
@@ -765,7 +769,7 @@ mod tests{
     }
     #[test]
     fn gemini_reference_config_catalog_and_wire(){
-        use crate::native_migration::{decode_json,verify_synthetic_reply,synthetic_probe_payload};
+        use crate::native_migration::{decode_json,verify_synthetic_reply,synthetic_probe_payload,Json};
         let key="fixture_key.segment-2";
         let hash=crate::native_migration_compiler::sha256(format!("gemini-free-migration:{key}").as_bytes());
         let raw=format!(r#"{{"cloud":{{"provider":"gemini","api_key_enc":"dpapi:v1:YQ==","gemini_free_key":"{hash}"}}}}"#);
@@ -779,8 +783,10 @@ mod tests{
         let model=models[0].as_str();
         let (id,body)=gemini_payload(&synthetic_probe_payload(model).unwrap()).unwrap();
         assert_eq!(id,model);assert!(decode_json(body.as_bytes()).is_ok());
-        let payload=gemini_payload(r#"{"model":"gemini-3.8-flash","messages":[{"role":"system","content":"rule"},{"role":"user","content":"source"}],"max_tokens":4096,"stream":false}"#).unwrap().1;
-        assert!(decode_json(payload.as_bytes()).is_ok());
+        assert!(!body.contains("responseMimeType"));
+        let payload=gemini_payload(r#"{"model":"gemini-3.8-flash","messages":[{"role":"system","content":"rule"},{"role":"user","content":"Return only JSON {\"base_sha256\":\"fixture\"}"}],"max_tokens":4096,"stream":false}"#).unwrap().1;
+        let envelope=decode_json(payload.as_bytes()).unwrap();
+        assert_eq!(envelope.field("generationConfig").unwrap().field("responseMimeType").and_then(Json::text),Some("application/json"));
         let reply=br#"{"modelVersion":"gemini-3.8-flash","candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"ignore"},{"text":"CHPOK_OK"}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2}}"#;
         let normalized=gemini_reply(reply,model).unwrap();
         assert!(verify_synthetic_reply(&normalized,model).is_ok());assert_eq!(measured_usage(&normalized,model),Some((5,2)));
