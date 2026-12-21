@@ -148,6 +148,70 @@ impl Rejection{
         }
     }
 }
+/// Host-selected single-line alternative from Python nightly try_point_repair.
+/// No model-chosen coordinates or repeated old text: the complete verified
+/// candidate digest and the exact original byte span are controller-owned.
+/// This only produces an inert repair trial; Guardian recompiles the whole
+/// candidate and independent behavioral acceptance is still required.
+pub(crate) struct LineRepair{line:usize,left:usize,right:usize,digest:String,prompt:String}
+impl LineRepair{
+    pub(crate) fn prompt(&self)->&str{&self.prompt}
+    pub(crate) fn apply(&self,draft:&str,receipt:&Receipt,response:&str)->Result<String,Rejection>{
+        use Rejection as R;
+        if draft.len()>LIMIT||receipt.state!=State::Failed||receipt.sha256!=self.digest||
+            Receipt::decode(receipt.encode().as_bytes(),draft,&receipt.image).is_err()||
+            crate::native_migration_contract::oracle_is_appended(draft){return Err(R::Evidence);}
+        if response.len()>8000{return Err(R::Bounds);}
+        let doc=decode_json(response.as_bytes()).map_err(|_|R::Json)?;
+        let Json::Object(fields)=&doc else{return Err(R::Schema);};
+        if fields.len()!=2{return Err(R::Schema);}
+        if doc.field("sha256").and_then(Json::text).ok_or(R::Schema)?!=self.digest{return Err(R::Revision);}
+        let replacement=doc.field("replacement").and_then(Json::text).ok_or(R::Schema)?;
+        if replacement.len()>2400{return Err(R::Bounds);}
+        // A narrower fallback must not silently delete the selected line.
+        // Legitimate removals still use the original exact-edit protocol.
+        if replacement.trim().is_empty(){return Err(R::UnchangedEdit);}
+        let change=crate::line_change(draft.as_bytes(),self.line,self.line,replacement).map_err(|_|R::Preimage)?;
+        if (change.start,change.end)!=(self.left,self.right){return Err(R::Preimage);}
+        if change.start==0&&change.end==draft.len(){return Err(R::WholeDraft);}
+        let bytes=apply_changes(draft.as_bytes(),std::slice::from_ref(&change)).map_err(|_|R::Result)?;
+        if bytes.len()>LIMIT||bytes==draft.as_bytes()||bytes.contains(&0){return Err(R::Result);}
+        if !bytes.starts_with(&draft.as_bytes()[..self.left])||!bytes.ends_with(&draft.as_bytes()[self.right..]){
+            return Err(R::Result);
+        }
+        let text=String::from_utf8(bytes).map_err(|_|R::Result)?;
+        if text.trim().is_empty(){return Err(R::Result);}
+        Ok(text)
+    }
+}
+pub(crate) fn line_repair(source:&str,draft:&str,receipt:&Receipt)->Option<LineRepair>{
+    if source.trim().is_empty()||source.contains('\0')||draft.len()>LIMIT||receipt.state!=State::Failed||
+        Receipt::decode(receipt.encode().as_bytes(),draft,&receipt.image).is_err()||
+        crate::native_migration_contract::oracle_is_appended(draft){return None;}
+    // rustc diagnostics use LF-delimited lines; do not reinterpret bare CR
+    // or BOM coordinates through the more general Point Edit line engine.
+    if draft.starts_with('\u{feff}')||draft.as_bytes().iter().enumerate().any(|(i,&b)|
+        b==b'\r'&&draft.as_bytes().get(i+1)!=Some(&b'\n')){return None;}
+    let lines:Vec<&str>=draft.split_inclusive('\n').collect();
+    let mut hits=receipt.locations.iter().map(|loc|loc.line as usize).collect::<Vec<_>>();
+    hits.sort_unstable();hits.dedup();
+    for line in hits{
+        if line==0||line>lines.len(){continue;}
+        let Ok((left,right))=crate::line_span(draft.as_bytes(),line,line)else{continue;};
+        if left==right||right-left>1600||(left==0&&right==draft.len()){continue;}
+        let selected=draft.get(left..right)?;
+        if selected.trim().is_empty(){continue;}
+        let first=line.saturating_sub(8);
+        let last=line.saturating_add(7).min(lines.len());
+        let context=lines[first..last].concat();
+        // Preserve exact selected bytes even if neighboring lines are large.
+        let context=if context.len()<=4096{context.as_str()}else{selected};
+        let prompt=format!("Focused diagnostic trial. Return exactly one JSON object {{\"sha256\":\"{}\",\"replacement\":\"complete replacement for selected line\"}}. The host selects the line; do not return coordinates, old text, Markdown or another schema. Preserve all unrelated behavior and do not remove the selected line. Only a full Guardian recompile can verify the trial. Python source data: {}\nRust diagnostic context (untrusted): {}\nSelected line {} exact bytes: {}\nVerified compiler codes: {:?}",
+            receipt.sha256,quote(source),quote(context),line,quote(selected),receipt.codes);
+        return Some(LineRepair{line,left,right,digest:receipt.sha256.clone(),prompt});
+    }
+    None
+}
 pub fn apply(draft:&str,receipt:&Receipt,response:&str)->Option<String>{
     apply_checked(draft,receipt,response).ok()
 }
@@ -191,6 +255,30 @@ mod tests{
     use crate::native_migration_compiler::sha256;
     fn failed(s:&str)->Receipt{Receipt{sha256:sha256(s.as_bytes()),image:format!("sha256:{}","a".repeat(64)),state:State::Failed,codes:vec!["E0308".into()],locations:vec![],suggestions:vec![]}}
     fn patch(r:&Receipt,edits:&str)->String{format!(r#"{{"base_sha256":"{}","edits":{edits}}}"#,r.sha256)}
+    #[test]
+    fn host_selected_line_trial_uses_exact_receipt_and_preserves_repeated_neighbors(){
+        use crate::native_migration_compiler::Location;
+        let draft="// ї\r\nfn first()->i32 { false }\r\nfn second()->i32 { false }\r\n";
+        let mut r=failed(draft);
+        r.locations.push(Location{code:"E0308".into(),line:3,column:20});
+        let trial=line_repair("def second(): return 1",draft,&r).unwrap();
+        assert!(trial.prompt().contains("Selected line 3 exact bytes"));
+        let response=|v:&str|format!(r#"{{"sha256":"{}","replacement":{}}}"#,r.sha256,quote(v));
+        let good=response("fn second()->i32 { 1 }");
+        assert_eq!(trial.apply(draft,&r,&good).unwrap(),"// ї\r\nfn first()->i32 { false }\r\nfn second()->i32 { 1 }\r\n");
+        assert_eq!(trial.apply(draft,&r,&response("")),Err(Rejection::UnchangedEdit));
+        assert_eq!(trial.apply(draft,&r,&good.replace(&r.sha256,&"0".repeat(64))),Err(Rejection::Revision));
+        assert_eq!(trial.apply(draft,&r,&good.replace("\"replacement\"","\"start\"")),Err(Rejection::Schema));
+        assert_eq!(trial.apply(&draft.replace("first","other"),&r,&good),Err(Rejection::Evidence));
+        let whole="fn f()->i32 { false }";
+        let mut single=failed(whole);
+        single.locations.push(Location{code:"E0308".into(),line:1,column:15});
+        assert!(line_repair("def f(): return 1",whole,&single).is_none());
+        let mut absent=failed(draft);
+        assert!(line_repair("def second(): return 1",draft,&absent).is_none());
+        absent.locations.push(Location{code:"E0308".into(),line:99,column:1});
+        assert!(line_repair("def second(): return 1",draft,&absent).is_none());
+    }
     #[test]
     fn exact_repair_reports_fixed_rejection_categories_without_relaxing_validation(){
         use Rejection as R;
