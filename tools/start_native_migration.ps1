@@ -1,7 +1,7 @@
 # Windows x64 owner-operated native Rust migration bootstrap.
 # No Python, llama-server, implicit HTTP fallback, new Guardian approval or model download.
 [CmdletBinding()]
-param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[switch]$BuildAdapterOnly,[switch]$SelfTest)
+param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[int]$PrepareForIde=0,[switch]$BuildAdapterOnly,[switch]$SelfTest)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 Set-StrictMode -Version Latest
@@ -147,7 +147,13 @@ if($SelfTest){
 }
 if(-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64'){throw 'Windows x64 PowerShell required'}
 if($BuildAdapterOnly -and ($OpenIde -or $ModelPath -or $Resume -or $RoutesPath -or $CurlPath -or $Backend -eq 'Auto')){throw 'BuildAdapterOnly requires explicit Cpu or Cuda and does not start IDE, model or Guardian'}
-if(!$BuildAdapterOnly -and @(Get-Process -Name 'llama-server','blackchpok-menu','blackchpok-migration' -ErrorAction SilentlyContinue).Count){throw 'Close IDE and existing model/migration processes first; no processes were killed'}
+if($PrepareForIde){
+    if($OpenIde -or $Resume -or $BuildAdapterOnly -or $PrepareForIde -le 0){throw 'Invalid preparation mode'}
+    $owner=Get-Process -Id $PrepareForIde -ErrorAction Stop
+    $expected=PlainFile (Join-Path $repo 'rust\native_menu\target\release\blackchpok-menu.exe')
+    if($owner.Path -ine $expected){throw 'Unexpected IDE process'}
+}
+if(!$BuildAdapterOnly -and @(Get-Process -Name 'llama-server','blackchpok-menu','blackchpok-migration' -ErrorAction SilentlyContinue|Where-Object {$_.Id -ne $PrepareForIde}).Count){throw 'Close IDE and existing model/migration processes first; no processes were killed'}
 $roots=@()
 if($env:BLACKCHPOK_HOME){$roots+=$env:BLACKCHPOK_HOME}
 $roots+=@(Join-Path $env:APPDATA 'BlackChpokIDE'),(Join-Path $repo 'userdata'),$repo
@@ -352,6 +358,17 @@ try{
     # Resolve dependencies from the verified staged DLL directory, not the old installation.
     $env:PATH="$stage;$env:PATH"
     Write-Host "Native runtime: native://blackchpok; profile: $profile"
+    if($PrepareForIde){
+        # Private pipe to the requesting native IDE only. No keys, commands or general environment export.
+        if($owner.HasExited){throw 'IDE closed'}
+        $null=PlainFile (Join-Path $repo 'target\release\blackchpok-migration.exe')
+        $fields=@($profile,$env:BLACKCHPOK_MIGRATION_REVISION,$ModelPath,$bridge,$env:BLACKCHPOK_NATIVE_BRIDGE_SHA256,
+            $env:BLACKCHPOK_NATIVE_GPU_LAYERS,$env:BLACKCHPOK_NATIVE_REQUIRE_GPU,$env:BLACKCHPOK_GUARDIAN_DOCKER,
+            $env:BLACKCHPOK_GUARDIAN_IMAGE,$env:BLACKCHPOK_MIGRATION_CURL,$env:BLACKCHPOK_MIGRATION_ROUTES,$env:BLACKCHPOK_MIGRATION_REFRESH_SECONDS)
+        [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+        [Console]::WriteLine("BC_NATIVE_READY_1`t"+($fields -join "`t")+"`tEND")
+        return
+    }
     & cargo build --release --locked --offline --bin blackchpok-migration
     Check-NativeExit 'Rust Supervisor build'
     if($OpenIde){

@@ -1,5 +1,5 @@
 //! Additive native workspace adapter. Existing supervisor owns all domain
-//! logic and receipts. No shell, Python IPC, arbitrary commands or code execution.
+//! logic and receipts. Windows may run only the pinned installation bootstrap for native preparation.
 use eframe::egui;
 use std::{collections::{VecDeque,BTreeMap},ffi::OsString,fs::{self,OpenOptions},io::{self,Read,Write},
     path::{Path,PathBuf},process::{Command,Stdio},sync::{Arc,Mutex,mpsc,atomic::{AtomicBool,Ordering}},
@@ -55,18 +55,19 @@ impl Mode{
 }
 fn binary_name()->&'static str{if cfg!(windows){"blackchpok-migration.exe"}else{"blackchpok-migration"}}
 #[derive(Clone,PartialEq,Eq)]
-struct Config{exe:String,profile:String,revision:String,port:String,model:String,tokens:String,attempt:String,
+struct Config{prepared:BTreeMap<String,String>,exe:String,profile:String,revision:String,port:String,model:String,tokens:String,attempt:String,
     native_model:String,curl:String,routes:String,refresh:String,approved:bool,online_knowledge:bool,cloud_with_continuous:bool,session:Option<super::local_chat::RuntimeSession>}
 impl Config{
     fn new(root:&Path)->Self{
         let exe=env("BLACKCHPOK_MIGRATION_BINARY");
-        Self{exe:if exe.is_empty(){root.join("target/release").join(binary_name()).to_string_lossy().into_owned()}else{exe},
+        Self{prepared:BTreeMap::new(),exe:if exe.is_empty(){root.join("target/release").join(binary_name()).to_string_lossy().into_owned()}else{exe},
             profile:env("BLACKCHPOK_MIGRATION_PROFILE"),revision:env("BLACKCHPOK_MIGRATION_REVISION"),
             port:"8080".into(),model:env("BLACKCHPOK_MIGRATION_MODEL"),tokens:"4096".into(),attempt:"1".into(),
             native_model:env("BLACKCHPOK_NATIVE_MODEL"),curl:env("BLACKCHPOK_MIGRATION_CURL"),routes:env("BLACKCHPOK_MIGRATION_ROUTES"),
             refresh:env("BLACKCHPOK_MIGRATION_REFRESH_SECONDS"),approved:false,
             online_knowledge:env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")=="1",cloud_with_continuous:env("BLACKCHPOK_MIGRATION_CLOUD_24_7")=="1",session:None}
     }
+    fn runtime_value(&self,key:&str)->String{self.prepared.get(key).cloned().unwrap_or_else(||env(key))}
     fn automatic_start(&self,root:&Path)->bool{
         if env("BLACKCHPOK_MIGRATION_OPEN_PANEL")!="1"||env("BLACKCHPOK_NATIVE_ABI_APPROVED")!="1"||self.session.is_some(){return false;}
         if !revision(&self.revision)||self.revision!=env("BLACKCHPOK_MIGRATION_REVISION")||
@@ -114,7 +115,7 @@ impl Config{
             if let Some(p)=&marker{args.push(p.parent().unwrap().as_os_str().to_owned());}
             if mode==Mode::EmbeddedContinuous{
                 if self.session.is_some(){return Err(invalid("Unload the compatibility model before direct native migration"));}
-                if env("BLACKCHPOK_NATIVE_ABI_APPROVED")!="1"||env("BLACKCHPOK_NATIVE_BRIDGE_SHA256").len()!=64||executable(&env("BLACKCHPOK_NATIVE_BRIDGE")).is_err(){
+                if self.runtime_value("BLACKCHPOK_NATIVE_ABI_APPROVED")!="1"||self.runtime_value("BLACKCHPOK_NATIVE_BRIDGE_SHA256").len()!=64||executable(&self.runtime_value("BLACKCHPOK_NATIVE_BRIDGE")).is_err(){
                     return Err(invalid("Matching reviewed native ABI adapter required; no HTTP fallback"));
                 }
                 let model=executable(&self.native_model)?;
@@ -144,10 +145,10 @@ impl Config{
                 None=>None,
             }
         }else{None};
-        Ok(Plan{exe,root,args,marker,mode,knowledge_curl,local_key})
+        Ok(Plan{exe,root,args,marker,mode,knowledge_curl,local_key,prepared:self.prepared.clone()})
     }
 }
-struct Plan{exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>,local_key:Option<String>}
+struct Plan{prepared:BTreeMap<String,String>,exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>,local_key:Option<String>}
 
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 enum ModelState{#[default] Unknown,Loading,Generating,Response,Failed,Held,Verified,Draft,Point,Calibrated}
@@ -593,6 +594,13 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
     let worker=thread::Builder::new().name("native-migration-ui".into()).spawn(move||{
         let run=||->io::Result<bool>{
             let mut cmd=Command::new(&plan.exe);
+            cmd.envs(&plan.prepared);
+            if let Some(bridge)=plan.prepared.get("BLACKCHPOK_NATIVE_BRIDGE"){
+                let dir=Path::new(bridge).parent().ok_or_else(||invalid("Missing bridge directory"))?;
+                let path=std::env::var_os("PATH").unwrap_or_default();
+                let paths=std::iter::once(dir.to_owned()).chain(std::env::split_paths(&path));
+                cmd.env("PATH",std::env::join_paths(paths).map_err(|_|invalid("Runtime path"))?);
+            }
             if plan.mode==Mode::EmbeddedContinuous{cmd.env_remove("CHPOK_LOCAL_API_KEY").env("BLACKCHPOK_MIGRATION_PROGRESS","1");}
             if let Some(key)=&plan.local_key{cmd.env("CHPOK_LOCAL_API_KEY",key);}
             // Explicit UI choice overrides inherited online settings.
@@ -601,6 +609,7 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
             }else{cmd.env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE","0");}
             cmd.args(&plan.args).current_dir(&plan.root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
             #[cfg(windows)]{use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
+            if cancel.load(Ordering::Acquire){return Ok(false);}
             let mut child=cmd.spawn()?;
             let stdout=child.stdout.take().ok_or_else(||invalid("Missing stdout"))?;
             let stderr=child.stderr.take().ok_or_else(||invalid("Missing stderr"))?;
@@ -875,10 +884,14 @@ enum SupervisorView{#[default] Monitor,Discovery,Activity,Settings}
 
 // Read-only preflight. Never transfers authority or a launch plan to the renderer.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Preparation{Checking,Launcher,Supervisor,Profile,Revision,Adapter,Model,Stopped,Invalid,Ready}
+enum Preparation{Bootstrap,Checking,Launcher,Supervisor,Profile,Revision,Adapter,Model,Stopped,Invalid,Ready}
 impl Preparation{
     fn inspect(c:&Config,root:&Path)->Self{
-        if !c.approved&&env("BLACKCHPOK_MIGRATION_OPEN_PANEL")!="1"{return Self::Launcher;}
+        if !c.approved&&env("BLACKCHPOK_MIGRATION_OPEN_PANEL")!="1"{
+            #[cfg(windows)]
+            if std::env::current_exe().is_ok_and(|exe|bootstrap_files(root,&exe).is_ok()){return Self::Bootstrap;}
+            return Self::Launcher;
+        }
         if !revision(&c.revision){return Self::Revision;}
         if executable(&c.exe).is_err(){return Self::Supervisor;}
         if profile(root,&c.profile).is_err(){return Self::Profile;}
@@ -897,7 +910,7 @@ impl Preparation{
     fn reason(self,uk:bool)->Result<(),&'static str>{
         let tr=|en,ua|if uk{ua}else{en};
         Err(match self{
-            Self::Ready=>return Ok(()),
+            Self::Ready|Self::Bootstrap=>return Ok(()),
             Self::Checking=>tr("Checking local launch settings…","Перевірка параметрів запуску…"),
             Self::Launcher=>tr("Native launcher preparation required","Потрібна підготовка нативного запуску"),
             Self::Supervisor=>tr("Supervisor executable unavailable","Виконуваний файл Supervisor недоступний"),
@@ -910,21 +923,118 @@ impl Preparation{
         })
     }
 }
+// Only the installed IDE at its own build root may invoke the pinned bootstrap.
+// Neither opening an arbitrary workspace nor getting an API response can select a script.
+fn bootstrap_files(root:&Path,exe:&Path)->io::Result<()>{
+    let root=root.canonicalize()?;
+    if root!=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?{return Err(invalid("Not the IDE build workspace"));}
+    if root.join("rust/native_menu/target/release/blackchpok-menu.exe")!=exe.canonicalize()? ||
+        root.join("target/release").join(binary_name())!=root.join("target/release").join(binary_name()).canonicalize()?{
+        return Err(invalid("Different native installation"));
+    }
+    for (relative,expected) in [
+        ("tools/start_native_migration.ps1",include_bytes!("../../../tools/start_native_migration.ps1").as_slice()),
+        ("rust/native_engine_bridge.c",include_bytes!("../../native_engine_bridge.c").as_slice())
+    ]{
+        let path=root.join(relative);
+        if path.canonicalize()?!=path||fs::metadata(&path)?.len()!=expected.len() as u64||fs::read(path)?!=expected{
+            return Err(invalid("Native bootstrap revision mismatch"));
+        }
+    }
+    Ok(())
+}
+fn decode_prepared(root:&Path,line:&str)->io::Result<Config>{
+    let row:Vec<_>=line.split('\t').collect();
+    if row.len()!=14||row[0]!="BC_NATIVE_READY_1"||row[13]!="END"||row.iter().any(|v|v.len()>4096||v.chars().any(char::is_control)){
+        return Err(invalid("Malformed preparation response"));
+    }
+    let hash=|v:&str|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit());
+    if !revision(row[2])||!hash(row[5])||!matches!(row[7],"0"|"1")||
+        !(row[6]=="auto"||row[6].parse::<u32>().is_ok())||
+        !row[9].strip_prefix("sha256:").is_some_and(hash){
+        return Err(invalid("Invalid native preparation identity"));
+    }
+    let mut c=Config::new(root);
+    c.exe=root.join("target/release").join(binary_name()).display().to_string();
+    c.profile=row[1].into();c.revision=row[2].into();c.native_model=row[3].into();
+    c.curl=row[10].into();c.routes=row[11].into();c.refresh=row[12].into();
+    c.cloud_with_continuous=env("BLACKCHPOK_MIGRATION_CLOUD_24_7")!="0";
+    c.online_knowledge=env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")!="0";
+    for (key,value) in [
+        ("NATIVE_BRIDGE",row[4]),("NATIVE_BRIDGE_SHA256",row[5]),("NATIVE_GPU_LAYERS",row[6]),
+        ("NATIVE_REQUIRE_GPU",row[7]),("GUARDIAN_DOCKER",row[8]),("GUARDIAN_IMAGE",row[9]),
+        ("GUARDIAN_APPROVED","1"),("GUARDIAN_RUST","1"),("NATIVE_ABI_APPROVED","1")
+    ]{c.prepared.insert(format!("BLACKCHPOK_{key}"),value.into());}
+    let bridge=executable(row[4])?;
+    if bridge.file_name().and_then(|n|n.to_str())!=Some("blackchpok_native_bridge.dll")
+        ||fs::metadata(&bridge)?.len()>32*1024*1024
+        ||blackchpok_point_edit::native_migration_compiler::sha256(&fs::read(bridge)?)!=row[5]{
+        return Err(invalid("Adapter changed after preparation"));
+    }
+    executable(row[8])?;
+    c.approved=true;
+    c.plan(root,Mode::EmbeddedContinuous)?;
+    Ok(c)
+}
+#[cfg(windows)]
+fn prepare_embedded(root:&Path,stop:&AtomicBool)->io::Result<Config>{
+    use std::os::windows::process::CommandExt;
+    bootstrap_files(root,&std::env::current_exe()?)?;
+    let candidates=[
+        PathBuf::from(env("ProgramFiles")).join("PowerShell/7/pwsh.exe"),
+        PathBuf::from(env("LOCALAPPDATA")).join("Microsoft/PowerShell/7/pwsh.exe"),
+        std::env::home_dir().unwrap_or_default().join(".cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell/pwsh.exe"),
+        PathBuf::from(env("SystemRoot")).join("System32/WindowsPowerShell/v1.0/powershell.exe")
+    ];
+    let shell=candidates.iter().find(|p|p.is_absolute()&&p.is_file()).ok_or_else(||invalid("Missing PowerShell"))?;
+    if stop.load(Ordering::Acquire){return Err(invalid("Cancelled"));}
+    let plain=root.to_str().and_then(|s|s.strip_prefix(r"\\?\")).map(Path::new).unwrap_or(root);
+    let job=blackchpok_point_edit::native_process::process_job::Job::new()?;
+    let mut child=Command::new(shell).current_dir(plain).creation_flags(0x08000000)
+        .args(["-NoProfile","-NonInteractive","-NoLogo","-File"]).arg(plain.join("tools/start_native_migration.ps1"))
+        .arg("-PrepareForIde").arg(std::process::id().to_string())
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    if let Err(e)=job.attach(&child){let _=child.kill();let _=child.wait();return Err(e);}
+    let out=child.stdout.take().ok_or_else(||invalid("Missing setup pipe"))?;
+    let reader=thread::spawn(move||{
+        let mut bytes=Vec::new();out.take(1024*1024).read_to_end(&mut bytes)?;Ok::<_,io::Error>(bytes)
+    });
+    let since=Instant::now();
+    loop{
+        if stop.load(Ordering::Acquire)||since.elapsed()>Duration::from_secs(600){
+            let _=child.kill();let _=child.wait();return Err(invalid("Preparation interrupted"));
+        }
+        if let Some(status)=child.try_wait()?{
+            if !status.success(){return Err(invalid("Native preparation failed"));}
+            break;
+        }
+        thread::sleep(Duration::from_millis(120));
+    }
+    drop(job);
+    let bytes=reader.join().map_err(|_|invalid("Preparation channel closed"))??;
+    let last=bytes.split(|v|*v==b'\n').rfind(|s|!s.is_empty()).ok_or_else(||invalid("Missing preparation"))?;
+    let line=std::str::from_utf8(last).map_err(|_|invalid("Invalid preparation encoding"))?;
+    decode_prepared(root,line.trim_end_matches('\r'))
+}
+#[cfg(not(windows))]
+fn prepare_embedded(_root:&Path,_stop:&AtomicBool)->io::Result<Config>{Err(invalid("Unsupported bootstrap"))}
+struct Setup{stop:Arc<AtomicBool>,rx:mpsc::Receiver<io::Result<Config>>,started:Instant}
 struct Preflight{root:PathBuf,config:Config,rx:Option<mpsc::Receiver<Preparation>>,state:Preparation}
-pub struct Panel{pub open:bool,preflight:Option<Preflight>,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String}
+pub struct Panel{pub open:bool,setup:Option<Setup>,preflight:Option<Preflight>,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String}
 impl Panel{
-    pub fn new(root:&Path)->Self{Self{preflight:None,open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new()}}
+    pub fn new(root:&Path)->Self{Self{setup:None,preflight:None,open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new()}}
     fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
     fn can_start(&self,mode:Mode)->bool{
         let trial_running=self.local.as_ref().is_some_and(|j|j.mode==Mode::LiveTest&&j.running());
         !trial_running&&!self.lane_running(mode)&&(mode!=Mode::LiveTest||!self.running())
     }
-    pub fn running(&self)->bool{self.lane_running(Mode::Local)||self.lane_running(Mode::Watch)}
-    pub(super) fn reserves_model(&self)->bool{self.local.as_ref().is_some_and(|j|j.mode.inference()&&j.running())}
+    pub fn running(&self)->bool{self.setup.is_some()||self.lane_running(Mode::Local)||self.lane_running(Mode::Watch)}
+    pub(super) fn reserves_model(&self)->bool{self.setup.is_some()||self.local.as_ref().is_some_and(|j|j.mode.inference()&&j.running())}
     pub(super) fn sync_runtime(&mut self,session:Option<&super::local_chat::RuntimeSession>){
         if !self.lane_running(Mode::Local){self.config.sync_session(session);}
     }
     pub fn poll(&mut self,ctx:&egui::Context){
+        if self.setup.is_some(){ctx.request_repaint_after(Duration::from_millis(150));}
         if !self.running(){
             for job in [&self.local,&self.discovery].into_iter().flatten(){
                 if !job.stop.load(Ordering::Acquire)||!job.worker.is_finished(){continue;}
@@ -1064,13 +1174,24 @@ impl Panel{
         }
     }
     fn request_stop(&mut self){
+        if let Some(s)=&self.setup{s.stop.store(true,Ordering::Release);}
         self.directory_auto=false;self.cloud_pending=false;
         for j in [&self.local,&self.discovery].into_iter().flatten(){
             if j.running()&&j.can_stop{j.stop.store(true,Ordering::Release);}
         }
     }
     fn start(&mut self,root:&Path,mode:Mode,ctx:&egui::Context){
-        if !self.can_start(mode)||self.route_rx.is_some(){return;}
+        if self.setup.is_some()||!self.can_start(mode)||self.route_rx.is_some(){return;}
+        if mode==Mode::EmbeddedContinuous&&!self.config.approved&&self.preflight.as_ref().is_some_and(|p|p.state==Preparation::Bootstrap&&p.root==root&&p.config==self.config){
+            let (tx,rx)=mpsc::channel();let stop=Arc::new(AtomicBool::new(false));
+            let halt=stop.clone();let path=root.to_owned();let gui=ctx.clone();
+            self.message.clear();
+            self.setup=Some(Setup{stop,rx,started:Instant::now()});
+            let _=thread::Builder::new().name("native-prepare".into()).spawn(move||{
+                let _=tx.send(prepare_embedded(&path,&halt));gui.request_repaint();
+            });
+            ctx.request_repaint();return;
+        }
         match self.config.plan(root,mode).and_then(|p|launch(p,ctx)){
             Ok(j)=>{
                 if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous){self.config.approved=true;self.cloud_pending=false;self.directory_auto=self.config.cloud_with_continuous;}
@@ -1167,8 +1288,26 @@ impl Panel{
         ctx.request_repaint_after(Duration::from_millis(200));
         Preparation::Checking
     }
+    fn finish_setup(&mut self,ctx:&egui::Context,root:&Path,allow:bool,uk:bool){
+        let Some(setup)=&self.setup else{return;};
+        let result=match setup.rx.try_recv(){
+            Err(mpsc::TryRecvError::Empty)=>{ctx.request_repaint_after(Duration::from_millis(150));return;}
+            Ok(result)=>result,
+            _=>Err(invalid("Preparation disconnected")),
+        };
+        let cancelled=setup.stop.load(Ordering::Acquire);
+        self.setup=None;self.preflight=None;ctx.request_repaint();
+        if cancelled{return;}
+        if let Ok(config)=result{
+            if allow&&self.can_start(Mode::EmbeddedContinuous)&&self.route_rx.is_none(){
+                self.config=config;self.start(root,Mode::EmbeddedContinuous,ctx);return;
+            }
+        }
+        self.message=if uk{"Підготовку не завершено. Перевірте Docker, Guardian, GGUF, MSVC і доступність рушія."}else{"Preparation failed. Check Docker, Guardian, GGUF, MSVC and runtime availability."}.into();
+    }
     fn start_status(&self,allow:bool,loaded:bool,preparation:Preparation,uk:bool)->Result<(),&'static str>{
         let tr=|en,ua|if uk{ua}else{en};
+        if self.setup.is_some(){return Err(tr("Preparing embedded engine…","Підготовка вбудованого рушія…"));}
         if [&self.local,&self.discovery].into_iter().flatten().any(|j|j.running()&&j.stop.load(Ordering::Acquire)){return Err(tr("Stopping…","Зупинка…"));}
         if !self.can_start(Mode::EmbeddedContinuous){return Err(tr("Local worker busy","Локальний процес зайнятий"));}
         if self.route_rx.is_some(){return Err(tr("Preparing free API routes","Підготовка маршрутів безкоштовних API"));}
@@ -1178,6 +1317,7 @@ impl Panel{
     }
     pub fn draw(&mut self,ctx:&egui::Context,uk:bool,root:&Path,allow_start:bool,model_loaded:bool){
         if !self.open{
+            self.finish_setup(ctx,root,allow_start&&!model_loaded,uk);
             self.advance_cloud(root,ctx,allow_start);
             if allow_start{self.maintain_directory(root,ctx);}
             return;
@@ -1197,7 +1337,7 @@ impl Panel{
         let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
         let running=self.running();let mut start=None;let mut stop_requested=false;
         let preparation=if self.lane_running(Mode::Local){self.preflight=None;Preparation::Checking}else{self.preparation(root,ctx)};
-        let automatic=preparation==Preparation::Ready;
+        let automatic=matches!(preparation,Preparation::Ready|Preparation::Bootstrap);
         let readiness=self.start_status(allow_start,model_loaded,preparation,uk);
         let can_start=readiness.is_ok();
         let palette=monitor_palette(ui);
@@ -1231,9 +1371,9 @@ impl Panel{
                     ui.horizontal(|ui|{
                         monitor_section(ui,tr("AUTONOMOUS MODE","АВТОНОМНИЙ РЕЖИМ"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                            let elapsed=self.local.as_ref().map(|j|clock(lock(&j.state).elapsed.unwrap_or_else(||j.started.elapsed())));
+                            let elapsed=self.setup.as_ref().map(|s|clock(s.started.elapsed())).or_else(||self.local.as_ref().map(|j|clock(lock(&j.state).elapsed.unwrap_or_else(||j.started.elapsed()))));
                             let stopping=[&self.local,&self.discovery].into_iter().flatten().any(|j|j.running()&&j.stop.load(Ordering::Acquire));
-                            let state=if stopping{tr("● stopping","● зупинка")}else if running{tr("● running","● працює")}else{tr("● stopped","● зупинено")};
+                            let state=if self.setup.as_ref().is_some_and(|s|s.stop.load(Ordering::Acquire)){tr("● cancelling","● скасування")}else if self.setup.is_some(){tr("● preparing","● підготовка")}else if stopping{tr("● stopping","● зупинка")}else if running{tr("● running","● працює")}else{tr("● stopped","● зупинено")};
                             ui.colored_label(if running{monitor_green(ui)}else{monitor_palette(ui).dim},format!("{state}{}",elapsed.map(|v|format!(" · {v}")).unwrap_or_default()));
                         });
                     });
@@ -1248,14 +1388,16 @@ impl Panel{
                             hide=close.clicked();
                         });
                     };
-                    if let Some(job)=&self.local{
+                    if self.setup.is_some(){
+                        progress_panel(ui,None,None,uk,project,tr("Preparing embedded engine…","Підготовка вбудованого рушія…"),buttons);
+                    }else if let Some(job)=&self.local{
                         let s=lock(&job.state);
                         let mode=format!("{}: {} · {}",tr("Now","Зараз"),job.mode.title(uk),if job.running(){tr("running","працює")}else{tr("stopped","зупинено")});
                         progress_panel(ui,Some(&s),Some(s.elapsed.unwrap_or_else(||job.started.elapsed())),uk,project,&mode,buttons);
                         if let Some(note)=&s.outcome{ui.label(note);}
-                    }else{progress_panel(ui,None,None,uk,project,readiness.err().unwrap_or(tr("Ready","Готовий до запуску")),buttons);}
+                    }else{progress_panel(ui,None,None,uk,project,readiness.err().unwrap_or(if preparation==Preparation::Bootstrap{tr("Start · auto-prepare embedded engine","Старт · автоматична підготовка вбудованого рушія")}else{tr("Ready","Готовий до запуску")}),buttons);}
                     if hide{self.open=false;}
-                    if let Some(reason)=readiness.err().filter(|_|!self.lane_running(Mode::Local)){
+                    if let Some(reason)=readiness.err().filter(|_|self.setup.is_none()&&!self.lane_running(Mode::Local)){
                         ui.horizontal_wrapped(|ui|{
                             if self.local.is_some(){ui.label(reason);}
                             if preparation!=Preparation::Checking{
@@ -1666,6 +1808,7 @@ impl Panel{
         });
         });
         if stop_requested{self.request_stop();return;}
+        if self.setup.is_some(){self.finish_setup(ctx,root,allow_start&&!model_loaded,uk);return;}
         if let Some(mode)=start{self.start(root,mode,ctx);}else{self.advance_cloud(root,ctx,allow_start);}
         if allow_start{self.maintain_directory(root,ctx);}
     }
@@ -1674,6 +1817,62 @@ impl Panel{
 mod tests{
     use super::*;
 
+    #[test]
+    fn prepared_native_descriptor_is_bounded_and_stop_wins_over_delivery(){
+        let tmp=tempfile::tempdir().unwrap();
+        let root=tmp.path().join("repo");
+        let private=tmp.path().join("private");
+        fs::create_dir_all(root.join("target/release")).unwrap();
+        fs::create_dir(&private).unwrap();
+        let exe=root.join("target/release").join(binary_name());
+        let bridge=private.join("blackchpok_native_bridge.dll");
+        let model=private.join("local model.gguf");
+        for f in [&exe,&bridge,&model]{fs::write(f,b"synthetic").unwrap();}
+        let hash=blackchpok_point_edit::native_migration_compiler::sha256(b"synthetic");
+        let line=format!("BC_NATIVE_READY_1\t{}\t{}\t{}\t{}\t{}\tauto\t1\t{}\tsha256:{}\t\t\t60\tEND",
+            private.display(),"a".repeat(40),model.display(),bridge.display(),hash,exe.display(),"b".repeat(64));
+        let config=decode_prepared(&root,&line).unwrap();
+        let plan=config.plan(&root,Mode::EmbeddedContinuous).unwrap();
+        assert_eq!(plan.args[0],"--pipeline-native-watch");
+        assert_eq!(plan.args[4],"native://blackchpok");
+        assert!(plan.local_key.is_none());
+        assert!(!plan.prepared.contains_key("PATH"));
+        for bad in [line.replace("END",""),format!("{line}\tEXTRA"),line.replace("auto","-x"),line.replace("sha256:","other:")]{
+            assert!(decode_prepared(&root,&bad).is_err());
+        }
+        fs::write(&bridge,b"changed").unwrap();
+        assert!(decode_prepared(&root,&line).is_err());
+        assert!(bootstrap_files(&root,&exe).is_err());
+        let mut p=Panel::new(&root);
+        let (tx,rx)=mpsc::channel();
+        p.setup=Some(Setup{stop:Arc::new(AtomicBool::new(false)),rx,started:Instant::now()});
+        assert!(p.running()&&p.reserves_model());
+        assert!(tx.send(Ok(config)).is_ok());
+        p.request_stop();
+        p.finish_setup(&egui::Context::default(),&root,true,false);
+        assert!(!p.running()&&!p.config.approved&&p.local.is_none()&&p.discovery.is_none());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn actual_release_layout_matches_pinned_installer(){
+        let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let exe=root.join("rust/native_menu/target/release/blackchpok-menu.exe");
+        if exe.is_file()&&root.join("target/release").join(binary_name()).is_file(){
+            bootstrap_files(&root,&exe).unwrap();
+        }
+    }
+    #[test]
+    fn normal_installation_can_offer_embedded_start_without_launcher_env(){
+        let tmp=tempfile::tempdir().unwrap();
+        let repo=tmp.path();
+        let mut c=Config::new(repo);
+        c.approved=false;c.session=None;
+        assert!(matches!(Preparation::inspect(&c,repo),Preparation::Launcher|Preparation::Revision|Preparation::Supervisor));
+        let panel=Panel::new(repo);
+        assert!(panel.start_status(true,false,Preparation::Launcher,false).is_err());
+        assert!(panel.start_status(true,false,Preparation::Bootstrap,false).is_ok());
+        assert!(panel.start_status(true,true,Preparation::Bootstrap,false).is_err());
+    }
     #[test]
     fn native_stop_is_consumed_only_after_both_workers_exit(){
         let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("STOP-MIGRATION");
