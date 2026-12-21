@@ -886,11 +886,24 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let attempt=args[7].to_str().and_then(|s|s.parse::<u64>().ok()).filter(|n|*n>0).ok_or("Invalid attempt")?;
     use blackchpok_point_edit::native_module_migration::{Plan,SourceSchedule};
     let plan_ref=format!("{revision}:docs/NATIVE_MODULE_PLAN.json");
-    let schedule=match git_bytes(&root,&["cat-file","blob",&plan_ref],4*1024*1024)
+    let mut schedule=match git_bytes(&root,&["cat-file","blob",&plan_ref],4*1024*1024)
         .ok().and_then(|raw|Plan::parse(&raw).ok()).and_then(|plan|plan.schedule(&sources).ok()){
         Some(s)=>s,
         None=>{println!("MIGRATION_SCHEDULE_FALLBACK\tpinned_plan_unavailable_or_invalid");SourceSchedule::inventory(&sources)}
     };
+    // SR-09: exact Git static-import scheduling is independent of
+    // model inference and compiler acceptance. Unknown input stays in
+    // the inventory. Stop requests during the local scan prevent launch.
+    let planning_stop=||!matches!(std::fs::symlink_metadata(profile.join("STOP-MIGRATION")),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
+    if planning_stop(){return Err("STOP-MIGRATION present".into());}
+    match schedule.prefer_imports(&sources,|s|{
+        if planning_stop(){return None;}
+        git_bytes(&root,&["cat-file","blob",&s.blob],512*1024).ok().and_then(|raw|String::from_utf8(raw).ok())
+    }){
+        Ok(c)=>println!("MIGRATION_IMPORT_PRIORITY\tscanned={}\tunavailable={}\tedges={}\taccepted=0",c.scanned,c.unavailable,c.edges),
+        Err(e)=>println!("MIGRATION_IMPORT_PRIORITY\tfallback={e}\taccepted=0"),
+    }
+    if planning_stop(){return Err("STOP-MIGRATION present; no queue started".into());}
     println!("MIGRATION_SCHEDULE\texact={}\tstale={}\tunknown={}\tfallback={}\tindex=inventory_slot\taccepted=0",
         schedule.exact,schedule.stale,schedule.unknown,schedule.fallback);
     // The diagnostic may not create a new compiler approval or bypass

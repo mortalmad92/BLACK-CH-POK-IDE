@@ -56,7 +56,45 @@ impl SourceSchedule{
     pub fn indices_for(&self,sources:&[Source])->Option<&[usize]>{
         (self.sources.as_slice()==sources).then_some(self.indices.as_slice())
     }
+    /// SR-09: port Python nightly dependency_order's pinned static-import
+    /// priority using the existing shared advisory graph. Family ordering
+    /// is the tie-breaker, not permission to link candidate modules.
+    /// Every original inventory slot survives cycles and unavailable input.
+    pub fn prefer_imports(&mut self,sources:&[Source],mut read:impl FnMut(&Source)->Option<String>)->Result<ImportScheduleCounts,&'static str>{
+        let order=self.indices_for(sources).ok_or_else(invalid)?.to_vec();
+        let index=ImportIndex::new(sources)?;
+        let ranks=order.iter().enumerate().map(|(rank,&slot)|(sources[slot].path.as_str(),rank)).collect::<BTreeMap<_,_>>();
+        let mut graph=Vec::with_capacity(order.len());
+        let mut counts=ImportScheduleCounts::default();
+        for (rank,&slot) in order.iter().enumerate(){
+            let source=&sources[slot];
+            let mut edges=BTreeSet::new();
+            if let Some(text)=read(source).filter(|s|s.len()<=512*1024&&crate::native_migration_parts::source_matches(source,s)){
+                let outline=crate::native_migration_parts::planning_outline(&text);
+                if outline.lexical_scan_finished{
+                    counts.scanned+=1;
+                    for row in index.inspect(source,&outline){
+                        // Python includes conservative candidates even if a
+                        // from-import names an attribute rather than a module.
+                        // No generated Rust path, network lookup or import execution.
+                        for candidate in row.candidates{
+                            if let Some(&dep)=ranks.get(candidate.path.as_str()){
+                                if dep!=rank{edges.insert(dep);}
+                            }
+                        }
+                    }
+                }else{counts.unavailable+=1;}
+            }else{counts.unavailable+=1;}
+            counts.edges+=edges.len();
+            graph.push(edges.into_iter().collect::<Vec<_>>());
+        }
+        let priority=order_indices(&graph,GraphMode::MigrationAdvisory)?;
+        self.indices=priority.into_iter().map(|rank|order[rank]).collect();
+        Ok(counts)
+    }
 }
+#[derive(Default,Debug,PartialEq,Eq)]
+pub struct ImportScheduleCounts{pub scanned:usize,pub unavailable:usize,pub edges:usize}
 /// A review task is a declaration candidate, not an executable migration job.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ReviewState{
@@ -144,7 +182,11 @@ impl<'a> ImportIndex<'a>{
             };
             if outline.lexical_scan_finished{
                 if let Some(base)=base{
-                    self.candidates(&base,&mut paths);
+                    // Match Python pinned_import_targets: a bare relative
+                    // from-import names a member module, not the package
+                    // initializer itself. Unknown/wildcard members do not
+                    // authorize a guessed package edge.
+                    if dots==0||r.module.len()>dots{self.candidates(&base,&mut paths);}
                     if let Some(member)=&r.member{
                         if ident(member){self.candidates(&format!("{base}.{member}"),&mut paths);}
                     }
@@ -440,9 +482,10 @@ mod tests{
         let o=crate::native_migration_parts::planning_outline(text);
         let r=idx.inspect(&sources[0],&o);
         assert_eq!(r.iter().map(|r|r.state).collect::<Vec<_>>(),vec![
-            ImportState::TrackedCandidate,ImportState::Ambiguous,ImportState::Ambiguous,
+            ImportState::TrackedCandidate,ImportState::TrackedCandidate,ImportState::Ambiguous,
             ImportState::Unresolved,ImportState::SelfReference,ImportState::Unresolved]);
         assert_eq!(r[0].candidates[0].path,"pkg/b.py");
+        assert_eq!(r[1].candidates,vec![sources[1].clone()]);
         let o=crate::native_migration_parts::planning_outline("from ..b import x\n");
         assert_eq!(idx.inspect(&sources[5],&o)[0].candidates[0].path,"pkg/b.py");
         let o=crate::native_migration_parts::planning_outline("import other\nvalue = (\n");
@@ -450,6 +493,26 @@ mod tests{
         assert!(idx.inspect(&sources[0],&o)[0].candidates.is_empty());
         let mut duplicate=sources.clone();duplicate.push(sources[0].clone());
         assert!(ImportIndex::new(&duplicate).is_err());
+    }
+    #[test]
+    fn pinned_import_priority_keeps_cycles_slots_and_stale_sources(){
+        let texts=["from . import b\n","from .c import f\n","def f(): return 1\n","import pkg.e\n","import pkg.d\n","import pkg.a\n","import pkg.a\nvalue = (\n"];
+        let sources=texts.iter().enumerate().map(|(i,text)|Source{
+            path:format!("pkg/{}.py",(b'a'+i as u8) as char),
+            blob:crate::native_public_migration::git_blob(text.as_bytes())
+        }).collect::<Vec<_>>();
+        let mut schedule=SourceSchedule::inventory(&sources);
+        let counts=schedule.prefer_imports(&sources,|s|{
+            let i=sources.iter().position(|x|x==s).unwrap();
+            Some(if i==5{"# stale".to_owned()}else{texts[i].to_owned()})
+        }).unwrap();
+        assert_eq!(counts,ImportScheduleCounts{scanned:5,unavailable:2,edges:4});
+        let order=schedule.indices_for(&sources).unwrap();
+        assert_eq!(order,&[2,1,0,5,6,3,4]);
+        assert_eq!(order.iter().copied().collect::<BTreeSet<_>>().len(),sources.len());
+        let mut changed=sources.clone();changed.swap(0,1);
+        assert!(schedule.prefer_imports(&changed,|_|None).is_err());
+        assert_eq!(schedule.indices_for(&sources),Some(&[2,1,0,5,6,3,4][..]));
     }
     #[test]
     fn review_distinguishes_exact_routes_unknown_symbols_and_source_integrity(){

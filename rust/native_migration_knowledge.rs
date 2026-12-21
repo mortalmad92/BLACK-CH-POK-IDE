@@ -84,10 +84,16 @@ pub fn focused_advice(source:&str,codes:&[String],knowledge:Option<KnowledgeScor
     /// These are integration hints, not available dependencies in the isolated
     /// stand-alone metadata compiler. Do not fabricate a replacement API.
 pub fn local_project_advice(source:&str)->&'static str{
-    if source.contains("def publish_staged(")&&source.contains("def sync_directory("){
+    // SR-09: the advisory contract must match exact source identity.
+    // A lexical lookalike or a different behavioral oracle must not
+    // advertise unrelated native Rust interfaces.
+    let blob=crate::native_public_migration::git_blob(source.as_bytes());
+    if blob=="c840f833cbf44d1b2a757920ad79f0664b5ea872"{
         "Existing Rust project interfaces: rust/native_durable.rs has crate::native_durable::sync_directory(&Path) -> io::Result<()> and publish_replace(&Path, &Path) -> io::Result<()> for trusted same-directory replacement; it now also exposes publish_staged(&Path, &Path, bool) -> io::Result<()> with resolved-parent validation and platform-specific no-replace behavior. publish_existing_edit is for existing workspace edits, not a general substitute. Preserve replace=false collision and hard-link semantics, parent resolution, and Windows error mapping. The isolated metadata compiler does not link project modules or permit unsafe code. Do not invent imports, simulate success, or remove durability; flag unresolved integration needs for review."
-    }else if crate::native_migration_contract::hint(source)!=""{
+    }else if blob==crate::native_migration_contract::BLOB{
         "Existing Rust project interface: rust/context_policy.rs exposes RetentionMode, Retention, TaskFacts, select_retention and retention. Reuse reviewed behavior in integration; stand-alone metadata verification cannot link this crate. Preserve the actual Python behavior and normalized probe contract, not a separate test-only shim."
+    }else if blob==crate::native_migration_contract::BUDGET_BLOB{
+        "Existing Rust project interface: rust/context_policy.rs exposes BudgetRequest, Budget, BudgetError, working_window(BudgetRequest) -> Result<u32, BudgetError>, plan(BudgetRequest) -> Result<Budget, BudgetError>, and bounded_output_tokens(u32, u32, u32, Option<u32>) -> Result<u32, BudgetError>. Reuse the typed implementation in reviewed integration; validate Python signed or malformed inputs before converting. Stand-alone metadata cannot link project modules. Do not fabricate imports or remove budget checks."
     }else{""}
 }
 /// Compact model-specific migration scaffold, not a claim of training or
@@ -592,16 +598,32 @@ mod tests{
     }
     #[test]
     fn actual_native_interface_hints_are_local_and_scope_specific(){
-        let durable=include_str!("../blackchpok_ide/durable_io.py");
+        let durable=include_str!("../blackchpok_ide/durable_io.py").replace("\r\n","\n");
         let existing=include_str!("native_durable.rs");
-        let advice=local_project_advice(durable);
+        let advice=local_project_advice(&durable);
+        // Compile-check the actual project signatures rather than matching
+        // names in comments. These functions are not executed by the fixture.
+        let _:fn(&std::path::Path)->std::io::Result<()>=crate::native_durable::sync_directory;
+        let _:fn(&std::path::Path,&std::path::Path)->std::io::Result<()>=crate::native_durable::publish_replace;
+        let _:fn(&std::path::Path,&std::path::Path,bool)->std::io::Result<()>=crate::native_durable::publish_staged;
+        use crate::context_policy::{BudgetRequest,Budget,BudgetError};
+        let _:fn(BudgetRequest)->Result<u32,BudgetError>=crate::context_policy::working_window;
+        let _:fn(BudgetRequest)->Result<Budget,BudgetError>=crate::context_policy::plan;
+        let _:fn(u32,u32,u32,Option<u32>)->Result<u32,BudgetError>=crate::context_policy::bounded_output_tokens;
         assert!(advice.contains("publish_replace")&&advice.contains("replace=false"));
         assert!(existing.contains("fn sync_directory(")&&existing.contains("fn publish_replace("));
         assert!(existing.contains("fn publish_staged(")&&advice.contains("publish_staged(&Path"));
         let context=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
         assert!(local_project_advice(&context).contains("select_retention"));
+        let budget=include_str!("../blackchpok_ide/context_budget.py").replace("\r\n","\n");
+        let advice=local_project_advice(&budget);
+        assert!(advice.contains("bounded_output_tokens")&&!advice.contains("select_retention"));
+        for other in [include_str!("../blackchpok_ide/hidpi.py"),include_str!("../blackchpok_ide/power.py"),include_str!("../blackchpok_ide/workspace_geometry.py")]{
+            assert!(local_project_advice(&other.replace("\r\n","\n")).is_empty());
+        }
+        assert!(local_project_advice(&(durable.clone()+"# stale")).is_empty());
         assert!(local_project_advice("import os").is_empty());
-        assert!(!local_advice(durable,&[]).contains("crate::native_durable"));
+        assert!(!local_advice(&durable,&[]).contains("crate::native_durable"));
         assert!(!cloud_advice().contains("crate::native_durable"));
     }
     #[test]

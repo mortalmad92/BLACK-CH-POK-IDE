@@ -153,6 +153,11 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
             None=>{
                 let mut context=crate::native_migration_parts::part_context(&outline,ordinal,total,first..end);
                 append_module_context(&mut context,&outline,first..end,&result.text);
+                // SR-09: exact whole-source identity is lost on a fragment.
+                // Pass the same approved local interface hints from its
+                // parent, not a guessed route for the fragment itself.
+                let project=crate::native_migration_knowledge::local_project_advice(source);
+                if !project.is_empty(){context.push_str("\nParent reviewed integration reference: ");context.push_str(project);}
                 let interface=crate::native_migration_contract::part_hint(parent_hint,part);
                 if !interface.is_empty(){context.push_str("\nRequired Rust interface: ");context.push_str(interface);}
                 let c=match model.translate_part(part,strategy,&context){
