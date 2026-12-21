@@ -87,6 +87,21 @@ impl Options{
                 let limit=estimate.max_context_by_payload.min(o.context);
                 if limit<512{return Err(Error::ContextFull);}
                 o.context=limit/512*512;
+                // Automatic dense CUDA migration only. Keep the existing
+                // full-weight admission check and leave room for transient
+                // compute buffers and the desktop after allocating Q8 KV.
+                if layers_auto && o.layers==-1 && !o.cpu_moe && m.experts.is_none()
+                    && o.k==Cache::Q8 && o.v==Cache::Q8
+                    && get("BLACKCHPOK_NATIVE_REQUIRE_GPU").as_deref()==Some("1")
+                    && get("BLACKCHPOK_NATIVE_KV_GPU").is_none(){
+                    let room=gpu.unwrap_or(0).saturating_sub(weights).saturating_sub(1408*1024*1024);
+                    let tokens=room/estimate.bytes_per_token_all_slots;
+                    if let Some(n)=[32768,24576,16384,12288,10240].into_iter()
+                        .find(|&n|n<=o.context && u64::from(n)<=tokens){
+                        o.context=n;
+                        o.kv_gpu=true;
+                    }
+                }
             }
         }
         o.validate(m,caps)?;
@@ -253,14 +268,24 @@ impl Engine{
         let require_gpu=std::env::var("BLACKCHPOK_NATIVE_REQUIRE_GPU").as_deref()==Ok("1");
         if require_gpu&&gpu.is_none(){eprintln!("NATIVE_GPU_REQUIRED\tverified_backend_gpu_unavailable");return Err(Error::Unavailable);}
         let ram=crate::native_resources::HostMemory::detect().available_bytes;
-        let options=Options::for_model(get,&report.metadata,report.tensor_data_bytes,report.expert_tensor_bytes,ram,gpu,caps)?;
+        let mut options=Options::for_model(get,&report.metadata,report.tensor_data_bytes,report.expert_tensor_bytes,ram,gpu,caps)?;
         eprintln!("NATIVE_MODEL_BUDGET\tarchitecture={}\texperts={:?}\thost_available={ram:?}\tbackend_gpu_free={gpu:?}\texpert_payload_bytes={}\testimate_only=1",report.metadata.architecture,report.metadata.experts,report.expert_tensor_bytes);
         if require_gpu&&options.layers==0{eprintln!("NATIVE_GPU_REQUIRED\tno_safe_gpu_placement; choose an explicit supported layer profile or smaller model");return Err(Error::Unavailable);}
         let (iq2,iq3)=iq_counts(&report.storage_type_counts);
         eprintln!("NATIVE_PROFILE_REQUEST\tcontext={}\tlayers={}\tk={:?}\tv={:?}\tmapping={:?}\tkv_gpu={}\tflash={}\tcpu_moe={}\tthreads={}\tiq2_tensors={iq2}\tiq3_tensors={iq3}\tweight_payload_bytes={}\tadapter_caps={caps}",
             options.context,options.layers,options.k,options.v,options.mapping,options.kv_gpu,options.flash,options.cpu_moe,options.threads,report.tensor_data_bytes);
-        let handle=unsafe{(api.open)(folder_c.as_ptr(),model_c.as_ptr(),options.context,options.layers,
-            options.k as u32,options.v as u32,options.mapping as u32,options.kv_gpu,options.flash,options.cpu_moe,options.threads)};
+        let open=|o:Options|unsafe{(api.open)(folder_c.as_ptr(),model_c.as_ptr(),o.context,o.layers,
+            o.k as u32,o.v as u32,o.mapping as u32,o.kv_gpu,o.flash,o.cpu_moe,o.threads)};
+        let mut handle=open(options);
+        if handle.is_null() && options.kv_gpu && get("BLACKCHPOK_NATIVE_KV_GPU").is_none(){
+            checked(stop)?;
+            // One retry with the original host KV placement. Keep weights
+            // on GPU, and restore the RAM-budgeted context size.
+            options=Options::for_model(|k|if k=="BLACKCHPOK_NATIVE_KV_GPU"{Some("0".into())}else{get(k)},
+                &report.metadata,report.tensor_data_bytes,report.expert_tensor_bytes,ram,gpu,caps)?;
+            eprintln!("NATIVE_KV_FALLBACK\thost\tcontext={}",options.context);
+            handle=open(options);
+        }
         if handle.is_null(){return Err(Error::Unavailable);}
         let window=unsafe{(api.context)(handle)};
         let session=Session{api,handle,_library:lib,_lease:lease,window,cached:Vec::new()};
@@ -268,6 +293,7 @@ impl Engine{
         checked(stop)?;
         if std::env::var("BLACKCHPOK_MIGRATION_PROGRESS").as_deref()==Ok("1"){
             println!("UI_LOCAL_PROFILE\tgpu_layers={}",options.layers);
+            println!("UI_LOCAL_KV\tgpu={}",options.kv_gpu);
         }
         Ok(Self{session:RefCell::new(session),timings:RefCell::new(None)})
     }
@@ -428,6 +454,17 @@ fn automatic_profile_is_model_and_memory_specific(){
     let explicit=Options::for_model(|k|(k=="BLACKCHPOK_NATIVE_GPU_LAYERS").then(||"0".into()),&m,4*gib,0,Some(32*gib),Some(10*gib),3).unwrap();
     assert_eq!(explicit.layers,0);
     m.context_length=Some(32768);
+    let auto=|k:&str|(k=="BLACKCHPOK_NATIVE_REQUIRE_GPU").then(||"1".to_string());
+    let choose=|free|Options::for_model(auto,&m,8982142976,0,Some(32*gib),Some(free),3).unwrap();
+    let measured=choose(11801722880);
+    assert_eq!((measured.context,measured.layers,measured.kv_gpu),(12288,-1,true));
+    assert_eq!(choose(16*gib).context,32768);
+    assert!(choose(16*gib).kv_gpu);
+    assert!(!choose(8982142976+2*gib).kv_gpu);
+    for (key,value) in [("BLACKCHPOK_NATIVE_CONTEXT","32768"),("BLACKCHPOK_NATIVE_KV_GPU","0")]{
+        let fixed=Options::for_model(|k|if k==key{Some(value.into())}else{auto(k)},&m,8982142976,0,Some(32*gib),Some(11801722880),3).unwrap();
+        assert_eq!((fixed.context,fixed.kv_gpu),(32768,false));
+    }
     let constrained=Options::for_model(|_|None,&m,4*gib,0,Some(7*gib),None,3).unwrap();
     assert!(constrained.context<32768&&constrained.context>=512);
     let moe=|k:&str|match k{"BLACKCHPOK_NATIVE_GPU_LAYERS"=>Some("-1".into()),"BLACKCHPOK_NATIVE_CPU_MOE"=>Some("1".into()),_=>None};

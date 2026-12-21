@@ -190,7 +190,7 @@ impl ModelRow{
 }
 #[derive(Default)]
 struct LocalTelemetry{state:ModelState,context:Option<u32>,address:String,detail:String,progress:Option<(u32,u32,u32,u32,u64)>,progress_at:Option<Instant>,
-    gpu_layers:Option<i32>,replies:u64,errors:u64,prompt:u64,output:u64,last_ms:Option<u64>,rate:Option<f64>,
+    gpu_layers:Option<i32>,kv_gpu:Option<bool>,replies:u64,errors:u64,prompt:u64,output:u64,last_ms:Option<u64>,rate:Option<f64>,
     cached:Option<u64>,prefill:Option<u64>,decode:Option<u64>,last:Option<Instant>}
 fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_map(|s|s.strip_prefix(key))}
 fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end_matches(')').parse::<f64>().ok()?;(n.is_finite()&&n>=0.).then_some(n)}
@@ -212,6 +212,9 @@ impl Snapshot{
                 "CONFIGURED_GEMINI\tunavailable-or-free-tier-not-confirmed"=>self.gemini_attested=Some(false),
                 _=>{}
             }
+            if let Some(value)=text.strip_prefix("UI_LOCAL_KV\tgpu="){
+                self.local.kv_gpu=value.parse().ok();
+            }
             if let Some(value)=text.strip_prefix("UI_LOCAL_PROFILE\tgpu_layers="){
                 self.local.gpu_layers=value.parse().ok().filter(|n|(-1..=65536).contains(n));
             }
@@ -222,7 +225,7 @@ impl Snapshot{
                     Some("response")=>Some(ModelState::Response),Some("failed")=>Some(ModelState::Failed),_=>None};
                 if let Some(state)=state{
                     self.local.state=state;self.local.last=Some(Instant::now());
-                    if state==ModelState::Loading{self.local.gpu_layers=None;}
+                    if state==ModelState::Loading{self.local.gpu_layers=None;self.local.kv_gpu=None;}
                     self.local.progress=None;self.local.progress_at=None;
                     self.local.detail=fields.next().unwrap_or("").to_owned();
                     if state==ModelState::Failed{self.local.errors=self.local.errors.saturating_add(1);}
@@ -496,6 +499,9 @@ fn live_local_progress(ui:&mut egui::Ui,s:&LocalTelemetry,running:bool,uk:bool){
     let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
     if let Some((ready,total,generated,budget,ms))=s.progress{
         ui.label(format!("{}: {ready}/{total} · {}: {generated}/{budget} · {:.1} s",tr("Prompt processed","Контекст оброблено"),tr("Generated tokens","Згенеровано токенів"),ms as f64/1000.));
+        if ms>0&&generated>0{
+            ui.small(format!("{}: {:.2} tok/s",tr("Average including prompt","Середня з обробкою запиту"),generated as f64*1000./ms as f64));
+        }
         if let Some(at)=s.progress_at{
             let age=at.elapsed().as_secs();
             if age>=30{ui.colored_label(ui.visuals().warn_fg_color,format!("{}: {age} s",tr("No decoder progress reported","Немає нових даних декодера")));}
@@ -1538,6 +1544,9 @@ impl Panel{
                             live_local_progress(ui,&s.local,running,uk);
                             if running{
                             ui.horizontal_wrapped(|ui|{
+                                if let Some(gpu)=s.local.kv_gpu{
+                                    ui.label(if gpu{tr("KV profile · GPU","Профіль KV · GPU")}else{tr("KV profile · RAM","Профіль KV · RAM")});
+                                }
                                 if let Some(n)=s.local.gpu_layers{
                                     if n==0{ui.label(tr("CPU profile","Профіль CPU"));}
                                     else if n==-1{ui.colored_label(monitor_green(ui),tr("GPU profile · all layers requested","Профіль GPU · запитано всі шари"));}
@@ -2139,6 +2148,10 @@ mod tests{
         let mut cloud=Snapshot::default();
         local.line(b"UI_LOCAL_STATE\tloading",false,false);
         local.line(b"UI_LOCAL_PROFILE\tgpu_layers=48",true,false);
+        local.line(b"UI_LOCAL_KV\tgpu=true",true,false);
+        assert_eq!(local.local.kv_gpu,None);
+        local.line(b"UI_LOCAL_KV\tgpu=true",false,false);
+        assert_eq!(local.local.kv_gpu,Some(true));
         assert!(local.local.gpu_layers.is_none());
         local.line(b"UI_LOCAL_PROFILE\tgpu_layers=48",false,false);
         assert_eq!(local.local.gpu_layers,Some(48));
