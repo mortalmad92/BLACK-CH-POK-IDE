@@ -8,7 +8,7 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
 use std::io;
 use crate::{native_module_migration::SourceSchedule,native_migration_point::{RepairStrategy,GenerationStrategy}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated, DependencyReview, GenerateDirect, GenerateContractFirst, GenerateStructureFirst, GenerateCompact }
+pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated, DependencyReview, MachineRepairDrafted, GenerateDirect, GenerateContractFirst, GenerateStructureFirst, GenerateCompact }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub index:usize,pub total:usize,pub path:String,pub phase:Phase }
 #[derive(Default,Clone,Debug,PartialEq,Eq)]
@@ -283,6 +283,15 @@ pub fn run_ordered(store:&Store,schedule:&SourceSchedule,model:&impl Model,compi
     emit:impl FnMut(Event))->Result<Report,Error>{
     run_mode(store,schedule,model,compiler,attempt,source,stop,emit,false,true)
 }
+/// Select an exact additive compiler proposal not already known to fail.
+/// The original candidate and complete suggestion group remain authoritative.
+fn fresh_machine_trial(store:&Store,index:usize,image:&str,draft:&str,receipt:&Receipt)->io::Result<Option<usize>>{
+    for ordinal in 0..receipt.suggestions.len(){
+        let Some(candidate)=crate::native_migration_compiler::additive_machine_candidate(draft,receipt,ordinal)else{continue;};
+        if store.known_failure(index,image,&candidate)?.is_none(){return Ok(Some(ordinal));}
+    }
+    Ok(None)
+}
 fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
     mut emit:impl FnMut(Event),recover:bool,generate:bool)->Result<Report,Error>{
@@ -378,10 +387,16 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                 },
             };
             if stop(){report.stopped=true;break;}
+            let machine=evidence!(fresh_machine_trial(store,i,&image,&draft,&receipt));
+            if !resume{store.begin_repair(i,&image,attempt)?;}
+            if let Some(ordinal)=machine{
+                let text=store.save_machine_repair_draft(i,&image,attempt,ordinal)?;
+                event(Phase::MachineRepairDrafted);event(Phase::RepairDrafted);
+                text
+            }else{
             let strategy=RepairStrategy::for_attempt(attempt);
             let (repair_input,repair_evidence)=if strategy.fresh_base(){(draft,receipt)}
                 else{evidence!(store.previous_failed_repair(i,&image,attempt)).unwrap_or((draft,receipt))};
-            if !resume{store.begin_repair(i,&image,attempt)?;}
             event(Phase::Repairing);event(strategy_phase(strategy));
             let repaired=match model.repair_with_strategy(&code,&repair_input,&repair_evidence,strategy){
                 Ok(r)=>r,
@@ -392,6 +407,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             store.save_repair_draft(i,&image,attempt,&repaired)?;
             event(Phase::RepairDrafted);
             repaired.text
+            }
         };
         if let Some(previous)=evidence!(store.known_failure(i,&image,&repaired)){
             // Same candidate + same compiler image + verified failed
@@ -505,6 +521,50 @@ mod tests{
         let (path,count,invalid)=store.export_compiled(&compiler.image,"offline").unwrap();
         assert_eq!((count,invalid),(3,0));
         assert_eq!(crate::native_migration_drafts::verify_handoff(&path,&"c".repeat(40),&src,&compiler.image).unwrap(),3);
+    }
+    #[test]
+    fn machine_trial_uses_guardian_before_model_and_keeps_original(){
+        use crate::native_migration_compiler::Suggestion;
+        const OLD:&str="fn f(){ let x=0; x=1; }";
+        const NEW:&str="fn f(){ let mut x=0; x=1; }";
+        struct Local{repairs:Cell<usize>}
+        impl Model for Local{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{Ok(completion(OLD))}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{
+                self.repairs.set(self.repairs.get()+1);Ok(completion(NEW))
+            }
+        }
+        struct Guardian{image:String,calls:usize,allow:bool}
+        impl Compiler for Guardian{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,CompilerError>{
+                self.calls+=1;
+                let ok=code==NEW&&self.allow;
+                let at=OLD.find("x=0").unwrap();
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:if ok{State::Compiled}else{State::Failed},
+                    codes:if ok{vec![]}else{vec!["E0384".into()]},locations:vec![],
+                    suggestions:if code==OLD{vec![vec![Suggestion{start:at,end:at,replacement:"mut ".into()}]]}else{vec![]}})
+            }
+        }
+        for allow in [true,false]{
+            let p=Temp::new();let src=sources();let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+            let schedule=SourceSchedule::inventory(&src);let model=Local{repairs:Cell::new(0)};
+            let mut guardian=Guardian{image:format!("sha256:{}","a".repeat(64)),calls:0,allow};
+            stage_originals_ordered(&store,&schedule,&model,Some(&mut guardian),read,&||false,&|_|{}).unwrap();
+            let mut phases=vec![];
+            let result=run_ready_round_ordered(&store,&schedule,&model,&mut guardian,1,read,||false,|e|phases.push(e.phase)).unwrap();
+            assert_eq!(result.metadata_ready,usize::from(allow));
+            assert_eq!(model.repairs.get(),0);assert_eq!(guardian.calls,2);
+            assert!(phases.contains(&Phase::MachineRepairDrafted));
+            assert_eq!(store.verified_draft(0).unwrap(),OLD);
+            if !allow{
+                phases.clear();
+                let result=run_ready_round_ordered(&store,&schedule,&model,&mut guardian,2,read,||false,|e|phases.push(e.phase)).unwrap();
+                assert_eq!(result.metadata_ready,0);assert_eq!(model.repairs.get(),1);
+                assert_eq!(guardian.calls,2);assert!(phases.contains(&Phase::DuplicateRepair));
+                assert!(!phases.contains(&Phase::MachineRepairDrafted));
+            }
+        }
     }
     #[test]
     fn dependency_ready_defers_repair_without_metadata_credit_or_recompilation(){
