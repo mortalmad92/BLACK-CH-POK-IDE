@@ -245,6 +245,7 @@ pub fn stage_originals_window<C:Compiler+Send>(store:&Store,schedule:&SourceSche
                     event(i,Phase::Generating);
                     let Some(result)=translate_source(store,i,&code,model,strategy,stop,&mut |phase|event(i,phase))?else{return Ok(false);};
                     store.finish(i,&result)?;
+                    crate::native_migration_contract::emit_static_review(&code,&result.text);
                     report.generated+=1;event(i,Phase::Drafted);
                     Ok(true)
                 })();
@@ -334,7 +335,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                 if !resume{store.begin(i)?;}
                 event(Phase::Generating);
                 match translate_source(store,i,&code,model,GenerationStrategy::for_attempt(attempt),&stop,&mut event){
-                    Ok(Some(result))=>{store.finish(i,&result)?;report.drafted+=1;event(Phase::Drafted);},
+                    Ok(Some(result))=>{store.finish(i,&result)?;crate::native_migration_contract::emit_static_review(&code,&result.text);report.drafted+=1;event(Phase::Drafted);},
                     Ok(None) if stop()=>{report.stopped=true;break;},
                     Ok(None)=>{report.held+=1;event(Phase::Held);continue;},
                     // A torn part is confined to this file, not a reason to
@@ -391,6 +392,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             if !resume{store.begin_repair(i,&image,attempt)?;}
             if let Some(ordinal)=machine{
                 let text=store.save_machine_repair_draft(i,&image,attempt,ordinal)?;
+                crate::native_migration_contract::emit_static_review(&code,&text);
                 event(Phase::MachineRepairDrafted);event(Phase::RepairDrafted);
                 text
             }else{
@@ -405,6 +407,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                 Err(e)=>{report.held+=1;event(model_phase(e));event(Phase::Held);continue;},
             };
             store.save_repair_draft(i,&image,attempt,&repaired)?;
+            crate::native_migration_contract::emit_static_review(&code,&repaired.text);
             event(Phase::RepairDrafted);
             repaired.text
             }
