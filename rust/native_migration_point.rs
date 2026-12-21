@@ -72,7 +72,7 @@ pub(crate) fn diagnostic_prompt(source:&str,draft:&str,receipt:&Receipt)->Option
     let mut view=String::new();
     for (first,last) in merged{
         let body=lines[first..last].concat();
-        let row=format!("\\nLines {}..{}: {}",first+1,last,quote(&body));
+        let row=format!("\nLines {}..{}: {}",first+1,last,quote(&body));
         if view.len()+row.len()>8192{continue;}
         view.push_str(&row);
     }
@@ -173,7 +173,11 @@ mod tests{
         r.locations.push(Location{code:"E0308".into(),line:451,column:15});
         let source="def f(): return 1";
         let p=diagnostic_prompt(source,&draft,&r).unwrap();
-        assert!(p.contains(&r.sha256)&&p.contains(source)&&p.contains("fn f()->i32"));
+        assert!(p.contains(&r.sha256)&&p.contains(&quote(source)));
+        // The common quote() encoder deliberately escapes angle brackets.
+        // Assert the exact encoded excerpt, not an unescaped Rust substring.
+        let expected=format!("{}fn f()->i32 {{ false }}\n","// unrelated private candidate bytes\n".repeat(5));
+        assert!(p.contains(&quote(&expected)));
         assert!(p.contains("Partial Rust excerpts")&&p.contains("Locations may be incomplete"));
         assert!(p.len()<prompt(source,&draft,&r).unwrap().len()/2);
         assert!(diagnostic_prompt(source,&draft.replace("false","true"),&r).is_none());
