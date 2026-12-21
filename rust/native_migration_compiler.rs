@@ -476,6 +476,39 @@ fn after_confirmed_cleanup<T>(result:Result<T,Error>)->Result<T,Error>{
 mod tests{
     use super::*;
     #[test]
+    #[ignore="physical approved Guardian Docker and offline Cargo profile required"]
+    fn guardian_offline_dependency_rehearsal(){
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root=std::env::temp_dir().join(format!("chpok-guardian-trial-{}-{stamp}",std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let mut compiler=Compiler::from_env(&root).unwrap();
+        let stop=||false;
+        compiler.verify_environment(&stop).unwrap();
+        assert!(Compiler::dependency_profile_configured());
+        let source="use serde_json::Value; pub fn is_null(v:&Value)->bool { v.is_null() }";
+        let meta=compiler.check(source,&stop).unwrap();
+        assert!(needs_dependency_trial(&meta));
+        let trial=current_dependency_trial(&root,source,&meta).unwrap().expect("missing durable trial");
+        assert_eq!(trial.evidence.state,State::Compiled);
+        assert_eq!(trial.evidence.sha256,meta.sha256);
+        assert_eq!(meta.state,State::Failed);
+        assert!(current_dependency_trial(&root,"changed",&meta).is_err());
+        drop(compiler);
+        let mut reopened=Compiler::from_env(&root).unwrap();
+        assert_eq!(reopened.check_dependency(source,&meta,&stop).unwrap(),Some(trial.clone()));
+        assert_eq!(reopened.check_dependency(source,&meta,&||true),Err(Error::Cancelled));
+        // Same dependency and signature, intentionally incompatible return type.
+        let wrong="use serde_json::Value; pub fn is_null(v:&Value)->bool { v.as_str() }";
+        let failed=reopened.check(wrong,&stop).unwrap();
+        let negative=current_dependency_trial(&root,wrong,&failed).unwrap().expect("missing negative trial");
+        assert_eq!(negative.evidence.state,State::Failed);
+        assert!(negative.evidence.codes.iter().any(|code|code=="E0308"));
+        assert_ne!(negative.evidence.sha256,meta.sha256);
+        assert_eq!(current_dependency_trial(&root,source,&meta).unwrap(),Some(trial));
+        drop(reopened);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn dependency_trial_receipt_is_separate_and_exactly_bound(){
         let source="use serde_json::Value; fn f(_:Value) {}";
         let image=format!("sha256:{}","a".repeat(64));
