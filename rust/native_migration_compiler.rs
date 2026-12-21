@@ -596,6 +596,21 @@ mod tests{
         let rejected=reopened.check(&incompatible,&stop).unwrap();
         assert_eq!(rejected.state,State::Failed);
         assert!(rejected.codes.iter().any(|code|code=="E0308"));
+        // SR-09 G5: real pinned pure task selection port. No queue dispatch.
+        let executor=crate::native_migration::Source{path:"blackchpok_ide/task_executor.py".into(),blob:"ad81885d56b72a9ee603245e97d2b5006f9a7cd8".into()};
+        let next="use crate::autonomous_policy::{next_ready,QueueTask,QueueGate}; pub fn next(tasks:&[QueueTask<'_>],chat:&str,gate:QueueGate)->Result<Option<usize>, &'static str>{next_ready(tasks,chat,gate)}";
+        let standalone=reopened.check(next,&stop).unwrap();
+        assert!(needs_dependency_trial(&standalone));
+        let signature="\nfn check_next(tasks:&[autonomous_policy::QueueTask<'_>],chat:&str,gate:autonomous_policy::QueueGate)->Result<Option<usize>, &'static str>{task_executor::next(tasks,chat,gate)}\n";
+        let linked=crate::native_module_migration::interface_snapshot(&executor,next).unwrap()+signature;
+        let proof=reopened.check(&linked,&stop).unwrap();
+        assert_eq!(proof.state,State::Compiled,"{:?}",proof.codes);
+        assert!(Receipt::decode(proof.encode().as_bytes(),next,&proof.image).is_err());
+        let bad=next.replace("tasks,chat,gate","tasks,chat,true");
+        let wrong=crate::native_module_migration::interface_snapshot(&executor,&bad).unwrap()+signature;
+        let rejected=reopened.check(&wrong,&stop).unwrap();
+        assert_eq!(rejected.state,State::Failed);
+        assert!(rejected.codes.iter().any(|code|code=="E0308"));
         drop(reopened);
         fs::remove_dir_all(root).unwrap();
     }
