@@ -928,7 +928,7 @@ impl LocalModel for AgentModel{
         // actual agent goal; tool/action authority remains agent-specific.
         let goal=prompt.goal.to_lowercase();
         let migration=goal.contains("rust")&&(goal.contains("python")||goal.contains("migration")||goal.contains("перенес"));
-        let system=if migration{format!("{system}\n{}",crate::native_migration_knowledge::MIGRATION_RULES)}else{system};
+        let system=if migration{format!("{system}\n{}",crate::native_migration_knowledge::MIGRATION_RULES)}else{format!("{system}\n{}",crate::native_migration_knowledge::ENGINEERING_DILIGENCE)};
         // Prefer the latest relevant tool advice. Otherwise use the same
         // focused migration card as the Supervisor, not the full handbook.
         let hint=crate::native_migration_knowledge::agent_tool_advice(prompt)
