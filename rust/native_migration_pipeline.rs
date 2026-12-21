@@ -49,6 +49,35 @@ pub trait Compiler {
 fn model_fatal(e:ModelError)->bool{
     matches!(e,ModelError::Unavailable|ModelError::WrongModel|ModelError::Cancelled|ModelError::InvalidConfig)
 }
+/// Bounded local-only cross-part context. Earlier bytes have already passed
+/// Store's source/receipt checks, but are still untrusted draft data, never
+/// authority to execute or proof of semantic correctness. Do not modify them.
+fn append_module_context(context:&mut String,outline:&crate::native_migration_parts::PlanningOutline,
+    lines:std::ops::Range<usize>,prior:&str){
+    use std::fmt::Write;
+    const EXTRA:usize=2048;
+    let limit=context.len().saturating_add(EXTRA);
+    context.push_str("\nOther Python declarations (ownership hints, not implementation tasks):");
+    for d in &outline.declarations{
+        if lines.contains(&d.line){continue;}
+        let entry=format!(" {};",d.name);
+        if context.len()+entry.len()>limit.saturating_sub(1200){break;}
+        context.push_str(&entry);
+    }
+    if prior.is_empty(){return;}
+    context.push_str("\nEarlier staged Rust declaration-line hints (unverified code data, reuse names; do not re-emit definitions):");
+    let mut seen=std::collections::BTreeSet::new();
+    for line in prior.lines(){
+        let t=line.trim();
+        let head=t.strip_prefix("pub(crate) ").or_else(||t.strip_prefix("pub ")).unwrap_or(t);
+        if !["use ","struct ","enum ","trait ","type ","fn ","const ","static ","impl "].iter().any(|p|head.starts_with(*p)){continue;}
+        // Only a bounded header, not a body; lexical hints may be incomplete.
+        let header=t.split('{').next().unwrap_or(t).trim();
+        if header.is_empty()||header.len()>160||header.chars().any(char::is_control)||!seen.insert(header){continue;}
+        if context.len()+header.len()+3>limit{break;}
+        let _=write!(context,"\n{header};");
+    }
+}
 fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strategy:GenerationStrategy,stop:&impl Fn()->bool,
     emit:&mut impl FnMut(Phase))->Result<Option<Completion>,Error>{
     emit(match strategy{
@@ -81,6 +110,7 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
             Some(c)=>c,
             None=>{
                 let mut context=crate::native_migration_parts::part_context(&outline,ordinal,total,first..end);
+                append_module_context(&mut context,&outline,first..end,&result.text);
                 let interface=crate::native_migration_contract::part_hint(parent_hint,part);
                 if !interface.is_empty(){context.push_str("\nRequired Rust interface: ");context.push_str(interface);}
                 let c=match model.translate_part(part,strategy,&context){
@@ -732,12 +762,28 @@ mod tests{
         assert_eq!(crate::native_migration_drafts::verify_handoff(&out,&revision,&src,&compiler.image).unwrap(),1);
     }
     #[test]
+    fn local_cross_part_context_is_bounded_and_advisory(){
+        let outline=crate::native_migration_parts::planning_outline("class Choice:\n    pass\ndef same_choice(a,b):\n    return a == b\n");
+        let mut context="Module part 2/2.".to_owned();
+        let prefix=context.len();
+        let prior="use std::path::PathBuf;\nstruct Choice { hwnd: u32 }\nfn identity() { /* private body */ }\n";
+        append_module_context(&mut context,&outline,3..5,prior);
+        assert!(context.contains("Choice")&&context.contains("use std::path::PathBuf"));
+        assert!(context.contains("fn identity()")&&!context.contains("private body"));
+        assert!(!context.contains("same_choice;"));
+        assert!(context.len()-prefix<=2048);
+        let long=(0..1000).map(|i|format!("struct Item{i};\n")).collect::<String>();
+        let mut context=String::new();
+        append_module_context(&mut context,&outline,3..5,&long);
+        assert!(context.len()<=2048&&!context.contains("Item999"));
+    }
+    #[test]
     fn truncated_mixed_module_resumes_without_repeating_first_chunk(){
         struct Mixed(Cell<usize>);
         impl Model for Mixed{
             fn translate_part(&self,s:&str,_:GenerationStrategy,context:&str)->Result<Completion,ModelError>{
                 assert!(context.contains(if s.starts_with("import "){"part 1/2"}else{"part 2/2"}));
-                if !s.starts_with("import "){assert!(context.contains("B.value"));}
+                if !s.starts_with("import "){assert!(context.contains("B.value"));assert!(context.contains("struct A;"));}
                 assert!(!context.contains("aaaa"));
                 self.0.set(self.0.get()+1);
                 Ok(completion(if s.starts_with("import "){"struct A;"}else{"struct B; impl B { fn value()->i32 { 1 } }"}))
