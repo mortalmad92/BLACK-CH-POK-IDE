@@ -68,6 +68,7 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
     emit(Phase::Chunking);
     let mut result=Completion{text:String::new(),prompt_tokens:0,generated_tokens:0,output_budget:0};
     let outline=crate::native_migration_parts::planning_outline(source);
+    let parent_hint=crate::native_migration_contract::hint(source);
     let total=parts.len();
     let mut line=1;
     for (ordinal,range) in parts.into_iter().enumerate(){
@@ -79,7 +80,9 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
         let c=match store.load_chunk(index,ordinal,part)?{
             Some(c)=>c,
             None=>{
-                let context=crate::native_migration_parts::part_context(&outline,ordinal,total,first..end);
+                let mut context=crate::native_migration_parts::part_context(&outline,ordinal,total,first..end);
+                let interface=crate::native_migration_contract::part_hint(parent_hint,part);
+                if !interface.is_empty(){context.push_str("\nRequired Rust interface: ");context.push_str(interface);}
                 let c=match model.translate_part(part,strategy,&context){
                     Ok(c)=>c,
                     Err(e) if model_fatal(e)=>return Err(Error::Model(e)),

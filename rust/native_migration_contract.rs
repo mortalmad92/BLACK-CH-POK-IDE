@@ -1,5 +1,5 @@
-//! A reviewed, bounded behavioral screen for the exact published
-//! context_policy.py reference. Guardian evaluates const assertions while
+//! Reviewed, bounded behavioral screens for exact published Python
+//! references. Guardian evaluates const assertions while
 //! compiling metadata; no candidate executable, network or host access.
 #![forbid(unsafe_code)]
 pub const PATH:&str="blackchpok_ide/context_policy.py";
@@ -7,8 +7,46 @@ pub const BLOB:&str="785fac896e594b8afc407e42767bb2e4bbd6fe98";
 pub const CASES:usize=3*2*8*16;
 const HINT:&str="For this exact context policy reference also expose pub const fn migration_retention(mode: u32, intent: u32, steps: i32, flags: u32) -> u32 using your actual implementation. Mode 0 auto, 1 fresh, 2 full; intent 0 non-work, 2 work; flags bits 0 continuation, 1 unfinished, 2 files, 3 semantic_known. Results 1 shallow, 2 medium, 3 deep. Preserve the source behavior and do not create a separate dummy test implementation.";
 pub fn hint(source:&str)->&'static str{
-    match crate::native_public_migration::git_blob(source.as_bytes()).as_str(){BLOB=>HINT,BUDGET_BLOB=>BUDGET_HINT,_=>""}
+    match crate::native_public_migration::git_blob(source.as_bytes()).as_str(){BLOB=>HINT,BUDGET_BLOB=>BUDGET_HINT,GEOMETRY_BLOB=>GEOMETRY_HINT,_=>""}
 }
+/// A fragment hash cannot identify its parent. Select the reviewed
+/// interface once from the full source, then only on its definition part.
+pub(crate) fn part_hint(parent_hint:&'static str,part:&str)->&'static str{
+    let prefix=match parent_hint{
+        HINT=>"def retention(",
+        BUDGET_HINT=>"def bounded_output_tokens(",
+        GEOMETRY_HINT=>"def pane_widths(",
+        _=>return "",
+    };
+    if part.lines().any(|line|line.starts_with(prefix)){parent_hint}else{""}
+}
+const GEOMETRY_PATH:&str="blackchpok_ide/workspace_geometry.py";
+const GEOMETRY_BLOB:&str="9c7fdb02079c1fcfbb0842e2a215a55223648488";
+const GEOMETRY_HINT:&str="Expose pub const fn migration_chat_editor(total:i64,preferred_chat:i64)->(i64,i64) through the actual pane_widths implementation for panes [chat,editor] with only chat preferred. Return (chat width,editor width). Preserve all other layouts and validation. No separate test implementation.";
+// Python pane_widths(total, ['chat','editor'], {'chat': preference}).
+// These are fixed reference values, never supplied as model instructions.
+const GEOMETRY_CHECK:&str=r#"
+const _: () = {
+    let widths=[-1i64,0,1,679,680,681,720,800,1024,1440,1920,3440];
+    let preferences=[-1i64,260,300,600,9999];
+    let chat:[[i64;5];12]=[
+        [0;5],[0;5],[0;5],[259;5],[260;5],[260,260,261,261,261],
+        [260,260,300,300,300],[260,260,300,368,368],[260,260,300,471,471],
+        [260,260,300,600,662],[260,260,300,600,883],[260,260,300,600,1582]
+    ];
+    let mut i=0;
+    while i<widths.len(){
+        let mut j=0;
+        while j<preferences.len(){
+            let (a,b)=migration_chat_editor(widths[i],preferences[j]);
+            let span=if widths[i]<0{0}else{widths[i]};
+            let _:u8=[0u8;1][(a!=chat[i][j] || b!=span-chat[i][j]) as usize];
+            j+=1;
+        }
+        i+=1;
+    }
+};
+"#;
 const CHECK:&str=r#"
 const _: () = {
     let steps = [i32::MIN,-1,0,1,5,6,7,i32::MAX];
@@ -76,10 +114,10 @@ const _: () = {
 };
 "#;
 fn oracle(path:&str,blob:&str)->Option<&'static str>{
-    match (path,blob){(PATH,BLOB)=>Some(CHECK),(BUDGET_PATH,BUDGET_BLOB)=>Some(BUDGET_CHECK),_=>None}
+    match (path,blob){(PATH,BLOB)=>Some(CHECK),(BUDGET_PATH,BUDGET_BLOB)=>Some(BUDGET_CHECK),(GEOMETRY_PATH,GEOMETRY_BLOB)=>Some(GEOMETRY_CHECK),_=>None}
 }
 pub fn cases(path:&str,blob:&str)->Option<usize>{
-    match (path,blob){(PATH,BLOB)=>Some(CASES),(BUDGET_PATH,BUDGET_BLOB)=>Some(BUDGET_CASES),_=>None}
+    match (path,blob){(PATH,BLOB)=>Some(CASES),(BUDGET_PATH,BUDGET_BLOB)=>Some(BUDGET_CASES),(GEOMETRY_PATH,GEOMETRY_BLOB)=>Some(60),_=>None}
 }
 pub fn probe_source(path:&str,blob:&str,code:&str)->Option<String>{
     let check=oracle(path,blob)?;
@@ -201,7 +239,7 @@ pub(crate) fn screen_round(root:&Path,path:&str,blob:&str,source:&str,original:&
 pub(crate) fn screen_as_state(screen:Screen)->State{
     match screen{Screen::Passed|Screen::Unsupported=>State::Compiled,Screen::Failed=>State::Failed,Screen::Pending=>State::Blocked}
 }
-pub(crate) fn oracle_is_appended(draft:&str)->bool{draft.ends_with(CHECK)||draft.ends_with(BUDGET_CHECK)}
+pub(crate) fn oracle_is_appended(draft:&str)->bool{draft.ends_with(CHECK)||draft.ends_with(BUDGET_CHECK)||draft.ends_with(GEOMETRY_CHECK)}
 
 #[cfg(test)]
 mod tests{
@@ -276,21 +314,49 @@ mod tests{
 
 
     #[test]
+    fn workspace_geometry_reference_is_screened(){
+        let path="blackchpok_ide/workspace_geometry.py";
+        let source=include_str!("../blackchpok_ide/workspace_geometry.py").replace("\r\n","\n");
+        let blob=crate::native_public_migration::git_blob(source.as_bytes());
+        assert_eq!(cases(path,&blob),Some(60));
+        assert!(hint(&source).contains("migration_chat_editor"));
+        let parts=crate::native_migration_parts::local_parts(&source).unwrap();
+        let hints=parts.into_iter().filter(|r|!part_hint(hint(&source),&source[r.clone()]).is_empty()).count();
+        assert_eq!(hints,1);
+        assert!(part_hint("",&source).is_empty());
+        assert_eq!(cases(path,BLOB),None);
+        assert!(hint(&(source+"# changed")).is_empty());
+        let good="pub const fn migration_chat_editor(w:i64,p:i64)->(i64,i64){
+            if w<=0{return (0,0)}
+            let cap=if w-420<w*46/100{w-420}else{w*46/100};
+            let c=if w<680{w*260/680}else if p<260{260}else if p>cap{cap}else{p};
+            (c,w-c)
+        }";
+        let wrong=good.replace("w*46","w*45");
+        check_examples(path,&blob,good,&wrong);
+    }
+    #[test]
     fn budget_contract_rehearsal_real_compiler_and_independent_python_reference(){
-        use std::{fs,process::Command};
         let source=include_str!("../blackchpok_ide/context_budget.py").replace("\r\n","\n");
         assert_eq!(crate::native_public_migration::git_blob(source.as_bytes()),BUDGET_BLOB);
         assert_eq!(cases(BUDGET_PATH,BUDGET_BLOB),Some(1400));
         assert!(!hint(&source).is_empty());
         const GOOD:&str="pub const fn migration_bounded_output(w:i64,p:i64,r:i64,s:Option<i64>)->Option<i64>{if w<=0||p<0||r<=0{return None;}let reserve=match s{Some(x)=>if x<0{0}else{x},None=>if w/10<128{128}else{w/10}};let room=w-p-reserve;if room<=0{None}else{Some(if room<r{room}else{r})}}";
         const BAD:&str="pub const fn migration_bounded_output(w:i64,p:i64,r:i64,s:Option<i64>)->Option<i64>{let _=(w,p,s);Some(r)}";
-        let root=std::env::temp_dir().join(format!("bc-budget-contract-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        check_examples(BUDGET_PATH,BUDGET_BLOB,GOOD,BAD);
+        assert!(probe_source(BUDGET_PATH,BLOB,GOOD).is_none());
+        assert!(corrected_code(BUDGET_PATH,BUDGET_BLOB,BAD,&format!("{GOOD}{BUDGET_CHECK}")).is_some());
+        assert!(corrected_code(BUDGET_PATH,BUDGET_BLOB,BAD,&format!("{GOOD}{CHECK}")).is_none());
+    }
+    fn check_examples(path:&str,blob:&str,good:&str,bad:&str){
+        use std::{fs,process::Command};
+        let root=std::env::temp_dir().join(format!("bc-contract-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir(&root).unwrap();
         struct Clean(std::path::PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
         let _clean=Clean(root.clone());
-        for (name,code,ok) in [("local",GOOD,true),("cloud",BAD,false),("repaired",GOOD,true)]{
-            let probe=probe_source(BUDGET_PATH,BUDGET_BLOB,code).unwrap();
-            assert!(oracle_is_appended(&probe));
+        for (name,code,ok) in [("local",good,true),("bare",bad,true),("cloud",bad,false),("repaired",good,true)]{
+            let probe=if name=="bare"{code.to_owned()}else{probe_source(path,blob,code).unwrap()};
+            assert_eq!(oracle_is_appended(&probe),name!="bare");
             let file=root.join(format!("{name}.rs"));fs::write(&file,probe).unwrap();
             let output=Command::new(std::env::var_os("RUSTC").unwrap_or_else(||"rustc".into()))
                 .args(["--edition=2021","--crate-type=lib","--emit=metadata","-F","unsafe_code","-o"])
@@ -298,9 +364,6 @@ mod tests{
             assert_eq!(output.status.success(),ok,"{}",String::from_utf8_lossy(&output.stderr));
             if !ok{assert!(String::from_utf8_lossy(&output.stderr).contains("E0080"));}
         }
-        assert!(probe_source(BUDGET_PATH,BLOB,GOOD).is_none());
-        assert!(corrected_code(BUDGET_PATH,BUDGET_BLOB,BAD,&format!("{GOOD}{BUDGET_CHECK}")).is_some());
-        assert!(corrected_code(BUDGET_PATH,BUDGET_BLOB,BAD,&format!("{GOOD}{CHECK}")).is_none());
     }
 
     #[test]
