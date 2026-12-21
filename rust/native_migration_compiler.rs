@@ -85,8 +85,7 @@ pub(crate) fn additive_machine_candidate(source:&str,receipt:&Receipt,ordinal:us
         let Some(old)=source.get(e.start..e.end)else{return true;};
         e.replacement.strip_prefix("mut ")!=Some(old)
     }){return None;}
-    if source.split(|c:char|!c.is_ascii_alphanumeric()&&c!='_').any(|word|
-        ["placeholder","todo","unimplemented","stub","omitted","fixme"].iter().any(|w|word.eq_ignore_ascii_case(w))){return None;}
+    if crate::native_migration_contract::has_stub_marker(source){return None;}
     suggestion_candidate(source,group)
 }
 fn parse_suggestions(value:&Json,source:&str)->Option<Vec<Vec<Suggestion>>>{
