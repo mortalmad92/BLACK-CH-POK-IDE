@@ -2,6 +2,53 @@
 //! references. Guardian evaluates const assertions while
 //! compiling metadata; no candidate executable, network or host access.
 #![forbid(unsafe_code)]
+/// Python nightly draft_review: static lexical triage is advisory, not
+/// a Rust parser, behavioral proof, or permission to remove an implementation.
+/// Comments and strings may trigger a finding (as in the Python reference).
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum ReviewFinding{Stub,Unsafe,Platform,Panic,Missing,IncompleteSource}
+fn words(text:&str)->impl Iterator<Item=&str>{
+    text.split(|c:char|!c.is_ascii_alphanumeric()&&c!='_').filter(|w|!w.is_empty())
+}
+pub(crate) fn has_stub_marker(draft:&str)->bool{
+    words(draft).any(|word|["placeholder","todo","unimplemented","stub","omitted","fixme"]
+        .iter().any(|w|word.eq_ignore_ascii_case(w)))
+}
+pub(crate) fn static_findings(source:&str,draft:&str)->Vec<ReviewFinding>{
+    use ReviewFinding::*;
+    let mut out=Vec::new();
+    if has_stub_marker(draft){out.push(Stub);}
+    // Conservative lexical hints: a false positive requests review only.
+    if draft.match_indices("unsafe").any(|(i,w)|{
+        let boundary=i==0||!draft.as_bytes()[i-1].is_ascii_alphanumeric()&&draft.as_bytes()[i-1]!=b'_';
+        let rest=draft[i+w.len()..].trim_start();
+        boundary&&(rest.starts_with('{')||words(rest).next().is_some_and(|w|matches!(w,"fn"|"impl"|"extern"|"trait")))
+    }){out.push(Unsafe);}
+    if !draft.contains("#[cfg(")&&draft.lines().any(|line|{
+        let t=line.trim_start();let t=t.strip_prefix("pub ").unwrap_or(t);
+        t.starts_with("use std::os::unix::")||t.starts_with("use std::os::windows::")
+    }){out.push(Platform);}
+    if draft.contains("panic!")||[".unwrap",".expect"].iter().any(|p|
+        draft.match_indices(p).any(|(i,w)|draft[i+w.len()..].trim_start().starts_with('('))){out.push(Panic);}
+    let outline=crate::native_migration_parts::planning_outline(source);
+    if !outline.lexical_scan_finished{out.push(IncompleteSource);}
+    let names=words(draft).collect::<std::collections::BTreeSet<_>>();
+    if draft.trim().is_empty()||outline.declarations.iter().any(|d|{
+        let name=d.name.rsplit('.').next().unwrap_or(&d.name);
+        !name.starts_with("__")&&!names.contains(name)
+    }){out.push(Missing);}
+    out
+}
+/// Privacy-safe, digest-bound review telemetry. No source, model text, names
+/// or paths are emitted. A clean result does not certify parity.
+pub(crate) fn emit_static_review(source:&str,draft:&str){
+    let findings=static_findings(source,draft);
+    if !findings.is_empty(){
+        println!("MIGRATION_STATIC_REVIEW\tsha256={}\tfindings={findings:?}\taccepted=0",
+            crate::native_migration_compiler::sha256(draft.as_bytes()));
+    }
+}
+
 pub const PATH:&str="blackchpok_ide/context_policy.py";
 pub const BLOB:&str="785fac896e594b8afc407e42767bb2e4bbd6fe98";
 pub const CASES:usize=3*2*8*16;
@@ -245,6 +292,18 @@ pub(crate) fn oracle_is_appended(draft:&str)->bool{draft.ends_with(CHECK)||draft
 mod tests{
     use super::*;
 
+    #[test]
+    fn reference_static_triage_distinguishes_stub_missing_and_risk_without_acceptance(){
+        use ReviewFinding::*;
+        let source="class Choice:\n    def same_choice(self, other):\n        return self == other\n";
+        let draft="use std::os::windows::ffi::OsStrExt;\nstruct Choice;\nfn same_choice()->bool { /* Placeholder */ true }\nfn risk(){ unsafe { f().unwrap(); } }";
+        assert_eq!(static_findings(source,draft),vec![Stub,Unsafe,Platform,Panic]);
+        assert_eq!(static_findings(source,"struct Choice;"),vec![Missing]);
+        assert!(static_findings("def f(): return 1\n","fn f()->i32 { 1 }").is_empty());
+        assert!(static_findings("value = '''","fn f() {}").contains(&IncompleteSource));
+        assert!(!has_stub_marker("fn stub_name() {}"));
+        assert!(has_stub_marker("// FIXME"));
+    }
     #[test]
     fn role_rehearsal_wrong_but_compilable_local_and_cloud_repair_resume(){
         use crate::native_local_model::{Completion,Error as ModelError};
