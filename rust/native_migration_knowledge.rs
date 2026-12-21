@@ -83,18 +83,43 @@ pub fn focused_advice(source:&str,codes:&[String],knowledge:Option<KnowledgeScor
 /// Curated map of actual existing native interfaces, local migration only.
     /// These are integration hints, not available dependencies in the isolated
     /// stand-alone metadata compiler. Do not fabricate a replacement API.
+const AGENT_RETENTION_INTERFACE:&str="Reviewed M11 agent retention: crate::context_policy::{RetentionMode, Retention, TaskFacts, select_retention}. select_retention(RetentionMode, TaskFacts) -> Retention; normalize Python facts and preserve explicit mode, continuation and incomplete work. Reuse this pure port for the matching call, not a parallel policy.";
+const AGENT_BUDGET_INTERFACE:&str="Reviewed M11 agent budget: the pinned local Guardian snapshot exposes crate::context_budget re-exports BudgetRequest, Budget, BudgetError, WindowMode, working_window, plan, bounded_output_tokens(u32,u32,u32,Option<u32>) -> Result<u32,BudgetError> from context_policy. Normalize signed inputs and measured tokens. Only these typed numeric operations are reviewed: resolve_window, estimators, history fitting, text and latency helpers still need their actual implementations. Do not invent them.";
+const EXECUTOR_SELECTION_INTERFACE:&str="Reviewed M07/M17 selection: crate::autonomous_policy::{QueueTask,QueueGate,TaskStatus,next_ready}; next_ready(&[QueueTask<'_>], &str, QueueGate) -> Result<Option<usize>, &'static str>. Preserve user-first stable order, dependencies, paused/busy/storage/recovery gates and chat scope. Empty chat is not dispatch authority; the pure port never hot-syncs disk or reserves/starts a task. Reuse NativeQueue reservation separately; do not invent persistence, weaken authorization, or pretend selection completes execution.";
+const AGENT_BOTH_INTERFACES:&str="Reviewed M11 agent integration: crate::context_policy::{RetentionMode,Retention,TaskFacts,select_retention}; the pinned local Guardian snapshot exposes crate::context_budget re-exports BudgetRequest,Budget,BudgetError,WindowMode,working_window,plan,bounded_output_tokens(u32,u32,u32,Option<u32>) -> Result<u32,BudgetError>. Only normalized retention/numeric budgeting is reviewed; resolve_window, estimators, history fitting, text and latency helpers remain separate. Preserve other behavior. Standalone metadata cannot link project modules; pinned local Guardian linkage is review only, not acceptance.";
 pub fn local_project_advice(source:&str)->&'static str{
     // SR-09: the advisory contract must match exact source identity.
     // A lexical lookalike or a different behavioral oracle must not
     // advertise unrelated native Rust interfaces.
     let blob=crate::native_public_migration::git_blob(source.as_bytes());
-    if blob=="c840f833cbf44d1b2a757920ad79f0664b5ea872"{
+    if blob=="e15bd5e1740aa76d4fb0380f5523af20367ed7ab"{
+        AGENT_BOTH_INTERFACES
+    }else if blob=="ad81885d56b72a9ee603245e97d2b5006f9a7cd8"{
+        EXECUTOR_SELECTION_INTERFACE
+    }else if blob=="c840f833cbf44d1b2a757920ad79f0664b5ea872"{
         "Existing Rust project interfaces: rust/native_durable.rs has crate::native_durable::sync_directory(&Path) -> io::Result<()> and publish_replace(&Path, &Path) -> io::Result<()> for trusted same-directory replacement; it now also exposes publish_staged(&Path, &Path, bool) -> io::Result<()> with resolved-parent validation and platform-specific no-replace behavior. publish_existing_edit is for existing workspace edits, not a general substitute. Preserve replace=false collision and hard-link semantics, parent resolution, and Windows error mapping. The isolated metadata compiler does not link project modules or permit unsafe code. Do not invent imports, simulate success, or remove durability; flag unresolved integration needs for review."
     }else if blob==crate::native_migration_contract::BLOB{
         "Existing Rust project interface: rust/context_policy.rs exposes RetentionMode, Retention, TaskFacts, select_retention and retention. Reuse reviewed behavior in integration; stand-alone metadata verification cannot link this crate. Preserve the actual Python behavior and normalized probe contract, not a separate test-only shim."
     }else if blob==crate::native_migration_contract::BUDGET_BLOB{
         "Existing Rust project interface: rust/context_policy.rs exposes BudgetRequest, Budget, BudgetError, working_window(BudgetRequest) -> Result<u32, BudgetError>, plan(BudgetRequest) -> Result<Budget, BudgetError>, and bounded_output_tokens(u32, u32, u32, Option<u32>) -> Result<u32, BudgetError>. Reuse the typed implementation in reviewed integration; validate Python signed or malformed inputs before converting. Stand-alone metadata cannot link project modules. Do not fabricate imports or remove budget checks."
     }else{""}
+}
+/// The parent identity was checked once; only fragments containing the
+/// relevant Python call receive its local integration hint. A lexical hit
+/// is advisory, never evidence of a dependency, and never authorizes execution.
+pub(crate) fn local_project_part_advice(parent:&'static str,part:&str)->&'static str{
+    if parent==AGENT_BOTH_INTERFACES{
+        let retention=part.contains("context_policy.retention(");
+        let budget=["context_budget.plan(","context_budget.working_window(","context_budget.bounded_output_tokens("].iter().any(|s|part.contains(*s));
+        match (retention,budget){
+            (true,true)=>AGENT_BOTH_INTERFACES,
+            (true,false)=>AGENT_RETENTION_INTERFACE,
+            (false,true)=>AGENT_BUDGET_INTERFACE,
+            (false,false)=>"",
+        }
+    }else if parent==EXECUTOR_SELECTION_INTERFACE{
+        if part.contains(".next_pending("){parent}else{""}
+    }else{parent}
 }
 /// Compact model-specific migration scaffold, not a claim of training or
 /// knowledge measured on the target GGUF. The original source stays intact.
@@ -625,6 +650,26 @@ mod tests{
         assert!(local_project_advice("import os").is_empty());
         assert!(!local_advice(&durable,&[]).contains("crate::native_durable"));
         assert!(!cloud_advice().contains("crate::native_durable"));
+    }
+    #[test]
+    fn pinned_consumer_hints_are_local_and_fragment_scoped(){
+        let agent=include_str!("../blackchpok_ide/agent.py").replace("\r\n","\n");
+        let executor=include_str!("../blackchpok_ide/task_executor.py").replace("\r\n","\n");
+        assert_eq!(local_project_advice(&agent),AGENT_BOTH_INTERFACES);
+        assert_eq!(local_project_advice(&executor),EXECUTOR_SELECTION_INTERFACE);
+        assert!(local_project_advice(&(executor.clone()+"# stale")).is_empty());
+        assert!(local_project_advice("return queue.next_pending(chat_id=chat)").is_empty());
+        let q=local_project_part_advice(local_project_advice(&executor),"return self.queue.next_pending(chat_id=chat)");
+        assert!(q.contains("next_ready")&&q.contains("never hot-syncs disk"));
+        assert!(local_project_part_advice(q,"def unrelated(): pass").is_empty());
+        let a=local_project_advice(&agent);
+        assert_eq!(local_project_part_advice(a,"context_policy.retention(mode)"),AGENT_RETENTION_INTERFACE);
+        assert_eq!(local_project_part_advice(a,"context_budget.plan(window)"),AGENT_BUDGET_INTERFACE);
+        assert_eq!(local_project_part_advice(a,"context_policy.retention(mode)\ncontext_budget.plan(window)"),a);
+        assert!(local_project_part_advice(a,"context_budget.estimate_tokens(text)").is_empty());
+        assert!(!cloud_advice().contains("crate::autonomous_policy"));
+        assert!(!local_advice(&executor,&[]).contains("crate::autonomous_policy"));
+        let _:for<'a,'b,'c> fn(&'a [crate::autonomous_policy::QueueTask<'b>],&'c str,crate::autonomous_policy::QueueGate)->Result<Option<usize>, &'static str>=crate::autonomous_policy::next_ready;
     }
     #[test]
     fn public_reference_rehearsal_relevance_expiry_and_no_private_data(){

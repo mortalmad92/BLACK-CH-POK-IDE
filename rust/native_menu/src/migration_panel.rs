@@ -177,8 +177,15 @@ impl ModelState{
     }
 }
 #[derive(Default)]
-struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>,last_request_rate:Option<f64>,generation_rate:Option<f64>,cooldown:Option<(Instant,u32)>}
+struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>,last_verified:Option<Instant>,last_request_rate:Option<f64>,generation_rate:Option<f64>,cooldown:Option<(Instant,u32)>}
 impl ModelRow{
+    // Python migration_monitor.api_toggle_ready uses a 300-second window
+    // and rejects recovery-pending evidence. This is display-only.
+    fn fresh_reply(&self,now:Instant)->bool{
+        !matches!(self.state,ModelState::Failed|ModelState::Held)&&self.last_verified
+            .and_then(|stamp|now.checked_duration_since(stamp))
+            .is_some_and(|age|age<=Duration::from_secs(300))
+    }
     fn cooldown_label(&self,uk:bool)->Option<String>{
         let (due,streak)=self.cooldown?;let seconds=due.saturating_duration_since(Instant::now()).as_secs();
         Some(if uk{format!("Повторна перевірка: {seconds} с · поспіль помилок: {streak}")}else{format!("Recheck: {seconds} s · failure streak: {streak}")})
@@ -233,6 +240,11 @@ fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end
 struct Snapshot{recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,interface_failures:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
+    fn fresh_cloud_reply(&self,endpoint:&str,row:&ModelRow,running:bool,now:Instant)->bool{
+        running&&!self.recovery.contains_key(endpoint)
+            &&!self.schedules.get(endpoint).is_some_and(|(_,hold)|hold.is_some())
+            &&row.fresh_reply(now)
+    }
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         // Exact noisy upstream informational line only. Never hide a real
         // cancellation, decode error, warning or truncated message.
@@ -331,14 +343,16 @@ impl Snapshot{
                             let m=self.models.entry(key).or_default();
                             m.state=state;m.last=Some(Instant::now());m.detail.clear();
                             match state{
-                                ModelState::Verified=>{m.replies=m.replies.saturating_add(1);m.latency_ms=detail.parse().ok();m.cooldown=None;},
-                                ModelState::Failed=>{m.errors=m.errors.saturating_add(1);m.detail=detail.to_string();},
+                                ModelState::Verified=>{m.replies=m.replies.saturating_add(1);m.latency_ms=detail.parse().ok();m.cooldown=None;m.last_verified=m.last;},
+                                ModelState::Failed=>{m.errors=m.errors.saturating_add(1);m.detail=detail.to_string();m.last_verified=None;},
                                 ModelState::Generating=>{m.last_request_rate=None;m.cooldown=None;},
                                 ModelState::Held if *kind=="cooldown"=>{
+                                    m.last_verified=None;
                                     if let Some((ms,streak))=detail.split_once(' ').and_then(|(a,b)|Some((a.parse::<u64>().ok()?,b.parse::<u32>().ok()?))){
                                         if (1..=1_800_000).contains(&ms)&&(1..=16).contains(&streak){m.cooldown=Instant::now().checked_add(Duration::from_millis(ms)).map(|due|(due,streak));}
                                     }
                                 },
+                                ModelState::Held=>{m.last_verified=None;},
                                 ModelState::Draft|ModelState::Point=>{m.drafts=m.drafts.saturating_add(1);m.generation_rate=m.last_request_rate.take();m.cooldown=None;},
                                 _=>(),
                             }
@@ -375,7 +389,7 @@ impl Snapshot{
                         }
                         for ((e,_),m) in self.models.iter_mut(){
                             if e!=endpoint{continue;}
-                            if fenced=="true"||m.state==ModelState::Generating{m.state=ModelState::Held;m.last=Some(Instant::now());}
+                            if fenced=="true"||m.state==ModelState::Generating{m.state=ModelState::Held;m.last=Some(Instant::now());m.last_verified=None;}
                         }
                     }
                 }
@@ -858,6 +872,7 @@ fn monitor_section(ui:&mut egui::Ui,label:&str){
 fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:&str){
     let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
     let q=filter.to_lowercase();
+    let observed_now=Instant::now();
     let mut groups:BTreeMap<&str,Vec<(&str,&ModelRow)>>=BTreeMap::new();
     for ((endpoint,model),row) in &s.models{
         if q.is_empty()||endpoint.to_lowercase().contains(&q)||model.to_lowercase().contains(&q){
@@ -878,10 +893,13 @@ fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:
         let errors=rows.iter().fold(0u64,|n,(_,r)|n.saturating_add(r.errors));
         let latest=rows.iter().max_by_key(|(_,r)|r.last);
         let active=rows.iter().filter(|(_,r)|r.state==ModelState::Generating).count();
+        let fresh=rows.iter().filter(|(_,r)|s.fresh_cloud_reply(endpoint,r,running,observed_now)).count();
+        if fresh>0{ui.ctx().request_repaint_after(Duration::from_secs(1));}
         let state=if !running{ModelState::Unknown}else if active>0{ModelState::Generating}else{latest.map_or(ModelState::Unknown,|(_,r)|r.state)};
         monitor_card(ui,false,|ui|{
             let title=egui::RichText::new(format!("● {endpoint} · {}",state.label(uk))).strong().color(state.color(ui));
             ui.label(title);
+            if running{ui.small(format!("{}: {fresh}/{}",tr("Fresh verified replies (5 min)","Свіжі перевірені відповіді (5 хв)"),rows.len()));}
             if running&&active==0{
                 use blackchpok_point_edit::native_discovery_state::Hold;
                 if let Some((due,hold))=s.schedules.get(endpoint){
@@ -925,6 +943,11 @@ fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:
                     if let Some(ms)=r.request_ms{ui.small(format!("{}: {ms} ms",tr("Last request","Останній запит")));}
                     if r.usage_samples>0{ui.small(format!("{}: {} / {} ({}/{})",tr("Reported tokens","Повідомлені токени"),r.prompt,r.output,r.usage_samples,r.requests));}
                     else{ui.small(tr("Token usage unavailable","Токени не повідомлено"));}
+                    if running&&r.replies>0{
+                        ui.small(if s.fresh_cloud_reply(endpoint,r,running,observed_now){
+                            tr("Fresh verified reply; not an online guarantee","Свіжа перевірена відповідь; не гарантія онлайн")
+                        }else{tr("Historical verification; recheck needed","Історична перевірка; потрібна повторна")});
+                    }
                     if let Some(label)=r.cooldown_label(uk){ui.small(label);}
                     if !r.detail.is_empty(){ui.small(&r.detail);}
                 }
@@ -2373,6 +2396,32 @@ mod tests{
         }
         s.line(event,false,false);
         assert_eq!(s.schedules["https://b.example/v1"],(0,None));
+    }
+    #[test]
+    fn cloud_verification_freshness_expires_and_fences_win(){
+        let endpoint="https://a.example/v1";
+        let key=(endpoint.to_owned(),"m".to_owned());
+        let mut s=Snapshot::default();
+        s.line(b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tverified\t42",false,false);
+        let stamp=s.models[&key].last_verified.unwrap();
+        assert!(s.fresh_cloud_reply(endpoint,&s.models[&key],true,stamp+Duration::from_secs(300)));
+        assert!(!s.fresh_cloud_reply(endpoint,&s.models[&key],true,stamp+Duration::from_secs(301)));
+        assert!(!s.fresh_cloud_reply(endpoint,&s.models[&key],false,stamp));
+        s.line(b"UI_CLOUD_SCHEDULE\thttps://a.example/v1\t0\tquota",false,false);
+        assert!(!s.fresh_cloud_reply(endpoint,&s.models[&key],true,stamp));
+        s.line(b"UI_CLOUD_SCHEDULE\thttps://a.example/v1\t0\t-",false,false);
+        s.line(b"UI_CLOUD_CYCLE\thttps://a.example/v1\ttrue\ttls",false,false);
+        assert!(s.models[&key].last_verified.is_none());
+        s.line(b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tverified\t43",true,false);
+        assert!(s.models[&key].last_verified.is_none());
+        s.line(b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tverified\t43",false,true);
+        assert!(s.models[&key].last_verified.is_none());
+        s.line(b"UI_CLOUD_CYCLE\thttps://a.example/v1\tfalse\t-",false,false);
+        s.line(b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tverified\t43",false,false);
+        assert!(s.fresh_cloud_reply(endpoint,&s.models[&key],true,Instant::now()));
+        s.line(b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tfailed\tTimeout",false,false);
+        assert!(!s.fresh_cloud_reply(endpoint,&s.models[&key],true,Instant::now()));
+        assert_eq!(s.models[&key].replies,2);
     }
     #[test]
     fn role_telemetry_replay_separates_local_cloud_and_provider_fences(){

@@ -165,6 +165,7 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
     let mut result=Completion{text:String::new(),prompt_tokens:0,generated_tokens:0,output_budget:0};
     let outline=crate::native_migration_parts::planning_outline(source);
     let parent_hint=crate::native_migration_contract::hint(source);
+    let parent_project=crate::native_migration_knowledge::local_project_advice(source);
     let total=parts.len();
     let mut line=1;
     for (ordinal,range) in parts.into_iter().enumerate(){
@@ -181,7 +182,7 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
                 // SR-09: exact whole-source identity is lost on a fragment.
                 // Pass the same approved local interface hints from its
                 // parent, not a guessed route for the fragment itself.
-                let project=crate::native_migration_knowledge::local_project_advice(source);
+                let project=crate::native_migration_knowledge::local_project_part_advice(parent_project,part);
                 if !project.is_empty(){context.push_str("\nParent reviewed integration reference: ");context.push_str(project);}
                 let interface=crate::native_migration_contract::part_hint(parent_hint,part);
                 if !interface.is_empty(){context.push_str("\nRequired Rust interface: ");context.push_str(interface);}
