@@ -164,6 +164,41 @@ impl DependencyReceipt{
         Ok(Self{profile:profile.into(),evidence})
     }
 }
+fn dependency_record_path(root:&Path,image:&str,profile:&str,digest:&str)->PathBuf{
+    let key=sha256(format!("{image}:{profile}:{digest}").as_bytes());
+    root.join(format!("native-dependency-{key}.receipt"))
+}
+fn configured_dependency_profile()->Option<String>{
+    std::env::var("BLACKCHPOK_GUARDIAN_CARGO_PROFILE").ok().filter(|p|hex(p,64))
+}
+/// Read-only advisory lookup for the local repair client. The same approved
+/// image and dependency pin, exact candidate and failed META receipt are
+/// required. This does not open a compiler, create a receipt or grant effects.
+pub(crate) fn current_dependency_trial(root:&Path,source:&str,meta:&Receipt)->Result<Option<DependencyReceipt>,Error>{
+    if Receipt::decode(meta.encode().as_bytes(),source,&meta.image).is_err(){return Err(Error::InvalidReceipt);}
+    if !needs_dependency_trial(meta){return Ok(None);}
+    let Some(profile)=configured_dependency_profile()else{return Ok(None);};
+    if Compiler::configured_image().ok().as_deref()!=Some(meta.image.as_str()){return Ok(None);}
+    let root=fs::canonicalize(root).map_err(ioerr)?;
+    let path=dependency_record_path(&root,&meta.image,&profile,&meta.sha256);
+    crate::native_migration_drafts::read(&path,LIMIT).map_err(ioerr)?
+        .map(|raw|DependencyReceipt::decode(&raw,source,&meta.image,&profile)).transpose()
+}
+/// Python reference repair_location_evidence: prefer actual dependency
+/// diagnostics. Reuse META positions only when all selected codes are
+/// covered and the list is not saturated. Never invent positions.
+/// This clone is a prompt view only, not a META receipt for persistence.
+pub(crate) fn dependency_diagnostic_view(meta:&Receipt,trial:&DependencyReceipt)->Option<Receipt>{
+    let cargo=&trial.evidence;
+    if meta.state!=State::Failed||cargo.state!=State::Failed||cargo.sha256!=meta.sha256||
+        cargo.image!=meta.image||cargo.codes.is_empty(){return None;}
+    let mut view=cargo.clone();
+    if view.locations.is_empty()&&meta.locations.len()<16{
+        let retained=meta.locations.iter().filter(|loc|cargo.codes.contains(&loc.code)).cloned().collect::<Vec<_>>();
+        if cargo.codes.iter().all(|code|retained.iter().any(|loc|&loc.code==code)){view.locations=retained;}
+    }
+    Some(view)
+}
 fn dependency_receipt(raw:&[u8],source:&str,image:&str,profile:&str)->Result<DependencyReceipt,Error>{
     let doc=decode_json(raw).map_err(|_|Error::InvalidReceipt)?;
     if !hex(profile,64)||doc.field("profile").and_then(Json::text)!=Some(profile){return Err(Error::InvalidReceipt);}
@@ -328,15 +363,11 @@ impl Compiler{
         policy(source)?;
         if Receipt::decode(meta.encode().as_bytes(),source,&self.image).is_err(){return Err(Error::InvalidReceipt);}
         if !needs_dependency_trial(meta){return Ok(None);}
-        let profile=match std::env::var("BLACKCHPOK_GUARDIAN_CARGO_PROFILE"){
-            Ok(p) if hex(&p,64)=>p,
-            _=>return Ok(None),
-        };
+        let Some(profile)=configured_dependency_profile()else{return Ok(None);};
         if stop(){return Err(Error::Cancelled);}
         if plain_file(&self.fence).map_err(|_|Error::Uncertain)?{return Err(Error::Uncertain);}
         let root=self.fence.parent().ok_or(Error::Uncertain)?;
-        let key=sha256(format!("{}:{}:{}",self.image,profile,meta.sha256).as_bytes());
-        let path=root.join(format!("native-dependency-{key}.receipt"));
+        let path=dependency_record_path(root,&self.image,&profile,&meta.sha256);
         if let Some(raw)=crate::native_migration_drafts::read(&path,LIMIT).map_err(ioerr)?{
             return DependencyReceipt::decode(&raw,source,&self.image,&profile).map(Some);
         }
@@ -416,6 +447,32 @@ mod tests{
         assert!(needs_dependency_trial(&meta));
         meta.codes=vec!["E0308".into()];assert!(!needs_dependency_trial(&meta));
         meta.state=State::Compiled;assert!(!needs_dependency_trial(&meta));
+    }
+    #[test]
+    fn dependency_diagnostics_choose_verified_codes_and_never_invent_positions(){
+        let source="use serde_json::Value; fn f(_:Value)->i32 { false }";
+        let image=format!("sha256:{}","a".repeat(64));
+        let meta=Receipt{sha256:sha256(source.as_bytes()),image:image.clone(),state:State::Failed,
+            codes:vec!["E0308".into(),"E0432".into()],
+            locations:vec![Location{code:"E0308".into(),line:1,column:42},
+                Location{code:"E0432".into(),line:1,column:5}],suggestions:vec![]};
+        let mut trial=DependencyReceipt{profile:"b".repeat(64),evidence:Receipt{
+            codes:vec!["E0308".into()],locations:vec![],..meta.clone()}};
+        let view=dependency_diagnostic_view(&meta,&trial).unwrap();
+        assert_eq!(view.codes,vec!["E0308".to_owned()]);
+        assert_eq!(view.locations,vec![meta.locations[0].clone()]);
+        assert_eq!(meta.codes.len(),2);
+        assert!(Receipt::decode(view.encode().as_bytes(),source,&image).is_ok());
+        trial.evidence.codes=vec!["E0599".into()];
+        assert!(dependency_diagnostic_view(&meta,&trial).unwrap().locations.is_empty());
+        trial.evidence.locations=vec![Location{code:"E0599".into(),line:1,column:10}];
+        assert_eq!(dependency_diagnostic_view(&meta,&trial).unwrap().locations,trial.evidence.locations);
+        trial.evidence.state=State::Compiled;
+        assert!(dependency_diagnostic_view(&meta,&trial).is_none());
+        trial.evidence.state=State::Failed;trial.evidence.sha256="0".repeat(64);
+        assert!(dependency_diagnostic_view(&meta,&trial).is_none());
+        assert_ne!(dependency_record_path(Path::new("private"),&image,&trial.profile,&meta.sha256),
+            dependency_record_path(Path::new("private"),&image,&"c".repeat(64),&meta.sha256));
     }
     #[test]
     fn cleanup_classification_preserves_integrity_and_cancel_errors(){
