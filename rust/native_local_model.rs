@@ -652,23 +652,23 @@ impl Client{
             (!web.is_empty()).then(||format!("{user}{web}"))
         }else{None};
         retry_point_edit(draft,receipt,stop,|corrective|{
-            let correction=|base:&str|if corrective{
-                format!("{base}\nPrevious completed answer failed exact Point Edit validation. Return only the specified JSON object, copy the exact digest and unique original substrings, do not use Markdown, overlapping edits, unchanged edits or whole-file replacement.")
+            let correction=|base:&str|if let Some(reason)=corrective{
+                format!("{base}\nPrevious completed answer failed exact Point Edit validation ({reason:?}): {} Return only the specified JSON object, copy the exact digest and unique original substrings, do not use Markdown, overlapping edits, unchanged edits or whole-file replacement.",reason.guidance())
             }else{base.to_owned()};
             // Corrective request targets the output protocol, not another
             // copy of the technical handbook. Exact evidence stays present.
             let base=correction(&user);
-            let rich=if corrective{None}else{reference.as_deref()};
+            let rich=if corrective.is_some(){None}else{reference.as_deref()};
             let primary=self.prepare_with_reference(&system,&base,rich.map(|s|(system.as_str(),s)),requested,stop);
             // A full failed module can exceed the actual model context.
             // Choose a measured bounded diagnostic view before generation,
             // not a second inference after truncation or cancellation.
             let ids=select_repair_context(self.window,requested,primary,||{
                 let partial=crate::native_migration_point::diagnostic_prompt(source,draft,receipt).ok_or(Error::ContextFull)?;
-                let partial=if instruction.is_empty(){partial}else{format!("{partial}\\nRepair approach: {instruction}")};
+                let partial=if instruction.is_empty(){partial}else{format!("{partial}\nRepair approach: {instruction}")};
                 self.prepare(&system,&correction(&partial),stop)
             })?;
-            let grammar=if corrective&&self.embedded.is_none()&&qwen14_instruct_q4(&self.model)&&
+            let grammar=if corrective.is_some()&&self.embedded.is_none()&&qwen14_instruct_q4(&self.model)&&
                 std::env::var("BLACKCHPOK_MIGRATION_POINT_GRAMMAR").as_deref()==Ok("1"){
                 Some(POINT_EDIT_GRAMMAR)
             }else{None};
@@ -716,16 +716,23 @@ fn response_room(window:u32,used:usize,requested:u32)->u32{
 /// request. Transport, identity, cancellation and truncated replies are never
 /// replayed here. Invalid text is not copied into the next prompt or saved.
 fn retry_point_edit(draft:&str,receipt:&crate::native_migration_compiler::Receipt,stop:&AtomicBool,
-    mut generate:impl FnMut(bool)->Result<Completion,Error>)->Result<Completion,Error>{
+    mut generate:impl FnMut(Option<crate::native_migration_point::Rejection>)->Result<Completion,Error>)->Result<Completion,Error>{
+    use crate::native_migration_point::{apply_checked,Rejection};
     checked(stop)?;
-    let mut first=generate(false)?;
+    let mut first=generate(None).map_err(|e|{println!("MIGRATION_REPAIR_REQUEST\tattempt=1\terror={e:?}");e})?;
     checked(stop)?;
-    if let Some(text)=crate::native_migration_point::apply(draft,receipt,&first.text){
-        first.text=text;return Ok(first);
-    }
-    let mut second=generate(true)?;
+    let reason=match apply_checked(draft,receipt,&first.text){
+        Ok(text)=>{first.text=text;return Ok(first);},
+        Err(reason)=>reason,
+    };
+    println!("MIGRATION_REPAIR_VALIDATION\tattempt=1\treason={reason:?}");
+    if reason==Rejection::Evidence{return Err(Error::InvalidConfig);}
+    let mut second=generate(Some(reason)).map_err(|e|{println!("MIGRATION_REPAIR_REQUEST\tattempt=2\terror={e:?}");e})?;
     checked(stop)?;
-    second.text=crate::native_migration_point::apply(draft,receipt,&second.text).ok_or(Error::InvalidResponse)?;
+    second.text=apply_checked(draft,receipt,&second.text).map_err(|reason|{
+        println!("MIGRATION_REPAIR_VALIDATION\tattempt=2\treason={reason:?}");
+        if reason==Rejection::Evidence{Error::InvalidConfig}else{Error::InvalidResponse}
+    })?;
     // The durable result counts both completed inference calls. The live
     // last-generation metrics still describe only the latest request.
     second.prompt_tokens=second.prompt_tokens.checked_add(first.prompt_tokens).ok_or(Error::InvalidResponse)?;
@@ -1030,33 +1037,33 @@ mod tests{
         let mut calls=vec![];
         let result=retry_point_edit(draft,&receipt,&stop,|corrective|{
             calls.push(corrective);
-            Ok(completion(if corrective{&valid}else{"not JSON"}))
+            Ok(completion(if corrective.is_some(){&valid}else{"not JSON"}))
         }).unwrap();
-        assert_eq!(calls,vec![false,true]);
+        assert_eq!(calls,vec![None,Some(crate::native_migration_point::Rejection::Json)]);
         assert_eq!(result.text,"fn f()->i32 { 1 }");
         assert_eq!((result.prompt_tokens,result.generated_tokens,result.output_budget),(60,20,200));
         calls.clear();
         assert!(retry_point_edit(draft,&receipt,&stop,|corrective|{
             calls.push(corrective);Ok(completion(&valid))
         }).is_ok());
-        assert_eq!(calls,vec![false]);
+        assert_eq!(calls,vec![None]);
         calls.clear();
         assert!(matches!(retry_point_edit(draft,&receipt,&stop,|corrective|{
             calls.push(corrective);Ok(completion("bad"))
         }),Err(Error::InvalidResponse)));
-        assert_eq!(calls,vec![false,true]);
+        assert_eq!(calls,vec![None,Some(crate::native_migration_point::Rejection::Json)]);
         for error in [Error::Unavailable,Error::WrongModel,Error::ContextFull,Error::Truncated,Error::InvalidResponse]{
             calls.clear();
             assert!(matches!(retry_point_edit(draft,&receipt,&stop,|corrective|{
                 calls.push(corrective);Err(error)
             }),Err(e) if e==error));
-            assert_eq!(calls,vec![false]);
+            assert_eq!(calls,vec![None]);
         }
         calls.clear();
         assert!(matches!(retry_point_edit(draft,&receipt,&stop,|corrective|{
             calls.push(corrective);stop.store(true,Ordering::Release);Ok(completion("bad"))
         }),Err(Error::Cancelled)));
-        assert_eq!(calls,vec![false]);
+        assert_eq!(calls,vec![None]);
     }
     #[test]
     fn optional_backend_metrics_fail_closed_without_breaking_completion() {
