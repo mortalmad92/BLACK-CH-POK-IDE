@@ -143,11 +143,41 @@ pub fn sha256(raw:&[u8])->String{
     }
     h.iter().map(|v|format!("{v:08x}")).collect()
 }
+/// Dependency diagnostics are a separate evidence class. A Cargo trial
+/// must never masquerade as a successful standalone metadata receipt.
+pub fn needs_dependency_trial(receipt:&Receipt)->bool{
+    receipt.state==State::Failed&&receipt.codes.iter().any(|c|matches!(c.as_str(),"E0432"|"E0433"|"E0463"|"E0583"))
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct DependencyReceipt{pub profile:String,pub evidence:Receipt}
+impl DependencyReceipt{
+    pub fn encode(&self)->String{
+        format!("BC-RUST-DEPENDENCY-1\n{}\n{}",self.profile,self.evidence.encode())
+    }
+    pub fn decode(raw:&[u8],source:&str,image:&str,profile:&str)->Result<Self,Error>{
+        if !hex(profile,64){return Err(Error::InvalidReceipt);}
+        let text=std::str::from_utf8(raw).map_err(|_|Error::InvalidReceipt)?;
+        let prefix=format!("BC-RUST-DEPENDENCY-1\n{profile}\n");
+        let body=text.strip_prefix(&prefix).ok_or(Error::InvalidReceipt)?;
+        let evidence=Receipt::decode(body.as_bytes(),source,image)?;
+        if evidence.state==State::Blocked{return Err(Error::InvalidReceipt);}
+        Ok(Self{profile:profile.into(),evidence})
+    }
+}
+fn dependency_receipt(raw:&[u8],source:&str,image:&str,profile:&str)->Result<DependencyReceipt,Error>{
+    let doc=decode_json(raw).map_err(|_|Error::InvalidReceipt)?;
+    if !hex(profile,64)||doc.field("profile").and_then(Json::text)!=Some(profile){return Err(Error::InvalidReceipt);}
+    let evidence=parse_receipt(&doc,source,image,"rust-cargo-check-v1")?;
+    Ok(DependencyReceipt{profile:profile.into(),evidence})
+}
 fn receipt(raw:&[u8],source:&str,image:&str)->Result<Receipt,Error>{
     let doc=decode_json(raw).map_err(|_|Error::InvalidReceipt)?;
+    parse_receipt(&doc,source,image,"rust-metadata-v1")
+}
+fn parse_receipt(doc:&Json,source:&str,image:&str,protocol:&str)->Result<Receipt,Error>{
     let field=|k|doc.field(k).and_then(Json::text);
     let digest=sha256(source.as_bytes());
-    if field("protocol")!=Some("rust-metadata-v1")||field("compiler")!=Some("1.85.1")
+    if field("protocol")!=Some(protocol)||field("compiler")!=Some("1.85.1")
         ||field("sha256")!=Some(digest.as_str()){return Err(Error::InvalidReceipt);}
     let state=match field("state"){Some("compiled")=>State::Compiled,Some("failed")=>State::Failed,Some("blocked")=>State::Blocked,_=>return Err(Error::InvalidReceipt)};
     let rows=doc.field("codes").and_then(Json::rows).ok_or(Error::InvalidReceipt)?;
@@ -277,6 +307,50 @@ impl Compiler{
     }
     pub fn check(&mut self,source:&str,stop:&impl Fn()->bool)->Result<Receipt,Error>{
         policy(source)?;
+        let body=format!(r#"{{"protocol":"rust-metadata-v1","source":{}}}"#,quote(source));
+        let original=receipt(&self.run_snapshot(&body,stop)?,source,&self.image)?;
+        if needs_dependency_trial(&original){
+            match self.check_dependency(source,&original,stop){
+                Ok(Some(trial))=>println!("MIGRATION_DEPENDENCY_CHECK\tstate={:?}\tsha256={}\tcodes={}",trial.evidence.state,trial.evidence.sha256,trial.evidence.codes.join(",")),
+                Ok(None)=>println!("MIGRATION_DEPENDENCY_CHECK\tstate=unavailable"),
+                Err(Error::Uncertain)=>return Err(Error::Uncertain),
+                Err(Error::Cancelled)=>return Err(Error::Cancelled),
+                Err(e)=>println!("MIGRATION_DEPENDENCY_CHECK\tstate=held\treason={e:?}"),
+            }
+        }
+        // Cargo success never upgrades a failed standalone META receipt.
+        Ok(original)
+    }
+    /// Reuse the existing Python harness protocol, immutable image, writer
+    /// lease, cancellation, resource limits and cleanup fence. No model
+    /// supplied Cargo manifest, dependency installation or network access.
+    pub fn check_dependency(&mut self,source:&str,meta:&Receipt,stop:&impl Fn()->bool)->Result<Option<DependencyReceipt>,Error>{
+        policy(source)?;
+        if Receipt::decode(meta.encode().as_bytes(),source,&self.image).is_err(){return Err(Error::InvalidReceipt);}
+        if !needs_dependency_trial(meta){return Ok(None);}
+        let profile=match std::env::var("BLACKCHPOK_GUARDIAN_CARGO_PROFILE"){
+            Ok(p) if hex(&p,64)=>p,
+            _=>return Ok(None),
+        };
+        if stop(){return Err(Error::Cancelled);}
+        if plain_file(&self.fence).map_err(|_|Error::Uncertain)?{return Err(Error::Uncertain);}
+        let root=self.fence.parent().ok_or(Error::Uncertain)?;
+        let key=sha256(format!("{}:{}:{}",self.image,profile,meta.sha256).as_bytes());
+        let path=root.join(format!("native-dependency-{key}.receipt"));
+        if let Some(raw)=crate::native_migration_drafts::read(&path,LIMIT).map_err(ioerr)?{
+            return DependencyReceipt::decode(&raw,source,&self.image,&profile).map(Some);
+        }
+        let body=format!(r#"{{"protocol":"rust-cargo-check-v1","source":{},"profile":"{}"}}"#,quote(source),profile);
+        let raw=self.run_snapshot(&body,stop)?;
+        let trial=dependency_receipt(&raw,source,&self.image,&profile)?;
+        if trial.evidence.state==State::Blocked{return Ok(Some(trial));}
+        let encoded=trial.encode();
+        DependencyReceipt::decode(encoded.as_bytes(),source,&self.image,&profile)?;
+        crate::native_migration_drafts::write_new(&path,encoded.as_bytes()).map_err(ioerr)?;
+        Ok(Some(trial))
+    }
+    fn run_snapshot(&mut self,body:&str,stop:&impl Fn()->bool)->Result<Vec<u8>,Error>{
+        if body.len()>128*1024{return Err(Error::Policy);}
         if plain_file(&self.fence).map_err(|_|Error::Uncertain)?{return Err(Error::Uncertain);}
         self.preflight(stop)?;
         if stop(){return Err(Error::Cancelled);}
@@ -295,12 +369,11 @@ impl Compiler{
             "--log-driver","none","--entrypoint","/opt/blackchpok/guardian_harness.py",&self.image];
         let id=self.control(&args,stop).map_err(|_|Error::Uncertain)?;
         if !std::str::from_utf8(&id).ok().is_some_and(|s|hex(s.trim(),64)){return Err(Error::Uncertain);}
-        let body=format!(r#"{{"protocol":"rust-metadata-v1","source":{}}}"#,quote(source));
         let result=command(self.cmd(&["start","--attach","--interactive",&name]),Some(body.as_bytes()),LIMIT,Duration::from_secs(60),stop)
             .and_then(|raw|{
                 let state=self.control(&["inspect","--format","{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}",&name],stop)?;
                 if std::str::from_utf8(&state).ok().map(str::trim)!=Some("exited 0 false"){return Err(Error::Transport);}
-                receipt(&raw,source,&self.image)
+                Ok(raw)
             });
         // Always use a non-cancelled cleanup attempt, even when inference
         // or the caller stops. Preserve the fence if absence is uncertain.
@@ -324,6 +397,26 @@ fn after_confirmed_cleanup<T>(result:Result<T,Error>)->Result<T,Error>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn dependency_trial_receipt_is_separate_and_exactly_bound(){
+        let source="use serde_json::Value; fn f(_:Value) {}";
+        let image=format!("sha256:{}","a".repeat(64));
+        let profile="b".repeat(64);
+        let digest=sha256(source.as_bytes());
+        let raw=format!(r#"{{"protocol":"rust-cargo-check-v1","sha256":"{digest}","profile":"{profile}","compiler":"1.85.1","state":"compiled","codes":[]}}"#);
+        assert!(receipt(raw.as_bytes(),source,&image).is_err());
+        let trial=dependency_receipt(raw.as_bytes(),source,&image,&profile).unwrap();
+        assert_eq!(trial.evidence.state,State::Compiled);
+        assert_eq!(DependencyReceipt::decode(trial.encode().as_bytes(),source,&image,&profile),Ok(trial.clone()));
+        assert!(Receipt::decode(trial.encode().as_bytes(),source,&image).is_err());
+        assert!(DependencyReceipt::decode(trial.encode().as_bytes(),"changed",&image,&profile).is_err());
+        assert!(DependencyReceipt::decode(trial.encode().as_bytes(),source,&image,&"c".repeat(64)).is_err());
+        assert!(dependency_receipt(raw.as_bytes(),source,&image,&"c".repeat(64)).is_err());
+        let mut meta=trial.evidence.clone();meta.state=State::Failed;meta.codes=vec!["E0432".into()];
+        assert!(needs_dependency_trial(&meta));
+        meta.codes=vec!["E0308".into()];assert!(!needs_dependency_trial(&meta));
+        meta.state=State::Compiled;assert!(!needs_dependency_trial(&meta));
+    }
     #[test]
     fn cleanup_classification_preserves_integrity_and_cancel_errors(){
         assert_eq!(after_confirmed_cleanup::<()>(Err(Error::Transport)),Err(Error::CandidateIncomplete));
