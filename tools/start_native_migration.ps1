@@ -51,6 +51,18 @@ function Default-ReviewedRoutes([string]$folder){
     if($latest){return (PlainFile $latest.FullName)}
     return ''
 }
+# SM-04: Python nightly DEFAULT_MODEL and owner-selected installed GGUF.
+# Explicit -ModelPath stays authoritative. Never infer a primary from an
+# unrelated filename or choose between duplicate exact primary files.
+# SelfTest below covers primary/reserve, ambiguity and unknown-only input.
+function Select-MigrationModel([IO.FileInfo[]]$models){
+    foreach($name in @('Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf','Qwen2.5-14B-Instruct-Q4_K_M.gguf')){
+        $matchesForName=@($models|Where-Object {$_.Name -ieq $name})
+        if($matchesForName.Count -gt 1){throw "Multiple installed copies of $name; select explicitly using -ModelPath"}
+        if($matchesForName.Count -eq 1){return (PlainFile $matchesForName[0].FullName)}
+    }
+    throw 'Selected Coder primary and Instruct reserve not found; use -ModelPath for an explicitly chosen existing GGUF'
+}
 function Select-Backend([string]$choice,[string]$driverReport,[bool]$nvidiaPresent){
     if($choice -eq 'Cpu'){return 'cpu'}
     if($driverReport -match '^CUDA_DRIVER_OK version=(\d+) devices=([1-9]\d*)\s*$'){
@@ -107,6 +119,23 @@ if($SelfTest){
         $stage=Guard-Directory (Join-Path $temp 'stage')
         $legacy=Guard-Directory (Join-Path $temp 'legacy')
         $prior=Guard-Directory (Join-Path $temp 'native-b12129-test\include')
+        $primary=Join-Path $stage 'Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf'
+        $reserveModel=Join-Path $stage 'Qwen2.5-14B-Instruct-Q4_K_M.gguf'
+        $unknownModel=Join-Path $stage 'qwen-other-14b-q4_k_m.gguf'
+        foreach($file in @($primary,$reserveModel,$unknownModel)){[IO.File]::WriteAllText($file,'synthetic only')}
+        if((Select-MigrationModel @(Get-Item -LiteralPath $reserveModel,$primary,$unknownModel)) -cne (PlainFile $primary)){throw 'Selected Coder model was not preferred'}
+        if((Select-MigrationModel @(Get-Item -LiteralPath $unknownModel,$reserveModel)) -cne (PlainFile $reserveModel)){throw 'Selected reserve regression'}
+        $duplicate=Join-Path $legacy 'Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf'
+        [IO.File]::WriteAllText($duplicate,'synthetic only')
+        $rejected=$false
+        try{$null=Select-MigrationModel @(Get-Item -LiteralPath $primary,$duplicate,$reserveModel)}catch{$rejected=$true}
+        if(!$rejected){throw 'Ambiguous selected model accepted'}
+        $rejected=$false
+        try{$null=Select-MigrationModel @(Get-Item -LiteralPath $unknownModel)}catch{$rejected=$true}
+        if(!$rejected){throw 'Unrelated model silently selected'}
+        $rejected=$false
+        try{$null=Select-MigrationModel @()}catch{$rejected=$true}
+        if(!$rejected){throw 'Missing models accepted'}
         $inputHeader=Join-Path $prior 'test.h'
         $outHeader=Join-Path $stage 'test.h'
         [IO.File]::WriteAllText($inputHeader,'known')
@@ -171,10 +200,7 @@ if(!$ModelPath){
     $models=@($roots|ForEach-Object {Join-Path $_ 'models'}|Where-Object {Test-Path -LiteralPath $_ -PathType Container}|ForEach-Object {
         Get-ChildItem -LiteralPath $_ -File -Filter '*.gguf' -ErrorAction Stop
     }|Where-Object {$_.Name -match '(?i)qwen.*14b.*q4_k_m' -and $_.Name -notmatch '(?i)mmproj|embed'}|Sort-Object FullName -Unique)
-    $instruct=@($models|Where-Object {$_.Name -notmatch '(?i)coder'})
-    if($instruct.Count -eq 1){$ModelPath=$instruct[0].FullName}
-    elseif($models.Count -eq 1){$ModelPath=$models[0].FullName}
-    else{throw 'Select one existing model using -ModelPath (absolute GGUF path)'}
+    $ModelPath=Select-MigrationModel $models
 }
 $ModelPath=PlainFile $ModelPath
 if([IO.Path]::GetExtension($ModelPath) -ine '.gguf'){throw 'GGUF model required'}
