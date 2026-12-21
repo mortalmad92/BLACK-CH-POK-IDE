@@ -12,6 +12,15 @@
 
 For model workers, the coordinator must carry these invariants in existing instructions and verify the actual result independently. A worker's declaration of diligence is not evidence of completion.
 
+## Mandatory additive development and preservation — owner decision 2026-12-21
+
+**Grow and improve the existing code and capabilities; do not delete working functionality.** This is binding for all AI contributors, developers, local and remote agents, Supervisor workers and tool authors, across the entire project. Preserve previous Rust, Codex/Astra and other reviewed contributions, the complete Python reference, existing user-visible behavior, tests, recovery, permissions and safeguards.
+
+- Prefer extending the canonical existing implementation, adding missing branches and capabilities, and integrating verified reusable components. Do not replace a mature module with a smaller incomplete rewrite, remove features to make tests pass, or discard working code simply because it is difficult to migrate or understand.
+- Compare every proposed deletion or replacement with the pinned reference, existing callers, contracts and tests. Localized removal of demonstrably defective or redundant code is permitted only when necessary, explicitly justified in the change evidence, and independently verified to preserve all required behavior and security. Do not retain conflicting definitions merely to increase line count. Destructive removal of working capabilities, intentional behavioral reduction or retirement of the Python reference requires explicit owner authorization and applicable acceptance gates.
+- Preserve original drafts and verified evidence, use exact targeted edits, and retain compatible recovery/rollback. Review removals in the diff before integration. Never delete tests, branches, validation, permissions, platform support or UI behavior as a shortcut to compilation or a passing result.
+- Progress means more verified functionality, reliability and useful shared capabilities, not more source lines, duplicate modules, unnecessary complexity or unbounded generation. Keep the common Ports & Adapters architecture and the reference-first migration rule.
+
 ## Mandatory before writing Rust · all AI contributors and Supervisor workers
 
 Apply this five-step method to every Rust task, including local agents, delegated work, repairs, Gemini and free API subagents. The coordinator owns the complete comparison and verification.
