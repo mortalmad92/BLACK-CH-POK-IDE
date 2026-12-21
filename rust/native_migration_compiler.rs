@@ -40,6 +40,38 @@ fn suggestion_json(groups:&[Vec<Suggestion>])->String{
     }).collect::<Vec<_>>().join(",");
     format!("[{groups}]")
 }
+/// Adapt a compiler insertion to a nonempty exact Point Edit span by
+/// preserving an adjacent complete character (or CRLF). Never relax the
+/// public editor's range rules or split an encoded character/terminator.
+/// Keep complete suggestion groups atomic; conflicting adapted spans fail.
+pub(crate) fn suggestion_candidate(source:&str,group:&[Suggestion])->Option<String>{
+    if group.is_empty()||group.len()>8||source.len()>LIMIT{return None;}
+    let mut changes=Vec::new();
+    for e in group{
+        let old=source.get(e.start..e.end)?;
+        if e.replacement.len()>256||e.replacement.contains(['\r','\0'])||old==e.replacement{return None;}
+        let mut start=e.start;let mut end=e.end;
+        let mut replacement=e.replacement.as_bytes().to_vec();
+        if start==end{
+            if start>0&&source.as_bytes().get(start-1..start+1)==Some(b"\r\n"){return None;}
+            if start<source.len(){
+                end=start+if source[start..].starts_with("\r\n"){2}else{source[start..].chars().next()?.len_utf8()};
+                replacement.extend_from_slice(source.get(start..end)?.as_bytes());
+            }else{
+                start=if source.ends_with("\r\n"){end.checked_sub(2)?}else{source.char_indices().next_back()?.0};
+                let mut prefix=source.get(start..end)?.as_bytes().to_vec();
+                prefix.extend_from_slice(&replacement);replacement=prefix;
+            }
+        }
+        changes.push(crate::Change{start,end,replacement});
+    }
+    changes.sort_by_key(|e|(e.start,e.end));
+    let edited=crate::apply_changes(source.as_bytes(),&changes).ok()?;
+    if edited.len()>LIMIT||edited==source.as_bytes(){return None;}
+    let edited=String::from_utf8(edited).ok()?;
+    if edited.trim().is_empty(){return None;}
+    Some(edited)
+}
 fn parse_suggestions(value:&Json,source:&str)->Option<Vec<Vec<Suggestion>>>{
     let rows=value.rows()?;
     if rows.len()>4{return None;}
@@ -62,9 +94,7 @@ fn parse_suggestions(value:&Json,source:&str)->Option<Vec<Vec<Suggestion>>>{
         // insertions. Reuse Point Edit for UTF-8 and CRLF boundary checks.
         if group.windows(2).any(|w|w[0].start==w[1].start||w[0].end>w[1].start){return None;}
         if group.iter().map(|e|e.end-e.start).sum::<usize>()>=source.len(){return None;}
-        let changes=group.iter().map(|e|crate::Change{start:e.start,end:e.end,replacement:e.replacement.as_bytes().to_vec()}).collect::<Vec<_>>();
-        let edited=crate::apply_changes(source.as_bytes(),&changes).ok()?;
-        if edited.len()>LIMIT||edited==source.as_bytes()||std::str::from_utf8(&edited).ok()?.trim().is_empty(){return None;}
+        suggestion_candidate(source,&group)?;
         if !result.insert(group){return None;}
     }
     let out=result.into_iter().collect::<Vec<_>>();
@@ -507,6 +537,22 @@ mod tests{
         let old=receipt(raw("failed","[]").as_bytes(),source,&image).unwrap();
         assert!(old.encode().starts_with("BC-RUST-METADATA-1\n"));
         assert_eq!(Receipt::decode(old.encode().as_bytes(),source,&image),Ok(old));
+    }
+    #[test]
+    fn compiler_insertions_preserve_utf8_and_crlf_without_relaxing_point_edit(){
+        let code="fn f(){ let x=0; x=1; }";
+        let at=code.find("x=0").unwrap();
+        let e=Suggestion{start:at,end:at,replacement:"mut ".into()};
+        assert_eq!(suggestion_candidate(code,&[e.clone()]).as_deref(),Some("fn f(){ let mut x=0; x=1; }"));
+        let raw=format!(r#"[[{{"start":{at},"end":{at},"replacement":"mut "}}]]"#);
+        assert_eq!(parse_suggestions(&decode_json(raw.as_bytes()).unwrap(),code),Some(vec![vec![e]]));
+        let code="ї\r\n";
+        let insert=|at|Suggestion{start:at,end:at,replacement:"x".into()};
+        assert_eq!(suggestion_candidate(code,&[insert(0)]).as_deref(),Some("xї\r\n"));
+        assert!(suggestion_candidate(code,&[insert(1)]).is_none());
+        assert!(suggestion_candidate(code,&[insert(3)]).is_none());
+        assert_eq!(suggestion_candidate(code,&[insert(2)]).as_deref(),Some("їx\r\n"));
+        assert_eq!(suggestion_candidate(code,&[insert(4)]).as_deref(),Some("ї\r\nx"));
     }
     #[test]
     fn machine_suggestion_rehearsal_validates_exact_bytes_and_keeps_old_receipts(){
