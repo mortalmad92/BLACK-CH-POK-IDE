@@ -54,7 +54,7 @@ pub const BLOB:&str="785fac896e594b8afc407e42767bb2e4bbd6fe98";
 pub const CASES:usize=3*2*8*16;
 const HINT:&str="For this exact context policy reference also expose pub const fn migration_retention(mode: u32, intent: u32, steps: i32, flags: u32) -> u32 using your actual implementation. Mode 0 auto, 1 fresh, 2 full; intent 0 non-work, 2 work; flags bits 0 continuation, 1 unfinished, 2 files, 3 semantic_known. Results 1 shallow, 2 medium, 3 deep. Preserve the source behavior and do not create a separate dummy test implementation.";
 pub fn hint(source:&str)->&'static str{
-    match crate::native_public_migration::git_blob(source.as_bytes()).as_str(){BLOB=>HINT,BUDGET_BLOB=>BUDGET_HINT,GEOMETRY_BLOB=>GEOMETRY_HINT,_=>""}
+    match crate::native_public_migration::git_blob(source.as_bytes()).as_str(){BLOB=>HINT,BUDGET_BLOB=>BUDGET_HINT,GEOMETRY_BLOB=>GEOMETRY_HINT,DPI_BLOB=>DPI_HINT,POWER_BLOB=>POWER_HINT,_=>""}
 }
 /// A fragment hash cannot identify its parent. Select the reviewed
 /// interface once from the full source, then only on its definition part.
@@ -63,9 +63,11 @@ pub(crate) fn part_hint(parent_hint:&'static str,part:&str)->&'static str{
         HINT=>"def retention(",
         BUDGET_HINT=>"def bounded_output_tokens(",
         GEOMETRY_HINT=>"def pane_widths(",
+        DPI_HINT=>"def scale_for(",
+        POWER_HINT=>"def should_unload(",
         _=>return "",
     };
-    if part.lines().any(|line|line.starts_with(prefix)){parent_hint}else{""}
+    if part.lines().any(|line|if parent_hint==POWER_HINT{line.trim_start().starts_with(prefix)}else{line.starts_with(prefix)}){parent_hint}else{""}
 }
 const GEOMETRY_PATH:&str="blackchpok_ide/workspace_geometry.py";
 const GEOMETRY_BLOB:&str="9c7fdb02079c1fcfbb0842e2a215a55223648488";
@@ -160,11 +162,57 @@ const _: () = {
     }
 };
 "#;
+// SM-16: extend the existing exact-source const screen lane. These
+// controller-owned reference cases cover a pure numeric DPI contract and
+// the actual idle-unload predicate, not Windows API or full module parity.
+// Unsupported source versions still receive no behavioral credit.
+const DPI_PATH:&str="blackchpok_ide/hidpi.py";
+const DPI_BLOB:&str="9e3b59c5a8a8b4289670f1d1681607c9503a02e8";
+const DPI_HINT:&str="Expose pub const fn migration_dpi_scale(dpi:f64)->f64 through the actual scale_for numeric implementation, including nonfinite values and nonpositive DPI. Preserve other source behavior and validation. No separate dummy test implementation.";
+const DPI_CHECK:&str=r#"
+const _: () = {
+    let inputs=[f64::NAN,f64::INFINITY,f64::NEG_INFINITY,-96.0,-0.0,0.0,0.5,48.0,72.0,96.0,120.0,144.0,192.0,288.0,384.0];
+    let expected=[1.0,1.0,1.0,1.0,1.0,1.0,0.5/96.0,0.5,0.75,1.0,1.25,1.5,2.0,3.0,4.0];
+    let mut i=0;
+    while i<inputs.len(){
+        let _:u8=[0u8;1][(migration_dpi_scale(inputs[i])!=expected[i]) as usize];
+        i+=1;
+    }
+};
+"#;
+const POWER_PATH:&str="blackchpok_ide/power.py";
+const POWER_BLOB:&str="71da27742c321a262db9af48db439d0ef2307dcd";
+const POWER_HINT:&str="Expose pub const fn migration_should_unload(enabled:bool,loaded:bool,autonomous:bool,busy:bool,unload_while_busy:bool,idle_seconds:i64,threshold:i64)->bool through the actual IdleTracker.should_unload decision with nonnegative measured integer idle seconds and normalized thresholds. Preserve all other source behavior. No separate dummy shim.";
+const POWER_CHECK:&str=r#"
+const _: () = {
+    let thresholds=[60i64,300,1800];
+    let idle=[0i64,59,60,61,299,300,301,1799,1800,1801,i64::MAX];
+    let mut flags=0u32;
+    while flags<32{
+        let enabled=flags&1!=0;
+        let loaded=flags&2!=0;
+        let autonomous=flags&4!=0;
+        let busy=flags&8!=0;
+        let allowed=flags&16!=0;
+        let mut i=0;
+        while i<thresholds.len(){
+            let mut j=0;
+            while j<idle.len(){
+                let expected=enabled&&loaded&&!autonomous&&(!busy||allowed)&&idle[j]>=thresholds[i];
+                let _:u8=[0u8;1][(migration_should_unload(enabled,loaded,autonomous,busy,allowed,idle[j],thresholds[i])!=expected) as usize];
+                j+=1;
+            }
+            i+=1;
+        }
+        flags+=1;
+    }
+};
+"#;
 fn oracle(path:&str,blob:&str)->Option<&'static str>{
-    match (path,blob){(PATH,BLOB)=>Some(CHECK),(BUDGET_PATH,BUDGET_BLOB)=>Some(BUDGET_CHECK),(GEOMETRY_PATH,GEOMETRY_BLOB)=>Some(GEOMETRY_CHECK),_=>None}
+    match (path,blob){(PATH,BLOB)=>Some(CHECK),(BUDGET_PATH,BUDGET_BLOB)=>Some(BUDGET_CHECK),(GEOMETRY_PATH,GEOMETRY_BLOB)=>Some(GEOMETRY_CHECK),(DPI_PATH,DPI_BLOB)=>Some(DPI_CHECK),(POWER_PATH,POWER_BLOB)=>Some(POWER_CHECK),_=>None}
 }
 pub fn cases(path:&str,blob:&str)->Option<usize>{
-    match (path,blob){(PATH,BLOB)=>Some(CASES),(BUDGET_PATH,BUDGET_BLOB)=>Some(BUDGET_CASES),(GEOMETRY_PATH,GEOMETRY_BLOB)=>Some(60),_=>None}
+    match (path,blob){(PATH,BLOB)=>Some(CASES),(BUDGET_PATH,BUDGET_BLOB)=>Some(BUDGET_CASES),(GEOMETRY_PATH,GEOMETRY_BLOB)=>Some(60),(DPI_PATH,DPI_BLOB)=>Some(15),(POWER_PATH,POWER_BLOB)=>Some(32*3*11),_=>None}
 }
 pub fn probe_source(path:&str,blob:&str,code:&str)->Option<String>{
     let check=oracle(path,blob)?;
@@ -368,7 +416,7 @@ pub(crate) fn screen_as_state(screen:Screen)->State{
     match screen{Screen::Passed|Screen::Unsupported=>State::Compiled,Screen::Failed=>State::Failed,Screen::Pending=>State::Blocked}
 }
 pub(crate) fn oracle_start(draft:&str)->Option<usize>{
-    [CHECK,BUDGET_CHECK,GEOMETRY_CHECK].into_iter().find_map(|check|draft.strip_suffix(check).map(str::len))
+    [CHECK,BUDGET_CHECK,GEOMETRY_CHECK,DPI_CHECK,POWER_CHECK].into_iter().find_map(|check|draft.strip_suffix(check).map(str::len))
 }
 pub(crate) fn oracle_is_appended(draft:&str)->bool{oracle_start(draft).is_some()}
 
@@ -499,6 +547,30 @@ mod tests{
     }
 
 
+    #[test]
+    fn dpi_and_power_reference_screens_reject_wrong_but_compilable_candidates(){
+        let dpi=include_str!("../blackchpok_ide/hidpi.py").replace("\r\n","\n");
+        let power=include_str!("../blackchpok_ide/power.py").replace("\r\n","\n");
+        assert_eq!(crate::native_public_migration::git_blob(dpi.as_bytes()),DPI_BLOB);
+        assert_eq!(crate::native_public_migration::git_blob(power.as_bytes()),POWER_BLOB);
+        assert_eq!(cases(DPI_PATH,DPI_BLOB),Some(15));
+        assert_eq!(cases(POWER_PATH,POWER_BLOB),Some(1056));
+        assert_eq!(hint(&dpi),DPI_HINT);assert_eq!(hint(&power),POWER_HINT);
+        assert_eq!(part_hint(POWER_HINT,"    def should_unload(self):\n        pass\n"),POWER_HINT);
+        assert!(part_hint(POWER_HINT,"    def touch(self):\n        pass\n").is_empty());
+        let good="pub const fn migration_dpi_scale(dpi:f64)->f64{if dpi>0.0&&dpi<=f64::MAX{dpi/96.0}else{1.0}}";
+        let bad="pub const fn migration_dpi_scale(_:f64)->f64{1.0}";
+        check_examples(DPI_PATH,DPI_BLOB,good,bad);
+        assert!(corrected_code(DPI_PATH,DPI_BLOB,bad,&format!("{good}{DPI_CHECK}")).is_some());
+        assert!(corrected_code(DPI_PATH,DPI_BLOB,bad,&format!("{good}{POWER_CHECK}")).is_none());
+        assert!(probe_source(DPI_PATH,POWER_BLOB,good).is_none());
+        assert!(hint(&(dpi+"# changed")).is_empty());
+        let good="pub const fn migration_should_unload(e:bool,l:bool,a:bool,b:bool,u:bool,i:i64,t:i64)->bool{e&&l&&!a&&(!b||u)&&i>=t}";
+        let bad=good.replace("&&!a","");
+        check_examples(POWER_PATH,POWER_BLOB,good,&bad);
+        assert!(probe_source(POWER_PATH,"changed",good).is_none());
+        assert!(hint(&(power+"# changed")).is_empty());
+    }
     #[test]
     fn workspace_geometry_reference_is_screened(){
         let path="blackchpok_ide/workspace_geometry.py";
