@@ -42,6 +42,9 @@ pub enum AuditError { InvalidManifest, DuplicateHost, Worker }
 pub trait Transport:Sync {
     fn catalog(&self,endpoint:&Endpoint)->Result<Vec<u8>,Failure>;
     fn probe(&self,endpoint:&Endpoint,payload:&str)->Result<Vec<u8>,Failure>;
+    // Only a trusted configured-provider adapter can establish this grant.
+    // A manifest entry, model response, or generic Curl never grants it.
+    fn configured_public_route(&self,_:&Endpoint)->bool{false}
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub enum Event {
@@ -135,6 +138,142 @@ impl FreeAccess{
     }}
 }
 pub const KILO_FREE_BASE:&str="https://ai-gateway.kilo.ai/api/v1";
+pub const GEMINI_BASE:&str="https://generativelanguage.googleapis.com/v1beta";
+// Exact Python cloud_agents.py reviewed allowlist. Live catalog intersection
+// remains mandatory; neither an ID nor a successful request proves billing.
+pub const GEMINI_FREE_TEXT_MODELS:[&str;2]=["gemini-3.8-flash","gemini-3.5-flash-lite"];
+
+/// Existing Python config.py/cloud_agents.py contract. Read only the encrypted
+/// configured key and its owner Free Tier attestation, not arbitrary secrets.
+/// No Debug implementation or plaintext fallback.
+#[derive(PartialEq,Eq)]
+pub struct GeminiConfig{cipher:Vec<u8>,attestation:String}
+impl GeminiConfig{
+    pub fn load(path:&std::path::Path)->Result<Self,Failure>{
+        use std::io::Read;
+        if !path.is_absolute()||!crate::native_queue::plain_file(path).unwrap_or(false){return Err(Failure::Authorization);}
+        let mut raw=Vec::new();
+        std::fs::File::open(path).and_then(|f|f.take(4*1024*1024+1).read_to_end(&mut raw)).map_err(|_|Failure::Authorization)?;
+        Self::parse(&raw)
+    }
+    pub fn parse(raw:&[u8])->Result<Self,Failure>{
+        use crate::native_migration::{decode_json,Json};
+        let j=decode_json(raw).map_err(|_|Failure::Authorization)?;
+        let cloud=j.field("cloud").ok_or(Failure::Authorization)?;
+        if cloud.field("provider").and_then(Json::text)!=Some("gemini"){return Err(Failure::Authorization);}
+        let enc=cloud.field("api_key_enc").and_then(Json::text).and_then(|s|s.strip_prefix("dpapi:v1:")).ok_or(Failure::Authorization)?;
+        let attestation=cloud.field("gemini_free_key").and_then(Json::text).filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))).ok_or(Failure::Authorization)?;
+        Ok(Self{cipher:strict_base64(enc).ok_or(Failure::Authorization)?,attestation:attestation.into()})
+    }
+    pub fn ciphertext(&self)->&[u8]{&self.cipher}
+    pub fn confirms(&self,key:&str)->bool{
+        if key.is_empty()||key.len()>256||!key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){return false;}
+        let mut input=b"gemini-free-migration:".to_vec();input.extend_from_slice(key.as_bytes());
+        let matched=crate::native_migration_compiler::sha256(&input)==self.attestation;
+        input.fill(0);matched
+    }
+}
+fn strict_base64(s:&str)->Option<Vec<u8>>{
+    if s.is_empty()||s.len()>1024*1024||s.len()%4!=0{return None;}
+    let val=|b:u8|match b{b'A'..=b'Z'=>Some(b-b'A'),b'a'..=b'z'=>Some(b-b'a'+26),b'0'..=b'9'=>Some(b-b'0'+52),b'+'=>Some(62),b'/'=>Some(63),_=>None};
+    let mut out=Vec::with_capacity(s.len()/4*3);
+    for (i,p) in s.as_bytes().chunks_exact(4).enumerate(){
+        let last=i+1==s.len()/4;let a=val(p[0])?;let b=val(p[1])?;
+        out.push((a<<2)|(b>>4));
+        if p[2]==b'='{if !last||p[3]!=b'='||b&15!=0{return None;}continue;}
+        let c=val(p[2])?;out.push((b<<4)|(c>>2));
+        if p[3]==b'='{if !last||c&3!=0{return None;}continue;}
+        out.push((c<<6)|val(p[3])?);
+    }
+    Some(out)
+}
+/// Python web_ai.py gemini_free_catalog: exact generateContent capabilities,
+/// limited pagination, never infer billing. Return escaped continuation only.
+pub fn gemini_catalog_page(raw:&[u8])->Result<(Vec<String>,Option<String>),Failure>{
+    use crate::native_migration::{decode_json,Json};
+    let j=decode_json(raw).map_err(|_|Failure::Rejected)?;
+    let rows=j.field("models").and_then(Json::rows).ok_or(Failure::Rejected)?;
+    let mut found=BTreeSet::new();
+    for row in rows{
+        if let Some(model)=row.field("name").and_then(Json::text).and_then(|s|s.strip_prefix("models/")){
+            if GEMINI_FREE_TEXT_MODELS.contains(&model)&&row.field("supportedGenerationMethods").and_then(Json::rows).is_some_and(|v|v.iter().any(|m|m.text()==Some("generateContent"))){found.insert(model.to_owned());}
+        }
+    }
+    let token=match j.field("nextPageToken"){
+        None|Some(Json::Null)=>None,
+        Some(Json::String(s)) if s.is_empty()=>None,
+        Some(Json::String(s))=>{
+            use std::fmt::Write;
+            let mut escaped=String::new();
+            for b in s.bytes(){
+                if b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'){escaped.push(b as char);}
+                else{let _=write!(escaped,"%{b:02X}");}
+                if escaped.len()>512{return Err(Failure::Rejected);}
+            }
+            Some(escaped)
+        },
+        _=>return Err(Failure::Rejected),
+    };
+    Ok((found.into_iter().collect(),token))
+}
+pub fn gemini_catalog_wire(models:&BTreeSet<String>)->Vec<u8>{
+    use crate::native_local_model::quote;
+    let rows=models.iter().filter(|m|GEMINI_FREE_TEXT_MODELS.contains(&m.as_str()))
+        .map(|m|format!(r#"{{"id":{}}}"#,quote(m))).collect::<Vec<_>>().join(",");
+    format!(r#"{{"data":[{rows}]}}"#).into_bytes()
+}
+/// Reuse the existing public migration prompt, model identity and output
+/// budget; translate only the transport envelope, never add private context.
+pub fn gemini_payload(body:&str)->Result<(String,String),Failure>{
+    use crate::{native_migration::{decode_json,Json},native_local_model::quote};
+    let j=decode_json(body.as_bytes()).map_err(|_|Failure::Rejected)?;
+    let Json::Object(fields)=&j else{return Err(Failure::Rejected);};
+    if fields.len()!=4||j.field("stream")!=Some(&Json::Bool(false)){return Err(Failure::Rejected);}
+    let model=j.field("model").and_then(Json::text).filter(|m|GEMINI_FREE_TEXT_MODELS.contains(m)).ok_or(Failure::Rejected)?;
+    let rows=j.field("messages").and_then(Json::rows).ok_or(Failure::Rejected)?;
+    let tokens=match j.field("max_tokens"){Some(Json::Number(n))=>n.parse::<u32>().ok().filter(|v|(1..=4096).contains(v)).ok_or(Failure::Rejected)?,_=>return Err(Failure::Rejected)};
+    let mut system=None;let mut user=None;
+    for row in rows{
+        let Json::Object(fields)=row else{return Err(Failure::Rejected);};
+        if fields.len()!=2{return Err(Failure::Rejected);}
+        let content=row.field("content").and_then(Json::text).ok_or(Failure::Rejected)?;
+        match row.field("role").and_then(Json::text){
+            Some("system") if system.is_none()&&user.is_none()=>system=Some(content),
+            Some("user") if user.is_none()=>user=Some(content),
+            _=>return Err(Failure::Rejected),
+        }
+    }
+    let system=system.map(|s|format!(r#""systemInstruction":{{"parts":[{{"text":{}}}]}},"#,quote(s))).unwrap_or_default();
+    Ok((model.into(),format!(r#"{{{system}"contents":[{{"role":"user","parts":[{{"text":{}}}]}}],"generationConfig":{{"maxOutputTokens":{tokens},"temperature":0}}}}"#,quote(user.ok_or(Failure::Rejected)?))))
+}
+/// Normalize only a complete text response for the existing Guardian and
+/// immutable draft validator. Never promote tools or provider thoughts.
+pub fn gemini_reply(raw:&[u8],model:&str)->Result<Vec<u8>,Failure>{
+    use crate::{native_migration::{decode_json,Json},native_local_model::quote};
+    if !GEMINI_FREE_TEXT_MODELS.contains(&model){return Err(Failure::Rejected);}
+    let j=decode_json(raw).map_err(|_|Failure::Rejected)?;
+    if let Some(version)=j.field("modelVersion"){
+        if version.text()!=Some(model){return Err(Failure::Rejected);}
+    }
+    let rows=j.field("candidates").and_then(Json::rows).filter(|r|r.len()==1).ok_or(Failure::Rejected)?;
+    if rows[0].field("finishReason").and_then(Json::text)!=Some("STOP"){return Err(Failure::Rejected);}
+    let parts=rows[0].field("content").and_then(|v|v.field("parts")).and_then(Json::rows).ok_or(Failure::Rejected)?;
+    let mut text=String::new();
+    for p in parts{
+        if ["functionCall","functionResponse","executableCode","codeExecutionResult","inlineData","fileData"].iter().any(|k|p.field(k).is_some()){return Err(Failure::Rejected);}
+        if p.field("thought")==Some(&Json::Bool(true)){continue;}
+        text.push_str(p.field("text").and_then(Json::text).ok_or(Failure::Rejected)?);
+        if text.len()>12000{return Err(Failure::Rejected);}
+    }
+    if text.trim().is_empty(){return Err(Failure::Rejected);}
+    let usage=j.field("usageMetadata");
+    let count=|k:&str|match usage?.field(k)?{Json::Number(n)=>n.parse::<u64>().ok(),_=>None};
+    let usage=match (count("promptTokenCount"),count("candidatesTokenCount")){
+        (Some(p),Some(o))=>format!(r#","usage":{{"prompt_tokens":{p},"completion_tokens":{o}}}"#),_=>String::new()
+    };
+    Ok(format!(r#"{{"model":{},"choices":[{{"finish_reason":"stop","message":{{"content":{}}}}}]{usage}}}"#,quote(model),quote(&text)).into_bytes())
+}
+
 pub fn free_access(e:&Endpoint)->FreeAccess{
     match e.host(){
         "api-inference.modelscope.cn"|"api.groq.com"|"api.sambanova.ai"|"integrate.api.nvidia.com"|"openrouter.ai"|"api.llm7.io"=>FreeAccess::KeyRequired,
@@ -379,7 +518,7 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
     // must not consume the provider quota forever. Admission is still fresh.
     let interleave=public&&kind==ProbeKind::Health&&cycle.is_some();
     // Only documented anonymous free routes with explicit public-work permission.
-    let work_first=interleave&&route_policy(route).is_some()&&work.work_first(&route.endpoint);
+    let work_first=interleave&&(route_policy(route).is_some()||transport.configured_public_route(&route.endpoint))&&work.work_first(&route.endpoint);
     if interleave&&!pending.is_empty(){
         pending.rotate_left((cycle.unwrap_or_default()%pending.len() as u64) as usize);
     }
@@ -603,6 +742,31 @@ mod tests{
             let model=body.split('"').nth(3).unwrap();
             Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":"CHPOK_OK"}}}}]}}"#).into_bytes())
         }
+    }
+    #[test]
+    fn gemini_reference_config_catalog_and_wire(){
+        use crate::native_migration::{decode_json,verify_synthetic_reply,synthetic_probe_payload};
+        let key="fixture_key";
+        let hash=crate::native_migration_compiler::sha256(format!("gemini-free-migration:{key}").as_bytes());
+        let raw=format!(r#"{{"cloud":{{"provider":"gemini","api_key_enc":"dpapi:v1:YQ==","gemini_free_key":"{hash}"}}}}"#);
+        let c=GeminiConfig::parse(raw.as_bytes()).unwrap();
+        assert_eq!(c.ciphertext(),b"a");assert!(c.confirms(key));assert!(!c.confirms("other"));
+        assert!(GeminiConfig::parse(raw.replace("dpapi:v1:YQ==","plaintext").as_bytes()).is_err());
+        assert!(GeminiConfig::parse(raw.replace("YQ==","YR==").as_bytes()).is_err());
+        assert!(GeminiConfig::parse(raw.replace("gemini\"","other\"").as_bytes()).is_err());
+        let (models,next)=gemini_catalog_page(br#"{"models":[{"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent"]},{"name":"models/paid","supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-3.5-flash-lite","supportedGenerationMethods":["embedContent"]}],"nextPageToken":"a&b"}"#).unwrap();
+        assert_eq!(models,["gemini-3.8-flash"]);assert_eq!(next.as_deref(),Some("a%26b"));
+        let model=models[0].as_str();
+        let (id,body)=gemini_payload(&synthetic_probe_payload(model).unwrap()).unwrap();
+        assert_eq!(id,model);assert!(decode_json(body.as_bytes()).is_ok());
+        let payload=gemini_payload(r#"{"model":"gemini-3.8-flash","messages":[{"role":"system","content":"rule"},{"role":"user","content":"source"}],"max_tokens":4096,"stream":false}"#).unwrap().1;
+        assert!(decode_json(payload.as_bytes()).is_ok());
+        let reply=br#"{"modelVersion":"gemini-3.8-flash","candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"ignore"},{"text":"CHPOK_OK"}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2}}"#;
+        let normalized=gemini_reply(reply,model).unwrap();
+        assert!(verify_synthetic_reply(&normalized,model).is_ok());assert_eq!(measured_usage(&normalized,model),Some((5,2)));
+        for bad in [br#"{"candidates":[{"finishReason":"MAX_TOKENS"}]}"#.as_slice(),br#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"functionCall":{},"text":"CHPOK_OK"}]}}]}"#.as_slice(),br#"{"modelVersion":"paid","candidates":[]}"#.as_slice()]{assert!(gemini_reply(bad,model).is_err());}
+        assert!(free_rule(&Endpoint::parse(GEMINI_BASE).unwrap()).is_none());
+        assert!(Endpoint::parse("https://other.example/v1beta").is_err());
     }
     #[test]
     fn strict_free_manifest_excludes_key_paid_unknown_and_clamps_quota(){

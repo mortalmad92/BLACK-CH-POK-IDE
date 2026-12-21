@@ -269,7 +269,8 @@ impl Endpoint {
         }
         let path=format!("/{}",tail.trim_end_matches('/'));
         let base=path.strip_suffix("/chat/completions").or_else(||path.strip_suffix("/models")).unwrap_or(&path);
-        if !matches!(base,"/v1"|"/api/v1"|"/openai/v1"|"/compatible-mode/v1"|"/api/openai/v1"){
+        if !matches!(base,"/v1"|"/api/v1"|"/openai/v1"|"/compatible-mode/v1"|"/api/openai/v1")
+            && !(host=="generativelanguage.googleapis.com"&&base=="/v1beta"){
             return Err(Error::InvalidRoute);
         }
         Ok(Self{host,base:base.into()})

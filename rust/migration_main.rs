@@ -33,6 +33,10 @@ fn request(curl:&Path,endpoint:&Endpoint,payload:Option<&str>)->Result<Vec<u8>,S
 // Reuse the pinned HTTPS transport for fixed official reference GETs.
 // Only trusted internal callers construct URLs; no model-supplied addresses.
 fn request_url(curl:&Path,endpoint:&Endpoint,url:&str,payload:Option<&str>,limit:usize,timeout:&str,accept:&str)->Result<Vec<u8>,String>{
+    request_url_inner(curl,endpoint,url,payload,limit,timeout,accept,None)
+}
+fn request_url_inner(curl:&Path,endpoint:&Endpoint,url:&str,payload:Option<&str>,limit:usize,timeout:&str,accept:&str,gemini_key:Option<&str>)->Result<Vec<u8>,String>{
+    if gemini_key.is_some()&&endpoint.url()!=blackchpok_point_edit::native_discovery::GEMINI_BASE{return Err("Credential destination refused".into());}
     if !curl.is_absolute()||!curl.is_file(){return Err("Explicit trusted absolute curl executable required".into());}
     if !url.starts_with(&format!("https://{}/",endpoint.host())){return Err("URL host mismatch".into());}
     let ip=pinned_v4(endpoint)?;
@@ -49,10 +53,15 @@ fn request_url(curl:&Path,endpoint:&Endpoint,url:&str,payload:Option<&str>,limit
         "--proto-redir","=https","--max-redirs","0","--connect-timeout","5","--max-time",timeout,
         "--max-filesize",&limit_arg,"--resolve",&resolve,"--header",&accept_header,
         "--write-out","\n%{http_code}\n%header{retry-after}"]);
-    if payload.is_some(){cmd.args(["--request","POST","--header","Content-Type: application/json","--data-binary","@-"]);}
-    let mut child=cmd.arg("--url").arg(url).stdin(if payload.is_some(){Stdio::piped()}else{Stdio::null()})
+    if gemini_key.is_some(){cmd.args(["--config","-"]);}
+    if payload.is_some(){cmd.args(["--request","POST","--header","Content-Type: application/json"]);if gemini_key.is_none(){cmd.args(["--data-binary","@-"]);}}
+    let mut child=cmd.arg("--url").arg(url).stdin(if payload.is_some()||gemini_key.is_some(){Stdio::piped()}else{Stdio::null()})
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_|"curl unavailable")?;
-    if let Some(body)=payload{
+    if let Some(key)=gemini_key{
+        let config=gemini_curl_config(key,payload);
+        let wrote=config.and_then(|buf|child.stdin.take().ok_or("curl input unavailable").and_then(|mut w|w.write_all(&buf.0).map_err(|_|"curl input failed")));
+        if let Err(e)=wrote{let _=child.kill();let _=child.wait();return Err(e.into());}
+    }else if let Some(body)=payload{
         let wrote=child.stdin.take().ok_or("curl input unavailable").and_then(|mut w|w.write_all(body.as_bytes()).map_err(|_|"curl input failed"));
         if let Err(e)=wrote{let _=child.kill();let _=child.wait();return Err(e.into());}
     }
@@ -116,7 +125,98 @@ fn diagnostic(args:&[std::ffi::OsString])->Result<(),String>{
     Ok(())
 }
 
+// Existing Python secrets.py DPAPI format, same-user decryption. No key in
+// argv, environment, URL, disk, debug output, or public migration prompt.
+struct Secret(Vec<u8>);
+impl Drop for Secret{fn drop(&mut self){for b in &mut self.0{unsafe{std::ptr::write_volatile(b,0);}}}}
+fn gemini_curl_config(key:&str,body:Option<&str>)->Result<Secret,&'static str>{
+    if key.is_empty()||key.len()>256||!key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){return Err("Credential refused");}
+    let mut raw=Secret(Vec::new());raw.0.extend_from_slice(b"header = \"x-goog-api-key: ");raw.0.extend_from_slice(key.as_bytes());raw.0.extend_from_slice(b"\"\n");
+    if let Some(body)=body{
+        if !body.starts_with('{')||body.len()>1024*1024||body.chars().any(|c|c.is_control()){return Err("Request body refused");}
+        raw.0.extend_from_slice(b"data-binary = \"");
+        for b in body.bytes(){if matches!(b,b'\\'|b'"'){raw.0.push(b'\\');}raw.0.push(b);}
+        raw.0.extend_from_slice(b"\"\n");
+    }
+    Ok(raw)
+}
+#[cfg(windows)]
+fn decrypt_gemini(cipher:&[u8])->Option<Secret>{
+    use std::{ffi::c_void,ptr};
+    #[repr(C)]struct Blob{len:u32,data:*mut u8}
+    #[link(name="crypt32")]extern "system"{
+        fn CryptUnprotectData(input:*const Blob,description:*mut *mut u16,entropy:*const Blob,reserved:*mut c_void,prompt:*mut c_void,flags:u32,output:*mut Blob)->i32;
+    }
+    #[link(name="kernel32")]extern "system"{fn LocalFree(p:*mut c_void)->*mut c_void;}
+    let mut input=cipher.to_vec();let source=Blob{len:u32::try_from(input.len()).ok()?,data:input.as_mut_ptr()};
+    let mut out=Blob{len:0,data:ptr::null_mut()};
+    // SAFETY: bounded input, no UI or entropy, output freed by LocalFree.
+    let ok=unsafe{CryptUnprotectData(&source,ptr::null_mut(),ptr::null(),ptr::null_mut(),ptr::null_mut(),1,&mut out)};
+    if ok==0||out.data.is_null(){return None;}
+    let key=if (1..=256).contains(&out.len){
+        let bytes=unsafe{std::slice::from_raw_parts_mut(out.data,out.len as usize)};
+        let result=Secret(bytes.to_vec());for b in bytes{unsafe{ptr::write_volatile(b,0);}}Some(result)
+    }else{None};
+    unsafe{LocalFree(out.data.cast());}key
+}
+#[cfg(not(windows))]
+fn decrypt_gemini(_:&[u8])->Option<Secret>{None}
+struct GeminiSession{path:std::path::PathBuf,config:blackchpok_point_edit::native_discovery::GeminiConfig}
+impl GeminiSession{
+    fn open()->Option<Self>{
+        use blackchpok_point_edit::native_discovery::GeminiConfig;
+        // Same preferred profile as config.py, no search through unrelated
+        // credential stores or fallback after an explicitly selected profile.
+        let home=env::var_os("BLACKCHPOK_HOME").filter(|s|!s.is_empty()).map(std::path::PathBuf::from)
+            .or_else(||env::var_os("APPDATA").map(|s|std::path::PathBuf::from(s).join("BlackChpokIDE")))?;
+        let path=home.join("settings.json");
+        let config=GeminiConfig::load(&path).ok()?;
+        let session=Self{path,config};session.key()?;Some(session)
+    }
+    fn key(&self)->Option<Secret>{
+        use blackchpok_point_edit::native_discovery::GeminiConfig;
+        let current=GeminiConfig::load(&self.path).ok()?;
+        if current!=self.config{return None;}
+        let secret=decrypt_gemini(current.ciphertext())?;
+        let key=std::str::from_utf8(&secret.0).ok()?;
+        current.confirms(key).then_some(secret)
+    }
+}
 struct Curl<'a>(&'a Path);
+struct ConfiguredCurl<'a>{curl:&'a Path,gemini:Option<GeminiSession>}
+impl blackchpok_point_edit::native_discovery::Transport for ConfiguredCurl<'_>{
+    fn configured_public_route(&self,e:&Endpoint)->bool{
+        e.url()==blackchpok_point_edit::native_discovery::GEMINI_BASE&&self.gemini.is_some()
+    }
+    fn catalog(&self,e:&Endpoint)->Result<Vec<u8>,blackchpok_point_edit::native_discovery::Failure>{
+        use blackchpok_point_edit::native_discovery::{self as d,Failure};
+        if e.url()!=d::GEMINI_BASE{return request(self.curl,e,None).map_err(classify);}
+        let session=self.gemini.as_ref().ok_or(Failure::Authorization)?;
+        let mut found=std::collections::BTreeSet::new();let mut next=None;
+        for _ in 0..5{
+            let key=session.key().ok_or(Failure::Authorization)?;
+            let key=std::str::from_utf8(&key.0).map_err(|_|Failure::Authorization)?;
+            let url=format!("{}/models?pageSize=100{}",d::GEMINI_BASE,next.take().map(|s:String|format!("&pageToken={s}")).unwrap_or_default());
+            let raw=request_url_inner(self.curl,e,&url,None,4*1024*1024,"25","application/json",Some(key)).map_err(classify)?;
+            let (models,token)=d::gemini_catalog_page(&raw)?;found.extend(models);next=token;
+            if next.is_none(){break;}
+        }
+        if next.is_some()||found.is_empty(){return Err(Failure::Rejected);}
+        Ok(d::gemini_catalog_wire(&found))
+    }
+    fn probe(&self,e:&Endpoint,body:&str)->Result<Vec<u8>,blackchpok_point_edit::native_discovery::Failure>{
+        use blackchpok_point_edit::native_discovery::{self as d,Failure};
+        if e.url()!=d::GEMINI_BASE{return request(self.curl,e,Some(body)).map_err(classify);}
+        let session=self.gemini.as_ref().ok_or(Failure::Authorization)?;
+        let key=session.key().ok_or(Failure::Authorization)?;
+        let key=std::str::from_utf8(&key.0).map_err(|_|Failure::Authorization)?;
+        let (model,payload)=d::gemini_payload(body)?;
+        let url=format!("{}/models/{model}:generateContent",d::GEMINI_BASE);
+        let raw=request_url_inner(self.curl,e,&url,Some(&payload),4*1024*1024,"75","application/json",Some(key)).map_err(classify)?;
+        d::gemini_reply(&raw,&model)
+    }
+}
+
 fn classify(error:String)->blackchpok_point_edit::native_discovery::Failure{
     use blackchpok_point_edit::native_discovery::Failure;
     if let Some(ms)=error.strip_prefix("HTTP status 429 retry-ms ").and_then(|s|s.parse::<u64>().ok()){
@@ -1319,7 +1419,16 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let curl=Path::new(&args[4]);if !curl.is_absolute()||!curl.is_file(){return Err("Trusted absolute curl required".into());}
     let mut raw=Vec::new();std::fs::File::open(&args[5]).map_err(|_|"Approved routes unavailable")?
         .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Routes unreadable")?;
-    let routes=free_routes(&raw)?;
+    let mut routes=free_routes(&raw)?;
+    let gemini=if continuous{GeminiSession::open()}else{None};
+    if gemini.is_some(){
+        let endpoint=Endpoint::parse(native_discovery::GEMINI_BASE).map_err(|_|"Configured Gemini route invalid")?;
+        // Project-wide quota may apply. Conservative pacing until verified
+        // provider-specific limits; never turn an unknown quota into retries.
+        routes.push(native_discovery::Route{endpoint,rule:CatalogRule::AnonymousSynthetic,parallel:1,spacing_ms:60_000});
+        println!("CONFIGURED_GEMINI\tfree-tier-attestation-present; live catalog required");
+    }else if continuous{println!("CONFIGURED_GEMINI\tunavailable-or-free-tier-not-confirmed");}
+    let transport=ConfiguredCurl{curl,gemini};
     let refresh=args[6].to_str().and_then(|s|s.parse::<u64>().ok()).and_then(|n|n.checked_mul(1000))
         .filter(|n|*n>0).ok_or("Provider-authorized refresh required")?;
     let saved=std::sync::atomic::AtomicUsize::new(0);
@@ -1329,7 +1438,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
         println!("PUBLIC_MIGRATION\t{e:?}");
     };
     if continuous{
-        native_discovery_state::watch_public_continuous(&profile,&routes,refresh,&Curl(curl),emit,stop,&work)
+        native_discovery_state::watch_public_continuous(&profile,&routes,refresh,&transport,emit,stop,&work)
     }else{
         native_discovery_state::watch_public(&profile,&routes,refresh,&Curl(curl),emit,stop,&work)
     }.map_err(|e|format!("Public pass incomplete: {e}"))?;
@@ -1796,6 +1905,16 @@ mod tests{
         let sample=nvidia_sample(&tool,&std::sync::atomic::AtomicBool::new(false)).expect("GPU reading");
         println!("{sample:?}");
         assert!(sample.min_free_mib.is_some() && sample.max_busy_percent.is_some());
+    }
+    #[test]
+    fn gemini_secret_is_stdin_only_and_config_escaping_is_bounded(){
+        let raw=gemini_curl_config("fixture_key",Some(r#"{"text":"hello\\n\"x\""}"#)).unwrap();
+        let config=std::str::from_utf8(&raw.0).unwrap();
+        assert!(config.starts_with("header = \"x-goog-api-key: fixture_key\"\n"));
+        assert_eq!(config.lines().count(),2);
+        assert!(gemini_curl_config("bad\nurl",None).is_err());
+        assert!(gemini_curl_config("fixture_key",Some("@file")).is_err());
+        assert!(gemini_curl_config("fixture_key",Some("{\n}")).is_err());
     }
     #[test]
     fn retry_after_is_exact_numeric_and_unknown_values_stay_fenced(){
