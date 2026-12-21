@@ -505,6 +505,19 @@ mod tests{
         assert!(negative.evidence.codes.iter().any(|code|code=="E0308"));
         assert_ne!(negative.evidence.sha256,meta.sha256);
         assert_eq!(current_dependency_trial(&root,source,&meta).unwrap(),Some(trial));
+        // Real cross-module proof, distinct from the offline Cargo profile.
+        let consumer=crate::native_migration::Source{path:"blackchpok_ide/agent.py".into(),blob:"e15bd5e1740aa76d4fb0380f5523af20367ed7ab".into()};
+        let candidate="pub fn depth()->crate::context_policy::Retention { crate::context_policy::select_retention(crate::context_policy::RetentionMode::Auto,Default::default()) }";
+        let standalone=reopened.check(candidate,&stop).unwrap();
+        assert!(needs_dependency_trial(&standalone));
+        let linked=crate::native_module_migration::interface_snapshot(&consumer,candidate).unwrap();
+        let proof=reopened.check(&linked,&stop).unwrap();
+        assert_eq!(proof.state,State::Compiled,"{:?}",proof.codes);
+        assert!(Receipt::decode(proof.encode().as_bytes(),candidate,&proof.image).is_err());
+        let incompatible=crate::native_module_migration::interface_snapshot(&consumer,&candidate.replace("Default::default()","true")).unwrap();
+        let rejected=reopened.check(&incompatible,&stop).unwrap();
+        assert_eq!(rejected.state,State::Failed);
+        assert!(rejected.codes.iter().any(|code|code=="E0308"));
         drop(reopened);
         fs::remove_dir_all(root).unwrap();
     }

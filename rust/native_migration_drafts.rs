@@ -247,6 +247,12 @@ impl Store{
         if id.len()!=64||!id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err(invalid());}
         Ok(draft.with_extension(format!("compile-{id}.receipt")))
     }
+    /// Separate namespace: a linked trial can never satisfy compile_receipt.
+    pub(crate) fn interface_path(&self,index:usize,image:&str,snapshot:&str)->io::Result<PathBuf>{
+        let key=crate::native_migration_compiler::sha256(format!("{image}\n{snapshot}").as_bytes());
+        let (_,draft,_)=self.paths(index)?;
+        Ok(draft.with_extension(format!("interface-{key}.receipt")))
+    }
     pub fn compile_receipt(&self,index:usize,image:&str)->io::Result<Option<crate::native_migration_compiler::Receipt>>{
         let source=self.verified_draft(index)?;
         read(&self.compile_path(index,image)?,65536)?.map(|raw|

@@ -231,7 +231,7 @@ fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end
 
 #[derive(Default)]
 struct Snapshot{recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
-    import_priority:Option<[usize;3]>,dependency_reviews:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         // Exact noisy upstream informational line only. Never hide a real
@@ -386,6 +386,7 @@ impl Snapshot{
                         if index>0&&index<=total&&!path.is_empty(){
                             self.active_file=Some((phase.to_owned(),index,total,path.to_owned()));
                             if self.inventory==Some(total){
+                                if phase=="InterfaceReview"{self.interface_reviews=self.interface_reviews.saturating_add(1);}
                                 if phase=="DependencyReview"{self.dependency_reviews=self.dependency_reviews.saturating_add(1);}
                                 if phase=="MachineRepairDrafted"{self.machine_repairs=self.machine_repairs.saturating_add(1);}
                             }
@@ -1921,6 +1922,7 @@ impl Panel{
                     if let Some([scanned,unavailable,edges])=s.import_priority{
                         ui.label(format!("{}: {scanned} / {unavailable} · {edges}",tr("Import scan / unavailable · advisory edges","Аналіз імпортів / недоступно · рекомендаційні зв'язки")));
                     }
+                    if s.interface_reviews>0{ui.label(format!("{}: {}",tr("Interface review events","Події перевірки зв’язків модулів"),s.interface_reviews));}
                     if s.dependency_reviews>0{ui.label(format!("{}: {}",tr("Dependency review events","Події перевірки залежностей"),s.dependency_reviews));}
                     if s.machine_repairs>0{ui.label(format!("{}: {}",tr("Machine repair drafts","Чернетки машинного ремонту"),s.machine_repairs));}
                     if let Some(n)=s.round{ui.label(format!("{}: {n}",tr("Repair round","Прохід виправлення")));}
@@ -2215,7 +2217,9 @@ mod tests{
         s.line(b"PIPELINE\tDependencyReview\t1/7\ta.py",false,false);
         s.line(b"PIPELINE\tMachineRepairDrafted\t2/7\tb.py",false,false);
         s.line(b"PIPELINE\tDependencyReview\t1/8\ta.py",false,false);
-        assert_eq!((s.dependency_reviews,s.machine_repairs),(1,1));
+        s.line(b"PIPELINE\tInterfaceReview\t1/7\ta.py",false,false);
+        s.line(b"PIPELINE\tInterfaceReview\t1/8\ta.py",false,false);
+        assert_eq!((s.dependency_reviews,s.machine_repairs,s.interface_reviews),(1,1,1));
         assert_eq!(s.accepted,None);
     }
     #[test]

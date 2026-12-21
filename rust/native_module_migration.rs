@@ -425,6 +425,25 @@ impl Plan{
             stale_functions:rows.len()-functions.len(),functions}
     }
 }
+/// Bounded SR-09 trial. Only ship the compiled-in, reviewed implementation
+/// to local Guardian. No target path from a draft or workspace is opened.
+pub(crate) fn interface_snapshot(consumer:&Source,draft:&str)->Option<String>{
+    use crate::native_migration_compiler::sha256;
+    if consumer.path!="blackchpok_ide/agent.py"||consumer.blob!="e15bd5e1740aa76d4fb0380f5523af20367ed7ab"
+        ||!draft.contains("crate::context_policy")||draft.len()>65536{return None;}
+    let plan=Plan::shared().ok()?;
+    plan.mapped_source(consumer)?;
+    let provider=Source{path:"blackchpok_ide/context_policy.py".into(),blob:"785fac896e594b8afc407e42767bb2e4bbd6fe98".into()};
+    let route=plan.route(&provider);
+    let [f]=route.functions.as_slice()else{return None};
+    if f.action!="reuse_review"||f.source_symbol!="retention"||f.capability!="context.select"
+        ||plan.owner(&f.capability)!=Some("M11")||f.module!="M11"
+        ||f.target_path!="rust/context_policy.rs"||f.target_symbol!="select_retention"{return None;}
+    let target=include_str!("context_policy.rs").replace("\r\n","\n");
+    if sha256(target.as_bytes())!="5712d324e64c978e9ae9093b412bb251c0fd3306a6f8e3056571401ef80fdc07"{return None;}
+    let snapshot=format!("// SR09 {} {} {}\npub mod context_policy {{\n{target}\n}}\n{draft}",consumer.blob,provider.blob,sha256(draft.as_bytes()));
+    (snapshot.len()<=65536).then_some(snapshot)
+}
 /// Public planning metadata only; source-only matching requires a unique
 /// exact Git blob. This cannot authorize generation or source export.
 pub(crate) fn model_route_hint(source:&str,path:Option<&str>)->String{
@@ -457,6 +476,16 @@ pub(crate) fn model_route_hint(source:&str,path:Option<&str>)->String{
 mod tests{
     use super::*;
     const PLAN:&[u8]=include_bytes!("../docs/NATIVE_MODULE_PLAN.json");
+    #[test]
+    fn interface_trial_is_pinned_to_consumer_and_bounded(){
+        let mut consumer=Source{path:"blackchpok_ide/agent.py".into(),blob:"e15bd5e1740aa76d4fb0380f5523af20367ed7ab".into()};
+        let code="use crate::context_policy::Retention;";
+        assert!(interface_snapshot(&consumer,code).is_some());
+        assert!(interface_snapshot(&consumer,"use crate::unknown::A;").is_none());
+        assert!(interface_snapshot(&consumer,&code.repeat(1800)).is_none());
+        consumer.blob="a".repeat(40);
+        assert!(interface_snapshot(&consumer,code).is_none());
+    }
     #[test]
     fn exact_reviewed_route_and_unknown_or_stale_are_not_guessed(){
         let p=Plan::parse(PLAN).unwrap();

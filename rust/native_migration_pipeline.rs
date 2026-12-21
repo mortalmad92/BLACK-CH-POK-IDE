@@ -8,7 +8,7 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
 use std::io;
 use crate::{native_module_migration::SourceSchedule,native_migration_point::{RepairStrategy,GenerationStrategy}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated, DependencyReview, MachineRepairDrafted, GenerateDirect, GenerateContractFirst, GenerateStructureFirst, GenerateCompact }
+pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated, DependencyReview, InterfaceReview, MachineRepairDrafted, GenerateDirect, GenerateContractFirst, GenerateStructureFirst, GenerateCompact }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub index:usize,pub total:usize,pub path:String,pub phase:Phase }
 #[derive(Default,Clone,Debug,PartialEq,Eq)]
@@ -87,6 +87,27 @@ pub(crate) fn dependency_review_required(compiler:&mut impl Compiler,source:&str
     if trial.evidence.state==State::Blocked{return Ok(false);}
     DependencyReceipt::decode(trial.encode().as_bytes(),source,compiler.image(),&trial.profile)?;
     Ok(trial.evidence.state==State::Compiled)
+}
+/// Only a review hint. The source and the standalone receipt stay immutable.
+fn interface_review(store:&Store,index:usize,compiler:&mut impl Compiler,draft:&str,meta:&Receipt)->Result<bool,CompilerError>{
+    use crate::native_migration_drafts::{read,write_new};
+    if !crate::native_migration_compiler::needs_dependency_trial(meta){return Ok(false);}
+    let Some(snapshot)=crate::native_module_migration::interface_snapshot(&store.sources()[index],draft)else{return Ok(false)};
+    let image=compiler.image().to_owned();
+    Receipt::decode(meta.encode().as_bytes(),draft,&image)?;
+    let path=store.interface_path(index,&image,&snapshot).map_err(|_|CompilerError::InvalidReceipt)?;
+    let raw=match read(&path,65536).map_err(|_|CompilerError::InvalidReceipt)?{
+        Some(raw)=>raw,
+        None=>{
+            let result=compiler.check(&snapshot)?;
+            if result.state==State::Blocked{return Err(CompilerError::Policy);}
+            let encoded=result.encode();
+            Receipt::decode(encoded.as_bytes(),&snapshot,&image)?;
+            write_new(&path,encoded.as_bytes()).map_err(|_|CompilerError::Transport)?;
+            read(&path,65536).map_err(|_|CompilerError::Transport)?.ok_or(CompilerError::InvalidReceipt)?
+        }
+    };
+    Ok(Receipt::decode(&raw,&snapshot,&image)?.state==State::Compiled)
 }
 fn model_fatal(e:ModelError)->bool{
     matches!(e,ModelError::Unavailable|ModelError::WrongModel|ModelError::Cancelled|ModelError::InvalidConfig)
@@ -440,8 +461,12 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             let prior=evidence!(store.previous_failed_repair(i,&image,attempt));
             let decision=(||{
                 if dependency_review_required(compiler,&draft,&receipt)?{return Ok(true);}
+                if interface_review(store,i,compiler,&draft,&receipt)?{event(Phase::InterfaceReview);return Ok(true);}
                 if let Some((text,meta))=&prior{
-                    if meta.sha256!=receipt.sha256{return dependency_review_required(compiler,text,meta);}
+                    if meta.sha256!=receipt.sha256{
+                        if dependency_review_required(compiler,text,meta)?{return Ok(true);}
+                        if interface_review(store,i,compiler,text,meta)?{event(Phase::InterfaceReview);return Ok(true);}
+                    }
                 }
                 Ok(false)
             })();
@@ -711,6 +736,58 @@ mod tests{
         assert!(guardian.seen.contains(&sha256(ALT.as_bytes())));
         assert_eq!(store.verified_draft(0).unwrap(),OLD);
         assert_eq!(store.compile_receipt(0,&guardian.image).unwrap().unwrap().state,State::Failed);
+    }
+    #[test]
+    fn agent_interface_trial_reuses_evidence_without_rewriting_or_accepting(){agent_trial(false)}
+    #[test]
+    #[ignore="physical approved Guardian Docker required"]
+    fn guardian_agent_interface_rounds(){agent_trial(true)}
+    fn agent_trial(physical:bool){
+        const DRAFT:&str="pub fn depth()->crate::context_policy::Retention { crate::context_policy::select_retention(crate::context_policy::RetentionMode::Auto,Default::default()) }";
+        struct Local;
+        impl Model for Local{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{Ok(completion(DRAFT))}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("unexpected rewrite")}
+        }
+        struct Probe(String,usize,Option<crate::native_migration_compiler::Compiler>);
+        impl Compiler for Probe{
+            fn image(&self)->&str{&self.0}
+            fn check(&mut self,text:&str)->Result<Receipt,CompilerError>{
+                self.1+=1;
+                if let Some(real)=&mut self.2{return real.check(text,&||false);}
+                let linked=text.contains("pub fn select_retention(")&&text.contains(DRAFT);
+                Ok(Receipt{sha256:sha256(text.as_bytes()),image:self.0.clone(),
+                    state:if linked{State::Compiled}else{State::Failed},
+                    codes:if linked{vec![]}else{vec!["E0433".into()]},locations:vec![],suggestions:vec![]})
+            }
+        }
+        let tmp=Temp::new();let rev="c".repeat(40);
+        let src=[Source{path:"blackchpok_ide/agent.py".into(),blob:"e15bd5e1740aa76d4fb0380f5523af20367ed7ab".into()}];
+        let schedule=SourceSchedule::inventory(&src);
+        let real=physical.then(||crate::native_migration_compiler::Compiler::from_env(&tmp.0).unwrap());
+        let image=real.as_ref().map(|c|c.image().to_owned()).unwrap_or_else(||format!("sha256:{}","a".repeat(64)));
+        let mut probe=Probe(image,0,real);
+        for round in 1..=3{
+            let store=Store::open(&tmp.0,&rev,&src).unwrap();
+            if round==1{stage_originals_ordered(&store,&schedule,&Local,Some(&mut probe),read,&||false,&|_|{}).unwrap();}
+            let mut phases=vec![];
+            let r=run_ready_round_ordered(&store,&schedule,&Local,&mut probe,round,read,||false,|e|phases.push(e.phase)).unwrap();
+            assert_eq!((r.held,r.metadata_ready,r.repaired),(1,0,0));
+            if round==3{
+                assert!(phases.contains(&Phase::EvidenceHeld));
+                assert!(!phases.contains(&Phase::InterfaceReview));
+            }else{
+                assert!(phases.contains(&Phase::InterfaceReview));
+                assert!(phases.contains(&Phase::DependencyReview));
+            }
+            if round==2{
+                let linked=crate::native_module_migration::interface_snapshot(&src[0],DRAFT).unwrap();
+                let path=store.interface_path(0,&probe.0,&linked).unwrap();
+                std::fs::write(path,b"truncated").unwrap();
+            }
+            assert_eq!(probe.1,2);
+            assert_eq!(store.compile_receipt(0,&probe.0).unwrap().unwrap().state,State::Failed);
+        }
     }
     #[test]
     fn dependency_ready_defers_repair_without_metadata_credit_or_recompilation(){
