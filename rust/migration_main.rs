@@ -990,14 +990,16 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     impl pipeline::Compiler for Isolated<'_>{
         fn image(&self)->&str{self.compiler.image()}
         fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{let cancel=self.cancel;self.compiler.check(source,&||cancel.load(Ordering::Acquire))}
+        fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::native_migration_compiler::DependencyReceipt>,CompilerError>{
+            let cancel=self.cancel;self.compiler.check_dependency(source,meta,&||cancel.load(Ordering::Acquire))
+        }
     }
     // Reconnect in the compiler consumer, not on the GPU producer thread.
     // Retry only errors whose effect is known absent or cleaned up. Every
     // reopen enforces the durable compiler fence and same approved image.
     struct Recovering<'a>{compiler:Option<Compiler>,profile:&'a Path,image:String,cancel:&'a AtomicBool,reserve:u64,load:&'a MigrationLoad}
-    impl pipeline::Compiler for Recovering<'_>{
-        fn image(&self)->&str{&self.image}
-        fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{
+    impl Recovering<'_>{
+        fn checked<T>(&mut self,mut op:impl FnMut(&mut Compiler,&AtomicBool)->Result<T,CompilerError>)->Result<T,CompilerError>{
             let mut delay=1u64;
             loop{
                 if !migration_storage_ready(self.profile,self.reserve,self.cancel)||!self.load.compiler_turn(self.cancel){return Err(CompilerError::Cancelled);}
@@ -1010,7 +1012,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                         println!("MIGRATION_PREFLIGHT\tguardian=verified");
                     }
                     let cancel=self.cancel;
-                    self.compiler.as_mut().unwrap().check(source,&||cancel.load(Ordering::Acquire))
+                    op(self.compiler.as_mut().unwrap(),cancel)
                 })();
                 match result{
                     Err(CompilerError::Preflight|CompilerError::Transport)=>{
@@ -1026,6 +1028,18 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                     result=>return result,
                 }
             }
+        }
+    }
+    impl pipeline::Compiler for Recovering<'_>{
+        fn image(&self)->&str{&self.image}
+        fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{
+            self.checked(|compiler,cancel|compiler.check(source,&||cancel.load(Ordering::Acquire)))
+        }
+        fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::native_migration_compiler::DependencyReceipt>,CompilerError>{
+            // A missing profile is normal and cannot authorize a new
+            // dependency environment. Reuse the same reconnect/fence port.
+            if !Compiler::dependency_profile_configured(){return Ok(None);}
+            self.checked(|compiler,cancel|compiler.check_dependency(source,meta,&||cancel.load(Ordering::Acquire)))
         }
     }
     println!("Eligible Python source files: {}",sources.len());
@@ -1452,6 +1466,9 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
         impl<F:Fn()->bool> native_migration_pipeline::Compiler for Checker<'_,F>{
             fn image(&self)->&str{self.compiler.image()}
             fn check(&mut self,source:&str)->Result<Receipt,Error>{self.compiler.check(source,self.stop)}
+            fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::native_migration_compiler::DependencyReceipt>,Error>{
+                self.compiler.check_dependency(source,meta,self.stop)
+            }
         }
         let compiler=Compiler::from_env(&profile).map_err(|e|format!("Guardian unavailable: {e:?}"))?;
         let mut checker=Checker{compiler,stop:&stop};

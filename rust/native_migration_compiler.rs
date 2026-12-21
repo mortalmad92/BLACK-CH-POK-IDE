@@ -237,7 +237,7 @@ pub(crate) fn current_dependency_trial(root:&Path,source:&str,meta:&Receipt)->Re
 pub(crate) fn dependency_diagnostic_view(meta:&Receipt,trial:&DependencyReceipt)->Option<Receipt>{
     let cargo=&trial.evidence;
     if meta.state!=State::Failed||cargo.state!=State::Failed||cargo.sha256!=meta.sha256||
-        cargo.image!=meta.image||cargo.codes.is_empty(){return None;}
+        cargo.image!=meta.image||(cargo.codes.is_empty()&&cargo.locations.is_empty()){return None;}
     let mut view=cargo.clone();
     if view.locations.is_empty()&&meta.locations.len()<16{
         let retained=meta.locations.iter().filter(|loc|cargo.codes.contains(&loc.code)).cloned().collect::<Vec<_>>();
@@ -405,6 +405,7 @@ impl Compiler{
     /// Reuse the existing Python harness protocol, immutable image, writer
     /// lease, cancellation, resource limits and cleanup fence. No model
     /// supplied Cargo manifest, dependency installation or network access.
+    pub fn dependency_profile_configured()->bool{configured_dependency_profile().is_some()}
     pub fn check_dependency(&mut self,source:&str,meta:&Receipt,stop:&impl Fn()->bool)->Result<Option<DependencyReceipt>,Error>{
         policy(source)?;
         if Receipt::decode(meta.encode().as_bytes(),source,&self.image).is_err(){return Err(Error::InvalidReceipt);}

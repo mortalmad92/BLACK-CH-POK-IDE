@@ -70,6 +70,23 @@ fn strategy_phase(s:RepairStrategy)->Phase{
 pub trait Compiler {
     fn image(&self)->&str;
     fn check(&mut self,source:&str)->Result<Receipt,CompilerError>;
+    /// Optional, separate offline dependency evidence. Never substitute
+    /// a dependency receipt for the standalone metadata receipt.
+    fn dependency_trial(&mut self,_source:&str,_meta:&Receipt)->Result<Option<crate::native_migration_compiler::DependencyReceipt>,CompilerError>{Ok(None)}
+}
+/// SR-09 (partial): Python dependency_candidate_ready before inference
+/// and before opening a new durable repair intent. Reuse the exact
+/// approved offline profile; preserve unresolved integration obligations.
+/// The adapter owns current-profile validation. No dependency success
+/// counts as MetadataReady or semantic acceptance.
+pub(crate) fn dependency_review_required(compiler:&mut impl Compiler,source:&str,meta:&Receipt)->Result<bool,CompilerError>{
+    use crate::native_migration_compiler::{needs_dependency_trial,DependencyReceipt};
+    if !needs_dependency_trial(meta){return Ok(false);}
+    if Receipt::decode(meta.encode().as_bytes(),source,compiler.image()).is_err(){return Err(CompilerError::InvalidReceipt);}
+    let Some(trial)=compiler.dependency_trial(source,meta)?else{return Ok(false);};
+    if trial.evidence.state==State::Blocked{return Ok(false);}
+    DependencyReceipt::decode(trial.encode().as_bytes(),source,compiler.image(),&trial.profile)?;
+    Ok(trial.evidence.state==State::Compiled)
 }
 fn model_fatal(e:ModelError)->bool{
     matches!(e,ModelError::Unavailable|ModelError::WrongModel|ModelError::Cancelled|ModelError::InvalidConfig)
@@ -410,6 +427,29 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             Status::ReviewRequired if !resume&&saved.is_none()=>{report.held+=1;event(Phase::Held);continue;},
             Status::Pending|Status::ReviewRequired=>(),
         }
+        // Preserve a previously generated repair on resume. For a new
+        // trial, check both the root and latest failed alternative even
+        // when the strategy requests a fresh base. An offline-compiled
+        // candidate needs reviewed integration, not another rewrite.
+        let prior=if saved.is_none(){
+            let prior=evidence!(store.previous_failed_repair(i,&image,attempt));
+            let decision=(||{
+                if dependency_review_required(compiler,&draft,&receipt)?{return Ok(true);}
+                if let Some((text,meta))=&prior{
+                    if meta.sha256!=receipt.sha256{return dependency_review_required(compiler,text,meta);}
+                }
+                Ok(false)
+            })();
+            match decision{
+                Ok(true)=>{report.held+=1;event(Phase::DependencyReview);event(Phase::Held);continue;},
+                Ok(false)=>(),
+                Err(CompilerError::InvalidReceipt|CompilerError::CandidateIncomplete|CompilerError::Policy)=>{
+                    report.held+=1;event(Phase::EvidenceHeld);continue;
+                },
+                Err(e)=>return Err(Error::Compiler(e)),
+            }
+            prior
+        }else{None};
         let repaired=if let Some(text)=saved{
             event(Phase::RepairDrafted);
             text
@@ -432,7 +472,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             }else{
             let strategy=RepairStrategy::for_attempt(attempt);
             let (repair_input,repair_evidence)=if strategy.fresh_base(){(draft,receipt)}
-                else{evidence!(store.previous_failed_repair(i,&image,attempt)).unwrap_or((draft,receipt))};
+                else{prior.unwrap_or((draft,receipt))};
             event(Phase::Repairing);event(strategy_phase(strategy));
             let repaired=match model.repair_with_strategy(&code,&repair_input,&repair_evidence,strategy){
                 Ok(r)=>r,
@@ -621,6 +661,51 @@ mod tests{
                 assert!(!phases.contains(&Phase::MachineRepairDrafted));
             }
         }
+    }
+    #[test]
+    fn dependency_preflight_preserves_resumed_candidates_without_new_intent(){
+        use crate::native_migration_compiler::DependencyReceipt;
+        const OLD:&str="use shared::Value; fn f(_:Value) {}";
+        const ALT:&str="use shared::Value; fn f(_:Value) { let _x=1; }";
+        struct Local(Cell<usize>);
+        impl Model for Local{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{Ok(completion(OLD))}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{
+                self.0.set(self.0.get()+1);Ok(completion(ALT))
+            }
+        }
+        struct Guardian{image:String,ready:bool,seen:Vec<String>}
+        impl Compiler for Guardian{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{
+                Ok(Receipt{sha256:sha256(source.as_bytes()),image:self.image.clone(),state:State::Failed,
+                    codes:vec!["E0433".into()],locations:vec![],suggestions:vec![]})
+            }
+            fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<DependencyReceipt>,CompilerError>{
+                self.seen.push(meta.sha256.clone());
+                if self.ready&&source==ALT{
+                    let mut evidence=meta.clone();evidence.state=State::Compiled;evidence.codes.clear();
+                    Ok(Some(DependencyReceipt{profile:"b".repeat(64),evidence}))
+                }else{Ok(None)}
+            }
+        }
+        let p=Temp::new();let src=sources();let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);let local=Local(Cell::new(0));
+        let mut guardian=Guardian{image:format!("sha256:{}","a".repeat(64)),ready:false,seen:vec![]};
+        stage_originals_ordered(&store,&schedule,&local,Some(&mut guardian),read,&||false,&|_|{}).unwrap();
+        assert_eq!(run_ready_round_ordered(&store,&schedule,&local,&mut guardian,1,read,||false,|_|{}).unwrap().failed,1);
+        guardian.ready=true;
+        for round in 2..=5{
+            let mut phases=vec![];
+            let result=run_ready_round_ordered(&store,&schedule,&local,&mut guardian,round,read,||false,|e|phases.push(e.phase)).unwrap();
+            assert_eq!((result.held,result.metadata_ready,result.repaired),(1,0,0));
+            assert!(phases.contains(&Phase::DependencyReview));assert!(!phases.contains(&Phase::Repairing));
+            assert_eq!(store.repair_status(0,&guardian.image,round).unwrap(),Status::Pending);
+        }
+        assert_eq!(local.0.get(),1);
+        assert!(guardian.seen.contains(&sha256(ALT.as_bytes())));
+        assert_eq!(store.verified_draft(0).unwrap(),OLD);
+        assert_eq!(store.compile_receipt(0,&guardian.image).unwrap().unwrap().state,State::Failed);
     }
     #[test]
     fn dependency_ready_defers_repair_without_metadata_credit_or_recompilation(){

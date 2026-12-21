@@ -504,6 +504,12 @@ impl Work{
             if !hex(digest,64){return Err(invalid());}
             digest.to_owned()
         }else{
+            match crate::native_migration_pipeline::dependency_review_required(compiler,original,receipt){
+                Ok(true)=>return Ok(State::Blocked),
+                Ok(false)=>(),
+                Err(Error::InvalidReceipt|Error::Policy|Error::CandidateIncomplete)=>return Ok(State::Blocked),
+                Err(e)=>return Err(io::Error::other(format!("Dependency review stopped: {e:?}"))),
+            }
             let c=match model.repair_with_strategy(&f.text,original,receipt,strategy){
                 Ok(c)=>c,
                 Err(ModelError::Unavailable|ModelError::WrongModel|ModelError::InvalidConfig|ModelError::Cancelled)=>return Ok(State::Blocked),
@@ -690,6 +696,12 @@ impl Work{
                 // Local inference has no external side effect. A torn file
                 // remains fenced; no retry of any uncertain cloud request.
                 if plain_file(&checked)?{return Err(invalid());}
+                match crate::native_migration_pipeline::dependency_review_required(compiler,&draft,&previous){
+                    Ok(true)=>return Ok((State::Blocked,false)),
+                    Ok(false)=>(),
+                    Err(Error::InvalidReceipt|Error::Policy|Error::CandidateIncomplete)=>return Ok((State::Blocked,false)),
+                    Err(e)=>return Err(io::Error::other(format!("Dependency review stopped: {e:?}"))),
+                }
                 let strategy=crate::native_migration_point::RepairStrategy::for_attempt(attempt);
                 let c=match model.repair_with_strategy(&f.text,&draft,&previous,strategy){
                     Ok(c)=>c,
