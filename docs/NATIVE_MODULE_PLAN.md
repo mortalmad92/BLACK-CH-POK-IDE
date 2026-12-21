@@ -8,6 +8,10 @@ Develop a capability in its canonical shared native module once. In the same imp
 
 The plan describes full future capability dependencies. A small safe subset may ship earlier with only the dependencies it actually uses. Do not block the active UI or Supervisor on unbuilt mobile, chain, mesh, plugin or updater features. Optional consumers are gated by capability/permission availability, not assumed connected.
 
+### Universal contract overlay — 2026-12-21
+
+The owner-mandated [universal execution architecture](NATIVE_MODULAR_ARCHITECTURE.md#universal-execution-architecture--owner-standard-2026-12-21) applies to every existing family and future capability. This is a cross-cutting contract overlay, not a new family, capability ID, crate or additional dependency edge. For each implementation slice record inner domain contract, typed input/output/error and port, driving and driven adapters, composition owner, authorization/effects, guarded states and middleware ordering, measured resource/context budgets, retry and recovery policy, evidence, and actual consumer integration. Use existing queue, Guardian, context, model, tool and migration modules; classify existing implementations before changing them. Model size is not a permission or validation criterion. Unknown capabilities and unresolved dependencies remain held. The migration-specific adapter preserves pinned Python behavior/UI and verifies exact candidates independently. No changes to machine-readable family identities, source routes, formal acceptance counters or release scope follow merely from this overlay.
+
 ## Logical building blocks and full-capability dependencies
 
 | ID | Family | Wave | Dependencies | Status |
