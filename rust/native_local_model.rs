@@ -603,7 +603,9 @@ impl Client{
         };
         let reference=self.focused_migration_advice(source,&[]).map(|s|format!("{user}\nReviewed technical reference: {s}"));
         let ids=self.prepare_with_reference(&system,&user,reference.as_deref().map(|s|(system.as_str(),s)),requested,stop)?;
-        self.generate_tokens(&ids,requested,stop)
+        let mut completion=self.generate_tokens(&ids,requested,stop)?;
+        completion.text=translation_source(&completion.text)?.to_owned();
+        Ok(completion)
     }
 
     /// Shared local-agent and migration context preparation. Each caller
@@ -704,6 +706,42 @@ fn retry_point_edit(draft:&str,receipt:&crate::native_migration_compiler::Receip
     second.generated_tokens=second.generated_tokens.checked_add(first.generated_tokens).ok_or(Error::InvalidResponse)?;
     second.output_budget=second.output_budget.checked_add(first.output_budget).ok_or(Error::InvalidResponse)?;
     Ok(second)
+}
+/// Python nightly draft_review extracts Rust Markdown blocks before review.
+/// At the native compiler boundary accept only a single complete outer
+/// wrapper (rust, rs or unlabeled); never silently discard prose or join
+/// ambiguous blocks. Preserve plain source and all interior bytes verbatim.
+/// This is not syntax validation, repair, or functional acceptance.
+fn translation_source(text:&str)->Result<&str,Error>{
+    let outer=text.trim();
+    if !outer.starts_with("```"){return Ok(text);}
+    let (opening,rest)=outer.split_once('\n').ok_or(Error::InvalidResponse)?;
+    if !matches!(opening.trim_end_matches([' ','\t','\r']),"```rust"|"```rs"|"```"){
+        return Err(Error::InvalidResponse);
+    }
+    let (body,closing)=rest.rsplit_once('\n').ok_or(Error::InvalidResponse)?;
+    if closing!="```"||body.trim().is_empty()||body.lines().any(|line|line.trim_start().starts_with("```")){
+        return Err(Error::InvalidResponse);
+    }
+    // Preserve the line ending before the closing delimiter (including CRLF).
+    Ok(&rest[..body.len()+1])
+}
+#[cfg(test)]
+#[test]
+fn migration_translation_source_unwraps_only_complete_outer_rust_fence(){
+    let plain=" \nfn f()->i32 { 1 }\n";
+    assert_eq!(translation_source(plain).unwrap(),plain);
+    for opening in ["```rust","```rs","```","```rust \t"]{
+        let reply=format!(" \n{opening}\nfn f()->i32 {{ 1 }}\n```\n");
+        assert_eq!(translation_source(&reply).unwrap(),"fn f()->i32 { 1 }\n");
+    }
+    assert_eq!(translation_source("```rust\r\nfn f() {}\r\n```\r\n").unwrap(),"fn f() {}\r\n");
+    assert_eq!(translation_source("```rust\nfn f() { let s = \"```\"; }\n```").unwrap(),"fn f() { let s = \"```\"; }\n");
+    for bad in ["```rust","```rust\nfn f() {}","```python\nfn f() {}\n```",
+        "```rust\n \n```","```rust\nfn f() {}\n```\nexplanation",
+        "```rust\nfn f() {}\n```\n```rust\nfn g() {}\n```"]{
+        assert!(matches!(translation_source(bad),Err(Error::InvalidResponse)));
+    }
 }
 pub struct Completion{pub text:String,pub prompt_tokens:u32,pub generated_tokens:u32,pub output_budget:u32}
 // The dedicated llama-server uses HTTP chunk framing for SSE even on HTTP/1.0.
