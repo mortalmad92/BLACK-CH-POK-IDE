@@ -487,6 +487,15 @@ impl Store{
         if read(&intent,65536)?.as_deref()!=Some(identity.as_bytes()){return Ok(None);}
         let Some(raw)=read(&draft,MAX_DRAFT)?else{return Ok(None);};
         let Some(proof)=read(&self.generated_path(index,image,attempt)?,65536)?else{return Ok(None);};
+        let machine=format!("BC-REPAIR-MACHINE-1\n{identity}{}\t{}\t",raw.len(),crate::native_migration_compiler::sha256(&raw));
+        if let Some(value)=std::str::from_utf8(&proof).ok().and_then(|s|s.strip_prefix(&machine)).and_then(|s|s.strip_suffix('\n')){
+            let Ok(ordinal)=value.parse::<usize>()else{return Ok(None);};
+            if ordinal.to_string()!=value{return Ok(None);}
+            let original=self.verified_draft(index)?;
+            let meta=self.compile_receipt(index,image)?.ok_or_else(invalid)?;
+            let expected=crate::native_migration_compiler::additive_machine_candidate(&original,&meta,ordinal);
+            return Ok(expected.filter(|s|s.as_bytes()==raw.as_slice()));
+        }
         let prefix=format!("BC-REPAIR-GENERATED-1\n{identity}{}\t{}\t",raw.len(),crate::native_migration_compiler::sha256(&raw));
         let Some(tail)=std::str::from_utf8(&proof).ok().and_then(|s|s.strip_prefix(&prefix)).and_then(|s|s.strip_suffix('\n'))else{return Ok(None);};
         let numbers=tail.split('\t').map(str::parse::<u32>).collect::<Result<Vec<_>,_>>();
@@ -499,6 +508,26 @@ impl Store{
     /// Persist the proposed repair before compilation. Preserve failed and
     /// interrupted attempts for review; a new explicit attempt never
     /// overwrites the original or a prior alternative.
+    /// Deterministic candidate provenance is distinct from an LLM response.
+    /// Reconstruct the exact edit from the immutable original receipt on
+    /// resume; never invent prompt/output token counters.
+    pub(crate) fn save_machine_repair_draft(&self,index:usize,image:&str,attempt:u64,ordinal:usize)->io::Result<String>{
+        let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
+        let identity=self.repair_identity(index,image,attempt)?;
+        let original=self.verified_draft(index)?;
+        let meta=self.compile_receipt(index,image)?.ok_or_else(invalid)?;
+        let text=crate::native_migration_compiler::additive_machine_candidate(&original,&meta,ordinal).ok_or_else(invalid)?;
+        let proof_path=self.generated_path(index,image,attempt)?;
+        if read(&intent,65536)?.as_deref()!=Some(identity.as_bytes())||
+            plain_file(&draft)?||plain_file(&evidence)?||plain_file(&proof_path)?{return Err(invalid());}
+        write_new(&draft,text.as_bytes())?;
+        if read(&draft,MAX_DRAFT)?.as_deref()!=Some(text.as_bytes()){return Err(invalid());}
+        let proof=format!("BC-REPAIR-MACHINE-1\n{identity}{}\t{}\t{ordinal}\n",text.len(),
+            crate::native_migration_compiler::sha256(text.as_bytes()));
+        write_new(&proof_path,proof.as_bytes())?;
+        if self.recoverable_repair(index,image,attempt)?.as_deref()!=Some(text.as_str()){return Err(invalid());}
+        Ok(text)
+    }
     pub fn save_repair_draft(&self,index:usize,image:&str,attempt:u64,result:&Completion)->io::Result<()>{
         let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
         let identity=self.repair_identity(index,image,attempt)?;
@@ -767,6 +796,34 @@ mod tests{
         assert!(!s.retryable_intent(0).unwrap());assert!(!s.retryable_intent(1).unwrap());
         assert_eq!(fs::read(&draft).unwrap(),b"partial");
         assert!(!receipt.exists());assert!(!s.paths(0).unwrap().1.exists());
+    }
+    #[test]
+    fn machine_repair_has_distinct_reconstructible_proof_and_preserves_original(){
+        use crate::native_migration_compiler::{Receipt,State,Suggestion,sha256};
+        let p=Temp::new();let src=sources();let rev="c".repeat(40);
+        let original="fn f(){ let x=0; x=1; }";let fixed="fn f(){ let mut x=0; x=1; }";
+        let at=original.find("x=0").unwrap();let image=format!("sha256:{}","a".repeat(64));
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        store.begin(0).unwrap();store.finish(0,&Completion{text:original.into(),prompt_tokens:10,generated_tokens:10,output_budget:20}).unwrap();
+        let failed=Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,
+            codes:vec!["E0384".into()],locations:vec![],
+            suggestions:vec![vec![Suggestion{start:at,end:at,replacement:"mut ".into()}]]};
+        store.save_compile_receipt(0,&failed).unwrap();
+        store.begin_repair(0,&image,1).unwrap();
+        assert_eq!(store.save_machine_repair_draft(0,&image,1,0).unwrap(),fixed);
+        let proof=store.generated_path(0,&image,1).unwrap();
+        let bytes=fs::read(&proof).unwrap();
+        assert!(bytes.starts_with(b"BC-REPAIR-MACHINE-1\n"));
+        drop(store);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        assert_eq!(store.recoverable_repair(0,&image,1).unwrap().as_deref(),Some(fixed));
+        fs::write(&proof,String::from_utf8(bytes.clone()).unwrap().strip_suffix("0\n").unwrap().to_owned()+"1\n").unwrap();
+        assert!(store.recoverable_repair(0,&image,1).unwrap().is_none());
+        fs::write(&proof,&bytes).unwrap();
+        let checked=Receipt{sha256:sha256(fixed.as_bytes()),image:image.clone(),state:State::Compiled,codes:vec![],locations:vec![],suggestions:vec![]};
+        store.finish_repair(0,&image,1,&checked).unwrap();
+        assert_eq!(store.verified_draft(0).unwrap(),original);
+        assert_eq!(store.compiled_repair(0,&image).unwrap(),Some(1));
     }
     #[test]
     fn compile_and_repair_evidence_preserve_original_and_detect_changes(){
