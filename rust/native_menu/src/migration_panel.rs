@@ -230,13 +230,27 @@ fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_
 fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end_matches(')').parse::<f64>().ok()?;(n.is_finite()&&n>=0.).then_some(n)}
 
 #[derive(Default)]
-struct Snapshot{gemini_attested:Option<bool>,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
+struct Snapshot{schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     import_priority:Option<[usize;3]>,dependency_reviews:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         // Exact noisy upstream informational line only. Never hide a real
         // cancellation, decode error, warning or truncated message.
         if stderr&&!truncated&&(bytes==b"set_abort_callback: call"||bytes==b"set_abort_callback: call\r"){return;}
+        if bytes.starts_with(b"UI_CLOUD_SCHEDULE\t"){
+            use blackchpok_point_edit::{native_discovery_state::Hold,native_migration::Endpoint};
+            if stderr||truncated{return;}
+            let Ok(line)=std::str::from_utf8(bytes) else{return};
+            let mut fields=line.trim_end_matches('\r').split('\t').skip(1);
+            if let (Some(url),Some(ms),Some(reason),None)=(fields.next(),fields.next(),fields.next(),fields.next()){
+                if let (Ok(e),Ok(due),Ok(hold))=(Endpoint::parse(url),ms.parse::<u64>(),Hold::parse(reason)){
+                    if !e.horde()&&e.url()==url&&(self.schedules.len()<MODEL_ROWS||self.schedules.contains_key(url)){
+                        self.schedules.insert(url.to_owned(),(due,hold));
+                    }
+                }
+            }
+            return;
+        }
         let raw=String::from_utf8_lossy(bytes);
         let mut text=raw.trim_end_matches('\r').chars().map(|c|if c.is_control()&&c!='\t'{'�'}else{c}).collect::<String>();
         if !stderr&&!truncated{
@@ -839,6 +853,12 @@ fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:
             groups.entry(endpoint.as_str()).or_default().push((model.as_str(),row));
         }
     }
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d|d.as_millis() as u64);
+    for (endpoint,(due,hold)) in &s.schedules{
+        if running&&(hold.is_some()||now.is_some_and(|n|n<*due))&&(q.is_empty()||endpoint.to_lowercase().contains(&q)){
+            groups.entry(endpoint.as_str()).or_default();
+        }
+    }
     if groups.is_empty(){ui.small(tr("No model events to display","Ще немає подій моделей"));}
     for (endpoint,rows) in groups{
         let requests=rows.iter().fold(0u64,|n,(_,r)|n.saturating_add(r.requests));
@@ -851,6 +871,23 @@ fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:
         monitor_card(ui,false,|ui|{
             let title=egui::RichText::new(format!("● {endpoint} · {}",state.label(uk))).strong().color(state.color(ui));
             ui.label(title);
+            if running&&active==0{
+                use blackchpok_point_edit::native_discovery_state::Hold;
+                if let Some((due,hold))=s.schedules.get(endpoint){
+                    if let Some(reason)=hold{
+                        ui.label(match reason{
+                            Hold::Quota=>tr("Review quota","Перевірте квоту"),
+                            Hold::Authorization=>tr("Review access","Перевірте доступ"),
+                            Hold::Interrupted=>tr("Review interrupted request","Перевірте перерваний запит"),
+                            Hold::Worker=>tr("Review worker failure","Перевірте збій виконавця"),
+                        });
+                    }else if let Some(n)=now.filter(|n|n<due){
+                        ui.small(format!("{} {} {}",tr("Next check in","Наступна перевірка через"),(due-n).div_ceil(1000),tr("s","с")));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                    }
+                }
+            }
+            if rows.is_empty(){return;}
             for (model,r) in &rows{
                 if r.replies==0&&r.drafts==0{continue;}
                 let state=if running{r.state}else{ModelState::Unknown};
@@ -2258,6 +2295,36 @@ mod tests{
         assert_eq!((s.drafts,s.point_drafts),(0,1));
         s.line(b"CONFIGURED_GEMINI\tunavailable-or-free-tier-not-confirmed",false,false);
         assert_eq!(s.gemini_attested,Some(false));
+    }
+    #[test]
+    fn cloud_schedule_is_structured_and_private(){
+        let mut s=Snapshot::default();
+        s.line(b"UI_CLOUD_SCHEDULE\thttps://a.example/v1\t1500\t-",false,false);
+        s.line(b"UI_CLOUD_SCHEDULE\thttps://b.example/v1\t0\tquota",false,false);
+        s.line(b"UI_CLOUD_SCHEDULE\thttps://bad.example/v1?key=secret\t1500\tquota",false,false);
+        s.line(b"UI_CLOUD_SCHEDULE\thttps://c.example/v1\t1500\tunknown",false,false);
+        assert_eq!(s.lines,0);
+        assert_eq!(s.schedules.len(),2);
+        assert_eq!(s.schedules["https://a.example/v1"],(1500,None));
+        assert_eq!(s.schedules["https://b.example/v1"].1.unwrap().text(),"quota");
+        let event=b"UI_CLOUD_SCHEDULE\thttps://b.example/v1\t0\t-";
+        s.line(event,true,false);
+        s.line(event,false,true);
+        assert!(s.schedules["https://b.example/v1"].1.is_some());
+        s.line(b"UI_CLOUD_SCHEDULE\thttps://a.example/v1\t4102444800000\t-",false,false);
+        let ctx=egui::Context::default();
+        for (uk,scheduled,held) in [(false,"Next check in","Review quota"),(true,"Наступна перевірка через","Перевірте квоту")]{
+            let output=ctx.run(egui::RawInput::default(),|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|compact_cloud_cards(ui,&s,true,uk,""));
+            });
+            let labels=output.shapes.iter().filter_map(|shape|match &shape.shape{
+                egui::Shape::Text(t)=>Some(t.galley.text()),_=>None,
+            }).collect::<Vec<_>>().join(" ");
+            assert!(labels.contains(scheduled)&&labels.contains(held));
+            assert!(!labels.contains("secret"));
+        }
+        s.line(event,false,false);
+        assert_eq!(s.schedules["https://b.example/v1"],(0,None));
     }
     #[test]
     fn role_telemetry_replay_separates_local_cloud_and_provider_fences(){

@@ -248,12 +248,12 @@ fn classify(error:String)->blackchpok_point_edit::native_discovery::Failure{
     }
     match error.as_str(){
         "HTTP status 429"=>Failure::Quota,
-        "HTTP status 401"|"HTTP status 403"|"HTTP status 402"=>Failure::Authorization,
+        "HTTP status 401"|"HTTP status 403"|"HTTP status 402"|"HTTP status 407"=>Failure::Authorization,
         e if e.starts_with("Free API policy: ")=>Failure::Authorization,
         "HTTPS request timeout"=>Failure::Timeout,
         _=>match error.strip_prefix("HTTP status ").and_then(|v|v.parse::<u16>().ok()){
+            Some(code @ (400|404|405|406|409|410|415|422|501))=>Failure::HttpRejected(code),
             Some(code @ (408|500..=599))=>Failure::HttpTemporary(code),
-            Some(code @ (400|404|405|409|410|415|422))=>Failure::HttpRejected(code),
             _=>Failure::Unavailable,
         },
     }
@@ -308,6 +308,11 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
 }
 
 // Stable, metadata-only UI projection of existing discovery events.
+fn cloud_ui_history(h:&blackchpok_point_edit::native_discovery_state::History){
+    use blackchpok_point_edit::native_discovery_state::Hold;
+    let hold=if h.in_flight{Some(Hold::Interrupted)}else{h.hold};
+    println!("UI_CLOUD_SCHEDULE\t{}\t{}\t{}",h.endpoint,h.next_due_ms,hold.map_or("-",Hold::text));
+}
 fn cloud_ui_event(event:&blackchpok_point_edit::native_discovery::Event){
     use blackchpok_point_edit::native_discovery::Event;
     let row=match event{
@@ -376,7 +381,7 @@ fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
                 }
                 println!("{}\t{event:?}",if knowledge{"KNOWLEDGE"}else{"DISCOVERY"});
             },
-            WatchEvent::History(h)=>println!("HISTORY\t{h:?}"),
+            WatchEvent::History(h)=>{cloud_ui_history(&h);println!("HISTORY\t{h:?}");},
             WatchEvent::ReviewRequired{endpoint,hold}=>println!("REVIEW_REQUIRED\t{endpoint}\t{hold:?}"),
             WatchEvent::StorageFault{endpoint}=>eprintln!("STORAGE_FAULT\t{endpoint}"),
             WatchEvent::ActivityFault{endpoint}=>eprintln!("ACTIVITY_HISTORY_UNAVAILABLE\t{endpoint}"),
@@ -1585,6 +1590,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let emit=|e|{
         if matches!(&e,WatchEvent::Probe(event) if saved_public_work(event)){saved.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
         if let WatchEvent::Probe(event)=&e{cloud_ui_event(event);}
+        if let WatchEvent::History(h)=&e{cloud_ui_history(h);}
         println!("PUBLIC_MIGRATION\t{e:?}");
     };
     if continuous{
@@ -2112,9 +2118,9 @@ mod tests{
         assert_eq!(classify(parse_http_output(b"{}\n429\nSat, 19 Dec 2026 12:00:00 GMT".to_vec()).unwrap_err()),Failure::Quota);
         assert_eq!(classify(parse_http_output(b"{}\n429\n".to_vec()).unwrap_err()),Failure::Quota);
         assert!(parse_http_output(b"{}\n200".to_vec()).is_err());
-        for code in [400,404,422]{assert_eq!(classify(format!("HTTP status {code}")),Failure::HttpRejected(code));}
+        for code in [400,404,406,422,501]{assert_eq!(classify(format!("HTTP status {code}")),Failure::HttpRejected(code));}
         for code in [408,500,502,503,504]{assert_eq!(classify(format!("HTTP status {code}")),Failure::HttpTemporary(code));}
-        for code in [401,402,403]{assert_eq!(classify(format!("HTTP status {code}")),Failure::Authorization);}
+        for code in [401,402,403,407]{assert_eq!(classify(format!("HTTP status {code}")),Failure::Authorization);}
     }
     #[test]
     fn diagnostic_rejects_private_reserved_and_documentation_addresses(){

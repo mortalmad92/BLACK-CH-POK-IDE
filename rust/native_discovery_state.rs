@@ -24,8 +24,8 @@ fn now_ms()->io::Result<u64>{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Hold { Interrupted, Quota, Authorization, Worker }
 impl Hold{
-    fn text(self)->&'static str{match self{Self::Interrupted=>"interrupted",Self::Quota=>"quota",Self::Authorization=>"authorization",Self::Worker=>"worker"}}
-    fn parse(s:&str)->io::Result<Option<Self>>{Ok(match s{
+    pub fn text(self)->&'static str{match self{Self::Interrupted=>"interrupted",Self::Quota=>"quota",Self::Authorization=>"authorization",Self::Worker=>"worker"}}
+    pub fn parse(s:&str)->io::Result<Option<Self>>{Ok(match s{
         "-"=>None,"interrupted"=>Some(Self::Interrupted),"quota"=>Some(Self::Quota),
         "authorization"=>Some(Self::Authorization),"worker"=>Some(Self::Worker),_=>return Err(invalid())})}
 }
@@ -79,6 +79,14 @@ impl History{
         // A healthy cycle restores the configured interval.
         let transient=matches!(summary.fenced,Some(Failure::Unavailable|Failure::Timeout|Failure::Rejected|Failure::HttpRejected(_)|Failure::HttpTemporary(_)))
             ||(summary.attempted>0&&summary.verified==0&&summary.fenced.is_none());
+        // web_ai.connection_recovery floors apply to endpoint failures only.
+        let floor=match summary.fenced{
+            Some(Failure::QuotaRetry(_))=>120_000,
+            Some(Failure::HttpRejected(404|405|410)) if summary.attempted==0=>300_000,
+            Some(Failure::HttpRejected(400|406|415|422|501)) if summary.attempted==0=>120_000,
+            _=>0,
+        };
+        let refresh_ms=refresh_ms.max(floor);
         let delay=if transient{
             refresh_ms.max(previous_delay.saturating_mul(2).clamp(30_000,900_000))
         }else{refresh_ms};
@@ -554,7 +562,22 @@ mod tests{
         let p=Temp::new();let r=routes();
         let out=watch(&p.0,&r,1,true,&Limited,|_|{},||false).unwrap();
         assert_eq!(out[0].hold,None);
-        assert_eq!(out[0].next_due_ms-out[0].last_finished_ms,60000);
+        assert_eq!(out[0].next_due_ms-out[0].last_finished_ms,120000);
+        struct CatalogError(Failure);
+        impl Transport for CatalogError{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{Err(self.0.clone())}
+            fn probe(&self,_:&Endpoint,_:&str)->Result<Vec<u8>,Failure>{panic!("no catalog")}
+        }
+        for (failure,refresh,expected) in [
+            (Failure::HttpRejected(404),1,300_000),
+            (Failure::HttpRejected(422),1,120_000),
+            (Failure::QuotaRetry(181_000),1,181_000),
+            (Failure::QuotaRetry(1000),240_000,240_000),
+        ]{
+            let dir=Temp::new();
+            let rows=watch(&dir.0,&r,refresh,true,&CatalogError(failure),|_|{},||false).unwrap();
+            assert_eq!(rows[0].next_due_ms-rows[0].last_finished_ms,expected);
+        }
         let f=Fixture{calls:AtomicUsize::new(0),quota:false};
         assert_eq!(watch(&p.0,&r,1,true,&f,|_|{},||false).unwrap(),out);
         assert_eq!(f.calls.load(Ordering::SeqCst),0);
