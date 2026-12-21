@@ -746,6 +746,20 @@ fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:
     }
     ui.small(tr("Last observed events, not proof of current online availability.","Останні підтверджені події, не доказ доступності зараз."));
 }
+fn critical_report(s:&Snapshot)->String{
+    let mut out=format!("guardian_verified={} preflight_done={} compiler_deferred={} compiler_reconnects={} failures={} held_evidence={} local_errors={} storage_wait={} gpu_sample_seen={} gpu_hot={} metadata_ready={:?} accepted={:?}\n",
+        s.guardian_verified,s.preflight_done,s.compiler_deferred,s.compiler_reconnects,s.failures,s.evidence_held,s.local.errors,s.storage_wait,s.gpu_sample_seen,s.gpu_hot,s.metadata_ready,s.accepted);
+    if let Some(issue)=s.last_model_issue.as_deref().filter(|v|matches!(*v,"ModelInvalidResponse"|"ModelContextFull"|"ModelTruncated")){
+        out.push_str(issue);out.push('\n');
+    }
+    for ((endpoint,model),row) in &s.models{
+        if row.errors==0{continue;}
+        // Only typed counters; remote names and messages can contain secrets.
+        let _=(endpoint,model);
+        out.push_str(&format!("cloud_model_error_count={} state={:?}\n",row.errors,row.state));
+    }
+    out
+}
 fn monitor_activity(ui:&mut egui::Ui,s:Option<&Snapshot>,uk:bool){
     monitor_section(ui,if uk{"ЖУРНАЛ ДІЙ · UTC"}else{"ACTIVITY LOG · UTC"});
     let rows=s.map(|s|s.activity.iter().rev().take(3).collect::<Vec<_>>()).unwrap_or_default();
@@ -835,9 +849,9 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 enum SupervisorView{#[default] Monitor,Discovery,Activity,Settings}
 
-pub struct Panel{pub open:bool,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String}
+pub struct Panel{pub open:bool,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String}
 impl Panel{
-    pub fn new(root:&Path)->Self{Self{open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new()}}
+    pub fn new(root:&Path)->Self{Self{open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config:Config::new(root),local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new()}}
     fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
     fn can_start(&self,mode:Mode)->bool{
         let trial_running=self.local.as_ref().is_some_and(|j|j.mode==Mode::LiveTest&&j.running());
@@ -864,8 +878,9 @@ impl Panel{
         match self.route_rx.as_ref().map(|rx|rx.try_recv()){
             Some(Ok(result))=>{
                 self.route_rx=None;self.route_reviewed=false;
+                if self.route_identity.take()!=Some((self.config.profile.clone(),self.config.routes.clone())){return;}
                 match result{
-                    Ok(path)=>{self.config.routes=path.to_string_lossy().into_owned();self.providers.clear();self.provider_identity=None;self.provider_refresh=None;self.route_error.clear();self.cloud_pending=self.config.approved&&self.config.cloud_with_continuous&&self.lane_running(Mode::Local);},
+                    Ok(path)=>{self.config.routes=path.to_string_lossy().into_owned();self.providers.clear();self.provider_identity=None;self.provider_refresh=None;self.route_error.clear();self.cloud_pending=self.config.approved&&self.directory_auto&&self.config.cloud_with_continuous&&self.lane_running(Mode::Local);},
                     Err(e)=>self.route_error=e.to_string(),
                 }
             },
@@ -904,7 +919,8 @@ impl Panel{
         if !fetch{
             let (tx,rx)=mpsc::channel();let gui=ctx.clone();
             match thread::Builder::new().name("native-directory-history".into()).spawn(move||{
-                let result=blackchpok_point_edit::native_discovery_state::directory_hints(&private).map(|rows|(rows.into_iter().collect(),"Saved unreviewed hints".into()));
+                let seeds=blackchpok_point_edit::native_discovery::DISCOVERY_SEEDS.iter().map(|v|v.to_string()).collect::<Vec<_>>();
+                let result=blackchpok_point_edit::native_discovery_state::merge_directory_hints(&private,&seeds).map(|rows|(rows.into_iter().collect(),"Saved unreviewed hints and owner seeds".into()));
                 let _=tx.send(result);gui.request_repaint();
             }){Ok(_)=>self.directory_rx=Some(rx),Err(e)=>self.directory_status=e.to_string()}
             return;
@@ -947,7 +963,26 @@ impl Panel{
             let result=profile(&root,&private).and_then(|p|blackchpok_point_edit::native_discovery::create_reviewed_manifest(&p,&raw));
             let _=tx.send(result);gui.request_repaint();
         }){
-            Ok(_)=>self.route_rx=Some(rx),Err(e)=>self.route_error=e.to_string()
+            Ok(_)=>{self.route_identity=Some((self.config.profile.clone(),self.config.routes.clone()));self.route_rx=Some(rx);},Err(e)=>self.route_error=e.to_string()
+        }
+    }
+    fn provision_documented_route(&mut self,root:&Path,ctx:&egui::Context){
+        if self.route_rx.is_some()||!self.config.approved{return;}
+        let Some(raw)=blackchpok_point_edit::native_discovery::documented_route_manifest(self.directory_auto&&self.config.cloud_with_continuous,!self.config.routes.is_empty())else{return;};
+        let root=root.to_owned();let private=self.config.profile.clone();
+        let (tx,rx)=mpsc::channel();let gui=ctx.clone();
+        match thread::Builder::new().name("native-documented-route".into()).spawn(move||{
+            let result=profile(&root,&private).and_then(|p|blackchpok_point_edit::native_discovery::create_reviewed_manifest(&p,raw));
+            let _=tx.send(result);gui.request_repaint();
+        }){
+            Ok(_)=>{self.route_identity=Some((self.config.profile.clone(),self.config.routes.clone()));self.route_rx=Some(rx);},
+            Err(e)=>self.route_error=e.to_string(),
+        }
+    }
+    fn request_stop(&mut self){
+        self.directory_auto=false;self.cloud_pending=false;
+        for j in [&self.local,&self.discovery].into_iter().flatten(){
+            if j.running()&&j.can_stop{j.stop.store(true,Ordering::Release);}
         }
     }
     fn start(&mut self,root:&Path,mode:Mode,ctx:&egui::Context){
@@ -973,7 +1008,7 @@ impl Panel{
                             Ok(j)=>self.discovery=Some(j),
                             Err(e)=>self.message=format!("Local running; approved cloud worker not started: {e}"),
                         }
-                    }
+                    }else{self.provision_documented_route(root,ctx);}
                 }
             },
             Err(e)=>self.message=e.to_string(),
@@ -1022,7 +1057,7 @@ impl Panel{
     }
     pub(crate) fn draw_body(&mut self,ui:&mut egui::Ui,ctx:&egui::Context,uk:bool,root:&Path,allow_start:bool,model_loaded:bool){
         let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
-        let running=self.running();let mut start=None;
+        let running=self.running();let mut start=None;let mut stop_requested=false;
         let automatic=self.config.automatic_start(root);
         let palette=monitor_palette(ui);
         egui::Frame::new().fill(palette.bg).inner_margin(egui::Margin::same(2)).show(ui,|ui|{
@@ -1031,21 +1066,19 @@ impl Panel{
             if self.view!=SupervisorView::Monitor{ui.horizontal_wrapped(|ui|{
                 for (view,label) in [
                     (SupervisorView::Monitor,tr("Monitor","Моніторинг")),
-                    (SupervisorView::Discovery,tr("Discovery / APIs","Discovery / API")),
                     (SupervisorView::Activity,tr("Activity / log","Активність / журнал")),
-                    (SupervisorView::Settings,tr("Settings","Налаштування")),
                 ]{ui.selectable_value(&mut self.view,view,label);}
             });ui.separator();}
             if self.view!=SupervisorView::Monitor{
             ui.horizontal_wrapped(|ui|{
                 if ui.add_enabled(allow_start&&(self.config.approved||automatic)&&self.can_start(Mode::EmbeddedContinuous)&&!model_loaded,egui::Button::new(tr("▷ Start","▷ Старт"))).clicked(){start=Some(Mode::EmbeddedContinuous);}
-                if ui.add_enabled(running,egui::Button::new(tr("□ Stop","□ Зупинити"))).clicked(){for j in [&self.local,&self.discovery].into_iter().flatten(){if j.running()&&j.can_stop{j.stop.store(true,Ordering::Release);}}}
+                if ui.add_enabled(running,egui::Button::new(tr("□ Stop","□ Зупинити"))).clicked(){stop_requested=true;}
             });
             }
             if !automatic&&!self.config.approved&&self.view!=SupervisorView::Monitor{
                 ui.horizontal_wrapped(|ui|{
                     ui.label(tr("Review the configured binary and settings before starting.","Перед запуском перевірте збірку та налаштування."));
-                    if ui.small_button(tr("Review settings","Перевірити налаштування")).clicked(){self.view=SupervisorView::Settings;}
+                    ui.small(tr("Use the native launcher to prepare the trusted runtime.","Нативний запуск автоматично готує довірений рушій."));
                 });
             }
             if !self.message.is_empty(){ui.colored_label(ui.visuals().warn_fg_color,&self.message);}
@@ -1074,7 +1107,7 @@ impl Panel{
                     let buttons=|ui:&mut egui::Ui|{
                         ui.horizontal(|ui|{
                             if monitor_action(ui,tr("Start","Старт"),can_start,true).clicked(){start=Some(Mode::EmbeddedContinuous);}
-                            if monitor_action(ui,tr("Stop","Зупинити"),running,false).clicked(){for j in [&self.local,&self.discovery].into_iter().flatten(){if j.running()&&j.can_stop{j.stop.store(true,Ordering::Release);}}}
+                            if monitor_action(ui,tr("Stop","Зупинити"),running,false).clicked(){stop_requested=true;}
                         });
                     };
                     if let Some(job)=&self.local{
@@ -1086,9 +1119,27 @@ impl Panel{
                     if !automatic&&!self.config.approved&&!running{
                         ui.horizontal_wrapped(|ui|{
                             ui.small(tr("Native launch preparation required","Потрібна підготовка нативного запуску"));
-                            if monitor_link(ui,tr("Details","Деталі")).clicked(){self.view=SupervisorView::Settings;}
+                            ui.small(tr("Use native launcher; no manual fields required.","Запусти нативний launcher; ручні поля не потрібні."));
                         });
                     }
+                    ui.horizontal_wrapped(|ui|{
+                        if monitor_link(ui,tr("Copy statistics","Копіювати статистику")).clicked(){
+                            let mut report=String::new();
+                            for job in [&self.local,&self.discovery].into_iter().flatten(){
+                                let s=lock(&job.state);
+                                report.push_str(&format!("{} elapsed_s={} inventory={:?} processed={} drafts={} metadata={:?} accepted={:?} replies={} failures={}\n",job.mode.flag(),s.elapsed.unwrap_or_else(||job.started.elapsed()).as_secs(),s.inventory,s.processed.len(),s.drafts,s.metadata_ready,s.accepted,s.replies,s.failures));
+                            }
+                            ui.ctx().copy_text(report);
+                        }
+                        if monitor_link(ui,tr("Copy critical debug log","Копіювати критичний лог")).clicked(){
+                            let mut report=format!("native migration diagnostic\nlocal_running={} cloud_running={} route_configured={} route_error={} provider_error={} preparation_error={}\n",self.lane_running(Mode::Local),self.lane_running(Mode::PublicWatch),!self.config.routes.is_empty(),!self.route_error.is_empty(),!self.provider_error.is_empty(),!self.message.is_empty());
+                            for job in [&self.local,&self.discovery].into_iter().flatten(){
+                                report.push_str(job.mode.flag());report.push('\n');
+                                report.push_str(&critical_report(&lock(&job.state)));
+                            }
+                            ui.ctx().copy_text(report);
+                        }
+                    });
                     ui.separator();
                     if let Some(job)=&self.local{let s=lock(&job.state);monitor_activity(ui,Some(&s),uk);}else{monitor_activity(ui,None,uk);}
                     ui.add_space(8.);
@@ -1122,7 +1173,10 @@ impl Panel{
                                 }).collect::<Vec<_>>().join("\n");cols[1].ctx().copy_text(data);
                             }
                         });
-                        ui.vertical_centered(|ui|{if monitor_link(ui,tr("API permissions · list","Дозволи API · список")).clicked(){self.view=SupervisorView::Discovery;}});
+                        if monitor_link(ui,tr("Copy API permissions","Копіювати дозволи API")).clicked(){
+                            let rows=self.providers.iter().filter(|_|providers_current).map(|r|format!("{}\t{:?}\t{:?}",r.endpoint,r.enabled,r.history.as_ref().and_then(|h|h.hold))).collect::<Vec<_>>();
+                            ui.ctx().copy_text(rows.join("\n"));
+                        }
                         if self.config.routes.is_empty(){ui.small(tr("Searching for candidates; cloud translation needs a reviewed free route. Local work continues.","Пошук кандидатів; хмарний переклад очікує перевірених безкоштовних API. Локальна робота триває."));}
                         else{ui.small(tr("Approved route configuration found; see actual cloud events below.","Знайдено конфігурацію дозволених API; фактичні події нижче."));}
                         if let Some(job)=&self.discovery{let s=lock(&job.state);
@@ -1167,7 +1221,7 @@ impl Panel{
                     else{ui.group(|ui|{
                         ui.strong(tr("Cloud models","Хмарні моделі"));
                         ui.small(if self.config.routes.is_empty(){tr("Waiting for a reviewed route","Очікують перевіреного API")}else{tr("Cloud worker not started","Хмарний процес не запущено")});
-                        if ui.add_enabled(allow_start&&self.config.approved&&!self.config.routes.is_empty()&&self.can_start(Mode::PublicWatch)&&self.route_rx.is_none(),egui::Button::new(tr("Start approved cloud models","Запустити дозволені хмарні моделі"))).clicked(){start=Some(Mode::PublicWatch);}
+                        if self.route_rx.is_some(){ui.spinner();}
                     });}
                     if ui.add_sized([ui.available_width(),28.],egui::Button::new(tr("AI Live Activity · Open","AI Live Activity · Відкрити"))).clicked(){self.view=SupervisorView::Activity;}
                     {
@@ -1177,8 +1231,7 @@ impl Panel{
                     ui.separator();
                     ui.horizontal_wrapped(|ui|{
                         ui.small(if running{tr("Autonomous mode is running","Автономний режим уже працює")}else{tr("Autonomous mode stopped","Автономний режим зупинено")});
-                        if monitor_link(ui,tr("Settings","Налаштування")).clicked(){self.view=SupervisorView::Settings;}
-                        if monitor_link(ui,tr("Hide panel","Сховати панель")).clicked(){self.open=false;}
+
                     });
                 },
                 SupervisorView::Settings=>{
@@ -1361,7 +1414,7 @@ impl Panel{
                 ui.horizontal_wrapped(|ui|{
                     ui.strong(job.mode.title(uk));if running{ui.spinner();}
                     ui.label(format!("{}: {} s",tr("Elapsed","Час"),s.elapsed.unwrap_or_else(||job.started.elapsed()).as_secs()));
-                    if ui.add_enabled(running&&job.can_stop&&!job.stop.load(Ordering::Acquire),egui::Button::new(tr("Request stop","Зупинити"))).clicked(){job.stop.store(true,Ordering::Release);}
+
                 });
                 ui.horizontal_wrapped(|ui|{
                     if let Some(n)=s.inventory{ui.label(format!("{}: {n}",tr("Files","Файли")));}
@@ -1451,18 +1504,30 @@ impl Panel{
             }
                 },
             }
-            if self.cloud_pending&&self.config.approved&&self.route_rx.is_none()&&self.can_start(Mode::PublicWatch)&&self.lane_running(Mode::Local)&&allow_start&&start.is_none(){self.cloud_pending=false;start=Some(Mode::PublicWatch);}
+            if !stop_requested&&self.directory_auto&&self.cloud_pending&&self.config.approved&&self.route_rx.is_none()&&self.can_start(Mode::PublicWatch)&&self.lane_running(Mode::Local)&&allow_start&&start.is_none(){self.cloud_pending=false;start=Some(Mode::PublicWatch);}
             ui.small(tr("Stop is cooperative; inspect and manually remove stop files before restarting. IDE close waits for workers.",
                 "Зупинка кооперативна; перевірте та видаліть стоп-файли перед повторним запуском. IDE не закривається під час роботи."));
         });
         });
-        if let Some(mode)=start{self.start(root,mode,ctx);}
+        if stop_requested{self.request_stop();}else if let Some(mode)=start{self.start(root,mode,ctx);}
     }
 }
 #[cfg(test)]
 mod tests{
     use super::*;
 
+    #[test]
+    fn critical_report_never_exports_raw_stderr_or_secrets(){
+        let mut s=Snapshot::default();
+        s.line(b"Authorization: Bearer PRIVATE_TEST_SECRET",true,false);
+        s.line(b"PIPELINE\tModelTruncated\t1/10\tfixture.py",false,false);
+        let out=critical_report(&s);
+        assert!(out.contains("ModelTruncated"));
+        assert!(!out.contains("PRIVATE_TEST_SECRET"));assert!(!out.contains("fixture.py"));
+        let mut panel=Panel::new(Path::new("."));
+        panel.directory_auto=true;panel.cloud_pending=true;panel.request_stop();
+        assert!(!panel.directory_auto&&!panel.cloud_pending);
+    }
     #[test]
     fn empty_approved_route_list_is_normal_but_never_admits(){
         let base=std::env::temp_dir().join(format!("bc-empty-routes-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

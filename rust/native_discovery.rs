@@ -114,6 +114,22 @@ pub fn reference_candidates()->Result<Vec<RouteCandidate>,AuditError>{
     }
     Ok(out)
 }
+/// Owner-supplied discovery seeds, not permissions.
+pub const DISCOVERY_SEEDS:[&str;8]=[
+    "https://api-inference.modelscope.cn/v1","https://api.groq.com/openai/v1",
+    "https://api.llm7.io/v1","https://api.sambanova.ai/v1",
+    "https://integrate.api.nvidia.com/v1","https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+    "https://openrouter.ai/api/v1","https://synap402.com/v1",
+];
+/// Exact documented anonymous route, not inferred from directory metadata.
+/// https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-capabilities
+/// https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-function-calling
+/// 2 RPM/IP/model; conservative existing host-wide scheduler, 31 s gap.
+/// Actual admission still requires a fresh successful synthetic response.
+pub fn documented_route_manifest(opt_in:bool,existing:bool)->Option<&'static [u8]>{
+    if !opt_in||existing{return None;}
+    Some(b"# Anonymous development access; reviewed 2026-12-21; live synthetic proof required\nhttps://oai.endpoints.kepler.ai.cloud.ovh.net/v1\tanonymous\t1\t31000\n")
+}
 /// Public directory hints only; no request to candidate endpoints and no
 /// permission or quota inference from third-party metadata.
 pub const DIRECTORY_SOURCES:[(&str,&str);2]=[
@@ -412,6 +428,21 @@ mod tests{
             let model=body.split('"').nth(3).unwrap();
             Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":"CHPOK_OK"}}}}]}}"#).into_bytes())
         }
+    }
+    #[test]
+    fn documented_route_roles_require_opt_in_and_live_proof(){
+        assert_eq!(DISCOVERY_SEEDS.iter().map(|v|Endpoint::parse(v).unwrap().url()).collect::<BTreeSet<_>>().len(),8);
+        assert!(documented_route_manifest(false,false).is_none());
+        assert!(documented_route_manifest(true,true).is_none());
+        let mut r=parse_manifest(documented_route_manifest(true,false).unwrap()).unwrap();
+        assert_eq!(r.len(),1);assert_eq!(r[0].endpoint.url(),DISCOVERY_SEEDS[5]);
+        assert_eq!((r[0].parallel,r[0].spacing_ms),(1,31000));
+        r[0].spacing_ms=0; // fixture only
+        let good=Fixture{count:AtomicUsize::new(0),quota:false};
+        assert_eq!(audit(&r,&good,|_|{}).unwrap()[0].verified,3);
+        let bad=Fixture{count:AtomicUsize::new(0),quota:true};
+        let result=audit(&r,&bad,|_|{}).unwrap();
+        assert_eq!(result[0].available,0);assert_eq!(result[0].fenced,Some(Failure::Quota));
     }
     #[test]
     fn directory_role_rehearsal_deduplicates_and_never_admits(){
