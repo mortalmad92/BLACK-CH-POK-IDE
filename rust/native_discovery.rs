@@ -139,6 +139,15 @@ impl FreeAccess{
 }
 pub const KILO_FREE_BASE:&str="https://ai-gateway.kilo.ai/api/v1";
 pub const GEMINI_BASE:&str="https://generativelanguage.googleapis.com/v1beta";
+
+pub fn request_timeout_seconds(payload:Option<&str>)->u32{
+    use crate::native_migration::{decode_json,Json};
+    let Some(body)=payload.and_then(|s|decode_json(s.as_bytes()).ok()) else{return 25};
+    match body.field("max_tokens"){
+        Some(Json::Number(limit)) if limit=="4096"=>75,
+        _=>25,
+    }
+}
 // Exact Python cloud_agents.py reviewed allowlist. Live catalog intersection
 // remains mandatory; neither an ID nor a successful request proves billing.
 pub const GEMINI_FREE_TEXT_MODELS:[&str;2]=["gemini-3.8-flash","gemini-3.5-flash-lite"];
@@ -742,6 +751,12 @@ mod tests{
             let model=body.split('"').nth(3).unwrap();
             Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":"CHPOK_OK"}}}}]}}"#).into_bytes())
         }
+    }
+    #[test]
+    fn migration_generation_has_time_beyond_health_check(){
+        assert_eq!(request_timeout_seconds(None),25);
+        assert_eq!(request_timeout_seconds(Some(r#"{"max_tokens":128}"#)),25);
+        assert_eq!(request_timeout_seconds(Some(r#"{"max_tokens":4096}"#)),75);
     }
     #[test]
     fn gemini_reference_config_catalog_and_wire(){

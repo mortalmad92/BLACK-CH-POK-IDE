@@ -196,7 +196,7 @@ fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_
 fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end_matches(')').parse::<f64>().ok()?;(n.is_finite()&&n>=0.).then_some(n)}
 
 #[derive(Default)]
-struct Snapshot{own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
+struct Snapshot{gemini_attested:Option<bool>,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
@@ -207,6 +207,11 @@ impl Snapshot{
         let mut text=raw.trim_end_matches('\r').chars().map(|c|if c.is_control()&&c!='\t'{'�'}else{c}).collect::<String>();
         if !stderr&&!truncated{
 
+            match text.as_str(){
+                "CONFIGURED_GEMINI\tfree-tier-attestation-present; live catalog required"=>self.gemini_attested=Some(true),
+                "CONFIGURED_GEMINI\tunavailable-or-free-tier-not-confirmed"=>self.gemini_attested=Some(false),
+                _=>{}
+            }
             if let Some(value)=text.strip_prefix("UI_LOCAL_PROFILE\tgpu_layers="){
                 self.local.gpu_layers=value.parse().ok().filter(|n|(-1..=65536).contains(n));
             }
@@ -1511,6 +1516,11 @@ impl Panel{
                         if !self.route_error.is_empty(){ui.colored_label(ui.visuals().warn_fg_color,tr("Free route setup failed. See diagnostics.","Не вдалося підготувати безкоштовний маршрут. Перевірте діагностику."));}
                         else{ui.small(tr("Approved route configuration found; see actual cloud events below.","Знайдено конфігурацію дозволених API; фактичні події нижче."));}
                         if let Some(job)=&self.discovery{let s=lock(&job.state);
+                            if let Some(confirmed)=s.gemini_attested{
+                                ui.label(if confirmed{tr("Gemini · Free Tier confirmed in settings","Gemini · Free Tier підтверджено в налаштуваннях")}
+                                    else{tr("Gemini unavailable or Free Tier unconfirmed","Gemini недоступний або Free Tier не підтверджено")});
+                            }
+                            ui.label(format!("{} {} · {} {}",tr("Cloud drafts saved · modules","Збережені хмарні чернетки · модулі"),s.drafts,tr("fragments","фрагменти"),s.point_drafts));
                             ui.small(format!("{}: {} · {}: {}",tr("Observed models","Моделі з подіями"),s.models.len(),tr("Session","Сеанс"),clock(s.elapsed.unwrap_or_else(||job.started.elapsed()))));
                         }
                     });
@@ -2109,6 +2119,20 @@ mod tests{
         assert!(panel.local.is_none()&&panel.discovery.is_none());
     }
 
+    #[test]
+    fn gemini_configuration_is_not_generation(){
+        let mut s=Snapshot::default();
+        let ok=b"CONFIGURED_GEMINI\tfree-tier-attestation-present; live catalog required";
+        s.line(ok,true,false);s.line(ok,false,true);
+        assert_eq!(s.gemini_attested,None);
+        s.line(ok,false,false);
+        assert_eq!(s.gemini_attested,Some(true));
+        assert_eq!((s.drafts,s.point_drafts),(0,0));
+        s.line(b"PUBLIC_MIGRATION\tProbe(PublicPointSaved { endpoint: fixture })",false,false);
+        assert_eq!((s.drafts,s.point_drafts),(0,1));
+        s.line(b"CONFIGURED_GEMINI\tunavailable-or-free-tier-not-confirmed",false,false);
+        assert_eq!(s.gemini_attested,Some(false));
+    }
     #[test]
     fn role_telemetry_replay_separates_local_cloud_and_provider_fences(){
         let mut local=Snapshot::default();

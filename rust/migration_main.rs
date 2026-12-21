@@ -28,7 +28,8 @@ fn request(curl:&Path,endpoint:&Endpoint,payload:Option<&str>)->Result<Vec<u8>,S
     // diagnostic never impersonates its volunteer-specific admission.
     if endpoint.horde(){return Err("AI Horde requires its dedicated synthetic-only adapter".into());}
     let url=if payload.is_some(){endpoint.completion_url()}else{endpoint.catalog_url()};
-    request_url(curl,endpoint,&url,payload,4*1024*1024,"25","application/json")
+    let timeout=blackchpok_point_edit::native_discovery::request_timeout_seconds(payload);
+    request_url(curl,endpoint,&url,payload,4*1024*1024,&timeout.to_string(),"application/json")
 }
 // Reuse the pinned HTTPS transport for fixed official reference GETs.
 // Only trusted internal callers construct URLs; no model-supplied addresses.
@@ -1344,8 +1345,12 @@ fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
     if !passed||!screen{return Err("Real trial incomplete: inspect actual model replies, quota state, compiler and context contract evidence; no overnight approval".into());}
     Ok(())
 }
+fn saved_public_work(event:&blackchpok_point_edit::native_discovery::Event)->bool{
+    use blackchpok_point_edit::native_discovery::Event;
+    matches!(event,Event::PublicSaved{..}|Event::PublicPointSaved{..})
+}
 fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
-    use blackchpok_point_edit::{native_public_migration::{Manifest,Work},native_discovery::{self,Event},
+    use blackchpok_point_edit::{native_public_migration::{Manifest,Work},native_discovery,
         native_discovery_state::{self,WatchEvent}};
     let continuous=args[0]=="--public-watch";
     let repair=args[0]=="--public-local-repair";
@@ -1433,7 +1438,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
         .filter(|n|*n>0).ok_or("Provider-authorized refresh required")?;
     let saved=std::sync::atomic::AtomicUsize::new(0);
     let emit=|e|{
-        if matches!(&e,WatchEvent::Probe(Event::PublicSaved{..})){saved.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
+        if matches!(&e,WatchEvent::Probe(event) if saved_public_work(event)){saved.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
         if let WatchEvent::Probe(event)=&e{cloud_ui_event(event);}
         println!("PUBLIC_MIGRATION\t{e:?}");
     };
@@ -1898,6 +1903,15 @@ fn main()->ExitCode{match run(){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("{e
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn saved_cloud_results_exclude_admission(){
+        use blackchpok_point_edit::native_discovery::{Event,GEMINI_BASE};
+        let endpoint=GEMINI_BASE.to_string();
+        let model="fixture".to_string();
+        assert!(!saved_public_work(&Event::Verified{endpoint:endpoint.clone(),model:model.clone(),latency_ms:1}));
+        assert!(saved_public_work(&Event::PublicSaved{endpoint:endpoint.clone(),model:model.clone()}));
+        assert!(saved_public_work(&Event::PublicPointSaved{endpoint,model}));
+    }
     #[test]
     #[ignore="physical NVIDIA driver probe"]
     fn live_nvidia_sample(){
