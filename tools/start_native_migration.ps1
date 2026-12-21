@@ -20,7 +20,7 @@ function Publish-DiagnosticReport([string]$log,[string]$destination,[int]$exitCo
     try{
         $header="BLACK CHPOK NATIVE DIAGNOSTIC`r`nrevision=$revision`r`nprocess_exit=$exitCode`r`naccepted=0`r`ninternal_log=$log`r`n`r`n"
         [IO.File]::WriteAllText($temp,$header+[IO.File]::ReadAllText($log),[Text.UTF8Encoding]::new($false))
-        if(Test-Path -LiteralPath $destination){$null=PlainFile $destination;[IO.File]::Replace($temp,$destination,$null)}
+        if(Test-Path -LiteralPath $destination){$null=PlainFile $destination;[IO.File]::Replace($temp,$destination,[System.Management.Automation.Language.NullString]::Value)}
         else{[IO.File]::Move($temp,$destination)}
     }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp}}
 }
