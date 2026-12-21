@@ -1,5 +1,17 @@
 # BLACKCHPOK IDE — repository development rules
 
+## Mandatory engineering diligence — owner decision 2026-12-21
+
+**Do not be lazy when writing, reviewing, repairing or migrating code.** This applies to every human or AI contributor, all external development assistants, the local agent, Supervisor, cloud/remote subagents, tool authors and coordinators, regardless of model size or provider. Complete the maximum useful, safe, independently verifiable work within the authorized scope of the current task rather than leaving avoidable work to the owner or another worker.
+
+- Inspect the real reference, existing implementation, callers, dependencies, contracts and tests before making changes. Reuse the verified shared architecture; do not take shortcuts by duplicating a working subsystem.
+- Implement actual behavior including normal, boundary, error, cancellation and recovery paths as applicable. Never substitute placeholders, fake success, constant identity checks, empty handlers, omitted branches, incomplete wiring or unexplained TODOs for required functionality.
+- Investigate failures to their root cause. Use existing approved tools, official documentation and public technical references when needed; preserve privacy, license and dependency admission. Do not endlessly repeat a failed strategy or merely describe a fix that can safely be implemented in the current scope.
+- Exercise relevant independent tests and role rehearsals; repair regressions instead of weakening tests or Guardian. Record exact revisions, changed files, actual results, remaining blockers and any unverified assumptions. Never invent test results, completion percentages or claim implementation, parity or acceptance from a plan or a generated draft.
+- Persist verified progress in the existing STABLE workflow. If permissions, context, resources, safety or missing evidence prevent completion, retain correct partial work, state the concrete blocker and next reproducible step. Do not demand avoidable manual actions. Diligence means correctness and useful progress, not unnecessary rewrites, excessive token use, unbounded retries or bypassing review, scope and release gates.
+
+For model workers, the coordinator must carry these invariants in existing instructions and verify the actual result independently. A worker's declaration of diligence is not evidence of completion.
+
 ## Mandatory before writing Rust · all AI contributors and Supervisor workers
 
 Apply this five-step method to every Rust task, including local agents, delegated work, repairs, Gemini and free API subagents. The coordinator owns the complete comparison and verification.
