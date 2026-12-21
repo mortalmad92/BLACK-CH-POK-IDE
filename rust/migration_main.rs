@@ -918,6 +918,9 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         fn translate_with_strategy(&self,source:&str,strategy:blackchpok_point_edit::native_migration_point::GenerationStrategy)->Result<Completion,ModelError>{
             self.infer(|c|c.translate_with_strategy(source,self.tokens,self.cancel,strategy))
         }
+        fn translate_part(&self,source:&str,strategy:blackchpok_point_edit::native_migration_point::GenerationStrategy,context:&str)->Result<Completion,ModelError>{
+            self.infer(|c|c.translate_part(source,self.tokens,self.cancel,strategy,context))
+        }
         fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
             self.infer(|c|c.repair(source,draft,receipt,self.tokens,self.cancel))
         }

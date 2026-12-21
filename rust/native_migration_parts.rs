@@ -80,6 +80,25 @@ pub fn function_parts(source:&str)->Option<Vec<Range<usize>>>{
     Some(starts.windows(2).map(|w|w[0]..w[1]).collect())
 }
 
+/// Bounded local prompt data. A prior declaration is a navigation hint,
+/// never proof of scope. No body text or draft from adjacent fragments.
+pub(crate) fn part_context(outline:&PlanningOutline,ordinal:usize,total:usize,lines:Range<usize>)->String{
+    let declarations=&outline.declarations;
+    let first=declarations.partition_point(|d|d.line<lines.start);
+    let mut text=format!("Module part {}/{}.",ordinal+1,total);
+    if let Some(prev)=first.checked_sub(1).and_then(|i|declarations.get(i)){
+        if prev.name.len()<=256{text.push_str(&format!(" Previous declaration: {}.",prev.name));}
+    }
+    let mut names=String::new();
+    for d in declarations[first..].iter().take_while(|d|d.line<lines.end){
+        if names.len()+d.name.len()+usize::from(!names.is_empty())*2>600{break;}
+        if !names.is_empty(){names.push_str(", ");}
+        names.push_str(&d.name);
+    }
+    if !names.is_empty(){text.push_str(&format!(" Declarations in this part: {names}."));}
+    text
+}
+
 /// Lexical planning evidence only. A declaration is not an implementation
 /// task, an AST, a resolved import, a body boundary or an accepted route.
 #[derive(Debug,PartialEq,Eq)]
@@ -282,6 +301,18 @@ mod tests{
         assert!(!planning_outline("value = ]\ndef fake(): pass\n").lexical_scan_finished);
         assert!(!planning_outline("value = (\n").lexical_scan_finished);
         assert!(planning_outline("").lexical_scan_finished);
+    }
+    #[test]
+    fn part_hints_bound_names_and_never_copy_adjacent_bodies(){
+        let source="class A:\n    def run(self):\n        secret = 'private'\n        return secret\n    def finish(self):\n        pass\n";
+        let outline=planning_outline(source);
+        let text=part_context(&outline,1,3,4..6);
+        assert!(text.contains("Previous declaration: A.run."));
+        assert!(text.contains("Declarations in this part: A.finish."));
+        assert!(!text.contains("secret")&&!text.contains("private"));
+        let many=(0..500).map(|i|format!("def item_{i}(): pass\n")).collect::<String>();
+        let hint=part_context(&planning_outline(&many),0,2,1..501);
+        assert!(hint.len()<700&&!hint.contains("item_499"));
     }
     #[test]
     fn nightly_local_boundaries_preserve_unicode_and_cloud_scope(){

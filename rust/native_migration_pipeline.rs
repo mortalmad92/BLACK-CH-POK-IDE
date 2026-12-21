@@ -25,6 +25,9 @@ pub trait Model {
     fn translate_with_strategy(&self,source:&str,strategy:GenerationStrategy)->Result<Completion,ModelError>{
         let _=strategy;self.translate(source)
     }
+    fn translate_part(&self,source:&str,strategy:GenerationStrategy,_context:&str)->Result<Completion,ModelError>{
+        self.translate_with_strategy(source,strategy)
+    }
     fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>;
     fn repair_with_strategy(&self,source:&str,draft:&str,receipt:&Receipt,strategy:RepairStrategy)->Result<Completion,ModelError>{
         let _=strategy;self.repair(source,draft,receipt)
@@ -64,13 +67,20 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
     store.ensure_chunk_plan(index,source)?;
     emit(Phase::Chunking);
     let mut result=Completion{text:String::new(),prompt_tokens:0,generated_tokens:0,output_budget:0};
+    let outline=crate::native_migration_parts::planning_outline(source);
+    let total=parts.len();
+    let mut line=1;
     for (ordinal,range) in parts.into_iter().enumerate(){
         if stop(){return Ok(None);}
+        let first=line;
         let part=&source[range];
+        line+=part.bytes().filter(|&b|b==b'\n').count();
+        let end=line+usize::from(!part.ends_with('\n'));
         let c=match store.load_chunk(index,ordinal,part)?{
             Some(c)=>c,
             None=>{
-                let c=match model.translate_with_strategy(part,strategy){
+                let context=crate::native_migration_parts::part_context(&outline,ordinal,total,first..end);
+                let c=match model.translate_part(part,strategy,&context){
                     Ok(c)=>c,
                     Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
                     Err(e)=>{emit(model_phase(e));return Ok(None);},
@@ -722,10 +732,17 @@ mod tests{
     fn truncated_mixed_module_resumes_without_repeating_first_chunk(){
         struct Mixed(Cell<usize>);
         impl Model for Mixed{
+            fn translate_part(&self,s:&str,_:GenerationStrategy,context:&str)->Result<Completion,ModelError>{
+                assert!(context.contains(if s.starts_with("import "){"part 1/2"}else{"part 2/2"}));
+                if !s.starts_with("import "){assert!(context.contains("B.value"));}
+                assert!(!context.contains("aaaa"));
+                self.0.set(self.0.get()+1);
+                Ok(completion(if s.starts_with("import "){"struct A;"}else{"struct B; impl B { fn value()->i32 { 1 } }"}))
+            }
             fn translate(&self,s:&str)->Result<Completion,ModelError>{
                 self.0.set(self.0.get()+1);
                 if s.len()>3600{return Err(ModelError::Truncated);}
-                Ok(completion(if s.starts_with("import "){"struct A;"}else{"struct B; impl B { fn value()->i32 { 1 } }"}))
+                panic!("missing part context")
             }
             fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!()}
         }
