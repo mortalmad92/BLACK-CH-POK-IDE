@@ -127,36 +127,63 @@ pub(crate) fn focused_suggestion_prompt(source:&str,draft:&str,receipt:&Receipt)
         .filter(|s|!s.is_empty()&&s.len()<=1024).min_by_key(String::len)?;
     Some(format!("{base}{best}"))
 }
+/// Fixed rejection categories, never raw model text or private preimages.
+/// Shared by every consumer of the exact Rust-candidate repair validator.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Rejection{Evidence,Bounds,Json,Schema,Revision,EmptyEdits,UnchangedEdit,Preimage,Overlap,WholeDraft,Result}
+impl Rejection{
+    pub fn guidance(self)->&'static str{
+        match self{
+            Self::Evidence=>"The controller's compiler evidence is invalid; do not retry.",
+            Self::Bounds=>"Keep the response and edits within the bounded protocol.",
+            Self::Json=>"Return one JSON object only, with valid escaped strings and no Markdown.",
+            Self::Schema=>"Use exactly base_sha256 and edits, with old and new string fields in each edit.",
+            Self::Revision=>"Copy the exact base_sha256 from this request.",
+            Self::EmptyEdits=>"Provide at least one concrete edit.",
+            Self::UnchangedEdit=>"Use a nonempty old string and a different new string.",
+            Self::Preimage=>"Copy a unique exact original substring including whitespace; add surrounding context if ambiguous.",
+            Self::Overlap=>"Use disjoint edits against the original draft, not successive intermediate versions.",
+            Self::WholeDraft=>"Repair a smaller region; do not replace the whole draft.",
+            Self::Result=>"Produce a changed, nonempty, bounded UTF-8 candidate without NUL bytes.",
+        }
+    }
+}
 pub fn apply(draft:&str,receipt:&Receipt,response:&str)->Option<String>{
-    if draft.len()>LIMIT||response.len()>LIMIT||receipt.state!=State::Failed||
-        Receipt::decode(receipt.encode().as_bytes(),draft,&receipt.image).is_err(){return None;}
-    let doc=decode_json(response.as_bytes()).ok()?;
-    let Json::Object(fields)=&doc else{return None;};
-    if fields.len()!=2||doc.field("base_sha256")?.text()?!=receipt.sha256{return None;}
-    let edits=doc.field("edits")?.rows()?;
-    if edits.is_empty(){return None;}
+    apply_checked(draft,receipt,response).ok()
+}
+pub fn apply_checked(draft:&str,receipt:&Receipt,response:&str)->Result<String,Rejection>{
+    use Rejection as R;
+    if draft.len()>LIMIT||receipt.state!=State::Failed||
+        Receipt::decode(receipt.encode().as_bytes(),draft,&receipt.image).is_err(){return Err(R::Evidence);}
+    if response.len()>LIMIT{return Err(R::Bounds);}
+    let doc=decode_json(response.as_bytes()).map_err(|_|R::Json)?;
+    let Json::Object(fields)=&doc else{return Err(R::Schema);};
+    if fields.len()!=2{return Err(R::Schema);}
+    if doc.field("base_sha256").and_then(Json::text).ok_or(R::Schema)?!=receipt.sha256{return Err(R::Revision);}
+    let edits=doc.field("edits").and_then(Json::rows).ok_or(R::Schema)?;
+    if edits.is_empty(){return Err(R::EmptyEdits);}
     let mut changes=Vec::new();let mut touched=0usize;
     for edit in edits{
-        let Json::Object(fields)=edit else{return None;};
-        if fields.len()!=2{return None;}
-        let old=edit.field("old")?.text()?;
-        let new=edit.field("new")?.text()?;
-        if old.is_empty()||old==new{return None;}
-        let mut found=exact_changes(draft.as_bytes(),old,new,false).ok()?;
-        if found.len()!=1{return None;}
-        let change=found.pop()?;
-        if draft.as_bytes().get(change.start..change.end)!=Some(old.as_bytes()){return None;}
-        touched=touched.checked_add(change.end-change.start)?;
+        let Json::Object(fields)=edit else{return Err(R::Schema);};
+        if fields.len()!=2{return Err(R::Schema);}
+        let old=edit.field("old").and_then(Json::text).ok_or(R::Schema)?;
+        let new=edit.field("new").and_then(Json::text).ok_or(R::Schema)?;
+        if old.is_empty()||old==new{return Err(R::UnchangedEdit);}
+        let mut found=exact_changes(draft.as_bytes(),old,new,false).map_err(|_|R::Preimage)?;
+        if found.len()!=1{return Err(R::Preimage);}
+        let change=found.pop().ok_or(R::Preimage)?;
+        if draft.as_bytes().get(change.start..change.end)!=Some(old.as_bytes()){return Err(R::Preimage);}
+        touched=touched.checked_add(change.end-change.start).ok_or(R::Bounds)?;
         changes.push(change);
     }
-    if touched>=draft.len(){return None;}
+    if touched>=draft.len(){return Err(R::WholeDraft);}
     changes.sort_by_key(|c|(c.start,c.end));
-    if changes.windows(2).any(|w|w[0].end>w[1].start){return None;}
-    let result=apply_changes(draft.as_bytes(),&changes).ok()?;
-    if result.len()>LIMIT||result==draft.as_bytes()||result.contains(&0){return None;}
-    let text=String::from_utf8(result).ok()?;
-    if text.trim().is_empty(){return None;}
-    Some(text)
+    if changes.windows(2).any(|w|w[0].end>w[1].start){return Err(R::Overlap);}
+    let result=apply_changes(draft.as_bytes(),&changes).map_err(|_|R::Result)?;
+    if result.len()>LIMIT||result==draft.as_bytes()||result.contains(&0){return Err(R::Result);}
+    let text=String::from_utf8(result).map_err(|_|R::Result)?;
+    if text.trim().is_empty(){return Err(R::Result);}
+    Ok(text)
 }
 #[cfg(test)]
 mod tests{
@@ -164,6 +191,23 @@ mod tests{
     use crate::native_migration_compiler::sha256;
     fn failed(s:&str)->Receipt{Receipt{sha256:sha256(s.as_bytes()),image:format!("sha256:{}","a".repeat(64)),state:State::Failed,codes:vec!["E0308".into()],locations:vec![],suggestions:vec![]}}
     fn patch(r:&Receipt,edits:&str)->String{format!(r#"{{"base_sha256":"{}","edits":{edits}}}"#,r.sha256)}
+    #[test]
+    fn exact_repair_reports_fixed_rejection_categories_without_relaxing_validation(){
+        use Rejection as R;
+        let draft="fn f() { let x = 1; let y = 1; }";
+        let r=failed(draft);
+        let p=|edits:&str|patch(&r,edits);
+        assert_eq!(apply_checked(draft,&r,"not JSON"),Err(R::Json));
+        assert_eq!(apply_checked(draft,&r,"{}"),Err(R::Schema));
+        assert_eq!(apply_checked(draft,&r,&p("[]")),Err(R::EmptyEdits));
+        assert_eq!(apply_checked(draft,&r,&p(r#"[{"old":"1","new":"2"}]"#)),Err(R::Preimage));
+        assert_eq!(apply_checked(draft,&r,&p(r#"[{"old":"x","new":"x"}]"#)),Err(R::UnchangedEdit));
+        let valid=p(r#"[{"old":"x = 1","new":"x = 2"}]"#);
+        assert_eq!(apply_checked(draft,&r,&valid.replace(&r.sha256,&"0".repeat(64))),Err(R::Revision));
+        assert_eq!(apply_checked("changed",&r,&valid),Err(R::Evidence));
+        assert_eq!(apply_checked(draft,&r,&valid).ok(),apply(draft,&r,&valid));
+        assert_eq!(apply(draft,&r,&valid).as_deref(),Some("fn f() { let x = 2; let y = 1; }"));
+    }
     #[test]
     fn bounded_diagnostic_trial_retains_exact_identity_and_python(){
         use crate::native_migration_compiler::Location;
