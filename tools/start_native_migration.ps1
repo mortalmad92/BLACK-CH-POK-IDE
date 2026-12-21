@@ -448,13 +448,13 @@ try{
     }
     if($InterfaceTrial){
         # Keep the bootstrap lock and approved runtime. Never enter the recurring queue.
-        $verified=$false
+        $verified=0
         & cargo test --manifest-path (Join-Path $repo 'Cargo.toml') --locked --offline --lib native_migration_compiler::tests::live_agent_interface -- --exact --ignored --nocapture | ForEach-Object {
-            if($_ -cmatch '^INTERFACE_GUARDIAN standalone=.+ linked=Compiled codes=\[\] accepted=0$'){$verified=$true}
+            if($_ -cmatch '^INTERFACE_GUARDIAN standalone=.+ linked=Compiled codes=\[\] accepted=0$'){$verified++}
             Write-Host $_
         }
         Check-NativeExit 'Local agent interface diagnostic'
-        if(!$verified){throw 'No successful linked Guardian receipt from diagnostic'}
+        if($verified -ne 2){throw 'Expected both retention and budget Guardian receipts'}
         return
     }
     & cargo build --release --locked --offline --bin blackchpok-migration

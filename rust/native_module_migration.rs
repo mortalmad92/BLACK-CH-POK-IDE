@@ -430,18 +430,40 @@ impl Plan{
 pub(crate) fn interface_snapshot(consumer:&Source,draft:&str)->Option<String>{
     use crate::native_migration_compiler::sha256;
     if consumer.path!="blackchpok_ide/agent.py"||consumer.blob!="e15bd5e1740aa76d4fb0380f5523af20367ed7ab"
-        ||!draft.contains("crate::context_policy")||draft.len()>65536{return None;}
+        ||draft.len()>65536{return None;}
+    let mentions=|path:&str|draft.match_indices(path).any(|(pos,_)|{
+        let boundary=|c:char|!c.is_alphanumeric()&&c!='_';
+        draft[..pos].chars().next_back().map_or(true,boundary)
+            &&draft[pos+path.len()..].chars().next().map_or(true,boundary)
+    });
+    let retention=mentions("crate::context_policy");
+    let budget=mentions("crate::context_budget")||["bounded_output_tokens","working_window","plan"]
+        .iter().any(|name|retention&&mentions(name));
+    if !retention&&!budget{return None;}
     let plan=Plan::shared().ok()?;
     plan.mapped_source(consumer)?;
-    let provider=Source{path:"blackchpok_ide/context_policy.py".into(),blob:"785fac896e594b8afc407e42767bb2e4bbd6fe98".into()};
-    let route=plan.route(&provider);
-    let [f]=route.functions.as_slice()else{return None};
-    if f.action!="reuse_review"||f.source_symbol!="retention"||f.capability!="context.select"
-        ||plan.owner(&f.capability)!=Some("M11")||f.module!="M11"
-        ||f.target_path!="rust/context_policy.rs"||f.target_symbol!="select_retention"{return None;}
+    use crate::native_migration_contract::{PATH,BLOB,BUDGET_PATH,BUDGET_BLOB};
+    let mut pins=String::new();
+    for (needed,path,blob,capability,symbols) in [
+        (retention,PATH,BLOB,"context.select",
+            &[("retention","select_retention")][..]),
+        (budget,BUDGET_PATH,BUDGET_BLOB,"context.budget",
+            &[("bounded_output_tokens","bounded_output_tokens"),("working_window","working_window"),("plan","plan")][..]),
+    ]{
+        if !needed{continue;}
+        let route=plan.route(&Source{path:path.into(),blob:blob.into()});
+        if plan.owner(capability)!=Some("M11")||route.functions.len()!=symbols.len()
+            ||!symbols.iter().all(|&(from,to)|route.functions.iter().any(|f|
+                f.source_symbol==from&&f.target_symbol==to&&f.capability==capability&&f.module=="M11"
+                &&f.action=="reuse_review"&&f.target_path=="rust/context_policy.rs")){return None;}
+        if !pins.is_empty(){pins.push(' ');}
+        pins.push_str(blob);
+    }
     let target=include_str!("context_policy.rs").replace("\r\n","\n");
     if sha256(target.as_bytes())!="5712d324e64c978e9ae9093b412bb251c0fd3306a6f8e3056571401ef80fdc07"{return None;}
-    let snapshot=format!("// SR09 {} {} {}\npub mod context_policy {{\n{target}\n}}\npub mod agent {{\n{draft}\n}}\n",consumer.blob,provider.blob,sha256(draft.as_bytes()));
+    // Only the reviewed budget API and its parameter/result types are re-exported.
+    let alias=if budget{"pub mod context_budget { pub use crate::context_policy::{BudgetRequest,Budget,BudgetError,WindowMode,bounded_output_tokens,working_window,plan}; }\n"}else{""};
+    let snapshot=format!("// SR09 {} {pins} {}\npub mod context_policy {{\n{target}\n}}\n{alias}pub mod agent {{\n{draft}\n}}\n",consumer.blob,sha256(draft.as_bytes()));
     (snapshot.len()<=65536).then_some(snapshot)
 }
 /// Public planning metadata only; source-only matching requires a unique
@@ -476,6 +498,20 @@ pub(crate) fn model_route_hint(source:&str,path:Option<&str>)->String{
 mod tests{
     use super::*;
     const PLAN:&[u8]=include_bytes!("../docs/NATIVE_MODULE_PLAN.json");
+    #[test]
+    fn context_budget_linkage_requires_reviewed_routes(){
+        let src=Source{path:"blackchpok_ide/agent.py".into(),blob:"e15bd5e1740aa76d4fb0380f5523af20367ed7ab".into()};
+        let code="use crate::context_budget::bounded_output_tokens;";
+        let linked=interface_snapshot(&src,code).expect("missing agent budget dependency");
+        assert!(linked.contains(crate::native_migration_contract::BUDGET_BLOB));
+        let both=interface_snapshot(&src,&format!("{code} use crate::context_policy::Retention;")).unwrap();
+        assert!(both.contains(crate::native_migration_contract::BLOB));
+        assert!(both.contains(crate::native_migration_contract::BUDGET_BLOB));
+        assert_eq!(both.matches("pub fn select_retention(").count(),1);
+        assert_eq!(linked.matches("pub fn bounded_output_tokens(").count(),1);
+        assert!(interface_snapshot(&src,"use crate::context_budget_other::plan;").is_none());
+        assert!(interface_snapshot(&src,"use crate::context_policy_extra::Retention;").is_none());
+    }
     #[test]
     fn interface_trial_is_pinned_to_consumer_and_bounded(){
         let mut consumer=Source{path:"blackchpok_ide/agent.py".into(),blob:"e15bd5e1740aa76d4fb0380f5523af20367ed7ab".into()};

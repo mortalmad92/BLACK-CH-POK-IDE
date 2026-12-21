@@ -8,7 +8,7 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
 use std::io;
 use crate::{native_module_migration::SourceSchedule,native_migration_point::{RepairStrategy,GenerationStrategy}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated, DependencyReview, InterfaceReview, MachineRepairDrafted, GenerateDirect, GenerateContractFirst, GenerateStructureFirst, GenerateCompact }
+pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated, DependencyReview, InterfaceReview, InterfaceFailed, MachineRepairDrafted, GenerateDirect, GenerateContractFirst, GenerateStructureFirst, GenerateCompact }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub index:usize,pub total:usize,pub path:String,pub phase:Phase }
 #[derive(Default,Clone,Debug,PartialEq,Eq)]
@@ -89,7 +89,7 @@ pub(crate) fn dependency_review_required(compiler:&mut impl Compiler,source:&str
     Ok(trial.evidence.state==State::Compiled)
 }
 /// Only a review hint. The source and the standalone receipt stay immutable.
-fn interface_review(store:&Store,index:usize,compiler:&mut impl Compiler,draft:&str,meta:&Receipt)->Result<bool,CompilerError>{
+fn interface_review(store:&Store,index:usize,compiler:&mut impl Compiler,draft:&str,meta:&Receipt,event:&mut impl FnMut(Phase))->Result<bool,CompilerError>{
     use crate::native_migration_drafts::{read,write_new};
     if !crate::native_migration_compiler::needs_dependency_trial(meta){return Ok(false);}
     let Some(snapshot)=crate::native_module_migration::interface_snapshot(&store.sources()[index],draft)else{return Ok(false)};
@@ -107,7 +107,11 @@ fn interface_review(store:&Store,index:usize,compiler:&mut impl Compiler,draft:&
             read(&path,65536).map_err(|_|CompilerError::Transport)?.ok_or(CompilerError::InvalidReceipt)?
         }
     };
-    Ok(Receipt::decode(&raw,&snapshot,&image)?.state==State::Compiled)
+    match Receipt::decode(&raw,&snapshot,&image)?.state{
+        State::Compiled=>{event(Phase::InterfaceReview);Ok(true)}
+        State::Failed=>{event(Phase::InterfaceFailed);Ok(false)}
+        State::Blocked=>Err(CompilerError::Policy),
+    }
 }
 fn model_fatal(e:ModelError)->bool{
     matches!(e,ModelError::Unavailable|ModelError::WrongModel|ModelError::Cancelled|ModelError::InvalidConfig)
@@ -461,11 +465,11 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             let prior=evidence!(store.previous_failed_repair(i,&image,attempt));
             let decision=(||{
                 if dependency_review_required(compiler,&draft,&receipt)?{return Ok(true);}
-                if interface_review(store,i,compiler,&draft,&receipt)?{event(Phase::InterfaceReview);return Ok(true);}
+                if interface_review(store,i,compiler,&draft,&receipt,&mut event)?{return Ok(true);}
                 if let Some((text,meta))=&prior{
                     if meta.sha256!=receipt.sha256{
                         if dependency_review_required(compiler,text,meta)?{return Ok(true);}
-                        if interface_review(store,i,compiler,text,meta)?{event(Phase::InterfaceReview);return Ok(true);}
+                        if interface_review(store,i,compiler,text,meta,&mut event)?{return Ok(true);}
                     }
                 }
                 Ok(false)
@@ -785,7 +789,18 @@ mod tests{
                 let path=store.interface_path(0,&probe.0,&linked).unwrap();
                 std::fs::write(path,b"truncated").unwrap();
             }
+            assert!(!phases.contains(&Phase::InterfaceFailed));
             assert_eq!(probe.1,2);
+            if round==3{
+                let bad="use crate::context_budget; pub fn cap(){let _=context_budget::bounded_output_tokens(1,2,3,true);}";
+                let meta=probe.check(bad).unwrap();
+                for _ in 0..2{
+                    let mut events=Vec::new();
+                    assert!(!interface_review(&store,0,&mut probe,bad,&meta,&mut |phase|events.push(phase)).unwrap());
+                    assert_eq!(events,vec![Phase::InterfaceFailed]);
+                }
+                assert_eq!(probe.1,4);
+            }
             assert_eq!(store.compile_receipt(0,&probe.0).unwrap().unwrap().state,State::Failed);
         }
     }

@@ -475,6 +475,11 @@ fn after_confirmed_cleanup<T>(result:Result<T,Error>)->Result<T,Error>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    fn budget_contract(consumer:&crate::native_migration::Source,draft:&str)->String{
+        let mut snapshot=crate::native_module_migration::interface_snapshot(consumer,draft).expect("unmatched budget interface");
+        snapshot.push_str("\nconst _: fn(u32,u32,u32)->Result<u32,crate::context_policy::BudgetError> = agent::cap;\n");
+        snapshot
+    }
     // Type-check a call site outside the generated module without executing it.
     fn depth_contract(consumer:&crate::native_migration::Source,draft:&str)->String{
         let mut snapshot=crate::native_module_migration::interface_snapshot(consumer,draft).expect("unmatched interface");
@@ -498,27 +503,39 @@ mod tests{
         let consumer=crate::native_migration::Source{path:"blackchpok_ide/agent.py".into(),blob:"e15bd5e1740aa76d4fb0380f5523af20367ed7ab".into()};
         let python="from . import context_policy\n\ndef depth(steps: int):\n    return context_policy.retention(steps_used=steps)\n";
         let context="Reviewed existing dependency crate::context_policy. Implement only pub fn depth(steps:i32) -> crate::context_policy::Retention. Call crate::context_policy::select_retention with crate::context_policy::RetentionMode::Auto and crate::context_policy::TaskFacts { steps, ..Default::default() }. Never define the dependency.";
-        let draft=thread::scope(|scope|{
+        let budget_python="from . import context_budget\n\ndef cap(window: int, prompt: int, requested: int):\n    return context_budget.bounded_output_tokens(window, prompt, requested)\n";
+        let budget_context="Implement only pub fn cap(window:u32,prompt:u32,requested:u32)->Result<u32,crate::context_budget::BudgetError>. Forward to the reviewed crate::context_budget::bounded_output_tokens(window,prompt,requested,None). Keep errors intact. The module already exists.";
+        let (draft,budget_draft)=thread::scope(|scope|{
             let (done,rx)=std::sync::mpsc::channel::<()>();
             let flag=&stop;
             scope.spawn(move||while matches!(rx.recv_timeout(Duration::from_millis(100)),Err(std::sync::mpsc::RecvTimeoutError::Timeout)){
                 if cancelled(){flag.store(true,Ordering::Release);break;}
             });
             let client=crate::native_local_model::Client::embedded(&model,&stop).unwrap();
-            let answer=client.translate_part(python,384,&stop,crate::native_migration_point::GenerationStrategy::Direct,context).unwrap();
-            if let Some(m)=client.last_generation_metrics(){
-                println!("INTERFACE_GENERATION prompt={} output={} elapsed_ms={} tokens_per_s={:?}",m.prompt_tokens,m.generated_tokens,m.request_elapsed.as_millis(),m.output_tokens_per_second());
-            }
+            let generate=|case:&str,source:&str,hint:&str|{
+                let answer=client.translate_part(source,384,&stop,crate::native_migration_point::GenerationStrategy::Direct,hint).unwrap();
+                if let Some(m)=client.last_generation_metrics(){
+                    println!("INTERFACE_GENERATION case={case} prompt={} output={} elapsed_ms={} tokens_per_s={:?}",m.prompt_tokens,m.generated_tokens,m.request_elapsed.as_millis(),m.output_tokens_per_second());
+                }
+                answer.text
+            };
+            let answers=(generate("retention",python,context),generate("budget",budget_python,budget_context));
             drop(done);
-            answer.text
+            answers
         });
         assert!(draft.contains("select_retention"),"missing reviewed symbol");
-        let snapshot=depth_contract(&consumer,&draft);
-        let initial=compiler.check(&draft,&cancelled).unwrap();
-        assert!(needs_dependency_trial(&initial),"unexpected standalone state {:?}",initial.state);
-        let linked=compiler.check(&snapshot,&cancelled).unwrap();
-        println!("INTERFACE_GUARDIAN standalone={:?} linked={:?} codes={:?} accepted=0",initial.codes,linked.state,linked.codes);
-        assert_eq!(linked.state,State::Compiled);
+        assert!(budget_draft.contains("bounded_output_tokens"),"missing budget symbol");
+        for (case,code,snapshot) in [
+            ("retention",&draft,depth_contract(&consumer,&draft)),
+            ("budget",&budget_draft,budget_contract(&consumer,&budget_draft)),
+        ]{
+            let initial=compiler.check(code,&cancelled).unwrap();
+            assert!(needs_dependency_trial(&initial),"unexpected standalone state {:?}",initial.state);
+            let linked=compiler.check(&snapshot,&cancelled).unwrap();
+            println!("INTERFACE_CASE {case}");
+            println!("INTERFACE_GUARDIAN standalone={:?} linked={:?} codes={:?} accepted=0",initial.codes,linked.state,linked.codes);
+            assert_eq!(linked.state,State::Compiled);
+        }
     }
     #[test]
     #[ignore="physical approved Guardian Docker and offline Cargo profile required"]
@@ -565,6 +582,16 @@ mod tests{
         assert!(wrong_signature.codes.iter().any(|code|code=="E0308"));
         let compatible=candidate.replace("depth()","depth(_steps:i32)");
         assert_eq!(reopened.check(&depth_contract(&consumer,&compatible),&stop).unwrap().state,State::Compiled);
+        let cap="use crate::context_budget::{bounded_output_tokens,BudgetError}; pub fn cap(w:u32,p:u32,n:u32)->Result<u32,BudgetError>{bounded_output_tokens(w,p,n,None)}";
+        let standalone=reopened.check(cap,&stop).unwrap();
+        assert!(needs_dependency_trial(&standalone));
+        let linked=budget_contract(&consumer,cap);
+        assert_eq!(reopened.check(&linked,&stop).unwrap().state,State::Compiled);
+        let bad=cap.replace("n,None","n,true");
+        let wrong=crate::native_module_migration::interface_snapshot(&consumer,&bad).unwrap();
+        let rejected=reopened.check(&wrong,&stop).unwrap();
+        assert_eq!(rejected.state,State::Failed);
+        assert!(rejected.codes.iter().any(|code|code=="E0308"));
         let incompatible=crate::native_module_migration::interface_snapshot(&consumer,&candidate.replace("Default::default()","true")).unwrap();
         let rejected=reopened.check(&incompatible,&stop).unwrap();
         assert_eq!(rejected.state,State::Failed);
