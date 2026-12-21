@@ -849,14 +849,26 @@ fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts
     println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);
     Ok(counts)
 }
+// SM-18: bounded diagnostic uses the existing native pipeline and exact
+// reference files, not a second model runtime. A fresh draft namespace
+// protects production evidence; Guardian retains the parent profile fence.
+fn native_trial_sources(mut sources:Vec<blackchpok_point_edit::native_migration::Source>)->Result<Vec<blackchpok_point_edit::native_migration::Source>,String>{
+    sources.retain(|s|TRIAL_FILES.contains(&s.path.as_str()));
+    if sources.len()!=TRIAL_FILES.len()||TRIAL_FILES.iter().any(|p|sources.iter().filter(|s|s.path.as_str()==*p).count()!=1){
+        return Err("Required real Python diagnostic files missing or ambiguous".into());
+    }
+    Ok(sources)
+}
 fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
         native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
         native_migration_compiler::{Compiler,Receipt,Error as CompilerError}};
     use std::{sync::atomic::{AtomicBool,Ordering},time::Duration};
     let repeated=args[0]=="--pipeline-watch"||args[0]=="--pipeline-native-watch";
-    let embedded=args[0]=="--pipeline-native-watch";
-    if args.len()!=8{return Err("Usage: --pipeline-pass|--pipeline-watch <trusted repository> <full commit SHA> <private profile> <loopback port> <exact model id> <output tokens> <repair attempt>".into());}
+    let diagnostic=args[0]=="--pipeline-native-trial";
+    let embedded=args[0]=="--pipeline-native-watch"||diagnostic;
+    let paced=repeated||diagnostic;
+    if args.len()!=8{return Err("Usage: --pipeline-pass|--pipeline-watch|--pipeline-native-watch|--pipeline-native-trial <trusted repository> <full commit SHA> <private profile> <loopback port or native://blackchpok> <exact model id or GGUF path> <output tokens> <repair attempt>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
     let revision=args[2].to_str().ok_or("Invalid revision")?;
     if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
@@ -865,6 +877,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let commit_ref=format!("{revision}^{{commit}}");
     if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
     let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
+    let sources=if diagnostic{native_trial_sources(sources)?}else{sources};
     let port=if embedded{
         if args[4]!="native://blackchpok"{return Err("Expected native://blackchpok".into());}0
     }else{args[4].to_str().and_then(|s|s.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?};
@@ -880,7 +893,20 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     };
     println!("MIGRATION_SCHEDULE\texact={}\tstale={}\tunknown={}\tfallback={}\tindex=inventory_slot\taccepted=0",
         schedule.exact,schedule.stale,schedule.unknown,schedule.fallback);
-    let store=Store::open(&profile,revision,&sources).map_err(|e|e.to_string())?;
+    // The diagnostic may not create a new compiler approval or bypass
+    // the existing parent Guardian lease/fence. Only draft data is separate.
+    if diagnostic&&attempt!=1{return Err("Native diagnostic requires initial attempt 1".into());}
+    let draft_profile=if diagnostic{
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Invalid clock")?.as_nanos();
+        let dir=profile.join(format!("native-diagnostic-{}-{stamp}",std::process::id()));
+        let mut builder=std::fs::DirBuilder::new();
+        #[cfg(unix)]{use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+        builder.create(&dir).map_err(|e|format!("Fresh diagnostic directory unavailable: {e}"))?;
+        println!("NATIVE_DIAGNOSTIC_DIRECTORY\t{}",dir.display());
+        for s in &sources{println!("NATIVE_DIAGNOSTIC_SOURCE\t{}\t{}",s.path,s.blob);}
+        dir
+    }else{profile.clone()};
+    let store=Store::open(&draft_profile,revision,&sources).map_err(|e|e.to_string())?;
     // Reuse the public manifest, exact pinned sources and current Guardian.
     // No dependency on the independent cloud process being online.
     let cloud_work=if repeated{
@@ -893,14 +919,14 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             }}
         })
     }else{None};
-    let reserve=if repeated{
+    let reserve=if paced{
         match env::var("BLACKCHPOK_MIGRATION_DISK_RESERVE_MIB"){
             Ok(v)=>v.parse::<u64>().ok().filter(|n|*n>0).and_then(|n|n.checked_mul(1024*1024)).ok_or("Invalid staging disk reserve")?,
             Err(env::VarError::NotPresent)=>1024*1024*1024,
             Err(_)=>return Err("Invalid staging disk reserve".into()),
         }
     }else{0};
-    if repeated{
+    if paced{
         let space=blackchpok_point_edit::native_resources::profile_storage(&profile);
         println!("MIGRATION_STORAGE\tavailable_bytes={:?}\treserve_bytes={reserve}",space.map(|s|s.available_to_caller));
     }
@@ -911,13 +937,15 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let stopping=||!matches!(std::fs::symlink_metadata(&stop_path),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
     if stopping(){return Err("STOP-MIGRATION present".into());}
     let cancel=AtomicBool::new(false);let done=AtomicBool::new(false);
+    let deadline_hit=AtomicBool::new(false);
+    let deadline=diagnostic.then(||std::time::Instant::now()+Duration::from_secs(600));
     let load=MigrationLoad::new();
     let mut governor=blackchpok_point_edit::native_resources::MemoryGovernor::default();
-    if repeated{load.update(governor.observe(blackchpok_point_edit::native_resources::HostMemory::detect()));}
+    if paced{load.update(governor.observe(blackchpok_point_edit::native_resources::HostMemory::detect()));}
     struct Done<'a>(&'a AtomicBool);
     impl Drop for Done<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
     struct Local<'a>{client:std::cell::RefCell<Option<Client>>,tokens:u32,cancel:&'a AtomicBool,
-        repeated:bool,port:u16,key:String,model:String,profile:&'a Path,reserve:u64,load:&'a MigrationLoad}
+        repeated:bool,paced:bool,port:u16,key:String,model:String,profile:&'a Path,reserve:u64,load:&'a MigrationLoad}
     impl pipeline::Model for Local<'_>{
         fn translate(&self,source:&str)->Result<Completion,ModelError>{
             self.infer(|c|c.translate(source,self.tokens,self.cancel))
@@ -946,7 +974,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         }
         fn infer(&self,mut op:impl FnMut(&Client)->Result<Completion,ModelError>)->Result<Completion,ModelError>{
             retry_local(self.repeated,self.cancel,||{
-                if self.repeated&&(!migration_storage_ready(self.profile,self.reserve,self.cancel)||!self.load.inference_turn(self.cancel)){return Err(ModelError::Cancelled);}
+                if self.paced&&(!migration_storage_ready(self.profile,self.reserve,self.cancel)||!self.load.inference_turn(self.cancel)){return Err(ModelError::Cancelled);}
                 let mut slot=self.client.borrow_mut();
                 if slot.is_none(){
                     println!("UI_LOCAL_STATE\tloading");
@@ -1044,15 +1072,15 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     }
     println!("Eligible Python source files: {}",sources.len());
     #[cfg(windows)]
-    let _awake=repeated.then(Awake::start);
+    let _awake=paced.then(Awake::start);
     #[cfg(not(windows))]
-    if repeated{println!("MIGRATION_POWER\tidle_sleep_inhibited=unknown");}
+    if paced{println!("MIGRATION_POWER\tidle_sleep_inhibited=unknown");}
     let snapshot_slots=std::sync::Mutex::new(std::collections::BTreeSet::<usize>::new());
     let snapshot_contract=std::sync::Mutex::new(None::<[usize;4]>);
     let result=std::thread::scope(|scope|->Result<pipeline::Report,String>{
         let _done=Done(&done);
         let stopped_report=||pipeline::Report{total:sources.len(),stopped:true,..Default::default()};
-        let operator_stop=||repeated&&pipeline::clean_operator_stop(&profile);
+        let operator_stop=||paced&&pipeline::clean_operator_stop(&profile);
         if let (true,Some(image))=(repeated,image.as_ref()){
             let store=&store;let done=&done;let cancel=&cancel;
             let profile=&profile;let slots=&snapshot_slots;let contract=&snapshot_contract;
@@ -1080,10 +1108,16 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         scope.spawn(||{
             while !done.load(Ordering::Acquire){
                 if stopping(){cancel.store(true,Ordering::Release);break;}
+                if deadline.is_some_and(|at|std::time::Instant::now()>=at){
+                    deadline_hit.store(true,Ordering::Release);
+                    cancel.store(true,Ordering::Release);
+                    println!("NATIVE_DIAGNOSTIC_LIMIT\treason=deadline\taccepted=0");
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
-        if repeated{
+        if paced{
             let load=&load;let done=&done;
             scope.spawn(move||{
                 use blackchpok_point_edit::native_resources::{HostMemory,CpuTimes,CpuPacer};
@@ -1107,7 +1141,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 }
             });
         }
-        if repeated{
+        if paced{
             let load=&load;let done=&done;
             scope.spawn(move||{
                 let Some(tool)=nvidia_tool()else{load.update_gpu(None,false);return;};
@@ -1129,7 +1163,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 Err(e)=>return Err(format!("Guardian preflight failed: {e:?}")),
             }
         }
-        let local=Local{client:std::cell::RefCell::new(None),tokens,cancel:&cancel,repeated,port,
+        let local=Local{client:std::cell::RefCell::new(None),tokens,cancel:&cancel,repeated,paced,port,
             key:env::var("CHPOK_LOCAL_API_KEY").unwrap_or_default(),model,profile:&profile,reserve,load:&load};
         if !repeated||embedded{
             if embedded&&image.is_none(){return Err("Direct native launch requires the existing approved Guardian configuration; no queue started".into());}
@@ -1247,24 +1281,38 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         }else{
             let mut isolated=Isolated{compiler:compiler.take().ok_or("Compiler unavailable")?,cancel:&cancel};
             let report=pipeline::run_ordered(&store,&schedule,&local,&mut isolated,attempt,&read,&stop,emit);
-            if report.as_ref().is_ok_and(|r|!r.stopped)&&!stop(){screen_local_candidates(&store,&mut isolated,&stop,None,&read)?;}
+            if report.as_ref().is_ok_and(|r|!r.stopped)&&!stop(){
+                let contract=screen_local_candidates(&store,&mut isolated,&stop,diagnostic.then_some((&local as &dyn pipeline::Model,attempt)),&read)?;
+                *snapshot_contract.lock().unwrap_or_else(|e|e.into_inner())=Some(contract);
+            }
+            if diagnostic&&operator_stop()&&report.as_ref().is_err_and(pipeline::cancelled){return Ok(stopped_report());}
             report
         };
         result.map_err(|e|format!("Pipeline stopped: {e:?}; evidence retained"))
     });
     // Always try to produce a local handoff at continuous-mode exit, even
     // after cancellation or a failed adapter. No uploads or source changes.
-    if let (true,Some(image))=(repeated,image.as_ref()){
+    if let (true,Some(image))=(paced,image.as_ref()){
         migration_snapshot(&store,image,"exit");
+    }
+    if diagnostic{
+        println!("NATIVE_DIAGNOSTIC_RESULT\tdeadline={}\tcompleted_sweep={}\taccepted=0",deadline_hit.load(Ordering::Acquire),result.is_ok());
     }
     let result=result?;
     println!("PIPELINE_SUMMARY\tinventory={}\tvisited={}\tnew={}\tmetadata_ready={}\trepaired={}\theld={}\tfailed={}\taccepted=0",
         result.total,result.visited,result.drafted,result.metadata_ready,result.repaired,result.held,result.failed);
-    if repeated&&result.stopped&&pipeline::clean_operator_stop(&profile){
+    if paced&&result.stopped&&pipeline::clean_operator_stop(&profile){
         println!("MIGRATION_STOPPED\treason=operator\tevidence_retained=1\taccepted=0");
         return Ok(());
     }
     if !result.complete(){return Err("Pipeline incomplete; no migration acceptance".into());}
+    if diagnostic{
+        let contract=*snapshot_contract.lock().unwrap_or_else(|e|e.into_inner());
+        if deadline_hit.load(Ordering::Acquire)||!contract.is_some_and(|c|c[0]>0&&c[1]==0&&c[2]==0&&c[3]==0){
+            return Err("Native diagnostic behavioral milestone incomplete; no migration acceptance".into());
+        }
+        println!("NATIVE_DIAGNOSTIC_MILESTONE\tmetadata_and_reviewed_screen=passed\taccepted=0");
+    }
     Ok(())
 }
 
@@ -1926,7 +1974,7 @@ fn dispatch(args:&[std::ffi::OsString])->Result<(),String>{
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-watch"||a=="--public-compile"||a=="--public-local-repair"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--migration-export"){return export_migration(&args);}
     if args.first().is_some_and(|a|a=="--migration-verify-handoff"){return verify_migration_handoff(&args);}
-    if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"||a=="--pipeline-native-watch"){return pipeline_pass(&args);}
+    if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"||a=="--pipeline-native-watch"||a=="--pipeline-native-trial"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-pass"){return local_pass(&args);}
@@ -1987,6 +2035,17 @@ fn main()->ExitCode{match run(){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("{e
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn native_diagnostic_selects_only_existing_reference_files(){
+        use blackchpok_point_edit::native_migration::Source;
+        let source=|path:&str|Source{path:path.into(),blob:"a".repeat(40)};
+        let selected=native_trial_sources(vec![source(TRIAL_FILES[0]),source(TRIAL_FILES[1]),source("other.py")]).unwrap();
+        assert_eq!(selected.len(),2);
+        assert_eq!(selected[0].path,TRIAL_FILES[0]);
+        assert_eq!(selected[1].path,TRIAL_FILES[1]);
+        assert!(native_trial_sources(vec![source(TRIAL_FILES[0])]).is_err());
+        assert!(native_trial_sources(vec![source(TRIAL_FILES[0]),source(TRIAL_FILES[0])]).is_err());
+    }
     #[test]
     fn gemini_session_catalog_matches_python_expiry(){
         use blackchpok_point_edit::native_discovery::Failure;

@@ -1,13 +1,29 @@
 # Windows x64 owner-operated native Rust migration bootstrap.
 # No Python, llama-server, implicit HTTP fallback, new Guardian approval or model download.
 [CmdletBinding()]
-param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[int]$PrepareForIde=0,[switch]$BuildAdapterOnly,[switch]$SelfTest)
+param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[int]$PrepareForIde=0,[switch]$BuildAdapterOnly,[switch]$SelfTest,[switch]$Diagnostic)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 Set-StrictMode -Version Latest
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location -LiteralPath $repo
 function Check-NativeExit([string]$step){if($LASTEXITCODE -ne 0){throw "$step failed (exit $LASTEXITCODE)"}}
+# SM-18: one owner-visible report, separate immutable per-run console log.
+# Write via same-directory replacement so a previous report is not truncated
+# on a failed write; never follow a redirected report file.
+function Publish-DiagnosticReport([string]$log,[string]$destination,[int]$exitCode,[string]$revision){
+    $log=PlainFile $log
+    $dir=Guard-Directory ([IO.Path]::GetDirectoryName($destination))
+    $destination=Join-Path $dir ([IO.Path]::GetFileName($destination))
+    if(Test-Path -LiteralPath $destination){$destination=PlainFile $destination}
+    $temp=Join-Path $dir ('.blackchpok-report-'+[guid]::NewGuid().ToString('N')+'.tmp')
+    try{
+        $header="BLACK CHPOK NATIVE DIAGNOSTIC`r`nrevision=$revision`r`nprocess_exit=$exitCode`r`naccepted=0`r`ninternal_log=$log`r`n`r`n"
+        [IO.File]::WriteAllText($temp,$header+[IO.File]::ReadAllText($log),[Text.UTF8Encoding]::new($false))
+        if(Test-Path -LiteralPath $destination){$null=PlainFile $destination;[IO.File]::Replace($temp,$destination,$null)}
+        else{[IO.File]::Move($temp,$destination)}
+    }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp}}
+}
 function Hash([string]$p){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()}
 function PlainFile([string]$p){
     $item=Get-Item -LiteralPath $p
@@ -100,7 +116,7 @@ function Copy-VerifiedHeader([string]$folder,[string]$dest,[string]$expected){
     return $false
 }
 if($SelfTest){
-    if($OpenIde -or $BuildAdapterOnly){throw 'SelfTest must run alone'}
+    if($OpenIde -or $BuildAdapterOnly -or $Diagnostic){throw 'SelfTest must run alone'}
     if((Select-Backend Auto 'CUDA_DRIVER_OK version=13000 devices=1' $true) -ne 'cuda'){throw 'CUDA 13.0 regression'}
     if((Select-Backend Auto 'CUDA_DRIVER_OK version=12040 devices=1' $true) -ne 'cuda'){throw 'CUDA 12.4 regression'}
     if((Select-Backend Auto 'CUDA_DRIVER_MISSING error=126' $false) -ne 'cpu'){throw 'CPU regression'}
@@ -136,6 +152,14 @@ if($SelfTest){
         $rejected=$false
         try{$null=Select-MigrationModel @()}catch{$rejected=$true}
         if(!$rejected){throw 'Missing models accepted'}
+        $diagLog=Join-Path $stage 'diagnostic.log'
+        $diagReport=Join-Path $legacy 'BlackChpok_Diagnostics.txt'
+        [IO.File]::WriteAllText($diagLog,'first')
+        Publish-DiagnosticReport $diagLog $diagReport 1 'fixture'
+        [IO.File]::WriteAllText($diagLog,'second')
+        Publish-DiagnosticReport $diagLog $diagReport 0 'fixture'
+        $diagText=[IO.File]::ReadAllText($diagReport)
+        if(!$diagText.Contains('process_exit=0') -or !$diagText.Contains('second') -or $diagText.Contains('first')){throw 'Diagnostic report replacement regression'}
         $inputHeader=Join-Path $prior 'test.h'
         $outHeader=Join-Path $stage 'test.h'
         [IO.File]::WriteAllText($inputHeader,'known')
@@ -175,6 +199,7 @@ if($SelfTest){
     return
 }
 if(-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64'){throw 'Windows x64 PowerShell required'}
+if($Diagnostic -and ($OpenIde -or $PrepareForIde -or $BuildAdapterOnly)){throw 'Diagnostic is a bounded console run only'}
 if($BuildAdapterOnly -and ($OpenIde -or $ModelPath -or $Resume -or $RoutesPath -or $CurlPath -or $Backend -eq 'Auto')){throw 'BuildAdapterOnly requires explicit Cpu or Cuda and does not start IDE, model or Guardian'}
 if($PrepareForIde){
     if($OpenIde -or $Resume -or $BuildAdapterOnly -or $PrepareForIde -le 0){throw 'Invalid preparation mode'}
@@ -433,13 +458,25 @@ try{
         Write-Host 'Starting direct native migration; real generation preflight runs before the queue'
         if($env:BLACKCHPOK_MIGRATION_ROUTES){Write-Host 'For approved concurrent cloud lane use -OpenIde; this console launch is local only'}
         $exe=Join-Path $repo 'target\release\blackchpok-migration.exe'
-        $log=Join-Path $profile ('native-console-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'.log')
+        $log=Join-Path $profile ('native-console-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N')+'.log')
+        $mode=if($Diagnostic){'--pipeline-native-trial'}else{'--pipeline-native-watch'}
+        $exitCode=1
         # Preserve live output and a local log; native stderr is ordinary diagnostic text.
         $previousPreference=$ErrorActionPreference
         try{
             $ErrorActionPreference='Continue'
-            & $exe --pipeline-native-watch $repo $env:BLACKCHPOK_MIGRATION_REVISION $profile 'native://blackchpok' $ModelPath 4096 1 2>&1 | Tee-Object -FilePath $log
+            & $exe $mode $repo $env:BLACKCHPOK_MIGRATION_REVISION $profile 'native://blackchpok' $ModelPath 4096 1 2>&1 | Tee-Object -FilePath $log
+            $exitCode=$LASTEXITCODE
             Check-NativeExit 'Native migration'
-        }finally{$ErrorActionPreference=$previousPreference}
+        }finally{
+            $ErrorActionPreference=$previousPreference
+            if($Diagnostic -and (Test-Path -LiteralPath $log -PathType Leaf)){
+                $desktop=[Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
+                if(!$desktop){throw 'Owner Desktop unavailable; internal diagnostic log retained'}
+                $report=Join-Path $desktop 'BlackChpok_Diagnostics.txt'
+                Publish-DiagnosticReport $log $report $exitCode $env:BLACKCHPOK_MIGRATION_REVISION
+                Write-Host "Diagnostic report: $report"
+            }
+        }
     }
 }finally{$lock.Dispose()}
