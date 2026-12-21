@@ -162,7 +162,28 @@ fn decrypt_gemini(cipher:&[u8])->Option<Secret>{
 }
 #[cfg(not(windows))]
 fn decrypt_gemini(_:&[u8])->Option<Secret>{None}
-struct GeminiSession{path:std::path::PathBuf,config:blackchpok_point_edit::native_discovery::GeminiConfig}
+type CatalogResult=Result<Vec<u8>,blackchpok_point_edit::native_discovery::Failure>;
+#[derive(Default)]
+struct GeminiCatalog(std::sync::Mutex<Option<(std::time::Instant,Vec<u8>)>>);
+impl GeminiCatalog{
+    fn read(&self,now:std::time::Instant,authorized:bool,fetch:impl FnOnce()->CatalogResult)->CatalogResult{
+        use blackchpok_point_edit::native_discovery::Failure;
+        // One cache per immutable configured session. Never cache a key,
+        // permission, failed page or response from another provider.
+        let mut entry=self.0.lock().map_err(|_|Failure::Worker)?;
+        if !authorized{*entry=None;return Err(Failure::Authorization);}
+        if let Some((at,wire))=entry.as_ref(){
+            if now.checked_duration_since(*at).is_some_and(|age|age.as_secs()<300){
+                return Ok(wire.clone());
+            }
+        }
+        *entry=None;
+        let wire=fetch()?;
+        *entry=Some((now,wire.clone()));
+        Ok(wire)
+    }
+}
+struct GeminiSession{path:std::path::PathBuf,config:blackchpok_point_edit::native_discovery::GeminiConfig,catalog:GeminiCatalog}
 impl GeminiSession{
     fn open()->Option<Self>{
         use blackchpok_point_edit::native_discovery::GeminiConfig;
@@ -172,7 +193,7 @@ impl GeminiSession{
             .or_else(||env::var_os("APPDATA").map(|s|std::path::PathBuf::from(s).join("BlackChpokIDE")))?;
         let path=home.join("settings.json");
         let config=GeminiConfig::load(&path).ok()?;
-        let session=Self{path,config};session.key()?;Some(session)
+        let session=Self{path,config,catalog:GeminiCatalog::default()};session.key()?;Some(session)
     }
     fn key(&self)->Option<Secret>{
         use blackchpok_point_edit::native_discovery::GeminiConfig;
@@ -193,6 +214,7 @@ impl blackchpok_point_edit::native_discovery::Transport for ConfiguredCurl<'_>{
         use blackchpok_point_edit::native_discovery::{self as d,Failure};
         if e.url()!=d::GEMINI_BASE{return request(self.curl,e,None).map_err(classify);}
         let session=self.gemini.as_ref().ok_or(Failure::Authorization)?;
+        session.catalog.read(std::time::Instant::now(),session.key().is_some(),||{
         let mut found=std::collections::BTreeSet::new();let mut next=None;
         for _ in 0..5{
             let key=session.key().ok_or(Failure::Authorization)?;
@@ -204,6 +226,7 @@ impl blackchpok_point_edit::native_discovery::Transport for ConfiguredCurl<'_>{
         }
         if next.is_some()||found.is_empty(){return Err(Failure::Rejected);}
         Ok(d::gemini_catalog_wire(&found))
+        })
     }
     fn probe(&self,e:&Endpoint,body:&str)->Result<Vec<u8>,blackchpok_point_edit::native_discovery::Failure>{
         use blackchpok_point_edit::native_discovery::{self as d,Failure};
@@ -1903,6 +1926,20 @@ fn main()->ExitCode{match run(){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("{e
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn gemini_session_catalog_matches_python_expiry(){
+        use blackchpok_point_edit::native_discovery::Failure;
+        let cache=GeminiCatalog::default();
+        let start=std::time::Instant::now();
+        let t=|s|start+std::time::Duration::from_secs(s);
+        assert_eq!(cache.read(t(0),true,||Ok(vec![1])).unwrap(),[1]);
+        assert_eq!(cache.read(t(299),true,||Ok(vec![2])).unwrap(),[1]);
+        assert_eq!(cache.read(t(300),true,||Err(Failure::Quota)),Err(Failure::Quota));
+        assert_eq!(cache.read(t(301),true,||Ok(vec![3])).unwrap(),[3]);
+        assert_eq!(GeminiCatalog::default().read(t(301),true,||Ok(vec![4])).unwrap(),[4]);
+        assert_eq!(cache.read(t(302),false,||panic!()),Err(Failure::Authorization));
+        assert_eq!(cache.read(t(303),true,||Ok(vec![5])).unwrap(),[5]);
+    }
     #[test]
     fn saved_cloud_results_exclude_admission(){
         use blackchpok_point_edit::native_discovery::{Event,GEMINI_BASE};

@@ -422,3 +422,20 @@ Owner clarified that Start/Stop are the only operation controls; other normal ac
 ### Strict free-only production transport and route filter
 
 Python web_ai.py::_models and _admit_protected were rechecked: metadata, synthetic response and retry are separate. Added native provider policy, route filtering across all four production manifest entry points, last-mile host check before DNS, explicit model credential/payment/trial flag rejection, and catalog-before-direct-probe. Automatically rebuild the route manifest from verified anonymous OVH and Kilo documentation; preserve stricter prior pacing and existing disable/hold records. Kilo exact base https://ai-gateway.kilo.ai/api/v1, free suffix or kilo-auto/free, official https://kilo.ai/docs/gateway/authentication and https://kilo.ai/docs/getting-started/rate-limits-and-costs. OVH 2 RPM/IP/model: https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-capabilities. LLM7 requires account-issued nontransferable token per official https://github.com/chigwell/llm7.io/blob/main/TERMS.md (2026-11-30); not admitted on outdated directory claim. Synap402 excluded as paid. Public shared keys only with express provider permission and zero-cost terms; none verified, no key searching or storing. Kilo 31s spacing is conservative local choice, not published quota. Tests added for legacy manifest bypass, wrong host/base/rule, paid/auth catalog flags and preserving stricter pacing. CI and actual live model response pending; no full readiness claim.
+
+### Gemini catalog and generation comparison · baseline 59b4946
+
+Scope is the configured Gemini migration lane. Other providers, deployment settings and ordinary chat remain separate. No migration credit.
+
+| Python reference | Rust counterpart | Gap or intentional difference |
+|---|---|---|
+| cloud_agents.gemini_free_key_fingerprint, gemini_free_confirmed | native_discovery::GeminiConfig::confirms, migration_main::GeminiSession::key | Recheck configured key on use. No plaintext fallback. |
+| config load/save cloud settings, secrets decrypt | GeminiConfig::load, decrypt_gemini | Read only, Windows DPAPI. Other credential adapters pending. |
+| web_ai.gemini_free_catalog | ConfiguredCurl::catalog, gemini_catalog_page, gemini_catalog_wire | Five pages, reviewed text list, generateContent and escaped page tokens. Missing Python 300 second session cache. Rust rejects unfinished pagination. |
+| web_ai._dream_http, _migration_stream | request_url_inner, gemini_curl_config, Metered | Bounded response and end-to-end usage. Incremental text rate and in-flight cancellation parity pending. |
+| web_ai.gemini_free_generate | ConfiguredCurl::probe, gemini_payload, gemini_reply | 75 s deadline, require complete text. Scheduler handles pacing and failures. Live response pending. |
+| web_ai.gemini_migration_review | native_public_migration::Work, native_discovery::route_audit_cycle | Synthetic order review is distinct from authorized public translation. No claim of review parity. |
+| autonomous_migration.gemini_order, gemini_started | shared provider scheduling, model recovery and cycle rotation | Rotation differs from Python least-attempt ordering. |
+| DreamApiPool and provider catalog helpers | native_discovery_state and native_discovery | Anonymous lanes retain separate policy. Never reuse a keyed catalog there. |
+
+Offline Python rehearsal used patched web_ai._dream_http and monotonic time with synthetic keys and one eligible model. At 0, 299, 300, 301 seconds (last key changed), cumulative catalog fetches were 1, 1, 2, 3. No network or owner secrets. Require expiry, no stale fallback, reauthorization and independent session tests in Rust.
