@@ -60,7 +60,7 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
             Err(e)=>{emit(model_phase(e));return Ok(None);},
         }
     }
-    let Some(parts)=crate::native_migration_parts::function_parts(source)else{return Ok(None);};
+    let Some(parts)=crate::native_migration_parts::local_parts(source)else{return Ok(None);};
     store.ensure_chunk_plan(index,source)?;
     emit(Phase::Chunking);
     let mut result=Completion{text:String::new(),prompt_tokens:0,generated_tokens:0,output_budget:0};
@@ -717,6 +717,31 @@ mod tests{
         let (out,count,invalid)=store.export_compiled(&compiler.image,"salvage").unwrap();
         assert_eq!((count,invalid),(1,1));
         assert_eq!(crate::native_migration_drafts::verify_handoff(&out,&revision,&src,&compiler.image).unwrap(),1);
+    }
+    #[test]
+    fn truncated_mixed_module_resumes_without_repeating_first_chunk(){
+        struct Mixed(Cell<usize>);
+        impl Model for Mixed{
+            fn translate(&self,s:&str)->Result<Completion,ModelError>{
+                self.0.set(self.0.get()+1);
+                if s.len()>3600{return Err(ModelError::Truncated);}
+                Ok(completion(if s.starts_with("import "){"struct A;"}else{"struct B; impl B { fn value()->i32 { 1 } }"}))
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!()}
+        }
+        let p=Temp::new();let rev="c".repeat(40);
+        let model=Mixed(Cell::new(0));let mut compiler=checker();
+        let read=|_:&Source|Ok(format!("import os\nclass A:\n    pass\n#{}\nclass B:\n    def value(): return 1\n","a".repeat(3560)));
+        let stop=Cell::new(false);
+        let store=Store::open(&p.0,&rev,&sources()).unwrap();
+        let result=run_repeated(&store,&model,&mut compiler,1,read,||stop.get(),
+            |e|if e.phase==Phase::ChunkSaved{stop.set(true)},|_,_|{}).unwrap();
+        assert!(result.stopped);assert_eq!(compiler.calls,0);
+        drop(store);
+        let store=Store::open(&p.0,&rev,&sources()).unwrap();
+        let result=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
+        assert!(result.complete());assert_eq!((model.0.get(),compiler.calls),(3,1));
+        assert_eq!(store.verified_draft(0).unwrap(),"struct A;\nstruct B; impl B { fn value()->i32 { 1 } }\n");
     }
     #[test]
     fn context_overflow_splits_and_resumes_completed_part(){

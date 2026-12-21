@@ -1,6 +1,6 @@
 //! Conservative native source partitioning. Not a complete Python parser.
-//! Only modules consisting of top-level synchronous functions, comments and
-//! blank lines are admitted. Preserve exact bytes and original ordering.
+//! Public point work requires top-level synchronous functions. Local recovery
+//! can also use bounded nightly fragments. Preserve bytes and original order.
 //! This yields draft candidates, never semantic parity or publication.
 #![forbid(unsafe_code)]
 use std::{collections::BTreeSet,ops::Range};
@@ -23,6 +23,31 @@ fn balanced_line(line:&str)->bool{
         }
     }
     quote.is_none()&&brackets.is_empty()
+}
+pub(crate) fn local_parts(source:&str)->Option<Vec<Range<usize>>>{
+    // Retain v1 boundaries for every previously resumable plan. Only the
+    // local fallback mirrors tools/rust_migration_nightly.py::module_parts.
+    if let Some(parts)=function_parts(source){return Some(parts);}
+    const LIMIT:usize=3600;
+    if source.len()<=LIMIT||source.len()>1024*1024||source.contains('\0'){return None;}
+    let mut parts=Vec::new();
+    let mut start=0;
+    while start<source.len(){
+        let mut end=(start+LIMIT).min(source.len());
+        while !source.is_char_boundary(end){end-=1;}
+        if end<source.len(){
+            let piece=&source[start..end];
+            // Python compares character indices, not UTF-8 offsets.
+            let cut=["\ndef ","\nclass ","\n    def "].iter()
+                .filter_map(|p|piece.rfind(*p)).max()
+                .filter(|&i|piece[..i].chars().count()>=piece.chars().count()/2)
+                .or_else(||piece.rfind('\n'));
+            if let Some(i)=cut{end=start+i+1;}
+        }
+        parts.push(start..end);
+        start=end;
+    }
+    Some(parts)
 }
 pub fn function_parts(source:&str)->Option<Vec<Range<usize>>>{
     if source.is_empty()||source.len()>1024*1024||source.contains('\0'){return None;}
@@ -257,6 +282,16 @@ mod tests{
         assert!(!planning_outline("value = ]\ndef fake(): pass\n").lexical_scan_finished);
         assert!(!planning_outline("value = (\n").lexical_scan_finished);
         assert!(planning_outline("").lexical_scan_finished);
+    }
+    #[test]
+    fn nightly_local_boundaries_preserve_unicode_and_cloud_scope(){
+        let source=format!("# {}\nclass A:\n    def f(self):\n        pass\n{}","ї".repeat(1750),"x".repeat(4000));
+        let parts=local_parts(&source).unwrap();
+        assert_eq!(parts.iter().map(|r|r.len()).collect::<Vec<_>>(),[3512,30,3600,400]);
+        assert_eq!(parts.iter().map(|r|&source[r.clone()]).collect::<String>(),source);
+        assert!(function_parts(&source).is_none());
+        assert!(local_parts(&"x".repeat(3600)).is_none());
+        assert!(local_parts(&"\0".repeat(4000)).is_none());
     }
     #[test]
     fn exact_order_and_crlf_preserved(){

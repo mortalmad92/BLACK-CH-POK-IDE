@@ -550,7 +550,7 @@ impl Store{
     /// inference. A different plan cannot reuse prior part outputs.
     pub fn ensure_chunk_plan(&self,index:usize,source:&str)->io::Result<()>{
         if !self.retryable_intent(index)?{return Err(invalid());}
-        let parts=crate::native_migration_parts::function_parts(source).ok_or_else(invalid)?;
+        let parts=crate::native_migration_parts::local_parts(source).ok_or_else(invalid)?;
         let marker=self.chunk_marker(index)?;
         let proof=format!("BC-CHUNK-PLAN-1\n{}{}\t{}\n",self.identity(index)?,
             crate::native_migration_compiler::sha256(source.as_bytes()),parts.len());
