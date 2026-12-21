@@ -8,7 +8,7 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
 use std::io;
 use crate::{native_module_migration::SourceSchedule,native_migration_point::{RepairStrategy,GenerationStrategy}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated, GenerateDirect, GenerateContractFirst, GenerateStructureFirst, GenerateCompact }
+pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated, DependencyReview, GenerateDirect, GenerateContractFirst, GenerateStructureFirst, GenerateCompact }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub index:usize,pub total:usize,pub path:String,pub phase:Phase }
 #[derive(Default,Clone,Debug,PartialEq,Eq)]
@@ -386,6 +386,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             let repaired=match model.repair_with_strategy(&code,&repair_input,&repair_evidence,strategy){
                 Ok(r)=>r,
                 Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
+                Err(ModelError::DependencyReady)=>{report.held+=1;event(Phase::DependencyReview);event(Phase::Held);continue;},
                 Err(e)=>{report.held+=1;event(model_phase(e));event(Phase::Held);continue;},
             };
             store.save_repair_draft(i,&image,attempt,&repaired)?;
@@ -504,6 +505,23 @@ mod tests{
         let (path,count,invalid)=store.export_compiled(&compiler.image,"offline").unwrap();
         assert_eq!((count,invalid),(3,0));
         assert_eq!(crate::native_migration_drafts::verify_handoff(&path,&"c".repeat(40),&src,&compiler.image).unwrap(),3);
+    }
+    #[test]
+    fn dependency_ready_defers_repair_without_metadata_credit_or_recompilation(){
+        struct Ready;
+        impl Model for Ready{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{Ok(completion("fn f()->i32 { false }"))}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{Err(ModelError::DependencyReady)}
+        }
+        let p=Temp::new();let src=sources();let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);let mut compiler=checker();let mut events=vec![];
+        stage_originals_ordered(&store,&schedule,&Ready,Some(&mut compiler),read,&||false,&|_|{}).unwrap();
+        let report=run_ready_round_ordered(&store,&schedule,&Ready,&mut compiler,1,read,||false,|e|events.push(e.phase)).unwrap();
+        assert_eq!((report.held,report.metadata_ready,report.repaired),(1,0,0));
+        assert!(!report.complete());assert!(events.contains(&Phase::DependencyReview));
+        assert!(!events.contains(&Phase::RepairDrafted));assert_eq!(compiler.calls,1);
+        assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { false }");
+        assert_eq!(store.compile_receipt(0,&compiler.image).unwrap().unwrap().state,State::Failed);
     }
     #[test]
     fn continuous_round_reuses_originals_and_advances_failed_repair(){
