@@ -188,16 +188,50 @@ impl ModelRow{
         self.generation_rate.map_or_else(||format!("{label}: —"),|n|format!("{label}: {n:.1} tok/s"))
     }
 }
+// SM-15: Python migration_monitor separates failed requests, measured
+// generation and review activity. Decode only the native controller's
+// fixed redacted fields; never infer counts from an error string or log
+// arbitrary model text in the critical report.
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct RequestFailure{stage:&'static str,outcome:&'static str,prompt:Option<u32>,ready:Option<u32>,generated:Option<u32>,budget:Option<u32>,elapsed_ms:u64}
+impl RequestFailure{
+    fn parse(row:&str)->Option<Self>{
+        let mut fields=row.split('\t');
+        let stage=["Preparation","Admission","Identity","Backend","Output"].into_iter()
+            .find(|v|Some(*v)==fields.clone().next().and_then(|s|s.strip_prefix("stage=")))?;
+        fields.next()?;
+        let outcome=fields.next()?.strip_prefix("outcome=Some(")?.strip_suffix(')')?;
+        let outcome=["InvalidConfig","Unavailable","InvalidResponse","WrongModel","ContextFull","Cancelled","Truncated","DependencyReady"].into_iter().find(|v|*v==outcome)?;
+        fn optional(field:&str,key:&str)->Option<Option<u32>>{
+            let value=field.strip_prefix(key)?;
+            if value=="None"{Some(None)}else{Some(Some(value.strip_prefix("Some(")?.strip_suffix(')')?.parse().ok()?))}
+        }
+        let prompt=optional(fields.next()?,"prompt_tokens=")?;
+        let ready=optional(fields.next()?,"prompt_ready=")?;
+        let generated=optional(fields.next()?,"generated=")?;
+        let budget=optional(fields.next()?,"budget=")?;
+        let elapsed_ms=fields.next()?.strip_prefix("elapsed_ms=")?.parse().ok()?;
+        if fields.next().is_some()||ready.is_some_and(|n|prompt.is_none_or(|p|n>p))||
+            generated.is_some_and(|n|budget.is_none_or(|b|n>b))||
+            (generated.is_some_and(|n|n>0)&&ready.is_some()&&ready!=prompt){return None;}
+        Some(Self{stage,outcome,prompt,ready,generated,budget,elapsed_ms})
+    }
+    fn summary(&self)->String{
+        format!("stage={} outcome={} prompt_tokens={:?} prompt_ready={:?} generated={:?} budget={:?} elapsed_ms={}",
+            self.stage,self.outcome,self.prompt,self.ready,self.generated,self.budget,self.elapsed_ms)
+    }
+}
 #[derive(Default)]
 struct LocalTelemetry{state:ModelState,context:Option<u32>,address:String,detail:String,progress:Option<(u32,u32,u32,u32,u64)>,progress_at:Option<Instant>,
     gpu_layers:Option<i32>,kv_gpu:Option<bool>,replies:u64,errors:u64,prompt:u64,output:u64,last_ms:Option<u64>,rate:Option<f64>,
-    cached:Option<u64>,prefill:Option<u64>,decode:Option<u64>,last:Option<Instant>}
+    cached:Option<u64>,prefill:Option<u64>,decode:Option<u64>,last:Option<Instant>,
+    request_failures:u64,request_cancelled:u64,last_request_failure:Option<RequestFailure>}
 fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_map(|s|s.strip_prefix(key))}
 fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end_matches(')').parse::<f64>().ok()?;(n.is_finite()&&n>=0.).then_some(n)}
 
 #[derive(Default)]
 struct Snapshot{gemini_attested:Option<bool>,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
-    operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    import_priority:Option<[usize;3]>,dependency_reviews:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         // Exact noisy upstream informational line only. Never hide a real
@@ -253,6 +287,13 @@ impl Snapshot{
                     self.local.prompt=self.local.prompt.saturating_add(p);self.local.output=self.local.output.saturating_add(o);
                     self.local.last_ms=Some(ms);self.local.rate=field(row,"output_tokens_per_second=").and_then(finite_rate);
                 }
+            }
+            if let Some(failure)=text.strip_prefix("LOCAL_REQUEST\t").and_then(RequestFailure::parse){
+                // These are individual failed/cancelled inference requests,
+                // not the outer operation's error count. A retry can recover.
+                if failure.outcome=="Cancelled"{self.local.request_cancelled=self.local.request_cancelled.saturating_add(1);}
+                else{self.local.request_failures=self.local.request_failures.saturating_add(1);}
+                self.local.last_request_failure=Some(failure);
             }
             if let Some(row)=text.strip_prefix("LOCAL_BACKEND_TIMINGS "){
                 self.local.cached=field(row,"prompt_cached=").and_then(|n|n.parse().ok());
@@ -322,6 +363,10 @@ impl Snapshot{
                     if let Some((index,total))=pos.split_once('/').and_then(|(a,b)|Some((a.parse::<usize>().ok()?,b.parse::<usize>().ok()?))){
                         if index>0&&index<=total&&!path.is_empty(){
                             self.active_file=Some((phase.to_owned(),index,total,path.to_owned()));
+                            if self.inventory==Some(total){
+                                if phase=="DependencyReview"{self.dependency_reviews=self.dependency_reviews.saturating_add(1);}
+                                if phase=="MachineRepairDrafted"{self.machine_repairs=self.machine_repairs.saturating_add(1);}
+                            }
                             if self.inventory==Some(total){
                                 if matches!(phase,"Drafted"|"DraftRecovered"){self.draft_slots.entry(index).or_insert_with(||path.to_owned());}
                                 if matches!(phase,"MetadataReady"|"Failed"|"Held"|"CompilerIncomplete"|"EvidenceHeld"|"DuplicateRepair"){
@@ -401,6 +446,16 @@ impl Snapshot{
                     &&values[2..8].iter().try_fold(0usize,|a,&b|a.checked_add(b))==Some(values[1])
                     &&values[8].checked_add(values[9]).is_some_and(|n|n<=values[0]){
                     self.review=Some(values);
+                }
+            }
+            if let Some(row)=text.strip_prefix("MIGRATION_IMPORT_PRIORITY\t"){
+                let mut fields=row.split('\t');
+                let mut values=[0usize;3];let mut valid=true;
+                for (slot,key) in values.iter_mut().zip(["scanned=","unavailable=","edges="]){
+                    if let Some(n)=fields.next().and_then(|v|v.strip_prefix(key)).and_then(|n|n.parse().ok()){*slot=n;}else{valid=false;break;}
+                }
+                if valid&&fields.next()==Some("accepted=0")&&fields.next().is_none()&&values[0].checked_add(values[1]).is_some(){
+                    self.import_priority=Some(values);
                 }
             }
             if let Some(row)=text.strip_prefix("MIGRATION_SCHEDULE\t"){
@@ -834,6 +889,9 @@ fn critical_report(s:&Snapshot)->String{
     if let Some(issue)=s.last_model_issue.as_deref().filter(|v|matches!(*v,"ModelInvalidResponse"|"ModelContextFull"|"ModelTruncated")){
         out.push_str(issue);out.push('\n');
     }
+    out.push_str(&format!("failed_inference_requests={} cancelled_inference_requests={} dependency_review_events={} machine_repair_events={} import_priority={:?}\n",
+        s.local.request_failures,s.local.request_cancelled,s.dependency_reviews,s.machine_repairs,s.import_priority));
+    if let Some(failure)=&s.local.last_request_failure{out.push_str("last_request_failure ");out.push_str(&failure.summary());out.push('\n');}
     for ((endpoint,model),row) in &s.models{
         if row.errors==0{continue;}
         // Only typed counters; remote names and messages can contain secrets.
@@ -1551,7 +1609,13 @@ impl Panel{
                             let state=if running{s.local.state}else{ModelState::Unknown};
                             ui.colored_label(state.color(ui),format!("● local · {}",state.label(uk)));
                             ui.small(format!("{} {} · {} {}",tr("Responses","Відповіді"),s.local.replies,tr("Errors","Помилки"),s.local.errors));
-                            if let Some(n)=s.local.rate{ui.colored_label(monitor_green(ui),format!("{} {n:.2} tok/s",tr("Last reply","Остання відповідь")));}
+                            if let Some(n)=s.local.rate{ui.colored_label(monitor_green(ui),format!("{} {n:.2} tok/s",tr("Last completed inference","Остання завершена генерація")));}
+                            if s.local.request_failures>0||s.local.request_cancelled>0{
+                                ui.small(format!("{} {} · {} {}",tr("Failed requests","Невдалі запити"),s.local.request_failures,tr("Cancelled","Скасовано"),s.local.request_cancelled));
+                            }
+                            if let Some(f)=&s.local.last_request_failure{
+                                ui.small(format!("{}: {} / {} · {:.2} s · {} {:?}",tr("Last interrupted request","Останній перерваний запит"),f.stage,f.outcome,f.elapsed_ms as f64/1000.,tr("Measured generated tokens","Виміряно токенів"),f.generated));
+                            }
                             live_local_progress(ui,&s.local,running,uk);
                             if running{
                             ui.horizontal_wrapped(|ui|{
@@ -1799,6 +1863,11 @@ impl Panel{
                             ui.label(format!("{}: {exact} / {stale} / {unknown}",tr("Exact / stale / unknown routes","Точні / застарілі / невідомі маршрути")));
                         }
                     }
+                    if let Some([scanned,unavailable,edges])=s.import_priority{
+                        ui.label(format!("{}: {scanned} / {unavailable} · {edges}",tr("Import scan / unavailable · advisory edges","Аналіз імпортів / недоступно · рекомендаційні зв'язки")));
+                    }
+                    if s.dependency_reviews>0{ui.label(format!("{}: {}",tr("Dependency review events","Події перевірки залежностей"),s.dependency_reviews));}
+                    if s.machine_repairs>0{ui.label(format!("{}: {}",tr("Machine repair drafts","Чернетки машинного ремонту"),s.machine_repairs));}
                     if let Some(n)=s.round{ui.label(format!("{}: {n}",tr("Repair round","Прохід виправлення")));}
                     if let Some(v)=&s.strategy{ui.label(format!("{}: {v}",tr("Last strategy","Остання стратегія")));}
                     if let Some(v)=&s.last_model_issue{ui.label(format!("{}: {v}",tr("Last model issue","Остання помилка моделі")));}
@@ -2062,6 +2131,38 @@ mod tests{
         done.send(()).unwrap();p.local.take().unwrap().worker.join().unwrap();
     }
 
+    #[test]
+    fn monitor_projects_typed_request_failure_without_double_count_or_raw_text(){
+        let mut s=Snapshot::default();
+        let valid=b"LOCAL_REQUEST\tstage=Backend\toutcome=Some(Truncated)\tprompt_tokens=Some(100)\tprompt_ready=Some(100)\tgenerated=Some(16)\tbudget=Some(16)\telapsed_ms=25";
+        s.line(valid,true,false);s.line(valid,false,true);
+        assert_eq!(s.local.request_failures,0);
+        s.line(valid,false,false);
+        s.line(b"UI_LOCAL_STATE\tfailed\tTruncated",false,false);
+        assert_eq!((s.local.request_failures,s.local.errors,s.local.output),(1,1,0));
+        assert_eq!(s.local.last_request_failure.as_ref().unwrap().generated,Some(16));
+        s.line(b"LOCAL_REQUEST\tstage=Backend\toutcome=Some(Cancelled)\tprompt_tokens=Some(100)\tprompt_ready=None\tgenerated=None\tbudget=Some(16)\telapsed_ms=9",false,false);
+        assert_eq!((s.local.request_failures,s.local.request_cancelled),(1,1));
+        assert_eq!(s.local.last_request_failure.as_ref().unwrap().generated,None);
+        for bad in [
+            "LOCAL_REQUEST\tstage=Backend\toutcome=Some(PRIVATE_TEST_SECRET)\tprompt_tokens=None\tprompt_ready=None\tgenerated=None\tbudget=None\telapsed_ms=9",
+            "LOCAL_REQUEST\tstage=Backend\toutcome=Some(Truncated)\tprompt_tokens=Some(10)\tprompt_ready=Some(11)\tgenerated=Some(17)\tbudget=Some(16)\telapsed_ms=9",
+            "LOCAL_REQUEST\tstage=Backend\toutcome=Some(Truncated)\tprompt_tokens=None\tprompt_ready=None\tgenerated=None\tbudget=None\telapsed_ms=9\textra=PRIVATE_TEST_SECRET"]{
+            s.line(bad.as_bytes(),false,false);
+        }
+        assert_eq!((s.local.request_failures,s.local.request_cancelled),(1,1));
+        assert!(!critical_report(&s).contains("PRIVATE_TEST_SECRET"));
+        assert!(critical_report(&s).contains("generated=None"));
+        s.line(b"MIGRATION_IMPORT_PRIORITY\tscanned=5\tunavailable=2\tedges=4\taccepted=0",false,false);
+        s.line(b"MIGRATION_IMPORT_PRIORITY\tscanned=9\tunavailable=0\tedges=4\taccepted=1",false,false);
+        assert_eq!(s.import_priority,Some([5,2,4]));
+        s.line(b"Eligible Python source files: 7",false,false);
+        s.line(b"PIPELINE\tDependencyReview\t1/7\ta.py",false,false);
+        s.line(b"PIPELINE\tMachineRepairDrafted\t2/7\tb.py",false,false);
+        s.line(b"PIPELINE\tDependencyReview\t1/8\ta.py",false,false);
+        assert_eq!((s.dependency_reviews,s.machine_repairs),(1,1));
+        assert_eq!(s.accepted,None);
+    }
     #[test]
     fn critical_report_never_exports_raw_stderr_or_secrets(){
         let mut s=Snapshot::default();
