@@ -624,7 +624,7 @@ fn provider_snapshot(root:&Path,profile_text:&str,routes_text:&str,change:Option
     }
     let path=executable(routes_text)?;
     let mut raw=Vec::new();fs::File::open(path)?.take(1024*1024+1).read_to_end(&mut raw)?;
-    let routes=parse_manifest(&raw).map_err(|_|invalid("Invalid approved route manifest"))?;
+    let routes=parse_manifest(&raw).map_err(|_|invalid("Invalid approved route manifest"))?.iter().filter_map(blackchpok_point_edit::native_discovery::route_policy).collect::<Vec<_>>();
     if let Some((endpoint,enabled))=change{
         let endpoint=Endpoint::parse(&endpoint).map_err(|_|invalid("Invalid API endpoint"))?;
         set_api_enabled(&private,&routes,&endpoint,enabled)?;
@@ -919,7 +919,7 @@ impl Panel{
         if !fetch{
             let (tx,rx)=mpsc::channel();let gui=ctx.clone();
             match thread::Builder::new().name("native-directory-history".into()).spawn(move||{
-                let seeds=blackchpok_point_edit::native_discovery::DISCOVERY_SEEDS.iter().map(|v|v.to_string()).collect::<Vec<_>>();
+                let seeds=blackchpok_point_edit::native_discovery::DISCOVERY_SEEDS.iter().copied().chain([blackchpok_point_edit::native_discovery::KILO_FREE_BASE]).map(str::to_owned).collect::<Vec<_>>();
                 let result=blackchpok_point_edit::native_discovery_state::merge_directory_hints(&private,&seeds).map(|rows|(rows.into_iter().collect(),"Saved unreviewed hints and owner seeds".into()));
                 let _=tx.send(result);gui.request_repaint();
             }){Ok(_)=>self.directory_rx=Some(rx),Err(e)=>self.directory_status=e.to_string()}
@@ -968,11 +968,21 @@ impl Panel{
     }
     fn provision_documented_route(&mut self,root:&Path,ctx:&egui::Context){
         if self.route_rx.is_some()||!self.config.approved{return;}
-        let Some(raw)=blackchpok_point_edit::native_discovery::documented_route_manifest(self.directory_auto&&self.config.cloud_with_continuous,!self.config.routes.is_empty())else{return;};
+        if !self.directory_auto||!self.config.cloud_with_continuous{return;}
+        let existing=self.config.routes.clone();
         let root=root.to_owned();let private=self.config.profile.clone();
         let (tx,rx)=mpsc::channel();let gui=ctx.clone();
         match thread::Builder::new().name("native-documented-route".into()).spawn(move||{
-            let result=profile(&root,&private).and_then(|p|blackchpok_point_edit::native_discovery::create_reviewed_manifest(&p,raw));
+            let result=(||->io::Result<PathBuf>{
+                let p=profile(&root,&private)?;
+                let raw=if existing.is_empty(){None}else{
+                    let mut raw=Vec::new();
+                    fs::File::open(executable(&existing)?)?.take(1024*1024+1).read_to_end(&mut raw)?;
+                    Some(raw)
+                };
+                let approved=blackchpok_point_edit::native_discovery::automatic_free_manifest(raw.as_deref()).map_err(|_|invalid("Invalid previous route manifest; free policy refused"))?;
+                blackchpok_point_edit::native_discovery::create_reviewed_manifest(&p,&approved)
+            })();
             let _=tx.send(result);gui.request_repaint();
         }){
             Ok(_)=>{self.route_identity=Some((self.config.profile.clone(),self.config.routes.clone()));self.route_rx=Some(rx);},
@@ -1003,12 +1013,7 @@ impl Panel{
                 // Local generation starts first and remains independent of
                 // optional cloud configuration or provider failures.
                 if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous)&&self.config.cloud_with_continuous&&!self.lane_running(Mode::PublicWatch){
-                    if !self.config.routes.is_empty(){
-                        match self.config.plan(root,Mode::PublicWatch).and_then(|p|launch(p,ctx)){
-                            Ok(j)=>self.discovery=Some(j),
-                            Err(e)=>self.message=format!("Local running; approved cloud worker not started: {e}"),
-                        }
-                    }else{self.provision_documented_route(root,ctx);}
+                    self.provision_documented_route(root,ctx);
                 }
             },
             Err(e)=>self.message=e.to_string(),
@@ -1169,7 +1174,8 @@ impl Panel{
                             if monitor_link(&mut cols[1],tr("Copy API data","Копіювати дані API")).clicked(){
                                 let data=addresses.iter().map(|url|{
                                     let status=if providers_current{self.providers.iter().find(|r|r.endpoint==*url).and_then(|r|r.enabled)}else{None};
-                                    format!("{url}\t{:?}",status)
+                                    let policy=blackchpok_point_edit::native_migration::Endpoint::parse(url).ok().map(|e|blackchpok_point_edit::native_discovery::free_access(&e).label()).unwrap_or("rejected-invalid");
+                                    format!("{url}\t{policy}\tconfigured={status:?}")
                                 }).collect::<Vec<_>>().join("\n");cols[1].ctx().copy_text(data);
                             }
                         });

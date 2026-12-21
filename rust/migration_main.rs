@@ -21,6 +21,8 @@ fn pinned_v4(endpoint:&Endpoint)->Result<Ipv4Addr,String>{
     Ok(first)
 }
 fn request(curl:&Path,endpoint:&Endpoint,payload:Option<&str>)->Result<Vec<u8>,String>{
+    use blackchpok_point_edit::native_discovery::{free_access,free_rule};
+    if free_rule(endpoint).is_none(){return Err(format!("Free API policy: {}",free_access(endpoint).label()));}
     if !curl.is_absolute()||!curl.is_file(){return Err("Explicit trusted absolute curl executable required".into());}
     // AI Horde has a different fixed anonymous protocol; this generic
     // diagnostic never impersonates its volunteer-specific admission.
@@ -104,6 +106,9 @@ fn diagnostic(args:&[std::ffi::OsString])->Result<(),String>{
         println!("Catalog {} | {} eligible metadata entries (not admitted)",endpoint.url(),models.len());
         for m in models{println!("{m}");}
     }else{
+        let rule=blackchpok_point_edit::native_discovery::free_rule(&endpoint).ok_or("Free API policy refused")?;
+        let models=catalog_models(&request(curl,&endpoint,None)?,rule).map_err(|_|"Invalid catalog response")?;
+        if !models.iter().any(|model|model==option){return Err("Model not eligible in free catalog".into());}
         let payload=synthetic_probe_payload(option).map_err(|_|"Invalid model")?;
         verify_synthetic_reply(&request(curl,&endpoint,Some(&payload))?,option).map_err(|_|"Synthetic response refused")?;
         println!("Synthetic reply verified: {} / {option}; no source-sharing or billing permission granted",endpoint.url());
@@ -120,6 +125,7 @@ fn classify(error:String)->blackchpok_point_edit::native_discovery::Failure{
     match error.as_str(){
         "HTTP status 429"=>Failure::Quota,
         "HTTP status 401"|"HTTP status 403"|"HTTP status 402"=>Failure::Authorization,
+        e if e.starts_with("Free API policy: ")=>Failure::Authorization,
         "HTTPS request timeout"=>Failure::Timeout,
         _=>match error.strip_prefix("HTTP status ").and_then(|v|v.parse::<u16>().ok()){
             Some(code @ (408|500..=599))=>Failure::HttpTemporary(code),
@@ -132,6 +138,17 @@ impl blackchpok_point_edit::native_discovery::Transport for Curl<'_>{
     fn catalog(&self,e:&Endpoint)->Result<Vec<u8>,blackchpok_point_edit::native_discovery::Failure>{request(self.0,e,None).map_err(classify)}
     fn probe(&self,e:&Endpoint,body:&str)->Result<Vec<u8>,blackchpok_point_edit::native_discovery::Failure>{request(self.0,e,Some(body)).map_err(classify)}
 }
+fn free_routes(raw:&[u8])->Result<Vec<blackchpok_point_edit::native_discovery::Route>,String>{
+    use blackchpok_point_edit::native_discovery::{parse_manifest,route_policy,free_access};
+    let all=parse_manifest(raw).map_err(|e|format!("Invalid route manifest: {e:?}"))?;
+    let mut allowed=Vec::new();
+    for route in &all{
+        if let Some(r)=route_policy(route){allowed.push(r);}
+        else{println!("DISCOVERY_POLICY\t{}\t{}\tconfigured-rule={:?}",route.endpoint.url(),free_access(&route.endpoint).label(),route.rule);}
+    }
+    if allowed.is_empty(){return Err("No documented anonymous free route; local work independent".into());}
+    Ok(allowed)
+}
 fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::native_discovery::{self,Event};
     if args.len()!=3{return Err("Usage: --probe-pool <trusted absolute curl> <operator-approved routes.tsv>".into());}
@@ -140,7 +157,7 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
     let mut raw=Vec::new();
     std::fs::File::open(&args[2]).map_err(|_|"Cannot open approved route manifest")?
         .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Cannot read route manifest")?;
-    let routes=native_discovery::parse_manifest(&raw).map_err(|e|format!("Invalid route manifest: {e:?}"))?;
+    let routes=free_routes(&raw)?;
     let summaries=native_discovery::audit(&routes,&Curl(curl),|event|{
         match event{
             e @ (Event::CatalogModel{..}|Event::RequestStarted{..}|Event::RequestMeasured{..})=>cloud_ui_event(&e),
@@ -209,7 +226,7 @@ fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
     let mut raw=Vec::new();
     std::fs::File::open(&args[2]).map_err(|_|"Cannot open approved route manifest")?
         .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Cannot read route manifest")?;
-    let routes=native_discovery::parse_manifest(&raw).map_err(|e|format!("Invalid manifest: {e:?}"))?;
+    let routes=free_routes(&raw)?;
     let profile=std::fs::canonicalize(Path::new(&args[3])).map_err(|_|"Private profile unavailable")?;
     let refresh=args[4].to_str().and_then(|s|s.parse::<u64>().ok()).and_then(|n|n.checked_mul(1000))
         .filter(|&n|n>0).ok_or("Positive provider-authorized refresh interval required")?;
@@ -1090,7 +1107,7 @@ fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
     let curl=Path::new(&args[7]);if !curl.is_absolute()||!curl.is_file(){return Err("Trusted absolute curl required".into());}
     let mut raw=Vec::new();std::fs::File::open(&args[8]).map_err(|_|"Approved routes unavailable")?
         .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Routes unreadable")?;
-    let routes=native_discovery::parse_manifest(&raw).map_err(|e|format!("Invalid approved routes: {e:?}"))?;
+    let routes=free_routes(&raw)?;
     let refresh=args[9].to_str().and_then(|s|s.parse::<u64>().ok()).and_then(|n|n.checked_mul(1000))
         .filter(|n|*n>0).ok_or("Provider-authorized refresh required")?;
     let manifest=Manifest::embedded().map_err(|_|"Public manifest invalid")?;
@@ -1297,7 +1314,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let curl=Path::new(&args[4]);if !curl.is_absolute()||!curl.is_file(){return Err("Trusted absolute curl required".into());}
     let mut raw=Vec::new();std::fs::File::open(&args[5]).map_err(|_|"Approved routes unavailable")?
         .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Routes unreadable")?;
-    let routes=native_discovery::parse_manifest(&raw).map_err(|e|format!("Invalid approved routes: {e:?}"))?;
+    let routes=free_routes(&raw)?;
     let refresh=args[6].to_str().and_then(|s|s.parse::<u64>().ok()).and_then(|n|n.checked_mul(1000))
         .filter(|n|*n>0).ok_or("Provider-authorized refresh required")?;
     let saved=std::sync::atomic::AtomicUsize::new(0);

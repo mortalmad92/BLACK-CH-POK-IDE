@@ -381,6 +381,9 @@ pub fn catalog_models(raw:&[u8],rule:CatalogRule)->Result<Vec<String>,Error>{
     for row in rows{
         let Some(id)=row.field("id").and_then(Json::text).filter(|s|model_id(s))else{continue;};
         if row.field("available")==Some(&Json::Bool(false)){continue;}
+        if ["requires_api_key","requires_auth","requires_token","requires_account","requires_payment","requires_card","paid","trial_only","auth_required","billing_required","card_required","key_required","account_required","payment_required"].iter()
+            .any(|key|!matches!(row.field(key),None|Some(Json::Bool(false)))){continue;}
+        if row.field("anonymous")==Some(&Json::Bool(false))||row.field("free")==Some(&Json::Bool(false)){continue;}
         let free_or_unknown=matches!(row.field("billing_mode"),None|Some(Json::Null))
             ||row.field("billing_mode").and_then(Json::text)==Some("free");
         if !free_or_unknown{continue;}
@@ -391,7 +394,7 @@ pub fn catalog_models(raw:&[u8],rule:CatalogRule)->Result<Vec<String>,Error>{
             if prices.values().any(|p|!zero_price(p)){continue;}
         }
         let eligible=match rule{
-            CatalogRule::FreeSuffix=>id.ends_with(":free"),
+            CatalogRule::FreeSuffix=>id.ends_with(":free")||id=="kilo-auto/free",
             CatalogRule::FreeBilling=>row.field("billing_mode").and_then(Json::text)==Some("free")
                 &&row.field("available")==Some(&Json::Bool(true))
                 &&row.field("categories").and_then(Json::rows).is_some_and(|v|v.iter().any(|x|x.text()==Some("chat"))),
@@ -546,6 +549,11 @@ mod tests{
         assert_eq!(catalog_models(raw,CatalogRule::FreeBilling).unwrap(),vec!["b"]);
         assert_eq!(catalog_models(raw,CatalogRule::AnonymousSynthetic).unwrap(),vec!["a:free","b","c:free","unknown"]);
         assert!(catalog_models(br#"{"data":[],"data":[]}"#,CatalogRule::FreeSuffix).is_err());
+    }
+    #[test]
+    fn catalog_rejects_explicit_auth_payment_trial_and_nonzero_price(){
+        let raw=br#"{"data":[{"id":"ok:free","pricing":{"prompt":"0","completion":"0"}},{"id":"kilo-auto/free"},{"id":"key:free","requires_api_key":true},{"id":"card:free","card_required":true},{"id":"trial:free","trial_only":true},{"id":"paid:free","billing_mode":"paid"},{"id":"priced:free","pricing":{"request":"0.01"}},{"id":"bad:free","requires_auth":"maybe"},{"id":"no-anon:free","anonymous":false},{"id":"no-free:free","free":false}]}"#;
+        assert_eq!(catalog_models(raw,CatalogRule::FreeSuffix).unwrap(),vec!["kilo-auto/free","ok:free"]);
     }
     #[test]
     fn probe_accepts_only_exact_text_reply_and_model(){

@@ -121,6 +121,59 @@ pub const DISCOVERY_SEEDS:[&str;8]=[
     "https://integrate.api.nvidia.com/v1","https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
     "https://openrouter.ai/api/v1","https://synap402.com/v1",
 ];
+/// Provider-published free access only; directory claims and old manifests
+/// are not authority. No credentials harvested from third-party pages.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum FreeAccess{DocumentedAnonymous,KeyRequired,Paid,Unverified}
+impl FreeAccess{
+    pub fn label(self)->&'static str{match self{
+        Self::DocumentedAnonymous=>"documented-anonymous-live-proof-required",
+        Self::KeyRequired=>"rejected-key-required",
+        Self::Paid=>"rejected-paid",
+        Self::Unverified=>"rejected-unverified-free-access",
+    }}
+}
+pub const KILO_FREE_BASE:&str="https://ai-gateway.kilo.ai/api/v1";
+pub fn free_access(e:&Endpoint)->FreeAccess{
+    match e.host(){
+        "api-inference.modelscope.cn"|"api.groq.com"|"api.sambanova.ai"|"integrate.api.nvidia.com"|"openrouter.ai"|"api.llm7.io"=>FreeAccess::KeyRequired,
+        "synap402.com"=>FreeAccess::Paid,
+        "oai.endpoints.kepler.ai.cloud.ovh.net" if e.url()==DISCOVERY_SEEDS[5]=>FreeAccess::DocumentedAnonymous,
+        "ai-gateway.kilo.ai" if e.url()==KILO_FREE_BASE=>FreeAccess::DocumentedAnonymous,
+        _=>FreeAccess::Unverified,
+    }
+}
+pub fn free_rule(e:&Endpoint)->Option<CatalogRule>{
+    if free_access(e)!=FreeAccess::DocumentedAnonymous{return None;}
+    Some(if e.url()==KILO_FREE_BASE{CatalogRule::FreeSuffix}else{CatalogRule::AnonymousSynthetic})
+}
+pub fn route_policy(route:&Route)->Option<Route>{
+    if free_rule(&route.endpoint)!=Some(route.rule){return None;}
+    let mut route=route.clone();
+    // OVH: documented 2 RPM/IP/model. Kilo: shared IP allowance;
+    // 31 seconds is conservative local pacing, not a published Kilo limit.
+    route.parallel=route.parallel.min(1);
+    route.spacing_ms=route.spacing_ms.max(31000);
+    Some(route)
+}
+/// Merge verified defaults with stricter existing settings, never restore
+/// an unsafe route or change the durable provider disable/hold records.
+pub fn automatic_free_manifest(existing:Option<&[u8]>)->Result<Vec<u8>,AuditError>{
+    let mut routes=parse_manifest(documented_route_manifest(true,false).ok_or(AuditError::InvalidManifest)?)?;
+    if let Some(raw)=existing{
+        for old in parse_manifest(raw)?.iter().filter_map(route_policy){
+            if let Some(current)=routes.iter_mut().find(|r|r.endpoint==old.endpoint){
+                current.spacing_ms=current.spacing_ms.max(old.spacing_ms);
+            }
+        }
+    }
+    let mut out=String::new();
+    for r in routes{
+        let rule=if r.rule==CatalogRule::FreeSuffix{"suffix"}else{"anonymous"};
+        out.push_str(&format!("{}\t{rule}\t{}\t{}\n",r.endpoint.url(),r.parallel,r.spacing_ms));
+    }
+    Ok(out.into_bytes())
+}
 /// Exact documented anonymous route, not inferred from directory metadata.
 /// https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-capabilities
 /// https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-function-calling
@@ -128,7 +181,7 @@ pub const DISCOVERY_SEEDS:[&str;8]=[
 /// Actual admission still requires a fresh successful synthetic response.
 pub fn documented_route_manifest(opt_in:bool,existing:bool)->Option<&'static [u8]>{
     if !opt_in||existing{return None;}
-    Some(b"# Anonymous development access; reviewed 2026-12-21; live synthetic proof required\nhttps://oai.endpoints.kepler.ai.cloud.ovh.net/v1\tanonymous\t1\t31000\n")
+    Some(b"# Anonymous access; live proof required\nhttps://oai.endpoints.kepler.ai.cloud.ovh.net/v1\tanonymous\t1\t31000\nhttps://ai-gateway.kilo.ai/api/v1\tsuffix\t1\t31000\n")
 }
 /// Public directory hints only; no request to candidate endpoints and no
 /// permission or quota inference from third-party metadata.
@@ -430,12 +483,31 @@ mod tests{
         }
     }
     #[test]
+    fn strict_free_manifest_excludes_key_paid_unknown_and_clamps_quota(){
+        let raw=DISCOVERY_SEEDS.iter().map(|e|format!("{e}\tanonymous\t999\t0\n")).collect::<String>();
+        let routes=parse_manifest(raw.as_bytes()).unwrap();
+        assert_eq!(routes.iter().filter_map(route_policy).count(),1);
+        assert_eq!(free_access(&routes[2].endpoint),FreeAccess::KeyRequired);
+        assert_eq!(free_access(&routes[7].endpoint),FreeAccess::Paid);
+        let merged=parse_manifest(&automatic_free_manifest(Some(raw.as_bytes())).unwrap()).unwrap();
+        assert_eq!(merged.len(),2);
+        assert!(merged.iter().all(|r|r.parallel==1&&r.spacing_ms>=31000&&route_policy(r).is_some()));
+        for base in ["https://example.org/v1","https://ai-gateway.kilo.ai/v1","https://oai.endpoints.kepler.ai.cloud.ovh.net.example.org/v1",KILO_FREE_BASE]{
+            let row=format!("{base}\tanonymous\t1\t0\n");
+            assert!(route_policy(&parse_manifest(row.as_bytes()).unwrap()[0]).is_none());
+        }
+        let stricter=format!("{KILO_FREE_BASE}\tsuffix\t1\t90000\n");
+        let merged=parse_manifest(&automatic_free_manifest(Some(stricter.as_bytes())).unwrap()).unwrap();
+        assert_eq!(merged.iter().find(|r|r.endpoint.url()==KILO_FREE_BASE).unwrap().spacing_ms,90000);
+    }
+    #[test]
     fn documented_route_roles_require_opt_in_and_live_proof(){
         assert_eq!(DISCOVERY_SEEDS.iter().map(|v|Endpoint::parse(v).unwrap().url()).collect::<BTreeSet<_>>().len(),8);
         assert!(documented_route_manifest(false,false).is_none());
         assert!(documented_route_manifest(true,true).is_none());
         let mut r=parse_manifest(documented_route_manifest(true,false).unwrap()).unwrap();
-        assert_eq!(r.len(),1);assert_eq!(r[0].endpoint.url(),DISCOVERY_SEEDS[5]);
+        assert_eq!(r.len(),2);assert_eq!(r[0].endpoint.url(),DISCOVERY_SEEDS[5]);
+        r.truncate(1);
         assert_eq!((r[0].parallel,r[0].spacing_ms),(1,31000));
         r[0].spacing_ms=0; // fixture only
         let good=Fixture{count:AtomicUsize::new(0),quota:false};
