@@ -298,7 +298,11 @@ impl Engine{
         ids.truncate(n as usize);checked(stop)?;
         ids.into_iter().map(|n|u32::try_from(n).map_err(|_|Error::InvalidResponse)).collect()
     }
-    pub fn generate(&self,ids:&[u32],max:u32,stop:&AtomicBool,mut emit:impl FnMut(&str))->Result<Completion,Error>{
+    pub fn generate(&self,ids:&[u32],max:u32,stop:&AtomicBool,emit:impl FnMut(&str))->Result<Completion,Error>{
+        self.generate_observed(ids,max,stop,emit,|_,_,_|{})
+    }
+    /// Report completed decoder work, never prompt or generated text.
+    pub fn generate_observed(&self,ids:&[u32],max:u32,stop:&AtomicBool,mut emit:impl FnMut(&str),mut progress:impl FnMut(u32,u32,u32))->Result<Completion,Error>{
         checked(stop)?;
         let mut guard=self.session.try_borrow_mut().map_err(|_|Error::Unavailable)?;
         let s=&mut *guard;
@@ -325,9 +329,11 @@ impl Engine{
             if result!=0||unsafe{(s.api.pos_max)(s.handle)}!=(pos+ids.len()) as i32-1{return Err(Error::Unavailable);}
             checked(stop)
         };
+        progress(prefix as u32,used,0);
         for (i,chunk) in ids[prefix..].chunks(512).enumerate(){
             let pos=prefix+i*512;
             decode(chunk,pos,pos+chunk.len()==ids.len())?;
+            progress((pos+chunk.len()) as u32,used,0);
         }
         let prefill_ms=started.elapsed().as_secs_f64()*1000.0;
         let decode_started=std::time::Instant::now();
@@ -369,6 +375,7 @@ impl Engine{
                 Err(_)=>return Err(Error::InvalidResponse),
             }
             if generated+1<max{decode(&[token],used as usize+generated as usize,true)?;committed.push(token);}
+            progress(used,used,generated+1);
         }
         Err(Error::Truncated)
     }

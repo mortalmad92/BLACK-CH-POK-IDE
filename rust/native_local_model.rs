@@ -412,7 +412,16 @@ impl Client{
         if let Some(e)=&self.embedded{
             if grammar.is_some(){return Err(Error::InvalidConfig);}
             let started=Instant::now();
-            let result=e.generate(ids,max,stop,|_|{})?;
+            let observed=std::env::var_os("BLACKCHPOK_MIGRATION_PROGRESS").is_some_and(|v|v=="1");
+            let mut last=None::<Instant>;
+            let result=e.generate_observed(ids,max,stop,|_|{},|ready,total,generated|{
+                if !observed{return;}
+                let now=Instant::now();
+                if last.is_none_or(|at|now.duration_since(at)>=Duration::from_secs(1))||generated==1||(ready==total&&generated==0){
+                    last=Some(now);
+                    println!("UI_LOCAL_PROGRESS\tprompt_ready={ready}\tprompt_total={total}\tgenerated={generated}\tbudget={max}\telapsed_ms={}",started.elapsed().as_millis());
+                }
+            })?;
             if let Ok(mut metrics)=self.metrics.lock(){*metrics=Some(GenerationMetrics{prompt_tokens:used,generated_tokens:result.generated_tokens,request_elapsed:started.elapsed(),backend:e.last_timings()});}
             return Ok(result);
         }

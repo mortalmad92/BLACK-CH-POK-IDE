@@ -177,7 +177,7 @@ impl ModelState{
 #[derive(Default)]
 struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>}
 #[derive(Default)]
-struct LocalTelemetry{state:ModelState,context:Option<u32>,address:String,detail:String,
+struct LocalTelemetry{state:ModelState,context:Option<u32>,address:String,detail:String,progress:Option<(u32,u32,u32,u32,u64)>,progress_at:Option<Instant>,
     replies:u64,errors:u64,prompt:u64,output:u64,last_ms:Option<u64>,rate:Option<f64>,
     cached:Option<u64>,prefill:Option<u64>,decode:Option<u64>,last:Option<Instant>}
 fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_map(|s|s.strip_prefix(key))}
@@ -188,6 +188,9 @@ struct Snapshot{processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,Stri
     inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
+        // Exact noisy upstream informational line only. Never hide a real
+        // cancellation, decode error, warning or truncated message.
+        if stderr&&!truncated&&(bytes==b"set_abort_callback: call"||bytes==b"set_abort_callback: call\r"){return;}
         let raw=String::from_utf8_lossy(bytes);
         let mut text=raw.trim_end_matches('\r').chars().map(|c|if c.is_control()&&c!='\t'{'�'}else{c}).collect::<String>();
         if !stderr&&!truncated{
@@ -199,9 +202,20 @@ impl Snapshot{
                     Some("response")=>Some(ModelState::Response),Some("failed")=>Some(ModelState::Failed),_=>None};
                 if let Some(state)=state{
                     self.local.state=state;self.local.last=Some(Instant::now());
+                    self.local.progress=None;self.local.progress_at=None;
                     self.local.detail=fields.next().unwrap_or("").to_owned();
                     if state==ModelState::Failed{self.local.errors=self.local.errors.saturating_add(1);}
                     if state==ModelState::Response{self.local.replies=self.local.replies.saturating_add(1);}
+                }
+            }
+            if let Some(row)=text.strip_prefix("UI_LOCAL_PROGRESS\t"){
+                let n=|key|field(row,key).and_then(|v|v.parse::<u32>().ok());
+                let ms=field(row,"elapsed_ms=").and_then(|v|v.parse::<u64>().ok());
+                if let (Some(ready),Some(total),Some(generated),Some(budget),Some(ms))=(n("prompt_ready="),n("prompt_total="),n("generated="),n("budget="),ms){
+                    if self.local.state==ModelState::Generating&&total>0&&ready<=total&&budget>0&&generated<=budget&&(generated==0||ready==total){
+                        let valid=self.local.progress.is_none_or(|(r,t,g,b,old_ms)|total==t&&budget==b&&ready>=r&&generated>=g&&ms>=old_ms);
+                        if valid{self.local.progress=Some((ready,total,generated,budget,ms));self.local.progress_at=Some(Instant::now());}
+                    }
                 }
             }
             if let Some(row)=text.strip_prefix("LOCAL_RUNTIME\t"){
@@ -448,6 +462,20 @@ impl Snapshot{
     }
 }
 
+fn live_local_progress(ui:&mut egui::Ui,s:&LocalTelemetry,running:bool,uk:bool){
+    if !running||s.state!=ModelState::Generating{return;}
+    let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+    if let Some((ready,total,generated,budget,ms))=s.progress{
+        ui.label(format!("{}: {ready}/{total} · {}: {generated}/{budget} · {:.1} s",tr("Prompt processed","Контекст оброблено"),tr("Generated tokens","Згенеровано токенів"),ms as f64/1000.));
+        if let Some(at)=s.progress_at{
+            let age=at.elapsed().as_secs();
+            if age>=30{ui.colored_label(ui.visuals().warn_fg_color,format!("{}: {age} s",tr("No decoder progress reported","Немає нових даних декодера")));}
+        }
+    }else if let Some(at)=s.last{
+        ui.small(format!("{}: {} s",tr("Waiting for decoder progress","Очікування даних декодера"),at.elapsed().as_secs()));
+    }
+}
+
 fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,filter:&str){
     let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
     if mode.inference(){
@@ -471,6 +499,7 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
                 if let Some(n)=s.local.prefill{ui.label(format!("Prefill: {n} ms"));}
                 if let Some(n)=s.local.decode{ui.label(format!("Decode: {n} ms"));}
             });
+            live_local_progress(ui,&s.local,running,uk);
             if !s.local.detail.is_empty(){ui.small(&s.local.detail);}
         });
         ui.horizontal_wrapped(|ui|{
@@ -543,7 +572,7 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
     let worker=thread::Builder::new().name("native-migration-ui".into()).spawn(move||{
         let run=||->io::Result<bool>{
             let mut cmd=Command::new(&plan.exe);
-            if plan.mode==Mode::EmbeddedContinuous{cmd.env_remove("CHPOK_LOCAL_API_KEY");}
+            if plan.mode==Mode::EmbeddedContinuous{cmd.env_remove("CHPOK_LOCAL_API_KEY").env("BLACKCHPOK_MIGRATION_PROGRESS","1");}
             if let Some(key)=&plan.local_key{cmd.env("CHPOK_LOCAL_API_KEY",key);}
             // Explicit UI choice overrides inherited online settings.
             if let Some(curl)=&plan.knowledge_curl{
@@ -1097,7 +1126,8 @@ impl Panel{
                             let state=if running{s.local.state}else{ModelState::Unknown};
                             ui.colored_label(state.color(ui),format!("● local · {}",state.label(uk)));
                             ui.small(format!("{} {} · {} {}",tr("Responses","Відповіді"),s.local.replies,tr("Errors","Помилки"),s.local.errors));
-                            if let Some(n)=s.local.rate{ui.colored_label(monitor_green(ui),format!("{n:.2} tok/s"));}
+                            if let Some(n)=s.local.rate{ui.colored_label(monitor_green(ui),format!("{} {n:.2} tok/s",tr("Last reply","Остання відповідь")));}
+                            live_local_progress(ui,&s.local,running,uk);
                             egui::CollapsingHeader::new(tr("Details","Деталі")).id_salt("monitor-local-details").default_open(false).show(ui,|ui|{
                             ui.horizontal_wrapped(|ui|{
                                 if let Some(n)=s.cpu_busy{ui.label(format!("CPU {n}%"));}
@@ -1472,6 +1502,15 @@ mod tests{
         local.line(b"UI_LOCAL_STATE\tloading",false,false);
         local.line(b"LOCAL_RUNTIME\taddress=native://blackchpok\tcontext=16384",false,false);
         local.line(b"UI_LOCAL_STATE\tgenerating",false,false);
+        local.line(b"UI_LOCAL_PROGRESS\tprompt_ready=100\tprompt_total=100\tgenerated=12\tbudget=256\telapsed_ms=2000",false,false);
+        assert_eq!(local.local.progress,Some((100,100,12,256,2000)));
+        local.line(b"UI_LOCAL_PROGRESS\tprompt_ready=100\tprompt_total=100\tgenerated=11\tbudget=256\telapsed_ms=3000",false,false);
+        assert_eq!(local.local.progress,Some((100,100,12,256,2000)));
+        let lines=local.lines;
+        local.line(b"set_abort_callback: call",true,false);
+        assert_eq!(local.lines,lines);
+        local.line(b"set_abort_callback: call failed",true,false);
+        assert_eq!(local.lines,lines+1);
         cloud.line(b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tprobe\t",false,false);
         cloud.line(b"UI_CLOUD_MODEL\thttps://b.example/v1\tm\tverified\t42",false,false);
         cloud.line(b"UI_CLOUD_MODEL\thttps://a.example/v1\tm\tfailed\tQuota",false,false);
@@ -1479,6 +1518,7 @@ mod tests{
         assert_eq!(local.local.state,ModelState::Generating);
         assert_eq!(local.local.context,Some(16384));
         local.line(b"UI_LOCAL_STATE\tresponse",false,false);
+        assert!(local.local.progress.is_none());
         local.line(b"LOCAL_INFERENCE prompt_tokens=100 output_tokens=20 completion_request_ms=500 output_tokens_per_second=Some(40.0)",false,false);
         assert_eq!((local.local.replies,local.local.prompt,local.local.output),(1,100,20));
         assert_eq!(local.local.rate,Some(40.));
