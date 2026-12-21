@@ -72,6 +72,23 @@ pub(crate) fn suggestion_candidate(source:&str,group:&[Suggestion])->Option<Stri
     if edited.trim().is_empty(){return None;}
     Some(edited)
 }
+/// Initial deterministic repair scope: rustc E0384 and an additive
+/// binding mutability suggestion. Everything else remains on the existing
+/// model repair lane. An eligible candidate is NOT a verified repair;
+/// the entire candidate must pass Guardian again. No token accounting.
+pub(crate) fn additive_machine_candidate(source:&str,receipt:&Receipt,ordinal:usize)->Option<String>{
+    if receipt.state!=State::Failed||receipt.codes.as_slice()!=["E0384"]||
+        Receipt::decode(receipt.encode().as_bytes(),source,&receipt.image).is_err()||
+        crate::native_migration_contract::oracle_is_appended(source){return None;}
+    let group=receipt.suggestions.get(ordinal)?;
+    if group.iter().any(|e|{
+        let Some(old)=source.get(e.start..e.end)else{return true;};
+        e.replacement.strip_prefix("mut ")!=Some(old)
+    }){return None;}
+    if source.split(|c:char|!c.is_ascii_alphanumeric()&&c!='_').any(|word|
+        ["placeholder","todo","unimplemented","stub","omitted","fixme"].iter().any(|w|word.eq_ignore_ascii_case(w))){return None;}
+    suggestion_candidate(source,group)
+}
 fn parse_suggestions(value:&Json,source:&str)->Option<Vec<Vec<Suggestion>>>{
     let rows=value.rows()?;
     if rows.len()>4{return None;}
@@ -537,6 +554,20 @@ mod tests{
         let old=receipt(raw("failed","[]").as_bytes(),source,&image).unwrap();
         assert!(old.encode().starts_with("BC-RUST-METADATA-1\n"));
         assert_eq!(Receipt::decode(old.encode().as_bytes(),source,&image),Ok(old));
+    }
+    #[test]
+    fn additive_machine_trial_requires_exact_failed_e0384_evidence(){
+        let source="fn f(){ let x=0; x=1; }";
+        let at=source.find("x=0").unwrap();
+        let mut r=Receipt{sha256:sha256(source.as_bytes()),image:format!("sha256:{}","a".repeat(64)),
+            state:State::Failed,codes:vec!["E0384".into()],locations:vec![],
+            suggestions:vec![vec![Suggestion{start:at,end:at,replacement:"mut ".into()}]]};
+        assert_eq!(additive_machine_candidate(source,&r,0).as_deref(),Some("fn f(){ let mut x=0; x=1; }"));
+        assert!(additive_machine_candidate("changed",&r,0).is_none());
+        assert!(additive_machine_candidate(source,&r,1).is_none());
+        r.codes.push("E0433".into());assert!(additive_machine_candidate(source,&r,0).is_none());
+        r.codes.pop();r.suggestions[0][0].replacement="pub ".into();
+        assert!(additive_machine_candidate(source,&r,0).is_none());
     }
     #[test]
     fn compiler_insertions_preserve_utf8_and_crlf_without_relaxing_point_edit(){
