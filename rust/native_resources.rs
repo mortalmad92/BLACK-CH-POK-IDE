@@ -276,7 +276,16 @@ pub fn parse_nvidia_sample(raw:&[u8])->Option<NvidiaSample>{
     let mut hottest=0;let mut devices=0;let mut free=Some(u64::MAX);let mut busy=Some(0u8);
     for line in std::str::from_utf8(raw).ok()?.lines(){
         let mut fields=line.split(',').map(str::trim);
-        let temperature=fields.next()?.parse::<u8>().ok().filter(|v|*v<=125)?;
+        // Some NVIDIA drivers emit fractional Celsius. Round up so a
+        // fractional reading never releases a thermal hold prematurely.
+        let raw_temp=fields.next()?;
+        let (whole,extra)=match raw_temp.split_once('.') {
+            Some((whole,frac)) if !frac.is_empty() && frac.bytes().all(|c|c.is_ascii_digit()) =>
+                (whole,u8::from(frac.bytes().any(|c|c!=b'0'))),
+            Some(_)=>return None,
+            None=>(raw_temp,0),
+        };
+        let temperature=whole.parse::<u8>().ok()?.checked_add(extra).filter(|v|*v<=125)?;
         let mib=fields.next()?.parse::<u64>().ok().filter(|v|*v<=16*1024*1024);
         let utilization=fields.next()?.parse::<u8>().ok().filter(|v|*v<=100);
         if fields.next().is_some(){return None;}
@@ -306,6 +315,19 @@ impl ThermalGovernor{
 }
 #[cfg(test)]
 mod thermal_tests{
+    #[test]
+    fn fractional_driver_temperature_keeps_gpu_metrics_and_rounds_up(){
+        let sample=super::parse_nvidia_sample(b"49.12, 2394, 71\r\n").unwrap();
+        assert_eq!((sample.hottest_c,sample.min_free_mib,sample.max_busy_percent),(50,Some(2394),Some(71)));
+        let mut governor=super::ThermalGovernor::default();
+        for (t,held) in [("82.00",true),("75.01",true),("74.90",true),("75.00",true),("74.99",false)]{
+            assert_eq!(governor.observe(super::parse_nvidia_sample(format!("{t}, 2394, 71").as_bytes())),held);
+        }
+        assert_eq!(super::parse_nvidia_sample(b"49.99, 4096, 10\n81.00, 2000, 80").unwrap().hottest_c,81);
+        for bad in ["125.01","49.","49.1.2","NaN","-1.2","4e1",".1"]{
+            assert!(super::parse_nvidia_sample(format!("{bad}, 2394, 71").as_bytes()).is_none());
+        }
+    }
     use super::*;
     #[test]
     fn parse_and_hold(){

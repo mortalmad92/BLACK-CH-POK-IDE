@@ -591,6 +591,9 @@ fn nvidia_sample(tool:&Path,done:&std::sync::atomic::AtomicBool)->Option<blackch
     let mut cmd=Command::new(tool);
     cmd.env_clear().args(["--query-gpu=temperature.gpu,memory.free,utilization.gpu","--format=csv,noheader,nounits"])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // Windows NVML initialization requires ProgramFiles even for System32/nvidia-smi.
+    #[cfg(windows)]
+    if let Some(dir)=env::var_os("ProgramFiles"){cmd.env("ProgramFiles",dir);}
     for k in ["SystemRoot","WINDIR","TEMP","TMP"]{if let Some(v)=env::var_os(k){cmd.env(k,v);}}
     #[cfg(windows)]{use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
     let mut child=cmd.spawn().ok()?;
@@ -1784,6 +1787,14 @@ fn main()->ExitCode{match run(){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("{e
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    #[ignore="physical NVIDIA driver probe"]
+    fn live_nvidia_sample(){
+        let tool=nvidia_tool().expect("nvidia-smi");
+        let sample=nvidia_sample(&tool,&std::sync::atomic::AtomicBool::new(false)).expect("GPU reading");
+        println!("{sample:?}");
+        assert!(sample.min_free_mib.is_some() && sample.max_busy_percent.is_some());
+    }
     #[test]
     fn retry_after_is_exact_numeric_and_unknown_values_stay_fenced(){
         use blackchpok_point_edit::native_discovery::Failure;

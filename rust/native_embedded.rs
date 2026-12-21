@@ -266,6 +266,9 @@ impl Engine{
         let session=Session{api,handle,_library:lib,_lease:lease,window,cached:Vec::new()};
         if window<512||window>options.context||stamp(&model)?!=before{return Err(Error::WrongModel);}
         checked(stop)?;
+        if std::env::var("BLACKCHPOK_MIGRATION_PROGRESS").as_deref()==Ok("1"){
+            println!("UI_LOCAL_PROFILE\tgpu_layers={}",options.layers);
+        }
         Ok(Self{session:RefCell::new(session),timings:RefCell::new(None)})
     }
     pub fn window(&self)->u32{self.session.borrow().window}

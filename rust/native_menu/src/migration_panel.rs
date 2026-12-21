@@ -180,7 +180,7 @@ impl ModelState{
 struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>}
 #[derive(Default)]
 struct LocalTelemetry{state:ModelState,context:Option<u32>,address:String,detail:String,progress:Option<(u32,u32,u32,u32,u64)>,progress_at:Option<Instant>,
-    replies:u64,errors:u64,prompt:u64,output:u64,last_ms:Option<u64>,rate:Option<f64>,
+    gpu_layers:Option<u32>,replies:u64,errors:u64,prompt:u64,output:u64,last_ms:Option<u64>,rate:Option<f64>,
     cached:Option<u64>,prefill:Option<u64>,decode:Option<u64>,last:Option<Instant>}
 fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_map(|s|s.strip_prefix(key))}
 fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end_matches(')').parse::<f64>().ok()?;(n.is_finite()&&n>=0.).then_some(n)}
@@ -197,6 +197,9 @@ impl Snapshot{
         let mut text=raw.trim_end_matches('\r').chars().map(|c|if c.is_control()&&c!='\t'{'�'}else{c}).collect::<String>();
         if !stderr&&!truncated{
 
+            if let Some(value)=text.strip_prefix("UI_LOCAL_PROFILE\tgpu_layers="){
+                self.local.gpu_layers=value.parse().ok();
+            }
             if let Some(row)=text.strip_prefix("UI_LOCAL_STATE\t"){
                 let mut fields=row.splitn(2,'\t');
                 let state=match fields.next(){
@@ -204,6 +207,7 @@ impl Snapshot{
                     Some("response")=>Some(ModelState::Response),Some("failed")=>Some(ModelState::Failed),_=>None};
                 if let Some(state)=state{
                     self.local.state=state;self.local.last=Some(Instant::now());
+                    if state==ModelState::Loading{self.local.gpu_layers=None;}
                     self.local.progress=None;self.local.progress_at=None;
                     self.local.detail=fields.next().unwrap_or("").to_owned();
                     if state==ModelState::Failed{self.local.errors=self.local.errors.saturating_add(1);}
@@ -216,7 +220,7 @@ impl Snapshot{
                 if let (Some(ready),Some(total),Some(generated),Some(budget),Some(ms))=(n("prompt_ready="),n("prompt_total="),n("generated="),n("budget="),ms){
                     if self.local.state==ModelState::Generating&&total>0&&ready<=total&&budget>0&&generated<=budget&&(generated==0||ready==total){
                         let valid=self.local.progress.is_none_or(|(r,t,g,b,old_ms)|total==t&&budget==b&&ready>=r&&generated>=g&&ms>=old_ms);
-                        if valid{self.local.progress=Some((ready,total,generated,budget,ms));self.local.progress_at=Some(Instant::now());}
+                        if valid{self.local.progress=Some((ready,total,generated,budget,ms));self.local.progress_at=Some(Instant::now());self.local.last=self.local.progress_at;}
                     }
                 }
             }
@@ -505,7 +509,9 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
             if !s.local.detail.is_empty(){ui.small(&s.local.detail);}
         });
         ui.horizontal_wrapped(|ui|{
-            ui.label(if s.guardian_verified&&running{tr("Guardian preflight verified","Guardian: передперевірка пройдена")}else{tr("Guardian preflight unconfirmed","Guardian: передперевірка не підтверджена")});
+            ui.label(if s.guardian_verified&&running{tr("Guardian preflight verified","Guardian: передперевірка пройдена")}
+                else if running&&mode==Mode::EmbeddedContinuous&&!s.compiler_deferred{tr("Guardian check pending at compilation","Guardian очікує етапу компіляції")}
+                else{tr("Guardian preflight unconfirmed","Guardian: передперевірка не підтверджена")});
             if mode==Mode::EmbeddedContinuous{ui.label(if s.preflight_done{tr("Native generation preflight observed","Нативна тестова генерація підтверджена")}else{tr("Native generation preflight pending","Нативна тестова генерація очікує")});}
         });
         if let Some((phase,index,total,path))=&s.active_file{
@@ -1490,16 +1496,23 @@ impl Panel{
                             ui.small(format!("{} {} · {} {}",tr("Responses","Відповіді"),s.local.replies,tr("Errors","Помилки"),s.local.errors));
                             if let Some(n)=s.local.rate{ui.colored_label(monitor_green(ui),format!("{} {n:.2} tok/s",tr("Last reply","Остання відповідь")));}
                             live_local_progress(ui,&s.local,running,uk);
-                            egui::CollapsingHeader::new(tr("Details","Деталі")).id_salt("monitor-local-details").default_open(false).show(ui,|ui|{
+                            if running{
                             ui.horizontal_wrapped(|ui|{
-                                if let Some(n)=s.cpu_busy{ui.label(format!("CPU {n}%"));}
+                                if let Some(n)=s.local.gpu_layers{
+                                    if n==0{ui.label(tr("CPU profile","Профіль CPU"));}
+                                    else{ui.colored_label(monitor_green(ui),format!("{} {n}",tr("GPU profile · requested layers","Профіль GPU · запитано шарів")));}
+                                }
                                 if let Some(n)=s.gpu_busy{ui.label(format!("GPU {n}%"));}
-                                if let Some(n)=s.gpu_temp{ui.label(format!("GPU {n} °C"));}
+                                else if s.gpu_sample_seen{ui.label(tr("GPU usage unavailable","Дані завантаження GPU недоступні"));}
+                                if let Some(n)=s.gpu_temp{ui.label(format!("GPU ≤ {n} °C"));}
                                 if let Some(n)=s.gpu_free{ui.label(format!("VRAM {}: {n} MiB",tr("free","вільно")));}
+                                if let Some(n)=s.cpu_busy{ui.label(format!("{} {n}%",tr("System CPU","CPU системи")));}
                                 if s.gpu_hot||s.storage_wait||s.compiler_deferred||s.memory_pressure.as_deref()==Some("Hold"){
                                     ui.colored_label(ui.visuals().warn_fg_color,tr("Resource / compiler hold","Очікування ресурсу / компілятора"));
                                 }
                             });
+                            }
+                            egui::CollapsingHeader::new(tr("Details","Деталі")).id_salt("monitor-local-details").default_open(false).show(ui,|ui|{
                             draw_telemetry(ui,&s,job.mode,running,uk,&self.model_filter);
                             });
                         });
@@ -2070,10 +2083,15 @@ mod tests{
         let mut local=Snapshot::default();
         let mut cloud=Snapshot::default();
         local.line(b"UI_LOCAL_STATE\tloading",false,false);
+        local.line(b"UI_LOCAL_PROFILE\tgpu_layers=48",true,false);
+        assert!(local.local.gpu_layers.is_none());
+        local.line(b"UI_LOCAL_PROFILE\tgpu_layers=48",false,false);
+        assert_eq!(local.local.gpu_layers,Some(48));
         local.line(b"LOCAL_RUNTIME\taddress=native://blackchpok\tcontext=16384",false,false);
         local.line(b"UI_LOCAL_STATE\tgenerating",false,false);
         local.line(b"UI_LOCAL_PROGRESS\tprompt_ready=100\tprompt_total=100\tgenerated=12\tbudget=256\telapsed_ms=2000",false,false);
         assert_eq!(local.local.progress,Some((100,100,12,256,2000)));
+        assert_eq!(local.local.last,local.local.progress_at);
         local.line(b"UI_LOCAL_PROGRESS\tprompt_ready=100\tprompt_total=100\tgenerated=11\tbudget=256\telapsed_ms=3000",false,false);
         assert_eq!(local.local.progress,Some((100,100,12,256,2000)));
         let lines=local.lines;

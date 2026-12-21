@@ -42,6 +42,7 @@ GROUPS = {
         "test_provider_admission.py",
     ),
     "ui": (
+        "test_native_menu.py",
         "test_chat_activity_view.py",
         "test_i18n_catalog_contract.py",
         "test_live_studio_state.py",
@@ -53,6 +54,10 @@ GROUPS = {
         "test_workspace_geometry.py",
     ),
     "runtime": (
+        "test_autonomous_continuous.py",
+        "test_rust_migration_engine.py",
+        "test_rust_migration_nightly.py",
+        "test_rust_migration_preflight.py",
         "test_agent_runtime.py",
         "test_install_ide.py",
         "test_point_edit.py",
