@@ -426,6 +426,7 @@ impl Work{
                         }
                     }
                 }else{
+                    crate::native_migration_contract::emit_static_review(&f.text,&code);
                     match compiler.check(&code){
                         Ok(r) if r.state!=State::Blocked=>{
                             let raw=r.encode();
@@ -529,6 +530,7 @@ impl Work{
         if stop(){return Ok(State::Blocked);}
         let checked=self.root.join(format!("{prefix}-repair-{digest}.checked"));
         let result=if plain_file(&checked)?{check_candidate(&digest)?.1}else{
+            crate::native_migration_contract::emit_static_review(&f.text,&code);
             match compiler.check(&code){
                 Ok(r) if r.state!=State::Blocked=>{
                     let encoded=r.encode();
@@ -622,6 +624,7 @@ impl Work{
                 Receipt::decode(&read(&path,65536)?,source,&image).map_err(|_|invalid())?
             }else{
                 if round.is_some()&&!compiled_this_round.insert(f.path.clone()){continue;}
+                crate::native_migration_contract::emit_static_review(&f.text,source);
                 match compiler.check(source){
                     Ok(r) if r.state!=State::Blocked=>{
                         let encoded=r.encode();
@@ -707,6 +710,7 @@ impl Work{
             let receipt=if plain_file(&checked)?{
                 Receipt::decode(&read(&checked,65536)?,&code,&image).map_err(|_|invalid())?
             }else{
+                crate::native_migration_contract::emit_static_review(&f.text,&code);
                 match compiler.check(&code){
                     Ok(r) if r.state!=State::Blocked=>{
                         let encoded=r.encode();
