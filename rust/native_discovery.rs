@@ -158,6 +158,11 @@ pub const GEMINI_FREE_TEXT_MODELS:[&str;2]=["gemini-3.8-flash","gemini-3.5-flash
 #[derive(PartialEq,Eq)]
 pub struct GeminiConfig{cipher:Vec<u8>,attestation:String}
 impl GeminiConfig{
+    /// Shared by DPAPI attestation and the curl stdin header writer.
+    /// Dotted credentials are valid. Never accept curl quoting or separators.
+    pub fn valid_key_format(key:&str)->bool{
+        (1..=256).contains(&key.len())&&key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'))
+    }
     pub fn load(path:&std::path::Path)->Result<Self,Failure>{
         use std::io::Read;
         if !path.is_absolute()||!crate::native_queue::plain_file(path).unwrap_or(false){return Err(Failure::Authorization);}
@@ -176,7 +181,7 @@ impl GeminiConfig{
     }
     pub fn ciphertext(&self)->&[u8]{&self.cipher}
     pub fn confirms(&self,key:&str)->bool{
-        if key.is_empty()||key.len()>256||!key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){return false;}
+        if !Self::valid_key_format(key){return false;}
         let mut input=b"gemini-free-migration:".to_vec();input.extend_from_slice(key.as_bytes());
         let matched=crate::native_migration_compiler::sha256(&input)==self.attestation;
         input.fill(0);matched
@@ -761,7 +766,7 @@ mod tests{
     #[test]
     fn gemini_reference_config_catalog_and_wire(){
         use crate::native_migration::{decode_json,verify_synthetic_reply,synthetic_probe_payload};
-        let key="fixture_key";
+        let key="fixture_key.segment-2";
         let hash=crate::native_migration_compiler::sha256(format!("gemini-free-migration:{key}").as_bytes());
         let raw=format!(r#"{{"cloud":{{"provider":"gemini","api_key_enc":"dpapi:v1:YQ==","gemini_free_key":"{hash}"}}}}"#);
         let c=GeminiConfig::parse(raw.as_bytes()).unwrap();

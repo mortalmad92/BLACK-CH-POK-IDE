@@ -131,7 +131,7 @@ fn diagnostic(args:&[std::ffi::OsString])->Result<(),String>{
 struct Secret(Vec<u8>);
 impl Drop for Secret{fn drop(&mut self){for b in &mut self.0{unsafe{std::ptr::write_volatile(b,0);}}}}
 fn gemini_curl_config(key:&str,body:Option<&str>)->Result<Secret,&'static str>{
-    if key.is_empty()||key.len()>256||!key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){return Err("Credential refused");}
+    if !blackchpok_point_edit::native_discovery::GeminiConfig::valid_key_format(key){return Err("Credential refused");}
     let mut raw=Secret(Vec::new());raw.0.extend_from_slice(b"header = \"x-goog-api-key: ");raw.0.extend_from_slice(key.as_bytes());raw.0.extend_from_slice(b"\"\n");
     if let Some(body)=body{
         if !body.starts_with('{')||body.len()>1024*1024||body.chars().any(|c|c.is_control()){return Err("Request body refused");}
@@ -1967,6 +1967,10 @@ mod tests{
         assert!(config.starts_with("header = \"x-goog-api-key: fixture_key\"\n"));
         assert_eq!(config.lines().count(),2);
         assert!(gemini_curl_config("bad\nurl",None).is_err());
+        assert!(gemini_curl_config("fixture_key.segment-2",None).is_ok());
+        for bad in ["", "x\rheader", "x\"x", "x\\x", "x x", "x\t", "x:1", &"x".repeat(257)]{
+            assert!(gemini_curl_config(bad,None).is_err());
+        }
         assert!(gemini_curl_config("fixture_key",Some("@file")).is_err());
         assert!(gemini_curl_config("fixture_key",Some("{\n}")).is_err());
     }
