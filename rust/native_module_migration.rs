@@ -429,13 +429,34 @@ impl Plan{
 /// to local Guardian. No target path from a draft or workspace is opened.
 pub(crate) fn interface_snapshot(consumer:&Source,draft:&str)->Option<String>{
     use crate::native_migration_compiler::sha256;
-    if consumer.path!="blackchpok_ide/agent.py"||consumer.blob!="e15bd5e1740aa76d4fb0380f5523af20367ed7ab"
-        ||draft.len()>65536{return None;}
+    if draft.len()>65536{return None;}
     let mentions=|path:&str|draft.match_indices(path).any(|(pos,_)|{
         let boundary=|c:char|!c.is_alphanumeric()&&c!='_';
         draft[..pos].chars().next_back().map_or(true,boundary)
             &&draft[pos+path.len()..].chars().next().map_or(true,boundary)
     });
+    // SR-09 G5: QueueExecutor.next_task -> TaskQueue.next_pending.
+    // Only the pure scoped selection port is offered, never dispatch or
+    // storage authority. The local native queue still owns reservation.
+    if consumer.path=="blackchpok_ide/task_executor.py"{
+        if consumer.blob!="ad81885d56b72a9ee603245e97d2b5006f9a7cd8"
+            ||!mentions("crate::autonomous_policy")||!mentions("next_ready"){return None;}
+        let plan=Plan::shared().ok()?;
+        let mapped=plan.mapped_source(consumer)?;
+        if mapped.primary_module!="M17"||mapped.disposition!="product_reference"
+            ||plan.owner("task.claim")!=Some("M07"){return None;}
+        let dependency=Source{path:"blackchpok_ide/queue_engine.py".into(),blob:"e13adcfb39921cf14a8dae00ba2e6f23240dcac0".into()};
+        plan.mapped_source(&dependency)?;
+        let route=plan.route(&dependency);
+        if route.functions.iter().filter(|f|f.source_symbol=="TaskQueue.next_pending"
+            &&f.target_symbol=="next_ready"&&f.capability=="task.claim"&&f.module=="M07"
+            &&f.action=="extend_review"&&f.target_path=="rust/autonomous_policy.rs").count()!=1{return None;}
+        let target=include_str!("autonomous_policy.rs").replace("\r\n","\n");
+        if sha256(target.as_bytes())!="2bd034419d90255450f809fa06d7cd77ed0f66bad3b025501778f01c0d96fcdf"{return None;}
+        let snapshot=format!("// SR09 {} {} {}\npub mod autonomous_policy {{\n{target}\n}}\npub mod task_executor {{\n{draft}\n}}\n",consumer.blob,dependency.blob,sha256(draft.as_bytes()));
+        return (snapshot.len()<=65536).then_some(snapshot);
+    }
+    if consumer.path!="blackchpok_ide/agent.py"||consumer.blob!="e15bd5e1740aa76d4fb0380f5523af20367ed7ab"{return None;}
     let retention=mentions("crate::context_policy");
     let budget=mentions("crate::context_budget")||["bounded_output_tokens","working_window","plan"]
         .iter().any(|name|retention&&mentions(name));
@@ -498,6 +519,24 @@ pub(crate) fn model_route_hint(source:&str,path:Option<&str>)->String{
 mod tests{
     use super::*;
     const PLAN:&[u8]=include_bytes!("../docs/NATIVE_MODULE_PLAN.json");
+    #[test]
+    fn executor_queue_linkage_is_exact_and_scoped(){
+        let mut src=Source{path:"blackchpok_ide/task_executor.py".into(),blob:"ad81885d56b72a9ee603245e97d2b5006f9a7cd8".into()};
+        let code="use crate::autonomous_policy::next_ready;";
+        let snapshot=interface_snapshot(&src,code).expect("missing reviewed task selection");
+        assert!(snapshot.contains("e13adcfb39921cf14a8dae00ba2e6f23240dcac0"));
+        assert!(snapshot.contains("pub mod task_executor {"));
+        assert!(snapshot.contains("pub fn next_ready("));
+        assert!(!snapshot.contains("pub mod native_queue"));
+        assert!(interface_snapshot(&src,"use crate::autonomous_policy_extra::next_ready;").is_none());
+        assert!(interface_snapshot(&src,"use crate::autonomous_policy::next_ready_other;").is_none());
+        assert!(interface_snapshot(&src,&code.repeat(2000)).is_none());
+        src.blob="a".repeat(40);
+        assert!(interface_snapshot(&src,code).is_none());
+        src.path="blackchpok_ide/other.py".into();
+        src.blob="ad81885d56b72a9ee603245e97d2b5006f9a7cd8".into();
+        assert!(interface_snapshot(&src,code).is_none());
+    }
     #[test]
     fn context_budget_linkage_requires_reviewed_routes(){
         let src=Source{path:"blackchpok_ide/agent.py".into(),blob:"e15bd5e1740aa76d4fb0380f5523af20367ed7ab".into()};
