@@ -1,7 +1,7 @@
 # Windows x64 owner-operated native Rust migration bootstrap.
 # No Python, llama-server, implicit HTTP fallback, new Guardian approval or model download.
 [CmdletBinding()]
-param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[int]$PrepareForIde=0,[switch]$BuildAdapterOnly,[switch]$SelfTest,[switch]$Diagnostic)
+param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[int]$PrepareForIde=0,[switch]$BuildAdapterOnly,[switch]$SelfTest,[switch]$Diagnostic,[switch]$InterfaceTrial)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 Set-StrictMode -Version Latest
@@ -199,6 +199,7 @@ if($SelfTest){
     return
 }
 if(-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64'){throw 'Windows x64 PowerShell required'}
+if($InterfaceTrial -and (!$Diagnostic -or $Resume -or $SelfTest)){throw 'InterfaceTrial requires Diagnostic without Resume or SelfTest'}
 if($Diagnostic -and ($OpenIde -or $PrepareForIde -or $BuildAdapterOnly)){throw 'Diagnostic is a bounded console run only'}
 if($BuildAdapterOnly -and ($OpenIde -or $ModelPath -or $Resume -or $RoutesPath -or $CurlPath -or $Backend -eq 'Auto')){throw 'BuildAdapterOnly requires explicit Cpu or Cuda and does not start IDE, model or Guardian'}
 if($PrepareForIde){
@@ -443,6 +444,17 @@ try{
         }else{
             [Console]::WriteLine("BC_NATIVE_READY_1`t"+($fields -join "`t")+"`tEND")
         }
+        return
+    }
+    if($InterfaceTrial){
+        # Keep the bootstrap lock and approved runtime. Never enter the recurring queue.
+        $verified=$false
+        & cargo test --manifest-path (Join-Path $repo 'Cargo.toml') --locked --offline --lib native_migration_compiler::tests::live_agent_interface -- --exact --ignored --nocapture | ForEach-Object {
+            if($_ -cmatch '^INTERFACE_GUARDIAN standalone=.+ linked=Compiled codes=\[\] accepted=0$'){$verified=$true}
+            Write-Host $_
+        }
+        Check-NativeExit 'Local agent interface diagnostic'
+        if(!$verified){throw 'No successful linked Guardian receipt from diagnostic'}
         return
     }
     & cargo build --release --locked --offline --bin blackchpok-migration

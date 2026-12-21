@@ -441,7 +441,7 @@ pub(crate) fn interface_snapshot(consumer:&Source,draft:&str)->Option<String>{
         ||f.target_path!="rust/context_policy.rs"||f.target_symbol!="select_retention"{return None;}
     let target=include_str!("context_policy.rs").replace("\r\n","\n");
     if sha256(target.as_bytes())!="5712d324e64c978e9ae9093b412bb251c0fd3306a6f8e3056571401ef80fdc07"{return None;}
-    let snapshot=format!("// SR09 {} {} {}\npub mod context_policy {{\n{target}\n}}\n{draft}",consumer.blob,provider.blob,sha256(draft.as_bytes()));
+    let snapshot=format!("// SR09 {} {} {}\npub mod context_policy {{\n{target}\n}}\npub mod agent {{\n{draft}\n}}\n",consumer.blob,provider.blob,sha256(draft.as_bytes()));
     (snapshot.len()<=65536).then_some(snapshot)
 }
 /// Public planning metadata only; source-only matching requires a unique
@@ -480,7 +480,8 @@ mod tests{
     fn interface_trial_is_pinned_to_consumer_and_bounded(){
         let mut consumer=Source{path:"blackchpok_ide/agent.py".into(),blob:"e15bd5e1740aa76d4fb0380f5523af20367ed7ab".into()};
         let code="use crate::context_policy::Retention;";
-        assert!(interface_snapshot(&consumer,code).is_some());
+        let trial=interface_snapshot(&consumer,code).unwrap();
+        assert!(trial.contains("pub mod agent {"));
         assert!(interface_snapshot(&consumer,"use crate::unknown::A;").is_none());
         assert!(interface_snapshot(&consumer,&code.repeat(1800)).is_none());
         consumer.blob="a".repeat(40);
