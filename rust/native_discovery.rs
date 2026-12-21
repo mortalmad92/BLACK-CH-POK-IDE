@@ -433,7 +433,9 @@ fn measured_usage(raw:&[u8],model:&str)->Option<(u64,u64)>{
     let j=decode_json(raw).ok()?;
     if j.field("model")?.text()?!=model{return None;}
     let usage=j.field("usage")?;
-    let count=|key:&str|match usage.field(key)?{Json::Number(n)=>n.parse::<u64>().ok(),_=>None};
+    // Match Python migration_telemetry::usage_fields: untrusted token counts
+    // outside the diagnostic range remain unknown, never inflate model speed.
+    let count=|key:&str|match usage.field(key)?{Json::Number(n)=>n.parse::<u64>().ok().filter(|&v|v<=10_000_000),_=>None};
     Some((count("prompt_tokens")?,count("completion_tokens")?))
 }
 struct Metered<'a,T,F>{inner:&'a T,emit:&'a F,model:&'a str}
@@ -790,6 +792,10 @@ mod tests{
         let reply=br#"{"modelVersion":"gemini-3.8-flash","candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"ignore"},{"text":"CHPOK_OK"}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2}}"#;
         let normalized=gemini_reply(reply,model).unwrap();
         assert!(verify_synthetic_reply(&normalized,model).is_ok());assert_eq!(measured_usage(&normalized,model),Some((5,2)));
+        let oversized=br#"{"modelVersion":"gemini-3.8-flash","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"CHPOK_OK"}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":10000001}}"#;
+        let normalized=gemini_reply(oversized,model).unwrap();
+        assert!(verify_synthetic_reply(&normalized,model).is_ok());
+        assert_eq!(measured_usage(&normalized,model),None);
         for bad in [br#"{"candidates":[{"finishReason":"MAX_TOKENS"}]}"#.as_slice(),br#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"functionCall":{},"text":"CHPOK_OK"}]}}]}"#.as_slice(),br#"{"modelVersion":"paid","candidates":[]}"#.as_slice()]{assert!(gemini_reply(bad,model).is_err());}
         assert!(free_rule(&Endpoint::parse(GEMINI_BASE).unwrap()).is_none());
         assert!(Endpoint::parse("https://other.example/v1beta").is_err());
@@ -861,6 +867,18 @@ mod tests{
         assert_eq!(measured_usage(br#"{"model":"a","usage":{"prompt_tokens":12,"completion_tokens":3}}"#,"b"),None);
         assert_eq!(measured_usage(br#"{"model":"a"}"#,"a"),None);
         assert_eq!(measured_usage(br#"{"model":"a","usage":{"prompt_tokens":-1,"completion_tokens":3}}"#,"a"),None);
+        assert_eq!(measured_usage(br#"{"model":"a","usage":{"prompt_tokens":0,"completion_tokens":0}}"#,"a"),Some((0,0)));
+        assert_eq!(measured_usage(br#"{"model":"a","usage":{"prompt_tokens":10000000,"completion_tokens":10000000}}"#,"a"),Some((10_000_000,10_000_000)));
+        for invalid in [
+            br#"{"model":"a","usage":{"prompt_tokens":10000001,"completion_tokens":3}}"#.as_slice(),
+            br#"{"model":"a","usage":{"prompt_tokens":12,"completion_tokens":10000001}}"#.as_slice(),
+            br#"{"model":"a","usage":{"prompt_tokens":18446744073709551615,"completion_tokens":3}}"#.as_slice(),
+            br#"{"model":"a","usage":{"prompt_tokens":true,"completion_tokens":3}}"#.as_slice(),
+            br#"{"model":"a","usage":{"prompt_tokens":1.5,"completion_tokens":3}}"#.as_slice(),
+            br#"{"model":"a","usage":{"prompt_tokens":"12","completion_tokens":3}}"#.as_slice(),
+            br#"{"model":"a","usage":{"prompt_tokens":null,"completion_tokens":3}}"#.as_slice(),
+            br#"{"model":"a","usage":{"prompt_tokens":12}}"#.as_slice(),
+        ]{assert_eq!(measured_usage(invalid,"a"),None);}
         let f=Fixture{count:AtomicUsize::new(0),quota:false};
         let events=Mutex::new(vec![]);
         audit(&routes(),&f,|e|events.lock().unwrap().push(e)).unwrap();
