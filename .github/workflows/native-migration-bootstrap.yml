@@ -1,5 +1,11 @@
 name: Native migration Windows bootstrap
 on:
+  pull_request:
+    branches: [STABLE]
+    paths:
+      - tools/start_native_migration.ps1
+      - rust/native_engine_bridge.c
+      - .github/workflows/native-migration-bootstrap.yml
   push:
     branches: [STABLE]
     paths:
