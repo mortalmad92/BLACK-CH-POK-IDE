@@ -70,6 +70,23 @@ function Assert-CoreDlls([string]$folder,[string]$reference){
         }
     }
 }
+# Reuse only exact upstream header bytes from previously staged native builds.
+function Copy-VerifiedHeader([string]$folder,[string]$dest,[string]$expected){
+    $leaf=[IO.Path]::GetFileName($dest)
+    foreach($dir in Get-ChildItem -LiteralPath $folder -Directory -Filter 'native-b12129-*' | Sort-Object LastWriteTimeUtc -Descending){
+        if($dir.Attributes -band [IO.FileAttributes]::ReparsePoint){continue}
+        $src=Join-Path (Join-Path $dir.FullName 'include') $leaf
+        if($src -ieq $dest -or !(Test-Path -LiteralPath $src -PathType Leaf)){continue}
+        $item=Get-Item -LiteralPath $src
+        if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 4194304 -or ($item.Directory.Attributes -band [IO.FileAttributes]::ReparsePoint)){continue}
+        $id=& git -C $repo hash-object --no-filters -- $src
+        if($LASTEXITCODE -eq 0 -and $id -ceq $expected){
+            [IO.File]::Copy($src,$dest,$false)
+            return $true
+        }
+    }
+    return $false
+}
 if($SelfTest){
     if($OpenIde -or $BuildAdapterOnly){throw 'SelfTest must run alone'}
     if((Select-Backend Auto 'CUDA_DRIVER_OK version=13000 devices=1' $true) -ne 'cuda'){throw 'CUDA 13.0 regression'}
@@ -89,6 +106,13 @@ if($SelfTest){
     try{
         $stage=Guard-Directory (Join-Path $temp 'stage')
         $legacy=Guard-Directory (Join-Path $temp 'legacy')
+        $prior=Guard-Directory (Join-Path $temp 'native-b12129-test\include')
+        $inputHeader=Join-Path $prior 'test.h'
+        $outHeader=Join-Path $stage 'test.h'
+        [IO.File]::WriteAllText($inputHeader,'known')
+        $hash=& git -C $repo hash-object --no-filters -- $inputHeader
+        if(Copy-VerifiedHeader $temp $outHeader ('0'*40)){throw 'Unverified header accepted'}
+        if(!(Copy-VerifiedHeader $temp $outHeader $hash) -or [IO.File]::ReadAllText($outHeader) -cne 'known'){throw 'Verified cache reuse failed'}
         foreach($name in @('llama.dll','ggml.dll','ggml-base.dll')){
             [IO.File]::WriteAllText((Join-Path $stage $name),$name)
             [IO.File]::WriteAllText((Join-Path $legacy $name),$name)
@@ -275,7 +299,9 @@ try{
     }
     foreach($h in $headers.Keys){
         $dest=Join-Path $include ([IO.Path]::GetFileName($h))
-        Invoke-WebRequest -UseBasicParsing -Uri ("https://raw.githubusercontent.com/ggml-org/llama.cpp/$upstream/$h") -OutFile $dest
+        if(!(Copy-VerifiedHeader $base $dest $headers[$h])){
+            Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri ("https://raw.githubusercontent.com/ggml-org/llama.cpp/$upstream/$h") -OutFile $dest
+        }
         $blob=(& git -C $repo hash-object --no-filters -- $dest).Trim()
         Check-NativeExit 'Header blob hash'
         if($blob -cne $headers[$h]){throw "Header integrity mismatch: $h"}

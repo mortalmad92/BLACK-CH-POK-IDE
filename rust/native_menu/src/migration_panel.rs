@@ -185,7 +185,7 @@ fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_
 fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end_matches(')').parse::<f64>().ok()?;(n.is_finite()&&n>=0.).then_some(n)}
 
 #[derive(Default)]
-struct Snapshot{processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
+struct Snapshot{own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
@@ -563,7 +563,27 @@ fn drain(mut input:impl Read,state:&Mutex<Snapshot>,stderr:bool,ctx:&egui::Conte
     }}
     if !row.is_empty()||truncated{lock(state).line(&row,stderr,truncated);ctx.request_repaint();}
 }
-fn stop_marker(p:&Path)->io::Result<()>{let mut f=OpenOptions::new().write(true).create_new(true).open(p)?;f.write_all(b"Operator requested stop.\n")?;f.sync_all()}
+const STOP_TEXT:&[u8]=b"Operator requested stop.\n";
+struct OwnedStop{path:PathBuf,modified:std::time::SystemTime}
+fn stop_marker(p:&Path)->io::Result<OwnedStop>{
+    let mut f=OpenOptions::new().write(true).create_new(true).open(p)?;
+    f.write_all(STOP_TEXT)?;f.sync_all()?;drop(f);
+    Ok(OwnedStop{path:p.to_owned(),modified:fs::symlink_metadata(p)?.modified()?})
+}
+impl OwnedStop{
+    fn archive(self)->io::Result<()>{
+        let p=&self.path;
+        let m=fs::symlink_metadata(p)?;
+        if !m.is_file()||m.len()!=STOP_TEXT.len() as u64||m.modified()?!=self.modified||fs::read(p)?!=STOP_TEXT{
+            return Err(invalid("Stop marker changed; inspect before restart"));
+        }
+        // Retain evidence, never replace an older receipt.
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let dir=p.with_file_name(format!(".native-stopped-{}-{stamp}",std::process::id()));
+        fs::create_dir(&dir)?;
+        fs::rename(p,dir.join(p.file_name().ok_or_else(||invalid("Missing marker name"))?))
+    }
+}
 struct Job{mode:Mode,started:Instant,state:Arc<Mutex<Snapshot>>,stop:Arc<AtomicBool>,can_stop:bool,worker:thread::JoinHandle<()>}
 impl Job{fn running(&self)->bool{!self.worker.is_finished()}}
 fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
@@ -592,7 +612,7 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
                     if cancel.load(Ordering::Acquire)&&!sent{
                         sent=true;
                         if let Some(p)=&plan.marker{
-                            let note=match stop_marker(p){Ok(())=>"Stop marker written; waiting for operation.".into(),
+                            let note=match stop_marker(p){Ok(marker)=>{lock(&shared).own_stop=Some(marker);"Stop marker written; waiting for operation.".into()},
                                 Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>"Stop marker already exists.".into(),
                                 Err(e)=>format!("Stop request failed: {e}")};
                             lock(&shared).line(note.as_bytes(),false,false);gui.request_repaint();
@@ -604,7 +624,7 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
                 let _=a.join();let _=b.join();result
             })
         };
-        let result=run();let mut s=lock(&shared);s.success=matches!(&result,Ok(true));s.elapsed=Some(started.elapsed());
+        let result=run();let mut s=lock(&shared);if result.is_err(){s.own_stop=None;}s.success=matches!(&result,Ok(true));s.elapsed=Some(started.elapsed());
         s.outcome=Some(match result{Ok(true)=>"Process finished (not migration acceptance).".into(),
             Ok(false)=>"Process incomplete or stopped; review evidence.".into(),Err(e)=>format!("Process error: {e}")});
         gui.request_repaint();
@@ -905,6 +925,18 @@ impl Panel{
         if !self.lane_running(Mode::Local){self.config.sync_session(session);}
     }
     pub fn poll(&mut self,ctx:&egui::Context){
+        if !self.running(){
+            for job in [&self.local,&self.discovery].into_iter().flatten(){
+                if !job.stop.load(Ordering::Acquire)||!job.worker.is_finished(){continue;}
+                let marker={let mut s=lock(&job.state);if s.outcome.is_none(){continue;}s.own_stop.take()};
+                if let Some(marker)=marker{
+                    self.preflight=None;
+                    if let Err(e)=marker.archive(){self.message=e.to_string();}
+                    ctx.request_repaint();
+                }
+            }
+        }
+
         if self.running()||self.provider_rx.is_some()||self.route_rx.is_some()||self.directory_rx.is_some(){ctx.request_repaint_after(Duration::from_millis(200));}
         match self.directory_rx.as_ref().map(|rx|rx.try_recv()){
             Some(Ok(result))=>{
@@ -1137,6 +1169,7 @@ impl Panel{
     }
     fn start_status(&self,allow:bool,loaded:bool,preparation:Preparation,uk:bool)->Result<(),&'static str>{
         let tr=|en,ua|if uk{ua}else{en};
+        if [&self.local,&self.discovery].into_iter().flatten().any(|j|j.running()&&j.stop.load(Ordering::Acquire)){return Err(tr("Stopping…","Зупинка…"));}
         if !self.can_start(Mode::EmbeddedContinuous){return Err(tr("Local worker busy","Локальний процес зайнятий"));}
         if self.route_rx.is_some(){return Err(tr("Preparing free API routes","Підготовка маршрутів безкоштовних API"));}
         if loaded{return Err(tr("Unload the chat model before starting the dedicated migration runtime.","Спочатку вивантажте модель чату для запуску окремого рушія міграції."));}
@@ -1199,7 +1232,8 @@ impl Panel{
                         monitor_section(ui,tr("AUTONOMOUS MODE","АВТОНОМНИЙ РЕЖИМ"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                             let elapsed=self.local.as_ref().map(|j|clock(lock(&j.state).elapsed.unwrap_or_else(||j.started.elapsed())));
-                            let state=if running{tr("● running","● працює")}else{tr("● stopped","● зупинено")};
+                            let stopping=[&self.local,&self.discovery].into_iter().flatten().any(|j|j.running()&&j.stop.load(Ordering::Acquire));
+                            let state=if stopping{tr("● stopping","● зупинка")}else if running{tr("● running","● працює")}else{tr("● stopped","● зупинено")};
                             ui.colored_label(if running{monitor_green(ui)}else{monitor_palette(ui).dim},format!("{state}{}",elapsed.map(|v|format!(" · {v}")).unwrap_or_default()));
                         });
                     });
@@ -1627,8 +1661,8 @@ impl Panel{
             }
                 },
             }
-            ui.small(tr("Stop is cooperative; inspect and manually remove stop files before restarting. IDE close waits for workers.",
-                "Зупинка кооперативна; перевірте та видаліть стоп-файли перед повторним запуском. IDE не закривається під час роботи."));
+            ui.small(tr("Stop waits for both workers. The next Start resumes from saved checkpoints.",
+                "Зупинка очікує завершення обох процесів. Наступний старт продовжить роботу зі збереженої точки."));
         });
         });
         if stop_requested{self.request_stop();return;}
@@ -1639,6 +1673,31 @@ impl Panel{
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn native_stop_is_consumed_only_after_both_workers_exit(){
+        let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("STOP-MIGRATION");
+        let mut panel=Panel::new(tmp.path());
+        let (done,wait)=mpsc::channel::<()>();
+        let local=Job{mode:Mode::EmbeddedContinuous,started:Instant::now(),
+            state:Arc::new(Mutex::new(Snapshot::default())),stop:Arc::new(AtomicBool::new(true)),
+            can_stop:true,worker:thread::spawn(||{})};
+        lock(&local.state).outcome=Some("stopped".into());
+        lock(&local.state).own_stop=Some(stop_marker(&path).unwrap());
+        panel.local=Some(local);
+        panel.discovery=Some(Job{mode:Mode::PublicWatch,started:Instant::now(),
+            state:Arc::new(Mutex::new(Snapshot::default())),stop:Arc::new(AtomicBool::new(true)),
+            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();})});
+        let ctx=egui::Context::default();panel.poll(&ctx);assert!(path.exists());
+        done.send(()).unwrap();
+        while panel.running(){thread::yield_now();}
+        panel.poll(&ctx);
+        assert!(!path.exists(),"own stop marker blocks next Start");
+        lock(&panel.local.as_ref().unwrap().state).own_stop=Some(stop_marker(&path).unwrap());
+        fs::write(&path,b"foreign").unwrap();
+        panel.poll(&ctx);assert_eq!(fs::read(&path).unwrap(),b"foreign");
+        assert!(!panel.message.is_empty());
+    }
 
     #[test]
     fn monitor_unprepared_is_disabled_and_hide_is_not_stop(){

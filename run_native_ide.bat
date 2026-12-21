@@ -1,5 +1,10 @@
 @echo off
 setlocal DisableDelayedExpansion
+if /i "%~1"=="--migration" (
+    call :prepare_migration
+    if errorlevel 1 goto failed
+    exit /b 0
+)
 set "app=%~dp0rust\native_menu\target\release\blackchpok-menu.exe"
 set "workspace=%~dp0."
 if not "%~1"=="" set "workspace=%~f1"
@@ -18,3 +23,10 @@ exit /b 0
 :failed
 if not defined CI pause
 exit /b 1
+
+:prepare_migration
+set "shell=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if exist "%ProgramFiles%\PowerShell\7\pwsh.exe" set "shell=%ProgramFiles%\PowerShell\7\pwsh.exe"
+if exist "%LOCALAPPDATA%\Microsoft\PowerShell\7\pwsh.exe" set "shell=%LOCALAPPDATA%\Microsoft\PowerShell\7\pwsh.exe"
+"%shell%" -NoLogo -NoProfile -File "%~dp0tools\start_native_migration.ps1" -OpenIde
+exit /b %errorlevel%
