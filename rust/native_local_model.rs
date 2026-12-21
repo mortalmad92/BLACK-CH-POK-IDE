@@ -659,13 +659,39 @@ impl Client{
             // copy of the technical handbook. Exact evidence stays present.
             let base=correction(&user);
             let rich=if corrective{None}else{reference.as_deref()};
-            let ids=self.prepare_with_reference(&system,&base,rich.map(|s|(system.as_str(),s)),requested,stop)?;
+            let primary=self.prepare_with_reference(&system,&base,rich.map(|s|(system.as_str(),s)),requested,stop);
+            // A full failed module can exceed the actual model context.
+            // Choose a measured bounded diagnostic view before generation,
+            // not a second inference after truncation or cancellation.
+            let ids=select_repair_context(self.window,requested,primary,||{
+                let partial=crate::native_migration_point::diagnostic_prompt(source,draft,receipt).ok_or(Error::ContextFull)?;
+                let partial=if instruction.is_empty(){partial}else{format!("{partial}\\nRepair approach: {instruction}")};
+                self.prepare(&system,&correction(&partial),stop)
+            })?;
             let grammar=if corrective&&self.embedded.is_none()&&qwen14_instruct_q4(&self.model)&&
                 std::env::var("BLACKCHPOK_MIGRATION_POINT_GRAMMAR").as_deref()==Ok("1"){
                 Some(POINT_EDIT_GRAMMAR)
             }else{None};
             self.generate_tokens_mode(&ids,requested,stop,grammar)
         })
+    }
+}
+/// Prefer the complete original context whenever it leaves the requested
+/// output budget. A reduced view is only a diagnostic trial, still bound
+/// to the original receipt and exact full-candidate Point Edit application.
+fn select_repair_context(window:u32,requested:u32,primary:Result<Vec<u32>,Error>,
+    diagnostic:impl FnOnce()->Result<Vec<u32>,Error>)->Result<Vec<u32>,Error>{
+    let full=match primary{
+        Ok(ids)=>Some(ids),
+        Err(Error::ContextFull)=>None,
+        Err(e)=>return Err(e),
+    };
+    let room=full.as_ref().map_or(0,|ids|response_room(window,ids.len(),requested));
+    if room==requested&&requested!=0{return full.ok_or(Error::ContextFull);}
+    match diagnostic(){
+        Ok(ids) if response_room(window,ids.len(),requested)>room=>Ok(ids),
+        Ok(_)|Err(Error::ContextFull)=>full.filter(|_|room>0).ok_or(Error::ContextFull),
+        Err(e)=>Err(e),
     }
 }
 /// One measured admission mechanism for all callers of the local client.
@@ -1221,6 +1247,17 @@ mod tests{
     #[test]
     fn loopback_part_context_reaches_template(){
         translation_fixture(true)
+    }
+    #[test]
+    fn bounded_repair_context_uses_measured_room_and_never_replays_cancelled_calls(){
+        let full=vec![1;100];
+        assert_eq!(select_repair_context(2048,100,Ok(full.clone()),||panic!("full context fits")).unwrap(),full);
+        let compact=vec![2;100];
+        assert_eq!(select_repair_context(2048,100,Err(Error::ContextFull),||Ok(compact.clone())).unwrap(),compact);
+        assert_eq!(select_repair_context(2048,100,Ok(vec![1;2048]),||Ok(compact.clone())).unwrap(),compact);
+        assert_eq!(select_repair_context(2048,100,Err(Error::Cancelled),||panic!("cancelled")).unwrap_err(),Error::Cancelled);
+        assert_eq!(select_repair_context(2048,100,Err(Error::ContextFull),||Err(Error::ContextFull)).unwrap_err(),Error::ContextFull);
+        assert_eq!(select_repair_context(2048,100,Err(Error::ContextFull),||Ok(vec![2;2048])).unwrap_err(),Error::ContextFull);
     }
     fn translation_fixture(fragment:bool){
         let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
