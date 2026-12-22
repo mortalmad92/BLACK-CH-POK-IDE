@@ -269,3 +269,7 @@ Baseline 8b1f0751dca63049febe33cd0848d50e8703809f; concurrent cloud draft recove
 ### Revision 7 — native menu source filename enforcement (2026-12-22)
 
 Base 7e374e4c12831a9575ff93c84e4d5037f7379953. Owner correction: all new Rust filenames must use blackchpok_. Move seven existing native menu implementation files to blackchpok_ names without changing their implementations; workspace updates the two nested source paths, main uses compatibility module aliases. Cargo auto-discovered main.rs and other exact historical entrypoints/legacy adapters remain pending dependency review. New read-only CI filename policy rejects any new unprefixed tracked .rs path, allowing only the 37 explicit existing paths. This gate checks filenames, not all symbols or generated untracked output. Existing docs and historical commit references remain evidence. No actual compilation/physical acceptance claimed. STABLE only.
+
+### Windows executable names — owner decision 2026-12-22
+
+User-facing Windows native IDE: `blackchpok.exe` (normal Glow); `blackchpok_dx12.exe` (DX12 alternative). Retain the internal Cargo target for the unchanged pinned Python bridge and rollback compatibility only; no new product branding. Linux/macOS entrypoints remain unchanged. The DX12 name belongs to the separately linked trial until physical acceptance; never rename a normal Glow binary to pretend it is DX12.

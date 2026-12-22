@@ -144,7 +144,7 @@ To try a locally reviewed, built binary, set both environment variables:
     BLACKCHPOK_RUST_MENU=/absolute/path/to/blackchpok-menu
     BLACKCHPOK_RUST_MENU_SHA256=<trusted SHA-256>
 
-On Windows the filename is blackchpok-menu.exe. Start the existing IDE
+On Windows the native IDE launcher installs and runs blackchpok.exe. The internal Cargo target blackchpok-menu.exe remains for the unchanged SHA-256-pinned Python popup reference. The isolated DX12 trial produces blackchpok_dx12.exe; it is not the normal installed launcher yet. Start the existing IDE
 normally with these variables. Unset both to restore the default Tk menu.
 Do not run a candidate that has not passed dependency/security review.
 

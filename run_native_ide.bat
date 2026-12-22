@@ -8,7 +8,9 @@ if /i "%~1"=="--migration" (
     if errorlevel 1 goto failed
     exit /b 0
 )
-set "app=%~dp0rust\native_menu\target\release\blackchpok-menu.exe"
+powershell.exe -NoLogo -NoProfile -File "%~dp0tools\blackchpok_install_windows_ide.ps1"
+if errorlevel 1 goto failed
+set "app=%~dp0rust\native_menu\target\release\blackchpok.exe"
 set "workspace=%~dp0."
 if not "%~1"=="" set "workspace=%~f1"
 if not exist "%app%" (

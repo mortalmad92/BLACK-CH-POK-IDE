@@ -150,15 +150,23 @@ jobs:
           name: rust-migration-visual-smoke
           path: migration-visual/
           if-no-files-found: warn
+      - name: Install canonical Windows executable name
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./tools/blackchpok_install_windows_ide.ps1
+          $p='rust/native_menu/target/release'
+          if((Get-FileHash "$p/blackchpok.exe").Hash -ne (Get-FileHash "$p/blackchpok-menu.exe").Hash){throw 'Executable identity mismatch'}
+          ./tools/blackchpok_install_windows_ide.ps1
       - name: Record binary SHA-256
         shell: bash
-        run: python -c "import hashlib,pathlib,json; p=pathlib.Path('rust/native_menu/target/release'); f=next(x for x in p.iterdir() if x.name in ('blackchpok-menu','blackchpok-menu.exe')); pathlib.Path('menu-binary-sha256.json').write_text(json.dumps({'filename':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()}))"
+        run: python -c "import hashlib,pathlib,json; p=pathlib.Path('rust/native_menu/target/release'); f=p/('blackchpok.exe' if (p/'blackchpok.exe').is_file() else 'blackchpok-menu'); pathlib.Path('menu-binary-sha256.json').write_text(json.dumps({'filename':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()}))"
       - uses: actions/upload-artifact@v4
         with:
           name: rust-menu-candidate-${{ matrix.os }}
           path: |
             rust/native_menu/target/release/blackchpok-menu
-            rust/native_menu/target/release/blackchpok-menu.exe
+            rust/native_menu/target/release/blackchpok.exe
             menu-binary-sha256.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -207,7 +215,7 @@ jobs:
                   text = text.replace(old, new)
               path.write_text(text, encoding='utf-8', newline='\n')
           edit(root/'Cargo.toml', [("features = [\"default_fonts\", \"glow\", \"wayland\", \"x11\", \"accesskit\"]", "features = [\"default_fonts\", \"glow\", \"wgpu\", \"wayland\", \"x11\", \"accesskit\"]"), ("arboard = { version = \"=3.7.0\", default-features = false }", "arboard = { version = \"=3.7.0\", default-features = false }\nwgpu = { version = \"=27.0.1\", default-features = false, features = [\"dx12\"] }")])
-          edit(root/'src/main.rs', [("fn stable_native_options()->eframe::NativeOptions{\n    eframe::NativeOptions{renderer:eframe::Renderer::Glow,vsync:true,multisampling:0,", "fn blackchpok_trial_renderer(dx12:bool)->eframe::Renderer{\n    if dx12{eframe::Renderer::Wgpu}else{eframe::Renderer::Glow}\n}\nfn blackchpok_trial_dx12_requested()->bool{\n    cfg!(windows)&&std::env::var(\"BLACKCHPOK_UI_RENDERER\").as_deref()==Ok(\"dx12\")\n}\nfn stable_native_options()->eframe::NativeOptions{\n    eframe::NativeOptions{renderer:blackchpok_trial_renderer(blackchpok_trial_dx12_requested()),vsync:true,multisampling:0,"), ("    let options=stable_native_options();\n    assert!(options.vsync);", "    assert!(matches!(blackchpok_trial_renderer(true),eframe::Renderer::Wgpu));\n    assert!(matches!(blackchpok_trial_renderer(false),eframe::Renderer::Glow));\n    let options=stable_native_options();\n    assert!(options.vsync);")])
+          edit(root/'src/main.rs', [("fn stable_native_options()->eframe::NativeOptions{\n    eframe::NativeOptions{renderer:eframe::Renderer::Glow,vsync:true,multisampling:0,", "fn blackchpok_trial_renderer(dx12:bool)->eframe::Renderer{\n    if dx12{eframe::Renderer::Wgpu}else{eframe::Renderer::Glow}\n}\nfn blackchpok_trial_dx12_requested()->bool{\n    cfg!(windows)&&(std::env::var(\"BLACKCHPOK_UI_RENDERER\").as_deref()==Ok(\"dx12\")||std::env::current_exe().ok().and_then(|p|p.file_name().map(|n|n==\"blackchpok_dx12.exe\")).unwrap_or(false))\n}\nfn stable_native_options()->eframe::NativeOptions{\n    eframe::NativeOptions{renderer:blackchpok_trial_renderer(blackchpok_trial_dx12_requested()),vsync:true,multisampling:0,"), ("    let options=stable_native_options();\n    assert!(options.vsync);", "    assert!(matches!(blackchpok_trial_renderer(true),eframe::Renderer::Wgpu));\n    assert!(matches!(blackchpok_trial_renderer(false),eframe::Renderer::Glow));\n    let options=stable_native_options();\n    assert!(options.vsync);")])
           edit(root/'src/blackchpok_migration_panel.rs', [("        let _=writeln!(report,\"ui_presentation renderer=Glow acceleration_request={} steady_repaint_trial={} vsync_requested=true\",super::ui_presentation_mode(),std::env::var(\"BLACKCHPOK_UI_STEADY_FRAMES\").as_deref()==Ok(\"1\"));", "        let _=writeln!(report,\"ui_presentation renderer_requested={} acceleration_request={} steady_repaint_trial={} vsync_requested=true\",if super::blackchpok_trial_dx12_requested(){\"Wgpu/DX12\"}else{\"Glow\"},super::ui_presentation_mode(),std::env::var(\"BLACKCHPOK_UI_STEADY_FRAMES\").as_deref()==Ok(\"1\"));")])
           old = tomllib.loads((root/'Cargo.lock').read_text(encoding='utf-8'))
           (out/'original-lock.toml').write_bytes((root/'Cargo.lock').read_bytes())
@@ -236,6 +244,14 @@ jobs:
         run: cargo +1.95.0 test --release --locked --offline --manifest-path rust/native_menu/Cargo.toml
       - name: Link DX12 candidate executable
         run: cargo +1.95.0 build --release --locked --offline --manifest-path rust/native_menu/Cargo.toml
+      - name: Name the linked DX12 diagnostic executable
+        shell: pwsh
+        run: |
+          $src='rust/native_menu/target/release/blackchpok-menu.exe'
+          $dest='blackchpok-dx12-review/blackchpok_dx12.exe'
+          Copy-Item -LiteralPath $src -Destination $dest
+          if((Get-FileHash $src).Hash -ne (Get-FileHash $dest).Hash){throw 'DX12 executable copy mismatch'}
+          (Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content -Encoding ascii 'blackchpok-dx12-review/blackchpok_dx12.sha256'
       - name: Preserve reviewable diagnostic patch and lock
         if: always()
         uses: actions/upload-artifact@v4

@@ -225,10 +225,11 @@ if($BuildAdapterOnly -and ($OpenIde -or $ModelPath -or $Resume -or $RoutesPath -
 if($PrepareForIde){
     if($OpenIde -or $Resume -or $BuildAdapterOnly -or $PrepareForIde -le 0){throw 'Invalid preparation mode'}
     $owner=Get-Process -Id $PrepareForIde -ErrorAction Stop
-    $expected=PlainFile (Join-Path $repo 'rust\native_menu\target\release\blackchpok-menu.exe')
-    if($owner.Path -ine $expected){throw 'Unexpected IDE process'}
+    $allowed=@('blackchpok.exe','blackchpok_dx12.exe','blackchpok-menu.exe')
+    $expected=Join-Path $repo ('rust\native_menu\target\release\'+[IO.Path]::GetFileName($owner.Path))
+    if(([IO.Path]::GetFileName($owner.Path) -cnotin $allowed) -or ($owner.Path -ine (PlainFile $expected))){throw 'Unexpected IDE process'}
 }
-if(!$BuildAdapterOnly -and @(Get-Process -Name 'llama-server','blackchpok-menu','blackchpok-migration' -ErrorAction SilentlyContinue|Where-Object {$_.Id -ne $PrepareForIde}).Count){throw 'Close IDE and existing model/migration processes first; no processes were killed'}
+if(!$BuildAdapterOnly -and @(Get-Process -Name 'llama-server','blackchpok','blackchpok_dx12','blackchpok-menu','blackchpok-migration' -ErrorAction SilentlyContinue|Where-Object {$_.Id -ne $PrepareForIde}).Count){throw 'Close IDE and existing model/migration processes first; no processes were killed'}
 $roots=@()
 if($env:BLACKCHPOK_HOME){$roots+=$env:BLACKCHPOK_HOME}
 $roots+=@(Join-Path $env:APPDATA 'BlackChpokIDE'),(Join-Path $repo 'userdata'),$repo

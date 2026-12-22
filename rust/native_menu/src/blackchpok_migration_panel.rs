@@ -1582,7 +1582,9 @@ impl Preparation{
 fn bootstrap_files(root:&Path,exe:&Path)->io::Result<()>{
     let root=root.canonicalize()?;
     if root!=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?{return Err(invalid("Not the IDE build workspace"));}
-    if root.join("rust/native_menu/target/release/blackchpok-menu.exe")!=exe.canonicalize()? ||
+    let exe=exe.canonicalize()?;
+    let allowed=["blackchpok.exe","blackchpok_dx12.exe","blackchpok-menu.exe"];
+    if !allowed.iter().any(|name|root.join("rust/native_menu/target/release").join(name)==exe) ||
         root.join("target/release").join(binary_name())!=root.join("target/release").join(binary_name()).canonicalize()?{
         return Err(invalid("Different native installation"));
     }
@@ -2832,9 +2834,11 @@ mod tests{
     #[test]
     fn actual_release_layout_matches_pinned_installer(){
         let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-        let exe=root.join("rust/native_menu/target/release/blackchpok-menu.exe");
-        if exe.is_file()&&root.join("target/release").join(binary_name()).is_file(){
-            bootstrap_files(&root,&exe).unwrap();
+        for name in ["blackchpok.exe","blackchpok_dx12.exe","blackchpok-menu.exe"]{
+            let exe=root.join("rust/native_menu/target/release").join(name);
+            if exe.is_file()&&root.join("target/release").join(binary_name()).is_file(){
+                bootstrap_files(&root,&exe).unwrap();
+            }
         }
     }
     #[test]
