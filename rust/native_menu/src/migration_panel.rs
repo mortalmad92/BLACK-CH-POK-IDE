@@ -176,8 +176,29 @@ impl ModelState{
         }
     }
 }
+// Only the controller's fixed Failure variants enter the privacy-safe
+// report. Never retain arbitrary provider text, URLs or model IDs here.
+fn cloud_failure_reason(detail:&str)->(&'static str,Option<u16>){
+    let kind=match detail{
+        "CatalogStopped"=>"CatalogStopped","Quota"=>"Quota","Authorization"=>"Authorization",
+        "Dns"=>"Dns","Tls"=>"Tls","UnsafeTarget"=>"UnsafeTarget","Unavailable"=>"Unavailable",
+        "Timeout"=>"Timeout","Rejected"=>"Rejected","Worker"=>"Worker",
+        _=>{
+            if detail.strip_prefix("QuotaRetry(").and_then(|v|v.strip_suffix(')')).and_then(|v|v.parse::<u64>().ok()).is_some(){
+                return ("QuotaRetry",None);
+            }
+            for (prefix,kind) in [("HttpRejected(","HttpRejected"),("HttpTemporary(","HttpTemporary")]{
+                if let Some(code)=detail.strip_prefix(prefix).and_then(|v|v.strip_suffix(')')).and_then(|v|v.parse::<u16>().ok()).filter(|n|(100..=599).contains(n)){
+                    return (kind,Some(code));
+                }
+            }
+            "Unknown"
+        }
+    };
+    (kind,None)
+}
 #[derive(Default)]
-struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>,last_verified:Option<Instant>,last_request_rate:Option<f64>,last_measured_rate:Option<f64>,generation_rate:Option<f64>,cooldown:Option<(Instant,u32)>}
+struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,failures_by_reason:BTreeMap<&'static str,u64>,last_failure:Option<(&'static str,Option<u16>)>,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>,last_verified:Option<Instant>,last_request_rate:Option<f64>,last_measured_rate:Option<f64>,generation_rate:Option<f64>,cooldown:Option<(Instant,u32)>}
 impl ModelRow{
     // Python migration_monitor.api_toggle_ready uses a 300-second window
     // and rejects recovery-pending evidence. This is display-only.
@@ -422,7 +443,13 @@ impl Snapshot{
                             if state!=ModelState::Held{m.detail.clear();}
                             match state{
                                 ModelState::Verified=>{m.replies=m.replies.saturating_add(1);m.latency_ms=detail.parse().ok();m.cooldown=None;m.last_verified=m.last;},
-                                ModelState::Failed=>{m.errors=m.errors.saturating_add(1);m.detail=detail.to_string();m.last_verified=None;},
+                                ModelState::Failed=>{
+                                    m.errors=m.errors.saturating_add(1);m.detail=detail.to_string();m.last_verified=None;
+                                    let reason=cloud_failure_reason(detail);
+                                    m.last_failure=Some(reason);
+                                    let count=m.failures_by_reason.entry(reason.0).or_default();
+                                    *count=count.saturating_add(1);
+                                },
                                 ModelState::Generating=>{m.last_request_rate=None;m.cooldown=None;},
                                 ModelState::Held if *kind=="cooldown"=>{
                                     m.last_verified=None;
@@ -1144,7 +1171,19 @@ fn critical_report(s:&Snapshot)->String{
         if row.errors==0{continue;}
         // Only typed counters; remote names and messages can contain secrets.
         let _=(endpoint,model);
-        out.push_str(&format!("cloud_model_error_count={} state={:?}\n",row.errors,row.state));
+        out.push_str(&format!("cloud_model_error_count={} state={:?}",row.errors,row.state));
+        if let Some((reason,http))=row.last_failure{
+            out.push_str(&format!(" last_reason={reason}"));
+            if let Some(code)=http{out.push_str(&format!(" http_status={code}"));}
+        }
+        if !row.failures_by_reason.is_empty(){
+            out.push_str(" reasons=");
+            for (i,(reason,n)) in row.failures_by_reason.iter().enumerate(){
+                if i>0{out.push(',');}
+                out.push_str(&format!("{reason}:{n}"));
+            }
+        }
+        out.push('\n');
     }
     out
 }
@@ -2684,6 +2723,25 @@ mod tests{
         assert_eq!(copy_feedback_remaining(at,at+Duration::from_millis(2499)),Some(Duration::from_millis(1)));
         assert_eq!(copy_feedback_remaining(at,at+COPY_FEEDBACK_TIME),None);
         assert_eq!(copy_feedback_remaining(at,at+Duration::from_secs(3)),None);
+    }
+    #[test]
+    fn cloud_failure_reasons_survive_catalog_and_cooldown_without_exporting_secrets(){
+        let mut s=Snapshot::default();
+        let key=("https://fixture-a.example/v1".to_owned(),"fixture-model".to_owned());
+        for detail in ["Timeout","QuotaRetry(120000)","HttpRejected(400)","PRIVATE_TEST_SECRET","Timeout"]{
+            s.line(format!("UI_CLOUD_MODEL\t{}\t{}\tfailed\t{detail}",key.0,key.1).as_bytes(),false,false);
+        }
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture-model\tcooldown\t60000 1",false,false);
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture-model\tcatalog\t",false,false);
+        let row=&s.models[&key];
+        assert_eq!(row.errors,5);assert_eq!(row.last_failure,Some(("Timeout",None)));
+        assert_eq!(row.failures_by_reason["Timeout"],2);assert_eq!(row.failures_by_reason["Unknown"],1);
+        assert_eq!(cloud_failure_reason("HttpRejected(400)"),("HttpRejected",Some(400)));
+        assert_eq!(cloud_failure_reason("HttpRejected(700)"),("Unknown",None));
+        let out=critical_report(&s);
+        assert!(out.contains("last_reason=Timeout"));assert!(out.contains("HttpRejected:1"));
+        assert!(out.contains("QuotaRetry:1"));assert!(out.contains("Timeout:2"));
+        assert!(!out.contains("PRIVATE_TEST_SECRET")&&!out.contains("fixture-model")&&!out.contains("fixture-a.example"));
     }
     #[test]
     fn critical_report_never_exports_raw_stderr_or_secrets(){
