@@ -4,12 +4,17 @@
 #![forbid(unsafe_code)]
 
 use eframe::egui;
-mod workspace;
-mod migration_panel;
-mod github_progress;
+mod blackchpok_workspace;
+use self::blackchpok_workspace as workspace;
+mod blackchpok_migration_panel;
+use self::blackchpok_migration_panel as migration_panel;
+mod blackchpok_github_progress;
+use self::blackchpok_github_progress as github_progress;
 use blackchpok_point_edit::{context_policy, native_gguf};
-mod local_chat;
-mod chain_panel;
+mod blackchpok_local_chat;
+use self::blackchpok_local_chat as local_chat;
+mod blackchpok_chain_panel;
+use self::blackchpok_chain_panel as chain_panel;
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
 

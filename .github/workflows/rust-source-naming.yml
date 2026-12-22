@@ -1,0 +1,67 @@
+name: Rust source filename policy
+on:
+  push:
+    branches: [STABLE, main]
+  pull_request:
+    branches: [STABLE, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rust-source-names:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reject new unprefixed Rust source paths
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess
+          # Exact legacy paths only; remove exceptions after dependency-closed migration.
+          legacy = {
+              "rust/autonomous_policy.rs",
+              "rust/context_policy.rs",
+              "rust/generated_local.rs",
+              "rust/generated_paeth.rs",
+              "rust/migration_main.rs",
+              "rust/native_agent.rs",
+              "rust/native_chain.rs",
+              "rust/native_chain_windows.rs",
+              "rust/native_discovery.rs",
+              "rust/native_discovery_state.rs",
+              "rust/native_durable.rs",
+              "rust/native_embedded.rs",
+              "rust/native_gguf.rs",
+              "rust/native_guardian.rs",
+              "rust/native_local_model.rs",
+              "rust/native_menu/src/main.rs",
+              "rust/native_migration.rs",
+              "rust/native_migration_compiler.rs",
+              "rust/native_migration_contract.rs",
+              "rust/native_migration_drafts.rs",
+              "rust/native_migration_knowledge.rs",
+              "rust/native_migration_parts.rs",
+              "rust/native_migration_pipeline.rs",
+              "rust/native_migration_point.rs",
+              "rust/native_module_migration.rs",
+              "rust/native_process.rs",
+              "rust/native_public_migration.rs",
+              "rust/native_queue.rs",
+              "rust/native_rag.rs",
+              "rust/native_resources.rs",
+              "rust/native_runtime_profile.rs",
+              "rust/png_filter.rs",
+              "rust/point_edit.rs",
+              "rust/point_edit_ffi.rs",
+              "rust/python_bridge/src/lib.rs",
+              "rust/rgb_transform.rs",
+              "rust/vector_rank.rs",
+          }
+          paths = [p.decode("utf-8") for p in subprocess.check_output(["git", "ls-files", "-z", "--", "*.rs"]).split(b"\0") if p]
+          violations = [p for p in paths if not pathlib.PurePosixPath(p).name.startswith("blackchpok_") and p not in legacy]
+          if violations:
+              raise SystemExit("Rust filename prefix required: " + ", ".join(violations))
+          print(f"Checked {len(paths)} Rust sources; legacy exceptions still present: {len(set(paths) & legacy)}")
+          PY

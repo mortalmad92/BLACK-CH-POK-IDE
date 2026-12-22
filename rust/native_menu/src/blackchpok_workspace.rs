@@ -5,9 +5,9 @@
 
 use eframe::egui;
 use blackchpok_point_edit::blackchpok_exact_edit;
-#[path="studio.rs"]
+#[path="blackchpok_studio.rs"]
 mod studio;
-#[path="live_view.rs"]
+#[path="blackchpok_live_view.rs"]
 pub(crate) mod live_view;
 // One implementation; keep the original module path and descriptor IDs.
 pub(crate) use live_view as blackchpok_workbench_live_views;
