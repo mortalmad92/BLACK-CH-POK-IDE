@@ -160,22 +160,48 @@ fn append_module_context(context:&mut String,outline:&crate::native_migration_pa
 /// Smaller trials are inert until the complete parent is saved.
 fn translate_part_adaptive(model:&impl Model,part:&str,strategy:GenerationStrategy,context:&str,
     required:&str,stop:&impl Fn()->bool,emit:&mut impl FnMut(Phase),depth:u8)->Result<Completion,ModelError>{
+    let mut remaining=64;
+    translate_part_recovery(model,part,strategy,context,required,stop,emit,depth,&mut remaining,true)
+}
+fn translate_part_recovery(model:&impl Model,part:&str,strategy:GenerationStrategy,context:&str,
+    required:&str,stop:&impl Fn()->bool,emit:&mut impl FnMut(Phase),depth:u8,
+    remaining:&mut u32,allow_compact:bool)->Result<Completion,ModelError>{
     if stop(){return Err(ModelError::Cancelled);}
-    match model.translate_part(part,strategy,context){
-        Ok(c)=>return Ok(c),
-        Err(e @ (ModelError::ContextFull|ModelError::Truncated))=>{
-            emit(model_phase(e));
-            if depth==0||part.len()<=512{return Err(e);}
-        },
-        Err(e)=>return Err(e),
+    if *remaining==0{
+        println!("MIGRATION_CAPACITY_RECOVERY\tstate=attempt_budget_exhausted");
+        return Err(ModelError::ContextFull);
     }
-    let limit=(part.len()/2).max(256);
+    *remaining-=1;
+    let mut failure=match model.translate_part(part,strategy,context){
+        Ok(c)=>return Ok(c),
+        Err(e @ (ModelError::ContextFull|ModelError::Truncated))=>{emit(model_phase(e));e},
+        Err(e)=>return Err(e),
+    };
+    // Remove advisory outline only; exact source and required interfaces stay.
+    if failure==ModelError::ContextFull&&allow_compact{
+        let compact=format!("Translate only these exact Python bytes as one part of the parent module. Preserve behavior, interfaces and error handling. No duplicate scaffolding. {required}");
+        if context!=compact.as_str(){
+            if stop(){return Err(ModelError::Cancelled);}
+            if *remaining==0{return Err(failure);}
+            *remaining-=1;
+            println!("MIGRATION_CAPACITY_RECOVERY\tstate=compact_context");
+            failure=match model.translate_part(part,GenerationStrategy::Compact,&compact){
+                Ok(c)=>return Ok(c),
+                Err(e @ (ModelError::ContextFull|ModelError::Truncated))=>{emit(model_phase(e));e},
+                Err(e)=>return Err(e),
+            };
+        }
+    }
+    if depth==0||part.len()<=256{return Err(failure);}
+    // Python module_parts' byte limit, without altering persisted v1 parents.
+    let limit=(part.len()/2).clamp(128,3600);
     let ranges=crate::native_migration_parts::bounded_parts(part,limit).ok_or(ModelError::ContextFull)?;
     let mut result=Completion{text:String::new(),prompt_tokens:0,generated_tokens:0,output_budget:0};
     let total=ranges.len();
+    println!("MIGRATION_CAPACITY_RECOVERY\tstate=subdivide\tparts={total}\tdepth={depth}");
     for (i,range) in ranges.into_iter().enumerate(){
         let context=format!("Recovery subdivision {}/{} of the original part. Return only Rust for these exact Python bytes; preserve ownership and behavior, no duplicate scaffolding. {required}",i+1,total);
-        let c=translate_part_adaptive(model,&part[range],GenerationStrategy::Compact,&context,required,stop,emit,depth-1)?;
+        let c=translate_part_recovery(model,&part[range],GenerationStrategy::Compact,&context,required,stop,emit,depth-1,remaining,false)?;
         if result.text.len().saturating_add(c.text.len()).saturating_add(1)>65536{return Err(ModelError::Truncated);}
         if !result.text.is_empty(){result.text.push('\n');}
         result.text.push_str(&c.text);
@@ -229,7 +255,7 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
                 let interface=crate::native_migration_contract::part_hint(parent_hint,part);
                 if !interface.is_empty(){context.push_str("\nRequired Rust interface: ");context.push_str(interface);}
                 let required=format!("{project}\n{interface}");
-                let c=match translate_part_adaptive(model,part,strategy,&context,&required,stop,emit,2){
+                let c=match translate_part_adaptive(model,part,strategy,&context,&required,stop,emit,5){
                     Ok(c)=>c,
                     Err(e) if model_fatal(e)=>{point(if e==ModelError::Cancelled{"held"}else{"failed"});return Err(Error::Model(e));},
                     Err(e)=>{point("failed");emit(model_phase(e));return Ok(None);},
@@ -1201,6 +1227,31 @@ mod tests{
         let mut context=String::new();
         append_module_context(&mut context,&outline,3..5,&long);
         assert!(context.len()<=2048&&!context.contains("Item999"));
+    }
+    #[test]
+    fn compact_capacity_retry_preserves_source_and_mandatory_hints(){
+        struct Tight(Cell<usize>);
+        impl Model for Tight{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("whole generation")}
+            fn translate_part(&self,s:&str,strategy:GenerationStrategy,context:&str)->Result<Completion,ModelError>{
+                self.0.set(self.0.get()+1);
+                assert_eq!(s,"def exact():\n    return 7\n");
+                assert!(context.contains("required-interface"));
+                if context.contains("optional-outline"){return Err(ModelError::ContextFull);}
+                assert_eq!(strategy,GenerationStrategy::Compact);
+                Ok(completion("fn preserved() {}"))
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("repair")}
+        }
+        let model=Tight(Cell::new(0));let mut events=vec![];
+        let result=translate_part_adaptive(&model,"def exact():\n    return 7\n",GenerationStrategy::Direct,
+            "optional-outline required-interface","required-interface",&||false,&mut |p|events.push(p),5).unwrap();
+        assert_eq!(result.text,"fn preserved() {}");assert_eq!(model.0.get(),2);
+        assert_eq!(events,vec![Phase::ModelContextFull]);
+        let mut remaining=0;
+        assert!(matches!(translate_part_recovery(&model,"def exact():\n    return 7\n",GenerationStrategy::Compact,
+            "required-interface","required-interface",&||false,&mut |_|{},5,&mut remaining,false),Err(ModelError::ContextFull)));
+        assert_eq!(model.0.get(),2);
     }
     #[test]
     fn oversized_part_recovers_using_exact_smaller_bytes_and_compact_strategy(){
