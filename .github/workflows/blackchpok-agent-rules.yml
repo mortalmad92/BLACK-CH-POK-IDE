@@ -1,0 +1,28 @@
+name: BLACKCHPOK agent rules
+on:
+  push:
+    branches: [STABLE]
+  pull_request:
+    branches: [STABLE]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference-evidence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rehearse reference evidence on synthetic Git history
+        run: python3 tools/blackchpok_test_agent_rules.py
+      - name: Check root policy and changed Rust source references
+        env:
+          CHANGE_BASE: ${{ github.event.before || github.event.pull_request.base.sha || '' }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != workflow_dispatch ] && [ -z "$CHANGE_BASE" ]; then
+            echo "Missing changeset base"; exit 1
+          fi
+          python3 tools/blackchpok_check_agent_rules.py --base "$CHANGE_BASE"
