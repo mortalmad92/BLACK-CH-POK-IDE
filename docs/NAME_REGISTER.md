@@ -169,3 +169,18 @@ Do not use third-party protected brands as project names, component names, metap
 ## 2026-12-22 — Chain and CHPOK protection directive (N-002)
 
 The existing working designations BlackChpok Chain, CHPOK Blockchain, CHPOK and $CHPOK remain unchanged. Priority: separately clear the umbrella IDE word mark, chain word mark, asset designation and original logo(s) in the intended territories. Consider Nice 9 and 42 for software and technology services, and 36 only for actual relevant lawful financial services, with specialist review. Earlier potential same-symbol and similar-mark findings remain unresolved; this entry is not an official clearance, application, registration, patent or ownership certificate. Preserve existing protocol identifiers; a ticker is not a unique network identity. Document the canonical genesis hash/network ID, signed release/checkpoint manifests, authorized key rotation, and official endpoint/domain policy only from verified implementation; do not publish private keys or activate production. Separately evaluate human-authored Chain code/documentation for copyright registration and genuinely novel technical inventions for patent advice, accounting for prior public disclosure. See [IP and dependency transition audit](IP_DEPENDENCY_TRANSITION.md). No automatic filing, payment or rights assertion beyond verified evidence.
+
+## Revision 3 — original naming migration (owner directive 2026-12-22)
+
+Owner requests original names throughout the product, using Internet screening and uniqueness checks. This supersedes the prior blanket prohibition on presentation renaming, not the legal clearance, production, protocol or rights gates. In this revision the following six working display labels are adopted in STABLE README EN/UA only, subject to final clearance. The rest of the 43-entry inventory remains in the existing phased queue; no claim that all names have been migrated.
+
+| Register ID | Legacy label | STABLE display label | Status |
+|---|---|---|---|
+| N-003 | NEUROMESH | BlackChpok Memory | Preliminary presentation candidate |
+| N-004 | Guardian / Guardian Native | BlackChpok Verification | Preliminary presentation candidate; distinct from SafeRun execution capability |
+| N-005 | CodeMesh | BlackChpok PieceGrid | Preliminary presentation candidate; BCMP wire identifier unchanged |
+| N-009 | NeuralMesh | BlackChpok GPU Grid | Preliminary presentation candidate; independent agents and memory remain separate |
+| N-011 | Live Studio | BlackChpok Workbench Live | Preliminary presentation candidate |
+| N-008 | Model Hub | BlackChpok Models | Preliminary presentation candidate; descriptive |
+
+These are full umbrella-qualified functional labels, not standalone exclusive marks. Exact phrase searches returned no relevant independent matches in the sampled results; no full phonetic, national trademark, domain, package or store clearance performed. The umbrella itself remains subject to the CHPOK class-9 risk. Do not describe the six as legally unique. See the dated search log in NAME_ORIGINALITY_AUDIT.md. Preserve legacy aliases, code identifiers and historical names. The new owner rule applies to all 43 existing catalog IDs and future names, but technical standards and accurate dependency attributions must not be renamed. Next: inventory actual UI/localization and Rust/Python display strings, phase exact compatible replacements and tests, then promote accepted slices. N-001/N-002 require a separate reviewed root/asset brand decision before irreversible changes. Optional independently coined root candidate Velqorun is PROPOSED only; not adopted, not cleared. Vorynqel and Zorvethra are rejected from this preliminary candidate set due to existing public uses. No registration or filing.
