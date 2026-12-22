@@ -889,3 +889,8 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+## BCCL-1.0 compatibility gate (2026-12-22)
+
+The [project license](../LICENSE) covers only rights that the project rights holders can license. The dependency inventory above is not a complete SBOM or a distribution clearance. Existing Python metadata lists `pymupdf>=1.24.0`. The upstream publisher offers PyMuPDF/MuPDF under AGPLv3 or a separate commercial license ([official licensing](https://pymupdf.io/licensing)). This is a specific unresolved compatibility risk for any combined work subject to AGPL obligations: BCCL-1.0's commercial-use restrictions cannot override those obligations. Before shipping or distributing such a combination, review actual imports, packaging, versions, integration and applicable terms; obtain compatible permission or implement and verify a license-compatible replacement with functional parity. No commercial license purchase, code removal, dependency replacement or release is authorized by this notice. Preserve upstream notices and independent rights. Complete the full Python/Rust, model and installer dependency/provenance inventory before release.
+
+Українською: PyMuPDF/MuPDF має AGPLv3 або окрему комерційну ліцензію. Сумісність із BCCL-1.0 не підтверджено. До поширення відповідної комбінації перевірити інтеграцію та умови, отримати сумісний дозвіл або перевірити рівноцінну ліцензійно сумісну реалізацію без втрати функцій. Цей запис не дозволяє купівлю ліцензії, видалення коду чи випуск продукту.
