@@ -130,6 +130,101 @@ pub fn blackchpok_verify_handoff(path:&Path,revision:&str,sources:&[Source],imag
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Status{Pending,VerifiedDraft,ReviewRequired}
+fn blackchpok_original_paths(root:&Path,index:usize,s:&Source)->(PathBuf,PathBuf,PathBuf){
+    let base=format!("{index:06}-{}",s.blob);
+    (root.join(format!("{base}.pending")),root.join(format!("{base}.rs.txt")),root.join(format!("{base}.receipt")))
+}
+fn blackchpok_original_identity(s:&Source)->String{format!("BC-DRAFT-1\n{}\t{}\n",s.blob,s.path)}
+// Use the same verifier for the writer and a concurrent read-only reviewer.
+// Never re-read the candidate bytes after validating the receipt.
+fn blackchpok_read_original(root:&Path,index:usize,s:&Source)->io::Result<(Status,Option<Vec<u8>>)>{
+    let (pending,draft,receipt)=blackchpok_original_paths(root,index,s);
+    let identity=blackchpok_original_identity(s);
+    let p=read(&pending,32768)?;
+    let d=read(&draft,MAX_DRAFT)?;
+    let r=read(&receipt,65536)?;
+    let held=||Ok((Status::ReviewRequired,None));
+    match (p,d,r){
+        (None,None,None)=>Ok((if plain_file(&pending.with_extension("original-generated"))?{Status::ReviewRequired}else{Status::Pending},None)),
+        (Some(p),Some(d),Some(r))=>{
+            if p!=identity.as_bytes(){return held();}
+            let prefix=format!("{identity}{}\t{:016x}\t",d.len(),checksum(&d));
+            let Ok(receipt)=std::str::from_utf8(&r)else{return held();};
+            let Some(tail)=receipt.strip_prefix(&prefix).and_then(|t|t.strip_suffix('\n'))else{return held();};
+            let parts:Vec<_>=tail.split('\t').collect();
+            let valid=parts.len()==3&&parts.iter().all(|x|x.parse::<u32>().ok().is_some_and(|n|n>0))
+                &&parts[1].parse::<u32>().unwrap()<=parts[2].parse::<u32>().unwrap();
+            if valid&&!d.is_empty(){Ok((Status::VerifiedDraft,Some(d)))}else{held()}
+        },
+        _=>held(),
+    }
+}
+/// Local review snapshot, including failed original candidates. No writer
+/// lease acquisition, source execution, network action or acceptance credit.
+/// Trusted caller supplies the exact Git inventory, not a profile manifest.
+/// This remains a cooperative trusted-profile read, not a hostile-FS sandbox.
+pub struct BlackchpokReviewReader{root:PathBuf,revision:String,sources:Vec<Source>}
+impl BlackchpokReviewReader{
+    pub fn blackchpok_open(profile:&Path,revision:&str,sources:&[Source])->io::Result<Self>{
+        let manifest=Store::inventory_record(revision,sources)?;
+        let profile=fs::canonicalize(profile)?;directory(&profile)?;
+        let root=profile.join(format!("native-drafts-{revision}"));directory(&root)?;
+        if read(&root.join("inventory.tsv"),MAX_MANIFEST)?.as_deref()!=Some(manifest.as_slice()){return Err(invalid());}
+        Ok(Self{root,revision:revision.to_owned(),sources:sources.to_vec()})
+    }
+    /// Export inert .rs files for independent review, not product integration.
+    /// A new private directory is exclusively created; only a final manifest
+    /// proves completion. A torn receipt/candidate is held, not retried here.
+    pub fn blackchpok_export(&self,image:&str,name:&str)->io::Result<(PathBuf,usize,usize)>{
+        use crate::native_migration_compiler::{Receipt,State,sha256};
+        let id=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
+        if name.is_empty()||name.len()>64||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){return Err(invalid());}
+        let dest=self.root.join(format!("blackchpok_review-{name}"));
+        let mut builder=fs::DirBuilder::new();
+        #[cfg(unix)]{use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+        builder.create(&dest)?;sync_directory(&self.root)?;
+        let mut manifest=format!("BC-LOCAL-REVIEW-1\n{}\n{image}\n",self.revision);
+        let mut count=0usize;let mut held=0usize;
+        let mut total=0usize;
+        for (index,source) in self.sources.iter().enumerate(){
+            let (status,bytes)=match blackchpok_read_original(&self.root,index,source){
+                Ok(v)=>v,Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>{held+=1;continue;},
+                Err(e)=>return Err(e),
+            };
+            if status==Status::Pending{continue;}
+            let Some(bytes)=bytes else{held+=1;continue;};
+            let Ok(code)=std::str::from_utf8(&bytes)else{held+=1;continue;};
+            if code.contains('\0'){held+=1;continue;}
+            let (_,draft,_)=blackchpok_original_paths(&self.root,index,source);
+            let receipt_path=draft.with_extension(format!("compile-{id}.receipt"));
+            let receipt=match read(&receipt_path,65536){
+                Ok(Some(raw))=>match Receipt::decode(&raw,code,image){
+                    Ok(r) if r.state!=State::Blocked=>Some(r),
+                    _=>{held+=1;continue;},
+                },
+                Ok(None)=>None,
+                Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>{held+=1;continue;},
+                Err(e)=>return Err(e),
+            };
+            let state=match receipt.as_ref().map(|r|r.state){Some(State::Compiled)=>"metadata-compiled",Some(State::Failed)=>"metadata-failed",_=>"unchecked"};
+            let encoded=receipt.as_ref().map(|r|r.encode());
+            let next=total.saturating_add(bytes.len()).saturating_add(encoded.as_ref().map_or(0,|r|r.len()));
+            if next>64*1024*1024{held+=1;continue;}
+            total=next;
+            let filename=format!("blackchpok_{index:06}_{}.rs",source.blob);
+            let digest=sha256(&bytes);
+            write_new(&dest.join(&filename),&bytes)?;
+            if let Some(raw)=encoded{write_new(&dest.join(format!("{filename}.receipt")),raw.as_bytes())?;}
+            manifest.push_str(&format!("{index}\t{}\t{}\t{digest}\t{state}\t{filename}\n",source.blob,source.path));
+            count+=1;
+            if manifest.len()>MAX_MANIFEST{return Err(invalid());}
+        }
+        manifest.push_str(&format!("COMPLETE\t{count}\theld={held}\taccepted=0\n"));
+        write_new(&dest.join("blackchpok_review.tsv"),manifest.as_bytes())?;
+        Ok((dest,count,held))
+    }
+}
+
 pub struct Store{root:PathBuf,sources:Vec<Source>,_lease:std::sync::Arc<WriterLease>}
 impl Store{
     /// The trusted caller validates the pinned Git revision and blob list.
@@ -279,41 +374,19 @@ impl Store{
     pub fn root(&self)->&Path{&self.root}
     pub fn sources(&self)->&[Source]{&self.sources}
     fn paths(&self,index:usize)->io::Result<(PathBuf,PathBuf,PathBuf)>{
-        let s=self.sources.get(index).ok_or_else(invalid)?;
-        let base=format!("{index:06}-{}",s.blob);
-        Ok((self.root.join(format!("{base}.pending")),self.root.join(format!("{base}.rs.txt")),
-            self.root.join(format!("{base}.receipt"))))
+        Ok(blackchpok_original_paths(&self.root,index,self.sources.get(index).ok_or_else(invalid)?))
     }
     fn identity(&self,index:usize)->io::Result<String>{
-        let s=self.sources.get(index).ok_or_else(invalid)?;
-        Ok(format!("BC-DRAFT-1\n{}\t{}\n",s.blob,s.path))
+        Ok(blackchpok_original_identity(self.sources.get(index).ok_or_else(invalid)?))
     }
     pub fn status(&self,index:usize)->io::Result<Status>{
-        let (pending,draft,receipt)=self.paths(index)?;
-        let identity=self.identity(index)?;
-        let p=read(&pending,32768)?;
-        let d=read(&draft,MAX_DRAFT)?;
-        let r=read(&receipt,65536)?;
-        match (p,d,r){
-            (None,None,None)=>Ok(if plain_file(&self.original_generated_path(index)?)?{Status::ReviewRequired}else{Status::Pending}),
-            (Some(p),Some(d),Some(r))=>{
-                if p!=identity.as_bytes(){return Ok(Status::ReviewRequired);}
-                let prefix=format!("{identity}{}\t{:016x}\t",d.len(),checksum(&d));
-                let Ok(receipt)=std::str::from_utf8(&r) else{return Ok(Status::ReviewRequired);};
-                let Some(tail)=receipt.strip_prefix(&prefix).and_then(|t|t.strip_suffix('\n')) else{return Ok(Status::ReviewRequired);};
-                let parts:Vec<_>=tail.split('\t').collect();
-                let valid=parts.len()==3&&parts.iter().all(|x|x.parse::<u32>().ok().is_some_and(|n|n>0))
-                    &&parts[1].parse::<u32>().unwrap()<=parts[2].parse::<u32>().unwrap();
-                Ok(if valid&&!d.is_empty(){Status::VerifiedDraft}else{Status::ReviewRequired})
-            },
-            _=>Ok(Status::ReviewRequired),
-        }
+        blackchpok_read_original(&self.root,index,self.sources.get(index).ok_or_else(invalid)?).map(|(status,_)|status)
     }
-    /// Exact stored draft only; no compiler receives an incomplete result.
+    /// Exact stored draft only; validate and return the same read bytes.
     pub fn verified_draft(&self,index:usize)->io::Result<String>{
-        if self.status(index)?!=Status::VerifiedDraft{return Err(invalid());}
-        let (_,draft,_)=self.paths(index)?;
-        String::from_utf8(read(&draft,MAX_DRAFT)?.ok_or_else(invalid)?).map_err(|_|invalid())
+        let (status,bytes)=blackchpok_read_original(&self.root,index,self.sources.get(index).ok_or_else(invalid)?)?;
+        if status!=Status::VerifiedDraft{return Err(invalid());}
+        String::from_utf8(bytes.ok_or_else(invalid)?).map_err(|_|invalid())
     }
     fn compile_path(&self,index:usize,image:&str)->io::Result<PathBuf>{
         let (_,draft,_)=self.paths(index)?;
@@ -953,6 +1026,36 @@ mod tests{
         assert_eq!(current.reuse_originals_from(&old_rev,&old_sources,|_|Ok(text.clone()),||false).unwrap(),(0,0,0));
         assert!(old_path.join("inventory.tsv").exists());
         assert!(current.reuse_originals_from(&old_rev,&new_sources,|_|Ok(text.clone()),||false).is_err());
+    }
+    #[test]
+    fn blackchpok_review_export_reads_failed_original_while_writer_is_active(){
+        use crate::native_migration_compiler::{Receipt,State,sha256};
+        let p=Temp::new();let src=sources();let rev="c".repeat(40);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let code="fn f(){ let x=0; x=1; }";
+        let image=format!("sha256:{}","a".repeat(64));
+        store.begin(0).unwrap();
+        store.finish(0,&Completion{text:code.into(),prompt_tokens:10,generated_tokens:10,output_budget:20}).unwrap();
+        let failed=Receipt{sha256:sha256(code.as_bytes()),image:image.clone(),state:State::Failed,codes:vec!["E0384".into()],locations:vec![],suggestions:vec![]};
+        store.save_compile_receipt(0,&failed).unwrap();
+        store.begin(1).unwrap(); // no complete evidence
+        let reader=BlackchpokReviewReader::blackchpok_open(&p.0,&rev,&src).unwrap();
+        let (dest,count,held)=reader.blackchpok_export(&image,"fixture").unwrap();
+        assert_eq!((count,held),(1,1));
+        let filename=format!("blackchpok_000000_{}.rs",src[0].blob);
+        assert_eq!(fs::read_to_string(dest.join(&filename)).unwrap(),code);
+        let receipt=fs::read(dest.join(format!("{filename}.receipt"))).unwrap();
+        assert_eq!(Receipt::decode(&receipt,code,&image).unwrap(),failed);
+        let manifest=fs::read_to_string(dest.join("blackchpok_review.tsv")).unwrap();
+        assert!(manifest.contains("metadata-failed"));
+        assert!(manifest.ends_with("COMPLETE\t1\theld=1\taccepted=0\n"));
+        assert!(reader.blackchpok_export(&image,"fixture").is_err());
+        assert!(Store::open(&p.0,&rev,&src).is_err());
+        let (_,draft,_)=store.paths(0).unwrap();fs::write(draft,b"changed").unwrap();
+        let (_,count,held)=reader.blackchpok_export(&image,"changed").unwrap();
+        assert_eq!((count,held),(0,2));
+        let mut wrong=src.clone();wrong[0].blob="d".repeat(40);
+        assert!(BlackchpokReviewReader::blackchpok_open(&p.0,&rev,&wrong).is_err());
     }
     #[test]
     fn drafts_resume_without_overwriting_and_partial_intent_is_fenced(){
