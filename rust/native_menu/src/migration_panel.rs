@@ -832,7 +832,7 @@ fn reviewed_route_line(endpoint:&str,rule:&str,parallel:&str,spacing:&str)->io::
     let e=blackchpok_point_edit::native_migration::Endpoint::parse(endpoint.trim()).map_err(|_|invalid("Invalid HTTPS API address"))?;
     if [rule,parallel,spacing].iter().any(|s|s.chars().any(char::is_control)){return Err(invalid("Invalid route fields"));}
     let row=format!("{}\t{}\t{}\t{}\n",e.url(),rule,parallel.trim(),spacing.trim());
-    blackchpok_point_edit::native_discovery::parse_manifest(row.as_bytes()).map_err(|_|invalid("Review provider rule and documented request limits"))?;
+    blackchpok_point_edit::blackchpok_discovery::blackchpok_parse_manifest(row.as_bytes()).map_err(|_|invalid("Review provider rule and documented request limits"))?;
     Ok(row)
 }
 fn clock(d:Duration)->String{
@@ -1396,7 +1396,7 @@ impl Panel{
             let (tx,rx)=mpsc::channel();let gui=ctx.clone();
             match thread::Builder::new().name("native-directory-history".into()).spawn(move||{
                 let seeds=blackchpok_point_edit::native_discovery::DISCOVERY_SEEDS.iter().copied().chain([blackchpok_point_edit::native_discovery::KILO_FREE_BASE]).map(str::to_owned).collect::<Vec<_>>();
-                let result=blackchpok_point_edit::native_discovery_state::merge_directory_hints(&private,&seeds).map(|rows|(rows.into_iter().collect(),"Saved unreviewed hints and owner seeds".into()));
+                let result=blackchpok_point_edit::blackchpok_discovery_state::blackchpok_merge_directory_hints(&private,&seeds).map(|rows|(rows.into_iter().collect(),"Saved unreviewed hints and owner seeds".into()));
                 let _=tx.send(result);gui.request_repaint();
             }){Ok(_)=>self.directory_rx=Some(rx),Err(e)=>self.directory_status=e.to_string()}
             return;
@@ -1422,7 +1422,7 @@ impl Panel{
                     }else if line.starts_with("DIRECTORY_SCAN\t"){status.push(line.to_owned());}
                 }
                 if !output.status.success(){status.push("Directory scan incomplete; previous hints retained".into());}
-                match blackchpok_point_edit::native_discovery_state::merge_directory_hints(&private,&hints){
+                match blackchpok_point_edit::blackchpok_discovery_state::blackchpok_merge_directory_hints(&private,&hints){
                     Ok(rows)=>Ok((rows.into_iter().collect(),status.join("\n"))),
                     Err(e)=>{status.push(format!("Hint storage unavailable: {e}"));Ok((hints,status.join("\n")))}
                 }
@@ -1436,7 +1436,7 @@ impl Panel{
         let root=root.to_owned();let private=self.config.profile.clone();let raw=self.route_draft.as_bytes().to_vec();
         let (tx,rx)=mpsc::channel();let gui=ctx.clone();
         match thread::Builder::new().name("native-route-setup".into()).spawn(move||{
-            let result=profile(&root,&private).and_then(|p|blackchpok_point_edit::native_discovery::create_reviewed_manifest(&p,&raw));
+            let result=profile(&root,&private).and_then(|p|blackchpok_point_edit::blackchpok_discovery::blackchpok_create_reviewed_manifest(&p,&raw));
             let _=tx.send(result);gui.request_repaint();
         }){
             Ok(_)=>{self.route_identity=Some((self.config.profile.clone(),self.config.routes.clone()));self.route_rx=Some(rx);},Err(e)=>self.route_error=e.to_string()
@@ -1456,8 +1456,8 @@ impl Panel{
                     fs::File::open(executable(&existing)?)?.take(1024*1024+1).read_to_end(&mut raw)?;
                     Some(raw)
                 };
-                let approved=blackchpok_point_edit::native_discovery::automatic_free_manifest(raw.as_deref()).map_err(|_|invalid("Invalid previous route manifest; free policy refused"))?;
-                blackchpok_point_edit::native_discovery::create_reviewed_manifest(&p,&approved)
+                let approved=blackchpok_point_edit::blackchpok_discovery::blackchpok_automatic_free_manifest(raw.as_deref()).map_err(|_|invalid("Invalid previous route manifest; free policy refused"))?;
+                blackchpok_point_edit::blackchpok_discovery::blackchpok_create_reviewed_manifest(&p,&approved)
             })();
             let _=tx.send(result);gui.request_repaint();
         }){
@@ -1872,7 +1872,7 @@ impl Panel{
                             copy_action(&mut cols[1],tr("Copy API data","Копіювати дані API"),uk,CopyStyle::Link,||{
                                 addresses.iter().map(|url|{
                                     let status=if providers_current{self.providers.iter().find(|r|r.endpoint==*url).and_then(|r|r.enabled)}else{None};
-                                    let policy=blackchpok_point_edit::native_migration::Endpoint::parse(url).ok().map(|e|blackchpok_point_edit::native_discovery::free_access(&e).label()).unwrap_or("rejected-invalid");
+                                    let policy=blackchpok_point_edit::native_migration::Endpoint::parse(url).ok().map(|e|blackchpok_point_edit::blackchpok_discovery::blackchpok_free_access(&e).label()).unwrap_or("rejected-invalid");
                                     format!("{url}\t{policy}\tconfigured={status:?}")
                                 }).collect::<Vec<_>>().join("\n")
                             });
@@ -2020,7 +2020,7 @@ impl Panel{
             egui::CollapsingHeader::new(tr("Add / approve APIs","Додавання та дозволи API")).default_open(false).show(ui,|ui|{
                 ui.small(tr("Reference candidates only. Verify current provider terms, anonymous access and quotas before approving. No automatic calls or keys.","Лише кандидати з довідника. Перед дозволом перевірте чинні умови, анонімний доступ та квоти. Без автоматичних запитів або ключів."));
                 let editable=self.config.approved&&!self.lane_running(Mode::PublicWatch)&&self.route_rx.is_none()&&self.provider_rx.is_none();
-                if let Ok(candidates)=blackchpok_point_edit::native_discovery::reference_candidates(){
+                if let Ok(candidates)=blackchpok_point_edit::blackchpok_discovery::blackchpok_reference_candidates(){
                     for candidate in candidates{
                         ui.horizontal_wrapped(|ui|{
                             ui.label(&candidate.endpoint);ui.hyperlink_to(tr("Provider documentation","Документація провайдера"),&candidate.docs);
@@ -2065,7 +2065,7 @@ impl Panel{
                                 let mut next=self.route_draft.clone();
                                 if !next.is_empty()&&!next.ends_with('\n'){next.push('\n');}
                                 next.push_str(&line);
-                                if blackchpok_point_edit::native_discovery::parse_manifest(next.as_bytes()).is_ok(){
+                                if blackchpok_point_edit::blackchpok_discovery::blackchpok_parse_manifest(next.as_bytes()).is_ok(){
                                     self.route_draft=next;self.route_reviewed=false;self.route_error.clear();
                                 }else{self.route_error="Duplicate or invalid route list".into();}
                             },
@@ -2078,7 +2078,7 @@ impl Panel{
                     ui.small(tr("HTTPS base, catalog rule, parallel requests, minimum interval in ms.","HTTPS-адреса, правило каталогу, паралельність, інтервал у мс."));
                     if ui.add_enabled(editable,egui::TextEdit::multiline(&mut self.route_draft).desired_rows(4).code_editor()).changed(){self.route_reviewed=false;}
                     if ui.add_enabled(editable&&!self.config.routes.is_empty(),egui::Button::new(tr("Load current reviewed list","Завантажити чинний список API"))).clicked(){
-                        match executable(&self.config.routes).and_then(|p|{let mut raw=Vec::new();fs::File::open(p)?.take(1024*1024+1).read_to_end(&mut raw)?;blackchpok_point_edit::native_discovery::parse_manifest(&raw).map_err(|_|invalid("Invalid existing route list"))?;String::from_utf8(raw).map_err(|_|invalid("Invalid route encoding"))}){
+                        match executable(&self.config.routes).and_then(|p|{let mut raw=Vec::new();fs::File::open(p)?.take(1024*1024+1).read_to_end(&mut raw)?;blackchpok_point_edit::blackchpok_discovery::blackchpok_parse_manifest(&raw).map_err(|_|invalid("Invalid existing route list"))?;String::from_utf8(raw).map_err(|_|invalid("Invalid route encoding"))}){
                             Ok(raw)=>{self.route_draft=raw;self.route_reviewed=false;},
                             Err(e)=>self.route_error=e.to_string(),
                         }

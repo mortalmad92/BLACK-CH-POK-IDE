@@ -17,7 +17,7 @@
       "phase": "foundation",
       "depends_on": [],
       "native_reference_paths": [
-        "rust/native_resources.rs",
+        "rust/blackchpok_resources.rs",
         "rust/native_durable.rs"
       ],
       "python_reference_paths": [
@@ -216,7 +216,7 @@
         "M05"
       ],
       "native_reference_paths": [
-        "rust/native_resources.rs"
+        "rust/blackchpok_resources.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/gpu_measurement.py",
@@ -304,7 +304,7 @@
         "M05"
       ],
       "native_reference_paths": [
-        "rust/native_runtime_profile.rs",
+        "rust/blackchpok_runtime_profile.rs",
         "rust/blackchpok_local_model.rs"
       ],
       "python_reference_paths": [
@@ -350,7 +350,7 @@
       ],
       "native_reference_paths": [
         "rust/native_gguf.rs",
-        "rust/native_runtime_profile.rs"
+        "rust/blackchpok_runtime_profile.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/model_hub.py",
@@ -673,8 +673,8 @@
         "M10"
       ],
       "native_reference_paths": [
-        "rust/native_discovery.rs",
-        "rust/native_discovery_state.rs",
+        "rust/blackchpok_discovery.rs",
+        "rust/blackchpok_discovery_state.rs",
         "rust/native_public_migration.rs"
       ],
       "python_reference_paths": [

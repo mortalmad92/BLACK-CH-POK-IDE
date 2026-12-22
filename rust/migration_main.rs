@@ -32,7 +32,7 @@ fn request(curl:&Path,endpoint:&Endpoint,payload:Option<&str>)->Result<Vec<u8>,S
     // diagnostic never impersonates its volunteer-specific admission.
     if endpoint.horde(){return Err("AI Horde requires its dedicated synthetic-only adapter".into());}
     let url=if payload.is_some(){endpoint.completion_url()}else{endpoint.catalog_url()};
-    let timeout=blackchpok_point_edit::native_discovery::request_timeout_seconds(payload);
+    let timeout=blackchpok_point_edit::blackchpok_discovery::blackchpok_request_timeout_seconds(payload);
     request_url(curl,endpoint,&url,payload,4*1024*1024,&timeout.to_string(),"application/json")
 }
 // Reuse the pinned HTTPS transport for fixed official reference GETs.
@@ -131,7 +131,7 @@ fn diagnostic(args:&[std::ffi::OsString])->Result<(),String>{
         println!("Catalog {} | {} eligible metadata entries (not admitted)",endpoint.url(),models.len());
         for m in models{println!("{m}");}
     }else{
-        let rule=blackchpok_point_edit::native_discovery::free_rule(&endpoint).ok_or("Free API policy refused")?;
+        let rule=blackchpok_point_edit::blackchpok_discovery::blackchpok_free_rule(&endpoint).ok_or("Free API policy refused")?;
         let models=catalog_models(&request(curl,&endpoint,None)?,rule).map_err(|_|"Invalid catalog response")?;
         if !models.iter().any(|model|model==option){return Err("Model not eligible in free catalog".into());}
         let payload=synthetic_probe_payload(option).map_err(|_|"Invalid model")?;
@@ -771,7 +771,7 @@ fn nvidia_sample(tool:&Path,done:&std::sync::atomic::AtomicBool)->Option<blackch
                 if !status.success(){return None;}
                 let mut raw=Vec::new();
                 child.stdout.take()?.take(4097).read_to_end(&mut raw).ok()?;
-                return blackchpok_point_edit::native_resources::parse_nvidia_sample(&raw);
+                return blackchpok_point_edit::blackchpok_resources::blackchpok_parse_nvidia_sample(&raw);
             },
             Ok(None) if Instant::now()<until&&!done.load(Ordering::Acquire)=>std::thread::sleep(Duration::from_millis(50)),
             _=>{let _=child.kill();let _=child.wait();return None;},
@@ -1009,7 +1009,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         }
     }else{0};
     if paced{
-        let space=blackchpok_point_edit::native_resources::profile_storage(&profile);
+        let space=blackchpok_point_edit::blackchpok_resources::blackchpok_profile_storage(&profile);
         println!("MIGRATION_STORAGE\tavailable_bytes={:?}\treserve_bytes={reserve}",space.map(|s|s.available_to_caller));
     }
     let image=Compiler::configured_image().ok();
@@ -1183,8 +1183,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 while !done.load(Ordering::Acquire)&&!cancel.load(Ordering::Acquire){
                     let n=(slots.lock().unwrap_or_else(|e|e.into_inner()).len(),*contract.lock().unwrap_or_else(|e|e.into_inner()));
                     if last_count!=Some(n)&&last_export.is_none_or(|t:Instant|t.elapsed()>=Duration::from_secs(300)){
-                        if blackchpok_point_edit::native_resources::storage_below_reserve(
-                            blackchpok_point_edit::native_resources::profile_storage(profile),reserve.saturating_add(extra))!=Some(true){
+                        if blackchpok_point_edit::blackchpok_resources::blackchpok_storage_below_reserve(
+                            blackchpok_point_edit::blackchpok_resources::blackchpok_profile_storage(profile),reserve.saturating_add(extra))!=Some(true){
                             if migration_snapshot(store,image,"live"){last_count=Some(n);}
                         }else{println!("MIGRATION_HANDOFF_DEFERRED\tstorage_reserve");}
                         last_export=Some(Instant::now());
@@ -1686,7 +1686,7 @@ fn adaptive_hardware(){
     adaptive_gpu();
 }
 fn adaptive_gpu(){
-    match blackchpok_point_edit::native_resources::gpu_observations(){
+    match blackchpok_point_edit::blackchpok_resources::blackchpok_gpu_observations(){
         None=>println!("ADAPTIVE_GPU inventory=unknown"),
         Some(gpus)=>{println!("ADAPTIVE_GPU observed_adapters={}; backend_capability=unprobed",gpus.len());
             for g in gpus {println!("ADAPTIVE_GPU vendor=0x{:04x} device=0x{:04x} dedicated_bytes={:?} unused_device_bytes={:?}; not allocation authority",g.vendor_id,g.device_id,g.dedicated_bytes,g.unused_device_bytes);}
@@ -1700,7 +1700,7 @@ fn adaptive_memory(){
 fn adaptive_storage(args:&[std::ffi::OsString])->Result<(),String>{
     if args.len()!=2{return Err("Usage: --adaptive-storage <Windows fixed drive letter>".into());}
     let drive=args[1].to_str().filter(|s|s.len()==1&&s.as_bytes()[0].is_ascii_alphabetic()).ok_or("Invalid drive letter")?.as_bytes()[0];
-    let space=blackchpok_point_edit::native_resources::fixed_drive_space(drive).ok_or("Fixed drive capacity unavailable on this platform or drive")?;
+    let space=blackchpok_point_edit::blackchpok_resources::blackchpok_fixed_drive_space(drive).ok_or("Fixed drive capacity unavailable on this platform or drive")?;
     println!("ADAPTIVE_STORAGE caller_available_bytes={} caller_total_bytes={}; capacity only, SSD type unprobed",space.available_to_caller,space.total_to_caller);
     Ok(())
 }

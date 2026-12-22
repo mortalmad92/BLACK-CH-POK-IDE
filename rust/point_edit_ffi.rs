@@ -29,10 +29,12 @@ pub use native_agent as blackchpok_agent;
 pub mod native_rag;
 #[path = "native_migration.rs"]
 pub mod native_migration;
-#[path = "native_discovery.rs"]
+#[path = "blackchpok_discovery.rs"]
 pub mod native_discovery;
-#[path = "native_discovery_state.rs"]
+pub use native_discovery as blackchpok_discovery;
+#[path = "blackchpok_discovery_state.rs"]
 pub mod native_discovery_state;
+pub use native_discovery_state as blackchpok_discovery_state;
 #[path = "native_process.rs"]
 pub mod native_process;
 #[path = "blackchpok_embedded_runtime.rs"]
@@ -41,12 +43,14 @@ pub use native_embedded as blackchpok_embedded_runtime;
 #[path = "blackchpok_local_model.rs"]
 pub mod native_local_model;
 pub use native_local_model as blackchpok_local_model;
-#[path = "native_resources.rs"]
+#[path = "blackchpok_resources.rs"]
 pub mod native_resources;
+pub use native_resources as blackchpok_resources;
 #[path = "native_gguf.rs"]
 pub mod native_gguf;
-#[path = "native_runtime_profile.rs"]
+#[path = "blackchpok_runtime_profile.rs"]
 pub mod native_runtime_profile;
+pub use native_runtime_profile as blackchpok_runtime_profile;
 #[path = "native_migration_drafts.rs"]
 pub mod native_migration_drafts;
 #[path = "blackchpok_verification_compiler.rs"]
@@ -570,6 +574,16 @@ mod original_name_compatibility_tests {
 
     #[test]
     fn verification_and_knowledge_aliases_preserve_type_and_version_identity() {
+        let manifest = b"https://example.org/v1\tanonymous\t1\t31000\n";
+        assert_eq!(blackchpok_discovery::blackchpok_parse_manifest(manifest), native_discovery::parse_manifest(manifest));
+        assert!(blackchpok_discovery::blackchpok_parse_manifest(b"invalid").is_err());
+        let endpoint = native_migration::Endpoint::parse("https://example.org/v1").unwrap();
+        assert_eq!(blackchpok_discovery::blackchpok_free_rule(&endpoint), None);
+        assert_eq!(blackchpok_discovery::blackchpok_free_access(&endpoint), native_discovery::FreeAccess::Unverified);
+        assert_eq!(blackchpok_resources::blackchpok_storage_below_reserve(None, 1024), native_resources::storage_below_reserve(None, 1024));
+        assert_eq!(blackchpok_resources::blackchpok_parse_nvidia_sample(b"invalid"), native_resources::parse_nvidia_sample(b"invalid"));
+        let _: fn(blackchpok_discovery_state::History) -> native_discovery_state::History = |value| value;
+        let _: fn(blackchpok_runtime_profile::Candidate) -> native_runtime_profile::Candidate = |value| value;
         let _: fn(blackchpok_agent::Agent) -> native_agent::Agent = |value| value;
         let _: fn(blackchpok_local_model::Client) -> native_local_model::Client = |value| value;
         assert_eq!(blackchpok_embedded_runtime::ADDRESS, native_embedded::ADDRESS);
