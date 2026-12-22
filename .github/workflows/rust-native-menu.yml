@@ -150,6 +150,36 @@ jobs:
           name: rust-migration-visual-smoke
           path: migration-visual/
           if-no-files-found: warn
+      - name: Rehearse Windows installer without Get-FileHash
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $fixture=Join-Path ([IO.Path]::GetTempPath()) ('blackchpok-install-'+[guid]::NewGuid().ToString('N'))
+          try {
+            $dir=Join-Path $fixture 'rust\native_menu\target\release'
+            New-Item -ItemType Directory -Path $dir,(Join-Path $fixture 'tools') -Force | Out-Null
+            $installer=Join-Path $fixture 'tools\blackchpok_install_windows_ide.ps1'
+            Copy-Item ./tools/blackchpok_install_windows_ide.ps1 $installer
+            $source=Join-Path $dir 'blackchpok-menu.exe'
+            $dest=Join-Path $dir 'blackchpok.exe'
+            function Get-FileHash { throw 'Unavailable cmdlet fixture' }
+            [IO.File]::WriteAllText($source,'abc',[Text.UTF8Encoding]::new($false))
+            $out=& $installer 6>&1
+            if (($out -join ' ') -notmatch 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'){throw 'Known SHA-256 vector mismatch'}
+            if ([IO.File]::ReadAllText($dest) -cne 'abc'){throw 'First install mismatch'}
+            $before=(Get-Item -LiteralPath $dest).LastWriteTimeUtc
+            & $installer
+            if ((Get-Item -LiteralPath $dest).LastWriteTimeUtc -ne $before){throw 'Idempotent install changed file'}
+            [IO.File]::WriteAllText($source,'replacement',[Text.UTF8Encoding]::new($false))
+            & $installer
+            if ([IO.File]::ReadAllText($dest) -cne 'replacement' -or [IO.File]::ReadAllText($source) -cne 'replacement'){throw 'Replacement mismatch'}
+            if (@(Get-ChildItem -LiteralPath $dir -Filter '*.tmp').Count){throw 'Staged files remain'}
+            & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $installer
+            if ($LASTEXITCODE -ne 0){throw 'Windows PowerShell compatibility failed'}
+          } finally {
+            Remove-Item -LiteralPath $fixture -Recurse -Force
+          }
       - name: Install canonical Windows executable name
         if: runner.os == 'Windows'
         shell: pwsh
