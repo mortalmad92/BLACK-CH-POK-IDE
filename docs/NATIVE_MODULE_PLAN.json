@@ -18,7 +18,7 @@
       "depends_on": [],
       "native_reference_paths": [
         "rust/blackchpok_resources.rs",
-        "rust/native_durable.rs"
+        "rust/blackchpok_durable.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/hardware.py",
@@ -88,8 +88,8 @@
         "M02"
       ],
       "native_reference_paths": [
-        "rust/native_durable.rs",
-        "rust/native_queue.rs",
+        "rust/blackchpok_durable.rs",
+        "rust/blackchpok_queue.rs",
         "rust/native_migration_drafts.rs"
       ],
       "python_reference_paths": [
@@ -261,7 +261,7 @@
         "M06"
       ],
       "native_reference_paths": [
-        "rust/native_queue.rs",
+        "rust/blackchpok_queue.rs",
         "rust/blackchpok_agent.rs",
         "rust/autonomous_policy.rs"
       ],
@@ -490,7 +490,7 @@
         "M11"
       ],
       "native_reference_paths": [
-        "rust/native_rag.rs",
+        "rust/blackchpok_rag.rs",
         "rust/vector_rank.rs",
         "rust/blackchpok_agent_knowledge.rs"
       ],
@@ -774,7 +774,7 @@
         "rust/native_migration.rs",
         "rust/native_migration_parts.rs",
         "rust/native_migration_contract.rs",
-        "rust/native_migration_pipeline.rs",
+        "rust/blackchpok_migration_pipeline.rs",
         "rust/native_migration_drafts.rs",
         "rust/migration_main.rs"
       ],
@@ -1662,7 +1662,7 @@
       "end_line": 15,
       "module": "M03",
       "capability": "storage.commit",
-      "target_path": "rust/native_durable.rs",
+      "target_path": "rust/blackchpok_durable.rs",
       "target_symbol": "sync_directory",
       "action": "reuse_review",
       "notes": "Existing OS primitive; verify actual callers and supported platforms."
@@ -1675,7 +1675,7 @@
       "end_line": 35,
       "module": "M03",
       "capability": "storage.commit",
-      "target_path": "rust/native_durable.rs",
+      "target_path": "rust/blackchpok_durable.rs",
       "target_symbol": "publish_staged",
       "action": "extend_review",
       "notes": "Preserve no-replace and POSIX hard-link vs Windows move behavior; trusted-directory adapter only."
@@ -1701,7 +1701,7 @@
       "end_line": 720,
       "module": "M07",
       "capability": "task.enqueue",
-      "target_path": "rust/native_queue.rs",
+      "target_path": "rust/blackchpok_queue.rs",
       "target_symbol": "enqueue",
       "action": "extend_review",
       "notes": "Existing durable enqueue requires typed IDs, chat and workspace; preserve supported metadata and ordering through reviewed adapters. Do not weaken scope, duplicate or dependency checks."

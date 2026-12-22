@@ -6,7 +6,7 @@
 use crate::{context_policy::bounded_output_tokens,
     blackchpok_verification::{WorkspaceTools, PermissionMode, Request, Observation, Edit, ReviewedEdit,
         ToolCode, Entry, EditReceipt},
-    native_queue::{NativeQueue, Ticket, NewTask, VerifiedOutcome, OperationId},
+    blackchpok_queue::{NativeQueue, Ticket, NewTask, VerifiedOutcome, OperationId},
     autonomous_policy::TaskStatus};
 use std::{path::Path, sync::atomic::{AtomicBool, Ordering}};
 
@@ -18,7 +18,7 @@ pub enum Event {
     EditApplied { path: String },
     EditRejected { path: String },
     ToolRejected(ToolCode),
-    Retrieved { hits: Vec<crate::native_rag::Hit> },
+    Retrieved { hits: Vec<crate::blackchpok_rag::Hit> },
 }
 
 /// Deliberately no role strings, raw commands, network calls, nested tools,
@@ -92,7 +92,7 @@ impl Agent {
         Ok(Self { queue, tools, phase, active: None, review: None, final_text: None })
     }
     pub fn phase(&self) -> Phase { self.phase }
-    pub fn tasks(&self) -> &[crate::native_queue::Task] { self.queue.tasks() }
+    pub fn tasks(&self) -> &[crate::blackchpok_queue::Task] { self.queue.tasks() }
     pub fn events(&self) -> &[Event] {
         self.active.as_ref().map(|a| a.events.as_slice()).unwrap_or(&[])
     }
@@ -141,23 +141,23 @@ impl Agent {
 
     /// Trusted host can index a guarded source for this active chat. No
     /// model-controlled paths outside the same Guardian boundary.
-    pub fn index_context(&mut self, index: &mut crate::native_rag::Index,
-                         path: &str, embedder: &mut impl crate::native_rag::LocalEmbedder)
-        -> Result<(), crate::native_rag::RagError>
+    pub fn index_context(&mut self, index: &mut crate::blackchpok_rag::Index,
+                         path: &str, embedder: &mut impl crate::blackchpok_rag::LocalEmbedder)
+        -> Result<(), crate::blackchpok_rag::RagError>
     {
-        if self.phase != Phase::Running { return Err(crate::native_rag::RagError::Scope); }
-        let ticket = self.blackchpok_ensure_live().map_err(|_| crate::native_rag::RagError::Scope)?;
+        if self.phase != Phase::Running { return Err(crate::blackchpok_rag::RagError::Scope); }
+        let ticket = self.blackchpok_ensure_live().map_err(|_| crate::blackchpok_rag::RagError::Scope)?;
         index.index_file(&self.tools, &self.queue, &ticket, path, embedder)
     }
 
     /// Adds current, local, same-model source excerpts as untrusted context.
     /// Historical observations never grant edit authority.
-    pub fn retrieve_context(&mut self, index: &crate::native_rag::Index, query: &str,
-                            top_k: usize, embedder: &mut impl crate::native_rag::LocalEmbedder)
-        -> Result<usize, crate::native_rag::RagError>
+    pub fn retrieve_context(&mut self, index: &crate::blackchpok_rag::Index, query: &str,
+                            top_k: usize, embedder: &mut impl crate::blackchpok_rag::LocalEmbedder)
+        -> Result<usize, crate::blackchpok_rag::RagError>
     {
-        if self.phase != Phase::Running { return Err(crate::native_rag::RagError::Scope); }
-        let ticket = self.blackchpok_ensure_live().map_err(|_| crate::native_rag::RagError::Scope)?;
+        if self.phase != Phase::Running { return Err(crate::blackchpok_rag::RagError::Scope); }
+        let ticket = self.blackchpok_ensure_live().map_err(|_| crate::blackchpok_rag::RagError::Scope)?;
         let hits = index.search(&self.tools, &self.queue, &ticket, query, top_k, embedder)?;
         let count = hits.len();
         if count != 0 { self.blackchpok_event(Event::Retrieved { hits }); }

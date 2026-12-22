@@ -863,8 +863,8 @@ fn migration_snapshot(store:&blackchpok_point_edit::native_migration_drafts::Sto
     }
 }
 fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts::Store,
-    compiler:&mut impl blackchpok_point_edit::native_migration_pipeline::Compiler,stop:&impl Fn()->bool,
-    repair:Option<(&dyn blackchpok_point_edit::native_migration_pipeline::Model,u64)>,
+    compiler:&mut impl blackchpok_point_edit::blackchpok_migration_pipeline::Compiler,stop:&impl Fn()->bool,
+    repair:Option<(&dyn blackchpok_point_edit::blackchpok_migration_pipeline::Model,u64)>,
     read:&impl Fn(&blackchpok_point_edit::native_migration::Source)->Result<String,std::io::Error>)->Result<[usize;4],String>{
     use blackchpok_point_edit::native_migration_drafts::Screen;
     use blackchpok_point_edit::native_migration_contract as contract;
@@ -1609,9 +1609,9 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
         !matches!(std::fs::symlink_metadata(profile.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound));
     if stop(){return Err("Stop marker present".into());}
     if compile{
-        use blackchpok_point_edit::{blackchpok_verification_compiler::{Compiler,Receipt,Error},native_migration_pipeline};
+        use blackchpok_point_edit::{blackchpok_verification_compiler::{Compiler,Receipt,Error},blackchpok_migration_pipeline};
         struct Checker<'a,F>{compiler:Compiler,stop:&'a F}
-        impl<F:Fn()->bool> native_migration_pipeline::Compiler for Checker<'_,F>{
+        impl<F:Fn()->bool> blackchpok_migration_pipeline::Compiler for Checker<'_,F>{
             fn image(&self)->&str{self.compiler.image()}
             fn check(&mut self,source:&str)->Result<Receipt,Error>{self.compiler.check(source,self.stop)}
             fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::blackchpok_verification_compiler::DependencyReceipt>,Error>{
@@ -1624,7 +1624,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
             use blackchpok_point_edit::native_local_model::{Client,Completion,Error as ModelError};
             use std::sync::atomic::{AtomicBool,Ordering};
             struct Local<'a>{client:Client,tokens:u32,cancel:&'a AtomicBool}
-            impl native_migration_pipeline::Model for Local<'_>{
+            impl blackchpok_migration_pipeline::Model for Local<'_>{
                 fn translate(&self,_:&str)->Result<Completion,ModelError>{Err(ModelError::InvalidConfig)}
                 fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
                     self.client.repair(source,draft,receipt,self.tokens,self.cancel)

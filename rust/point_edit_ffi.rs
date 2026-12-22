@@ -15,8 +15,9 @@ mod rgb_transform;
 pub mod vector_rank;
 #[path = "autonomous_policy.rs"]
 pub mod autonomous_policy;
-#[path = "native_queue.rs"]
+#[path = "blackchpok_queue.rs"]
 pub mod native_queue;
+pub use native_queue as blackchpok_queue;
 #[path = "blackchpok_verification.rs"]
 pub mod native_guardian;
 /// Original name for the existing workspace security and verification API.
@@ -25,8 +26,9 @@ pub use native_guardian as blackchpok_verification;
 #[path = "blackchpok_agent.rs"]
 pub mod native_agent;
 pub use native_agent as blackchpok_agent;
-#[path = "native_rag.rs"]
+#[path = "blackchpok_rag.rs"]
 pub mod native_rag;
+pub use native_rag as blackchpok_rag;
 #[path = "native_migration.rs"]
 pub mod native_migration;
 #[path = "blackchpok_discovery.rs"]
@@ -58,8 +60,9 @@ pub mod native_migration_compiler;
 /// The isolated compiler/receipt adapter of BlackChpok Verification.
 pub use native_migration_compiler as verification_compiler;
 pub use native_migration_compiler as blackchpok_verification_compiler;
-#[path = "native_migration_pipeline.rs"]
+#[path = "blackchpok_migration_pipeline.rs"]
 pub mod native_migration_pipeline;
+pub use native_migration_pipeline as blackchpok_migration_pipeline;
 #[path = "native_migration_point.rs"]
 pub mod native_migration_point;
 #[path = "native_migration_contract.rs"]
@@ -77,8 +80,9 @@ pub use native_migration_knowledge as agent_knowledge;
 pub use native_migration_knowledge as blackchpok_agent_knowledge;
 #[path = "native_public_migration.rs"]
 pub mod native_public_migration;
-#[path = "native_durable.rs"]
-mod native_durable;
+#[path = "blackchpok_durable.rs"]
+pub(crate) mod native_durable;
+pub(crate) use native_durable as blackchpok_durable;
 #[cfg(feature = "local-formulas")]
 #[allow(unused_parens)]
 #[path = "generated_local.rs"]
@@ -574,6 +578,13 @@ mod original_name_compatibility_tests {
 
     #[test]
     fn verification_and_knowledge_aliases_preserve_type_and_version_identity() {
+        assert_eq!(blackchpok_queue::blackchpok_checksum(b"fixture"), native_queue::checksum(b"fixture"));
+        let _: fn(blackchpok_queue::NativeQueue) -> native_queue::NativeQueue = |value| value;
+        let _: fn(blackchpok_rag::Index) -> native_rag::Index = |value| value;
+        let _: fn(&std::path::Path)->std::io::Result<()> = blackchpok_durable::blackchpok_sync_directory;
+        let _: fn(&std::path::Path,&std::path::Path,bool)->std::io::Result<()> = blackchpok_durable::blackchpok_publish_staged;
+        let mut a=0; let mut b=0;
+        for progress in [false,false,true,false] { assert_eq!(blackchpok_migration_pipeline::blackchpok_next_round_wait(&mut a,progress),native_migration_pipeline::next_round_wait(&mut b,progress)); assert_eq!(a,b); }
         let manifest = b"https://example.org/v1\tanonymous\t1\t31000\n";
         assert_eq!(blackchpok_discovery::blackchpok_parse_manifest(manifest), native_discovery::parse_manifest(manifest));
         assert!(blackchpok_discovery::blackchpok_parse_manifest(b"invalid").is_err());
