@@ -491,7 +491,7 @@
       ],
       "native_reference_paths": [
         "rust/blackchpok_rag.rs",
-        "rust/vector_rank.rs",
+        "rust/blackchpok_vector_rank.rs",
         "rust/blackchpok_agent_knowledge.rs"
       ],
       "python_reference_paths": [
@@ -853,7 +853,7 @@
         "M19"
       ],
       "native_reference_paths": [
-        "rust/native_chain.rs",
+        "rust/blackchpok_chain_client.rs",
         "rust/native_chain_windows.rs"
       ],
       "python_reference_paths": [
@@ -897,7 +897,7 @@
         "M20"
       ],
       "native_reference_paths": [
-        "rust/native_chain.rs"
+        "rust/blackchpok_chain_client.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/wallet_dialog.py",
@@ -1085,8 +1085,8 @@
         "M15"
       ],
       "native_reference_paths": [
-        "rust/png_filter.rs",
-        "rust/rgb_transform.rs",
+        "rust/blackchpok_png_filter.rs",
+        "rust/blackchpok_rgb_transform.rs",
         "rust/point_edit_ffi.rs"
       ],
       "python_reference_paths": [

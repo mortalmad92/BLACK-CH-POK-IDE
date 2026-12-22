@@ -5,7 +5,7 @@
 //! untrusted data and cannot authorize tool calls.
 #![forbid(unsafe_code)]
 use crate::{blackchpok_verification::{WorkspaceTools, Request, Observation, ToolCode},
-    native_queue::{NativeQueue, Ticket}, vector_rank::{cosine_scores, MAX_DIM, MAX_ROWS}};
+    native_queue::{NativeQueue, Ticket}, blackchpok_vector_rank::{blackchpok_cosine_scores as cosine_scores, MAX_DIM, MAX_ROWS}};
 use std::collections::BTreeMap;
 
 const CHUNK_BYTES: usize = 4096;

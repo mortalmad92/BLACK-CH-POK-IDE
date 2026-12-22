@@ -7,12 +7,15 @@ pub use point_edit::*;
 /// Canonical product-facing access; the same module, not a second implementation.
 pub use point_edit as blackchpok_exact_edit;
 pub use blackchpok_exact_edit as exact_edit;
-#[path = "png_filter.rs"]
+#[path = "blackchpok_png_filter.rs"]
 mod png_filter;
-#[path = "rgb_transform.rs"]
+use png_filter as blackchpok_png_filter;
+#[path = "blackchpok_rgb_transform.rs"]
 mod rgb_transform;
-#[path = "vector_rank.rs"]
+use rgb_transform as blackchpok_rgb_transform;
+#[path = "blackchpok_vector_rank.rs"]
 pub mod vector_rank;
+pub use vector_rank as blackchpok_vector_rank;
 #[path = "blackchpok_autonomous_policy.rs"]
 pub mod autonomous_policy;
 /// Prefixed access to the byte-pinned SR-09 implementation; preserve the legacy module identity.
@@ -103,8 +106,9 @@ pub(crate) mod native_durable;
 pub(crate) use native_durable as blackchpok_durable;
 #[cfg(feature = "local-formulas")]
 #[allow(unused_parens)]
+// This exact filename is the verified generator publication contract.
 #[path = "generated_local.rs"]
-mod generated_local;
+mod blackchpok_generated_local;
 #[path = "blackchpok_context_policy.rs"]
 pub mod context_policy;
 /// Prefixed access to the byte-pinned SR-09 implementation; preserve the legacy module identity.
@@ -118,8 +122,9 @@ pub mod blackchpok_context_policy {
     pub use super::context_policy::bounded_output_tokens as blackchpok_bounded_output_tokens;
     pub use super::context_policy::estimate_kv as blackchpok_estimate_kv;
 }
-#[path = "native_chain.rs"]
+#[path = "blackchpok_chain_client.rs"]
 pub mod native_chain;
+pub use native_chain as blackchpok_chain_client;
 
 #[cfg(feature = "local-formulas")]
 #[no_mangle]
@@ -217,48 +222,48 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
             let filter = r.take(1)?[0];
             let previous = r.take(base.len())?;
             r.done()?;
-            out = png_filter::unfilter(base, previous, channels, filter)?;
+            out = blackchpok_png_filter::blackchpok_unfilter(base, previous, channels, filter)?;
         }
         7 => {
             let (w, h) = (r.number()?, r.number()?);
             let (x0, y0, x1, y1) = (r.number()?, r.number()?, r.number()?, r.number()?);
             r.done()?;
-            out = rgb_transform::crop(base, w, h, x0, y0, x1, y1)?;
+            out = blackchpok_rgb_transform::blackchpok_crop(base, w, h, x0, y0, x1, y1)?;
         }
         8 => {
             let (w, h, tw, th) = (r.number()?, r.number()?, r.number()?, r.number()?);
             r.done()?;
-            out = rgb_transform::resize(base, w, h, tw, th)?;
+            out = blackchpok_rgb_transform::blackchpok_resize(base, w, h, tw, th)?;
         }
         9 => {
             let (w, h, channels) = (r.number()?, r.number()?, r.number()?);
             r.done()?;
-            out = png_filter::decode(base, w, h, channels)?;
+            out = blackchpok_png_filter::blackchpok_decode(base, w, h, channels)?;
         }
         10 => {
             let (w, h) = (r.number()?, r.number()?);
             r.done()?;
-            out = png_filter::pack_rgb(base, w, h)?;
+            out = blackchpok_png_filter::blackchpok_pack_rgb(base, w, h)?;
         }
         11 => {
             let (w, h) = (r.number()?, r.number()?);
             r.done()?;
-            out = png_filter::pack_bgra(base, w, h)?;
+            out = blackchpok_png_filter::blackchpok_pack_bgra(base, w, h)?;
         }
         12 => {
             let (w, h, channels) = (r.number()?, r.number()?, r.number()?);
             r.done()?;
-            out = png_filter::decode_bgra(base, w, h, channels)?;
+            out = blackchpok_png_filter::blackchpok_decode_bgra(base, w, h, channels)?;
         }
         13 => {
             let (w, h, step) = (r.number()?, r.number()?, r.number()?);
             r.done()?;
-            out = rgb_transform::shrink_bgra(base, w, h, step)?;
+            out = blackchpok_rgb_transform::blackchpok_shrink_bgra(base, w, h, step)?;
         }
         14 => {
             let count = r.number()?;
             let matrix = r.rest;
-            out = vector_rank::cosine_batch(base, matrix, count)?;
+            out = blackchpok_vector_rank::blackchpok_cosine_batch(base, matrix, count)?;
         }
         15 => {
             r.done()?;
@@ -607,6 +612,16 @@ mod original_name_compatibility_tests {
 
     #[test]
     fn verification_and_knowledge_aliases_preserve_type_and_version_identity() {
+        let row = [1u8, 2, 3, 4, 5, 6];
+        let previous = [0u8; 6];
+        assert_eq!(blackchpok_png_filter::blackchpok_unfilter(&row, &previous, 3, 1), png_filter::unfilter(&row, &previous, 3, 1));
+        assert_eq!(blackchpok_rgb_transform::blackchpok_crop(&row, 2, 1, 0, 0, 1, 1), rgb_transform::crop(&row, 2, 1, 0, 0, 1, 1));
+        assert_eq!(blackchpok_vector_rank::blackchpok_cosine_scores(&[1.0, 0.0], &[&[1.0, 0.0]]), vector_rank::cosine_scores(&[1.0, 0.0], &[&[1.0, 0.0]]));
+        assert!(blackchpok_vector_rank::blackchpok_cosine_scores(&[], &[]).is_err());
+        let _: fn() -> Result<native_chain::Health, native_chain::Error> = blackchpok_chain_client::blackchpok_read_health;
+        assert_eq!(blackchpok_chain_client::PORT, native_chain::PORT);
+        assert_eq!(blackchpok_chain_client::blackchpok_supports_control(), native_chain::supports_control());
+        assert!(blackchpok_chain_client::blackchpok_owner_development_grant().is_none());
         assert_eq!(blackchpok_migration::blackchpok_model_id("fixture"), native_migration::model_id("fixture"));
         assert_eq!(blackchpok_migration::blackchpok_model_id(""), native_migration::model_id(""));
         assert_eq!(blackchpok_migration::blackchpok_plan_order(&[vec![], vec![0]]), native_migration::plan_order(&[vec![], vec![0]]));
