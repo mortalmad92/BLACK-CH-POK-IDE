@@ -2082,17 +2082,39 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
 // The old Python discovery already used these two public directories.
 // No provider credentials, model prompts, arbitrary URLs or follow-up requests.
 fn scan_directories(args:&[std::ffi::OsString])->Result<(),String>{
-    use blackchpok_point_edit::native_discovery::{DIRECTORY_SOURCES,directory_candidates};
+    use blackchpok_point_edit::native_discovery::{DIRECTORY_SOURCES,directory_candidates,BLACKCHPOK_SEARCH_SOURCES,blackchpok_github_search_hints,blackchpok_web_search_hints,blackchpok_readme_hints};
     if args.len()!=2{return Err("Usage: --discover-directory-hints <trusted absolute curl>".into());}
     let curl=Path::new(&args[1]);
     if !curl.is_absolute()||!curl.is_file(){return Err("Trusted absolute curl required".into());}
     let results=std::thread::scope(|scope|{
-        let jobs=DIRECTORY_SOURCES.into_iter().map(|(host,url)|scope.spawn(move||{
+        let jobs=DIRECTORY_SOURCES.into_iter().chain(BLACKCHPOK_SEARCH_SOURCES).map(|(host,url)|scope.spawn(move||{
             let result=(||->Result<Vec<String>,String>{
                 let endpoint=Endpoint::parse(&format!("https://{host}/v1")).map_err(|_|"Invalid directory host".to_owned())?;
-                let accept=if host=="raw.githubusercontent.com"{"text/plain"}else{"application/json"};
+                let accept=match host{"raw.githubusercontent.com"=>"text/plain","html.duckduckgo.com"=>"text/html",_=>"application/json"};
                 let raw=request_url(curl,&endpoint,url,None,1024*1024,"12",accept)?;
-                directory_candidates(host,&raw).map_err(|_|"Invalid directory response".into())
+                match host{
+                    "html.duckduckgo.com"=>blackchpok_web_search_hints(&raw).map_err(|_|"Search result markup unavailable".into()),
+                    "api.github.com"=>{
+                        let hints=blackchpok_github_search_hints(&raw).map_err(|_|"Invalid repository search response")?;
+                        let mut found=hints.endpoints;
+                        let mut checked=0usize;
+                        // One search and at most four official README GETs.
+                        // Stop this host on failure; never follow returned URLs.
+                        for name in hints.repositories.iter().take(4){
+                            let url=format!("https://api.github.com/repos/{name}/readme");
+                            match request_url(curl,&endpoint,&url,None,131072,"12","application/vnd.github.raw+json"){
+                                Ok(raw)=>match blackchpok_readme_hints(&raw){
+                                    Ok(rows)=>{checked+=1;found.extend(rows);},
+                                    Err(_)=>{println!("DIRECTORY_SCAN\tgithub-readme\tfailed\tInvalid README");break;}
+                                },
+                                Err(e)=>{println!("DIRECTORY_SCAN\tgithub-readme\tfailed\t{e}");break;}
+                            }
+                        }
+                        println!("DIRECTORY_SCAN\tgithub-readme\tchecked\t{checked}");
+                        Ok(found.into_iter().collect())
+                    },
+                    _=>directory_candidates(host,&raw).map_err(|_|"Invalid directory response".into()),
+                }
             })();
             (host,result)
         })).collect::<Vec<_>>();
@@ -2106,7 +2128,7 @@ fn scan_directories(args:&[std::ffi::OsString])->Result<(),String>{
         }
     }
     for endpoint in found{println!("DIRECTORY_HINT\t{endpoint}");}
-    if succeeded==0{return Err("All directory reads failed; existing candidates unaffected".into());}
+    if succeeded==0{return Err("All search and directory reads failed; existing candidates unaffected".into());}
     Ok(())
 }
 

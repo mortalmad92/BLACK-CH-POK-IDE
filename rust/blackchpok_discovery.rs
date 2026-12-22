@@ -420,6 +420,115 @@ pub fn blackchpok_documented_route_manifest(opt_in:bool,existing:bool)->Option<&
 }
 /// Public directory hints only; no request to candidate endpoints and no
 /// permission or quota inference from third-party metadata.
+// Public search metadata is discovery evidence only, never authorization.
+pub const BLACKCHPOK_SEARCH_SOURCES:[(&str,&str);2]=[
+    ("api.github.com","https://api.github.com/search/repositories?q=free%20llm%20api%20openai%20compatible&sort=updated&order=desc&per_page=10"),
+    ("html.duckduckgo.com","https://html.duckduckgo.com/html/?q=free%20LLM%20API%20OpenAI%20compatible%20no%20API%20key%20documentation"),
+];
+fn blackchpok_explicit_api_mentions(text:&str)->BTreeSet<String>{
+    let mut found=BTreeSet::new();
+    for token in text.split(|c:char|c.is_whitespace()||matches!(c,'\u{60}'|'"'|'\''|'<'|'>'|'('|')'|'['|']'|'|'|',')){
+        let url=token.trim_end_matches(['.',';','/']);
+        if !url.starts_with("https://")||url.contains(['?','#','@','{','}']){continue;}
+        if let Ok(e)=Endpoint::parse(url){
+            if !e.horde()&&e.url().ends_with("/v1"){found.insert(e.url());}
+        }
+    }
+    found
+}
+fn blackchpok_repository_name(name:&str)->bool{
+    let Some((owner,repo))=name.split_once('/')else{return false;};
+    let part=|s:&str,max:usize|!s.is_empty()&&s.len()<=max&&!matches!(s,"."|"..")
+        &&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'));
+    part(owner,80)&&part(repo,100)
+}
+#[derive(Default,Debug)]
+pub struct BlackchpokSearchHints{pub endpoints:BTreeSet<String>,pub repositories:Vec<String>}
+pub fn blackchpok_github_search_hints(raw:&[u8])->Result<BlackchpokSearchHints,AuditError>{
+    use crate::native_migration::{decode_json,Json};
+    if raw.len()>1024*1024{return Err(AuditError::InvalidManifest);}
+    let data=decode_json(raw).map_err(|_|AuditError::InvalidManifest)?;
+    let rows=data.field("items").and_then(|v|v.rows()).ok_or(AuditError::InvalidManifest)?;
+    let mut out=BlackchpokSearchHints::default();
+    for row in rows.iter().take(10){
+        if !matches!(row.field("private"),Some(Json::Bool(false))){continue;}
+        let Some(name)=row.field("full_name").and_then(|v|v.text()).filter(|n|blackchpok_repository_name(n))else{continue;};
+        if !out.repositories.iter().any(|n|n==name){out.repositories.push(name.to_owned());}
+        for key in ["homepage","description"]{
+            if let Some(value)=row.field(key).and_then(|v|v.text()){
+                out.endpoints.extend(blackchpok_explicit_api_mentions(value));
+            }
+        }
+    }
+    Ok(out)
+}
+pub fn blackchpok_readme_hints(raw:&[u8])->Result<Vec<String>,AuditError>{
+    if raw.len()>131072{return Err(AuditError::InvalidManifest);}
+    let text=std::str::from_utf8(raw).map_err(|_|AuditError::InvalidManifest)?;
+    Ok(blackchpok_explicit_api_mentions(text).into_iter().collect())
+}
+// Invalid markup is ignored. A search result anchor is only a hint.
+fn blackchpok_html_attr<'a>(tag:&'a str,wanted:&str)->Option<&'a str>{
+    let mut rest=tag;
+    while !rest.is_empty(){
+        rest=rest.trim_start_matches(|c:char|c.is_ascii_whitespace());
+        if rest.is_empty(){break;}
+        let end=rest.find(|c:char|c.is_ascii_whitespace()||c=='=').unwrap_or(rest.len());
+        if end==0{return None;}
+        let name=&rest[..end];
+        rest=rest[end..].trim_start_matches(|c:char|c.is_ascii_whitespace());
+        if let Some(value)=rest.strip_prefix('='){
+            rest=value.trim_start_matches(|c:char|c.is_ascii_whitespace());
+            let quote=rest.chars().next()?;
+            if matches!(quote,'"'|'\''){
+                let body=&rest[1..];
+                let end=body.find(quote)?;
+                if name.eq_ignore_ascii_case(wanted){return Some(&body[..end]);}
+                rest=&body[end+1..];
+            }else{
+                let end=rest.find(|c:char|c.is_ascii_whitespace()).unwrap_or(rest.len());
+                if name.eq_ignore_ascii_case(wanted){return None;}
+                rest=&rest[end..];
+            }
+        }else if name.eq_ignore_ascii_case(wanted){return None;}
+    }
+    None
+}
+fn blackchpok_percent_decode(value:&str)->Option<String>{
+    if value.len()>6144{return None;}
+    let hex=|b:u8|match b{b'0'..=b'9'=>Some(b-b'0'),b'a'..=b'f'=>Some(b-b'a'+10),b'A'..=b'F'=>Some(b-b'A'+10),_=>None};
+    let bytes=value.as_bytes();let mut out=Vec::new();let mut i=0;
+    while i<bytes.len(){
+        if bytes[i]==b'%'{
+            out.push(hex(*bytes.get(i+1)?)?*16+hex(*bytes.get(i+2)?)?);i+=3;
+        }else{out.push(bytes[i]);i+=1;}
+    }
+    String::from_utf8(out).ok()
+}
+pub fn blackchpok_web_search_hints(raw:&[u8])->Result<Vec<String>,AuditError>{
+    if raw.len()>1024*1024{return Err(AuditError::InvalidManifest);}
+    let html=std::str::from_utf8(raw).map_err(|_|AuditError::InvalidManifest)?;
+    let mut hints=BTreeSet::new();let mut results=0usize;
+    for part in html.split('<'){
+        let Some(tag)=part.strip_prefix("a ").and_then(|s|s.split_once('>').map(|(a,_)|a))else{continue;};
+        if !blackchpok_html_attr(tag,"class").is_some_and(|v|v.split_ascii_whitespace().any(|c|c=="result__a")){continue;}
+        results+=1;if results>100{break;}
+        let Some(href)=blackchpok_html_attr(tag,"href")else{continue;};
+        let href=href.replace("&amp;","&");
+        let target=if let Some(query)=["/l/?","//duckduckgo.com/l/?","https://duckduckgo.com/l/?","https://html.duckduckgo.com/l/?"]
+            .iter().find_map(|prefix|href.strip_prefix(*prefix)){
+            let Some(encoded)=query.split('&').find_map(|part|part.strip_prefix("uddg="))else{continue;};
+            let Some(url)=blackchpok_percent_decode(encoded)else{continue;};url
+        }else{href};
+        // Never fetch a result URL or redirect. Keep only explicit API bases.
+        if let Ok(e)=Endpoint::parse(&target){
+            if !e.horde()&&e.url().ends_with("/v1"){hints.insert(e.url());}
+        }
+    }
+    if results==0{return Err(AuditError::InvalidManifest);}
+    Ok(hints.into_iter().collect())
+}
+
 pub const DIRECTORY_SOURCES:[(&str,&str);3]=[
     ("raw.githubusercontent.com","https://raw.githubusercontent.com/mnfst/awesome-free-llm-apis/main/README.md"),
     ("llms.free","https://llms.free/api/v1/providers?status=verified&noCard=true&openai=true"),
@@ -433,13 +542,7 @@ pub fn blackchpok_directory_candidates(host:&str,raw:&[u8])->Result<Vec<String>,
         // into /v1, follow a link, harvest a key or probe unknown hosts.
         if raw.len()>1024*1024{return Err(AuditError::InvalidManifest);}
         let text=std::str::from_utf8(raw).map_err(|_|AuditError::InvalidManifest)?;
-        let mut found=BTreeSet::new();
-        for token in text.split(|c:char|c.is_whitespace()||matches!(c,'`'|'"'|'\''|'<'|'>'|'('|')'|'['|']'|'|'|',')){
-            let url=token.trim_end_matches(['.',';','/']);
-            if url.starts_with("https://")&&url.ends_with("/v1")&&!url.contains(['?','#','@','{','}']){
-                if let Ok(e)=Endpoint::parse(url){if !e.horde(){found.insert(e.url());}}
-            }
-        }
+        let found=blackchpok_explicit_api_mentions(text);
         return Ok(found.into_iter().collect());
     }
     if !matches!(host,"llms.free"|"freeinference.dev"){return Err(AuditError::InvalidManifest);}
@@ -1078,6 +1181,30 @@ mod tests{
         let bad=Fixture{count:AtomicUsize::new(0),quota:true};
         let result=audit(&r,&bad,|_|{}).unwrap();
         assert_eq!(result[0].available,0);assert_eq!(result[0].fenced,Some(Failure::Quota));
+    }
+    #[test]
+    fn blackchpok_search_roles_find_explicit_hints_without_granting_inference(){
+        let raw=br#"{"items":[{"private":false,"full_name":"owner/project","homepage":"https://api.example.org/v1/models","description":"Use https://other.example.org/openai/v1/chat/completions."},{"private":false,"full_name":"owner/project","homepage":"https://api.example.org/v1"},{"private":true,"full_name":"private/project","homepage":"https://private.example.org/v1"},{"private":false,"full_name":"../project","homepage":"https://unsafe.example.org/v1"},{"private":false,"full_name":"owner/../project","homepage":"https://unsafe.example.org/v1"}]}"#;
+        let out=blackchpok_github_search_hints(raw).unwrap();
+        assert_eq!(out.repositories,vec!["owner/project"]);
+        assert_eq!(out.endpoints.into_iter().collect::<Vec<_>>(),vec!["https://api.example.org/v1","https://other.example.org/openai/v1"]);
+        assert!(blackchpok_github_search_hints(br#"{"message":"API rate limit exceeded"}"#).is_err());
+        let html=br#"<a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fapi.example.org%2Fv1%2Fmodels&amp;rut=abc" class="result__a other">API</a>
+<a class='result__a' href='https://other.example.org/api/v1/chat/completions'>API</a>
+<a class="result__a" href="https://user:secret@example.org/v1">credential</a>
+<a class="result__a" href="https://api.example.org/v1?key=secret">query</a>
+<a class="result__a" href="https://docs.example.org/">not an endpoint</a>
+<a class="result__a" href="/l/?uddg=%GG">invalid encoding</a>
+<a class="unrelated" href="https://not-a-result.example.org/v1">ignore</a>"#;
+        let hints=blackchpok_web_search_hints(html).unwrap();
+        assert_eq!(hints,vec!["https://api.example.org/v1","https://other.example.org/api/v1"]);
+        for hint in hints{
+            let endpoint=Endpoint::parse(&hint).unwrap();
+            assert!(free_rule(&endpoint).is_none());
+        }
+        assert!(blackchpok_web_search_hints(b"<html>challenge</html>").is_err());
+        assert_eq!(blackchpok_readme_hints(b"URL: https://api.example.org/v1/models. Never https://api.example.org/v1?key=secret").unwrap(),vec!["https://api.example.org/v1"]);
+        assert!(blackchpok_readme_hints(&vec![b'x';131073]).is_err());
     }
     #[test]
     fn directory_role_rehearsal_deduplicates_and_never_admits(){

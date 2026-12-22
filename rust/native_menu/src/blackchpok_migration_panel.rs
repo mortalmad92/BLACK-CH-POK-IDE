@@ -1886,7 +1886,7 @@ impl Panel{
                         if let Ok(e)=blackchpok_point_edit::native_migration::Endpoint::parse(url){if e.url()==url&&!e.horde(){hints.push(url.to_owned());}}
                     }else if line.starts_with("DIRECTORY_SCAN\t"){status.push(line.to_owned());}
                 }
-                if !output.status.success(){status.push("Directory scan incomplete; previous hints retained".into());}
+                if !output.status.success(){status.push("Web/directory scan incomplete; previous hints retained".into());}
                 match blackchpok_point_edit::blackchpok_discovery_state::blackchpok_merge_directory_hints(&private,&hints){
                     Ok(rows)=>Ok((rows.into_iter().collect(),status.join("\n"))),
                     Err(e)=>{status.push(format!("Hint storage unavailable: {e}"));Ok((hints,status.join("\n")))}
@@ -2536,8 +2536,8 @@ impl Panel{
                     }
                 }
                 ui.separator();
-                ui.add_enabled(self.config.approved,egui::Checkbox::new(&mut self.directory_auto,tr("Automatically refresh public directory hints","Автоматично оновлювати підказки публічних каталогів")));
-                if ui.add_enabled(self.config.approved&&self.directory_rx.is_none(),egui::Button::new(tr("Scan public directories","Пошук у публічних каталогах"))).clicked(){self.scan_directories(root,ctx,true);}
+                ui.add_enabled(self.config.approved,egui::Checkbox::new(&mut self.directory_auto,tr("Automatically search public web and directories","Автоматично шукати у відкритому вебі та каталогах")));
+                if ui.add_enabled(self.config.approved&&self.directory_rx.is_none(),egui::Button::new(tr("Search public web and directories","Пошук у відкритому вебі та каталогах"))).clicked(){self.scan_directories(root,ctx,true);}
                 if self.directory_rx.is_some(){ui.spinner();}
                 if !self.directory_status.is_empty(){ui.small(&self.directory_status);}
                 ui.small(tr("Saved hints are unreviewed, not live availability or permission. Scans continue while this panel is open, even with setup collapsed.","Збережені підказки не є дозволом або доказом доступності. Пошук триває, поки панель відкрита, навіть зі згорнутими налаштуваннями."));
