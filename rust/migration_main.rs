@@ -1477,7 +1477,7 @@ fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
     }
     let image=compiler.image().to_owned();
     fn contract<C:pipeline::Compiler>(checker:&mut C,dir:&Path,lane:&str,path:&str,blob:&str,code:&str,r:&Receipt)->std::io::Result<bool>{
-        use blackchpok_point_edit::{native_migration_contract as test,blackchpok_verification_compiler::sha256};
+        use blackchpok_point_edit::{native_migration_contract as test,blackchpok_verification_compiler::blackchpok_sha256 as sha256};
         if path!=test::PATH{return Ok(false);}
         if r.state!=State::Compiled||Receipt::decode(r.encode().as_bytes(),code,checker.image()).is_err(){
             return Err(std::io::Error::other("Invalid original compiler evidence"));

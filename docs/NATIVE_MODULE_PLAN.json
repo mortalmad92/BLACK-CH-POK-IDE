@@ -54,7 +54,7 @@
       "phase": "foundation",
       "depends_on": [],
       "native_reference_paths": [
-        "rust/native_migration_compiler.rs",
+        "rust/blackchpok_verification_compiler.rs",
         "rust/native_migration.rs",
         "rust/point_edit_ffi.rs"
       ],
@@ -625,7 +625,7 @@
         "M14"
       ],
       "native_reference_paths": [
-        "rust/native_migration_compiler.rs",
+        "rust/blackchpok_verification_compiler.rs",
         "rust/native_migration_contract.rs",
         "rust/native_migration_point.rs"
       ],

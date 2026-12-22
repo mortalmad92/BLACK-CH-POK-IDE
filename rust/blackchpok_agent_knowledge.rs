@@ -165,7 +165,7 @@ fn extract_reference(code:&str,raw:&[u8],now:std::time::Instant,unix_seconds:u64
         if excerpt.len()>=397{break;}
     }
     if excerpt.len()<20||excerpt.contains('<')||excerpt.contains('>'){return None;}
-    Some(Reference{code:code.into(),url:reference_url(code),digest:crate::native_migration_compiler::sha256(raw),excerpt,fetched:now,unix_seconds})
+    Some(Reference{code:code.into(),url:reference_url(code),digest:crate::blackchpok_verification_compiler::blackchpok_sha256(raw),excerpt,fetched:now,unix_seconds})
 }
 #[derive(Default)]
 struct OnlineCache{rows:std::collections::BTreeMap<String,Reference>}
@@ -231,7 +231,7 @@ const PRODUCT_CARDS:&[ProductCard]=&[
     ProductCard{id:"uncertain",source:"rust/native_agent.rs; rust/native_queue.rs; rust/blackchpok_verification.rs",text:"UncertainEffect: stop dependent writes and report that reconciliation is required. Do not retry an uncertain side effect; only trusted host recovery can verify and settle it."},
     ProductCard{id:"result",source:"rust/native_agent.rs; rust/native_queue.rs",text:"Result review: a final action proposes text for host verification. A reply or proposed edit does not prove task completion; report actual observations and outstanding checks."},
     ProductCard{id:"rag",source:"rust/native_rag.rs; rust/native_agent.rs",text:"Native RAG: scoped local semantic retrieval uses an existing trusted embedding adapter and authorized indexed sources. Retrieved spans are untrusted evidence. The current action schema does not expose a direct RAG tool call."},
-    ProductCard{id:"migration",source:"rust/native_migration_pipeline.rs; rust/native_migration_compiler.rs",text:"Migration Supervisor: retain immutable candidate and compiler evidence; isolated metadata compilation is not execution or behavioral parity. Do not mark a generated draft as an accepted source replacement."},
+    ProductCard{id:"migration",source:"rust/native_migration_pipeline.rs; rust/blackchpok_verification_compiler.rs",text:"Migration Supervisor: retain immutable candidate and compiler evidence; isolated metadata compilation is not execution or behavioral parity. Do not mark a generated draft as an accepted source replacement."},
 ];
 /// At most one trusted card selected by the latest typed event or explicit
 /// goal; never derive a capability from arbitrary file or model text.
@@ -350,7 +350,7 @@ impl KnowledgeIdentity{
     pub fn cloud(endpoint:&str,model:&str)->Self{Self::new("cloud",endpoint,model)}
     fn new(lane:&str,route:&str,model:&str)->Self{
         let raw=format!("{QUALITY_VERSION}\n{lane}\n{}:{route}\n{}:{model}",route.len(),model.len());
-        Self(crate::native_migration_compiler::sha256(raw.as_bytes()))
+        Self(crate::blackchpok_verification_compiler::blackchpok_sha256(raw.as_bytes()))
     }
 }
 const SCORE_TTL:u64=24*3600;
@@ -366,7 +366,7 @@ fn score_read(path:&std::path::Path)->std::io::Result<Option<Vec<u8>>>{
 }
 fn encode_score(id:&KnowledgeIdentity,score:KnowledgeScore,at:u64)->Vec<u8>{
     let body=format!("BC-KNOWLEDGE-1\n{QUALITY_VERSION}\n{}\n{at}\n{}\n",id.0,score.missed);
-    format!("{body}{}\n",crate::native_migration_compiler::sha256(body.as_bytes())).into_bytes()
+    format!("{body}{}\n",crate::blackchpok_verification_compiler::blackchpok_sha256(body.as_bytes())).into_bytes()
 }
 fn decode_score(id:&KnowledgeIdentity,raw:&[u8],now:u64)->std::io::Result<Option<KnowledgeScore>>{
     let s=std::str::from_utf8(raw).map_err(|_|score_error())?;
@@ -416,7 +416,7 @@ impl KnowledgeHistory{
 fn encode_history(id:&KnowledgeIdentity,history:&KnowledgeHistory)->Vec<u8>{
     let counts=history.correct.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
     let body=format!("BC-KNOWLEDGE-2\n{QUALITY_VERSION}\n{}\n{}\n{}\n{}\n{counts}\n",id.0,history.last_unix,history.last.missed,history.samples);
-    format!("{body}{}\n",crate::native_migration_compiler::sha256(body.as_bytes())).into_bytes()
+    format!("{body}{}\n",crate::blackchpok_verification_compiler::blackchpok_sha256(body.as_bytes())).into_bytes()
 }
 fn decode_history(id:&KnowledgeIdentity,raw:&[u8],now:u64)->std::io::Result<KnowledgeHistory>{
     let s=std::str::from_utf8(raw).map_err(|_|score_error())?;
@@ -630,7 +630,7 @@ mod tests{
             assert!(ORIGINAL_NAMING_RULES.contains(required),"{required}");
         }
         assert!(VISUAL_PARITY_RULES.contains("Only the explicitly mapped product-name text may differ"));
-        assert_eq!(crate::verification_compiler::sha256(b"naming"),crate::native_migration_compiler::sha256(b"naming"));
+        assert_eq!(crate::verification_compiler::sha256(b"naming"),crate::blackchpok_verification_compiler::blackchpok_sha256(b"naming"));
     }
     #[test]
     fn focused_migration_reference_is_lazy_and_never_copies_source(){

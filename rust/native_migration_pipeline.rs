@@ -99,7 +99,7 @@ fn interface_review(store:&Store,index:usize,compiler:&mut impl Compiler,draft:&
     diagnostics:&mut Option<crate::native_module_migration::InterfaceDiagnostics>)->Result<bool,CompilerError>{
     use crate::native_migration_drafts::{read,write_new};
     if !crate::native_migration_compiler::needs_dependency_trial(meta){return Ok(false);}
-    let Some(snapshot)=crate::native_module_migration::interface_snapshot(&store.sources()[index],draft)else{return Ok(false)};
+    let Some(snapshot)=crate::blackchpok_rust_migration_plan::blackchpok_interface_snapshot(&store.sources()[index],draft)else{return Ok(false)};
     let image=compiler.image().to_owned();
     Receipt::decode(meta.encode().as_bytes(),draft,&image)?;
     let path=store.interface_path(index,&image,&snapshot).map_err(|_|CompilerError::InvalidReceipt)?;
@@ -892,7 +892,7 @@ mod tests{
                 assert!(phases.contains(&Phase::DependencyReview));
             }
             if round==2{
-                let linked=crate::native_module_migration::interface_snapshot(&src[0],DRAFT).unwrap();
+                let linked=crate::blackchpok_rust_migration_plan::blackchpok_interface_snapshot(&src[0],DRAFT).unwrap();
                 let path=store.interface_path(0,&probe.0,&linked).unwrap();
                 std::fs::write(path,b"truncated").unwrap();
             }

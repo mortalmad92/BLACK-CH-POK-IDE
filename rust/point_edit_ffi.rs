@@ -46,7 +46,7 @@ pub mod native_gguf;
 pub mod native_runtime_profile;
 #[path = "native_migration_drafts.rs"]
 pub mod native_migration_drafts;
-#[path = "native_migration_compiler.rs"]
+#[path = "blackchpok_verification_compiler.rs"]
 pub mod native_migration_compiler;
 /// The isolated compiler/receipt adapter of BlackChpok Verification.
 pub use native_migration_compiler as verification_compiler;
@@ -59,7 +59,7 @@ pub mod native_migration_point;
 pub mod native_migration_contract;
 #[path = "native_migration_parts.rs"]
 pub mod native_migration_parts;
-#[path = "native_module_migration.rs"]
+#[path = "blackchpok_rust_migration_plan.rs"]
 pub mod native_module_migration;
 pub use native_module_migration as rust_migration_plan;
 pub use native_module_migration as blackchpok_rust_migration_plan;
@@ -567,6 +567,12 @@ mod original_name_compatibility_tests {
 
     #[test]
     fn verification_and_knowledge_aliases_preserve_type_and_version_identity() {
+        assert_eq!(blackchpok_verification_compiler::blackchpok_sha256(b"fixture"), native_migration_compiler::sha256(b"fixture"));
+        let receipt = native_migration_compiler::Receipt { sha256: blackchpok_verification_compiler::blackchpok_sha256(b"fixture"), image: format!("sha256:{}", "a".repeat(64)), state: native_migration_compiler::State::Failed, codes: vec!["E0432".into()], locations: vec![], suggestions: vec![] };
+        assert!(blackchpok_verification_compiler::blackchpok_needs_dependency_trial(&receipt));
+        assert_eq!(blackchpok_verification_compiler::blackchpok_needs_dependency_trial(&receipt), native_migration_compiler::needs_dependency_trial(&receipt));
+        assert_eq!(blackchpok_rust_migration_plan::blackchpok_model_route_hint("# unknown fixture", None), native_module_migration::model_route_hint("# unknown fixture", None));
+        assert!(blackchpok_rust_migration_plan::blackchpok_model_route_hint("# unknown fixture", None).is_empty());
         assert_eq!(blackchpok_agent_knowledge::blackchpok_score_quality("BABABBBBBB"), native_migration_knowledge::score_quality("BABABBBBBB"));
         assert_eq!(blackchpok_agent_knowledge::blackchpok_score_quality("invalid"), None);
         assert_eq!(blackchpok_agent_knowledge::blackchpok_cloud_advice(), native_migration_knowledge::cloud_advice());
