@@ -3,6 +3,9 @@
 #[path = "point_edit.rs"]
 mod point_edit;
 pub use point_edit::*;
+/// Original product-facing API for the existing exact-edit implementation.
+/// Root exports and the legacy C/Python ABI remain unchanged.
+pub mod exact_edit { pub use super::point_edit::*; }
 #[path = "png_filter.rs"]
 mod png_filter;
 #[path = "rgb_transform.rs"]
@@ -15,6 +18,8 @@ pub mod autonomous_policy;
 pub mod native_queue;
 #[path = "native_guardian.rs"]
 pub mod native_guardian;
+/// Original name for the existing workspace security and verification API.
+pub use native_guardian as verification;
 #[path = "native_agent.rs"]
 pub mod native_agent;
 #[path = "native_rag.rs"]
@@ -41,6 +46,8 @@ pub mod native_runtime_profile;
 pub mod native_migration_drafts;
 #[path = "native_migration_compiler.rs"]
 pub mod native_migration_compiler;
+/// The isolated compiler/receipt adapter of BlackChpok Verification.
+pub use native_migration_compiler as verification_compiler;
 #[path = "native_migration_pipeline.rs"]
 pub mod native_migration_pipeline;
 #[path = "native_migration_point.rs"]
@@ -51,8 +58,11 @@ pub mod native_migration_contract;
 pub mod native_migration_parts;
 #[path = "native_module_migration.rs"]
 pub mod native_module_migration;
+pub use native_module_migration as rust_migration_plan;
 #[path = "native_migration_knowledge.rs"]
 pub mod native_migration_knowledge;
+/// Reviewed migration and agent knowledge; existing versioned storage is unchanged.
+pub use native_migration_knowledge as agent_knowledge;
 #[path = "native_public_migration.rs"]
 pub mod native_public_migration;
 #[path = "native_durable.rs"]
@@ -524,5 +534,36 @@ mod abi_tests {
         };
         assert_eq!(result, -3);
         assert_eq!(out, [0]);
+    }
+}
+
+#[cfg(test)]
+mod original_name_compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn exact_edit_new_and_legacy_exports_share_implementation() {
+        let old = exact_changes(b"alpha beta", "beta", "gamma", false).unwrap();
+        let new = exact_edit::exact_changes(b"alpha beta", "beta", "gamma", false).unwrap();
+        assert_eq!(old, new);
+        assert_eq!(exact_edit::apply_changes(b"alpha beta", &old).unwrap(), b"alpha gamma");
+        assert_eq!(exact_edit::BOM, BOM);
+        assert_eq!(exact_edit::MAX_FILE, MAX_FILE);
+        assert!(exact_edit::exact_changes(b"alpha", "missing", "gamma", false).is_err());
+    }
+
+    #[test]
+    fn verification_and_knowledge_aliases_preserve_type_and_version_identity() {
+        let old: native_guardian::PermissionMode = verification::PermissionMode::ReadOnly;
+        assert_eq!(old, native_guardian::PermissionMode::ReadOnly);
+        let state: native_migration_compiler::State = verification_compiler::State::Compiled;
+        assert_eq!(state, native_migration_compiler::State::Compiled);
+        assert_eq!(verification_compiler::sha256(b"fixture"), native_migration_compiler::sha256(b"fixture"));
+        let score: native_migration_knowledge::KnowledgeScore = agent_knowledge::KnowledgeScore { passed: 10, total: 10, missed: 0 };
+        assert_eq!(score.passed, 10);
+        assert_eq!(agent_knowledge::VERSION, native_migration_knowledge::VERSION);
+        assert_eq!(agent_knowledge::QUALITY_VERSION, native_migration_knowledge::QUALITY_VERSION);
+        fn same_plan(value: rust_migration_plan::Plan) -> native_module_migration::Plan { value }
+        let _identity: fn(rust_migration_plan::Plan) -> native_module_migration::Plan = same_plan;
     }
 }

@@ -631,7 +631,7 @@ fn tokens_preserve_unicode_comments_escapes_and_lifetimes(){
 fn highlight_sized(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32,lang:&str)->Arc<egui::Galley>{
     highlight_style(ui,text,width,size,lang,Default::default())
 }
-fn highlight_style(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32,lang:&str,style:workspace::live_view::Style)->Arc<egui::Galley>{
+fn highlight_style(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32,lang:&str,style:workspace::workbench_live_views::Style)->Arc<egui::Galley>{
     let dark=ui.visuals().dark_mode;
     let key=(text.as_str(),lang,size.to_bits(),dark,ui.visuals().text_color(),style.accent(dark));
     // Cache token colors only. Wrapping, DPI and font atlas remain egui's responsibility.
@@ -2070,8 +2070,8 @@ fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lila
     let uk = s.uk;
     for index in indices {
         let Some(card)=s.chat.get(index) else {continue};
-        use workspace::live_view;
-        let style=live_view::style(ui.ctx(),if card.role==0{live_view::CODE}else{live_view::CHAT});
+        use workspace::workbench_live_views;
+        let style=workbench_live_views::style(ui.ctx(),if card.role==0{workbench_live_views::CODE}else{workbench_live_views::CHAT});
         let mint=if style.palette==0{mint}else{style.accent(ui.visuals().dark_mode)};
         let mine=card.role==1;
         let bg=if ui.visuals().dark_mode && s.theme!="black" {

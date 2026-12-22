@@ -188,3 +188,19 @@ These are full umbrella-qualified functional labels, not standalone exclusive ma
 ## Revision 4 — Rust-only gradual code naming (owner clarification 2026-12-22)
 
 Do not rename Python code, files, UI catalogs or symbols solely for branding. Preserve Python as migration oracle. Apply the canonical mapped original names directly to new Rust implementations and incrementally to existing Rust in dependency-closed changes as part of actual migration or relevant maintenance. The six working display labels in revision 3 remain provisional; use idiomatic Rust naming, not mandatory literal brand prefixes on every private symbol. Record the register ID, old Python/Rust identifiers, new Rust identifiers, preserved stable interface IDs, compatibility alias if needed, affected files, tests and acceptance evidence in the migration record for each slice. No duplicated mapping or global replacement. Technical terms, historical evidence and third-party attribution remain intact. New names require documented Internet screening and relevant trademark checks before approval; no global uniqueness claim. Chain identity, CHPOK ticker, storage and wire IDs remain protected by existing compatibility and separate approval gates. This is binding on every developer and AI; no rename of Python is authorized by this directive. See AGENTS.md and the master roadmap.
+
+## Revision 5 — first native compatibility naming slice (2026-12-22)
+
+Baseline STABLE 1b70ba8. Owner authorized the first large bounded Rust naming change. N-013 BlackChpok Exact Edit is a working designation for the existing Point Edit implementation, not a new engine or a registered mark. The sampled exact-phrase web searches for BlackChpok Exact Edit, BlackChpok Verification, BlackChpok Workbench Live and BlackChpok Agent Knowledge returned no results; no official legal clearance. Preserve revision 3/4 restrictions and root brand risk.
+
+| Register ID | Existing Rust name | New Rust access/presentation | Preserved compatibility |
+|---|---|---|---|
+| N-013 | point_edit; root exports | exact_edit; BlackChpok Exact Edit | old module identity, root functions, FFI/Python API, package names, error strings and tests |
+| N-004 | native_guardian | verification | original implementation/module and type identity |
+| N-004 | native_migration_compiler | verification_compiler | original module and approval/env/receipt/Docker contracts |
+| N-006 | native_migration_knowledge | agent_knowledge | original module, storage paths, version strings and model contracts |
+| N-012 | native_module_migration | rust_migration_plan | original module and plan contracts |
+| N-011 | live_view | workbench_live_views (existing appearance subsystem only) | original private module, descriptor IDs and persisted settings |
+| N-008 | Local models · GGUF | BlackChpok Models · GGUF | existing local model inspection and explicit egui window ID |
+
+Changes: Rust library exports and compatibility tests in point_edit_ffi.rs; native migration CLI and menu consumers (workspace, studio, main, migration_panel). Legacy source filenames, module definitions, Python files, protocol identifiers, CLI flags, machine log fields, keys, data and package names are unchanged. UI edits limited to designated labels; no independent implementation, capability, or additional trademark is claimed. CI/physical visual acceptance pending. No main promotion. Other registered components remain pending until matching real implementations and dependency boundaries are verified.

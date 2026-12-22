@@ -4,11 +4,13 @@
 #![forbid(unsafe_code)]
 
 use eframe::egui;
-use blackchpok_point_edit as point_edit;
+use blackchpok_point_edit::exact_edit;
 #[path="studio.rs"]
 mod studio;
 #[path="live_view.rs"]
 pub(crate) mod live_view;
+// One implementation; keep the original module path and descriptor IDs.
+pub(crate) use live_view as workbench_live_views;
 use egui::text::{CCursor, CCursorRange};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
@@ -295,7 +297,7 @@ impl Workspace {
         let path=folder.join(name);
         let mut stage=Staged::create(&parent,"copy")?;
         let file=stage.file.as_mut().unwrap();
-        if bom{file.write_all(point_edit::BOM)?;}
+        if bom{file.write_all(exact_edit::BOM)?;}
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         stage.close_file();
@@ -432,8 +434,8 @@ impl Tab {
 
     fn replace_exact(&mut self, all:bool)->Result<usize,&'static str>{
         let source=self.draft.as_bytes();
-        let edits=point_edit::exact_changes(source,&self.query,&self.replacement,all)?;
-        let result=point_edit::apply_changes(source,&edits)?;
+        let edits=exact_edit::exact_changes(source,&self.query,&self.replacement,all)?;
+        let result=exact_edit::apply_changes(source,&edits)?;
         if result.len()+usize::from(self.buffer.bom)*3>MAX_FILE {return Err("File limit");}
         let first=&edits[0];
         let start=self.draft[..first.start].chars().count();
@@ -476,7 +478,7 @@ impl Tab {
             ui.horizontal_top(|ui|{
                 ui.add_space(gutter);
                 let lang=self.buffer.path.extension().and_then(|v|v.to_str()).unwrap_or("");
-                let mut syntax=|ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32|super::highlight_style(ui,text,width,prefs.size as f32,lang,live_view::style(ui.ctx(),live_view::EDITOR));
+                let mut syntax=|ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32|super::highlight_style(ui,text,width,prefs.size as f32,lang,workbench_live_views::style(ui.ctx(),workbench_live_views::EDITOR));
                 let edit=egui::TextEdit::multiline(&mut self.draft)
                     .code_editor().id(id).char_limit(MAX_FILE).desired_width(f32::INFINITY)
                     .desired_rows(26).layouter(&mut syntax);
@@ -810,8 +812,8 @@ impl Workspace {
 
 enum Reply {
     Development(blackchpok_point_edit::native_chain::OwnerDevelopmentGrant,io::Result<studio::ResultMsg>),
-    Views(io::Result<live_view::Snapshot>),
-    Startup(io::Result<live_view::Snapshot>,io::Result<Listing>),
+    Views(io::Result<workbench_live_views::Snapshot>),
+    Startup(io::Result<workbench_live_views::Snapshot>,io::Result<Listing>),
     Models(io::Result<Listing>,HardwareSnapshot),
     Metadata(PathBuf,io::Result<ModelReport>),
     Export(Option<ExportView>),
@@ -1088,7 +1090,7 @@ impl ExportView {
 
 struct NativeApp {
     studio:studio::Studio,
-    views:live_view::Live,
+    views:workbench_live_views::Live,
     workspace: Workspace,
     migration: super::migration_panel::Panel,
     chain: super::chain_panel::Panel,
@@ -1187,7 +1189,7 @@ impl NativeApp {
             }
             app.open(PathBuf::from("smoke.txt"), ctx);
         }
-        else { app.start(ctx,|w|Ok(Reply::Startup(w.view_snapshot(Default::default(),live_view::Action::Recover),w.list(Path::new(""))))); }
+        else { app.start(ctx,|w|Ok(Reply::Startup(w.view_snapshot(Default::default(),workbench_live_views::Action::Recover),w.list(Path::new(""))))); }
         app
     }
 
@@ -1456,7 +1458,7 @@ impl NativeApp {
         let mut migration_load=false;
         let mut benchmark=None;
         let panel=&mut self.models;
-        egui::Window::new(tr("Local models · GGUF","Локальні моделі · GGUF"))
+        egui::Window::new(tr("BlackChpok Models · GGUF","BlackChpok Models · GGUF"))
             .id(egui::Id::new("local-models")).open(&mut open).default_width(560.).vscroll(true).show(ctx,|ui|{
             ui.horizontal(|ui|{
                 ui.strong("models/");
@@ -1775,7 +1777,7 @@ impl NativeApp {
                     if ui.button(tr("Local chain status…","Стан локального блокчейну…")).clicked(){self.chain.open=true;ui.close();}
                 });
                 ui.menu_button(tr("Model","Модель"),|ui|{
-                    if ui.add_enabled(!busy,egui::Button::new(tr("Local models · GGUF","Локальні моделі · GGUF"))).clicked(){
+                    if ui.add_enabled(!busy,egui::Button::new(tr("BlackChpok Models · GGUF","BlackChpok Models · GGUF"))).clicked(){
                         self.refresh_models(ctx);
                         ui.close();
                     }
@@ -2462,7 +2464,7 @@ impl NativeApp {
                 });
                 if !tab.query.is_empty() {
                     ui.horizontal_wrapped(|ui|{
-                        ui.label("Point Edit");
+                        ui.label("BlackChpok Exact Edit");
                         ui.add(egui::TextEdit::singleline(&mut tab.replacement).char_limit(4096).desired_width(175.).hint_text(tr("Replacement","Заміна")));
                         for (all,label) in [(false,tr("Replace unique","Замінити єдиний збіг")),(true,tr("Replace all","Замінити всі"))]{
                             if ui.add_enabled(!locked,egui::Button::new(label)).clicked(){
@@ -2475,7 +2477,7 @@ impl NativeApp {
                                         state.set_undoer(undo);
                                         state.store(ctx,id);
                                         self.show_diff=true;
-                                        self.status=format!("Point Edit · {} {count}",tr("Replacements:","Замін:"));
+                                        self.status=format!("BlackChpok Exact Edit · {} {count}",tr("Replacements:","Замін:"));
                                     }
                                     Err(_)=>self.status=tr("Refused. Check exact match, ambiguity and size limits.","Відхилено. Перевірте збіги, неоднозначність і розмір.").into()
                                 }

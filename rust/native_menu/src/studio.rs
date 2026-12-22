@@ -2,8 +2,8 @@
 use super::*;
 use blackchpok_point_edit::native_chain::{owner_development_grant, OwnerDevelopmentGrant};
 use blackchpok_point_edit::{
-    native_migration_compiler::{Compiler, Error as CheckError, Receipt},
-    native_module_migration::Plan,
+    verification_compiler::{Compiler, Error as CheckError, Receipt},
+    rust_migration_plan::Plan,
 };
 use std::sync::{atomic::AtomicBool, Arc};
 
@@ -532,7 +532,7 @@ impl NativeApp {
             }
             if let Some(proposed)=&tool.proposal{
                 let (line,removed,added)=changed_range(&tab.draft,proposed);
-                ui.label(format!("Point Edit · {line}   −{}  +{}",removed.len(),added.len()));
+                ui.label(format!("BlackChpok Exact Edit · {line}   −{}  +{}",removed.len(),added.len()));
                 egui::ScrollArea::both().id_salt("proposal").max_height(200.).show(ui,|ui|{
                     for (prefix,color,rows) in [("−",egui::Color32::from_rgb(232,94,104),removed),("+",egui::Color32::from_rgb(64,190,133),added)]{
                         for row in rows{ui.colored_label(color,egui::RichText::new(format!("{prefix} {}",row.trim_end_matches(['\r','\n']))).monospace());}
@@ -544,15 +544,15 @@ impl NativeApp {
                 });
             }
             let candidate=tool.proposal.as_ref().unwrap_or(&tab.draft);
-            if ui.add_enabled(!busy&&tool.request.is_none(),egui::Button::new(tr("Guardian · isolated metadata check","Guardian · ізольована перевірка метаданих"))).clicked(){
+            if ui.add_enabled(!busy&&tool.request.is_none(),egui::Button::new(tr("BlackChpok Verification · isolated metadata check","BlackChpok Verification · ізольована перевірка метаданих"))).clicked(){
                 command=Some(Command::Check(candidate.clone()));
             }
             if let Some(cancel)=&tool.cancel{if ui.button(tr("Cancel check","Скасувати перевірку")).clicked(){cancel.store(true,Ordering::Release);}}
             if let Some(receipt)=&tool.receipt{
                 match receipt{
-                    Ok(r) if r.sha256==blackchpok_point_edit::native_migration_compiler::sha256(candidate.as_bytes())=>{ui.monospace(format!("Guardian · {:?}  {}",r.state,r.codes.join(" ")));},
+                    Ok(r) if r.sha256==blackchpok_point_edit::verification_compiler::sha256(candidate.as_bytes())=>{ui.monospace(format!("BlackChpok Verification · {:?}  {}",r.state,r.codes.join(" ")));},
                     Ok(_)=>{ui.weak(tr("Source changed · recheck","Код змінився · потрібна перевірка"));},
-                    Err(e)=>{ui.label(format!("Guardian · {e:?}"));},
+                    Err(e)=>{ui.label(format!("BlackChpok Verification · {e:?}"));},
                 }
             }
         });
@@ -588,7 +588,7 @@ impl NativeApp {
             }
             Some(Command::Ask(old)) => {
                 let tab = tool.tab.as_ref().unwrap();
-                if point_edit::exact_changes(tab.draft.as_bytes(), &old, "", false).is_err() {
+                if exact_edit::exact_changes(tab.draft.as_bytes(), &old, "", false).is_err() {
                     tool.failed = true;
                     return;
                 }
