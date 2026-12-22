@@ -1170,6 +1170,31 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         if store.status(index).ok()==Some(blackchpok_point_edit::native_migration_drafts::Status::VerifiedDraft){
             println!("PIPELINE\tDraftRecovered\t{}/{}\t{}",index+1,sources.len(),s.path);
         }
+        if planning_stop(){break;}
+        // Project existing chunk evidence before the scheduler reaches this file.
+        // No source read for ordinary files with no saved chunk plan.
+        match store.chunk_started(index){
+            Ok(false)=>(),
+            Ok(true)=>{
+                let replay=(||->std::io::Result<(usize,usize)>{
+                    let raw=git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?;
+                    let text=String::from_utf8(raw).map_err(std::io::Error::other)?;
+                    if !blackchpok_point_edit::blackchpok_migration_parts::blackchpok_source_matches(s,&text){
+                        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"Pinned source identity mismatch"));
+                    }
+                    store.replay_saved_chunks(index,&text,&planning_stop,|ordinal,total,saved|{
+                        let state=if saved{"saved"}else{"held"};
+                        println!("UI_FILE_CHUNK\t{}\t{ordinal}\t{total}\t{state}",s.path);
+                    })
+                })();
+                match replay{
+                    Ok((saved,held)) if saved>0||held>0=>println!("MIGRATION_CHUNKS_RESTORED\tsaved={saved}\theld={held}\taccepted=0"),
+                    Ok(_)=>(),
+                    Err(_)=>println!("MIGRATION_CHUNK_RESTORE_HELD\taccepted=0"),
+                }
+            },
+            Err(_)=>println!("MIGRATION_CHUNK_RESTORE_HELD\taccepted=0"),
+        }
     }
     #[cfg(windows)]
     let _awake=paced.then(Awake::start);

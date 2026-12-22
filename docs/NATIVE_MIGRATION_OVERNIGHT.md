@@ -676,3 +676,7 @@ Base 6918647ca99b3537f694f20a6b49b4cea9f56206. Owner log shows 26 cloud errors, 
 ### Restore cloud file dots on restart
 
 Base 16aaf3e32c4176208a8116382c08b308fbd5ae32. Reuse exact current source/blob and existing durable cloud whole/point receipt verifiers. Factor the whole verifier from compiler input, observe verified points before alternative deduplication, replay saved proposals during public-watch startup without API requests. Pending intents remain fenced, invalid evidence is held and other revisions are ignored. No reply/save counters or acceptance credit are incremented by replay. Added synthetic restart/tampering/stop/source-identity regression; CI and physical UI pending. Existing repair and quota policies unchanged. STABLE only.
+
+### Restore local chunk visualization on startup
+
+Base e58926771760c3adf23de2187de13b25364e5310. Reuse the same exact chunk-plan verifier as cross-revision draft recovery and existing durable chunk result validation. On startup project saved local parent chunk slots, even for completed originals, from pinned source bytes before generation reaches them. Missing slots stay unknown/waiting, invalid evidence held, no mutation or new inference. Stop checked before and during replay. Added synthetic restart/unchanged bytes/wrong source/tampered record fixture; no acceptance credit or live performance claim. Nested recovery subparts and cross-revision repair continuity remain open. CI pending. STABLE only.

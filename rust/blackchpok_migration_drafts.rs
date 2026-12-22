@@ -202,9 +202,7 @@ impl Store{
                 }
                 if !prior.retryable_intent(j)?||!prior.chunk_started(j)?{return Ok((None,None));}
                 let text=source(s)?;
-                let parts=crate::native_migration_parts::local_parts(&text).ok_or_else(invalid)?;
-                let proof=prior.chunk_plan_record(j,&text,parts.len())?;
-                if read(&prior.chunk_marker(j)?,65536)?.as_deref()!=Some(proof.as_bytes()){return Err(invalid());}
+                let parts=prior.verified_chunk_ranges(j,&text)?;
                 let mut saved=Vec::new();
                 for (ordinal,range) in parts.into_iter().enumerate(){
                     if let Some(c)=prior.load_chunk(j,ordinal,&text[range.clone()])?{saved.push((ordinal,range,c));}
@@ -683,6 +681,34 @@ impl Store{
         Ok(format!("BC-CHUNK-PLAN-1\n{}{}\t{}\n",self.identity(index)?,
             crate::native_migration_compiler::sha256(source.as_bytes()),count))
     }
+    fn verified_chunk_ranges(&self,index:usize,source:&str)->io::Result<Vec<std::ops::Range<usize>>>{
+        let parts=crate::native_migration_parts::local_parts(source).ok_or_else(invalid)?;
+        let proof=self.chunk_plan_record(index,source,parts.len())?;
+        if read(&self.chunk_marker(index)?,65536)?.as_deref()!=Some(proof.as_bytes()){return Err(invalid());}
+        Ok(parts)
+    }
+    /// Read-only projection of already saved parent chunks, including when
+    /// the original draft has since completed. No new intent or inference.
+    /// Caller supplies exact pinned source bytes; validate the persisted plan.
+    pub fn replay_saved_chunks(&self,index:usize,source:&str,stop:&impl Fn()->bool,
+        mut emit:impl FnMut(usize,usize,bool))->io::Result<(usize,usize)>{
+        if stop()||!self.chunk_started(index)?{return Ok((0,0));}
+        let parts=self.verified_chunk_ranges(index,source)?;
+        let total=parts.len();
+        let mut counts=(0,0);
+        for (ordinal,range) in parts.into_iter().enumerate(){
+            if stop(){break;}
+            match self.load_chunk(index,ordinal,&source[range]){
+                Ok(Some(_))=>{counts.0+=1;emit(ordinal+1,total,true);},
+                Ok(None)=>(),
+                Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>{
+                    counts.1+=1;emit(ordinal+1,total,false);
+                },
+                Err(e)=>return Err(e),
+            }
+        }
+        Ok(counts)
+    }
     fn chunk_path(&self,index:usize,ordinal:usize)->io::Result<PathBuf>{
         Ok(self.paths(index)?.0.with_extension(format!("chunk-{ordinal}.part")))
     }
@@ -843,6 +869,34 @@ mod tests{
         fs::write(s.round_path(&image).unwrap(),b"damaged").unwrap();
         assert!(s.resume_round(&image,1).is_err());
         assert!(s.advance_round(&image,9).is_err());
+    }
+    #[test]
+    fn startup_chunk_projection_reuses_only_verified_records_without_writes(){
+        let p=Temp::new();let rev="c".repeat(40);let src=sources();
+        let source="x = 1\n".repeat(900);
+        let parts=crate::native_migration_parts::local_parts(&source).unwrap();
+        assert!(parts.len()>=2);
+        let completion=Completion{text:"fn f() {}".into(),prompt_tokens:3,generated_tokens:5,output_budget:100};
+        let s=Store::open(&p.0,&rev,&src).unwrap();
+        s.begin(0).unwrap();s.ensure_chunk_plan(0,&source).unwrap();
+        s.save_chunk(0,0,&source[parts[0].clone()],&completion).unwrap();
+        s.finish(0,&completion).unwrap();
+        let saved_path=s.chunk_path(0,0).unwrap();
+        let bytes=fs::read(&saved_path).unwrap();drop(s);
+        let s=Store::open(&p.0,&rev,&src).unwrap();
+        let mut events=vec![];
+        assert_eq!(s.replay_saved_chunks(0,&source,&||false,|i,n,ok|events.push((i,n,ok))).unwrap(),(1,0));
+        assert_eq!(events,vec![(1,parts.len(),true)]);
+        assert_eq!(fs::read(&saved_path).unwrap(),bytes);
+        assert_eq!(s.status(0).unwrap(),Status::VerifiedDraft);
+        assert_eq!(s.replay_saved_chunks(1,&source,&||false,|_,_,_|panic!("no plan")).unwrap(),(0,0));
+        assert_eq!(s.replay_saved_chunks(0,&source,&||true,|_,_,_|panic!("stopped")).unwrap(),(0,0));
+        assert!(s.replay_saved_chunks(0,&source.replace("1","2"),&||false,|_,_,_|panic!("wrong source")).is_err());
+        fs::write(&saved_path,b"damaged").unwrap();
+        events.clear();
+        assert_eq!(s.replay_saved_chunks(0,&source,&||false,|i,n,ok|events.push((i,n,ok))).unwrap(),(0,1));
+        assert_eq!(events,vec![(1,parts.len(),false)]);
+        assert_eq!(fs::read(&saved_path).unwrap(),b"damaged");
     }
     #[test]
     fn revision_update_reuses_exact_original_and_chunks_without_acceptance(){
