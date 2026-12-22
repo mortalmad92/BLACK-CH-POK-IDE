@@ -1290,10 +1290,18 @@ fn file_map_rows<'a>(s:&'a Snapshot,cloud:Option<&Snapshot>)->Vec<(&'a String,&'
     rows
 }
 const HEAT_ROWS:usize=7;
-const HEAT_CELL:f32=10.;
-const HEAT_GAP:f32=3.;
+const HEAT_CELL:f32=6.;
+const HEAT_GAP:f32=2.;
 const HEAT_HEIGHT:f32=HEAT_ROWS as f32*(HEAT_CELL+HEAT_GAP)-HEAT_GAP;
-const HEAT_CARD_HEIGHT:f32=144.;
+const HEAT_CARD_HEIGHT:f32=92.;
+const HEAT_CARD_MIN_WIDTH:f32=245.;
+const HEAT_CARD_MAX_WIDTH:f32=312.;
+const HEAT_CARD_GAP:f32=5.;
+fn heat_card_layout(width:f32)->(usize,f32){
+    let columns=(((width+HEAT_CARD_GAP)/(HEAT_CARD_MIN_WIDTH+HEAT_CARD_GAP)).floor() as usize).clamp(1,4);
+    let card_width=((width-HEAT_CARD_GAP*(columns-1) as f32)/columns as f32).clamp(1.,HEAT_CARD_MAX_WIDTH);
+    (columns,card_width)
+}
 fn heat_columns(width:f32)->usize{
     (((width+HEAT_GAP)/(HEAT_CELL+HEAT_GAP)).floor() as usize).clamp(1,36)
 }
@@ -1341,16 +1349,19 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
         }
         // Render only visible cards. Each has a stable height and inventory
         // identity; no hundreds of individual label widgets per frame.
-        egui::ScrollArea::vertical().id_salt("live-file-map").max_height(290.)
-            .show_rows(ui,HEAT_CARD_HEIGHT,rows.len(),|ui,visible|{
+        let (cards_per_row,card_width)=heat_card_layout((ui.available_width()-16.).max(1.));
+        egui::ScrollArea::vertical().id_salt("live-file-map").max_height(220.)
+            .show_rows(ui,HEAT_CARD_HEIGHT,rows.len().div_ceil(cards_per_row),|ui,visible|{
             for row in visible{
-                let (path,file)=rows[row];
+                ui.horizontal(|ui|{
+                    ui.spacing_mut().item_spacing.x=HEAT_CARD_GAP;
+                    for (path,file) in rows.iter().skip(row*cards_per_row).take(cards_per_row).copied(){
                 ui.push_id(file.index,|ui|{
-                    let (rect,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),HEAT_CARD_HEIGHT),egui::Sense::hover());
+                    let (rect,_)=ui.allocate_exact_size(egui::vec2(card_width.min(ui.available_width().max(1.)),HEAT_CARD_HEIGHT),egui::Sense::hover());
                     // Overlay widgets must not grow the virtual row's layout.
                     let mut card=ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     let ui=&mut card;
-                    let inner=rect.shrink(5.);
+                    let inner=rect.shrink(3.);
                     ui.painter().rect_filled(rect,3.,egui::Color32::from_rgb(14,17,23));
                     let title_color=egui::Color32::from_rgb(229,233,240);
                     let name=path.rsplit('/').next().unwrap_or(path.as_str());
@@ -1359,10 +1370,10 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     let pct=if percent>0{format!("{percent}%")}else if file.chunks.values().any(|s|*s==FileDot::Saved){
                         tr("Under 1%","Менше 1%").to_owned()
                     }else{tr("Started","Розпочато").to_owned()};
-                    let title_rect=egui::Rect::from_min_max(inner.min,egui::pos2((inner.right()-78.).max(inner.left()),inner.top()+19.));
+                    let title_rect=egui::Rect::from_min_max(inner.min,egui::pos2((inner.right()-78.).max(inner.left()),inner.top()+15.));
                     ui.put(title_rect,egui::Label::new(egui::RichText::new(format!("{name} → {target}.rs")).small().color(title_color)).truncate())
                         .on_hover_text(format!("{path}\n{}",tr("Target name is illustrative; canonical module mapping may differ.","Назва цілі умовна; канонічний модуль може відрізнятися.")));
-                    ui.put(egui::Rect::from_min_max(egui::pos2(title_rect.right(),inner.top()),egui::pos2(inner.right(),inner.top()+19.)),
+                    ui.put(egui::Rect::from_min_max(egui::pos2(title_rect.right(),inner.top()),egui::pos2(inner.right(),inner.top()+15.)),
                         egui::Label::new(egui::RichText::new(pct).small().strong().color(title_color)).truncate());
                     let mut tasks=Vec::with_capacity(file.chunk_total+8);
                     for (i,stage) in file.stages.iter().enumerate(){
@@ -1384,7 +1395,7 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     }
                     let cols=heat_columns(inner.width());
                     let capacity=HEAT_ROWS*cols;
-                    let origin=egui::pos2(inner.left(),inner.top()+23.);
+                    let origin=egui::pos2(inner.left(),inner.top()+16.);
                     let grid=egui::Rect::from_min_size(origin,egui::vec2(cols as f32*(HEAT_CELL+HEAT_GAP)-HEAT_GAP,HEAT_HEIGHT));
                     let hovered=ui.ctx().pointer_hover_pos().filter(|pos|grid.contains(*pos));
                     let mut hint=None;
@@ -1394,7 +1405,7 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                         let dot=heat_group(states);
                         let pos=origin+egui::vec2((i/HEAT_ROWS) as f32*(HEAT_CELL+HEAT_GAP),(i%HEAT_ROWS) as f32*(HEAT_CELL+HEAT_GAP));
                         let cell=egui::Rect::from_min_size(pos,egui::vec2(HEAT_CELL,HEAT_CELL));
-                        ui.painter().rect_filled(cell,2.,heat_color(dot));
+                        ui.painter().rect_filled(cell,1.,heat_color(dot));
                         if hovered.is_some_and(|p|cell.contains(p)){
                             hint=Some(match states{
                                 []=>tr("Unused cell","Порожня клітинка").to_owned(),
@@ -1406,7 +1417,7 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     if let Some(hint)=hint{ui.interact(grid,ui.id().with("heat"),egui::Sense::hover()).on_hover_text(hint);}
                     let saved=file.chunks.values().filter(|s|**s==FileDot::Saved).count();
                     let status=format!("L {saved}/{} · C {} · {}/4",file.chunk_total,points.map_or(0,|v|v.len()),file.stages.iter().filter(|s|**s==FileDot::Passed).count());
-                    let bottom=origin.y+HEAT_HEIGHT+3.;
+                    let bottom=origin.y+HEAT_HEIGHT+1.;
                     let button_width=if file.export.is_some(){95.}else{0.};
                     ui.put(egui::Rect::from_min_max(egui::pos2(inner.left(),bottom),egui::pos2((inner.right()-button_width).max(inner.left()),inner.bottom())),
                         egui::Label::new(egui::RichText::new(status).small().color(title_color)).truncate());
@@ -1417,6 +1428,8 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                             let preview=file_preview(root,private,file).map_err(|_|tr("Verified file unavailable or changed","Перевірений файл недоступний або змінений").to_owned());
                             ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("migration-file-preview"),(path.clone(),preview)));
                         }
+                    }
+                });
                     }
                 });
             }
@@ -1702,6 +1715,7 @@ impl Panel{
         }
         let _=writeln!(report,"github_public_progress_enabled={} status={:?}",self.github_progress.enabled(),self.github_progress.status());
         let _=writeln!(report,"ui_workspace_draw samples={} last_us={:?} max_us={} over_33ms={} scope=CPU-side_workspace_update_not_GPU_present",self.draw_timing.samples,self.draw_timing.last_us,self.draw_timing.max_us,self.draw_timing.slow);
+        let _=writeln!(report,"ui_presentation renderer=Glow acceleration_request={} steady_repaint_trial={} vsync_requested=true",super::ui_presentation_mode(),std::env::var("BLACKCHPOK_UI_STEADY_FRAMES").as_deref()==Ok("1"));
         report.push_str("Privacy: raw logs, prompts, source code, arbitrary identifiers, full paths and credentials excluded. Unknown values are None; hashes correlate rows only.\n");
         report
     }
@@ -3155,6 +3169,11 @@ mod tests{
         assert_eq!(ranges,(0..4096).collect::<Vec<_>>());
         assert!(heat_range(4,4,70).is_empty());
         assert_eq!(HEAT_ROWS,7);
+        assert_eq!(HEAT_HEIGHT,54.);
+        assert_eq!(heat_card_layout(300.),(1,300.));
+        assert_eq!(heat_card_layout(650.),(2,312.));
+        assert_eq!(heat_card_layout(950.),(3,312.));
+        assert_eq!(heat_card_layout(1300.),(4,312.));
     }
     #[test]
     fn file_map_tracks_exact_slots_and_never_promotes_drafts_or_cloud_to_acceptance(){

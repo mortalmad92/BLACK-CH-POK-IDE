@@ -1771,7 +1771,9 @@ fn steady_frame_delay(windows:bool,enabled:bool,focused:bool,minimized:bool)->Op
     (windows&&enabled&&focused&&!minimized).then_some(Duration::from_millis(33))
 }
 fn pace_native_frame(ctx:&egui::Context){
-    let enabled=std::env::var("BLACKCHPOK_UI_STEADY_FRAMES").as_deref()!=Ok("0");
+    // The owner's physical test showed that periodic presentation did
+    // not cure flashing. Keep it only as an explicit A/B trial.
+    let enabled=std::env::var("BLACKCHPOK_UI_STEADY_FRAMES").as_deref()==Ok("1");
     let (focused,minimized)=ctx.input(|i|(i.viewport().focused.unwrap_or(true),i.viewport().minimized.unwrap_or(false)));
     if let Some(delay)=steady_frame_delay(cfg!(windows),enabled,focused,minimized){ctx.request_repaint_after(delay);}
 }
@@ -1784,8 +1786,17 @@ fn steady_presentation_is_bounded_to_focused_visible_windows(){
     assert_eq!(steady_frame_delay(true,false,true,false),None);
     assert_eq!(steady_frame_delay(false,true,true,false),None);
 }
+fn native_acceleration(software_trial:bool)->eframe::HardwareAcceleration{
+    if software_trial{eframe::HardwareAcceleration::Off}else{eframe::HardwareAcceleration::Preferred}
+}
+pub(crate) fn ui_presentation_mode()->&'static str{
+    if std::env::var("BLACKCHPOK_UI_SOFTWARE").as_deref()==Ok("1"){"software_requested"}
+    else{"hardware_preferred"}
+}
 fn stable_native_options()->eframe::NativeOptions{
-    eframe::NativeOptions{renderer:eframe::Renderer::Glow,vsync:true,multisampling:0,..Default::default()}
+    eframe::NativeOptions{renderer:eframe::Renderer::Glow,vsync:true,multisampling:0,
+        hardware_acceleration:native_acceleration(ui_presentation_mode()=="software_requested"),
+        ..Default::default()}
 }
 #[cfg(test)]
 #[test]
@@ -1796,6 +1807,8 @@ fn native_presentation_is_opaque_and_synchronized_for_all_themes(){
     let options=stable_native_options();
     assert!(options.vsync);
     assert_eq!(options.multisampling,0);
+    assert_eq!(native_acceleration(false),eframe::HardwareAcceleration::Preferred);
+    assert_eq!(native_acceleration(true),eframe::HardwareAcceleration::Off);
 }
 fn atom_icon() -> egui::IconData {
     const N: usize = 128;
