@@ -13,8 +13,18 @@ mod png_filter;
 mod rgb_transform;
 #[path = "vector_rank.rs"]
 pub mod vector_rank;
-#[path = "autonomous_policy.rs"]
+#[path = "blackchpok_autonomous_policy.rs"]
 pub mod autonomous_policy;
+/// Prefixed access to the byte-pinned SR-09 implementation; preserve the legacy module identity.
+pub mod blackchpok_autonomous_policy {
+    pub use super::autonomous_policy::*;
+    pub use super::autonomous_policy::decide as blackchpok_decide;
+    pub use super::autonomous_policy::decision as blackchpok_decision;
+    pub use super::autonomous_policy::migration_order as blackchpok_migration_order;
+    pub use super::autonomous_policy::order_indices as blackchpok_order_indices;
+    pub use super::autonomous_policy::dependency_order as blackchpok_dependency_order;
+    pub use super::autonomous_policy::next_ready as blackchpok_next_ready;
+}
 #[path = "blackchpok_queue.rs"]
 pub mod native_queue;
 pub use native_queue as blackchpok_queue;
@@ -53,8 +63,9 @@ pub mod native_gguf;
 #[path = "blackchpok_runtime_profile.rs"]
 pub mod native_runtime_profile;
 pub use native_runtime_profile as blackchpok_runtime_profile;
-#[path = "native_migration_drafts.rs"]
+#[path = "blackchpok_migration_drafts.rs"]
 pub mod native_migration_drafts;
+pub use native_migration_drafts as blackchpok_migration_drafts;
 #[path = "blackchpok_verification_compiler.rs"]
 pub mod native_migration_compiler;
 /// The isolated compiler/receipt adapter of BlackChpok Verification.
@@ -78,8 +89,9 @@ pub mod native_migration_knowledge;
 /// Reviewed migration and agent knowledge; existing versioned storage is unchanged.
 pub use native_migration_knowledge as agent_knowledge;
 pub use native_migration_knowledge as blackchpok_agent_knowledge;
-#[path = "native_public_migration.rs"]
+#[path = "blackchpok_public_migration.rs"]
 pub mod native_public_migration;
+pub use native_public_migration as blackchpok_public_migration;
 #[path = "blackchpok_durable.rs"]
 pub(crate) mod native_durable;
 pub(crate) use native_durable as blackchpok_durable;
@@ -87,8 +99,19 @@ pub(crate) use native_durable as blackchpok_durable;
 #[allow(unused_parens)]
 #[path = "generated_local.rs"]
 mod generated_local;
-#[path = "context_policy.rs"]
+#[path = "blackchpok_context_policy.rs"]
 pub mod context_policy;
+/// Prefixed access to the byte-pinned SR-09 implementation; preserve the legacy module identity.
+pub mod blackchpok_context_policy {
+    pub use super::context_policy::*;
+    pub use super::context_policy::select_retention as blackchpok_select_retention;
+    pub use super::context_policy::retention as blackchpok_retention;
+    pub use super::context_policy::working_window as blackchpok_working_window;
+    pub use super::context_policy::plan as blackchpok_plan;
+    pub use super::context_policy::optional_knowledge_fits as blackchpok_optional_knowledge_fits;
+    pub use super::context_policy::bounded_output_tokens as blackchpok_bounded_output_tokens;
+    pub use super::context_policy::estimate_kv as blackchpok_estimate_kv;
+}
 #[path = "native_chain.rs"]
 pub mod native_chain;
 
@@ -578,6 +601,15 @@ mod original_name_compatibility_tests {
 
     #[test]
     fn verification_and_knowledge_aliases_preserve_type_and_version_identity() {
+        // Verify the exact reviewed SR-09 source pins after the physical move.
+        let ctx = include_str!("blackchpok_context_policy.rs").replace("\r\n", "\n");
+        let auto = include_str!("blackchpok_autonomous_policy.rs").replace("\r\n", "\n");
+        assert_eq!(blackchpok_verification_compiler::blackchpok_sha256(ctx.as_bytes()), "5712d324e64c978e9ae9093b412bb251c0fd3306a6f8e3056571401ef80fdc07");
+        assert_eq!(blackchpok_verification_compiler::blackchpok_sha256(auto.as_bytes()), "2bd034419d90255450f809fa06d7cd77ed0f66bad3b025501778f01c0d96fcdf");
+        assert_eq!(blackchpok_context_policy::blackchpok_retention(0, 0, 0, 0), context_policy::retention(0, 0, 0, 0));
+        assert_eq!(blackchpok_autonomous_policy::blackchpok_decision(&[0; 6]), autonomous_policy::decision(&[0; 6]));
+        assert_eq!(blackchpok_public_migration::blackchpok_git_blob(b"fixture"), native_public_migration::git_blob(b"fixture"));
+        let _: fn(&std::path::Path, &str, &[native_migration::Source], &str)->std::io::Result<usize> = blackchpok_migration_drafts::blackchpok_verify_handoff;
         assert_eq!(blackchpok_queue::blackchpok_checksum(b"fixture"), native_queue::checksum(b"fixture"));
         let _: fn(blackchpok_queue::NativeQueue) -> native_queue::NativeQueue = |value| value;
         let _: fn(blackchpok_rag::Index) -> native_rag::Index = |value| value;

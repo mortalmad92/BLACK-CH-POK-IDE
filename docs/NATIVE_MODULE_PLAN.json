@@ -90,7 +90,7 @@
       "native_reference_paths": [
         "rust/blackchpok_durable.rs",
         "rust/blackchpok_queue.rs",
-        "rust/native_migration_drafts.rs"
+        "rust/blackchpok_migration_drafts.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/durable_io.py",
@@ -178,7 +178,7 @@
       ],
       "native_reference_paths": [
         "rust/blackchpok_verification.rs",
-        "rust/autonomous_policy.rs"
+        "rust/blackchpok_autonomous_policy.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/permissions.py",
@@ -263,7 +263,7 @@
       "native_reference_paths": [
         "rust/blackchpok_queue.rs",
         "rust/blackchpok_agent.rs",
-        "rust/autonomous_policy.rs"
+        "rust/blackchpok_autonomous_policy.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/queue_engine.py",
@@ -444,9 +444,9 @@
         "M10"
       ],
       "native_reference_paths": [
-        "rust/context_policy.rs",
+        "rust/blackchpok_context_policy.rs",
         "rust/blackchpok_local_model.rs",
-        "rust/autonomous_policy.rs"
+        "rust/blackchpok_autonomous_policy.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/context_budget.py",
@@ -675,7 +675,7 @@
       "native_reference_paths": [
         "rust/blackchpok_discovery.rs",
         "rust/blackchpok_discovery_state.rs",
-        "rust/native_public_migration.rs"
+        "rust/blackchpok_public_migration.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/cloud_agents.py",
@@ -722,7 +722,7 @@
       ],
       "native_reference_paths": [
         "rust/blackchpok_agent.rs",
-        "rust/autonomous_policy.rs"
+        "rust/blackchpok_autonomous_policy.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/agent_runtime.py",
@@ -775,7 +775,7 @@
         "rust/native_migration_parts.rs",
         "rust/native_migration_contract.rs",
         "rust/blackchpok_migration_pipeline.rs",
-        "rust/native_migration_drafts.rs",
+        "rust/blackchpok_migration_drafts.rs",
         "rust/migration_main.rs"
       ],
       "python_reference_paths": [
@@ -1610,7 +1610,7 @@
       "end_line": 46,
       "module": "M11",
       "capability": "context.select",
-      "target_path": "rust/context_policy.rs",
+      "target_path": "rust/blackchpok_context_policy.rs",
       "target_symbol": "select_retention",
       "action": "reuse_review",
       "notes": "Normalized typed inputs; Python malformed values, enum and ABI adapters still need review."
@@ -1623,7 +1623,7 @@
       "end_line": 270,
       "module": "M11",
       "capability": "context.budget",
-      "target_path": "rust/context_policy.rs",
+      "target_path": "rust/blackchpok_context_policy.rs",
       "target_symbol": "working_window",
       "action": "reuse_review",
       "notes": "Typed sizing only; compare defaults, coercion and extreme inputs."
@@ -1636,7 +1636,7 @@
       "end_line": 476,
       "module": "M11",
       "capability": "context.budget",
-      "target_path": "rust/context_policy.rs",
+      "target_path": "rust/blackchpok_context_policy.rs",
       "target_symbol": "plan",
       "action": "reuse_review",
       "notes": "Compare legacy budget properties and defaults; no full-file claim."
@@ -1649,7 +1649,7 @@
       "end_line": 538,
       "module": "M11",
       "capability": "context.budget",
-      "target_path": "rust/context_policy.rs",
+      "target_path": "rust/blackchpok_context_policy.rs",
       "target_symbol": "bounded_output_tokens",
       "action": "reuse_review",
       "notes": "Typed count contract; Python negative/invalid inputs need adapter review."
@@ -1688,7 +1688,7 @@
       "end_line": 889,
       "module": "M17",
       "capability": "agent.step",
-      "target_path": "rust/autonomous_policy.rs",
+      "target_path": "rust/blackchpok_autonomous_policy.rs",
       "target_symbol": "decision",
       "action": "reuse_review",
       "notes": "Match valid six-byte flags and decision names; retain typed invalid-input checks and separate side effects in callers."
@@ -1714,7 +1714,7 @@
       "end_line": 1267,
       "module": "M07",
       "capability": "task.claim",
-      "target_path": "rust/autonomous_policy.rs",
+      "target_path": "rust/blackchpok_autonomous_policy.rs",
       "target_symbol": "next_ready",
       "action": "extend_review",
       "notes": "Shared pure user-first selection. Python permits an empty chat filter; Rust intentionally requires a scope. Keep recovery fencing and durable reservation separate; never dispatch from a planning hint."

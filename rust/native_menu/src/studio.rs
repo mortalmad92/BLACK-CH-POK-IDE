@@ -770,7 +770,7 @@ mod tests {
     #[test]
     fn detached_edit_rechecks_preimage_and_revision() {
         let (_tmp, tree) = fixture();
-        let path = Path::new("rust/context_policy.rs");
+        let path = Path::new("rust/blackchpok_context_policy.rs");
         let source = tree.ws.root.join(path);
         fs::write(&source, "fn a() -> u8 { 1 }\n").unwrap();
         let tab = Tab::new(tree.open(path).unwrap());
@@ -797,7 +797,7 @@ mod tests {
     #[test]
     fn revocation_after_staging_preserves_source() {
         let (_tmp, tree) = fixture();
-        let path = Path::new("rust/context_policy.rs");
+        let path = Path::new("rust/blackchpok_context_policy.rs");
         let source = tree.ws.root.join(path);
         fs::write(&source, "fn answer(){1}").unwrap();
         let buf = tree.open(path).unwrap();
@@ -817,7 +817,7 @@ mod tests {
     #[test]
     fn only_complete_single_rust_replacements_reach_preview() {
         let (_tmp, tree) = fixture();
-        let path = Path::new("rust/context_policy.rs");
+        let path = Path::new("rust/blackchpok_context_policy.rs");
         fs::write(tree.ws.root.join(path), "fn answer(){1}").unwrap();
         let tab = Tab::new(tree.open(path).unwrap());
         let preview = |s| Studio::model_proposal(&tab, "{1}", s);
@@ -836,7 +836,7 @@ mod tests {
     #[test]
     fn ambiguous_edit_stays_inert() {
         let (_tmp, tree) = fixture();
-        let path = Path::new("rust/context_policy.rs");
+        let path = Path::new("rust/blackchpok_context_policy.rs");
         fs::write(tree.ws.root.join(path), "let a=1; let b=1;").unwrap();
         let tab = Tab::new(tree.open(path).unwrap());
         assert!(Studio::proposal_for(&tab, "=1", "=2").is_err());

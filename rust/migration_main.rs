@@ -670,7 +670,7 @@ fn verify_migration_handoff(args:&[std::ffi::OsString])->Result<(),String>{
     let commit_ref=format!("{revision}^{{commit}}");
     if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
     let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
-    let count=blackchpok_point_edit::native_migration_drafts::verify_handoff(Path::new(&args[3]),revision,&sources,args[4].to_str().ok_or("Invalid image")?)
+    let count=blackchpok_point_edit::blackchpok_migration_drafts::blackchpok_verify_handoff(Path::new(&args[3]),revision,&sources,args[4].to_str().ok_or("Invalid image")?)
         .map_err(|e|format!("Handoff verification refused: {e}"))?;
     println!("MIGRATION_HANDOFF_VERIFIED\tmetadata_compiled={count}\taccepted=0; integrity only, independent compiler and parity acceptance required");
     Ok(())

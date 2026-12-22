@@ -374,7 +374,7 @@ impl Plan{
     /// partial/ambiguous lexical results are never promoted to reviewed work.
     /// SHA-1 is Git identity, not security or semantic acceptance evidence.
     pub fn review_source(&self,source:&Source,text:&str)->Option<SourceReview>{
-        if text.len()>1024*1024||text.contains('\0')||crate::native_public_migration::git_blob(text.as_bytes())!=source.blob{return None;}
+        if text.len()>1024*1024||text.contains('\0')||crate::blackchpok_public_migration::blackchpok_git_blob(text.as_bytes())!=source.blob{return None;}
         let outline=crate::native_migration_parts::planning_outline(text);
         let routes=self.route(source);
         let map=self.mapped_source(source);
@@ -450,8 +450,8 @@ pub(crate) fn blackchpok_interface_snapshot(consumer:&Source,draft:&str)->Option
         let route=plan.route(&dependency);
         if route.functions.iter().filter(|f|f.source_symbol=="TaskQueue.next_pending"
             &&f.target_symbol=="next_ready"&&f.capability=="task.claim"&&f.module=="M07"
-            &&f.action=="extend_review"&&f.target_path=="rust/autonomous_policy.rs").count()!=1{return None;}
-        let target=include_str!("autonomous_policy.rs").replace("\r\n","\n");
+            &&f.action=="extend_review"&&f.target_path=="rust/blackchpok_autonomous_policy.rs").count()!=1{return None;}
+        let target=include_str!("blackchpok_autonomous_policy.rs").replace("\r\n","\n");
         if sha256(target.as_bytes())!="2bd034419d90255450f809fa06d7cd77ed0f66bad3b025501778f01c0d96fcdf"{return None;}
         let snapshot=format!("// SR09 {} {} {}\npub mod autonomous_policy {{\n{target}\n}}\npub mod task_executor {{\n{draft}\n}}\n",consumer.blob,dependency.blob,sha256(draft.as_bytes()));
         return (snapshot.len()<=65536).then_some(snapshot);
@@ -476,11 +476,11 @@ pub(crate) fn blackchpok_interface_snapshot(consumer:&Source,draft:&str)->Option
         if plan.owner(capability)!=Some("M11")||route.functions.len()!=symbols.len()
             ||!symbols.iter().all(|&(from,to)|route.functions.iter().any(|f|
                 f.source_symbol==from&&f.target_symbol==to&&f.capability==capability&&f.module=="M11"
-                &&f.action=="reuse_review"&&f.target_path=="rust/context_policy.rs")){return None;}
+                &&f.action=="reuse_review"&&f.target_path=="rust/blackchpok_context_policy.rs")){return None;}
         if !pins.is_empty(){pins.push(' ');}
         pins.push_str(blob);
     }
-    let target=include_str!("context_policy.rs").replace("\r\n","\n");
+    let target=include_str!("blackchpok_context_policy.rs").replace("\r\n","\n");
     if sha256(target.as_bytes())!="5712d324e64c978e9ae9093b412bb251c0fd3306a6f8e3056571401ef80fdc07"{return None;}
     // Only the reviewed budget API and its parameter/result types are re-exported.
     let alias=if budget{"pub mod context_budget { pub use crate::context_policy::{BudgetRequest,Budget,BudgetError,WindowMode,bounded_output_tokens,working_window,plan}; }\n"}else{""};
@@ -530,7 +530,7 @@ pub(crate) fn blackchpok_interface_diagnostics(consumer:&Source,draft:&str,
 pub(crate) fn blackchpok_model_route_hint(source:&str,path:Option<&str>)->String{
     if source.len()>1024*1024{return String::new();}
     let Ok(plan)=Plan::shared()else{return String::new();};
-    let blob=crate::native_public_migration::git_blob(source.as_bytes());
+    let blob=crate::blackchpok_public_migration::blackchpok_git_blob(source.as_bytes());
     let row=if let Some(path)=path{plan.source_map.get(path).filter(|r|r.source_blob==blob)}
         else{let mut matches=plan.source_map.values().filter(|r|r.source_blob==blob);
             let first=matches.next();if matches.next().is_some(){None}else{first}};
@@ -679,7 +679,7 @@ mod tests{
         let texts=["from . import b\n","from .c import f\n","def f(): return 1\n","import pkg.e\n","import pkg.d\n","import pkg.a\n","import pkg.a\nvalue = (\n"];
         let sources=texts.iter().enumerate().map(|(i,text)|Source{
             path:format!("pkg/{}.py",(b'a'+i as u8) as char),
-            blob:crate::native_public_migration::git_blob(text.as_bytes())
+            blob:crate::blackchpok_public_migration::blackchpok_git_blob(text.as_bytes())
         }).collect::<Vec<_>>();
         let mut schedule=SourceSchedule::inventory(&sources);
         let counts=schedule.prefer_imports(&sources,|s|{
@@ -698,7 +698,7 @@ mod tests{
     fn review_distinguishes_exact_routes_unknown_symbols_and_source_integrity(){
         let p=Plan::shared().unwrap();
         let text=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
-        let source=Source{path:"blackchpok_ide/context_policy.py".into(),blob:crate::native_public_migration::git_blob(text.as_bytes())};
+        let source=Source{path:"blackchpok_ide/context_policy.py".into(),blob:crate::blackchpok_public_migration::blackchpok_git_blob(text.as_bytes())};
         let review=p.review_source(&source,&text).unwrap();
         assert!(review.lexical_finished);
         assert_eq!(review.unconfirmed_routes,0);
@@ -708,7 +708,7 @@ mod tests{
         let unknown=Source{path:"unknown.py".into(),..source.clone()};
         assert!(p.review_source(&unknown,&text).unwrap().declarations.iter().all(|d|d.state==ReviewState::StaleOrUnknownMap));
         let dup="def a(): pass\ndef a(): pass\n";
-        let s=Source{path:"unknown.py".into(),blob:crate::native_public_migration::git_blob(dup.as_bytes())};
+        let s=Source{path:"unknown.py".into(),blob:crate::blackchpok_public_migration::blackchpok_git_blob(dup.as_bytes())};
         let review=p.review_source(&s,dup).unwrap();
         assert!(review.declarations.iter().all(|d|d.state==ReviewState::AmbiguousSymbol));
         let mut counts=ReviewCounts::default();counts.observe(Some(&review));counts.observe(None);
@@ -751,11 +751,11 @@ mod tests{
     fn full_inventory_map_requires_exact_blob(){
         let p=Plan::parse(PLAN).unwrap();assert_eq!(p.mapped_count(),367);
         let source=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
-        let s=Source{path:"blackchpok_ide/context_policy.py".into(),blob:crate::native_public_migration::git_blob(source.as_bytes())};
+        let s=Source{path:"blackchpok_ide/context_policy.py".into(),blob:crate::blackchpok_public_migration::blackchpok_git_blob(source.as_bytes())};
         assert_eq!(p.mapped_source(&s).unwrap().primary_module,"M11");
         let hint=model_route_hint(&source,None);
         assert!(hint.contains("M11.context_policy"));
-        assert!(hint.contains("retention lines 18-46 -> rust/context_policy.rs::select_retention"));
+        assert!(hint.contains("retention lines 18-46 -> rust/blackchpok_context_policy.rs::select_retention"));
         assert!(hint.contains("not proven parity"));
         assert_eq!(hint,model_route_hint(&source,Some("blackchpok_ide/context_policy.py")));
         assert!(model_route_hint(&source,Some("wrong.py")).is_empty());
@@ -767,7 +767,7 @@ mod tests{
     fn shared_queue_and_scheduler_references_are_scoped_and_not_acceptance(){
         let p=Plan::parse(PLAN).unwrap();
         let source=include_str!("../blackchpok_ide/queue_engine.py").replace("\r\n","\n");
-        let s=Source{path:"blackchpok_ide/queue_engine.py".into(),blob:crate::native_public_migration::git_blob(source.as_bytes())};
+        let s=Source{path:"blackchpok_ide/queue_engine.py".into(),blob:crate::blackchpok_public_migration::blackchpok_git_blob(source.as_bytes())};
         let route=p.route(&s);
         assert_eq!(route.functions.len(),2);
         assert_eq!(route.functions[0].source_symbol,"TaskQueue.add");
@@ -778,7 +778,7 @@ mod tests{
         assert!(hint.contains("never dispatch from a planning hint"));
         let source=include_str!("../blackchpok_ide/autonomous.py").replace("\r\n","\n");
         let hint=model_route_hint(&source,Some("blackchpok_ide/autonomous.py"));
-        assert!(hint.contains("autonomous_decision lines 876-889 -> rust/autonomous_policy.rs::decision"));
+        assert!(hint.contains("autonomous_decision lines 876-889 -> rust/blackchpok_autonomous_policy.rs::decision"));
         assert!(hint.contains("six-byte flags"));
     }
     #[test]
