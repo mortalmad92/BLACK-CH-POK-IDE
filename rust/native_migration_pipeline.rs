@@ -8,12 +8,12 @@ use crate::{native_migration::Source,native_migration_drafts::{Store,Status},
 use std::io;
 use crate::{native_module_migration::SourceSchedule,native_migration_point::{RepairStrategy,GenerationStrategy}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Phase { Generating, Chunking, ChunkSaved, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated, DependencyReview, InterfaceReview, InterfaceFailed, MachineRepairDrafted, GenerateDirect, GenerateContractFirst, GenerateStructureFirst, GenerateCompact }
+pub enum Phase { Generating, Chunking, ChunkSaved, AwaitingDraft, Drafted, DraftRecovered, Compiling, Repairing, RepairDrafted, MetadataReady, Held, CompilerIncomplete, EvidenceHeld, Failed, DuplicateRepair, RepairFocused, RepairTraceContract, RepairFreshBase, RepairTypeFlow, RepairMinimalAlternative, ModelInvalidResponse, ModelContextFull, ModelTruncated, DependencyReview, InterfaceReview, InterfaceFailed, MachineRepairDrafted, GenerateDirect, GenerateContractFirst, GenerateStructureFirst, GenerateCompact }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub index:usize,pub total:usize,pub path:String,pub phase:Phase }
 #[derive(Default,Clone,Debug,PartialEq,Eq)]
 pub struct Report { pub total:usize,pub visited:usize,pub drafted:usize,pub metadata_ready:usize,
-    pub repaired:usize,pub held:usize,pub failed:usize,pub stopped:bool }
+    pub repaired:usize,pub held:usize,pub pending:usize,pub failed:usize,pub stopped:bool }
 impl Report{
     pub fn complete(&self)->bool{!self.stopped&&self.visited==self.total&&self.metadata_ready==self.total}
 }
@@ -156,6 +156,35 @@ fn append_module_context(context:&mut String,outline:&crate::native_migration_pa
         let _=write!(context,"\n{header};");
     }
 }
+/// Capacity recovery stays inside the immutable parent chunk plan.
+/// Smaller trials are inert until the complete parent is saved.
+fn translate_part_adaptive(model:&impl Model,part:&str,strategy:GenerationStrategy,context:&str,
+    required:&str,stop:&impl Fn()->bool,emit:&mut impl FnMut(Phase),depth:u8)->Result<Completion,ModelError>{
+    if stop(){return Err(ModelError::Cancelled);}
+    match model.translate_part(part,strategy,context){
+        Ok(c)=>return Ok(c),
+        Err(e @ (ModelError::ContextFull|ModelError::Truncated))=>{
+            emit(model_phase(e));
+            if depth==0||part.len()<=512{return Err(e);}
+        },
+        Err(e)=>return Err(e),
+    }
+    let limit=(part.len()/2).max(256);
+    let ranges=crate::native_migration_parts::bounded_parts(part,limit).ok_or(ModelError::ContextFull)?;
+    let mut result=Completion{text:String::new(),prompt_tokens:0,generated_tokens:0,output_budget:0};
+    let total=ranges.len();
+    for (i,range) in ranges.into_iter().enumerate(){
+        let context=format!("Recovery subdivision {}/{} of the original part. Return only Rust for these exact Python bytes; preserve ownership and behavior, no duplicate scaffolding. {required}",i+1,total);
+        let c=translate_part_adaptive(model,&part[range],GenerationStrategy::Compact,&context,required,stop,emit,depth-1)?;
+        if result.text.len().saturating_add(c.text.len()).saturating_add(1)>65536{return Err(ModelError::Truncated);}
+        if !result.text.is_empty(){result.text.push('\n');}
+        result.text.push_str(&c.text);
+        result.prompt_tokens=result.prompt_tokens.checked_add(c.prompt_tokens).ok_or(ModelError::InvalidResponse)?;
+        result.generated_tokens=result.generated_tokens.checked_add(c.generated_tokens).ok_or(ModelError::InvalidResponse)?;
+        result.output_budget=result.output_budget.checked_add(c.output_budget).ok_or(ModelError::InvalidResponse)?;
+    }
+    Ok(result)
+}
 fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strategy:GenerationStrategy,stop:&impl Fn()->bool,
     emit:&mut impl FnMut(Phase))->Result<Option<Completion>,Error>{
     emit(match strategy{
@@ -197,7 +226,8 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
                 if !project.is_empty(){context.push_str("\nParent reviewed integration reference: ");context.push_str(project);}
                 let interface=crate::native_migration_contract::part_hint(parent_hint,part);
                 if !interface.is_empty(){context.push_str("\nRequired Rust interface: ");context.push_str(interface);}
-                let c=match model.translate_part(part,strategy,&context){
+                let required=format!("{project}\n{interface}");
+                let c=match translate_part_adaptive(model,part,strategy,&context,&required,stop,emit,2){
                     Ok(c)=>c,
                     Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
                     Err(e)=>{emit(model_phase(e));return Ok(None);},
@@ -414,7 +444,12 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
         if recover&&status==Status::ReviewRequired&&evidence!(store.recover_original(i)){
             status=Status::VerifiedDraft;event(Phase::DraftRecovered);
         }
-        if !generate&&status!=Status::VerifiedDraft{report.held+=1;event(Phase::Held);continue;}
+        if !generate&&status!=Status::VerifiedDraft{
+            if status==Status::Pending||(status==Status::ReviewRequired&&evidence!(store.retryable_intent(i))){
+                report.pending+=1;event(Phase::AwaitingDraft);
+            }else{report.held+=1;event(Phase::Held);}
+            continue;
+        }
         let resume=recover&&status==Status::ReviewRequired&&evidence!(store.retryable_intent(i));
         match status{
             Status::ReviewRequired if !resume=>{report.held+=1;event(Phase::Held);continue;},
@@ -1164,6 +1199,43 @@ mod tests{
         let mut context=String::new();
         append_module_context(&mut context,&outline,3..5,&long);
         assert!(context.len()<=2048&&!context.contains("Item999"));
+    }
+    #[test]
+    fn oversized_part_recovers_using_exact_smaller_bytes_and_compact_strategy(){
+        struct Split(std::cell::RefCell<Vec<String>>);
+        impl Model for Split{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("whole generation")}
+            fn translate_part(&self,s:&str,strategy:GenerationStrategy,context:&str)->Result<Completion,ModelError>{
+                if s.len()>600{return Err(ModelError::Truncated);}
+                assert_eq!(strategy,GenerationStrategy::Compact);
+                assert!(context.contains("required-interface"));
+                self.0.borrow_mut().push(s.to_owned());
+                Ok(completion("fn f() {}"))
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("repair")}
+        }
+        let source="    # українська\n".repeat(60);
+        let model=Split(std::cell::RefCell::new(Vec::new()));
+        let mut events=vec![];
+        let result=translate_part_adaptive(&model,&source,GenerationStrategy::Direct,"large-context","required-interface",&||false,&mut |p|events.push(p),2).unwrap();
+        assert_eq!(model.0.borrow().concat(),source);
+        assert!(events.contains(&Phase::ModelTruncated));
+        assert!(!result.text.is_empty());
+        assert!(matches!(translate_part_adaptive(&model,&source,GenerationStrategy::Direct,"","",&||true,&mut |_|{},2),Err(ModelError::Cancelled)));
+    }
+    #[test]
+    fn ready_sweep_counts_ungenerated_files_as_pending_not_held(){
+        let tmp=Temp::new();let src=sources();
+        let store=Store::open(&tmp.0,&"c".repeat(40),&src).unwrap();
+        let model=Fixture{calls:Cell::new(0),fail:false};let mut compiler=checker();
+        for resume in [false,true]{
+            if resume{store.begin(0).unwrap();}
+            let mut events=vec![];
+            let result=run_ready_round_ordered(&store,&SourceSchedule::inventory(&src),&model,&mut compiler,1,read,||false,|e|events.push(e.phase)).unwrap();
+            assert_eq!((result.pending,result.held,result.metadata_ready),(1,0,0));
+            assert_eq!(events,vec![Phase::AwaitingDraft]);
+        }
+        assert_eq!((model.calls.get(),compiler.calls),(0,0));
     }
     #[test]
     fn truncated_mixed_module_resumes_without_repeating_first_chunk(){

@@ -749,8 +749,10 @@ impl Client{
             (!web.is_empty()).then(||format!("{user}{web}"))
         }else{None};
         let line=crate::native_migration_point::line_repair(source,draft,diagnostic);
-        retry_point_edit(draft,receipt,stop,line.as_ref(),|corrective|{
+        let mut line_attempted=false;
+        let result=retry_point_edit(draft,receipt,stop,line.as_ref(),|corrective|{
             if let (Some(reason),Some(line))=(corrective,line.as_ref()){
+                line_attempted=true;
                 // Python's bounded diagnostic-line replacement protocol:
                 // the controller chooses the exact span, never the model.
                 // Do not apply the incompatible exact-edit JSON grammar.
@@ -780,7 +782,23 @@ impl Client{
                 Some(POINT_EDIT_GRAMMAR)
             }else{None};
             self.generate_tokens_mode(&ids,requested,stop,grammar)
-        })
+        });
+        match result{
+            Err(Error::ContextFull|Error::Truncated) if !line_attempted&&line.is_some()=>{
+                checked(stop)?;
+                let line=line.as_ref().ok_or(Error::ContextFull)?;
+                println!("MIGRATION_REPAIR_PROTOCOL\tattempt=capacity_recovery\tmode=diagnostic_line");
+                let ids=self.prepare(&system,line.prompt(),stop)?;
+                let mut candidate=self.generate_tokens_mode(&ids,requested,stop,None)?;
+                checked(stop)?;
+                candidate.text=line.apply(draft,receipt,&candidate.text).map_err(|reason|{
+                    println!("MIGRATION_REPAIR_VALIDATION\tattempt=capacity_recovery\treason={reason:?}");
+                    if reason==crate::native_migration_point::Rejection::Evidence{Error::InvalidConfig}else{Error::InvalidResponse}
+                })?;
+                Ok(candidate)
+            },
+            other=>other,
+        }
     }
 }
 /// Prefer the complete original context whenever it leaves the requested

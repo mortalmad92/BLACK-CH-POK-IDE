@@ -1,7 +1,7 @@
 # Windows x64 owner-operated native Rust migration bootstrap.
 # No Python, llama-server, implicit HTTP fallback, new Guardian approval or model download.
 [CmdletBinding()]
-param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[switch]$LocalOnly,[int]$PrepareForIde=0,[switch]$BuildAdapterOnly,[switch]$SelfTest,[switch]$Diagnostic,[switch]$InterfaceTrial)
+param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[switch]$LocalOnly,[int]$PrepareForIde=0,[switch]$BuildAdapterOnly,[switch]$SelfTest,[switch]$Diagnostic,[switch]$InterfaceTrial,[string]$ResumeRevision)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 Set-StrictMode -Version Latest
@@ -449,6 +449,18 @@ try{
     $env:BLACKCHPOK_MIGRATION_PROFILE=$profile
     $env:BLACKCHPOK_MIGRATION_REVISION=(& git -C $repo rev-parse HEAD).Trim()
     Check-NativeExit 'Pin project revision'
+    if($ResumeRevision){
+        if($Diagnostic -or $InterfaceTrial -or $ResumeRevision -cnotmatch '^[0-9a-f]{40}$'){throw 'Invalid resume revision'}
+        & git -C $repo merge-base --is-ancestor $ResumeRevision $env:BLACKCHPOK_MIGRATION_REVISION
+        Check-NativeExit 'Resume revision ancestry'
+        & git -C $repo diff --quiet $ResumeRevision $env:BLACKCHPOK_MIGRATION_REVISION -- '*.py'
+        Check-NativeExit 'Resume Python source identity'
+        $existing=Join-Path $profile ('native-drafts-'+$ResumeRevision)
+        if(!(Test-Path -LiteralPath $existing -PathType Container)){throw 'Resume draft namespace missing'}
+        $null=Guard-Directory $existing
+        $env:BLACKCHPOK_MIGRATION_REVISION=$ResumeRevision
+        Write-Host "RESUME_PINNED_SOURCE $ResumeRevision"
+    }
     if(!$env:BLACKCHPOK_MIGRATION_REFRESH_SECONDS){$env:BLACKCHPOK_MIGRATION_REFRESH_SECONDS='60'}
     if(!$env:BLACKCHPOK_NATIVE_GPU_LAYERS){if($backend -eq 'cuda'){$env:BLACKCHPOK_NATIVE_GPU_LAYERS='auto'}else{$env:BLACKCHPOK_NATIVE_GPU_LAYERS='0'}}
     if($backend -eq 'cuda'){$env:BLACKCHPOK_NATIVE_REQUIRE_GPU='1'}else{$env:BLACKCHPOK_NATIVE_REQUIRE_GPU='0'}

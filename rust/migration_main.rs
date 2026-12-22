@@ -1300,7 +1300,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                     Err(e) if pipeline::cancelled(&e)&&operator_stop()=>return Ok(stopped_report()),
                     Err(e)=>return Err(format!("Pipeline stopped: {e:?}; evidence retained")),
                 };
-                println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",report.metadata_ready,report.held,report.failed);
+                println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\tpending={}\taccepted=0",report.metadata_ready,report.held,report.failed,report.pending);
                 if !report.stopped&&!stop(){
                     let contract=screen_local_candidates(&store,compiler,&stop,Some((&local,next)),&read)?;
                     *snapshot_contract.lock().unwrap_or_else(|e|e.into_inner())=Some(contract);

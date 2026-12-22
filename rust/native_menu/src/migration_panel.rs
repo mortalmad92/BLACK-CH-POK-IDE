@@ -237,7 +237,7 @@ fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_
 fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end_matches(')').parse::<f64>().ok()?;(n.is_finite()&&n>=0.).then_some(n)}
 
 #[derive(Default)]
-struct Snapshot{online_requested:bool,recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
+struct Snapshot{online_requested:bool,recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,pending_drafts:Option<usize>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,interface_failures:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn fresh_cloud_reply(&self,endpoint:&str,row:&ModelRow,running:bool,now:Instant)->bool{
@@ -411,7 +411,7 @@ impl Snapshot{
                 if let (Some(phase),Some(pos),Some(path))=(parts.next(),parts.next(),parts.next()){
                     if let Some((index,total))=pos.split_once('/').and_then(|(a,b)|Some((a.parse::<usize>().ok()?,b.parse::<usize>().ok()?))){
                         if index>0&&index<=total&&!path.is_empty(){
-                            self.active_file=Some((phase.to_owned(),index,total,path.to_owned()));
+                            if phase!="AwaitingDraft"{self.active_file=Some((phase.to_owned(),index,total,path.to_owned()));}
                             if self.inventory==Some(total){
                                 if phase=="InterfaceFailed"{self.interface_failures=self.interface_failures.saturating_add(1);}
                                 if phase=="InterfaceReview"{self.interface_reviews=self.interface_reviews.saturating_add(1);}
@@ -429,7 +429,7 @@ impl Snapshot{
                 }
             }
             if text.starts_with("PIPELINE_ROUND\t")&&text.ends_with("\taccepted=0"){
-                if let (Some(h),Some(f))=(field(&text,"held=").and_then(|n|n.parse().ok()),field(&text,"failed=").and_then(|n|n.parse().ok())){self.round_counts=Some((h,f));}
+                if let (Some(h),Some(f))=(field(&text,"held=").and_then(|n|n.parse().ok()),field(&text,"failed=").and_then(|n|n.parse().ok())){self.round_counts=Some((h,f));self.pending_drafts=field(&text,"pending=").and_then(|n|n.parse().ok());}
             }
             if text.starts_with("KNOWLEDGE_OFFLINE\t"){
                 self.online_requested=false;
@@ -1122,7 +1122,8 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
             (tr("Drafts","Чернетки"),number(s.map(|s|s.draft_slots.len())),p.accent),
             (tr("Builds (meta)","Збірки (meta)"),number(s.and_then(|s|s.metadata_ready)),p.success),
             (tr("Build failures / round","Збої проходу"),number(s.and_then(|s|s.round_counts).map(|(_,n)|n)),p.error),
-            (tr("Held","Заблоковано"),number(s.and_then(|s|s.round_counts).map(|(n,_)|n)),p.warn),
+            (tr("Held","Відкладено"),number(s.and_then(|s|s.round_counts).map(|(n,_)|n)),p.warn),
+            (tr("Awaiting draft","Очікують чернетку"),number(s.and_then(|s|s.pending_drafts)),p.dim),
             (tr("Contracts passed","Контракти"),number(s.and_then(|s|s.contract).map(|v|v[0])),p.purple),
             (tr("Integrated","Інтегровано"),number(s.and_then(|s|s.accepted)),p.success),
         ];
@@ -2540,6 +2541,10 @@ mod tests{
         s.line(b"PIPELINE\tMetadataReady\t8/10\tb.py",false,false);
         s.line(b"PIPELINE\tHeld\t2/10\ta.py",false,false);
         assert_eq!(processed_coverage(&s),Some((2,10)));assert_eq!(s.draft_slots.len(),1);
+        for i in 1..=10{s.line(format!("PIPELINE\tAwaitingDraft\t{i}/10\tfixture.py").as_bytes(),false,false);}
+        assert_eq!(processed_coverage(&s),Some((2,10)));
+        s.line(b"PIPELINE_ROUND\tattempt=2\tmetadata_ready=1\theld=1\tfailed=0\tpending=8\taccepted=0",false,false);
+        assert_eq!(s.pending_drafts,Some(8));
         let ctx=egui::Context::default();
         let mut panel=Panel::new(Path::new("."));
         panel.open=true;panel.config.approved=false;

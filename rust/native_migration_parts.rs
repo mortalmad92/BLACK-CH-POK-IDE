@@ -28,12 +28,15 @@ pub(crate) fn local_parts(source:&str)->Option<Vec<Range<usize>>>{
     // Retain v1 boundaries for every previously resumable plan. Only the
     // local fallback mirrors tools/rust_migration_nightly.py::module_parts.
     if let Some(parts)=function_parts(source){return Some(parts);}
-    const LIMIT:usize=3600;
-    if source.len()<=LIMIT||source.len()>1024*1024||source.contains('\0'){return None;}
+    bounded_parts(source,3600)
+}
+/// Recovery-only split; existing persisted v1 plan retains its boundaries.
+pub(crate) fn bounded_parts(source:&str,limit:usize)->Option<Vec<Range<usize>>>{
+    if limit<4||source.len()<=limit||source.len()>1024*1024||source.contains('\0'){return None;}
     let mut parts=Vec::new();
     let mut start=0;
     while start<source.len(){
-        let mut end=(start+LIMIT).min(source.len());
+        let mut end=(start+limit).min(source.len());
         while !source.is_char_boundary(end){end-=1;}
         if end<source.len(){
             let piece=&source[start..end];
