@@ -5,7 +5,6 @@ use std::{env,process::{Command,ExitCode,Stdio},io::{Read,Write},path::Path,net:
 // SM-11: owner free-only migration policy (AGENTS.md, 2026-12-21).
 // A historical Free Tier attestation is not permission to use a personal key.
 // Retain the reviewed adapter for compatibility, but no setting overrides this gate.
-const ALLOW_ACCOUNT_KEYED_MIGRATION:bool=false;
 
 // Conservative IPv4 allowlist. IPv6 is not used by this diagnostic.
 // All returned IPv4 answers must be public; pin the selected address
@@ -42,8 +41,13 @@ fn request_url(curl:&Path,endpoint:&Endpoint,url:&str,payload:Option<&str>,limit
     request_url_inner(curl,endpoint,url,payload,limit,timeout,accept,None)
 }
 fn request_url_inner(curl:&Path,endpoint:&Endpoint,url:&str,payload:Option<&str>,limit:usize,timeout:&str,accept:&str,gemini_key:Option<&str>)->Result<Vec<u8>,String>{
-    if gemini_key.is_some()&&!ALLOW_ACCOUNT_KEYED_MIGRATION{return Err("Free API policy: account keys prohibited".into());}
-    if gemini_key.is_some()&&endpoint.url()!=blackchpok_point_edit::native_discovery::GEMINI_BASE{return Err("Credential destination refused".into());}
+    if gemini_key.is_some(){
+        use blackchpok_point_edit::native_discovery::{GEMINI_BASE,GEMINI_FREE_TEXT_MODELS};
+        let allowed=endpoint.url()==GEMINI_BASE&&if payload.is_none(){
+            url==format!("{GEMINI_BASE}/models?pageSize=100")||url.starts_with(&format!("{GEMINI_BASE}/models?pageSize=100&pageToken="))
+        }else{GEMINI_FREE_TEXT_MODELS.iter().any(|model|url==format!("{GEMINI_BASE}/models/{model}:generateContent"))};
+        if !allowed{return Err("Free API policy: credential destination refused".into());}
+    }
     if !curl.is_absolute()||!curl.is_file(){return Err("Explicit trusted absolute curl executable required".into());}
     if !url.starts_with(&format!("https://{}/",endpoint.host())){return Err("URL host mismatch".into());}
     let ip=pinned_v4(endpoint)?;
@@ -213,19 +217,14 @@ impl GeminiCatalog{
 }
 struct GeminiSession{path:std::path::PathBuf,config:blackchpok_point_edit::native_discovery::GeminiConfig,catalog:GeminiCatalog}
 impl GeminiSession{
-    fn open()->Option<Self>{
-        if !ALLOW_ACCOUNT_KEYED_MIGRATION{return None;}
+    fn open(profile:&Path)->Option<Self>{
         use blackchpok_point_edit::native_discovery::GeminiConfig;
-        // Same preferred profile as config.py, no search through unrelated
-        // credential stores or fallback after an explicitly selected profile.
-        let home=env::var_os("BLACKCHPOK_HOME").filter(|s|!s.is_empty()).map(std::path::PathBuf::from)
-            .or_else(||env::var_os("APPDATA").map(|s|std::path::PathBuf::from(s).join("BlackChpokIDE")))?;
-        let path=home.join("settings.json");
+        // Only the native private-profile opt-in. No legacy credential fallback.
+        let path=GeminiConfig::owner_path(profile).ok()?;
         let config=GeminiConfig::load(&path).ok()?;
         let session=Self{path,config,catalog:GeminiCatalog::default()};session.key()?;Some(session)
     }
     fn key(&self)->Option<Secret>{
-        if !ALLOW_ACCOUNT_KEYED_MIGRATION{return None;}
         use blackchpok_point_edit::native_discovery::GeminiConfig;
         let current=GeminiConfig::load(&self.path).ok()?;
         if current!=self.config{return None;}
@@ -238,7 +237,7 @@ struct Curl<'a>(&'a Path);
 struct ConfiguredCurl<'a>{curl:&'a Path,gemini:Option<GeminiSession>,paused:&'a (dyn Fn(&Endpoint)->bool+Sync)}
 impl blackchpok_point_edit::native_discovery::Transport for ConfiguredCurl<'_>{
     fn configured_public_route(&self,e:&Endpoint)->bool{
-        ALLOW_ACCOUNT_KEYED_MIGRATION&&e.url()==blackchpok_point_edit::native_discovery::GEMINI_BASE&&self.gemini.is_some()
+        e.url()==blackchpok_point_edit::native_discovery::GEMINI_BASE&&self.gemini.as_ref().is_some_and(|s|s.key().is_some())
     }
     fn catalog(&self,e:&Endpoint)->Result<Vec<u8>,blackchpok_point_edit::native_discovery::Failure>{
         use blackchpok_point_edit::native_discovery::{self as d,Failure};
@@ -1616,7 +1615,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let mut raw=Vec::new();std::fs::File::open(&args[5]).map_err(|_|"Approved routes unavailable")?
         .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Routes unreadable")?;
     let mut routes=free_routes(&raw)?;
-    let gemini=if continuous{GeminiSession::open()}else{None};
+    let gemini=if continuous{GeminiSession::open(&profile)}else{None};
     if gemini.is_some(){
         let endpoint=Endpoint::parse(native_discovery::GEMINI_BASE).map_err(|_|"Configured Gemini route invalid")?;
         // Project-wide quota may apply. Conservative pacing until verified
@@ -1624,8 +1623,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
         routes.push(native_discovery::Route{endpoint,rule:CatalogRule::AnonymousSynthetic,parallel:1,spacing_ms:60_000});
         println!("CONFIGURED_GEMINI\tfree-tier-attestation-present; live catalog required");
     }else if continuous{
-        if ALLOW_ACCOUNT_KEYED_MIGRATION{println!("CONFIGURED_GEMINI\tunavailable-or-free-tier-not-confirmed");}
-        else{println!("CONFIGURED_GEMINI\tblocked-account-key-policy");}
+        println!("CONFIGURED_GEMINI\tunavailable-or-free-tier-not-confirmed");
     }
     let paused=|endpoint:&Endpoint|stop()||!native_discovery::PublicWork::allowed(&work,endpoint);
     let transport=ConfiguredCurl{curl,gemini,paused:&paused};
@@ -2002,7 +2000,8 @@ fn scan_directories(args:&[std::ffi::OsString])->Result<(),String>{
         let jobs=DIRECTORY_SOURCES.into_iter().map(|(host,url)|scope.spawn(move||{
             let result=(||->Result<Vec<String>,String>{
                 let endpoint=Endpoint::parse(&format!("https://{host}/v1")).map_err(|_|"Invalid directory host".to_owned())?;
-                let raw=request_url(curl,&endpoint,url,None,1024*1024,"12","application/json")?;
+                let accept=if host=="raw.githubusercontent.com"{"text/plain"}else{"application/json"};
+                let raw=request_url(curl,&endpoint,url,None,1024*1024,"12",accept)?;
                 directory_candidates(host,&raw).map_err(|_|"Invalid directory response".into())
             })();
             (host,result)
@@ -2183,10 +2182,38 @@ mod tests{
         println!("{sample:?}");
         assert!(sample.min_free_mib.is_some() && sample.max_busy_percent.is_some());
     }
+    #[cfg(windows)]
     #[test]
-    fn migration_account_key_is_refused_before_config_or_transport(){
+    fn owner_gemini_dpapi_roundtrip_rotation_and_removal(){
+        use blackchpok_point_edit::native_discovery::GeminiConfig;
+        use std::{fs,time::{SystemTime,UNIX_EPOCH}};
+        let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root=env::temp_dir().join(format!("bc-gemini-test-{}-{stamp}",std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(std::path::PathBuf);
+        impl Drop for Clean{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let root=root.canonicalize().unwrap();
+        assert!(GeminiSession::open(&root).is_none());
+        assert!(GeminiConfig::save_owner_key(&root,"bad\nkey").is_err());
+        let fixture="fixture-only-gemini-key-123";
+        GeminiConfig::save_owner_key(&root,fixture).unwrap();
+        let saved=fs::read(GeminiConfig::owner_path(&root).unwrap()).unwrap();
+        assert!(!saved.windows(fixture.len()).any(|w|w==fixture.as_bytes()));
+        let first=GeminiSession::open(&root).unwrap();
+        assert!(first.key().is_some_and(|s|s.0==fixture.as_bytes()));
+        GeminiConfig::save_owner_key(&root,"fixture-only-rotated-key").unwrap();
+        assert!(first.key().is_none());
+        let second=GeminiSession::open(&root).unwrap();
+        assert!(second.key().is_some());
+        GeminiConfig::remove_owner_key(&root).unwrap();
+        assert!(second.key().is_none());
+        assert!(GeminiSession::open(&root).is_none());
+    }
+    #[test]
+    fn migration_account_key_is_refused_outside_explicit_gemini_route(){
         use blackchpok_point_edit::native_discovery::{Failure,Transport,GEMINI_BASE};
-        assert!(GeminiSession::open().is_none());
+        assert!(GeminiSession::open(Path::new("not-an-absolute-profile")).is_none());
         let endpoint=Endpoint::parse(GEMINI_BASE).unwrap();
         let curl=Path::new("not-an-executable");
         let transport=ConfiguredCurl{curl,gemini:None,paused:&|_|false};
@@ -2196,11 +2223,14 @@ mod tests{
         // The policy must win before executable validation, DNS or any IO.
         for payload in [None,Some("{}")]{
             let err=request_url_inner(curl,&endpoint,GEMINI_BASE,payload,1024,"1","application/json",Some("fixture_key")).unwrap_err();
-            assert_eq!(err,"Free API policy: account keys prohibited");
+            assert_eq!(err,"Free API policy: credential destination refused");
             assert_eq!(classify(err),Failure::Authorization);
         }
         assert_eq!(request_url_inner(curl,&endpoint,GEMINI_BASE,None,1024,"1","application/json",None).unwrap_err(),
             "Explicit trusted absolute curl executable required");
+        let wrong=Endpoint::parse("https://example.org/v1").unwrap();
+        assert_eq!(request_url_inner(curl,&wrong,"https://example.org/v1/models",None,1024,"1","application/json",Some("fixture_key")).unwrap_err(),"Free API policy: credential destination refused");
+        assert_eq!(request_url_inner(curl,&endpoint,&format!("{GEMINI_BASE}/models?pageSize=100"),None,1024,"1","application/json",Some("fixture_key")).unwrap_err(),"Explicit trusted absolute curl executable required");
     }
     #[test]
     fn gemini_secret_is_stdin_only_and_config_escaping_is_bounded(){

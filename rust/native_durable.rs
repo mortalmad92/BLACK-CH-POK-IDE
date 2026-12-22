@@ -131,6 +131,35 @@ fn publish_same_parent(source:&Path,destination:&Path,replace:bool)->io::Result<
     { if replace { fs::rename(source, destination) } else { fs::hard_link(source,destination) } }
 }
 
+/// Same-user Windows protection, matching the existing DPAPI decryptor.
+/// No plaintext file or subprocess. Unsupported platforms fail closed.
+#[cfg(windows)]
+pub(crate) fn protect_user_secret(secret:&[u8])->io::Result<Vec<u8>>{
+    use std::{ffi::c_void,ptr};
+    #[repr(C)]struct Blob{len:u32,data:*mut u8}
+    #[link(name="crypt32")]extern "system"{
+        fn CryptProtectData(input:*const Blob,description:*const u16,entropy:*const Blob,reserved:*mut c_void,prompt:*mut c_void,flags:u32,output:*mut Blob)->i32;
+    }
+    #[link(name="kernel32")]extern "system"{fn LocalFree(p:*mut c_void)->*mut c_void;}
+    if !(1..=256).contains(&secret.len()){return Err(io::Error::new(io::ErrorKind::InvalidInput,"Invalid credential length"));}
+    let mut input=secret.to_vec();
+    let source=Blob{len:input.len() as u32,data:input.as_mut_ptr()};
+    let mut output=Blob{len:0,data:ptr::null_mut()};
+    // SAFETY: owned bounded input and output, same-user DPAPI, no UI,
+    // entropy or machine scope. Free the OS allocation on every path.
+    let ok=unsafe{CryptProtectData(&source,ptr::null(),ptr::null(),ptr::null_mut(),ptr::null_mut(),1,&mut output)};
+    for b in &mut input{unsafe{ptr::write_volatile(b,0);}}
+    let result=if ok!=0&&!output.data.is_null()&&(1..=65536).contains(&output.len){
+        Ok(unsafe{std::slice::from_raw_parts(output.data,output.len as usize)}.to_vec())
+    }else{Err(io::Error::other("Windows credential protection failed"))};
+    if !output.data.is_null(){unsafe{LocalFree(output.data.cast());}}
+    result
+}
+#[cfg(not(windows))]
+pub(crate) fn protect_user_secret(_:&[u8])->io::Result<Vec<u8>>{
+    Err(io::Error::new(io::ErrorKind::Unsupported,"Native credential protection unavailable"))
+}
+
 pub(crate) fn sync_directory(root: &Path) -> io::Result<()> {
     #[cfg(unix)] { File::open(root)?.sync_all()?; }
     #[cfg(not(unix))] { let _ = root; }

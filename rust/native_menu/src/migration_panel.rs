@@ -1306,7 +1306,7 @@ fn prepare_embedded(root:&Path,stop:&AtomicBool,local_only:bool)->io::Result<Con
 fn prepare_embedded(_root:&Path,_stop:&AtomicBool,_local_only:bool)->io::Result<Config>{Err(invalid("Unsupported bootstrap"))}
 struct Setup{stop:Arc<AtomicBool>,rx:mpsc::Receiver<io::Result<Config>>,started:Instant}
 struct Preflight{root:PathBuf,config:Config,rx:Option<mpsc::Receiver<Preparation>>,state:Preparation}
-pub struct Panel{pub open:bool,setup:Option<Setup>,preflight:Option<Preflight>,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String}
+pub struct Panel{pub open:bool,setup:Option<Setup>,preflight:Option<Preflight>,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String,gemini_input:String,gemini_status:String}
 impl Panel{
     pub fn new(root:&Path)->Self{
         let mut config=Config::new(root);
@@ -1314,7 +1314,7 @@ impl Panel{
             config.online_knowledge=env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")!="0";
             config.cloud_with_continuous=env("BLACKCHPOK_MIGRATION_CLOUD_24_7")!="0";
         }
-        Self{setup:None,preflight:None,open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config,local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new()}}
+        Self{setup:None,preflight:None,open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config,local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new(),gemini_input:String::new(),gemini_status:String::new()}}
     fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
     fn can_start(&self,mode:Mode)->bool{
         let trial_running=self.local.as_ref().is_some_and(|j|j.mode==Mode::LiveTest&&j.running());
@@ -1939,6 +1939,39 @@ impl Panel{
                     });
                 },
                 SupervisorView::Settings=>{
+            egui::CollapsingHeader::new(tr("Personal API keys","Власні API-ключі")).default_open(true).show(ui,|ui|{
+                use blackchpok_point_edit::native_discovery::GeminiConfig;
+                ui.strong("Gemini · Free Tier");
+                ui.small(tr("Use only a Free Tier project without active billing. Saving confirms this. Only approved public code is sent; Google may use free-tier data. Models and request pacing are automatic.","Лише проєкт Free Tier без активного білінгу. Збереження підтверджує це. Передається лише дозволений публічний код; Google може використовувати дані Free Tier. Моделі та інтервали автоматичні."));
+                let profile_path=if self.config.profile.is_empty(){
+                    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).map(|p|p.join("BlackChpokMigration"))
+                }else{Some(PathBuf::from(&self.config.profile))};
+                let private=profile_path.as_ref().and_then(|p|profile(root,&p.to_string_lossy()).ok());
+                let saved=private.as_ref().is_some_and(|p|GeminiConfig::load_owner(p).is_ok());
+                ui.label(if saved{tr("Key saved · verification on next Start","Ключ збережено · перевірка після Старт")}else{tr("No key saved","Ключ не збережено")});
+                ui.add_enabled_ui(cfg!(windows)&&!running,|ui|{
+                    ui.add(egui::TextEdit::singleline(&mut self.gemini_input).password(true).hint_text(tr("Enter Gemini API key","Вставте ключ Gemini API")));
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.add_enabled(GeminiConfig::valid_key_format(self.gemini_input.trim()),egui::Button::new(tr("Save Free Tier key","Зберегти ключ Free Tier"))).clicked(){
+                            let result=(||->io::Result<()>{
+                                let p=profile_path.as_ref().ok_or_else(||invalid("Private profile unavailable"))?;
+                                if !p.exists()&&self.config.profile.is_empty(){fs::create_dir(p)?;}
+                                let p=profile(root,&p.to_string_lossy())?;
+                                GeminiConfig::save_owner_key(&p,self.gemini_input.trim())
+                            })();
+                            self.gemini_input.clear();
+                            self.gemini_status=if result.is_ok(){tr("Saved. Gemini will join automatically on Start.","Збережено. Gemini автоматично підключиться після Старт.").into()}else{tr("Key not saved: invalid profile or credential protection failed.","Ключ не збережено: недоступний профіль або помилка захисту.").into()};
+                        }
+                        if ui.add_enabled(private.is_some(),egui::Button::new(tr("Remove key","Видалити ключ"))).clicked(){
+                            self.gemini_input.clear();
+                            self.gemini_status=if private.as_ref().is_some_and(|p|GeminiConfig::remove_owner_key(p).is_ok()){tr("Key removed","Ключ видалено").into()}else{tr("Could not remove key","Не вдалося видалити ключ").into()};
+                        }
+                    });
+                });
+                if running{ui.small(tr("Stop migration before changing credentials.","Зупиніть перенесення перед зміною ключа."));}
+                if !cfg!(windows){ui.small(tr("Secure key storage is currently Windows-only.","Захищене зберігання ключів наразі лише у Windows."));}
+                if !self.gemini_status.is_empty(){ui.label(&self.gemini_status);}
+            });
             egui::CollapsingHeader::new(tr("Configuration","Конфігурація")).default_open(true).show(ui,|ui|{
                 ui.add_enabled_ui(!running&&self.route_rx.is_none(),|ui|{
                     let mut changed=false;

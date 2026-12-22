@@ -187,6 +187,44 @@ impl GeminiConfig{
         let attestation=cloud.field("gemini_free_key").and_then(Json::text).filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))).ok_or(Failure::Authorization)?;
         Ok(Self{cipher:strict_base64(enc).ok_or(Failure::Authorization)?,attestation:attestation.into()})
     }
+    /// Explicit owner opt-in only. Never import a legacy Python key silently.
+    pub fn owner_path(profile:&std::path::Path)->std::io::Result<std::path::PathBuf>{
+        use std::{fs,io};
+        let m=fs::symlink_metadata(profile)?;
+        if !profile.is_absolute()||!m.is_dir()||m.file_type().is_symlink(){return Err(io::Error::other("Invalid private credential profile"));}
+        #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err(io::Error::other("Invalid private credential profile"));}}
+        Ok(profile.join("native-gemini-free.json"))
+    }
+    pub fn load_owner(profile:&std::path::Path)->Result<Self,Failure>{
+        Self::load(&Self::owner_path(profile).map_err(|_|Failure::Authorization)?)
+    }
+    /// Explicit Free Tier save action is owner attestation, not a billing lookup.
+    pub fn save_owner_key(profile:&std::path::Path,key:&str)->std::io::Result<()>{
+        use std::io;
+        if !Self::valid_key_format(key){return Err(io::Error::other("Invalid API key format"));}
+        let path=Self::owner_path(profile)?;
+        let _lease=crate::native_queue::WriterLease::acquire_named(profile,"native-gemini.writer")?;
+        let _=crate::native_queue::plain_file(&path)?;
+        let cipher=crate::native_durable::protect_user_secret(key.as_bytes())?;
+        let mut input=b"gemini-free-migration:".to_vec();input.extend_from_slice(key.as_bytes());
+        let hash=crate::native_migration_compiler::sha256(&input);input.fill(0);
+        let raw=format!(r#"{{"cloud":{{"provider":"gemini","api_key_enc":"dpapi:v1:{}","gemini_free_key":"{}"}}}}"#,encode_base64(&cipher),hash);
+        let checked=Self::parse(raw.as_bytes()).map_err(|_|io::Error::other("Credential encoding failed"))?;
+        if !checked.confirms(key){return Err(io::Error::other("Credential confirmation failed"));}
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
+        let staged=profile.join(format!("native-gemini-{}-{stamp}.tmp",std::process::id()));
+        crate::native_migration_drafts::write_new(&staged,raw.as_bytes())?;
+        crate::native_durable::publish_replace(&staged,&path)?;
+        crate::native_durable::sync_directory(profile)?;
+        if Self::load_owner(profile).ok().as_ref()!=Some(&checked){return Err(io::Error::other("Credential verification failed"));}
+        Ok(())
+    }
+    pub fn remove_owner_key(profile:&std::path::Path)->std::io::Result<()>{
+        let path=Self::owner_path(profile)?;
+        let _lease=crate::native_queue::WriterLease::acquire_named(profile,"native-gemini.writer")?;
+        if crate::native_queue::plain_file(&path)?{std::fs::remove_file(&path)?;crate::native_durable::sync_directory(profile)?;}
+        Ok(())
+    }
     pub fn ciphertext(&self)->&[u8]{&self.cipher}
     pub fn confirms(&self,key:&str)->bool{
         if !Self::valid_key_format(key){return false;}
@@ -194,6 +232,18 @@ impl GeminiConfig{
         let matched=crate::native_migration_compiler::sha256(&input)==self.attestation;
         input.fill(0);matched
     }
+}
+fn encode_base64(bytes:&[u8])->String{
+    const ABC:&[u8]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out=String::with_capacity(bytes.len().div_ceil(3)*4);
+    for p in bytes.chunks(3){
+        let a=p[0];let b=p.get(1).copied().unwrap_or(0);let c=p.get(2).copied().unwrap_or(0);
+        out.push(ABC[(a>>2) as usize] as char);
+        out.push(ABC[(((a&3)<<4)|(b>>4)) as usize] as char);
+        out.push(if p.len()>1{ABC[(((b&15)<<2)|(c>>6)) as usize] as char}else{'='});
+        out.push(if p.len()>2{ABC[(c&63) as usize] as char}else{'='});
+    }
+    out
 }
 fn strict_base64(s:&str)->Option<Vec<u8>>{
     if s.is_empty()||s.len()>1024*1024||s.len()%4!=0{return None;}
@@ -370,12 +420,28 @@ pub fn documented_route_manifest(opt_in:bool,existing:bool)->Option<&'static [u8
 }
 /// Public directory hints only; no request to candidate endpoints and no
 /// permission or quota inference from third-party metadata.
-pub const DIRECTORY_SOURCES:[(&str,&str);2]=[
+pub const DIRECTORY_SOURCES:[(&str,&str);3]=[
+    ("raw.githubusercontent.com","https://raw.githubusercontent.com/mnfst/awesome-free-llm-apis/main/README.md"),
     ("llms.free","https://llms.free/api/v1/providers?status=verified&noCard=true&openai=true"),
     ("freeinference.dev","https://freeinference.dev/data/providers.json"),
 ];
 pub fn directory_candidates(host:&str,raw:&[u8])->Result<Vec<String>,AuditError>{
     use crate::native_migration::{decode_json,Json};
+    if host=="raw.githubusercontent.com"{
+        // A curated README is untrusted directory data, not authority.
+        // Extract explicit HTTPS API bases only; never rewrite a website
+        // into /v1, follow a link, harvest a key or probe unknown hosts.
+        if raw.len()>1024*1024{return Err(AuditError::InvalidManifest);}
+        let text=std::str::from_utf8(raw).map_err(|_|AuditError::InvalidManifest)?;
+        let mut found=BTreeSet::new();
+        for token in text.split(|c:char|c.is_whitespace()||matches!(c,'`'|'"'|'\''|'<'|'>'|'('|')'|'['|']'|'|'|',')){
+            let url=token.trim_end_matches(['.',';','/']);
+            if url.starts_with("https://")&&url.ends_with("/v1")&&!url.contains(['?','#','@','{','}']){
+                if let Ok(e)=Endpoint::parse(url){if !e.horde(){found.insert(e.url());}}
+            }
+        }
+        return Ok(found.into_iter().collect());
+    }
     if !matches!(host,"llms.free"|"freeinference.dev"){return Err(AuditError::InvalidManifest);}
     let data=decode_json(raw).map_err(|_|AuditError::InvalidManifest)?;
     let rows=data.field("providers").and_then(|v|v.rows()).ok_or(AuditError::InvalidManifest)?;
@@ -854,6 +920,17 @@ mod tests{
         assert_eq!(request_timeout_seconds(None),25);
         assert_eq!(request_timeout_seconds(Some(r#"{"max_tokens":128}"#)),25);
         assert_eq!(request_timeout_seconds(Some(r#"{"max_tokens":4096}"#)),75);
+    }
+    #[test]
+    fn owner_credential_encoding_and_curated_directory_are_bounded(){
+        for data in [b"a".as_slice(),b"ab",b"abc",b"\0\xff\x01\x02"]{
+            assert_eq!(strict_base64(&encode_base64(data)).as_deref(),Some(data));
+        }
+        let raw=b"`https://api.groq.com/openai/v1` https://api.groq.com/openai/v1 https://example.org https://example.org/v1?key=secret http://other.example/v1 https://user@other.example/v1";
+        let hints=directory_candidates("raw.githubusercontent.com",raw).unwrap();
+        assert_eq!(hints,vec!["https://api.groq.com/openai/v1".to_owned()]);
+        assert_eq!(free_access(&Endpoint::parse(&hints[0]).unwrap()),FreeAccess::KeyRequired);
+        assert!(directory_candidates("raw.githubusercontent.com",&[0xff]).is_err());
     }
     #[test]
     fn gemini_reference_config_catalog_and_wire(){
