@@ -120,6 +120,38 @@ impl Agent {
             from_user:true,dependencies:vec![]},revisions).map_err(|_|AgentError::Storage)
     }
 
+    /// Trusted host explicitly targets the current goal, not a guessed
+    /// interpretation of a chat message. Atomically preserve the correction
+    /// and revise its active/pending plan before acknowledging it. An old
+    /// uncommitted review cannot be applied under the new intent.
+    /// Completed edits and their evidence remain intact. The host still
+    /// needs a nonblocking ingress adapter during model generation.
+    pub fn blackchpok_revise_active_goal(&mut self,id:String,chat:String,correction:String,
+        expected:&str,revised:&str,revisions:&[BlackchpokPendingRevision])->Result<(),AgentError>{
+        if !matches!(self.phase,Phase::Running|Phase::AwaitingEditReview|Phase::AwaitingResultReview){
+            return Err(AgentError::InvalidState);
+        }
+        let ticket=self.blackchpok_ensure_live()?;
+        if ticket.chat_id!=chat||self.active.as_ref().is_none_or(|a|a.goal!=expected){
+            return Err(AgentError::InvalidState);
+        }
+        let workspace=self.tools.workspace().to_str().ok_or(AgentError::InvalidState)?.to_owned();
+        self.queue.blackchpok_revise_active_goal(&ticket,expected,revised,
+            NewTask{id,chat_id:chat,workspace,goal:correction,from_user:true,dependencies:vec![]},revisions)
+            .map_err(|_|AgentError::Storage)?;
+        let active=self.active.as_mut().ok_or(AgentError::InvalidState)?;
+        active.goal=revised.to_owned();
+        active.last_read=None;
+        if let Some(review)=self.review.take(){
+            active.events.push(Event::EditRejected{path:review.path().to_owned()});
+        }
+        if self.final_text.take().is_some(){
+            active.events.push(Event::ToolRejected(ToolCode::StaleRevision));
+        }
+        self.phase=Phase::Running;
+        Ok(())
+    }
+
     pub fn start_next(&mut self, chat: &str) -> Result<bool, AgentError> {
         if self.phase != Phase::Idle { return Err(AgentError::InvalidState); }
         let workspace = self.tools.workspace().to_str().ok_or(AgentError::InvalidState)?;
@@ -466,6 +498,49 @@ mod tests {
         a.review_result(true).unwrap();
         assert!(a.start_next("chat").unwrap());
         assert_eq!(a.tasks().iter().find(|t|t.status==TaskStatus::Active).unwrap().spec.id,"correction");
+        assert_eq!(a.tasks().iter().find(|t|t.spec.id=="later").unwrap().spec.goal,"new goal");
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\nthree\r\n");
+    }
+    #[test]
+    fn blackchpok_active_goal_correction_invalidates_only_uncommitted_proposals(){
+        let (p,w,mut a)=setup(PermissionMode::Workspace);
+        a.enqueue("later".into(),"chat".into(),"old goal".into(),false,vec!["job".into()]).unwrap();
+        let mut m=Script::new(vec![read(),edit(),read(),
+            Action::EditLines{path:"a.rs".into(),start:2,end:2,replacement:"four".into()},
+            Action::Final{text:"obsolete final".into()}]);
+        let stop=AtomicBool::new(false);
+        a.step(&mut m,100,&stop).unwrap();a.step(&mut m,100,&stop).unwrap();
+        a.review_edit(true,[1;16],[2;16]).unwrap();
+        a.step(&mut m,100,&stop).unwrap();a.step(&mut m,100,&stop).unwrap();
+        assert_eq!(a.edit_review().unwrap().proposed(),b"one\r\nfour\r\n");
+        let journal=a.tasks()[0].receipts().unwrap().to_vec();
+        let ticket=a.blackchpok_ticket().unwrap();
+        let rev=BlackchpokPendingRevision{id:"later".into(),expected_goal:"old goal".into(),revised_goal:"new goal".into()};
+        assert_eq!(a.blackchpok_revise_active_goal("bad".into(),"chat".into(),"change".into(),"stale","new", &[]),Err(AgentError::InvalidState));
+        assert!(a.edit_review().is_some());
+        a.blackchpok_revise_active_goal("correction".into(),"chat".into(),"verify revised contract".into(),
+            "edit second line","keep three and check contract",&[rev]).unwrap();
+        assert_eq!(a.blackchpok_ticket().unwrap(),ticket);
+        assert_eq!(a.tasks()[0].receipts().unwrap(),journal.as_slice());
+        assert_eq!(a.tasks()[0].spec.goal,"keep three and check contract");
+        assert_eq!(a.active.as_ref().unwrap().goal,"keep three and check contract");
+        assert!(a.active.as_ref().unwrap().last_read.is_none());
+        assert_eq!(a.phase(),Phase::Running);
+        assert!(a.edit_review().is_none());
+        assert_eq!(a.review_edit(true,[3;16],[4;16]),Err(AgentError::InvalidState));
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\nthree\r\n");
+        assert_eq!(a.step(&mut m,100,&stop),Ok(Step::ResultReview));
+        a.blackchpok_revise_active_goal("second".into(),"chat".into(),"verify again".into(),
+            "keep three and check contract","newest contract",&[]).unwrap();
+        assert!(a.result_review().is_none());
+        assert_eq!(a.review_result(true),Err(AgentError::InvalidState));
+        assert_eq!(a.phase(),Phase::Running);
+        assert_eq!(a.tasks()[0].receipts().unwrap(),journal.as_slice());
+        drop(a);
+        let a=Agent::open(&p.0,&w.0,PermissionMode::Workspace).unwrap();
+        assert_eq!(a.phase(),Phase::Fenced); // Existing restart reconciliation gate.
+        assert_eq!(a.tasks()[0].spec.goal,"newest contract");
+        assert_eq!(a.tasks()[0].receipts().unwrap(),journal.as_slice());
         assert_eq!(a.tasks().iter().find(|t|t.spec.id=="later").unwrap().spec.goal,"new goal");
         assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\nthree\r\n");
     }

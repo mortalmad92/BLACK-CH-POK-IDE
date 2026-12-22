@@ -599,12 +599,39 @@ impl NativeQueue {
     /// The trusted host determines affected steps; no model grants authority.
     pub fn blackchpok_admit_correction(&mut self, correction: NewTask,
         revisions: &[BlackchpokPendingRevision]) -> io::Result<()> {
+        self.blackchpok_commit_correction(correction,revisions,None)
+    }
+
+    /// Exact active-goal correction at a trusted step boundary. Preserve
+    /// the dispatch identity and every settled operation receipt. The
+    /// correction remains a durable user task for subsequent verification.
+    /// Never mutate an in-flight or uncertain operation.
+    pub(crate) fn blackchpok_revise_active_goal(&mut self, ticket:&Ticket,
+        expected:&str, revised:&str, correction:NewTask,
+        revisions:&[BlackchpokPendingRevision]) -> io::Result<()> {
+        self.blackchpok_commit_correction(correction,revisions,Some((ticket,expected,revised)))
+    }
+
+    fn blackchpok_commit_correction(&mut self, correction:NewTask,
+        revisions:&[BlackchpokPendingRevision], active:Option<(&Ticket,&str,&str)>) -> io::Result<()> {
         if self.fault || self.state.paused { return Err(denied("Queue fenced")); }
         if !correction.from_user || !valid_spec(&correction) || revisions.len()>256
             || self.state.tasks.iter().any(|t| t.spec.id==correction.id) {
             return Err(invalid("Invalid correction"));
         }
         let mut next=self.state.clone();
+        if let Some((ticket,expected,revised))=active {
+            self.authorize_read_scope(ticket,&correction.workspace)?;
+            let index=self.ticket_index(ticket)?;
+            let task=&mut next.tasks[index];
+            if task.spec.chat_id!=correction.chat_id || task.spec.workspace!=correction.workspace
+                || task.spec.goal!=expected || revised==expected || revised.trim().is_empty()
+                || revised.len()>MAX_FIELD || revised.contains('\0')
+                || !task.journal_summary().is_some_and(|summary|summary.resolved()) {
+                return Err(denied("Stale, unresolved or foreign active goal"));
+            }
+            task.spec.goal=revised.to_owned();
+        }
         let mut insertion=next.tasks.len();
         let mut selected=HashSet::new();
         for revision in revisions {
@@ -876,6 +903,21 @@ mod tests {
         assert_eq!(correction.id,"correction");
         q.settle_verified(&correction,VerifiedOutcome::Completed,"checked correction".into()).unwrap();
         assert_eq!(q.reserve("chat","trusted-root").unwrap().unwrap().id,"affected");
+    }
+
+    #[test]
+    fn blackchpok_active_correction_refuses_unresolved_effects_and_stale_goals(){
+        let tmp=Temp::new();let mut q=NativeQueue::open(&tmp.0).unwrap();
+        q.enqueue(spec("active",true,&[])).unwrap();
+        let ticket=q.reserve("chat","trusted-root").unwrap().unwrap();
+        let expected=q.tasks()[0].spec.goal.clone();
+        let _claim=q.begin_operation(&ticket,[1;16],[2;16]).unwrap();
+        let before=q.tasks().to_vec();
+        assert!(q.blackchpok_revise_active_goal(&ticket,&expected,"new goal",spec("correction",true,&[]),&[]).is_err());
+        assert_eq!(q.tasks(),before.as_slice());
+        assert!(q.blackchpok_revise_active_goal(&ticket,"stale","new goal",spec("correction",true,&[]),&[]).is_err());
+        assert_eq!(q.tasks(),before.as_slice());
+        assert!(q.tasks()[0].journal_summary().unwrap().pending>0);
     }
 
     #[cfg(any(target_os="linux",target_os="macos"))]
