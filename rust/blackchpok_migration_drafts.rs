@@ -693,6 +693,39 @@ impl Store{
             .map_err(|_|invalid())?;
         Ok(Some((text,receipt)))
     }
+    /// SR-07: Python partial_repair_improves retains strictly reduced
+    /// diagnostic families as unfinished seeds. Compare only exact failed
+    /// standalone receipts in this source/image lineage. No credit for
+    /// equal/incomparable sets, syntax errors, capped codes or compilation.
+    /// Latest remains the default unless a strictly better seed is known.
+    pub(crate) fn blackchpok_better_failed_seed(&self,index:usize,image:&str,before:u64,
+        latest:&crate::native_migration_compiler::Receipt)
+        ->io::Result<Option<(String,crate::native_migration_compiler::Receipt)>>{
+        use crate::native_migration_compiler::{Receipt,State};
+        let comparable=|r:&Receipt|r.state==State::Failed&&r.image==image&&
+            !r.codes.is_empty()&&r.codes.len()<32&&
+            r.locations.len()<16&&!r.locations.iter().any(|v|v.code=="syntax");
+        if !comparable(latest){return Ok(None);}
+        let improves=|candidate:&Receipt,current:&Receipt|comparable(candidate)&&
+            candidate.sha256!=current.sha256&&candidate.codes.len()<current.codes.len()&&
+            candidate.codes.iter().all(|code|current.codes.contains(code));
+        let mut best:Option<(String,Receipt)>=None;
+        for (attempt,r) in self.repair_receipts(index,image)?.into_iter().rev(){
+            if attempt>=before||!improves(&r,best.as_ref().map_or(latest,|(_,r)|r)){continue;}
+            let (_,path,_)=self.repair_paths(index,image,attempt)?;
+            let text=String::from_utf8(read(&path,MAX_DRAFT)?.ok_or_else(invalid)?).map_err(|_|invalid())?;
+            Receipt::decode(r.encode().as_bytes(),&text,image).map_err(|_|invalid())?;
+            best=Some((text,r));
+        }
+        if let Some(r)=self.compile_receipt(index,image)?{
+            if improves(&r,best.as_ref().map_or(latest,|(_,r)|r)){
+                let text=self.verified_draft(index)?;
+                Receipt::decode(r.encode().as_bytes(),&text,image).map_err(|_|invalid())?;
+                best=Some((text,r));
+            }
+        }
+        Ok(best)
+    }
     /// Exact previously failed bytes under the same immutable compiler
     /// image already have a receipt. Reusing it is not a new compilation.
     pub fn known_failure(&self,index:usize,image:&str,source:&str)
@@ -1300,6 +1333,33 @@ mod tests{
         assert_eq!(s.repair_status(0,&image,2).unwrap(),Status::Pending);
         let (_,draft,_)=s.repair_paths(0,&image,1).unwrap();fs::write(draft,b"changed").unwrap();
         assert_eq!(s.repair_status(0,&image,1).unwrap(),Status::ReviewRequired);
+    }
+    #[test]
+    fn blackchpok_better_failed_seed_preserves_verified_partial_progress(){
+        use crate::native_migration_compiler::{Receipt,State,sha256,Location};
+        let p=Temp::new();let s=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();
+        let image=format!("sha256:{}","a".repeat(64));
+        let c=|text:&str|Completion{text:text.into(),prompt_tokens:20,generated_tokens:10,output_budget:100};
+        let receipt=|text:&str,codes:&[&str]|Receipt{sha256:sha256(text.as_bytes()),image:image.clone(),state:State::Failed,
+            codes:codes.iter().map(|v|(*v).to_owned()).collect(),locations:vec![],suggestions:vec![]};
+        let root="fn f()->i32 { false }";
+        s.begin(0).unwrap();s.finish(0,&c(root)).unwrap();
+        s.save_compile_receipt(0,&receipt(root,&["E0308","E0432"])).unwrap();
+        let better="fn f()->i32 { true }";
+        let worse="fn f()->i32 { None }";
+        let unrelated="fn f()->i32 { () }";
+        for (n,text,codes) in [(1,better,&["E0308"][..]),(2,worse,&["E0308","E0432","E0599"][..]),(3,unrelated,&["E0277"][..]) ]{
+            s.begin_repair(0,&image,n).unwrap();s.save_repair_draft(0,&image,n,&c(text)).unwrap();
+            s.finish_repair(0,&image,n,&receipt(text,codes)).unwrap();
+        }
+        let latest=receipt(worse,&["E0308","E0432","E0599"]);
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,3,&latest).unwrap().unwrap().0,better);
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,4,&latest).unwrap().unwrap().0,better);
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,2,&receipt(better,&["E0308"])).unwrap(),None);
+        let mut syntax=latest.clone();syntax.locations.push(Location{code:"syntax".into(),line:1,column:1});
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,4,&syntax).unwrap(),None);
+        assert_eq!(s.verified_draft(0).unwrap(),root);
+        assert_eq!(s.compiled_repair(0,&image).unwrap(),None);
     }
     #[test]
     fn recovery_proof_rejects_partial_legacy_or_modified_repair(){

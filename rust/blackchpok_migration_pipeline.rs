@@ -662,7 +662,31 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                 },
                 Err(e)=>return Err(Error::Compiler(e)),
             }
-            prior
+            // Preserve the checks on the actual latest alternative above.
+            // Only substitute an exact strictly reduced failed seed for
+            // ordinary repair; FreshBase still selects the immutable root.
+            let better=if RepairStrategy::for_attempt(attempt).fresh_base(){None}
+                else if let Some((_,meta))=&prior{
+                    evidence!(store.blackchpok_better_failed_seed(i,&image,attempt,meta))
+                }else{None};
+            if let Some((text,meta))=better{
+                let mut selected_diagnostics=None;
+                let decision=(||{
+                    if dependency_review_required(compiler,&text,&meta)?{return Ok(true);}
+                    interface_review(store,i,compiler,&text,&meta,&mut event,&mut selected_diagnostics)
+                })();
+                match decision{
+                    Ok(true)=>{report.held+=1;event(Phase::DependencyReview);event(Phase::Held);continue;},
+                    Ok(false)=>(),
+                    Err(CompilerError::InvalidReceipt|CompilerError::CandidateIncomplete|CompilerError::Policy)=>{
+                        report.held+=1;event(Phase::EvidenceHeld);continue;
+                    },
+                    Err(e)=>return Err(Error::Compiler(e)),
+                }
+                prior_diagnostics=selected_diagnostics;
+                println!("MIGRATION_REPAIR_SEED\\tstate=strict_subset\\taccepted=0");
+                Some((text,meta))
+            }else{prior}
         }else{None};
         let repaired=if let Some(text)=saved{
             event(Phase::RepairDrafted);
