@@ -8,7 +8,7 @@ use crate::{context_policy::bounded_output_tokens,
         ToolCode, Entry, EditReceipt},
     blackchpok_queue::{NativeQueue, Ticket, NewTask, VerifiedOutcome, OperationId, BlackchpokPendingRevision},
     autonomous_policy::TaskStatus};
-use std::{path::Path, sync::atomic::{AtomicBool, Ordering}};
+use std::{path::Path, sync::{atomic::{AtomicBool, Ordering},mpsc}};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -58,6 +58,63 @@ pub enum Step { Idle, Observation, EditReview, ResultReview, Stopped }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentError {
     InvalidState, Storage, Tool(ToolCode), Model(ModelError), ContextFull, Cancelled,
+}
+
+/// Trusted controller request. The active target includes its exact dispatch
+/// identity, not merely a goal string that could recur in a later task.
+#[derive(Clone,Debug)]
+pub struct BlackchpokActiveRevision {
+    pub ticket:Ticket,
+    pub expected:String,
+    pub revised:String,
+}
+#[derive(Clone,Debug)]
+pub struct BlackchpokCorrectionRequest {
+    pub id:String,
+    pub chat:String,
+    pub goal:String,
+    pub revisions:Vec<BlackchpokPendingRevision>,
+    pub active:Option<BlackchpokActiveRevision>,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackchpokCorrectionSendError { Full, Closed, Invalid }
+const BLACKCHPOK_CORRECTION_CAPACITY:usize=16;
+type BlackchpokCorrectionEnvelope=(BlackchpokCorrectionRequest,mpsc::SyncSender<Result<(),AgentError>>);
+#[derive(Clone)]
+pub struct BlackchpokCorrectionSender(mpsc::SyncSender<BlackchpokCorrectionEnvelope>);
+pub struct BlackchpokCorrectionInbox(mpsc::Receiver<BlackchpokCorrectionEnvelope>);
+
+/// Transport only: a successful send is NOT a durable acknowledgement.
+/// The sole queue writer commits at a safe agent boundary and then replies.
+/// The model does not receive either endpoint. No extra inference worker.
+pub fn blackchpok_correction_channel()->(BlackchpokCorrectionSender,BlackchpokCorrectionInbox){
+    let (tx,rx)=mpsc::sync_channel(BLACKCHPOK_CORRECTION_CAPACITY);
+    (BlackchpokCorrectionSender(tx),BlackchpokCorrectionInbox(rx))
+}
+impl BlackchpokCorrectionSender {
+    pub fn blackchpok_try_submit(&self,request:&BlackchpokCorrectionRequest)
+        ->Result<mpsc::Receiver<Result<(),AgentError>>,BlackchpokCorrectionSendError>{
+        // Bound memory before cloning request into the transport.
+        let mut bytes=request.id.len().saturating_add(request.chat.len()).saturating_add(request.goal.len());
+        if request.revisions.len()>256{return Err(BlackchpokCorrectionSendError::Invalid);}
+        for revision in &request.revisions {
+            bytes=bytes.saturating_add(revision.id.len()).saturating_add(revision.expected_goal.len())
+                .saturating_add(revision.revised_goal.len());
+        }
+        if let Some(active)=&request.active{
+            bytes=bytes.saturating_add(active.ticket.id.len()).saturating_add(active.ticket.chat_id.len())
+                .saturating_add(active.ticket.workspace.len()).saturating_add(active.expected.len()).saturating_add(active.revised.len());
+        }
+        if bytes>1024*1024||request.id.trim().is_empty()||request.chat.trim().is_empty()||request.goal.trim().is_empty(){
+            return Err(BlackchpokCorrectionSendError::Invalid);
+        }
+        let (ack,receipt)=mpsc::sync_channel(1);
+        self.0.try_send((request.clone(),ack)).map_err(|e|match e{
+            mpsc::TrySendError::Full(_)=>BlackchpokCorrectionSendError::Full,
+            mpsc::TrySendError::Disconnected(_)=>BlackchpokCorrectionSendError::Closed,
+        })?;
+        Ok(receipt)
+    }
 }
 
 struct Active {
@@ -152,6 +209,46 @@ impl Agent {
         Ok(())
     }
 
+    /// Trusted host uses this identity when explicitly targeting an active
+    /// task. A queued request cannot be applied to a different attempt.
+    pub fn blackchpok_active_ticket(&self)->Option<Ticket>{
+        self.active.as_ref().map(|a|a.ticket.clone())
+    }
+
+    /// Drain a bounded number of messages on the sole queue owner. The host
+    /// also calls this before reviewing a pending edit/result. Accepted
+    /// active revisions invalidate the prompt that was already dispatched.
+    /// Stop does not consume pending messages; no success ack is fabricated.
+    pub fn blackchpok_drain_corrections(&mut self,inbox:&BlackchpokCorrectionInbox,stop:&AtomicBool)
+        ->Result<bool,AgentError>{
+        let mut revised=false;
+        for _ in 0..BLACKCHPOK_CORRECTION_CAPACITY{
+            if stop.load(Ordering::Acquire){break;}
+            let Ok((request,ack))=inbox.0.try_recv()else{break;};
+            let BlackchpokCorrectionRequest{id,chat,goal,revisions,active}=request;
+            let targets_active=active.is_some();
+            let result=if let Some(active)=active{
+                if self.blackchpok_active_ticket().as_ref()!=Some(&active.ticket){
+                    Err(AgentError::InvalidState)
+                }else{
+                    self.blackchpok_revise_active_goal(id,chat,goal,&active.expected,&active.revised,&revisions)
+                }
+            }else{
+                self.blackchpok_admit_correction(id,chat,goal,&revisions)
+            };
+            revised|=targets_active&&result.is_ok();
+            // Even if the UI dropped its receiver, a durable correction
+            // remains admitted; no rollback or duplicate replay.
+            let _=ack.try_send(result);
+            if self.queue.storage_fault()||self.phase==Phase::Fenced{
+                self.phase=Phase::Fenced;
+                self.review=None;self.final_text=None;
+                return Err(AgentError::Storage);
+            }
+        }
+        Ok(revised)
+    }
+
     pub fn start_next(&mut self, chat: &str) -> Result<bool, AgentError> {
         if self.phase != Phase::Idle { return Err(AgentError::InvalidState); }
         let workspace = self.tools.workspace().to_str().ok_or(AgentError::InvalidState)?;
@@ -215,6 +312,18 @@ impl Agent {
     /// failure leaves the task active for host intervention or explicit stop.
     pub fn step(&mut self, model: &mut impl LocalModel, requested_tokens: u32,
                 stop: &AtomicBool) -> Result<Step, AgentError> {
+        self.blackchpok_step_with_inbox(model,requested_tokens,stop,None)
+    }
+
+    /// The UI can submit corrections while the blocking model is working.
+    /// Drain after inference BEFORE interpreting its action. Never cancel
+    /// the model merely because new intent arrived; stale uncommitted output
+    /// is not authorized under the changed goal.
+    pub fn blackchpok_step_with_inbox(&mut self,model:&mut impl LocalModel,requested_tokens:u32,
+        stop:&AtomicBool,inbox:Option<&BlackchpokCorrectionInbox>)->Result<Step,AgentError>{
+        if let Some(inbox)=inbox{
+            if !stop.load(Ordering::Acquire){self.blackchpok_drain_corrections(inbox,stop)?;}
+        }
         if self.phase == Phase::Idle { return Ok(Step::Idle); }
         if stop.load(Ordering::Acquire) && matches!(self.phase,
             Phase::Running | Phase::AwaitingEditReview | Phase::AwaitingResultReview) {
@@ -241,8 +350,14 @@ impl Agent {
             self.stop()?;
             return Ok(Step::Stopped);
         }
+        let revised=if let Some(inbox)=inbox{self.blackchpok_drain_corrections(inbox,stop)?}else{false};
+        if stop.load(Ordering::Acquire){self.stop()?;return Ok(Step::Stopped);}
         let action = generated.map_err(AgentError::Model)?;
         self.blackchpok_ensure_live()?;
+        if revised{
+            self.blackchpok_event(Event::ToolRejected(ToolCode::StaleRevision));
+            return Ok(Step::Observation);
+        }
         match action {
             Action::Read { path } => {
                 if let Some(a) = self.active.as_mut() { a.last_read = None; }
@@ -543,6 +658,78 @@ mod tests {
         assert_eq!(a.tasks()[0].receipts().unwrap(),journal.as_slice());
         assert_eq!(a.tasks().iter().find(|t|t.spec.id=="later").unwrap().spec.goal,"new goal");
         assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\nthree\r\n");
+    }
+    #[test]
+    fn blackchpok_correction_during_inference_is_queued_then_durable_before_action(){
+        struct During {
+            tx:BlackchpokCorrectionSender,
+            request:BlackchpokCorrectionRequest,
+            receipt:Option<mpsc::Receiver<Result<(),AgentError>>>,
+            calls:usize,
+        }
+        impl LocalModel for During {
+            fn context_window(&self)->u32{2048}
+            fn prompt_tokens(&mut self,_:&Prompt<'_>)->Result<u32,ModelError>{Ok(500)}
+            fn generate(&mut self,prompt:&Prompt<'_>,_:u32,stop:&AtomicBool)->Result<Action,ModelError>{
+                self.calls+=1;
+                if self.calls==1{
+                    assert_eq!(prompt.goal,"edit second line");
+                    let tx=self.tx.clone();let request=self.request.clone();
+                    // Independent producer while the model adapter is busy.
+                    let receipt=std::thread::spawn(move||tx.blackchpok_try_submit(&request).unwrap()).join().unwrap();
+                    assert_eq!(receipt.try_recv(),Err(mpsc::TryRecvError::Empty));
+                    assert!(!stop.load(Ordering::Acquire));
+                    self.receipt=Some(receipt);
+                    Ok(Action::Final{text:"obsolete goal result".into()})
+                }else{
+                    assert_eq!(prompt.goal,"revised goal");
+                    Ok(read())
+                }
+            }
+        }
+        let (p,w,mut a)=setup(PermissionMode::Workspace);
+        let (tx,inbox)=blackchpok_correction_channel();
+        let ticket=a.blackchpok_active_ticket().unwrap();
+        let request=BlackchpokCorrectionRequest{id:"correction".into(),chat:"chat".into(),goal:"new intent".into(),
+            revisions:vec![],active:Some(BlackchpokActiveRevision{ticket:ticket.clone(),
+                expected:"edit second line".into(),revised:"revised goal".into()})};
+        let mut m=During{tx,request,receipt:None,calls:0};
+        let stop=AtomicBool::new(false);
+        assert_eq!(a.blackchpok_step_with_inbox(&mut m,100,&stop,Some(&inbox)),Ok(Step::Observation));
+        assert_eq!(m.receipt.take().unwrap().try_recv(),Ok(Ok(())));
+        assert_eq!(a.blackchpok_active_ticket(),Some(ticket));
+        assert_eq!(a.tasks()[0].spec.goal,"revised goal");
+        assert!(a.result_review().is_none());assert!(!stop.load(Ordering::Acquire));
+        assert_eq!(a.blackchpok_step_with_inbox(&mut m,100,&stop,Some(&inbox)),Ok(Step::Observation));
+        assert_eq!(m.calls,2);
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        drop(a);
+        let a=Agent::open(&p.0,&w.0,PermissionMode::Workspace).unwrap();
+        assert_eq!(a.tasks()[0].spec.goal,"revised goal");
+        assert!(a.tasks().iter().any(|t|t.spec.id=="correction"));
+    }
+
+    #[test]
+    fn blackchpok_correction_transport_bounds_stale_ticket_and_stop(){
+        let (_p,_w,mut a)=setup(PermissionMode::Workspace);
+        let (tx,inbox)=blackchpok_correction_channel();
+        let mut ticket=a.blackchpok_active_ticket().unwrap();ticket.attempt+=1;
+        let request=BlackchpokCorrectionRequest{id:"stale".into(),chat:"chat".into(),goal:"change".into(),
+            revisions:vec![],active:Some(BlackchpokActiveRevision{ticket,expected:"edit second line".into(),revised:"new".into()})};
+        let ack=tx.blackchpok_try_submit(&request).unwrap();
+        let stop=AtomicBool::new(true);
+        assert_eq!(a.blackchpok_drain_corrections(&inbox,&stop),Ok(false));
+        assert_eq!(ack.try_recv(),Err(mpsc::TryRecvError::Empty));
+        stop.store(false,Ordering::Release);
+        assert_eq!(a.blackchpok_drain_corrections(&inbox,&stop),Ok(false));
+        assert_eq!(ack.try_recv(),Ok(Err(AgentError::InvalidState)));
+        assert_eq!(a.tasks().len(),1);
+        let mut oversized=request.clone();oversized.goal="x".repeat(1024*1024+1);
+        assert!(matches!(tx.blackchpok_try_submit(&oversized),Err(BlackchpokCorrectionSendError::Invalid)));
+        for _ in 0..BLACKCHPOK_CORRECTION_CAPACITY{assert!(tx.blackchpok_try_submit(&request).is_ok());}
+        assert!(matches!(tx.blackchpok_try_submit(&request),Err(BlackchpokCorrectionSendError::Full)));
+        drop(inbox);
+        assert!(matches!(tx.blackchpok_try_submit(&request),Err(BlackchpokCorrectionSendError::Closed)));
     }
     #[test]
     fn intervening_revision_never_overwritten() {
