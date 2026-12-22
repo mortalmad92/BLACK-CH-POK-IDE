@@ -749,6 +749,16 @@ impl Client{
             (!web.is_empty()).then(||format!("{user}{web}"))
         }else{None};
         let line=crate::native_migration_point::line_repair(source,draft,diagnostic);
+        // Python Point Edit starts with a controller-selected small span.
+        // Keep a distinct exact-edit strategy on other turns. Do not spend
+        // two full-file inference budgets before attempting a single line.
+        if let Some(trial)=line.as_ref().filter(|_|blackchpok_prefer_line(strategy)){
+            println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=diagnostic_line_primary");
+            return blackchpok_run_line_trial(draft,receipt,trial,stop,requested,|prompt,budget|{
+                let ids=self.prepare(&system,prompt,stop)?;
+                self.generate_tokens_mode(&ids,budget,stop,None)
+            });
+        }
         let mut line_attempted=false;
         let result=retry_point_edit(draft,receipt,stop,line.as_ref(),|corrective|{
             if let (Some(reason),Some(line))=(corrective,line.as_ref()){
@@ -759,7 +769,7 @@ impl Client{
                 let user=format!("{}\nPrevious exact-edit reply rejected: {reason:?}. Use only the line replacement schema above.",line.prompt());
                 let ids=self.prepare(&system,&user,stop)?;
                 println!("MIGRATION_REPAIR_PROTOCOL\tattempt=2\tmode=diagnostic_line");
-                return self.generate_tokens_mode(&ids,requested,stop,None);
+                return self.generate_tokens_mode(&ids,blackchpok_line_budget(requested),stop,None);
             }
             let correction=|base:&str|if let Some(reason)=corrective{
                 format!("{base}\nPrevious completed answer failed exact Point Edit validation ({reason:?}): {} Return only the specified JSON object, copy the exact digest and unique original substrings, do not use Markdown, overlapping edits, unchanged edits or whole-file replacement.",reason.guidance())
@@ -788,18 +798,34 @@ impl Client{
                 blackchpok_checked(stop)?;
                 let line=line.as_ref().ok_or(Error::ContextFull)?;
                 println!("MIGRATION_REPAIR_PROTOCOL\tattempt=capacity_recovery\tmode=diagnostic_line");
-                let ids=self.prepare(&system,line.prompt(),stop)?;
-                let mut candidate=self.generate_tokens_mode(&ids,requested,stop,None)?;
-                blackchpok_checked(stop)?;
-                candidate.text=line.apply(draft,receipt,&candidate.text).map_err(|reason|{
-                    println!("MIGRATION_REPAIR_VALIDATION\tattempt=capacity_recovery\treason={reason:?}");
-                    if reason==crate::native_migration_point::Rejection::Evidence{Error::InvalidConfig}else{Error::InvalidResponse}
-                })?;
-                Ok(candidate)
+                blackchpok_run_line_trial(draft,receipt,line,stop,requested,|prompt,budget|{
+                    let ids=self.prepare(&system,prompt,stop)?;
+                    self.generate_tokens_mode(&ids,budget,stop,None)
+                })
             },
             other=>other,
         }
     }
+}
+// A line response is capped by the existing 2400-byte replacement
+// contract. A failed bounded trial moves to the next durable strategy
+// turn; it does not immediately replay a large inference.
+fn blackchpok_prefer_line(strategy:crate::native_migration_point::RepairStrategy)->bool{
+    use crate::native_migration_point::RepairStrategy::*;
+    matches!(strategy,Focused|MinimalAlternative)
+}
+fn blackchpok_line_budget(requested:u32)->u32{requested.min(1024)}
+fn blackchpok_run_line_trial(draft:&str,receipt:&crate::native_migration_compiler::Receipt,
+    line:&crate::native_migration_point::LineRepair,stop:&AtomicBool,requested:u32,
+    generate:impl FnOnce(&str,u32)->Result<Completion,Error>)->Result<Completion,Error>{
+    blackchpok_checked(stop)?;
+    let mut candidate=generate(line.prompt(),blackchpok_line_budget(requested))?;
+    blackchpok_checked(stop)?;
+    candidate.text=line.apply(draft,receipt,&candidate.text).map_err(|reason|{
+        println!("MIGRATION_REPAIR_VALIDATION\tmode=diagnostic_line\treason={reason:?}");
+        if reason==crate::native_migration_point::Rejection::Evidence{Error::InvalidConfig}else{Error::InvalidResponse}
+    })?;
+    Ok(candidate)
 }
 /// Prefer the complete original context whenever it leaves the requested
 /// output budget. A reduced view is only a diagnostic trial, still bound
@@ -1216,6 +1242,39 @@ mod tests{
             calls.push(corrective);stop.store(true,Ordering::Release);Ok(completion("bad"))
         }),Err(Error::Cancelled)));
         assert_eq!(calls,vec![None]);
+    }
+    #[test]
+    fn blackchpok_primary_line_trial_bounds_inference_and_preserves_full_preimage(){
+        use crate::native_migration_compiler::{Receipt,State,Location,sha256};
+        use crate::native_migration_point::RepairStrategy::*;
+        assert!(blackchpok_prefer_line(Focused)&&blackchpok_prefer_line(MinimalAlternative));
+        for strategy in [TraceContract,FreshBase,TypeFlow]{assert!(!blackchpok_prefer_line(strategy));}
+        assert_eq!(blackchpok_line_budget(4096),1024);
+        assert_eq!(blackchpok_line_budget(128),128);
+        let draft="fn first()->bool { false }\nfn second()->i32 { false }\n";
+        let r=Receipt{sha256:sha256(draft.as_bytes()),image:format!("sha256:{}","a".repeat(64)),
+            state:State::Failed,codes:vec!["E0308".into()],
+            locations:vec![Location{code:"E0308".into(),line:2,column:20}],suggestions:vec![]};
+        let line=crate::native_migration_point::line_repair("def second(): return 1",draft,&r).unwrap();
+        let reply=format!(r#"{{"sha256":"{}","replacement":"fn second()->i32 {{ 1 }}"}}"#,r.sha256);
+        let stop=AtomicBool::new(false);
+        let completion=|text:&str|Completion{text:text.into(),prompt_tokens:30,generated_tokens:10,output_budget:1024};
+        let result=blackchpok_run_line_trial(draft,&r,&line,&stop,4096,|prompt,budget|{
+            assert!(prompt.contains("def second(): return 1"));
+            assert!(prompt.contains("Selected line 2 exact bytes"));
+            assert_eq!(budget,1024);
+            Ok(completion(&reply))
+        }).unwrap();
+        assert_eq!(result.text,"fn first()->bool { false }\nfn second()->i32 { 1 }\n");
+        assert_eq!((result.generated_tokens,result.output_budget),(10,1024));
+        assert!(matches!(blackchpok_run_line_trial(draft,&r,&line,&stop,4096,|_,_|Ok(completion("invalid"))),Err(Error::InvalidResponse)));
+        for e in [Error::ContextFull,Error::Truncated,Error::Unavailable]{
+            assert!(matches!(blackchpok_run_line_trial(draft,&r,&line,&stop,4096,|_,_|Err(e)),Err(actual) if actual==e));
+        }
+        assert!(matches!(blackchpok_run_line_trial(draft,&r,&line,&stop,4096,|_,_|{
+            stop.store(true,Ordering::Release);Ok(completion(&reply))
+        }),Err(Error::Cancelled)));
+        assert!(matches!(blackchpok_run_line_trial(draft,&r,&line,&stop,4096,|_,_|panic!("cancelled")),Err(Error::Cancelled)));
     }
     #[test]
     fn rejected_exact_patch_uses_one_host_selected_line_trial(){
