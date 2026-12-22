@@ -236,14 +236,76 @@ struct LocalTelemetry{state:ModelState,context:Option<u32>,address:String,detail
 fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_map(|s|s.strip_prefix(key))}
 fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end_matches(')').parse::<f64>().ok()?;(n.is_finite()&&n>=0.).then_some(n)}
 
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+enum FileDot{#[default] Waiting,Active,Saved,Failed,Held,Passed}
+impl FileDot{
+    fn parse(s:&str)->Option<Self>{Some(match s{"active"=>Self::Active,"saved"=>Self::Saved,"failed"=>Self::Failed,"held"=>Self::Held,_=>return None})}
+    fn color(self,p:MonitorPalette)->egui::Color32{match self{Self::Waiting=>p.border,Self::Active=>egui::Color32::from_rgb(70,146,235),Self::Saved=>p.warn,Self::Failed=>p.error,Self::Held=>p.dim,Self::Passed=>p.success}}
+    fn label(self,uk:bool)->&'static str{match (self,uk){
+        (Self::Waiting,true)=>"Очікує",(Self::Active,true)=>"У роботі",(Self::Saved,true)=>"Збережено, не перевірено",(Self::Failed,true)=>"Помилка",(Self::Held,true)=>"Відкладено",(Self::Passed,true)=>"Перевірку пройдено",
+        (Self::Waiting,false)=>"Waiting",(Self::Active,false)=>"In progress",(Self::Saved,false)=>"Saved, not verified",(Self::Failed,false)=>"Failed",(Self::Held,false)=>"Held",(Self::Passed,false)=>"Check passed"}}
+}
 #[derive(Default)]
-struct Snapshot{online_requested:bool,recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,pending_drafts:Option<usize>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
+struct FileProgress{index:usize,blob:String,stages:[FileDot;4],chunks:BTreeMap<usize,FileDot>,chunk_total:usize,export:Option<(String,String)>}
+impl FileProgress{
+    fn phase(&mut self,phase:&str){
+        use FileDot::*;
+        match phase{
+            "Generating"|"Chunking"=>{if self.stages[0]!=Passed{self.stages[0]=Active;}},
+            "Drafted"|"DraftRecovered"=>{self.stages[0]=Passed;},
+            "Compiling"|"Repairing"=>{self.stages[1]=Active;},
+            "MetadataReady"=>{self.stages[0]=Passed;self.stages[1]=Passed;},
+            "Failed"|"InterfaceFailed"|"DuplicateRepair"=>{self.stages[1]=Failed;},
+            "ModelInvalidResponse"|"ModelContextFull"|"ModelTruncated"=>{if self.stages[0]!=Passed{self.stages[0]=Failed;}else if self.stages[1]!=Passed{self.stages[1]=Failed;}},
+            "CompilerIncomplete"|"EvidenceHeld"=>{if self.stages[1]!=Passed{self.stages[1]=Held;}},
+            "Held"=>{if self.stages[0]!=Passed&&self.stages[0]!=Failed{self.stages[0]=Held;}},
+            _=>()
+        }
+    }
+    fn percent(&self)->usize{self.stages.iter().filter(|s|**s==FileDot::Passed).count()*100/self.stages.len()}
+}
+fn file_source_ok(s:&str)->bool{
+    !s.is_empty()&&s.len()<=768&&s.ends_with(".py")&&!s.contains('\\')&&!s.chars().any(char::is_control)
+        &&s.split('/').all(|v|!v.is_empty()&&v!="."&&v!="..")
+}
+fn file_hash(s:&str)->bool{s.len()==64&&revision(s)}
+#[derive(Default)]
+struct Snapshot{file_progress:BTreeMap<String,FileProgress>,cloud_points:BTreeMap<(String,String,String),FileDot>,cloud_checks:BTreeMap<String,FileDot>,online_requested:bool,recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,pending_drafts:Option<usize>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,interface_failures:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn fresh_cloud_reply(&self,endpoint:&str,row:&ModelRow,running:bool,now:Instant)->bool{
         running&&!self.recovery.contains_key(endpoint)
             &&!self.schedules.get(endpoint).is_some_and(|(_,hold)|hold.is_some())
             &&row.fresh_reply(now)
+    }
+    fn file_event(&mut self,line:&str){
+        let fields:Vec<_>=line.split('\t').collect();
+        match fields.as_slice(){
+            ["UI_FILE_INVENTORY",index,path,blob] if file_source_ok(path)&&revision(blob)=>{
+                let Ok(index)=index.parse::<usize>()else{return;};
+                if index==0||!self.inventory.is_some_and(|n|index<=n)||self.file_progress.len()>=10000{return;}
+                self.file_progress.entry((*path).to_owned()).or_insert_with(||FileProgress{index,blob:(*blob).to_owned(),..Default::default()});
+            },
+            ["UI_FILE_CHUNK",path,ordinal,total,state]=>{
+                let (Ok(ordinal),Ok(total),Some(state))=(ordinal.parse::<usize>(),total.parse::<usize>(),FileDot::parse(state))else{return;};
+                if ordinal==0||ordinal>total||total>4096{return;}
+                if let Some(file)=self.file_progress.get_mut(*path){
+                    if file.chunk_total!=0&&file.chunk_total!=total{return;}
+                    file.chunk_total=total;file.chunks.insert(ordinal,state);
+                }
+            },
+            ["UI_FILE_CLOUD",path,blob,key,kind,state] if file_source_ok(path)&&revision(blob)&&file_hash(key)&&matches!(*kind,"point"|"whole")=>{
+                let Some(state)=FileDot::parse(state)else{return;};
+                let key=((*path).to_owned(),(*blob).to_owned(),(*key).to_owned());
+                if self.cloud_points.len()<10000||self.cloud_points.contains_key(&key){self.cloud_points.insert(key,state);}
+            },
+            ["UI_FILE_EXPORT",path,blob,digest,export] if file_hash(digest)&&export.len()<=1024=>{
+                if let Some(file)=self.file_progress.get_mut(*path).filter(|f|f.blob==*blob){
+                    file.export=Some(((*export).to_owned(),(*digest).to_owned()));
+                }
+            },
+            _=>()
+        }
     }
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         // Exact noisy upstream informational line only. Never hide a real
@@ -265,6 +327,12 @@ impl Snapshot{
                         self.schedules.insert(url.to_owned(),(due,hold));
                     }
                 }
+            }
+            return;
+        }
+        if bytes.starts_with(b"UI_FILE_"){
+            if !stderr&&!truncated{
+                if let Ok(raw)=std::str::from_utf8(bytes){self.file_event(raw.trim_end_matches('\r'));}
             }
             return;
         }
@@ -413,6 +481,7 @@ impl Snapshot{
                         if index>0&&index<=total&&!path.is_empty(){
                             if phase!="AwaitingDraft"{self.active_file=Some((phase.to_owned(),index,total,path.to_owned()));}
                             if self.inventory==Some(total){
+                                if let Some(file)=self.file_progress.get_mut(path).filter(|f|f.index==index){file.phase(phase);}
                                 if phase=="InterfaceFailed"{self.interface_failures=self.interface_failures.saturating_add(1);}
                                 if phase=="InterfaceReview"{self.interface_reviews=self.interface_reviews.saturating_add(1);}
                                 if phase=="DependencyReview"{self.dependency_reviews=self.dependency_reviews.saturating_add(1);}
@@ -426,6 +495,16 @@ impl Snapshot{
                             }
                         }
                     }
+                }
+            }
+            if let ["MIGRATION_CONTRACT",path,state,_, "accepted=0"]=text.split('\t').collect::<Vec<_>>().as_slice(){
+                if let Some(file)=self.file_progress.get_mut(*path){
+                    file.stages[2]=match *state{"Passed"=>FileDot::Passed,"Failed"=>FileDot::Failed,"Pending"=>FileDot::Active,_=>FileDot::Held};
+                }
+            }
+            if let [kind,path,state,"accepted=0"]=text.split('\t').collect::<Vec<_>>().as_slice(){
+                if matches!(*kind,"PUBLIC_WHOLE"|"PUBLIC_ASSEMBLY")&&self.file_progress.contains_key(*path){
+                    self.cloud_checks.insert((*path).to_owned(),match *state{"Compiled"=>FileDot::Passed,"Failed"=>FileDot::Failed,_=>FileDot::Held});
                 }
             }
             if text.starts_with("PIPELINE_ROUND\t")&&text.ends_with("\taccepted=0"){
@@ -1086,6 +1165,92 @@ fn recent_model_events(ui:&mut egui::Ui,local:Option<&Snapshot>,cloud:Option<&Sn
     events.sort_by_key(|(at,_)|*at);
     for (at,row) in events.into_iter().rev().take(6){
         ui.label(egui::RichText::new(format!("{} · {row}",clock(Duration::from_secs(at%86400)))).size(12.).color(monitor_palette(ui).dim));
+    }
+}
+// Read-only preview of a specific verified handoff file. Never launch a
+// program, write into the repository or follow an arbitrary stdout path.
+fn file_preview(root:&Path,private:&str,file:&FileProgress)->io::Result<String>{
+    let (path,digest)=file.export.as_ref().ok_or_else(||invalid("No verified handoff"))?;
+    let private=profile(root,private)?;
+    let path=Path::new(path);
+    let handoff=path.parent().ok_or_else(||invalid("Invalid handoff path"))?;
+    let store=handoff.parent().ok_or_else(||invalid("Invalid draft path"))?;
+    let rev=store.file_name().and_then(|n|n.to_str()).and_then(|n|n.strip_prefix("native-drafts-")).filter(|s|revision(s)).ok_or_else(||invalid("Invalid draft revision"))?;
+    let _=rev;
+    if !handoff.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("handoff-")&&n.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')){
+        return Err(invalid("Invalid handoff"));
+    }
+    let expected=format!("{:06}-{}.rs",file.index.checked_sub(1).ok_or_else(||invalid("Invalid source index"))?,file.blob);
+    if path.file_name().and_then(|n|n.to_str())!=Some(expected.as_str())||store.parent()!=Some(private.as_path()){
+        return Err(invalid("Unexpected handoff file"));
+    }
+    for p in [store,handoff,path]{
+        let meta=fs::symlink_metadata(p)?;
+        if meta.file_type().is_symlink(){return Err(invalid("Linked handoff refused"));}
+        #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err(invalid("Reparse point refused"));}}
+    }
+    if path.canonicalize()?.parent()!=Some(handoff.canonicalize()?.as_path())||!path.is_file(){return Err(invalid("Invalid handoff file"));}
+    let mut raw=Vec::new();fs::File::open(path)?.take(4*1024*1024+1).read_to_end(&mut raw)?;
+    if raw.len()>4*1024*1024||blackchpok_point_edit::native_migration_compiler::sha256(&raw)!=*digest{return Err(invalid("Handoff changed"));}
+    String::from_utf8(raw).map_err(|_|invalid("Invalid UTF-8 handoff"))
+}
+fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:bool,root:&Path,private:&str){
+    let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+    let p=monitor_palette(ui);
+    if local.file_progress.is_empty(){return;}
+    egui::CollapsingHeader::new(tr("Live file map","Жива карта файлів")).default_open(true).show(ui,|ui|{
+        ui.small(tr("Green = checked; amber = saved draft; blue = working; red = failed. Percentage = passed checkpoints, not estimated completion.","Зелене = перевірено; жовте = чернетка; синє = робота; червоне = помилка. Відсоток — пройдені контрольні етапи, не прогноз."));
+        let mut rows=local.file_progress.iter().collect::<Vec<_>>();
+        rows.sort_by_key(|(_,f)|(f.stages.iter().all(|s|*s==FileDot::Waiting),f.index));
+        egui::ScrollArea::vertical().id_salt("live-file-map").max_height(220.).show(ui,|ui|{
+            ui.spacing_mut().item_spacing.y=3.;
+            for (path,file) in rows{
+                ui.push_id(file.index,|ui|{
+                    ui.horizontal_wrapped(|ui|{
+                        for (i,stage) in file.stages.iter().enumerate(){
+                            let name=match i{0=>tr("Saved original receipt","Доказ збереження чернетки"),1=>tr("Guardian metadata","Guardian: метадані"),2=>tr("Reference contract","Контракт еталону"),_=>tr("Accepted integration","Прийнята інтеграція")};
+                            ui.colored_label(stage.color(p),"●").on_hover_text(format!("{name}: {}",stage.label(uk)));
+                        }
+                        let name=path.rsplit('/').next().unwrap_or(path.as_str());
+                        let target=name.strip_suffix(".py").unwrap_or(name);
+                        ui.small(format!("{name} → {target}.rs · {}%",file.percent())).on_hover_text(format!("{path}\n{}",tr("Target name is illustrative; canonical module mapping may differ.","Назва цілі умовна; канонічний модуль може відрізнятися.")));
+                        if file.export.is_some()&&ui.small_button(tr("Open .rs","Відкрити .rs")).clicked(){
+                            let preview=file_preview(root,private,file).map_err(|_|tr("Verified file unavailable or changed","Перевірений файл недоступний або змінений").to_owned());
+                            ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("migration-file-preview"),(path.clone(),preview)));
+                        }
+                    });
+                    if file.chunk_total>0||cloud.is_some_and(|s|s.cloud_points.keys().any(|(a,b,_)|a==path&&b==&file.blob))||local.cloud_checks.contains_key(path){
+                        ui.horizontal_wrapped(|ui|{
+                            if file.chunk_total>0{
+                                ui.small(format!("L {}/{}",file.chunks.values().filter(|s|**s==FileDot::Saved).count(),file.chunk_total));
+                                for i in 1..=file.chunk_total.min(80){
+                                    let dot=file.chunks.get(&i).copied().unwrap_or_default();
+                                    ui.colored_label(dot.color(p),"●").on_hover_text(format!("{i}/{}: {}",file.chunk_total,dot.label(uk)));
+                                }
+                                if file.chunk_total>80{ui.small("…");}
+                            }
+                            if let Some(s)=cloud{
+                                let points=s.cloud_points.iter().filter(|((a,b,_),_)|a==path&&b==&file.blob).collect::<Vec<_>>();
+                                if !points.is_empty(){ui.small(format!("C {}",points.len()));}
+                                for ((_,_,_),dot) in points.iter().take(40){
+                                    ui.colored_label(dot.color(p),"●").on_hover_text(dot.label(uk));
+                                }
+                                if points.len()>40{ui.small("…");}
+                            }
+                            if let Some(dot)=local.cloud_checks.get(path){ui.colored_label(dot.color(p),"●").on_hover_text(format!("{}: {}",tr("Cloud candidate check","Перевірка хмарного кандидата"),dot.label(uk)));}
+                        });
+                    }
+                });
+            }
+        });
+    });
+    let id=egui::Id::new("migration-file-preview");
+    if let Some((name,result))=ui.ctx().data(|d|d.get_temp::<(String,Result<String,String>)>(id)){
+        let mut open=true;
+        egui::Window::new(format!("{} · {name}",tr("Read-only Rust candidate","Rust-кандидат: лише читання"))).id(id.with("window")).open(&mut open).default_width(560.).show(ui.ctx(),|ui|{
+            match result{Ok(mut code)=>{egui::ScrollArea::vertical().max_height(440.).show(ui,|ui|{ui.add(egui::TextEdit::multiline(&mut code).font(egui::TextStyle::Monospace).interactive(false).desired_width(f32::INFINITY));});},Err(e)=>{ui.label(e);}}
+        });
+        if !open{ui.ctx().data_mut(|d|d.remove::<(String,Result<String,String>)>(id));}
     }
 }
 fn metric_columns(width:f32)->usize{if width>=720.{6}else if width>=360.{3}else if width>=240.{2}else{1}}
@@ -1782,6 +1947,11 @@ impl Panel{
                                 });
                             }
                         });
+                    }
+                    if let Some(job)=&self.local{
+                        let local=lock(&job.state);
+                        let cloud=self.discovery.as_ref().map(|j|lock(&j.state));
+                        draw_file_map(ui,&local,cloud.as_deref(),uk,root,&self.config.profile);
                     }
                     // SM-15: report the launched worker, even if settings change mid-run.
                     ui.horizontal_wrapped(|ui|{
@@ -2653,6 +2823,36 @@ mod tests{
             assert_eq!(labels.matches("tok/s").count(),1,"only the local fixture has measured usage");
         }
         drop(send);
+    }
+    #[test]
+    fn file_map_tracks_exact_slots_and_never_promotes_drafts_or_cloud_to_acceptance(){
+        let mut s=Snapshot::default();
+        let blob="a".repeat(40);let key="b".repeat(64);
+        s.line(b"Eligible Python source files: 2",false,false);
+        s.line(format!("UI_FILE_INVENTORY\t1\ta.py\t{blob}").as_bytes(),false,false);
+        s.line(format!("UI_FILE_INVENTORY\t2\tb.py\t{blob}").as_bytes(),true,false);
+        assert_eq!(s.file_progress.len(),1);
+        s.line(b"UI_FILE_CHUNK\ta.py\t1\t2\tfailed",false,false);
+        assert_eq!(s.file_progress["a.py"].chunks[&1],FileDot::Failed);
+        s.line(b"UI_FILE_CHUNK\ta.py\t1\t2\tactive",false,false);
+        assert_eq!(s.file_progress["a.py"].chunks[&1],FileDot::Active);
+        s.line(b"UI_FILE_CHUNK\ta.py\t1\t2\tsaved",false,false);
+        assert_eq!(s.file_progress["a.py"].chunks[&1],FileDot::Saved);
+        assert_eq!(s.file_progress["a.py"].percent(),0);
+        s.line(b"PIPELINE\tDraftRecovered\t1/2\ta.py",false,false);
+        assert_eq!(s.file_progress["a.py"].percent(),25);
+        s.line(b"PIPELINE\tMetadataReady\t2/2\ta.py",false,false);
+        assert_eq!(s.file_progress["a.py"].percent(),25);
+        s.line(b"PIPELINE\tMetadataReady\t1/2\ta.py",false,false);
+        s.line(b"MIGRATION_CONTRACT\ta.py\tPassed\tcases=12\taccepted=0",false,false);
+        assert_eq!(s.file_progress["a.py"].percent(),75);
+        s.line(format!("UI_FILE_CLOUD\ta.py\t{blob}\t{key}\tpoint\tsaved").as_bytes(),false,false);
+        assert_eq!(s.cloud_points.len(),1);
+        assert_eq!(s.file_progress["a.py"].percent(),75);
+        assert_eq!(s.file_progress["a.py"].stages[3],FileDot::Waiting);
+        s.line(b"PUBLIC_WHOLE\ta.py\tCompiled\taccepted=0",false,false);
+        assert_eq!(s.cloud_checks["a.py"],FileDot::Passed);
+        assert_eq!(s.file_progress["a.py"].percent(),75);
     }
     #[test]
     fn active_cloud_model_keeps_last_measured_rate_without_inventing_live_tokens(){

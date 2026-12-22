@@ -301,14 +301,20 @@ impl Work{
             if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
             write_new(&intent,identity.as_bytes()).map_err(|_|Failure::Worker)?;
             if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
-            let raw=transport.probe(e,&payload)?;
+            let pulse=|state:&str|println!("UI_FILE_CLOUD\t{}\t{}\t{key}\tpoint\t{state}",parent.path,parent.blob);
+            pulse("active");
+            let raw=match transport.probe(e,&payload){Ok(raw)=>raw,Err(e)=>{pulse("failed");return Err(e);}};
             let result=match answer(&raw,model).and_then(|patch|point_translation(&part,&patch)){
-                Ok(code)=>code,Err(Failure::Rejected)=>return Ok(PublicStep::RejectedCompleted),Err(e)=>return Err(e),
+                Ok(code)=>code,Err(Failure::Rejected)=>{pulse("failed");return Ok(PublicStep::RejectedCompleted)},Err(e)=>{pulse("failed");return Err(e)},
             };
-            if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
-            write_new(&draft,result.as_bytes()).map_err(|_|Failure::Worker)?;
-            if read(&draft,MAX_DRAFT).map_err(|_|Failure::Worker)?!=result.as_bytes(){return Err(Failure::Worker);}
-            write_new(&receipt,format!("{identity}{}\t{}\n",result.len(),sha256(result.as_bytes())).as_bytes()).map_err(|_|Failure::Worker)?;
+            if !self.allowed(e)||stop(){pulse("held");return Ok(PublicStep::Exhausted);}
+            let saved=(||->Result<(),Failure>{
+                write_new(&draft,result.as_bytes()).map_err(|_|Failure::Worker)?;
+                if read(&draft,MAX_DRAFT).map_err(|_|Failure::Worker)?!=result.as_bytes(){return Err(Failure::Worker);}
+                write_new(&receipt,format!("{identity}{}\t{}\n",result.len(),sha256(result.as_bytes())).as_bytes()).map_err(|_|Failure::Worker)
+            })();
+            if let Err(e)=saved{pulse("held");return Err(e);}
+            pulse("saved");
             return Ok(PublicStep::PointSaved);
         }
         Ok(PublicStep::Exhausted)
@@ -802,20 +808,27 @@ impl Work{
             if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
             write_new(&intent,identity.as_bytes()).map_err(|_|Failure::Worker)?;
             if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
-            let raw=transport.probe(e,&payload)?;
+            let key=sha256(identity.as_bytes());
+            let pulse=|state:&str|println!("UI_FILE_CLOUD\t{}\t{}\t{key}\twhole\t{state}",f.path,f.blob);
+            pulse("active");
+            let raw=match transport.probe(e,&payload){Ok(raw)=>raw,Err(e)=>{pulse("failed");return Err(e);}};
             // A completed but malformed response is distinct from an
             // unknown transport effect. Keep its original intent fenced;
             // schedule another source rather than redispatching this one.
             let result=match answer(&raw,model).and_then(|patch|point_translation(f,&patch)){
                 Ok(code)=>code,
-                Err(Failure::Rejected)=>return Ok(PublicStep::RejectedCompleted),
-                Err(e)=>return Err(e),
+                Err(Failure::Rejected)=>{pulse("failed");return Ok(PublicStep::RejectedCompleted)},
+                Err(e)=>{pulse("failed");return Err(e)},
             };
-            if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
-            write_new(&draft,result.as_bytes()).map_err(|_|Failure::Worker)?;
-            if read(&draft,MAX_DRAFT).map_err(|_|Failure::Worker)?!=result.as_bytes(){return Err(Failure::Worker);}
-            let evidence=format!("{identity}{}\t{}\n",result.len(),sha256(result.as_bytes()));
-            write_new(&receipt,evidence.as_bytes()).map_err(|_|Failure::Worker)?;
+            if !self.allowed(e)||stop(){pulse("held");return Ok(PublicStep::Exhausted);}
+            let saved=(||->Result<(),Failure>{
+                write_new(&draft,result.as_bytes()).map_err(|_|Failure::Worker)?;
+                if read(&draft,MAX_DRAFT).map_err(|_|Failure::Worker)?!=result.as_bytes(){return Err(Failure::Worker);}
+                let evidence=format!("{identity}{}\t{}\n",result.len(),sha256(result.as_bytes()));
+                write_new(&receipt,evidence.as_bytes()).map_err(|_|Failure::Worker)
+            })();
+            if let Err(e)=saved{pulse("held");return Err(e);}
+            pulse("saved");
             return Ok(PublicStep::Saved);
         }
         Ok(PublicStep::Exhausted)

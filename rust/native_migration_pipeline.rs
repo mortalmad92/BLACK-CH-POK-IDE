@@ -214,9 +214,11 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
         let part=&source[range];
         line+=part.bytes().filter(|&b|b==b'\n').count();
         let end=line+usize::from(!part.ends_with('\n'));
+        let point=|state:&str|println!("UI_FILE_CHUNK\t{}\t{}\t{}\t{state}",store.sources()[index].path,ordinal+1,total);
         let c=match store.load_chunk(index,ordinal,part)?{
-            Some(c)=>c,
+            Some(c)=>{point("saved");c},
             None=>{
+                point("active");
                 let mut context=crate::native_migration_parts::part_context(&outline,ordinal,total,first..end);
                 append_module_context(&mut context,&outline,first..end,&result.text);
                 // SR-09: exact whole-source identity is lost on a fragment.
@@ -229,11 +231,11 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
                 let required=format!("{project}\n{interface}");
                 let c=match translate_part_adaptive(model,part,strategy,&context,&required,stop,emit,2){
                     Ok(c)=>c,
-                    Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
-                    Err(e)=>{emit(model_phase(e));return Ok(None);},
+                    Err(e) if model_fatal(e)=>{point(if e==ModelError::Cancelled{"held"}else{"failed"});return Err(Error::Model(e));},
+                    Err(e)=>{point("failed");emit(model_phase(e));return Ok(None);},
                 };
-                store.save_chunk(index,ordinal,part,&c)?;
-                emit(Phase::ChunkSaved);c
+                if let Err(e)=store.save_chunk(index,ordinal,part,&c){point("held");return Err(e.into());}
+                point("saved");emit(Phase::ChunkSaved);c
             },
         };
         // Existing Guardian metadata harness accepts at most 64 KiB.

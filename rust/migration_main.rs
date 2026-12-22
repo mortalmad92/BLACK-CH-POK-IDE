@@ -849,6 +849,14 @@ fn migration_snapshot(store:&blackchpok_point_edit::native_migration_drafts::Sto
         Ok((path,n,invalid))=>{
             println!("MIGRATION_HANDOFF_HELD\tinvalid_evidence={invalid}");
             println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display());
+            if let Ok(manifest)=std::fs::read_to_string(path.join("handoff.tsv")){
+                for row in manifest.lines().skip(2){
+                    let parts:Vec<_>=row.split('\t').collect();
+                    if let [_,blob,source,digest,_,name,_]=parts.as_slice(){
+                        println!("UI_FILE_EXPORT\t{source}\t{blob}\t{digest}\t{}",path.join(name).display());
+                    }
+                }
+            }
             true
         },
         Err(e)=>{eprintln!("Local handoff incomplete: {e}");false}
@@ -1158,6 +1166,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     }
     println!("Eligible Python source files: {}",sources.len());
     for (index,s) in store.sources().iter().enumerate(){
+        println!("UI_FILE_INVENTORY\t{}\t{}\t{}",index+1,s.path,s.blob);
         if store.status(index).ok()==Some(blackchpok_point_edit::native_migration_drafts::Status::VerifiedDraft){
             println!("PIPELINE\tDraftRecovered\t{}/{}\t{}",index+1,sources.len(),s.path);
         }
