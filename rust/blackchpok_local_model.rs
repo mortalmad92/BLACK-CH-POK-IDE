@@ -707,6 +707,11 @@ impl Client{
     pub fn repair_with_interface(&self,source:&str,draft:&str,receipt:&crate::native_migration_compiler::Receipt,
                   requested:u32,stop:&AtomicBool,strategy:crate::native_migration_point::RepairStrategy,
                   linked:Option<&crate::native_module_migration::InterfaceDiagnostics>)->Result<Completion,Error>{
+        self.blackchpok_repair_with_experience(source,draft,receipt,requested,stop,strategy,linked,&[])
+    }
+    pub fn blackchpok_repair_with_experience(&self,source:&str,draft:&str,receipt:&crate::native_migration_compiler::Receipt,
+                  requested:u32,stop:&AtomicBool,strategy:crate::native_migration_point::RepairStrategy,
+                  linked:Option<&crate::native_module_migration::InterfaceDiagnostics>,learned:&[String])->Result<Completion,Error>{
         use crate::native_migration_compiler::{Receipt,State};
         if source.trim().is_empty()||source.len()>1024*1024||source.contains('\0')
             ||draft.len()>65536||receipt.state!=State::Failed
@@ -728,6 +733,8 @@ impl Client{
         let view=trial.as_ref().and_then(|t|dependency_diagnostic_view(receipt,t));
         let interface=linked.and_then(|v|v.view(receipt));
         let diagnostic=interface.or(view.as_ref()).unwrap_or(receipt);
+        let experience=crate::native_migration_knowledge::blackchpok_migration_lessons(&diagnostic.codes,learned);
+        if !experience.is_empty(){println!("MIGRATION_REPAIR_EXPERIENCE\tstate=eligible\taccepted=0");}
         let user=crate::native_migration_point::prompt_mode(source,draft,diagnostic,false).ok_or(Error::InvalidConfig)?;
         let instruction=strategy.instruction();
         let user=if instruction.is_empty(){user}else{format!("{user}\nRepair approach: {instruction}")};
@@ -748,6 +755,8 @@ impl Client{
         // diagnostic-relevant card or one upstream reference. Never stack.
         let reference=if let Some(suggestion)=crate::native_migration_point::focused_suggestion_prompt(source,draft,diagnostic){
             Some(if instruction.is_empty(){suggestion}else{format!("{suggestion}\nRepair approach: {instruction}")})
+        }else if !experience.is_empty(){
+            Some(format!("{user}{experience}"))
         }else if let Some(card)=self.focused_migration_advice(source,&diagnostic.codes){
             Some(format!("{user}\nReviewed technical reference: {card}"))
         }else if !diagnostic.codes.is_empty(){
@@ -759,7 +768,9 @@ impl Client{
         // advisory text eats the response reserve, retry preparation only,
         // not inference. Full Python and exact selected Rust bytes stay.
         let prepare_line=|prompt:&str,budget:u32|{
-            select_repair_context(self.window,budget,self.prepare(&system,prompt,stop),
+            let rich=(!experience.is_empty()).then(||format!("{prompt}{experience}"));
+            select_repair_context(self.window,budget,
+                self.prepare_with_reference(&system,prompt,rich.as_deref().map(|p|(system.as_str(),p)),budget,stop),
                 ||self.prepare(&required_system,prompt,stop))
         };
         // Python Point Edit starts with a controller-selected small span.

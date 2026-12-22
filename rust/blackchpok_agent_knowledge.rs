@@ -84,6 +84,39 @@ pub fn blackchpok_focused_advice(source:&str,codes:&[String],knowledge:Option<Kn
     if codes.is_empty()&&!crate::native_migration_contract::hint(source).is_empty(){return None;}
     ranked_cards(source,codes,knowledge).first().map(|c|c.text)
 }
+/// Python autonomous_migration.migration_lessons: fixed host-authored
+/// lessons, never source text, provider output, paths or permissions.
+/// A matched error family is advice, not evidence of a repair's cause.
+pub(crate) fn blackchpok_repair_lesson(code:&str)->Option<&'static str>{
+    Some(match code{
+        "E0308"=>"Check expected and actual Rust types, return signatures and conversions against the original contract.",
+        "E0382"=>"Check ownership and use-after-move; prefer borrowing when the contract allows it.",
+        "E0499"=>"Check overlapping mutable borrows and narrow their lifetimes.",
+        "E0502"=>"Check overlapping mutable and immutable borrows and shorten the borrow scope.",
+        "E0597"=>"Check lifetime of borrowed values against their owners.",
+        "E0599"=>"Check method availability, receiver type and trait imports.",
+        "E0432"=>"Check imports, module boundaries and actual dependency availability.",
+        "E0433"=>"Check the declared module path and dependency resolution.",
+        "E0425"=>"Check missing symbols and scope against the original source.",
+        "E0277"=>"Check trait bounds and concrete types rather than inventing an implementation.",
+        "E0061"=>"Check function arity and caller signatures.",
+        _=>return None,
+    })
+}
+/// The existing measured optional-context path may omit this guidance.
+/// Keep at most two active, distinct codes; no private evidence text.
+pub(crate) fn blackchpok_migration_lessons(active:&[String],learned:&[String])->String{
+    let relevant=active.iter().filter(|code|learned.contains(code)&&blackchpok_repair_lesson(code).is_some())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut out=String::new();
+    for code in relevant.into_iter().take(2){
+        if let Some(advice)=blackchpok_repair_lesson(code){
+            use std::fmt::Write;
+            let _=write!(out,"\nRust migration repair experience: {code}. {advice} A different candidate for the same historical source passed metadata and bounded functional checks. This is a diagnostic hint, not proof of the repair cause or current correctness; retest.");
+        }
+    }
+    out
+}
 /// SR-07: port Python nightly migration_crate_hints using the existing
 /// conservative lexical import outline. Static candidate library names are
 /// not an approval, installation request or claim of available linkage.
@@ -679,6 +712,16 @@ mod tests{
         let pinned=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
         assert_eq!(focused_advice(&pinned,&[],None),None);
         assert!(MIGRATION_RULES.contains("Compilation alone")&&!MIGRATION_RULES.contains(CORE));
+    }
+    #[test]
+    fn blackchpok_migration_lessons_are_relevant_bounded_and_fixed(){
+        let active=["E0599","E0433","E0308","E0433","private-marker"].map(str::to_owned);
+        let learned=["E0433","E0308","E0599","private-marker","E0382"].map(str::to_owned);
+        let out=blackchpok_migration_lessons(&active,&learned);
+        assert!(out.contains("E0308")&&out.contains("E0433")&&out.contains("retest"));
+        assert!(!out.contains("E0599")&&!out.contains("E0382")&&!out.contains("private-marker"));
+        assert_eq!(out.matches("Rust migration repair experience:").count(),2);
+        assert!(blackchpok_migration_lessons(&active,&[]).is_empty());
     }
     #[test]
     fn blackchpok_dependency_hints_use_fixed_candidates_not_source_or_approval(){

@@ -63,6 +63,12 @@ pub trait Model {
         _linked:Option<&crate::native_module_migration::InterfaceDiagnostics>)->Result<Completion,ModelError>{
         self.repair_with_strategy(source,draft,receipt,strategy)
     }
+    /// Optional local-only repair history. Existing adapters remain
+    /// compatible and never acquire private historical context by default.
+    fn blackchpok_repair_with_experience(&self,source:&str,draft:&str,receipt:&Receipt,strategy:RepairStrategy,
+        linked:Option<&crate::native_module_migration::InterfaceDiagnostics>,_learned:&[String])->Result<Completion,ModelError>{
+        self.repair_with_interface(source,draft,receipt,strategy,linked)
+    }
 }
 fn model_phase(e:ModelError)->Phase{
     match e{ModelError::InvalidResponse=>Phase::ModelInvalidResponse,ModelError::ContextFull=>Phase::ModelContextFull,
@@ -714,7 +720,12 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             let linked=prior_diagnostics.as_ref().filter(|v|v.view(&repair_evidence).is_some())
                 .or_else(||root_diagnostics.as_ref().filter(|v|v.view(&repair_evidence).is_some()));
             event(Phase::Repairing);event(strategy_phase(strategy));
-            let repaired=match model.repair_with_interface(&code,&repair_input,&repair_evidence,strategy,linked){
+            // Advisory cross-module history is reconstructed from exact
+            // local receipts. It cannot change the active repair evidence.
+            let learned=store.blackchpok_repair_experience(i,&image).unwrap_or_else(|e|{
+                eprintln!("MIGRATION_REPAIR_EXPERIENCE\tstate=unavailable\tkind={:?}",e.kind());vec![]
+            });
+            let repaired=match model.blackchpok_repair_with_experience(&code,&repair_input,&repair_evidence,strategy,linked,&learned){
                 Ok(r)=>r,
                 Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
                 Err(ModelError::DependencyReady)=>{report.held+=1;event(Phase::DependencyReview);event(Phase::Held);continue;},
