@@ -6,7 +6,7 @@
 use crate::{context_policy::bounded_output_tokens,
     blackchpok_verification::{WorkspaceTools, PermissionMode, Request, Observation, Edit, ReviewedEdit,
         ToolCode, Entry, EditReceipt},
-    blackchpok_queue::{NativeQueue, Ticket, NewTask, VerifiedOutcome, OperationId},
+    blackchpok_queue::{NativeQueue, Ticket, NewTask, VerifiedOutcome, OperationId, BlackchpokPendingRevision},
     autonomous_policy::TaskStatus};
 use std::{path::Path, sync::atomic::{AtomicBool, Ordering}};
 
@@ -104,6 +104,20 @@ impl Agent {
         let workspace = self.tools.workspace().to_str().ok_or(AgentError::InvalidState)?.to_owned();
         self.queue.enqueue(NewTask { id, chat_id: chat, workspace, goal, from_user, dependencies })
             .map_err(|_| AgentError::Storage)
+    }
+
+    /// Trusted host admission at an agent step boundary. Persist the user
+    /// correction before acknowledging it. Do not cancel the active task,
+    /// mutate its proposal or grant effects. Actual concurrent delivery
+    /// during a blocking inference belongs to the runtime/UI adapter.
+    pub fn blackchpok_admit_correction(&mut self,id:String,chat:String,goal:String,
+        revisions:&[BlackchpokPendingRevision])->Result<(),AgentError>{
+        if self.phase==Phase::Fenced || self.active.as_ref().is_some_and(|a|a.ticket.chat_id!=chat){
+            return Err(AgentError::InvalidState);
+        }
+        let workspace=self.tools.workspace().to_str().ok_or(AgentError::InvalidState)?.to_owned();
+        self.queue.blackchpok_admit_correction(NewTask{id,chat_id:chat,workspace,goal,
+            from_user:true,dependencies:vec![]},revisions).map_err(|_|AgentError::Storage)
     }
 
     pub fn start_next(&mut self, chat: &str) -> Result<bool, AgentError> {
@@ -431,6 +445,29 @@ mod tests {
         drop(a);
         let a=Agent::open(&p.0,&w.0,PermissionMode::Workspace).unwrap();
         assert_eq!(a.phase(),Phase::Fenced);
+    }
+    #[test]
+    fn blackchpok_live_correction_admission_preserves_review_and_active_work(){
+        let (_p,w,mut a)=setup(PermissionMode::Workspace);
+        a.enqueue("later".into(),"chat".into(),"old goal".into(),false,vec!["job".into()]).unwrap();
+        let mut m=Script::new(vec![read(),edit(),Action::Final{text:"verified".into()}]);
+        let stop=AtomicBool::new(false);
+        a.step(&mut m,100,&stop).unwrap();
+        a.step(&mut m,100,&stop).unwrap();
+        let change=BlackchpokPendingRevision{id:"later".into(),expected_goal:"old goal".into(),revised_goal:"new goal".into()};
+        assert_eq!(a.blackchpok_admit_correction("foreign".into(),"other".into(),"wrong scope".into(),&[]),Err(AgentError::InvalidState));
+        a.blackchpok_admit_correction("correction".into(),"chat".into(),"user correction".into(),&[change]).unwrap();
+        assert_eq!(a.phase(),Phase::AwaitingEditReview);
+        assert_eq!(a.edit_review().unwrap().proposed(),b"one\r\nthree\r\n");
+        assert_eq!(m.calls,2);
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        a.review_edit(true,[1;16],[2;16]).unwrap();
+        assert_eq!(a.step(&mut m,100,&stop),Ok(Step::ResultReview));
+        a.review_result(true).unwrap();
+        assert!(a.start_next("chat").unwrap());
+        assert_eq!(a.tasks().iter().find(|t|t.status==TaskStatus::Active).unwrap().spec.id,"correction");
+        assert_eq!(a.tasks().iter().find(|t|t.spec.id=="later").unwrap().spec.goal,"new goal");
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\nthree\r\n");
     }
     #[test]
     fn intervening_revision_never_overwritten() {

@@ -39,6 +39,15 @@ pub struct NewTask {
     pub dependencies: Vec<String>,
 }
 
+/// Trusted host's exact preimage for a not-yet-started plan step.
+/// Never supplied as an authorized command by the model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlackchpokPendingRevision {
+    pub id: String,
+    pub expected_goal: String,
+    pub revised_goal: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
     pub spec: NewTask,
@@ -583,6 +592,46 @@ impl NativeQueue {
         self.commit(next)
     }
 
+    /// Admit a user correction and revise only explicitly selected,
+    /// never-started agent steps in one durable queue transaction.
+    /// Insert the correction ahead of its consumers, preserving the existing
+    /// ordered-DAG format, active ticket, journals and unrelated tasks.
+    /// The trusted host determines affected steps; no model grants authority.
+    pub fn blackchpok_admit_correction(&mut self, correction: NewTask,
+        revisions: &[BlackchpokPendingRevision]) -> io::Result<()> {
+        if self.fault || self.state.paused { return Err(denied("Queue fenced")); }
+        if !correction.from_user || !valid_spec(&correction) || revisions.len()>256
+            || self.state.tasks.iter().any(|t| t.spec.id==correction.id) {
+            return Err(invalid("Invalid correction"));
+        }
+        let mut next=self.state.clone();
+        let mut insertion=next.tasks.len();
+        let mut selected=HashSet::new();
+        for revision in revisions {
+            if !selected.insert(revision.id.as_str()) { return Err(invalid("Duplicate plan revision")); }
+            let index=next.tasks.iter().position(|t| t.spec.id==revision.id)
+                .ok_or_else(|| invalid("Unknown plan step"))?;
+            let task=&mut next.tasks[index];
+            if task.spec.chat_id!=correction.chat_id || task.spec.workspace!=correction.workspace
+                || task.spec.from_user || task.status!=TaskStatus::Pending || task.attempt!=0
+                || task.recovery_required || task.journal.is_some()
+                || task.spec.goal!=revision.expected_goal || revision.revised_goal==revision.expected_goal
+                || revision.revised_goal.trim().is_empty() || revision.revised_goal.len()>MAX_FIELD
+                || task.spec.dependencies.len()>=MAX_DEPS {
+                return Err(denied("Stale, started or foreign plan step"));
+            }
+            task.spec.goal=revision.revised_goal.clone();
+            task.spec.dependencies.push(correction.id.clone());
+            insertion=insertion.min(index);
+        }
+        next.tasks.insert(insertion,Task{spec:correction,status:TaskStatus::Pending,
+            recovery_required:false,attempt:0,result:String::new(),journal:None});
+        // In particular reject a correction depending on one of its consumers
+        // or on a later row; do not reorder verified history to hide a cycle.
+        validate(&next)?;
+        self.commit(next)
+    }
+
     pub fn set_paused(&mut self, paused: bool) -> io::Result<()> {
         let mut next = self.state.clone(); next.paused = paused; self.commit(next)
     }
@@ -792,6 +841,41 @@ mod tests {
         let mut q = NativeQueue::open(&tmp.0).unwrap();
         assert_eq!(q.tasks()[1].result,"verified");
         assert_eq!(q.reserve("chat","trusted-root").unwrap().unwrap().id,"after");
+    }
+
+    #[test]
+    fn blackchpok_correction_is_atomic_and_keeps_active_ticket_and_independent_plan() {
+        let tmp=Temp::new();let mut q=NativeQueue::open(&tmp.0).unwrap();
+        q.enqueue(spec("active",true,&[])).unwrap();
+        q.enqueue(spec("affected",false,&["active"])).unwrap();
+        q.enqueue(spec("independent",false,&[])).unwrap();
+        q.enqueue(spec("consumer",false,&["affected"])).unwrap();
+        let ticket=q.reserve("chat","trusted-root").unwrap().unwrap();
+        let before=q.tasks().to_vec();
+        let change=BlackchpokPendingRevision{id:"affected".into(),
+            expected_goal:before[1].spec.goal.clone(),revised_goal:"Corrected contract".into()};
+        let bad=BlackchpokPendingRevision{id:"active".into(),
+            expected_goal:before[0].spec.goal.clone(),revised_goal:"Invalid active rewrite".into()};
+        assert!(q.blackchpok_admit_correction(spec("correction",true,&[]),&[change.clone(),bad]).is_err());
+        assert_eq!(q.tasks(),before.as_slice());
+        assert!(q.blackchpok_admit_correction(spec("correction",true,&["affected"]),&[change.clone()]).is_err());
+        assert_eq!(q.tasks(),before.as_slice());
+        let mut wrong=change.clone();wrong.expected_goal="stale".into();
+        assert!(q.blackchpok_admit_correction(spec("correction",true,&[]),&[wrong]).is_err());
+        assert_eq!(q.tasks(),before.as_slice());
+        q.blackchpok_admit_correction(spec("correction",true,&[]),&[change]).unwrap();
+        assert_eq!(q.tasks()[0],before[0]);
+        assert_eq!(q.tasks()[3],before[2]);assert_eq!(q.tasks()[4],before[3]);
+        assert_eq!(q.tasks()[2].spec.goal,"Corrected contract");
+        assert_eq!(q.tasks()[2].spec.dependencies,vec!["active".to_owned(),"correction".to_owned()]);
+        q.authorize_read_scope(&ticket,"trusted-root").unwrap();
+        q.settle_verified(&ticket,VerifiedOutcome::Completed,"verified".into()).unwrap();
+        drop(q);
+        let mut q=NativeQueue::open(&tmp.0).unwrap();
+        let correction=q.reserve("chat","trusted-root").unwrap().unwrap();
+        assert_eq!(correction.id,"correction");
+        q.settle_verified(&correction,VerifiedOutcome::Completed,"checked correction".into()).unwrap();
+        assert_eq!(q.reserve("chat","trusted-root").unwrap().unwrap().id,"affected");
     }
 
     #[cfg(any(target_os="linux",target_os="macos"))]
