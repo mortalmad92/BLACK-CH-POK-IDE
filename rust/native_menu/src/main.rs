@@ -6,6 +6,7 @@
 use eframe::egui;
 mod workspace;
 mod migration_panel;
+mod github_progress;
 use blackchpok_point_edit::{context_policy, native_gguf};
 mod local_chat;
 mod chain_panel;
