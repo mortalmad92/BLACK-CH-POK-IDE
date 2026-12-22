@@ -156,8 +156,40 @@ fn append_module_context(context:&mut String,outline:&crate::native_migration_pa
         let _=write!(context,"\n{header};");
     }
 }
+// Reuse the Model interface and existing private Store, not a second
+// inference path. Storage failure is returned separately to the pipeline;
+// it must not masquerade as a model capacity or response failure.
+struct RecoveryCheckpoint<'a,M>{
+    model:&'a M,store:&'a Store,index:usize,parent:usize,
+    storage:std::cell::RefCell<Option<io::Error>>,
+}
+impl<'a,M:Model> RecoveryCheckpoint<'a,M>{
+    fn new(model:&'a M,store:&'a Store,index:usize,parent:usize)->Self{
+        Self{model,store,index,parent,storage:std::cell::RefCell::new(None)}
+    }
+    fn checked(&self,result:Result<Completion,ModelError>)->Result<Result<Completion,ModelError>,Error>{
+        if let Some(e)=self.storage.borrow_mut().take(){return Err(Error::Storage(e));}
+        Ok(result)
+    }
+    fn io<T>(&self,result:io::Result<T>)->Result<T,ModelError>{
+        result.map_err(|e|{*self.storage.borrow_mut()=Some(e);ModelError::InvalidConfig})
+    }
+}
+impl<M:Model> Model for RecoveryCheckpoint<'_,M>{
+    fn translate(&self,source:&str)->Result<Completion,ModelError>{self.model.translate(source)}
+    fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{self.model.repair(source,draft,receipt)}
+    fn translate_part(&self,part:&str,strategy:GenerationStrategy,context:&str)->Result<Completion,ModelError>{
+        if let Some(saved)=self.io(self.store.load_recovery(self.index,self.parent,part,context,strategy))?{
+            println!("MIGRATION_CAPACITY_RECOVERY\tstate=checkpoint_reused");
+            return Ok(saved);
+        }
+        let result=self.model.translate_part(part,strategy,context)?;
+        self.io(self.store.save_recovery(self.index,self.parent,part,context,strategy,&result))?;
+        Ok(result)
+    }
+}
 /// Capacity recovery stays inside the immutable parent chunk plan.
-/// Smaller trials are inert until the complete parent is saved.
+/// Complete child results are inert checkpoints until the parent is saved.
 fn translate_part_adaptive(model:&impl Model,part:&str,strategy:GenerationStrategy,context:&str,
     required:&str,stop:&impl Fn()->bool,emit:&mut impl FnMut(Phase),depth:u8)->Result<Completion,ModelError>{
     let mut remaining=64;
@@ -237,7 +269,9 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
             crate::native_migration_contract::hint(source));
         let context=format!("Complete Python module, exact source. Preserve all behavior and required interfaces. No duplicate scaffolding. {required}");
         let mut remaining=63;
-        return match translate_part_recovery(model,source,GenerationStrategy::Compact,&context,&required,stop,emit,5,&mut remaining,false){
+        let checkpoint=RecoveryCheckpoint::new(model,store,index,0);
+        let recovered=translate_part_recovery(&checkpoint,source,GenerationStrategy::Compact,&context,&required,stop,emit,5,&mut remaining,false);
+        return match checkpoint.checked(recovered)?{
             Ok(c)=>Ok(Some(c)),
             Err(e) if model_fatal(e)=>Err(Error::Model(e)),
             Err(e)=>{emit(model_phase(e));Ok(None)},
@@ -272,7 +306,9 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
                 let interface=crate::native_migration_contract::part_hint(parent_hint,part);
                 if !interface.is_empty(){context.push_str("\nRequired Rust interface: ");context.push_str(interface);}
                 let required=format!("{project}\n{interface}");
-                let c=match translate_part_adaptive(model,part,strategy,&context,&required,stop,emit,5){
+                let checkpoint=RecoveryCheckpoint::new(model,store,index,ordinal+1);
+                let recovered=translate_part_adaptive(&checkpoint,part,strategy,&context,&required,stop,emit,5);
+                let c=match checkpoint.checked(recovered)?{
                     Ok(c)=>c,
                     Err(e) if model_fatal(e)=>{point(if e==ModelError::Cancelled{"held"}else{"failed"});return Err(Error::Model(e));},
                     Err(e)=>{point("failed");emit(model_phase(e));return Ok(None);},
@@ -1263,6 +1299,7 @@ mod tests{
         }
         let p=Temp::new();let src=sources();
         let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        store.begin(0).unwrap();
         let source="import os\nx = 7\n";
         assert!(crate::native_migration_parts::local_parts(source).is_none());
         let model=Short(Cell::new(0));let mut events=vec![];
@@ -1272,6 +1309,41 @@ mod tests{
         assert!(events.contains(&Phase::ModelContextFull));
         assert!(translate_source(&store,0,source,&model,GenerationStrategy::Direct,&||true,&mut |_|{}).unwrap().is_none());
         assert_eq!(model.0.get(),2);
+    }
+    #[test]
+    fn recovery_checkpoint_survives_restart_and_does_not_replay_model_work(){
+        struct Local(Cell<usize>);
+        impl Model for Local{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("whole")}
+            fn translate_part(&self,_:&str,_:GenerationStrategy,_:&str)->Result<Completion,ModelError>{
+                self.0.set(self.0.get()+1);Ok(completion("fn recovered() {}"))
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("repair")}
+        }
+        let p=Temp::new();let src=sources();let rev="c".repeat(40);
+        let model=Local(Cell::new(0));
+        let part="def f():\n    return 1\n";
+        let store=Store::open(&p.0,&rev,&src).unwrap();store.begin(0).unwrap();
+        {
+            let cache=RecoveryCheckpoint::new(&model,&store,0,1);
+            let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"exact context")).unwrap().unwrap();
+            assert_eq!(result.text,"fn recovered() {}");assert_eq!(model.0.get(),1);
+        }
+        drop(store);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let cache=RecoveryCheckpoint::new(&model,&store,0,1);
+        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"exact context")).unwrap().unwrap();
+        assert_eq!(result.text,"fn recovered() {}");assert_eq!(model.0.get(),1);
+        assert!(store.load_recovery(0,1,part,"different context",GenerationStrategy::Compact).unwrap().is_none());
+        assert!(store.load_recovery(0,2,part,"exact context",GenerationStrategy::Compact).unwrap().is_none());
+        assert!(store.load_recovery(0,1,part,"exact context",GenerationStrategy::Direct).unwrap().is_none());
+        assert!(store.load_recovery(0,1,"def g(): pass","exact context",GenerationStrategy::Compact).unwrap().is_none());
+        assert_ne!(store.status(0).unwrap(),Status::VerifiedDraft);
+        let path=std::fs::read_dir(store.root()).unwrap().map(|e|e.unwrap().path())
+            .find(|p|p.file_name().unwrap().to_string_lossy().contains(".recovery-")).unwrap();
+        std::fs::write(path,b"damaged").unwrap();
+        assert!(matches!(cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"exact context")),Err(Error::Storage(_))));
+        assert_eq!(model.0.get(),1);
     }
     #[test]
     fn compact_capacity_retry_preserves_source_and_mandatory_hints(){

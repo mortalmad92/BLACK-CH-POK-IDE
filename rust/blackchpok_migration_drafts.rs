@@ -719,9 +719,12 @@ impl Store{
     /// Each part is a single create-new record. Torn or altered records are
     /// refused; completed ones are reusable even after process death.
     pub fn load_chunk(&self,index:usize,ordinal:usize,part:&str)->io::Result<Option<Completion>>{
-        let Some(raw)=read(&self.chunk_path(index,ordinal)?,MAX_DRAFT)?else{return Ok(None);};
+        Self::load_part_record(&self.chunk_path(index,ordinal)?,&self.chunk_identity(index,ordinal,part)?)
+    }
+    fn load_part_record(path:&Path,identity:&str)->io::Result<Option<Completion>>{
+        let Some(raw)=read(path,MAX_DRAFT)?else{return Ok(None);};
         let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
-        let tail=text.strip_prefix(&self.chunk_identity(index,ordinal,part)?).ok_or_else(invalid)?;
+        let tail=text.strip_prefix(identity).ok_or_else(invalid)?;
         let (header,code)=tail.split_once('\n').ok_or_else(invalid)?;
         let v:Vec<_>=header.split('\t').collect();
         if v.len()!=5||v[0]!=code.len().to_string()||v[1]!=crate::native_migration_compiler::sha256(code.as_bytes())
@@ -731,15 +734,39 @@ impl Store{
         Ok(Some(Completion{text:code.to_owned(),prompt_tokens:n[0],generated_tokens:n[1],output_budget:n[2]}))
     }
     pub fn save_chunk(&self,index:usize,ordinal:usize,part:&str,result:&Completion)->io::Result<()>{
-        if !self.retryable_intent(index)?||!self.chunk_started(index)?||
-            result.text.trim().is_empty()||result.text.contains('\0')||result.text.len()>65536||
+        if !self.retryable_intent(index)?||!self.chunk_started(index)?{return Err(invalid());}
+        Self::save_part_record(&self.chunk_path(index,ordinal)?,&self.chunk_identity(index,ordinal,part)?,result)
+    }
+    fn save_part_record(path:&Path,identity:&str,result:&Completion)->io::Result<()>{
+        if result.text.trim().is_empty()||result.text.contains('\0')||result.text.len()>65536||
             result.prompt_tokens==0||result.generated_tokens==0||result.generated_tokens>result.output_budget{return Err(invalid());}
-        let raw=format!("{}{}\t{}\t{}\t{}\t{}\n{}",self.chunk_identity(index,ordinal,part)?,
+        let raw=format!("{}{}\t{}\t{}\t{}\t{}\n{}",identity,
             result.text.len(),crate::native_migration_compiler::sha256(result.text.as_bytes()),
             result.prompt_tokens,result.generated_tokens,result.output_budget,result.text);
-        write_new(&self.chunk_path(index,ordinal)?,raw.as_bytes())?;
-        if self.load_chunk(index,ordinal,part)?.map(|c|c.text).as_deref()!=Some(result.text.as_str()){return Err(invalid());}
+        write_new(path,raw.as_bytes())?;
+        if Self::load_part_record(path,identity)?.map(|c|(c.text,c.prompt_tokens,c.generated_tokens,c.output_budget))
+            !=Some((result.text.clone(),result.prompt_tokens,result.generated_tokens,result.output_budget)){return Err(invalid());}
         Ok(())
+    }
+    // Successful local recovery calls remain inert, keyed by the original
+    // slot, exact source bytes, context and generation strategy. No old
+    // compiler receipts or partial model outputs are promoted.
+    fn recovery_record(&self,index:usize,parent:usize,part:&str,context:&str,strategy:crate::native_migration_point::GenerationStrategy)->io::Result<(PathBuf,String)>{
+        use crate::native_migration_compiler::sha256;
+        let identity=format!("BC-RECOVERY-RESULT-1\n{}{parent}\t{strategy:?}\t{}\t{}\n",
+            self.identity(index)?,sha256(part.as_bytes()),sha256(context.as_bytes()));
+        let path=self.paths(index)?.0.with_extension(format!("recovery-{}.part",sha256(identity.as_bytes())));
+        Ok((path,identity))
+    }
+    pub(crate) fn load_recovery(&self,index:usize,parent:usize,part:&str,context:&str,strategy:crate::native_migration_point::GenerationStrategy)->io::Result<Option<Completion>>{
+        if !self.retryable_intent(index)?{return Err(invalid());}
+        let (path,identity)=self.recovery_record(index,parent,part,context,strategy)?;
+        Self::load_part_record(&path,&identity)
+    }
+    pub(crate) fn save_recovery(&self,index:usize,parent:usize,part:&str,context:&str,strategy:crate::native_migration_point::GenerationStrategy,result:&Completion)->io::Result<()>{
+        if !self.retryable_intent(index)?{return Err(invalid());}
+        let (path,identity)=self.recovery_record(index,parent,part,context,strategy)?;
+        Self::save_part_record(&path,&identity,result)
     }
     /// Persist intent before inference. An interrupted task is not
     /// automatically retried or mistaken for a verified draft.
