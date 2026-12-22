@@ -1,7 +1,7 @@
 @echo off
 setlocal enableextensions disabledelayedexpansion
-cd /d "%~dp0" || exit /b 1
-set "PY=%~dp0.venv\Scripts\python.exe"
+cd /d "%~dp0..\" || exit /b 1
+set "PY=%~dp0..\.venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=python.exe"
 if /i "%~1"=="--native" goto :native
 if /i "%~1"=="--pyo3" goto :pyo3
@@ -51,5 +51,5 @@ cargo build --release --locked --offline --bin blackchpok-migration
 if errorlevel 1 exit /b 1
 cargo build --release --locked --manifest-path rust\native_menu\Cargo.toml
 if errorlevel 1 exit /b 1
-call "%~dp0run_native_ide.bat"
+call "%~dp0..\run_native_ide.bat"
 exit /b %ERRORLEVEL%

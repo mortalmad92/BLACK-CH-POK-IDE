@@ -488,7 +488,7 @@ try{
         if(!$env:BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE){$env:BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE='1'}
         $env:BLACKCHPOK_MIGRATION_OPEN_PANEL='1'
         $env:BLACKCHPOK_MIGRATION_BINARY=Join-Path $repo 'target\release\blackchpok-migration.exe'
-        & (Join-Path $repo 'run_rust_migration.bat') --native
+        & (Join-Path $repo 'tools/run_rust_migration.cmd') --native
         Check-NativeExit 'Native IDE'
     }else{
         Write-Host 'Starting direct native migration; real generation preflight runs before the queue'

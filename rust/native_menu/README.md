@@ -154,7 +154,7 @@ English is the primary/default UI language; Ukrainian is a full secondary locale
 
 ### Windows local queue
 
-The root shortcut [Start_Local_Migration.bat](../../Start_Local_Migration.bat) selects the existing native Supervisor panel with cloud workers and online knowledge off. It uses the local GGUF (Qwen2.5-Coder-14B first), cached verified llama.cpp assets, installed build tools, offline Cargo, and the previously approved Guardian environment. Missing prerequisites stop preparation. Use [Start_Migration_24_7.bat](../../Start_Migration_24_7.bat) for the mixed Supervisor. Start enables the local queue, eligible free routes and curated public references subject to existing permissions and explicit offline settings. Discovery alone does not confirm generation.
+On Windows use run_native_ide.bat for Rust or run_ide.bat for Python. In the native Autonomous panel choose cloud subagents and online references before Start. Clear both for local-only preparation. Stop requests cooperative shutdown. Discovery alone does not confirm generation.
 
 **Start** runs the model preflight and processes the pinned inventory. Large files can switch to chunks. A saved chunk is partial work. **Stop** requests cooperative cancellation. Wait for the workers to finish before closing the IDE. A subsequent Start can reuse verified checkpoints for the same revision and profile. An unexpected stop marker or uncertain compiler state requires review. Keep original Python files and private drafts intact.
 

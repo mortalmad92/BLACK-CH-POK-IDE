@@ -19,7 +19,7 @@ on:
       - tests/test_native_queue_selection_parity.py
       - docs/free_ai_providers.json
       - docs/rust_public_sources.json
-      - run_rust_migration.bat
+      - tools/run_rust_migration.cmd
       - Cargo.toml
       - Cargo.lock
       - blackchpok_ide/point_edit.py
@@ -44,7 +44,7 @@ on:
       - tests/test_native_queue_selection_parity.py
       - docs/free_ai_providers.json
       - docs/rust_public_sources.json
-      - run_rust_migration.bat
+      - tools/run_rust_migration.cmd
       - Cargo.toml
       - Cargo.lock
       - blackchpok_ide/point_edit.py

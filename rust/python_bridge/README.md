@@ -95,7 +95,7 @@ expires or implementation changes, the pin must be refreshed from verified CI.
 
 ## Explicit hybrid developer session
 
-run_rust_migration.bat --pyo3 selects the hash-pinned Windows candidate
+tools/run_rust_migration.cmd --pyo3 selects the hash-pinned Windows candidate
 already tested by the owner. It checks native build inputs and runs both
 the native and hybrid 7,489-case oracles in a separate process before
 launching the IDE. --pyo3 --overnight is the supervised staging variant.
