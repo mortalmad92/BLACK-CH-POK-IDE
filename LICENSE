@@ -1,0 +1,120 @@
+BLACK CH·POK Community & Commercial License 1.0 (BCCL-1.0)
+Publication date: 2026-12-22
+Custom source-available license; not an OSI-approved open-source license.
+Project: https://github.com/mortalmad92/BLACK-CH-POK-IDE
+Licensor: the project rights holder(s), solely to the extent of the rights
+they hold or are authorized to license, represented for project licensing
+inquiries by the maintainer mortalmad92.
+
+1. Scope and reservation of rights
+"Covered Material" means the first-party software, source code, documentation
+and other project material distributed with or expressly under this License
+by an authorized rights holder. All rights not expressly granted are reserved
+by their respective holders. No claim is made to rights in third-party
+material, independently created work, public-domain material, ideas,
+methods, facts or other matter not protected by applicable law.
+Third-party components, dependencies, models, assets and separately licensed
+material retain their respective terms. This License does not supersede
+those terms or limit rights they independently grant. Where mandatory
+third-party license obligations apply, they take precedence for the relevant
+material; incompatible combinations must not be distributed without
+appropriate permission or compliance. See docs/THIRD_PARTY_NOTICES.md.
+This License does not revoke any valid earlier license or statutory right.
+
+2. Free community permission
+Subject to these terms and applicable law, the Licensor grants you a
+worldwide, royalty-free, non-exclusive, non-transferable and non-sublicensable
+permission, for the duration of the applicable rights, to access, download,
+copy, build, install, execute, study, audit, test and privately modify the
+Covered Material for noncommercial purposes. You may make local backups,
+use it for personal projects, education, independent noncommercial research
+and evaluation, and submit feedback and reproducible test reports.
+Noncommercial means not primarily intended for or directed toward commercial
+advantage, monetary compensation or operation of a business or paid service.
+Free internal evaluation by a business solely to decide whether to obtain a
+commercial license is permitted, but production or revenue-generating use is
+not. Merely receiving voluntary support for independent noncommercial work,
+without selling access or services based on the Covered Material, does not
+by itself make such work commercial.
+
+You may view and fork the repository on GitHub as permitted by GitHub's
+applicable terms, and maintain noncommercial source forks there for review,
+testing and collaboration, with the original notices, this License and clear
+identification of changes. A fork is not authorization to publish executable
+distributions, offer a hosted service, sublicense the Covered Material or
+commercialize it. Off-platform redistribution of Covered Material or
+modified versions requires separate written permission, except as independently
+permitted by law, applicable third-party licenses or an express prior grant.
+Links to the official repository and lawful quotations remain permitted.
+
+Participation in the official network, including Light Node and any authorized
+CHPOK rewards, is permitted only under the separate applicable network terms,
+eligibility, security and release rules, if and when activated. Receipt of
+an authorized official reward alone does not breach the noncommercial
+restriction. This License does not activate a network, issue tokens, create
+an entitlement to rewards or promise financial returns.
+
+3. Commercial rights reserved
+Without separate written authorization from the relevant rights holder(s),
+you may not exercise licensed rights in Covered Material for commercial
+purposes. Examples include commercial internal or production use, paid
+development or consulting using the software, selling or renting copies or
+modified versions, paid access, hosting or operating it as a commercial
+service, incorporating protected portions into a commercial or competing
+product, white-label redistribution, and commercial operation of a copy of
+the network or a protected module. These restrictions apply to the use of
+Covered Material, not to independently developed implementations, lawful
+interoperability or independently licensed material.
+No automatic right to a commercial license, royalty rate, revenue share or
+payment obligation is created by this License. Commercial terms, including
+any fee, royalty, scope and duration, must be expressly agreed in writing.
+See COMMERCIAL_LICENSE.md for inquiries.
+
+4. Attribution and marks
+Retain copyright, license and legally required attribution notices in every
+permitted copy of Covered Material. Clearly mark material modifications and
+do not falsely claim authorship, origin, sponsorship or endorsement.
+No trademark, logo, patent or other intellectual property license is granted
+except the rights expressly stated here or required by applicable law.
+Truthful references to the project, attribution and lawful descriptive use
+are not prohibited. See TRADEMARK_POLICY.md.
+
+5. Contributions, user work and other rights
+This License is not a contributor agreement or an assignment of rights.
+Contributions are subject to the separate contributor review process.
+Using the software does not by itself transfer ownership of your own input,
+projects or output to the Licensor or impose this License on independently
+created output. If output contains protected Covered Material, the relevant
+rights and restrictions in that material still apply. This provision does
+not authorize commercial use of the software itself.
+Nothing here limits mandatory legal exceptions, rights of lawful users,
+security research protected by law, or other non-waivable rights.
+
+6. Duration, breach and later versions
+Permission for a particular version continues while you comply with its
+terms. A material breach terminates the permissions under this License for
+the breaching party, subject to mandatory law; the Licensor may reinstate
+them in writing. Termination does not extinguish independently held rights.
+The Licensor may publish different terms for future versions, but publication
+of new terms alone does not retroactively revoke valid permissions for
+earlier compliant copies. There is no automatic conversion to an open-source
+license and no expiration of commercial restrictions while the relevant
+exclusive rights subsist, except as required by law or expressly agreed.
+
+7. Warranty, liability and law
+To the maximum extent permitted by applicable law, Covered Material is
+provided "AS IS", without express or implied warranties, including
+merchantability, fitness for a particular purpose and noninfringement.
+To the maximum extent permitted by applicable law, the Licensor is not
+liable for losses or damages arising from use or inability to use it.
+Nothing excludes liability or consumer protections that cannot lawfully be
+excluded. No support, availability, security, fitness for production,
+network activation or settlement is guaranteed.
+The law of Ukraine governs to the extent permitted by applicable conflict
+of laws rules, without excluding mandatory protections or jurisdictional
+rights applicable to the user. If a provision is unenforceable, the
+remaining provisions continue to the extent permitted by law.
+The English LICENSE is the controlling text; LICENSE_UA.md is a reference
+translation, subject to mandatory law.
+
+All rights not expressly granted are reserved by their respective holders.

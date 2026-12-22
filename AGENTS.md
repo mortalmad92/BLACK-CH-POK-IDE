@@ -1,5 +1,9 @@
 # BLACKCHPOK IDE — repository development rules
 
+## Owner decision 2026-12-22 — BCCL-1.0 licensing
+
+First-party material is published under [BCCL-1.0](LICENSE) (source-available, not OSI open source). Preserve the license, attribution, third-party terms, contributor-rights gates and commercial reservation; see [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md), [COPYRIGHT.md](COPYRIGHT.md) and [TRADEMARK_POLICY.md](TRADEMARK_POLICY.md). Never claim legal review, rights ownership beyond evidence, trademark registration, automatic royalty entitlement or clearance of all dependencies. Complete provenance and compatible dependency/license review before release or distribution. This decision supersedes historical statements that the product license is undecided; it does not authorize external implementation merges, a product release, network activation or commercial permissions. No AI may relicense or grant commercial rights without owner authorization.
+
 ## Mandatory intuitive UX, automation and autonomy — owner decision 2026-12-21
 
 **Less manual configuration, more safe automation and autonomy; an intuitive interface understandable to everyone, including beginners.** This is a product-wide requirement for all existing and future BLACK CH·POK IDE capabilities, desktop and mobile interfaces, ordinary chat/local agent, Supervisor, Model Runtime, authorized subagents, tools, and all human and AI contributors.
