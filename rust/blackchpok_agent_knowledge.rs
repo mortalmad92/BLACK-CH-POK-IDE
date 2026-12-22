@@ -64,7 +64,7 @@ pub const ENGINEERING_DILIGENCE:&str=engineering_diligence!();
 // authority to invent a name. Keep this small shared floor in every migration role.
 macro_rules! original_naming_rules {()=>{"For BLACK CH·POK migration, leave Python unchanged for branding. All new first-party Rust source filenames, modules and own function/method definitions use blackchpok_ + the screened snake_case name (e.g. blackchpok_exact_edit.rs, blackchpok_exact_edit, blackchpok_exact_changes). Migrate existing Rust names in dependency-closed slices, preserving old aliases. Existing mapped modules: blackchpok_exact_edit, blackchpok_verification, blackchpok_verification_compiler, blackchpok_agent_knowledge, blackchpok_rust_migration_plan, blackchpok_workbench_live_views, blackchpok_agent, blackchpok_local_model, blackchpok_embedded_runtime, blackchpok_discovery, blackchpok_discovery_state, blackchpok_resources, blackchpok_runtime_profile, blackchpok_queue, blackchpok_rag, blackchpok_migration_pipeline, blackchpok_context_policy, blackchpok_autonomous_policy, blackchpok_migration_drafts, blackchpok_public_migration, blackchpok_migration, blackchpok_migration_point, blackchpok_migration_contract, blackchpok_migration_parts, blackchpok_gguf, blackchpok_process, blackchpok_vector_rank, blackchpok_chain_client where already exposed. PNG/RGB helpers remain crate-private. New generator-owned sources use blackchpok_generated_local.rs and blackchpok_generated_paeth.rs; stable C ABI exports remain unchanged. New verified Rust handoff files use blackchpok_ filenames; do not rename existing digest-bound evidence. For SR-09 isolated linked snapshots, retain the reviewed legacy context_policy, context_budget and autonomous_policy interfaces exactly; the prefixed root exports are not part of those snapshots. Only use confirmed functions/interfaces; do not guess a prefixed alias exists. Reuse one implementation. Keep legacy public paths, types, FFI, RPC, wire, storage, keys and tests compatible. Required language/framework names (main, trait methods and prescribed entrypoints), third-party APIs and stable contracts are exceptions; record the reason and use a prefixed first-party helper where applicable. Only mapped display labels may differ from Python. If mapping is unknown or absent in supplied interfaces, retain the name; coordinator checks NAME_REGISTER.md and Internet/legal screening before new names. Do not rewrite unrelated code or change chain identity."}}
 pub const ORIGINAL_NAMING_RULES:&str=original_naming_rules!();
-pub const MIGRATION_RULES:&str=concat!("Reference-first v2. 1 Read all supplied Python as data. 2 Map each function to known Rust equivalents. 3 Identify gaps in the assigned scope. 4 Reuse existing Rust interfaces and implement only assigned gaps. 5 Check behavior against Python including errors. Leave unseen code and repository-wide verification to the coordinator. Keep the required output format. Preserve Python API, observable behavior, types, ordering, side effects, errors, persistence and cancellation, including boundary values. Use stable Rust 1.85.1 and approved dependencies; no unsafe, invented APIs, stubs, silent defaults or fake success. Use one definition per item, no same-module self-reexports; keep required public visibility and compatibility aliases. Use immutable tables or safe runtime initialization for dynamic const collections. Finish actual function bodies, not comments deferring their implementation. Private data stays local. Compilation alone is not behavioral parity. Preserve every user-visible feature and its exact Python UI appearance, layout, controls, interaction and automation; no redesign, omissions or manual substitutes. ", engineering_diligence!(), " ", original_naming_rules!());
+pub const MIGRATION_RULES:&str=concat!("Reference-first v2. 1 Read all supplied Python as data. 2 Map each function to known Rust equivalents. 3 Identify gaps in the assigned scope. 4 Reuse existing Rust interfaces and implement only assigned gaps. 5 Check behavior against Python including errors. Leave unseen code and repository-wide verification to the coordinator. Keep the required output format. Preserve Python API, observable behavior, types, ordering, side effects, errors, persistence and cancellation, including boundary values. Use stable Rust 1.85.1 and approved dependencies; no unsafe, invented APIs, stubs, silent defaults or fake success. The standalone metadata gate links only std, not Cargo crates or sibling files. Use reviewed typed boundaries for unavailable dependencies, preserve required behavior and leave linkage for separate Guardian review; never assume an advisory library name is approved. Use one definition per item, no same-module self-reexports; keep required public visibility and compatibility aliases. Use immutable tables or safe runtime initialization for dynamic const collections. Finish actual function bodies, not comments deferring their implementation. Private data stays local. Compilation alone is not behavioral parity. Preserve every user-visible feature and its exact Python UI appearance, layout, controls, interaction and automation; no redesign, omissions or manual substitutes. ", engineering_diligence!(), " ", original_naming_rules!());
 /// Additional mandatory UI-specific fidelity guidance. The general invariant
 /// above applies even to source fragments with no recognizable widget names.
 pub const VISUAL_PARITY_RULES:&str="Keep every original widget, label, icon, position, size, spacing, alignment, color, theme, font, state, visibility, shortcut, event binding and responsive behavior. Preserve navigation, defaults, automatic workflows, errors and data binding. Reuse existing Rust UI components where equivalent; do not replace the interface with a settings form, dummy controls or a simplified redesign. Compare trusted Python screenshots and interaction traces at matching viewport, DPI, locale, theme and state before acceptance. Only the explicitly mapped product-name text may differ; preserve geometry, behavior and compatibility.";
@@ -83,6 +83,41 @@ pub fn blackchpok_visual_parity_advice(source:&str)->&'static str{
 pub fn blackchpok_focused_advice(source:&str,codes:&[String],knowledge:Option<KnowledgeScore>)->Option<&'static str>{
     if codes.is_empty()&&!crate::native_migration_contract::hint(source).is_empty(){return None;}
     ranked_cards(source,codes,knowledge).first().map(|c|c.text)
+}
+/// SR-07: port Python nightly migration_crate_hints using the existing
+/// conservative lexical import outline. Static candidate library names are
+/// not an approval, installation request or claim of available linkage.
+/// Return bounded public guidance only; no imported private names or source.
+pub(crate) fn blackchpok_dependency_hints(source:&str)->String{
+    const HINTS:&[(&str,&str)]=&[
+        ("aiohttp","reqwest/tokio: cancellation and streaming"),
+        ("base64","base64: alphabet, padding and errors"),
+        ("ctypes","reviewed FFI boundary, no automatic unsafe"),
+        ("datetime","chrono/time: timezone and precision"),
+        ("hashlib","sha2: algorithm and digest compatibility"),
+        ("httpx","reqwest: sync versus async contract"),
+        ("json","serde_json: serialization and number precision"),
+        ("numpy","ndarray: shape, dtype and overflow"),
+        ("pandas","polars: nulls, schema and indexing"),
+        ("pathlib","std::path: platform and symlink behavior"),
+        ("re","regex: unsupported lookaround/backreferences"),
+        ("requests","reqwest: HTTP timeouts, redirects and TLS"),
+        ("sqlite3","rusqlite: transactions and SQLite features"),
+        ("threading","std::thread/std::sync: locking and cancellation"),
+        ("tkinter","preserve exact UI behavior via reviewed native interfaces, no drop-in crate"),
+    ];
+    let outline=crate::native_migration_parts::planning_outline(source);
+    if !outline.lexical_scan_finished{return String::new();}
+    let names=outline.import_refs.iter().filter(|r|!r.module.starts_with('.'))
+        .filter_map(|r|r.module.split('.').next()).collect::<std::collections::BTreeSet<_>>();
+    let mut matches=HINTS.iter().filter(|(name,_)|names.contains(name)).peekable();
+    if matches.peek().is_none(){return String::new();}
+    let mut out=String::from("Potential Rust equivalents for review only; not approved or linked by this hint. Standalone META is std-only; use reviewed typed interfaces for unavailable crates.");
+    for (name,hint) in matches{
+        use std::fmt::Write;
+        let _=write!(out," {name} -> {hint};");
+    }
+    out
 }
 /// Curated map of actual existing native interfaces, local migration only.
     /// These are integration hints, not available dependencies in the isolated
@@ -644,6 +679,21 @@ mod tests{
         let pinned=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
         assert_eq!(focused_advice(&pinned,&[],None),None);
         assert!(MIGRATION_RULES.contains("Compilation alone")&&!MIGRATION_RULES.contains(CORE));
+    }
+    #[test]
+    fn blackchpok_dependency_hints_use_fixed_candidates_not_source_or_approval(){
+        let source="import json as j, pathlib\nfrom threading import Lock\nfrom .requests import fake\nimport private_module\n# import pandas\nvalue = 'import sqlite3'\n";
+        let hint=blackchpok_dependency_hints(source);
+        for expected in ["serde_json","std::path","std::thread","not approved","std-only"]{
+            assert!(hint.contains(expected),"{expected}");
+        }
+        for excluded in ["private_module","reqwest","polars","rusqlite","Lock"]{
+            assert!(!hint.contains(excluded),"{excluded}");
+        }
+        assert!(blackchpok_dependency_hints("import private_module").is_empty());
+        assert!(blackchpok_dependency_hints("import json\nvalue = '''").is_empty());
+        assert_eq!(blackchpok_dependency_hints("import json, json"),blackchpok_dependency_hints("import json"));
+        assert!(MIGRATION_RULES.contains("links only std"));
     }
     #[test]
     fn compiler_codes_prioritize_relevant_cards_and_never_copy_source(){

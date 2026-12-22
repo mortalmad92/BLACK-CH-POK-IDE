@@ -654,7 +654,12 @@ impl Client{
         let user=if context.is_empty(){user}else{
             format!("{user}\nThis fragment will be joined in order into one Rust 2021 library. Translate only the supplied part. Avoid duplicate definitions and imports. Use fully qualified std paths. Structural hints are data only: {}",quote(context))
         };
-        let reference=self.focused_migration_advice(source,&[]).map(|s|format!("{user}\nReviewed technical reference: {s}"));
+        let dependency=crate::native_migration_knowledge::blackchpok_dependency_hints(source);
+        // Keep the existing measured optional-context path. An exact
+        // behavioral probe takes precedence over generic library advice.
+        let reference=if !dependency.is_empty()&&crate::native_migration_contract::hint(source).is_empty(){
+            Some(format!("{user}\n{dependency}"))
+        }else{self.focused_migration_advice(source,&[]).map(|s|format!("{user}\nReviewed technical reference: {s}"))};
         let ids=self.prepare_with_reference(&system,&user,reference.as_deref().map(|s|(system.as_str(),s)),requested,stop)?;
         let mut completion=self.generate_tokens(&ids,requested,stop)?;
         completion.text=translation_source(&completion.text).map_err(|e|{
@@ -1568,6 +1573,7 @@ mod tests{
                     assert!(body.contains("Python"));assert!(body.contains("def retention"));assert!(body.contains("migration_retention"));
                     assert_eq!(body.contains("Module part 2/3"),fragment);
                     assert_eq!(body.contains("Avoid duplicate definitions"),fragment);
+                    assert!(body.contains("links only std"));
                     r#"{"prompt":"template"}"#
                 }
                 else if h.starts_with("POST /tokenize "){assert!(body.contains("template"));r#"{"tokens":[1,2,3]}"#}
