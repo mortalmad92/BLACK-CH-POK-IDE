@@ -787,7 +787,6 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
                         ui.colored_label(state.color(ui),format!("● {}",state.label(uk)));
                         ui.small(m.rate_label(uk));
                         if let Some(last)=m.last{ui.small(format!("{} s",last.elapsed().as_secs()));}
-                        copy_action(ui,tr("Copy API","Копіювати API"),uk,CopyStyle::Small,||endpoint.clone());
                     });
                     ui.small(endpoint);
                     ui.horizontal_wrapped(|ui|{
@@ -804,9 +803,6 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
                     if !m.detail.is_empty(){ui.small(&m.detail);}
                 });
             }
-        });
-        copy_action(ui,tr("Copy model inventory","Копіювати список моделей"),uk,CopyStyle::Button,||{
-            s.models.iter().map(|((e,m),r)|format!("{e}\t{m}\t{:?}\t{}\t{}\t{}",r.state,r.replies,r.drafts,r.errors)).collect::<Vec<_>>().join("\n")
         });
     }
 }
@@ -1015,14 +1011,8 @@ fn platform_copy(ctx:&egui::Context,text:String)->CopyFeedback{
         CopyFeedback::Requested
     }
 }
-#[derive(Clone,Copy)]
-enum CopyStyle{Link,Small,Button}
-fn copy_action(ui:&mut egui::Ui,label:&str,uk:bool,style:CopyStyle,text:impl FnOnce()->String){
-    let response=match style{
-        CopyStyle::Link=>monitor_link(ui,label),
-        CopyStyle::Small=>ui.small_button(label),
-        CopyStyle::Button=>ui.button(label),
-    };
+fn copy_action(ui:&mut egui::Ui,label:&str,uk:bool,text:impl FnOnce()->String){
+    let response=ui.button(label);
     let id=response.id.with("copy-feedback");
     let now=Instant::now();
     if response.clicked(){
@@ -1147,12 +1137,6 @@ fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:
                 }
             });
             ui.small(format!("{} {} · {} {} · {} {} · {} {} · {} {}",tr("Models","Моделі"),rows.len(),tr("Requests","Запити"),requests,tr("Verified","Перевірені"),replies,tr("Drafts","Чернетки"),drafts,tr("Errors","Помилки"),errors));
-            ui.horizontal_wrapped(|ui|{
-                copy_action(ui,tr("Copy API address","Копіювати адресу API"),uk,CopyStyle::Link,||endpoint.to_owned());
-                copy_action(ui,tr("Copy API data","Копіювати дані API"),uk,CopyStyle::Link,||{
-                    rows.iter().map(|(model,r)|format!("{endpoint}\t{model}\t{:?}\t{}\t{}\t{}",r.state,r.requests,r.drafts,r.errors)).collect::<Vec<_>>().join("\n")
-                });
-            });
         });
     }
     ui.small(tr("Last observed events, not proof of current online availability.","Останні підтверджені події, не доказ доступності зараз."));
@@ -1186,6 +1170,57 @@ fn critical_report(s:&Snapshot)->String{
         out.push('\n');
     }
     out
+}
+// Stable diagnostic references correlate rows without exporting arbitrary
+// remote identifiers, private source paths, prompts or credentials.
+fn diagnostic_id(value:&str)->String{
+    blackchpok_point_edit::native_migration_compiler::sha256(value.as_bytes())[..16].to_owned()
+}
+fn diagnostic_provider(endpoint:&str)->&'static str{
+    use blackchpok_point_edit::native_migration::Endpoint;
+    let Ok(e)=Endpoint::parse(endpoint)else{return "invalid";};
+    match e.host(){
+        "ai-gateway.kilo.ai"=>"Kilo",
+        "oai.endpoints.kepler.ai.cloud.ovh.net"=>"OVH",
+        "generativelanguage.googleapis.com"=>"Gemini",
+        "api-inference.modelscope.cn"=>"ModelScope","api.groq.com"=>"Groq",
+        "api.sambanova.ai"=>"SambaNova","integrate.api.nvidia.com"=>"NVIDIA",
+        "openrouter.ai"=>"OpenRouter","api.llm7.io"=>"LLM7","synap402.com"=>"Synap402",
+        _=>"other",
+    }
+}
+fn diagnostic_snapshot(out:&mut String,s:&Snapshot,elapsed:Duration,running:bool){
+    use std::fmt::Write as _;
+    let l=&s.local;
+    let _=writeln!(out,"running={running} elapsed_s={} inventory={:?} processed={} verified_draft_slots={} drafts={} point_drafts={} saved_chunks={} metadata={:?} accepted={:?} replies={} failures={} round={:?} round_held_failed={:?} pending={:?}",
+        elapsed.as_secs(),s.inventory,s.processed.len(),s.draft_slots.len(),s.drafts,s.point_drafts,s.parts_saved,s.metadata_ready,s.accepted,s.replies,s.failures,s.round,s.round_counts,s.pending_drafts);
+    let _=writeln!(out,"local state={:?} context={:?} gpu_layers={:?} kv_gpu={:?} replies={} errors={} prompt_tokens={} output_tokens={} last_ms={:?} last_measured_tok_s={:?} cached={:?} prefill={:?} decode={:?} progress_ready_total_generated_budget_ms={:?}",
+        l.state,l.context,l.gpu_layers,l.kv_gpu,l.replies,l.errors,l.prompt,l.output,l.last_ms,l.rate,l.cached,l.prefill,l.decode,l.progress);
+    let _=writeln!(out,"hardware gpu_busy_pct={:?} gpu_temp_c={:?} vram_free_mib={:?} cpu_busy_pct={:?} cpu_paced={} memory_pressure={:?}",
+        s.gpu_busy,s.gpu_temp,s.gpu_free,s.cpu_busy,s.cpu_paced,s.memory_pressure.as_deref().filter(|v|matches!(*v,"Normal"|"Hold"|"Unknown")));
+    let _=writeln!(out,"knowledge fresh={:?} available={:?} online_requested={} compiler_checks={} queued={:?} contracts_pass_failed_pending_held={:?} whole={:?} assembly={:?} assembly_repair={:?} duplicates={} handoff_count={:?} handoff_invalid={:?} handoff_deferred={} retry_wait={:?}",
+        s.knowledge_fresh,s.knowledge_available,s.online_requested,s.compiler,s.stage_queued,s.contract,s.whole,s.assembly,s.assembly_repair,s.duplicates,s.handoff_count,s.handoff_invalid,s.handoff_deferred,s.retry_wait);
+    let _=writeln!(out,"cloud models={} model_overflow={} calibrations={} gemini_attested={:?} gemini_policy_blocked={}",
+        s.models.len(),s.model_overflow,s.calibrations,s.gemini_attested,s.gemini_policy_blocked);
+    for ((endpoint,model),row) in &s.models{
+        let _=writeln!(out,"cloud_model provider={} endpoint_id={} model_id={} state={:?} requests={} usage_samples={} prompt_tokens={} output_tokens={} verified={} drafts={} errors={} probe_ms={:?} request_ms={:?} last_completed_tok_s_including_wait={:?} generation_tok_s_including_wait={:?} cooldown_remaining_ms={:?} failure_reason={:?} reason_counts={:?}",
+            diagnostic_provider(endpoint),diagnostic_id(endpoint),diagnostic_id(model),row.state,row.requests,row.usage_samples,row.prompt,row.output,row.replies,row.drafts,row.errors,row.latency_ms,row.request_ms,row.last_measured_rate,row.generation_rate,
+            row.cooldown.map(|(due,_)|due.saturating_duration_since(Instant::now()).as_millis()),row.last_failure,row.failures_by_reason);
+    }
+    for (endpoint,(due,hold)) in &s.schedules{
+        let _=writeln!(out,"schedule provider={} endpoint_id={} next_due_ms={due} hold={hold:?}",diagnostic_provider(endpoint),diagnostic_id(endpoint));
+    }
+    if let Some((_,index,total,path))=&s.active_file{
+        let _=writeln!(out,"active_file index={index} total={total} source_id={}",diagnostic_id(path));
+    }
+    for (path,file) in &s.file_progress{
+        if file.stages.iter().all(|v|*v==FileDot::Waiting)&&file.chunks.is_empty(){continue;}
+        let _=writeln!(out,"file index={} source_id={} checks={:?} checkpoint_pct={} chunk_total={} observed_chunks={:?} exported={}",file.index,diagnostic_id(path),file.stages,file.percent(),file.chunk_total,file.chunks,file.export.is_some());
+    }
+    for ((path,blob,key),dot) in &s.cloud_points{
+        let _=writeln!(out,"cloud_file source_id={} blob_id={} task_id={} state={dot:?}",diagnostic_id(path),diagnostic_id(blob),diagnostic_id(key));
+    }
+    out.push_str(&critical_report(s));
 }
 fn monitor_activity(ui:&mut egui::Ui,s:Option<&Snapshot>,uk:bool){
     monitor_section(ui,if uk{"ЖУРНАЛ ДІЙ · UTC"}else{"ACTIVITY LOG · UTC"});
@@ -1301,9 +1336,6 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
         ui.horizontal(|ui|{
             ui.label(egui::RichText::new(project).size(15.).color(p.fg));
             ui.add(egui::Label::new(egui::RichText::new(mode).size(13.)).truncate()).on_hover_text(mode);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                copy_action(ui,tr("Copy","Копіювати"),uk,CopyStyle::Link,||project.to_owned());
-            });
         });
         let progress=s.and_then(processed_coverage);
         ui.horizontal(|ui|{
@@ -1353,7 +1385,7 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
             if let Some(s)=s{
                 if let Some((n,total))=coverage(s){ui.label(format!("{}: {n}/{total}",tr("Metadata only","Лише meta")));}
                 if let Some(round)=s.round{ui.label(format!("{}: {round}",tr("Round","Прохід")));}
-                if let Some(path)=&s.handoff{ui.small(path);copy_action(ui,tr("Copy staging path","Копіювати шлях пакета"),uk,CopyStyle::Link,||path.clone());}
+                if let Some(path)=&s.handoff{ui.small(path);}
                 ui.label(tr("Metadata and bounded contracts do not establish full parity.","Meta та обмежені контракти не доводять повну відповідність."));
             }else{ui.small(tr("No evidence yet","Доказів ще немає"));}
         });
@@ -1512,6 +1544,49 @@ struct Setup{stop:Arc<AtomicBool>,rx:mpsc::Receiver<io::Result<Config>>,started:
 struct Preflight{root:PathBuf,config:Config,rx:Option<mpsc::Receiver<Preparation>>,state:Preparation}
 pub struct Panel{pub open:bool,setup:Option<Setup>,preflight:Option<Preflight>,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String,gemini_input:String,gemini_status:String}
 impl Panel{
+    fn diagnostics_report(&self)->String{
+        use std::fmt::Write as _;
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|v|v.as_secs());
+        let mut report=format!("native migration diagnostic v2\ncaptured_unix_s={now:?} snapshots=per_lane; historical_states_are_not_live_guarantees\n");
+        let _=writeln!(report,"local_running={} cloud_running={} route_configured={} route_error={} provider_error={} preparation_error={} cloud_auto={} directory_auto={} approved={} setup_pending={} cloud_pending={} configured_source_revision={:?}",
+            self.lane_running(Mode::Local),self.lane_running(Mode::PublicWatch),!self.config.routes.is_empty(),!self.route_error.is_empty(),!self.provider_error.is_empty(),!self.message.is_empty(),self.config.cloud_with_continuous,self.directory_auto,self.config.approved,self.setup.is_some(),self.cloud_pending,
+            Some(self.config.revision.as_str()).filter(|v|revision(v)));
+        let model=Path::new(&self.config.native_model).file_name().and_then(|v|v.to_str()).unwrap_or("");
+        let label=match model{
+            "Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf"=>"Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf",
+            "Qwen2.5-14B-Instruct-Q4_K_M.gguf"=>"Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+            _=>"other_or_unset",
+        };
+        let _=writeln!(report,"configured_local_model={label} model_id={} requested_output_tokens={:?} refresh_seconds={:?}",diagnostic_id(model),self.config.tokens.parse::<u32>().ok(),self.config.refresh.parse::<u64>().ok());
+        for (lane,job) in [("local",&self.local),("cloud",&self.discovery)]{
+            match job{
+                Some(job)=>{
+                    let s=lock(&job.state);
+                    let _=writeln!(report,"{} lane={lane}",job.mode.flag());
+                    diagnostic_snapshot(&mut report,&s,s.elapsed.unwrap_or_else(||job.started.elapsed()),job.running());
+                },
+                None=>{let _=writeln!(report,"lane={lane} not_started");}
+            }
+        }
+        let current=self.provider_identity.as_ref()==Some(&(self.config.profile.clone(),self.config.routes.clone()));
+        let hints_current=self.directory_identity.as_deref()==Some(self.config.profile.as_str());
+        let _=writeln!(report,"discovery provider_snapshot_current={current} hints_current={hints_current} provider_refresh_age_s={:?} directory_refresh_age_s={:?} provider_rows={} directory_hints={} refresh_pending={} directory_pending={}",
+            self.provider_refresh.map(|v|v.elapsed().as_secs()),self.directory_at.map(|v|v.elapsed().as_secs()),self.providers.len(),self.directory_hints.len(),self.provider_rx.is_some(),self.directory_rx.is_some());
+        for row in &self.providers{
+            let _=writeln!(report,"provider={} endpoint_id={} enabled={:?} history_error={} activity_error={} activity_count={:?}",
+                diagnostic_provider(&row.endpoint),diagnostic_id(&row.endpoint),row.enabled,row.history_error,row.activity_error,row.activity.as_ref().map(|v|v.len()));
+            if let Some(h)=&row.history{
+                let _=writeln!(report,"provider_history cycles={} attempted={} verified={} rejected={} in_flight={} next_due_ms={} hold={:?}",h.cycles,h.attempted,h.verified,h.rejected,h.in_flight,h.next_due_ms,h.hold);
+            }
+        }
+        for endpoint in &self.directory_hints{
+            let policy=blackchpok_point_edit::native_migration::Endpoint::parse(endpoint).ok()
+                .map(|e|blackchpok_point_edit::blackchpok_discovery::blackchpok_free_access(&e).label()).unwrap_or("rejected-invalid");
+            let _=writeln!(report,"discovery_hint provider={} endpoint_id={} policy={policy}",diagnostic_provider(endpoint),diagnostic_id(endpoint));
+        }
+        report.push_str("Privacy: raw logs, prompts, source code, arbitrary identifiers, full paths and credentials excluded. Unknown values are None; hashes correlate rows only.\n");
+        report
+    }
     pub fn new(root:&Path)->Self{
         let mut config=Config::new(root);
         if cfg!(windows)&&env("BLACKCHPOK_MIGRATION_OPEN_PANEL")!="1"{
@@ -1852,6 +1927,9 @@ impl Panel{
                     (SupervisorView::Settings,tr("Settings","Налаштування")),
                 ]{ui.selectable_value(&mut self.view,view,label);}
             });ui.separator();
+            ui.horizontal_wrapped(|ui|{
+                copy_action(ui,tr("Copy diagnostics","Копіювати діагностику"),uk,||self.diagnostics_report());
+            });
             if self.view!=SupervisorView::Monitor{
             ui.horizontal_wrapped(|ui|{
                 if ui.add_enabled(can_start,egui::Button::new(tr("▷ Start","▷ Старт"))).clicked(){start=Some(Mode::EmbeddedContinuous);}
@@ -2076,19 +2154,6 @@ impl Panel{
                             if !self.directory_status.is_empty(){ui.small(&self.directory_status);}
                             if !self.provider_error.is_empty(){ui.small(&self.provider_error);}
                         });
-                        ui.columns(2,|cols|{
-                            copy_action(&mut cols[0],tr("Copy all API addresses","Копіювати всі адреси API"),uk,CopyStyle::Link,||addresses.iter().cloned().collect::<Vec<_>>().join("\n"));
-                            copy_action(&mut cols[1],tr("Copy API data","Копіювати дані API"),uk,CopyStyle::Link,||{
-                                addresses.iter().map(|url|{
-                                    let status=if providers_current{self.providers.iter().find(|r|r.endpoint==*url).and_then(|r|r.enabled)}else{None};
-                                    let policy=blackchpok_point_edit::native_migration::Endpoint::parse(url).ok().map(|e|blackchpok_point_edit::blackchpok_discovery::blackchpok_free_access(&e).label()).unwrap_or("rejected-invalid");
-                                    format!("{url}\t{policy}\tconfigured={status:?}")
-                                }).collect::<Vec<_>>().join("\n")
-                            });
-                        });
-                        copy_action(ui,tr("Copy API permissions","Копіювати дозволи API"),uk,CopyStyle::Link,||{
-                            self.providers.iter().filter(|_|providers_current).map(|r|format!("{}\t{:?}\t{:?}",r.endpoint,r.enabled,r.history.as_ref().and_then(|h|h.hold))).collect::<Vec<_>>().join("\n")
-                        });
                         if !self.config.cloud_with_continuous{ui.label(tr("Automatic cloud assistance disabled","Автоматичну хмарну допомогу вимкнено"));}
                         else if self.config.routes.is_empty(){ui.label(tr("Cloud translation requires a verified free API.","Для хмарного перекладу потрібен перевірений безкоштовний API."));}
                         if !self.route_error.is_empty(){ui.colored_label(ui.visuals().warn_fg_color,tr("Free route setup failed. See diagnostics.","Не вдалося підготувати безкоштовний маршрут. Перевірте діагностику."));}
@@ -2118,24 +2183,6 @@ impl Panel{
                     });}
                     });
                     ui.collapsing(tr("Log & diagnostics","Журнал і діагностика"),|ui|{
-                    ui.horizontal_wrapped(|ui|{
-                        copy_action(ui,tr("Copy statistics","Копіювати статистику"),uk,CopyStyle::Link,||{
-                            let mut report=String::new();
-                            for job in [&self.local,&self.discovery].into_iter().flatten(){
-                                let s=lock(&job.state);
-                                report.push_str(&format!("{} elapsed_s={} inventory={:?} processed={} drafts={} metadata={:?} accepted={:?} replies={} failures={}\n",job.mode.flag(),s.elapsed.unwrap_or_else(||job.started.elapsed()).as_secs(),s.inventory,s.processed.len(),s.drafts,s.metadata_ready,s.accepted,s.replies,s.failures));
-                            }
-                            report
-                        });
-                        copy_action(ui,tr("Copy critical debug log","Копіювати критичний лог"),uk,CopyStyle::Link,||{
-                            let mut report=format!("native migration diagnostic\nlocal_running={} cloud_running={} route_configured={} route_error={} provider_error={} preparation_error={}\n",self.lane_running(Mode::Local),self.lane_running(Mode::PublicWatch),!self.config.routes.is_empty(),!self.route_error.is_empty(),!self.provider_error.is_empty(),!self.message.is_empty());
-                            for job in [&self.local,&self.discovery].into_iter().flatten(){
-                                report.push_str(job.mode.flag());report.push('\n');
-                                report.push_str(&critical_report(&lock(&job.state)));
-                            }
-                            report
-                        });
-                    });
                     ui.separator();
                     if let Some(job)=&self.local{let s=lock(&job.state);monitor_activity(ui,Some(&s),uk);}else{monitor_activity(ui,None,uk);}
                     });
@@ -2318,7 +2365,6 @@ impl Panel{
                                     let mut next=enabled;
                                     if ui.add_enabled(ready,egui::Checkbox::new(&mut next,tr("Public work enabled","Публічна робота дозволена"))).changed(){change=Some((row.endpoint.clone(),next));}
                                 }else{ui.small(tr("Permission evidence unavailable","Доказ дозволу недоступний"));}
-                                copy_action(ui,tr("Copy API","Копіювати API"),uk,CopyStyle::Small,||row.endpoint.clone());
                                 if ui.add_enabled(ready,egui::Button::new(tr("Model history","Історія моделей"))).clicked(){selected=Some(row.endpoint.clone());}
                             });
                             if let Some(h)=&row.history{
@@ -2346,7 +2392,6 @@ impl Panel{
                             let query=self.activity_filter.to_lowercase();
                             let lines=rows.iter().filter(|r|query.is_empty()||r.model.to_lowercase().contains(&query)||r.kind.contains(&query)||r.detail.to_lowercase().contains(&query))
                                 .map(|r|format!("{}\t{}\t{}\t{}",r.at_ms,r.model,r.kind,r.detail)).collect::<Vec<_>>();
-                            copy_action(ui,tr("Copy filtered history","Копіювати відфільтровану історію"),uk,CopyStyle::Button,||lines.join("\n"));
                             egui::ScrollArea::vertical().id_salt("persisted-model-history").max_height(220.).stick_to_bottom(self.follow_log).show(ui,|ui|{
                                 for line in lines{ui.add(egui::Label::new(egui::RichText::new(line).monospace()).wrap());}
                             });
@@ -2456,10 +2501,9 @@ impl Panel{
                 if let Some(path)=&s.handoff{
                     ui.label(tr("Local candidate handoff (review before sharing)","Локальний пакет кандидатів (перевірте перед передаванням)"));
                     ui.label(path);
-                    copy_action(ui,tr("Copy handoff path","Копіювати шлях пакета"),uk,CopyStyle::Button,||path.clone());
                 }
                 if let Some(outcome)=&s.outcome{ui.label(outcome);}
-                ui.horizontal_wrapped(|ui|{ui.small(format!("{}: {}/{}",tr("Log tail","Хвіст журналу"),s.rows.len(),s.lines));copy_action(ui,tr("Copy activity for debug","Копіювати журнал для діагностики"),uk,CopyStyle::Small,||s.rows.iter().cloned().collect::<Vec<_>>().join("\n"));});
+                ui.small(format!("{}: {}/{}",tr("Log tail","Хвіст журналу"),s.rows.len(),s.lines));
                 egui::ScrollArea::vertical().id_salt(job.mode.flag()).max_height(240.).stick_to_bottom(self.follow_log).show(ui,|ui|{
                     for row in &s.rows{ui.add(egui::Label::new(egui::RichText::new(row).monospace()).wrap());}
                 });
@@ -2742,6 +2786,29 @@ mod tests{
         assert!(out.contains("last_reason=Timeout"));assert!(out.contains("HttpRejected:1"));
         assert!(out.contains("QuotaRetry:1"));assert!(out.contains("Timeout:2"));
         assert!(!out.contains("PRIVATE_TEST_SECRET")&&!out.contains("fixture-model")&&!out.contains("fixture-a.example"));
+    }
+    #[test]
+    fn unified_diagnostics_contains_measurements_without_raw_secrets(){
+        let mut s=Snapshot::default();
+        s.inventory=Some(367);s.metadata_ready=Some(0);s.accepted=Some(0);
+        s.local.rate=Some(26.03);s.local.context=Some(8192);s.local.address="PRIVATE_TEST_SECRET".into();
+        s.local.detail="PRIVATE_TEST_SECRET".into();s.gpu_busy=Some(98);s.gpu_free=Some(777);
+        s.rows.push_back("Authorization: Bearer PRIVATE_TEST_SECRET".into());
+        s.handoff=Some("C:/PRIVATE_TEST_SECRET".into());
+        s.active_file=Some(("Generating".into(),3,367,"private.py".into()));
+        let endpoint="https://ai-gateway.kilo.ai/v1";
+        let model="PRIVATE_TEST_SECRET";
+        s.line(format!("UI_CLOUD_MODEL\t{endpoint}\t{model}\tfailed\tHttpRejected(400)").as_bytes(),false,false);
+        let mut out=String::new();diagnostic_snapshot(&mut out,&s,Duration::from_secs(1111),true);
+        for expected in ["elapsed_s=1111","inventory=Some(367)","accepted=Some(0)","last_measured_tok_s=Some(26.03)","gpu_busy_pct=Some(98)","provider=Kilo","HttpRejected","index=3 total=367"]{
+            assert!(out.contains(expected),"missing {expected}");
+        }
+        for private in ["PRIVATE_TEST_SECRET","private.py",endpoint]{assert!(!out.contains(private));}
+        let mut panel=Panel::new(Path::new("."));panel.gemini_input="PRIVATE_TEST_SECRET".into();
+        panel.config.model="PRIVATE_TEST_SECRET".into();panel.message="PRIVATE_TEST_SECRET".into();
+        let out=panel.diagnostics_report();
+        assert!(out.contains("lane=local not_started")&&out.contains("lane=cloud not_started"));
+        assert!(!out.contains("PRIVATE_TEST_SECRET"));
     }
     #[test]
     fn critical_report_never_exports_raw_stderr_or_secrets(){
