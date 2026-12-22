@@ -12,7 +12,19 @@ fn words(text:&str)->impl Iterator<Item=&str>{
 }
 pub(crate) fn blackchpok_has_stub_marker(draft:&str)->bool{
     words(draft).any(|word|["placeholder","todo","unimplemented","stub","omitted","fixme"]
-        .iter().any(|w|word.eq_ignore_ascii_case(w)))
+        .iter().any(|w|word.eq_ignore_ascii_case(w)))||
+        // SR-07: advisory review of imperative comments that defer actual
+        // implementation even when none of the original marker words occur.
+        // This is not a parser and must never authorize automatic deletion.
+        draft.lines().any(|line|{
+            let line=line.trim_start();
+            let Some(comment)=line.strip_prefix("//")else{return false;};
+            let comment=comment.trim().to_ascii_lowercase();
+            comment.starts_with("implement ")&&
+                (comment.ends_with(" logic")||comment.ends_with(" logic.")||
+                 comment.ends_with(" here")||comment.ends_with(" here."))||
+                comment.starts_with("add implementation here")
+        })
 }
 pub(crate) fn blackchpok_static_findings(source:&str,draft:&str)->Vec<ReviewFinding>{
     use ReviewFinding::*;
@@ -35,7 +47,10 @@ pub(crate) fn blackchpok_static_findings(source:&str,draft:&str)->Vec<ReviewFind
     let names=words(draft).collect::<std::collections::BTreeSet<_>>();
     if draft.trim().is_empty()||outline.declarations.iter().any(|d|{
         let name=d.name.rsplit('.').next().unwrap_or(&d.name);
-        !name.starts_with("__")&&!names.contains(name)
+        // The naming rule permits a prefixed first-party Rust definition.
+        // This lexical name match remains advisory, not parity evidence.
+        !name.starts_with("__")&&!names.contains(name)&&
+            !names.contains(format!("blackchpok_{name}").as_str())
     }){out.push(Missing);}
     out
 }
@@ -478,6 +493,18 @@ mod tests{
         assert!(static_findings("value = '''","fn f() {}").contains(&IncompleteSource));
         assert!(!has_stub_marker("fn stub_name() {}"));
         assert!(has_stub_marker("// FIXME"));
+    }
+    #[test]
+    fn blackchpok_review_detects_deferred_logic_and_accepts_prefixed_name_hint(){
+        use ReviewFinding::*;
+        let source="def calculate(): return 1";
+        let draft="fn blackchpok_calculate()->i32 {\n    // Implement calculation logic\n    0\n}";
+        assert_eq!(blackchpok_static_findings(source,draft),vec![Stub]);
+        assert!(blackchpok_static_findings(source,"fn blackchpok_calculate()->i32 { 1 }").is_empty());
+        assert_eq!(blackchpok_static_findings(source,"fn blackchpok_calculate_extra()->i32 { 1 }"),vec![Missing]);
+        assert!(blackchpok_has_stub_marker("// Implement this here."));
+        assert!(!blackchpok_has_stub_marker("// Implements the calculation logic."));
+        assert!(!blackchpok_has_stub_marker("let s = \"Implement calculation logic\";"));
     }
     #[test]
     fn role_rehearsal_wrong_but_compilable_local_and_cloud_repair_resume(){
