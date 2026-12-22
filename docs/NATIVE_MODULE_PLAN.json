@@ -177,7 +177,7 @@
         "M04"
       ],
       "native_reference_paths": [
-        "rust/native_guardian.rs",
+        "rust/blackchpok_verification.rs",
         "rust/autonomous_policy.rs"
       ],
       "python_reference_paths": [
@@ -492,7 +492,7 @@
       "native_reference_paths": [
         "rust/native_rag.rs",
         "rust/vector_rank.rs",
-        "rust/native_migration_knowledge.rs"
+        "rust/blackchpok_agent_knowledge.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/rag.py",
@@ -534,7 +534,7 @@
         "M11"
       ],
       "native_reference_paths": [
-        "rust/native_guardian.rs",
+        "rust/blackchpok_verification.rs",
         "rust/native_agent.rs"
       ],
       "python_reference_paths": [
@@ -577,7 +577,7 @@
       ],
       "native_reference_paths": [
         "rust/blackchpok_exact_edit.rs",
-        "rust/native_guardian.rs",
+        "rust/blackchpok_verification.rs",
         "rust/native_migration_point.rs"
       ],
       "python_reference_paths": [

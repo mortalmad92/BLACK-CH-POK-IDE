@@ -17,7 +17,7 @@ pub mod vector_rank;
 pub mod autonomous_policy;
 #[path = "native_queue.rs"]
 pub mod native_queue;
-#[path = "native_guardian.rs"]
+#[path = "blackchpok_verification.rs"]
 pub mod native_guardian;
 /// Original name for the existing workspace security and verification API.
 pub use native_guardian as verification;
@@ -63,7 +63,7 @@ pub mod native_migration_parts;
 pub mod native_module_migration;
 pub use native_module_migration as rust_migration_plan;
 pub use native_module_migration as blackchpok_rust_migration_plan;
-#[path = "native_migration_knowledge.rs"]
+#[path = "blackchpok_agent_knowledge.rs"]
 pub mod native_migration_knowledge;
 /// Reviewed migration and agent knowledge; existing versioned storage is unchanged.
 pub use native_migration_knowledge as agent_knowledge;
@@ -567,6 +567,10 @@ mod original_name_compatibility_tests {
 
     #[test]
     fn verification_and_knowledge_aliases_preserve_type_and_version_identity() {
+        assert_eq!(blackchpok_agent_knowledge::blackchpok_score_quality("BABABBBBBB"), native_migration_knowledge::score_quality("BABABBBBBB"));
+        assert_eq!(blackchpok_agent_knowledge::blackchpok_score_quality("invalid"), None);
+        assert_eq!(blackchpok_agent_knowledge::blackchpok_cloud_advice(), native_migration_knowledge::cloud_advice());
+        assert_eq!(blackchpok_agent_knowledge::blackchpok_visual_parity_advice("widget.grid()"), native_migration_knowledge::visual_parity_advice("widget.grid()"));
         let old: native_guardian::PermissionMode = verification::PermissionMode::ReadOnly;
         assert_eq!(old, native_guardian::PermissionMode::ReadOnly);
         let state: native_migration_compiler::State = blackchpok_verification_compiler::State::Compiled;

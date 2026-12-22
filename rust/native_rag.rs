@@ -4,7 +4,7 @@
 //! tokenizer, pooling and normalization configuration. Source text is
 //! untrusted data and cannot authorize tool calls.
 #![forbid(unsafe_code)]
-use crate::{native_guardian::{WorkspaceTools, Request, Observation, ToolCode},
+use crate::{blackchpok_verification::{WorkspaceTools, Request, Observation, ToolCode},
     native_queue::{NativeQueue, Ticket}, vector_rank::{cosine_scores, MAX_DIM, MAX_ROWS}};
 use std::collections::BTreeMap;
 
@@ -177,7 +177,7 @@ fn validate_vector(v:&[f64],dim:Option<usize>)->Result<(),RagError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{native_agent::{Agent,Event},native_guardian::PermissionMode};
+    use crate::{native_agent::{Agent,Event},blackchpok_verification::PermissionMode};
     use std::{fs,path::PathBuf,sync::atomic::{AtomicU64,Ordering}};
     static SEQ:AtomicU64=AtomicU64::new(0);
     struct Temp(PathBuf);

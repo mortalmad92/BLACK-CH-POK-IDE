@@ -407,7 +407,7 @@ fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
                 cloud_ui_event(&event);
                 if knowledge{
                     if let native_discovery::Event::KnowledgeScore{endpoint,model,passed,total,missed,..}=&event{
-                        use blackchpok_point_edit::blackchpok_agent_knowledge::{KnowledgeIdentity,KnowledgeScore,save_score};
+                        use blackchpok_point_edit::blackchpok_agent_knowledge::{KnowledgeIdentity,KnowledgeScore,blackchpok_save_score as save_score};
                         let score=KnowledgeScore{passed:*passed,total:*total,missed:*missed};
                         match save_score(&profile,&KnowledgeIdentity::cloud(endpoint,model),score){
                             Ok(())=>println!("KNOWLEDGE_PROFILE_SAVED\t{endpoint}\t{model}\tweak={:?}",score.weak_topics()),
@@ -1823,7 +1823,7 @@ fn adaptive_kv(args:&[std::ffi::OsString])->Result<(),String>{
     Ok(())
 }
 fn refresh_knowledge(curl:&Path,stop:&impl Fn()->bool)->(usize,usize){
-    use blackchpok_point_edit::blackchpok_agent_knowledge::refresh_online;
+    use blackchpok_point_edit::blackchpok_agent_knowledge::blackchpok_refresh_online;
     let endpoint=Endpoint::parse("https://raw.githubusercontent.com/v1").expect("fixed reference endpoint");
     let mut fenced=false;
     let result=refresh_online(|url|{
@@ -2042,9 +2042,9 @@ fn dispatch(args:&[std::ffi::OsString])->Result<(),String>{
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-pass"){return local_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-draft"){return local_draft(&args);}
-    if args.len()==1&&(args[0]=="--migration-knowledge"||args[0]=="--product-knowledge"){print!("{}",blackchpok_point_edit::blackchpok_agent_knowledge::handbook());return Ok(());}
+    if args.len()==1&&(args[0]=="--migration-knowledge"||args[0]=="--product-knowledge"){print!("{}",blackchpok_point_edit::blackchpok_agent_knowledge::blackchpok_handbook());return Ok(());}
     if args.first().is_some_and(|a|a=="--model-knowledge-history"){
-        use blackchpok_point_edit::blackchpok_agent_knowledge::{KnowledgeIdentity,load_history,QUALITY_VERSION};
+        use blackchpok_point_edit::blackchpok_agent_knowledge::{KnowledgeIdentity,blackchpok_load_history as load_history,QUALITY_VERSION};
         let id=match args.get(2).and_then(|a|a.to_str()){
             Some("local") if args.len()==6=>{
                 let port=args[3].to_str().and_then(|s|s.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?;

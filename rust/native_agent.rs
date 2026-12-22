@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use crate::{context_policy::bounded_output_tokens,
-    native_guardian::{WorkspaceTools, PermissionMode, Request, Observation, Edit, ReviewedEdit,
+    blackchpok_verification::{WorkspaceTools, PermissionMode, Request, Observation, Edit, ReviewedEdit,
         ToolCode, Entry, EditReceipt},
     native_queue::{NativeQueue, Ticket, NewTask, VerifiedOutcome, OperationId},
     autonomous_policy::TaskStatus};
@@ -334,7 +334,7 @@ impl Agent {
 }
 
 fn directory(entries: Vec<Entry>) -> Vec<(String, bool)> {
-    entries.into_iter().map(|e| (e.name, e.kind == crate::native_guardian::EntryKind::Directory)).collect()
+    entries.into_iter().map(|e| (e.name, e.kind == crate::blackchpok_verification::EntryKind::Directory)).collect()
 }
 
 #[cfg(test)]
