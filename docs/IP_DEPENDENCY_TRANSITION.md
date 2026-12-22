@@ -63,3 +63,7 @@ Official sources: https://nipo.gov.ua/torhovelni-marky/ ; https://nipo.gov.ua/de
 6. Continue shared Rust migration and security gates; measure actual accepted replacements, not documents or compilation alone.
 
 Status: policy and initial manifest audit only. No functionality replaced, no complete dependency licensing clearance, no filing or network activation, no claim of 100% first-party code.
+
+## 2026-12-22 — legal notice distribution candidate
+
+The full Chain and Light Node source packagers were inspected. Neither included the canonical project license or third-party notices. This change adds explicit mandatory legal-file inclusion in both standalone ZIP exporters, the Windows Light Node portable builder and the IDE PyInstaller spec; adds first-party license metadata to the remaining Python and Rust manifests; and adds archive tests for file presence, exact byte equality (Light Node), deterministic repackaging and incomplete local legal-set rejection. The Light Node source ZIP can be rebuilt from an extracted complete copy without the original checkout. The documents remain canonical in the repository and are copied at packaging time, not edited independently. Packaging still does not constitute a complete third-party dependency inventory or commercial distribution clearance; CI and physical binary acceptance remain pending. No runtime, ledger, network or PDF behavior is changed.

@@ -35,21 +35,50 @@ FILES=(
     "blackchpok_light/recovery_capsule.py","blackchpok_light/recovery_link.py","tests/test_recovery_capsule.py",
 )
 
+ 
+LEGAL_FILES=("LICENSE","LICENSE_UA.md","COPYRIGHT.md","COMMERCIAL_LICENSE.md","TRADEMARK_POLICY.md","CONTRIBUTORS.md","CONTRIBUTOR_AGREEMENT.md","docs/THIRD_PARTY_NOTICES.md")
+
+
+def read_distribution_file(source, relative):
+    path=source/relative
+    for candidate in (path,*[p for p in path.parents if p!=source and source in p.parents]):
+        info=candidate.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info,"st_file_attributes",0)&0x400:
+            raise PermissionError("Linked distribution path refused")
+    info=path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size>2*1024*1024:
+        raise ValueError("Invalid distribution source")
+    body=path.read_bytes()
+    if len(body)!=info.st_size:
+        raise ValueError("Distribution input changed")
+    return body
+
+
+def license_payload(source):
+    """Read the complete canonical set, or the complete extracted local set."""
+    source=Path(source).resolve(strict=True)
+    # A partially present local set must fail; never silently mix versions.
+    local=any((source/name).exists() or (source/name).is_symlink() for name in LEGAL_FILES)
+    if local:
+        root=source
+    else:
+        root=source.parent
+        if not (root/"light_node").resolve().samefile(source):
+            raise FileNotFoundError("Canonical project legal files not found")
+        if not (root/"AGENTS.md").is_file() or not (root/"pyproject.toml").is_file():
+            raise FileNotFoundError("Canonical project checkout required for legal files")
+    result=[(name,read_distribution_file(root,name)) for name in LEGAL_FILES]
+    if any(not body for _,body in result):
+        raise ValueError("Empty required legal file")
+    return result
+
 
 def build(source,output):
     source=Path(source).resolve(strict=True)
     output=Path(output)
     # Exclusive creation avoids overwriting any existing file.
-    payload=[]
-    for relative in FILES:
-        path=source/relative
-        for candidate in (path,*[p for p in path.parents if p!=source and source in p.parents]):
-            info=candidate.lstat()
-            if stat.S_ISLNK(info.st_mode) or getattr(info,"st_file_attributes",0)&0x400:
-                raise PermissionError("Linked distribution path refused")
-        if not path.is_file() or path.stat().st_size>2*1024*1024:
-            raise ValueError("Invalid distribution source")
-        payload.append((relative,path.read_bytes()))
+    payload=[(relative,read_distribution_file(source,relative)) for relative in FILES]
+    payload.extend(license_payload(source))
     with output.open("xb") as stream:
         with zipfile.ZipFile(stream,"w",compression=zipfile.ZIP_DEFLATED) as archive:
             for relative,body in payload:

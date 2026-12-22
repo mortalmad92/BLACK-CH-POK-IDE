@@ -15,6 +15,12 @@ from blackchpok_ide import chain_server, chain_client, ledger_audit, swarm_mesh
 
 
 class IndependentChainTests(unittest.TestCase):
+    def test_distribution_includes_legal_notices(self):
+        for name in ("LICENSE","LICENSE_UA.md","COPYRIGHT.md","COMMERCIAL_LICENSE.md","TRADEMARK_POLICY.md","CONTRIBUTORS.md","CONTRIBUTOR_AGREEMENT.md","docs/THIRD_PARTY_NOTICES.md"):
+            self.assertTrue((ROOT/name).is_file(),name)
+            self.assertTrue((ROOT/name).read_bytes(),name)
+        self.assertIn(b"BCCL-1.0",(ROOT/"LICENSE").read_bytes())
+
     def test_shared_modules_loaded_only_from_distribution(self):
         for module in (chain_server,chain_client,ledger_audit,swarm_mesh):
             self.assertTrue(Path(module.__file__).resolve().is_relative_to(ROOT))

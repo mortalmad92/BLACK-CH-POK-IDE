@@ -162,10 +162,23 @@ class StandaloneTests(unittest.TestCase):
             second=Path(folder)/"second.zip"
             self.assertEqual(pack.build(source,first),pack.build(source,second))
             with zipfile.ZipFile(first) as z:
-                self.assertEqual(set(z.namelist()),{"light_node/"+p for p in pack.FILES})
+                self.assertEqual(set(z.namelist()),{"light_node/"+p for p in (*pack.FILES,*pack.LEGAL_FILES)})
+                for name,body in pack.license_payload(source):
+                    self.assertEqual(z.read("light_node/"+name),body)
+                self.assertIn(b"BCCL-1.0",z.read("light_node/LICENSE"))
                 self.assertIsNone(z.testzip())
             with self.assertRaises(FileExistsError):
                 pack.build(source,first)
+            partial=Path(folder)/"partial"
+            partial.mkdir()
+            (partial/"LICENSE").write_text("incomplete",encoding="utf-8")
+            with self.assertRaises(FileNotFoundError):
+                pack.license_payload(partial)
+            # Repack an extracted source archive without relying on the checkout.
+            with zipfile.ZipFile(first) as z:
+                z.extractall(folder)
+            extracted=Path(folder)/"light_node"
+            self.assertEqual(pack.build(extracted,Path(folder)/"third.zip"),pack.build(source,Path(folder)/"fourth.zip"))
 
     def test_reward_binding_rejects_wrong_wallet_expiry_and_changed_challenge(self):
         from copy import deepcopy

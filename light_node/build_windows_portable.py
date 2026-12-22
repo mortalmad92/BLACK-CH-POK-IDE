@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import os
 import platform
+import runpy
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ def build(output):
     if os.name != "nt" or platform.machine().lower() not in ("amd64", "x86_64", "arm64"):
         raise RuntimeError("A supported native 64-bit Windows build host is required")
     root = Path(__file__).resolve().parent
+    legal = runpy.run_path(str(root/"package_standalone.py"))["license_payload"](root)
     output = Path(output).absolute()
     if output.exists():
         raise FileExistsError(output)
@@ -34,6 +36,11 @@ def build(output):
         subprocess.run([str(exe),"--gui-smoke"],check=True,timeout=40)
         for name in ("README.md","node_config.example.json"):
             shutil.copyfile(root/name,folder/name)
+        for name,body in legal:
+            target=folder/name
+            target.parent.mkdir(parents=True,exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(body)
         for mode in ("gui","headless"):
             command = "gui" if mode=="gui" else "start"
             (folder/("start_"+mode+".bat")).write_text(

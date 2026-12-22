@@ -6,6 +6,7 @@ build-backend = "maturin"
 name = "blackchpok-native"
 version = "0.1.0"
 requires-python = ">=3.12"
+license = { text = "BCCL-1.0 (source-available; see project LICENSE)" }
 description = "Optional local BLACKCHPOK Point Edit Rust bridge"
 
 [tool.maturin]
