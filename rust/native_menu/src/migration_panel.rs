@@ -6,6 +6,7 @@ use std::{collections::{VecDeque,BTreeMap},ffi::OsString,fs::{self,OpenOptions},
     thread,time::{Duration,Instant}};
 const ROWS:usize=240;
 const LINE:usize=2048;
+const TELEMETRY_REPAINT:Duration=Duration::from_millis(200);
 const MODEL_ROWS:usize=4096; // UI only; not a scheduler or provider limit.
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidInput,s)}
 fn env(k:&str)->String{std::env::var(k).unwrap_or_default()}
@@ -811,9 +812,15 @@ fn lock(s:&Mutex<Snapshot>)->std::sync::MutexGuard<'_,Snapshot>{s.lock().unwrap_
 fn drain(mut input:impl Read,state:&Mutex<Snapshot>,stderr:bool,ctx:&egui::Context){
     let mut buf=[0;4096];let mut row=Vec::new();let mut truncated=false;
     loop{match input.read(&mut buf){
-        Ok(0)=>break,Ok(n)=>for &b in &buf[..n]{
-            if b==b'\n'{lock(state).line(&row,stderr,truncated);row.clear();truncated=false;ctx.request_repaint();}
-            else if row.len()<LINE{row.push(b);}else{truncated=true;}
+        Ok(0)=>break,Ok(n)=>{
+            let mut changed=false;
+            for &b in &buf[..n]{
+                if b==b'\n'{lock(state).line(&row,stderr,truncated);row.clear();truncated=false;changed=true;}
+                else if row.len()<LINE{row.push(b);}else{truncated=true;}
+            }
+            // Consume every event immediately. Coalesce only presentation,
+            // using the same cadence as the existing live monitor poll.
+            if changed{ctx.request_repaint_after(TELEMETRY_REPAINT);}
         },Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,
         Err(_)=>{lock(state).line(b"Supervisor output read failed",true,false);break;}
     }}
@@ -1268,14 +1275,20 @@ fn file_preview(root:&Path,private:&str,file:&FileProgress)->io::Result<String>{
     if raw.len()>4*1024*1024||blackchpok_point_edit::native_migration_compiler::sha256(&raw)!=*digest{return Err(invalid("Handoff changed"));}
     String::from_utf8(raw).map_err(|_|invalid("Invalid UTF-8 handoff"))
 }
+// Keep rows in pinned inventory order even when generation changes state.
+// The existing active-file status above the map continues to show live work.
+fn file_map_rows(s:&Snapshot)->Vec<(&String,&FileProgress)>{
+    let mut rows=s.file_progress.iter().collect::<Vec<_>>();
+    rows.sort_by_key(|(_,f)|f.index);
+    rows
+}
 fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:bool,root:&Path,private:&str){
     let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
     let p=monitor_palette(ui);
     if local.file_progress.is_empty(){return;}
     egui::CollapsingHeader::new(tr("Live file map","Жива карта файлів")).default_open(true).show(ui,|ui|{
         ui.small(tr("Green = checked; amber = saved draft; blue = working; red = failed. Percentage = passed checkpoints, not estimated completion.","Зелене = перевірено; жовте = чернетка; синє = робота; червоне = помилка. Відсоток — пройдені контрольні етапи, не прогноз."));
-        let mut rows=local.file_progress.iter().collect::<Vec<_>>();
-        rows.sort_by_key(|(_,f)|(f.stages.iter().all(|s|*s==FileDot::Waiting),f.index));
+        let rows=file_map_rows(local);
         egui::ScrollArea::vertical().id_salt("live-file-map").max_height(220.).show(ui,|ui|{
             ui.spacing_mut().item_spacing.y=3.;
             for (path,file) in rows{
@@ -1618,7 +1631,7 @@ impl Panel{
             }
         }
 
-        if self.running()||self.provider_rx.is_some()||self.route_rx.is_some()||self.directory_rx.is_some(){ctx.request_repaint_after(Duration::from_millis(200));}
+        if self.running()||self.provider_rx.is_some()||self.route_rx.is_some()||self.directory_rx.is_some(){ctx.request_repaint_after(TELEMETRY_REPAINT);}
         match self.directory_rx.as_ref().map(|rx|rx.try_recv()){
             Some(Ok(result))=>{
                 self.directory_rx=None;
@@ -2948,6 +2961,20 @@ mod tests{
             assert_eq!(labels.matches("tok/s").count(),1,"only the local fixture has measured usage");
         }
         drop(send);
+    }
+    #[test]
+    fn file_map_order_remains_stable_during_live_status_changes(){
+        let mut s=Snapshot::default();
+        s.inventory=Some(2);
+        let blob="a".repeat(40);
+        s.file_event(&format!("UI_FILE_INVENTORY\t1\tz.py\t{blob}"));
+        s.file_event(&format!("UI_FILE_INVENTORY\t2\ta.py\t{blob}"));
+        for phase in ["Generating","ModelTruncated","Drafted","MetadataReady"]{
+            s.file_progress.get_mut("a.py").unwrap().phase(phase);
+            let order=file_map_rows(&s).iter().map(|(_,f)|f.index).collect::<Vec<_>>();
+            assert_eq!(order,vec![1,2]);
+        }
+        assert_eq!(TELEMETRY_REPAINT,Duration::from_millis(200));
     }
     #[test]
     fn file_map_tracks_exact_slots_and_never_promotes_drafts_or_cloud_to_acceptance(){
