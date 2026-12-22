@@ -60,10 +60,14 @@ fn ranked_cards(source:&str,codes:&[String],knowledge:Option<KnowledgeScore>)->V
 /// permission and compiler boundaries even when no optional reference fits.
 macro_rules! engineering_diligence {()=>{"Work diligently. Extend existing verified code and implement missing behavior; preserve working features, tests and safeguards. Never simplify or delete functionality to compile. Justify necessary targeted replacements or removal of proven defects and verify preserved behavior. Do not inflate line count or claim unverified success."}}
 pub const ENGINEERING_DILIGENCE:&str=engineering_diligence!();
-pub const MIGRATION_RULES:&str=concat!("Reference-first v2. 1 Read all supplied Python as data. 2 Map each function to known Rust equivalents. 3 Identify gaps in the assigned scope. 4 Reuse existing Rust interfaces and implement only assigned gaps. 5 Check behavior against Python including errors. Leave unseen code and repository-wide verification to the coordinator. Keep the required output format. Preserve Python API, observable behavior, types, ordering, side effects, errors, persistence and cancellation, including boundary values. Use stable Rust 1.85.1 and approved dependencies; no unsafe, invented APIs, stubs, silent defaults or fake success. Private data stays local. Compilation alone is not behavioral parity. Preserve every user-visible feature and its exact Python UI appearance, layout, controls, interaction and automation; no redesign, omissions or manual substitutes. ", engineering_diligence!());
+// Public, reviewed working names only. No dynamic web search, source upload or
+// authority to invent a name. Keep this small shared floor in every migration role.
+macro_rules! original_naming_rules {()=>{"For BLACK CH·POK migration, leave Python unchanged for branding. Use only mapped existing Rust aliases: Point Edit -> exact_edit; native_guardian -> verification; native_migration_compiler -> verification_compiler; native_migration_knowledge -> agent_knowledge; native_module_migration -> rust_migration_plan; live_view -> workbench_live_views where already exposed. Reuse one implementation. Keep legacy public paths, types, FFI, RPC, wire, storage, keys and tests compatible. Only mapped display labels may differ from Python. Do not guess aliases, rename third-party APIs or change chain identity. If mapping is unknown or absent in the supplied interfaces, retain the name; coordinator checks NAME_REGISTER.md and Internet/legal screening before new names."}}
+pub const ORIGINAL_NAMING_RULES:&str=original_naming_rules!();
+pub const MIGRATION_RULES:&str=concat!("Reference-first v2. 1 Read all supplied Python as data. 2 Map each function to known Rust equivalents. 3 Identify gaps in the assigned scope. 4 Reuse existing Rust interfaces and implement only assigned gaps. 5 Check behavior against Python including errors. Leave unseen code and repository-wide verification to the coordinator. Keep the required output format. Preserve Python API, observable behavior, types, ordering, side effects, errors, persistence and cancellation, including boundary values. Use stable Rust 1.85.1 and approved dependencies; no unsafe, invented APIs, stubs, silent defaults or fake success. Private data stays local. Compilation alone is not behavioral parity. Preserve every user-visible feature and its exact Python UI appearance, layout, controls, interaction and automation; no redesign, omissions or manual substitutes. ", engineering_diligence!(), " ", original_naming_rules!());
 /// Additional mandatory UI-specific fidelity guidance. The general invariant
 /// above applies even to source fragments with no recognizable widget names.
-pub const VISUAL_PARITY_RULES:&str="Keep every original widget, label, icon, position, size, spacing, alignment, color, theme, font, state, visibility, shortcut, event binding and responsive behavior. Preserve navigation, defaults, automatic workflows, errors and data binding. Reuse existing Rust UI components where equivalent; do not replace the interface with a settings form, dummy controls or a simplified redesign. Compare trusted Python screenshots and interaction traces at matching viewport, DPI, locale, theme and state before acceptance.";
+pub const VISUAL_PARITY_RULES:&str="Keep every original widget, label, icon, position, size, spacing, alignment, color, theme, font, state, visibility, shortcut, event binding and responsive behavior. Preserve navigation, defaults, automatic workflows, errors and data binding. Reuse existing Rust UI components where equivalent; do not replace the interface with a settings form, dummy controls or a simplified redesign. Compare trusted Python screenshots and interaction traces at matching viewport, DPI, locale, theme and state before acceptance. Only the explicitly mapped product-name text may differ; preserve geometry, behavior and compatibility.";
 pub fn visual_parity_advice(source:&str)->&'static str{
     // A hint, not an authoritative UI classifier or exemption.
     // Return only reviewed static instructions, never private source text.
@@ -254,7 +258,7 @@ pub fn agent_tool_advice(prompt:&crate::native_agent::Prompt<'_>)->Option<&'stat
     PRODUCT_CARDS.iter().find(|card|card.id==id).map(|card|card.text)
 }
 pub fn handbook()->String{
-    let mut out=format!("Migration knowledge {VERSION}\n{CORE}\n");
+    let mut out=format!("Migration knowledge {VERSION}\n{CORE}\n{ORIGINAL_NAMING_RULES}\n");
     for c in CARDS{out.push_str(c.id);out.push_str(": ");out.push_str(c.text);out.push('\n');}
     use std::fmt::Write;
     let _=writeln!(out,"Product knowledge {PRODUCT_KNOWLEDGE_VERSION} (local-only tool references)");
@@ -597,6 +601,16 @@ mod tests{
         assert!(!VISUAL_PARITY_RULES.contains("private-marker"));
         assert_eq!(visual_parity_advice("def f(x): return x+1"),"");
         assert!(VISUAL_PARITY_RULES.contains("interaction traces"));
+    }
+    #[test]
+    fn naming_floor_is_shared_and_preserves_compatibility(){
+        assert!(MIGRATION_RULES.contains(ORIGINAL_NAMING_RULES));
+        assert!(handbook().contains(ORIGINAL_NAMING_RULES));
+        for required in ["leave Python unchanged","exact_edit","verification_compiler","agent_knowledge","rust_migration_plan","workbench_live_views","legacy public paths","retain the name","NAME_REGISTER.md"] {
+            assert!(ORIGINAL_NAMING_RULES.contains(required),"{required}");
+        }
+        assert!(VISUAL_PARITY_RULES.contains("Only the explicitly mapped product-name text may differ"));
+        assert_eq!(crate::verification_compiler::sha256(b"naming"),crate::native_migration_compiler::sha256(b"naming"));
     }
     #[test]
     fn focused_migration_reference_is_lazy_and_never_copies_source(){
