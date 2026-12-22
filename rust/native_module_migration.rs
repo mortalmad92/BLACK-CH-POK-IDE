@@ -587,8 +587,12 @@ mod tests{
             codes:vec!["E0433".into()],locations:vec![],suggestions:vec![]};
         let linked=Receipt{sha256:sha256(snapshot.as_bytes()),image,state:State::Failed,
             codes:vec!["E0308".into(),"E0425".into()],locations:vec![
-                Location{code:"E0425".into(),line:2,column:1},
-                Location{code:"E0308".into(),line:offset+2,column:1}],suggestions:vec![]};
+                Location{code:"E0308".into(),line:offset+2,column:1},
+                Location{code:"E0425".into(),line:2,column:1}],suggestions:vec![]};
+        // SR-09: validate canonical (code, line, column) ordering before projecting.
+        let mut unordered=linked.clone();
+        unordered.locations.reverse();
+        assert!(interface_diagnostics(&src,draft,&meta,&unordered).is_none());
         let evidence=interface_diagnostics(&src,draft,&meta,&linked).unwrap();
         let view=evidence.view(&meta).unwrap();
         assert_eq!(view.codes,vec!["E0308"]);
@@ -600,7 +604,7 @@ mod tests{
         assert!(interface_diagnostics(&src,draft,&meta,&wrong).is_none());
         wrong=linked.clone();wrong.locations.retain(|loc|loc.code=="E0425");
         assert!(interface_diagnostics(&src,draft,&meta,&wrong).is_none());
-        wrong=linked;wrong.locations[1].column=65536;
+        wrong=linked;wrong.locations[0].column=65536;
         assert!(interface_diagnostics(&src,draft,&meta,&wrong).is_none());
     }
     #[test]

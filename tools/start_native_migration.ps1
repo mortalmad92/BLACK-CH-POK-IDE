@@ -1,7 +1,7 @@
 # Windows x64 owner-operated native Rust migration bootstrap.
 # No Python, llama-server, implicit HTTP fallback, new Guardian approval or model download.
 [CmdletBinding()]
-param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[int]$PrepareForIde=0,[switch]$BuildAdapterOnly,[switch]$SelfTest,[switch]$Diagnostic,[switch]$InterfaceTrial)
+param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[switch]$LocalOnly,[int]$PrepareForIde=0,[switch]$BuildAdapterOnly,[switch]$SelfTest,[switch]$Diagnostic,[switch]$InterfaceTrial)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 Set-StrictMode -Version Latest
@@ -115,7 +115,26 @@ function Copy-VerifiedHeader([string]$folder,[string]$dest,[string]$expected){
     }
     return $false
 }
+# SM-04: explicitly local bootstrap must not inherit a previous cloud run.
+# Exercise the child environment in SelfTest before extending runtime options.
+function Set-LocalMigrationEnvironment {
+    $env:BLACKCHPOK_MIGRATION_CLOUD_24_7='0'
+    $env:BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE='0'
+    $env:BLACKCHPOK_MIGRATION_ROUTES=$null
+    $env:BLACKCHPOK_MIGRATION_CURL=$null
+    $env:CARGO_NET_OFFLINE='true'
+}
+if($LocalOnly -and ($RoutesPath -or $CurlPath)){throw 'LocalOnly cannot use online routes or curl'}
 if($SelfTest){
+    if($LocalOnly){
+        $env:BLACKCHPOK_MIGRATION_CLOUD_24_7='1'
+        $env:BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE='1'
+        $env:BLACKCHPOK_MIGRATION_ROUTES='fixture'
+        $env:BLACKCHPOK_MIGRATION_CURL='fixture'
+        Set-LocalMigrationEnvironment
+        if($env:BLACKCHPOK_MIGRATION_CLOUD_24_7 -ne '0' -or $env:BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE -ne '0' -or
+           $env:BLACKCHPOK_MIGRATION_ROUTES -or $env:BLACKCHPOK_MIGRATION_CURL -or $env:CARGO_NET_OFFLINE -ne 'true'){throw 'Local-only isolation regression'}
+    }
     if($OpenIde -or $BuildAdapterOnly -or $Diagnostic){throw 'SelfTest must run alone'}
     if((Select-Backend Auto 'CUDA_DRIVER_OK version=13000 devices=1' $true) -ne 'cuda'){throw 'CUDA 13.0 regression'}
     if((Select-Backend Auto 'CUDA_DRIVER_OK version=12040 devices=1' $true) -ne 'cuda'){throw 'CUDA 12.4 regression'}
@@ -199,6 +218,7 @@ if($SelfTest){
     return
 }
 if(-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64'){throw 'Windows x64 PowerShell required'}
+if($LocalOnly){Set-LocalMigrationEnvironment}
 if($InterfaceTrial -and (!$Diagnostic -or $Resume -or $SelfTest)){throw 'InterfaceTrial requires Diagnostic without Resume or SelfTest'}
 if($Diagnostic -and ($OpenIde -or $PrepareForIde -or $BuildAdapterOnly)){throw 'Diagnostic is a bounded console run only'}
 if($BuildAdapterOnly -and ($OpenIde -or $ModelPath -or $Resume -or $RoutesPath -or $CurlPath -or $Backend -eq 'Auto')){throw 'BuildAdapterOnly requires explicit Cpu or Cuda and does not start IDE, model or Guardian'}
@@ -273,19 +293,21 @@ $lock=[IO.File]::Open((Join-Path $base 'native-bootstrap.lock'),[IO.FileMode]::O
 try{
     if(!$BuildAdapterOnly){
         Resume-NativeMarkers $profile ([bool]$Resume)
-        if($RoutesPath){$env:BLACKCHPOK_MIGRATION_ROUTES=PlainFile (Resolve-Path -LiteralPath $RoutesPath).Path}
-        elseif(!$env:BLACKCHPOK_MIGRATION_ROUTES){
-            # Only the conventional operator-created manifest; no automatic
-            # admission from Python discovery caches or third-party docs.
-            $existing=Default-ReviewedRoutes $profile
-            if($existing){$env:BLACKCHPOK_MIGRATION_ROUTES=$existing}
+        if(!$LocalOnly){
+            if($RoutesPath){$env:BLACKCHPOK_MIGRATION_ROUTES=PlainFile (Resolve-Path -LiteralPath $RoutesPath).Path}
+            elseif(!$env:BLACKCHPOK_MIGRATION_ROUTES){
+                # Only the conventional operator-created manifest; no automatic
+                # admission from Python discovery caches or third-party docs.
+                $existing=Default-ReviewedRoutes $profile
+                if($existing){$env:BLACKCHPOK_MIGRATION_ROUTES=$existing}
+            }
+            if($CurlPath){$env:BLACKCHPOK_MIGRATION_CURL=PlainFile (Resolve-Path -LiteralPath $CurlPath).Path}
+            elseif(!$env:BLACKCHPOK_MIGRATION_CURL){
+                $systemCurl=Join-Path $env:SystemRoot 'System32\curl.exe'
+                if(Test-Path -LiteralPath $systemCurl -PathType Leaf){$env:BLACKCHPOK_MIGRATION_CURL=PlainFile $systemCurl}
+            }
+            if($OpenIde -and !$env:BLACKCHPOK_MIGRATION_ROUTES){Write-Host 'No reviewed cloud routes yet; native local migration and public directory discovery can start independently.'}
         }
-        if($CurlPath){$env:BLACKCHPOK_MIGRATION_CURL=PlainFile (Resolve-Path -LiteralPath $CurlPath).Path}
-        elseif(!$env:BLACKCHPOK_MIGRATION_CURL){
-            $systemCurl=Join-Path $env:SystemRoot 'System32\curl.exe'
-            if(Test-Path -LiteralPath $systemCurl -PathType Leaf){$env:BLACKCHPOK_MIGRATION_CURL=PlainFile $systemCurl}
-        }
-        if($OpenIde -and !$env:BLACKCHPOK_MIGRATION_ROUTES){Write-Host 'No reviewed cloud routes yet; native local migration and public directory discovery can start independently.'}
     }
     $cache=Guard-Directory (Join-Path $base 'native-b12129-cache')
     $stage=Guard-Directory (Join-Path $base ('native-b12129-'+[guid]::NewGuid().ToString('N')))
@@ -342,6 +364,7 @@ try{
     foreach($asset in $assets){
         $zip=Join-Path $cache $asset.name
         if(!(Test-Path -LiteralPath $zip)){
+            if($LocalOnly){throw "LocalOnly requires cached pinned archive $($asset.name)"}
             Write-Host "Retrieving pinned runtime archive $($asset.name)"
             $part=$zip+'.'+[guid]::NewGuid().ToString('N')+'.part'
             Invoke-WebRequest -UseBasicParsing -Uri ('https://github.com/ggml-org/llama.cpp/releases/download/b12129/'+$asset.name) -OutFile $part
@@ -379,6 +402,7 @@ try{
     foreach($h in $headers.Keys){
         $dest=Join-Path $include ([IO.Path]::GetFileName($h))
         if(!(Copy-VerifiedHeader $base $dest $headers[$h])){
+            if($LocalOnly){throw "LocalOnly requires cached verified header $h"}
             Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri ("https://raw.githubusercontent.com/ggml-org/llama.cpp/$upstream/$h") -OutFile $dest
         }
         $blob=(& git -C $repo hash-object --no-filters -- $dest).Trim()
@@ -460,7 +484,7 @@ try{
     & cargo build --release --locked --offline --bin blackchpok-migration
     Check-NativeExit 'Rust Supervisor build'
     if($OpenIde){
-        $env:BLACKCHPOK_MIGRATION_CLOUD_24_7='1'
+        if(!$env:BLACKCHPOK_MIGRATION_CLOUD_24_7){$env:BLACKCHPOK_MIGRATION_CLOUD_24_7='1'}
         if(!$env:BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE){$env:BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE='1'}
         $env:BLACKCHPOK_MIGRATION_OPEN_PANEL='1'
         $env:BLACKCHPOK_MIGRATION_BINARY=Join-Path $repo 'target\release\blackchpok-migration.exe'
