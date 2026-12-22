@@ -128,25 +128,16 @@ pub fn verify_handoff(path:&Path,revision:&str,sources:&[Source],image:&str)->io
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Status{Pending,VerifiedDraft,ReviewRequired}
-pub struct Store{root:PathBuf,sources:Vec<Source>,_lease:WriterLease}
+pub struct Store{root:PathBuf,sources:Vec<Source>,_lease:std::sync::Arc<WriterLease>}
 impl Store{
     /// The trusted caller validates the pinned Git revision and blob list.
     /// A different inventory for the same revision is a hard error.
     pub fn open(profile:&Path,revision:&str,sources:&[Source])->io::Result<Self>{
         if !oid(revision)||sources.is_empty(){return Err(invalid());}
         let profile=fs::canonicalize(profile)?;directory(&profile)?;
-        let _lease=WriterLease::acquire_named(&profile,"native-migration-drafts.writer")?;
+        let _lease=std::sync::Arc::new(WriterLease::acquire_named(&profile,"native-migration-drafts.writer")?);
         let root=profile.join(format!("native-drafts-{revision}"));create_directory(&root)?;
-        let mut manifest=format!("BC-DRAFTS-1\n{revision}\n").into_bytes();
-        let mut previous=None;
-        for s in sources{
-            if !oid(&s.blob)||s.blob.len()!=revision.len()||s.path.is_empty()
-                ||s.path.chars().any(char::is_control)||!s.path.ends_with(".py")
-                ||previous.is_some_and(|p:&str|p>=s.path.as_str()){return Err(invalid());}
-            previous=Some(s.path.as_str());
-            manifest.extend_from_slice(format!("{}\t{}\n",s.blob,s.path).as_bytes());
-            if manifest.len()>MAX_MANIFEST{return Err(invalid());}
-        }
+        let manifest=Self::inventory_record(revision,sources)?;
         let path=root.join("inventory.tsv");
         match read(&path,MAX_MANIFEST)?{
             Some(existing) if existing!=manifest=>return Err(invalid()),
@@ -158,6 +149,89 @@ impl Store{
             }
         }
         Ok(Self{root,sources:sources.to_vec(),_lease})
+    }
+    fn inventory_record(revision:&str,sources:&[Source])->io::Result<Vec<u8>>{
+        if !oid(revision)||sources.is_empty(){return Err(invalid());}
+        let mut manifest=format!("BC-DRAFTS-1\n{revision}\n").into_bytes();
+        let mut previous=None;
+        for s in sources{
+            if !oid(&s.blob)||s.blob.len()!=revision.len()||s.path.is_empty()
+                ||s.path.chars().any(char::is_control)||!s.path.ends_with(".py")
+                ||previous.is_some_and(|p:&str|p>=s.path.as_str()){return Err(invalid());}
+            previous=Some(s.path.as_str());
+            manifest.extend_from_slice(format!("{}\t{}\n",s.blob,s.path).as_bytes());
+            if manifest.len()>MAX_MANIFEST{return Err(invalid());}
+        }
+        Ok(manifest)
+    }
+    /// Read a prior Git-validated inventory under the current exclusive lease.
+    /// Import inert originals and complete chunks only, never acceptance or
+    /// compiler/repair receipts from a different revision.
+    pub fn reuse_originals_from(&self,revision:&str,sources:&[Source],
+        source:impl Fn(&Source)->io::Result<String>,stop:impl Fn()->bool)->io::Result<(usize,usize,usize)>{
+        let root=self.root.parent().ok_or_else(invalid)?.join(format!("native-drafts-{revision}"));
+        let inventory=Self::inventory_record(revision,sources)?;
+        if root==self.root{return Ok((0,0,0));}
+        directory(&root)?;
+        if read(&root.join("inventory.tsv"),MAX_MANIFEST)?.as_deref()!=Some(inventory.as_slice()){return Err(invalid());}
+        let prior=Self{root,sources:sources.to_vec(),_lease:self._lease.clone()};
+        let mut counts=(0,0,0);
+        for (i,s) in self.sources.iter().enumerate(){
+            if stop(){break;}
+            let Ok(j)=prior.sources.binary_search_by(|old|old.path.as_str().cmp(s.path.as_str()))else{continue;};
+            if prior.sources[j].blob!=s.blob{continue;}
+            let status=self.status(i)?;
+            if status==Status::VerifiedDraft||status==Status::ReviewRequired&&!self.retryable_intent(i)?{continue;}
+            let candidate=(||->io::Result<_>{
+                if prior.status(j)?==Status::VerifiedDraft{
+                    let text=prior.verified_draft(j)?;
+                    let (_,_,receipt)=prior.paths(j)?;
+                    let raw=read(&receipt,65536)?.ok_or_else(invalid)?;
+                    let receipt=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+                    let prefix=format!("{}{}\t{:016x}\t",prior.identity(j)?,text.len(),checksum(text.as_bytes()));
+                    let tokens=receipt.strip_prefix(&prefix).and_then(|t|t.strip_suffix('\n')).ok_or_else(invalid)?
+                        .split('\t').map(|n|n.parse::<u32>()).collect::<Result<Vec<_>,_>>().map_err(|_|invalid())?;
+                    if tokens.len()!=3{return Err(invalid());}
+                    let result=Completion{text,prompt_tokens:tokens[0],generated_tokens:tokens[1],output_budget:tokens[2]};
+                    if let Some(record)=read(&prior.original_generated_path(j)?,MAX_DRAFT+65536)?{
+                        if record.as_slice()!=prior.original_generation_record(j,&result)?.as_bytes(){return Err(invalid());}
+                    }
+                    return Ok((Some(result),None));
+                }
+                if !prior.retryable_intent(j)?||!prior.chunk_started(j)?{return Ok((None,None));}
+                let text=source(s)?;
+                let parts=crate::native_migration_parts::local_parts(&text).ok_or_else(invalid)?;
+                let proof=prior.chunk_plan_record(j,&text,parts.len())?;
+                if read(&prior.chunk_marker(j)?,65536)?.as_deref()!=Some(proof.as_bytes()){return Err(invalid());}
+                let mut saved=Vec::new();
+                for (ordinal,range) in parts.into_iter().enumerate(){
+                    if let Some(c)=prior.load_chunk(j,ordinal,&text[range.clone()])?{saved.push((ordinal,range,c));}
+                }
+                Ok((None,Some((text,saved))))
+            })();
+            let (original,parts)=match candidate{
+                Ok(v)=>v,
+                Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>{counts.2+=1;continue;},
+                Err(e)=>return Err(e),
+            };
+            if let Some(result)=original{
+                if status==Status::Pending{self.begin(i)?;}
+                self.finish(i,&result)?;
+                counts.0+=1;
+            }else if let Some((text,saved))=parts{
+                if saved.is_empty(){continue;}
+                if status==Status::Pending{self.begin(i)?;}
+                self.ensure_chunk_plan(i,&text)?;
+                for (ordinal,range,result) in saved{
+                    let part=&text[range];
+                    if self.load_chunk(i,ordinal,part)?.is_none(){
+                        self.save_chunk(i,ordinal,part,&result)?;
+                        counts.1+=1;
+                    }
+                }
+            }
+        }
+        Ok(counts)
     }
     fn round_path(&self,image:&str)->io::Result<PathBuf>{
         let id=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
@@ -596,13 +670,16 @@ impl Store{
         if !self.retryable_intent(index)?{return Err(invalid());}
         let parts=crate::native_migration_parts::local_parts(source).ok_or_else(invalid)?;
         let marker=self.chunk_marker(index)?;
-        let proof=format!("BC-CHUNK-PLAN-1\n{}{}\t{}\n",self.identity(index)?,
-            crate::native_migration_compiler::sha256(source.as_bytes()),parts.len());
+        let proof=self.chunk_plan_record(index,source,parts.len())?;
         match read(&marker,65536)?{
             Some(raw) if raw==proof.as_bytes()=>Ok(()),
             Some(_)=>Err(invalid()),
             None=>write_new(&marker,proof.as_bytes()),
         }
+    }
+    fn chunk_plan_record(&self,index:usize,source:&str,count:usize)->io::Result<String>{
+        Ok(format!("BC-CHUNK-PLAN-1\n{}{}\t{}\n",self.identity(index)?,
+            crate::native_migration_compiler::sha256(source.as_bytes()),count))
     }
     fn chunk_path(&self,index:usize,ordinal:usize)->io::Result<PathBuf>{
         Ok(self.paths(index)?.0.with_extension(format!("chunk-{ordinal}.part")))
@@ -764,6 +841,35 @@ mod tests{
         fs::write(s.round_path(&image).unwrap(),b"damaged").unwrap();
         assert!(s.resume_round(&image,1).is_err());
         assert!(s.advance_round(&image,9).is_err());
+    }
+    #[test]
+    fn revision_update_reuses_exact_original_and_chunks_without_acceptance(){
+        let p=Temp::new();let old_rev="c".repeat(40);let new_rev="d".repeat(40);
+        let mut old_sources=sources();old_sources.push(Source{path:"c.py".into(),blob:"e".repeat(40)});
+        let original=Completion{text:"fn original() {}".into(),prompt_tokens:3,generated_tokens:5,output_budget:100};
+        let text="x = 1\n".repeat(900);
+        let part=crate::native_migration_parts::local_parts(&text).unwrap()[0].clone();
+        let old=Store::open(&p.0,&old_rev,&old_sources).unwrap();
+        old.begin(0).unwrap();old.finish(0,&original).unwrap();
+        old.begin(1).unwrap();old.ensure_chunk_plan(1,&text).unwrap();old.save_chunk(1,0,&text[part.clone()],&original).unwrap();
+        old.begin(2).unwrap();old.finish(2,&original).unwrap();
+        let image=format!("sha256:{}","a".repeat(64));
+        old.save_compile_receipt(0,&crate::native_migration_compiler::Receipt{
+            sha256:crate::native_migration_compiler::sha256(original.text.as_bytes()),image:image.clone(),
+            state:crate::native_migration_compiler::State::Compiled,codes:vec![],locations:vec![],suggestions:vec![]}).unwrap();
+        let old_path=old.root().to_owned();drop(old);
+        let mut new_sources=old_sources.clone();new_sources[2].blob="f".repeat(40);
+        new_sources.insert(0,Source{path:"0.py".into(),blob:"0".repeat(40)});
+        let current=Store::open(&p.0,&new_rev,&new_sources).unwrap();
+        assert_eq!(current.reuse_originals_from(&old_rev,&old_sources,|_|Ok(text.clone()),||false).unwrap(),(1,1,0));
+        assert_eq!(current.verified_draft(1).unwrap(),original.text);
+        assert!(current.compile_receipt(1,&image).unwrap().is_none());
+        assert_eq!(current.load_chunk(2,0,&text[part]).unwrap().unwrap().text,original.text);
+        assert_eq!(current.status(3).unwrap(),Status::Pending);
+        assert_eq!(current.status(0).unwrap(),Status::Pending);
+        assert_eq!(current.reuse_originals_from(&old_rev,&old_sources,|_|Ok(text.clone()),||false).unwrap(),(0,0,0));
+        assert!(old_path.join("inventory.tsv").exists());
+        assert!(current.reuse_originals_from(&old_rev,&new_sources,|_|Ok(text.clone()),||false).is_err());
     }
     #[test]
     fn drafts_resume_without_overwriting_and_partial_intent_is_fenced(){

@@ -961,6 +961,34 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         dir
     }else{profile.clone()};
     let store=Store::open(&draft_profile,revision,&sources).map_err(|e|e.to_string())?;
+    if repeated&&!diagnostic{
+        let mut prior=Vec::new();
+        for entry in std::fs::read_dir(&profile).map_err(|e|e.to_string())?{
+            let entry=entry.map_err(|e|e.to_string())?;
+            let name=entry.file_name();
+            let Some(old)=name.to_str().and_then(|n|n.strip_prefix("native-drafts-"))else{continue;};
+            if old==revision||old.len()!=revision.len()||!old.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){continue;}
+            let kind=entry.file_type().map_err(|e|e.to_string())?;
+            if !kind.is_dir()||kind.is_symlink(){continue;}
+            prior.push((entry.metadata().and_then(|m|m.modified()).ok(),old.to_owned()));
+        }
+        prior.sort_by(|a,b|b.cmp(a));
+        for (_,old) in prior{
+            if planning_stop(){return Err("STOP-MIGRATION present; existing drafts retained".into());}
+            if git_bytes(&root,&["merge-base","--is-ancestor",&old,revision],128).is_err(){continue;}
+            let Ok(raw)=git_bytes(&root,&["ls-tree","-rz",&old],64*1024*1024)else{continue;};
+            let Ok(previous)=inventory(&raw)else{continue;};
+            match store.reuse_originals_from(&old,&previous,|s|{
+                let raw=git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?;
+                String::from_utf8(raw).map_err(|_|std::io::Error::new(std::io::ErrorKind::InvalidData,"Invalid Python source"))
+            },&planning_stop){
+                Ok((drafts,parts,held)) if drafts>0||parts>0||held>0=>println!("MIGRATION_REUSED\t{old}\tdrafts={drafts}\tparts={parts}\theld={held}\taccepted=0"),
+                Ok(_)=>(),
+                Err(e) if e.kind()==std::io::ErrorKind::InvalidData=>println!("MIGRATION_REUSE_HELD\t{old}\taccepted=0"),
+                Err(e)=>return Err(format!("Draft recovery stopped; previous evidence retained: {e}")),
+            }
+        }
+    }
     // Reuse the public manifest, exact pinned sources and current Guardian.
     // No dependency on the independent cloud process being online.
     let cloud_work=if repeated{
@@ -1129,6 +1157,11 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         }
     }
     println!("Eligible Python source files: {}",sources.len());
+    for (index,s) in store.sources().iter().enumerate(){
+        if store.status(index).ok()==Some(blackchpok_point_edit::native_migration_drafts::Status::VerifiedDraft){
+            println!("PIPELINE\tDraftRecovered\t{}/{}\t{}",index+1,sources.len(),s.path);
+        }
+    }
     #[cfg(windows)]
     let _awake=paced.then(Awake::start);
     #[cfg(not(windows))]

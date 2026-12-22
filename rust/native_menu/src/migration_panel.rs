@@ -177,7 +177,7 @@ impl ModelState{
     }
 }
 #[derive(Default)]
-struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>,last_verified:Option<Instant>,last_request_rate:Option<f64>,generation_rate:Option<f64>,cooldown:Option<(Instant,u32)>}
+struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>,last_verified:Option<Instant>,last_request_rate:Option<f64>,last_measured_rate:Option<f64>,generation_rate:Option<f64>,cooldown:Option<(Instant,u32)>}
 impl ModelRow{
     // Python migration_monitor.api_toggle_ready uses a 300-second window
     // and rejects recovery-pending evidence. This is display-only.
@@ -382,7 +382,7 @@ impl Snapshot{
                         if let (Ok(p),Ok(o))=(input.parse::<u64>(),output.parse::<u64>()){
                             if p<=10_000_000&&o<=10_000_000{
                                 m.usage_samples=m.usage_samples.saturating_add(1);m.prompt=m.prompt.saturating_add(p);m.output=m.output.saturating_add(o);
-                                if ms>0{m.last_request_rate=Some(o as f64*1000./ms as f64);}
+                                if ms>0{m.last_request_rate=Some(o as f64*1000./ms as f64);m.last_measured_rate=m.last_request_rate;}
                             }
                         }
                     }
@@ -1745,6 +1745,44 @@ impl Panel{
                             if let Some(n)=Path::new(&self.config.native_model).file_name().and_then(|n|n.to_str()){ui.label(n);}
                         });
                     }
+                    if let Some(job)=self.discovery.as_ref().filter(|j|j.running()){
+                        let s=lock(&job.state);
+                        let mut models=s.models.iter().filter(|(_,r)|matches!(r.state,
+                            ModelState::Generating|ModelState::Verified|ModelState::Draft|ModelState::Point)).collect::<Vec<_>>();
+                        models.sort_by_key(|(_,r)|std::cmp::Reverse((r.state==ModelState::Generating,r.drafts>0,r.errors>0,r.last)));
+                        let active=models.iter().filter(|(_,r)|r.state==ModelState::Generating).count();
+                        let mut providers=BTreeMap::new();
+                        for ((endpoint,_),row) in &models{
+                            if row.state==ModelState::Generating{*providers.entry(endpoint.as_str()).or_insert(0usize)+=1;}
+                        }
+                        ui.horizontal_wrapped(|ui|{
+                            ui.strong(format!("{} {} · {} {active}",tr("Cloud models:","Хмарні моделі:"),s.models.len(),tr("Requests in flight:","Активні запити:")));
+                            for (url,count) in providers{
+                                if let Ok(e)=blackchpok_point_edit::native_migration::Endpoint::parse(url){
+                                    ui.colored_label(monitor_green(ui),format!("{} ×{count}",e.host()));
+                                }
+                            }
+                            if models.is_empty(){ui.label(tr("Waiting · see provider details","Очікування · деталі у провайдерах"));}
+                            let paused=s.models.values().filter(|r|matches!(r.state,ModelState::Held|ModelState::Failed)).count();
+                            if paused>0{ui.small(format!("{} {paused}",tr("Paused:","Пауза:")));}
+                        });
+                        egui::ScrollArea::vertical().id_salt("cloud-model-pulse").max_height(86.).show(ui,|ui|{
+                            for ((endpoint,model),r) in models{
+                                ui.horizontal_wrapped(|ui|{
+                                    ui.colored_label(r.state.color(ui),format!("● {model}")).on_hover_text(endpoint);
+                                    ui.label(r.state.label(uk));
+                                    if r.errors>0{ui.label(format!("{} {}",tr("Errors:","Помилки:"),r.errors));}
+                                    if r.state==ModelState::Generating{
+                                        if let Some(at)=r.last{ui.small(format!("{} {:.1} s",tr("In flight","У запиті"),at.elapsed().as_secs_f64()));}
+                                        if let Some(rate)=r.generation_rate.or(r.last_measured_rate){
+                                            ui.colored_label(monitor_palette(ui).dim,format!("{} {rate:.2} tok/s",tr("Last completed (incl. wait):","Останній завершений (з очікуванням):")));
+                                        }else{ui.small(tr("Awaiting first measurement","Очікування першого виміру"));}
+                                    }else if r.drafts>0{ui.label(format!("{} {} · {}",tr("Saves:","Збережень:"),r.drafts,r.rate_label(uk)));}
+                                    else if let Some(rate)=r.last_request_rate{ui.label(format!("{} {rate:.1} tok/s",tr("Last request incl. wait:","Останній запит з очікуванням:")));}
+                                });
+                            }
+                        });
+                    }
                     // SM-15: report the launched worker, even if settings change mid-run.
                     ui.horizontal_wrapped(|ui|{
                         ui.strong(tr("Public references","Публічні джерела"));
@@ -1775,39 +1813,6 @@ impl Panel{
                             ui.label(status);
                         }
                     });
-                    if let Some(job)=self.discovery.as_ref().filter(|j|j.running()){
-                        let s=lock(&job.state);
-                        let mut models=s.models.iter().filter(|(_,r)|matches!(r.state,
-                            ModelState::Generating|ModelState::Verified|ModelState::Draft|ModelState::Point)).collect::<Vec<_>>();
-                        models.sort_by_key(|(_,r)|std::cmp::Reverse((r.state==ModelState::Generating,r.drafts>0,r.errors>0,r.last)));
-                        let active=models.iter().filter(|(_,r)|r.state==ModelState::Generating).count();
-                        let mut providers=BTreeMap::new();
-                        for ((endpoint,_),row) in &models{
-                            if row.state==ModelState::Generating{*providers.entry(endpoint.as_str()).or_insert(0usize)+=1;}
-                        }
-                        ui.horizontal_wrapped(|ui|{
-                            ui.strong(format!("{} {} · {} {active}",tr("Cloud models:","Хмарні моделі:"),s.models.len(),tr("Requests in flight:","Активні запити:")));
-                            for (url,count) in providers{
-                                if let Ok(e)=blackchpok_point_edit::native_migration::Endpoint::parse(url){
-                                    ui.colored_label(monitor_green(ui),format!("{} ×{count}",e.host()));
-                                }
-                            }
-                            if models.is_empty(){ui.label(tr("Waiting · see provider details","Очікування · деталі у провайдерах"));}
-                            let paused=s.models.values().filter(|r|matches!(r.state,ModelState::Held|ModelState::Failed)).count();
-                            if paused>0{ui.small(format!("{} {paused}",tr("Paused:","Пауза:")));}
-                        });
-                        egui::ScrollArea::vertical().id_salt("cloud-model-pulse").max_height(86.).show(ui,|ui|{
-                            for ((endpoint,model),r) in models{
-                                ui.horizontal_wrapped(|ui|{
-                                    ui.colored_label(r.state.color(ui),format!("● {model}")).on_hover_text(endpoint);
-                                    ui.label(r.state.label(uk));
-                                    if r.errors>0{ui.label(format!("{} {}",tr("Errors:","Помилки:"),r.errors));}
-                                    if r.drafts>0{ui.label(format!("{} {} · {}",tr("Saves:","Збережень:"),r.drafts,r.rate_label(uk)));}
-                                    else if let Some(rate)=r.last_request_rate.filter(|_|r.state!=ModelState::Failed){ui.label(format!("{} {rate:.1} tok/s",tr("Last request incl. wait:","Останній запит з очікуванням:")));}
-                                });
-                            }
-                        });
-                    }
                     if !running&&(preparation==Preparation::Bootstrap||!self.config.prepared.is_empty()){
                         ui.horizontal_wrapped(|ui|{
                             let before=(self.config.cloud_with_continuous,self.config.online_knowledge);
@@ -2648,6 +2653,19 @@ mod tests{
             assert_eq!(labels.matches("tok/s").count(),1,"only the local fixture has measured usage");
         }
         drop(send);
+    }
+    #[test]
+    fn active_cloud_model_keeps_last_measured_rate_without_inventing_live_tokens(){
+        let mut s=Snapshot::default();
+        let key=("https://fixture-a.example/v1".to_owned(),"fixture".to_owned());
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\tprobe\t",false,false);
+        assert_eq!(s.models[&key].last_measured_rate,None);
+        s.line(b"UI_CLOUD_REQUEST\thttps://fixture-a.example/v1\tfixture\t500\t10\t20",false,false);
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\tdraft\t",false,false);
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\tprobe\t",false,false);
+        let row=&s.models[&key];assert_eq!(row.state,ModelState::Generating);
+        assert_eq!(row.last_request_rate,None);assert_eq!(row.last_measured_rate,Some(40.));
+        assert_eq!(row.generation_rate,Some(40.));
     }
     #[test]
     fn cloud_schedule_is_structured_and_private(){
