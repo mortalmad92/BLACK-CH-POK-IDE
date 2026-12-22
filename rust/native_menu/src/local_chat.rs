@@ -433,8 +433,12 @@ impl Chat {
         let lease=self.migration_lease.clone();
         let thread = std::thread::spawn(move || {
             let notify = |event| {
+                let streaming=matches!(&event,Event::Delta(_));
                 let _ = tx.send(event);
-                ctx.request_repaint();
+                // Preserve all token chunks; batch only presentation. Terminal
+                // and lifecycle notifications still wake the UI immediately.
+                if streaming{ctx.request_repaint_after(Duration::from_millis(50));}
+                else{ctx.request_repaint();}
             };
             let (mut server, mut client, session) = match launch(&path, &halt,migration) {
                 Ok(v) => v,

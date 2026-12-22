@@ -1903,6 +1903,41 @@ impl Panel{
         if !allow{return Err(tr("Finish the current operation before starting.","Спочатку завершіть поточну операцію."));}
         preparation.reason(uk)
     }
+    pub(crate) fn draw_gemini_settings(&mut self,ui:&mut egui::Ui,uk:bool,root:&Path){
+        let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+        let running=self.running();
+                use blackchpok_point_edit::native_discovery::GeminiConfig;
+                ui.strong("Gemini · Free Tier");
+                ui.small(tr("Use only a Free Tier project without active billing. Saving confirms this. Only approved public code is sent; Google may use free-tier data. Models and request pacing are automatic.","Лише проєкт Free Tier без активного білінгу. Збереження підтверджує це. Передається лише дозволений публічний код; Google може використовувати дані Free Tier. Моделі та інтервали автоматичні."));
+                let profile_path=if self.config.profile.is_empty(){
+                    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).map(|p|p.join("BlackChpokMigration"))
+                }else{Some(PathBuf::from(&self.config.profile))};
+                let private=profile_path.as_ref().and_then(|p|profile(root,&p.to_string_lossy()).ok());
+                let saved=private.as_ref().is_some_and(|p|GeminiConfig::load_owner(p).is_ok());
+                ui.label(if saved{tr("Key saved · verification on next Start","Ключ збережено · перевірка після Старт")}else{tr("No key saved","Ключ не збережено")});
+                ui.add_enabled_ui(cfg!(windows)&&!running,|ui|{
+                    ui.add(egui::TextEdit::singleline(&mut self.gemini_input).password(true).hint_text(tr("Enter Gemini API key","Вставте ключ Gemini API")));
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.add_enabled(GeminiConfig::valid_key_format(self.gemini_input.trim()),egui::Button::new(tr("Save Free Tier key","Зберегти ключ Free Tier"))).clicked(){
+                            let result=(||->io::Result<()>{
+                                let p=profile_path.as_ref().ok_or_else(||invalid("Private profile unavailable"))?;
+                                if !p.exists()&&self.config.profile.is_empty(){fs::create_dir(p)?;}
+                                let p=profile(root,&p.to_string_lossy())?;
+                                GeminiConfig::save_owner_key(&p,self.gemini_input.trim())
+                            })();
+                            self.gemini_input.clear();
+                            self.gemini_status=if result.is_ok(){tr("Saved. Gemini will join automatically on Start.","Збережено. Gemini автоматично підключиться після Старт.").into()}else{tr("Key not saved: invalid profile or credential protection failed.","Ключ не збережено: недоступний профіль або помилка захисту.").into()};
+                        }
+                        if ui.add_enabled(private.is_some(),egui::Button::new(tr("Remove key","Видалити ключ"))).clicked(){
+                            self.gemini_input.clear();
+                            self.gemini_status=if private.as_ref().is_some_and(|p|GeminiConfig::remove_owner_key(p).is_ok()){tr("Key removed","Ключ видалено").into()}else{tr("Could not remove key","Не вдалося видалити ключ").into()};
+                        }
+                    });
+                });
+                if running{ui.small(tr("Stop migration before changing credentials.","Зупиніть перенесення перед зміною ключа."));}
+                if !cfg!(windows){ui.small(tr("Secure key storage is currently Windows-only.","Захищене зберігання ключів наразі лише у Windows."));}
+                if !self.gemini_status.is_empty(){ui.label(&self.gemini_status);}
+    }
     pub fn draw(&mut self,ctx:&egui::Context,uk:bool,root:&Path,allow_start:bool,model_loaded:bool){
         if !self.open{
             self.finish_setup(ctx,root,allow_start&&!model_loaded,uk);
@@ -1942,6 +1977,7 @@ impl Panel{
             });ui.separator();
             ui.horizontal_wrapped(|ui|{
                 copy_action(ui,tr("Copy diagnostics","Копіювати діагностику"),uk,||self.diagnostics_report());
+                if ui.button(tr("Gemini API key","Ключ API Gemini")).clicked(){self.view=SupervisorView::Settings;}
             });
             if self.view!=SupervisorView::Monitor{
             ui.horizontal_wrapped(|ui|{
@@ -2214,37 +2250,7 @@ impl Panel{
                 },
                 SupervisorView::Settings=>{
             egui::CollapsingHeader::new(tr("Personal API keys","Власні API-ключі")).default_open(true).show(ui,|ui|{
-                use blackchpok_point_edit::native_discovery::GeminiConfig;
-                ui.strong("Gemini · Free Tier");
-                ui.small(tr("Use only a Free Tier project without active billing. Saving confirms this. Only approved public code is sent; Google may use free-tier data. Models and request pacing are automatic.","Лише проєкт Free Tier без активного білінгу. Збереження підтверджує це. Передається лише дозволений публічний код; Google може використовувати дані Free Tier. Моделі та інтервали автоматичні."));
-                let profile_path=if self.config.profile.is_empty(){
-                    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).map(|p|p.join("BlackChpokMigration"))
-                }else{Some(PathBuf::from(&self.config.profile))};
-                let private=profile_path.as_ref().and_then(|p|profile(root,&p.to_string_lossy()).ok());
-                let saved=private.as_ref().is_some_and(|p|GeminiConfig::load_owner(p).is_ok());
-                ui.label(if saved{tr("Key saved · verification on next Start","Ключ збережено · перевірка після Старт")}else{tr("No key saved","Ключ не збережено")});
-                ui.add_enabled_ui(cfg!(windows)&&!running,|ui|{
-                    ui.add(egui::TextEdit::singleline(&mut self.gemini_input).password(true).hint_text(tr("Enter Gemini API key","Вставте ключ Gemini API")));
-                    ui.horizontal_wrapped(|ui|{
-                        if ui.add_enabled(GeminiConfig::valid_key_format(self.gemini_input.trim()),egui::Button::new(tr("Save Free Tier key","Зберегти ключ Free Tier"))).clicked(){
-                            let result=(||->io::Result<()>{
-                                let p=profile_path.as_ref().ok_or_else(||invalid("Private profile unavailable"))?;
-                                if !p.exists()&&self.config.profile.is_empty(){fs::create_dir(p)?;}
-                                let p=profile(root,&p.to_string_lossy())?;
-                                GeminiConfig::save_owner_key(&p,self.gemini_input.trim())
-                            })();
-                            self.gemini_input.clear();
-                            self.gemini_status=if result.is_ok(){tr("Saved. Gemini will join automatically on Start.","Збережено. Gemini автоматично підключиться після Старт.").into()}else{tr("Key not saved: invalid profile or credential protection failed.","Ключ не збережено: недоступний профіль або помилка захисту.").into()};
-                        }
-                        if ui.add_enabled(private.is_some(),egui::Button::new(tr("Remove key","Видалити ключ"))).clicked(){
-                            self.gemini_input.clear();
-                            self.gemini_status=if private.as_ref().is_some_and(|p|GeminiConfig::remove_owner_key(p).is_ok()){tr("Key removed","Ключ видалено").into()}else{tr("Could not remove key","Не вдалося видалити ключ").into()};
-                        }
-                    });
-                });
-                if running{ui.small(tr("Stop migration before changing credentials.","Зупиніть перенесення перед зміною ключа."));}
-                if !cfg!(windows){ui.small(tr("Secure key storage is currently Windows-only.","Захищене зберігання ключів наразі лише у Windows."));}
-                if !self.gemini_status.is_empty(){ui.label(&self.gemini_status);}
+                self.draw_gemini_settings(ui,uk,root);
             });
             egui::CollapsingHeader::new(tr("Configuration","Конфігурація")).default_open(true).show(ui,|ui|{
                 ui.add_enabled_ui(!running&&self.route_rx.is_none(),|ui|{

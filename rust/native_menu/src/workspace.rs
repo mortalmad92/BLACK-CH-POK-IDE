@@ -1909,7 +1909,7 @@ impl NativeApp {
                     ui.horizontal_top(|ui|{
                         ui.vertical(|ui|{
                             ui.set_width(155.);
-                            for (idx,title) in [tr("Editor","Редактор"),tr("Workspace","Робоча область"),support_title(uk),tr("Live appearance","Вигляд наживо")].into_iter().enumerate(){
+                            for (idx,title) in [tr("Editor","Редактор"),tr("Workspace","Робоча область"),support_title(uk),tr("Live appearance","Вигляд наживо"),tr("Cloud AI / API","Хмарні ШІ / API")].into_iter().enumerate(){
                                 ui.selectable_value(&mut self.settings_page,idx,title);
                             }
                         });
@@ -1927,6 +1927,8 @@ impl NativeApp {
                                 ui.checkbox(&mut self.editor.active_line,tr("Highlight current line","Підсвічувати поточний рядок"));
                                 ui.label(egui::RichText::new("fn main() {}").monospace().size(self.editor.size as f32));
                                 if ui.button(tr("Reset editor","Скинути параметри редактора")).clicked(){self.editor=EditorPrefs::default();}
+                            }else if self.settings_page==4{
+                                self.migration.draw_gemini_settings(ui,uk,&self.workspace.root);
                             }else if self.settings_page==3{
                                 if let Some((expected,action))=self.views.panel(ui,uk,self.pending.is_some()){
                                     self.start(ctx,move|w|Ok(Reply::Views(w.view_snapshot(expected,action))));
@@ -1945,7 +1947,7 @@ impl NativeApp {
                         });
                     });
                     ui.separator();
-                    if self.settings_page!=3{
+                    if self.settings_page!=3&&self.settings_page!=4{
                     ui.label(tr("Changes apply immediately. Save session keeps editor preferences, layout, theme and language.","Зміни діють одразу. Сеанс зберігає параметри редактора, розкладку, тему й мову."));
                     save_session|=ui.add_enabled(!locked&&!dirty,egui::Button::new(tr("Save session","Зберегти сеанс"))).clicked();
                     }
@@ -2722,6 +2724,7 @@ impl NativeApp {
 }
 
 impl eframe::App for NativeApp {
+    fn clear_color(&self,visuals:&egui::Visuals)->[f32;4]{super::opaque_clear_color(visuals)}
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) { self.draw(ctx); }
 }
 
@@ -2738,7 +2741,7 @@ pub fn run(root: PathBuf, smoke: bool) -> Result<(), Box<dyn std::error::Error>>
     }else{[1390.,880.]};
     let opts = eframe::NativeOptions {
         viewport: if smoke {viewport.with_inner_size(size)} else {viewport.with_maximized(true)},
-        renderer: eframe::Renderer::Glow, multisampling: 0, ..Default::default()
+        ..super::stable_native_options()
     };
     eframe::run_native("BLACK CH·POK IDE / Native Workspace", opts, Box::new(move |cc|
         Ok(Box::new(NativeApp::new(workspace, &cc.egui_ctx, smoke, result)))))?;

@@ -270,6 +270,7 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self,visuals:&egui::Visuals)->[f32;4]{opaque_clear_color(visuals)}
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.draw(ctx);
         if self.smoke {
@@ -350,8 +351,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .with_icon(atom_icon())
             .with_inner_size([440.0, 520.0])
             .with_min_inner_size([300.0, 240.0]),
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
+        ..stable_native_options()
     };
     eframe::run_native(
         "BLACK CH·POK IDE — Menu",
@@ -466,9 +466,7 @@ fn desktop() -> Result<(), Box<dyn std::error::Error>> {
             .with_icon(atom_icon())
             .with_inner_size([1390., 880.])
             .with_min_inner_size([640., 420.]),
-        renderer: eframe::Renderer::Glow,
-        multisampling: 0,
-        ..Default::default()
+        ..stable_native_options()
     };
     eframe::run_native(
         "BLACK CH·POK IDE  /  Rust",
@@ -872,6 +870,7 @@ impl DeskState {
     }
 }
 impl eframe::App for Desktop {
+    fn clear_color(&self,visuals:&egui::Visuals)->[f32;4]{opaque_clear_color(visuals)}
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.draw(ctx);
     }
@@ -1759,6 +1758,23 @@ mod desktop_tests {
 }
 
 // One supersampled mark for the native window, header and start screen.
+fn opaque_clear_color(visuals:&egui::Visuals)->[f32;4]{
+    let [r,g,b,_]=visuals.panel_fill.to_array();
+    egui::Rgba::from(egui::Color32::from_rgb(r,g,b)).to_array()
+}
+fn stable_native_options()->eframe::NativeOptions{
+    eframe::NativeOptions{renderer:eframe::Renderer::Glow,vsync:true,multisampling:0,..Default::default()}
+}
+#[cfg(test)]
+#[test]
+fn native_presentation_is_opaque_and_synchronized_for_all_themes(){
+    for visuals in [egui::Visuals::dark(),egui::Visuals::light()]{
+        assert_eq!(opaque_clear_color(&visuals)[3],1.);
+    }
+    let options=stable_native_options();
+    assert!(options.vsync);
+    assert_eq!(options.multisampling,0);
+}
 fn atom_icon() -> egui::IconData {
     const N: usize = 128;
     let mut rgba = Vec::with_capacity(N * N * 4);
