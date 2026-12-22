@@ -1254,7 +1254,7 @@ fn decode_prepared(root:&Path,line:&str)->io::Result<Config>{
     let bridge=executable(row[4])?;
     if bridge.file_name().and_then(|n|n.to_str())!=Some("blackchpok_native_bridge.dll")
         ||fs::metadata(&bridge)?.len()>32*1024*1024
-        ||blackchpok_point_edit::verification_compiler::sha256(&fs::read(bridge)?)!=row[5]{
+        ||blackchpok_point_edit::blackchpok_verification_compiler::sha256(&fs::read(bridge)?)!=row[5]{
         return Err(invalid("Adapter changed after preparation"));
     }
     executable(row[8])?;
@@ -2244,7 +2244,7 @@ mod tests{
         let bridge=private.join("blackchpok_native_bridge.dll");
         let model=private.join("local model.gguf");
         for f in [&exe,&bridge,&model]{fs::write(f,b"synthetic").unwrap();}
-        let hash=blackchpok_point_edit::verification_compiler::sha256(b"synthetic");
+        let hash=blackchpok_point_edit::blackchpok_verification_compiler::sha256(b"synthetic");
         let line=format!("BC_NATIVE_READY_1\t{}\t{}\t{}\t{}\t{}\tauto\t1\t{}\tsha256:{}\t\t\t60\tEND",
             private.display(),"a".repeat(40),model.display(),bridge.display(),hash,exe.display(),"b".repeat(64));
         let config=decode_prepared(&root,&line).unwrap();

@@ -5,7 +5,9 @@ mod point_edit;
 pub use point_edit::*;
 /// Original product-facing API for the existing exact-edit implementation.
 /// Root exports and the legacy C/Python ABI remain unchanged.
-pub mod exact_edit { pub use super::point_edit::*; }
+#[path = "blackchpok_exact_edit.rs"]
+pub mod blackchpok_exact_edit;
+pub use blackchpok_exact_edit as exact_edit;
 #[path = "png_filter.rs"]
 mod png_filter;
 #[path = "rgb_transform.rs"]
@@ -20,6 +22,7 @@ pub mod native_queue;
 pub mod native_guardian;
 /// Original name for the existing workspace security and verification API.
 pub use native_guardian as verification;
+pub use native_guardian as blackchpok_verification;
 #[path = "native_agent.rs"]
 pub mod native_agent;
 #[path = "native_rag.rs"]
@@ -48,6 +51,7 @@ pub mod native_migration_drafts;
 pub mod native_migration_compiler;
 /// The isolated compiler/receipt adapter of BlackChpok Verification.
 pub use native_migration_compiler as verification_compiler;
+pub use native_migration_compiler as blackchpok_verification_compiler;
 #[path = "native_migration_pipeline.rs"]
 pub mod native_migration_pipeline;
 #[path = "native_migration_point.rs"]
@@ -59,10 +63,12 @@ pub mod native_migration_parts;
 #[path = "native_module_migration.rs"]
 pub mod native_module_migration;
 pub use native_module_migration as rust_migration_plan;
+pub use native_module_migration as blackchpok_rust_migration_plan;
 #[path = "native_migration_knowledge.rs"]
 pub mod native_migration_knowledge;
 /// Reviewed migration and agent knowledge; existing versioned storage is unchanged.
 pub use native_migration_knowledge as agent_knowledge;
+pub use native_migration_knowledge as blackchpok_agent_knowledge;
 #[path = "native_public_migration.rs"]
 pub mod native_public_migration;
 #[path = "native_durable.rs"]
@@ -543,6 +549,12 @@ mod original_name_compatibility_tests {
 
     #[test]
     fn exact_edit_new_and_legacy_exports_share_implementation() {
+        let prefixed = blackchpok_exact_edit::blackchpok_exact_changes(b"alpha beta", "beta", "gamma", false).unwrap();
+        assert_eq!(prefixed, exact_changes(b"alpha beta", "beta", "gamma", false).unwrap());
+        assert_eq!(blackchpok_exact_edit::blackchpok_apply_changes(b"alpha beta", &prefixed).unwrap(), b"alpha gamma");
+        let old: fn(&[u8], &str, &str, bool) -> Result<Vec<Change>, &'static str> = exact_changes;
+        let new: fn(&[u8], &str, &str, bool) -> Result<Vec<Change>, &'static str> = blackchpok_exact_edit::blackchpok_exact_changes;
+        assert_eq!(old as usize, new as usize);
         let old = exact_changes(b"alpha beta", "beta", "gamma", false).unwrap();
         let new = exact_edit::exact_changes(b"alpha beta", "beta", "gamma", false).unwrap();
         assert_eq!(old, new);
@@ -556,7 +568,10 @@ mod original_name_compatibility_tests {
     fn verification_and_knowledge_aliases_preserve_type_and_version_identity() {
         let old: native_guardian::PermissionMode = verification::PermissionMode::ReadOnly;
         assert_eq!(old, native_guardian::PermissionMode::ReadOnly);
-        let state: native_migration_compiler::State = verification_compiler::State::Compiled;
+        let state: native_migration_compiler::State = blackchpok_verification_compiler::State::Compiled;
+        let _: verification::PermissionMode = blackchpok_verification::PermissionMode::ReadOnly;
+        let _: fn(blackchpok_rust_migration_plan::Plan) -> rust_migration_plan::Plan = |value| value;
+        assert_eq!(blackchpok_agent_knowledge::VERSION, agent_knowledge::VERSION);
         assert_eq!(state, native_migration_compiler::State::Compiled);
         assert_eq!(verification_compiler::sha256(b"fixture"), native_migration_compiler::sha256(b"fixture"));
         let score: native_migration_knowledge::KnowledgeScore = agent_knowledge::KnowledgeScore { passed: 10, total: 10, missed: 0 };

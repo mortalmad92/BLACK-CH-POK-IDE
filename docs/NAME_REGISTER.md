@@ -187,7 +187,7 @@ These are full umbrella-qualified functional labels, not standalone exclusive ma
 
 ## Revision 4 — Rust-only gradual code naming (owner clarification 2026-12-22)
 
-Do not rename Python code, files, UI catalogs or symbols solely for branding. Preserve Python as migration oracle. Apply the canonical mapped original names directly to new Rust implementations and incrementally to existing Rust in dependency-closed changes as part of actual migration or relevant maintenance. The six working display labels in revision 3 remain provisional; use idiomatic Rust naming, not mandatory literal brand prefixes on every private symbol. Record the register ID, old Python/Rust identifiers, new Rust identifiers, preserved stable interface IDs, compatibility alias if needed, affected files, tests and acceptance evidence in the migration record for each slice. No duplicated mapping or global replacement. Technical terms, historical evidence and third-party attribution remain intact. New names require documented Internet screening and relevant trademark checks before approval; no global uniqueness claim. Chain identity, CHPOK ticker, storage and wire IDs remain protected by existing compatibility and separate approval gates. This is binding on every developer and AI; no rename of Python is authorized by this directive. See AGENTS.md and the master roadmap.
+Do not rename Python code, files, UI catalogs or symbols solely for branding. Preserve Python as migration oracle. Apply the canonical mapped original names directly to new Rust implementations and incrementally to existing Rust in dependency-closed changes as part of actual migration or relevant maintenance. The six working display labels in revision 3 remain provisional; use idiomatic Rust snake_case. Historical guidance on optional prefixes is superseded by revision 6 below. Record the register ID, old Python/Rust identifiers, new Rust identifiers, preserved stable interface IDs, compatibility alias if needed, affected files, tests and acceptance evidence in the migration record for each slice. No duplicated mapping or global replacement. Technical terms, historical evidence and third-party attribution remain intact. New names require documented Internet screening and relevant trademark checks before approval; no global uniqueness claim. Chain identity, CHPOK ticker, storage and wire IDs remain protected by existing compatibility and separate approval gates. This is binding on every developer and AI; no rename of Python is authorized by this directive. See AGENTS.md and the master roadmap.
 
 ## Revision 5 — first native compatibility naming slice (2026-12-22)
 
@@ -208,3 +208,18 @@ Changes: Rust library exports and compatibility tests in point_edit_ffi.rs; nati
 ### Supervisor task integration — 2026-12-22
 
 Original naming is part of each native migration task, not a separate source-rewriting queue. The shared mandatory MIGRATION_RULES in rust/native_migration_knowledge.rs now includes the reviewed existing alias map for local generation, repair, review and public cloud migration prompts; the handbook exposes the same policy. Only aliases already present in the supplied interface may be used. Unknown names are retained for coordinator review; no model may independently invent, approve or search-and-adopt a mark in a task. The named display-text exception is explicit in visual parity guidance; all other fidelity and compatibility requirements remain. The register is the canonical mapping; when a new mapping is approved, update the bounded runtime guidance and tests in the same accepted slice. Tests cover shared policy, handbook, cloud prompt and compatibility. Prompt instruction is not a deterministic rename validator or evidence of real-model compliance; actual runtime and CI acceptance remain pending.
+
+## Revision 6 — mandatory blackchpok_ prefix (owner correction 2026-12-22)
+
+Canonical new Rust filename, module and first-party function/method pattern is `blackchpok_<screened_snake_case_name>` (filenames end in .rs). Supersedes the unprefixed canonical access paths in revision 5; old aliases remain valid. All new code follows this rule; existing code transitions in bounded slices, no branding-only Python changes. Required language/trait/framework names, fixed manifests, existing ABI, third-party APIs and stable compatibility identifiers are exceptions; do not break them. No new standalone brand adopted.
+
+| Legacy / previous alias | Canonical prefixed name |
+|---|---|
+| exact_edit | blackchpok_exact_edit |
+| verification | blackchpok_verification |
+| verification_compiler | blackchpok_verification_compiler |
+| agent_knowledge | blackchpok_agent_knowledge |
+| rust_migration_plan | blackchpok_rust_migration_plan |
+| workbench_live_views | blackchpok_workbench_live_views |
+
+First bounded implementation: new blackchpok_exact_edit.rs facade; six existing public function definitions in point_edit.rs become blackchpok_line_span, blackchpok_line_change, blackchpok_append_suffix, blackchpok_append_text, blackchpok_exact_changes, blackchpok_apply_changes; old functions are re-exports of the same items, not wrappers. Physical implementation file path remains unchanged until all direct-path consumers are verified. Updated Rust CLI/menu references, shared migration prompt floor and compatibility tests. Other physical files, private functions/methods and public functions are still pending; no mass rename, no test or acceptance result claimed. Naming is not trademark clearance, no new root branding or chain identifier change.

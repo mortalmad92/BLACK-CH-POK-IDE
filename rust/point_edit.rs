@@ -57,7 +57,7 @@ fn range(base: &[u8], start: usize, end: usize) -> EditResult<(usize, usize, usi
     Err("Line range outside current revision")
 }
 
-pub fn line_span(base: &[u8], start: usize, end: usize) -> EditResult<(usize, usize)> {
+pub fn blackchpok_line_span(base: &[u8], start: usize, end: usize) -> EditResult<(usize, usize)> {
     let (left, _, right) = range(base, start, end)?;
     Ok((left, right))
 }
@@ -97,7 +97,7 @@ fn check_size(size: usize) -> EditResult<()> {
     }
 }
 
-pub fn line_change(base: &[u8], start: usize, end: usize, value: &str) -> EditResult<Change> {
+pub fn blackchpok_line_change(base: &[u8], start: usize, end: usize, value: &str) -> EditResult<Change> {
     let (left, body, right) = range(base, start, end)?;
     validate(value.as_bytes(), MAX_REPLACEMENT)?;
     let style = line_style(base, left, right);
@@ -136,7 +136,7 @@ fn append_parts<'a>(base: &'a [u8], value: &str) -> EditResult<(&'a [u8], Vec<u8
 /// Produce only the appended suffix after checking the complete file and
 /// projected length. Bindings can allocate the final object once and copy
 /// the unchanged prefix directly, without a full-sized intermediate Vec.
-pub fn append_suffix(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
+pub fn blackchpok_append_suffix(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
     let (separator, raw, tail, size) = append_parts(base, value)?;
     let mut suffix = Vec::with_capacity(size - base.len());
     suffix.extend_from_slice(separator);
@@ -145,7 +145,7 @@ pub fn append_suffix(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
     Ok(suffix)
 }
 
-pub fn append_text(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
+pub fn blackchpok_append_text(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
     let (separator, raw, tail, size) = append_parts(base, value)?;
     let mut result = Vec::with_capacity(size);
     for part in [base, separator, raw.as_slice(), tail] {
@@ -170,7 +170,7 @@ pub(crate) fn append_into(base: &[u8], value: &str, capacity: usize, mut copy: i
 
 /// Streaming KMP on canonical newlines. The ring stores source byte offsets
 /// only for the bounded preimage, not a second copy of the whole file.
-pub fn exact_changes(base: &[u8], old: &str, new: &str, replace_all: bool) -> EditResult<Vec<Change>> {
+pub fn blackchpok_exact_changes(base: &[u8], old: &str, new: &str, replace_all: bool) -> EditResult<Vec<Change>> {
     validate(base, MAX_FILE)?;
     validate(old.as_bytes(), MAX_REPLACEMENT)?;
     validate(new.as_bytes(), MAX_REPLACEMENT)?;
@@ -293,7 +293,7 @@ fn apply_size(base: &[u8], changes: &[Change]) -> EditResult<usize> {
     Ok(size)
 }
 
-pub fn apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
+pub fn blackchpok_apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
     let size = apply_size(base, changes)?;
     let mut result = Vec::with_capacity(size);
     let mut cursor = 0;
@@ -325,6 +325,14 @@ pub(crate) fn apply_into(base: &[u8], changes: &[Change], capacity: usize, mut c
     copy(dst, &base[src..]);
     Ok(Some(size))
 }
+
+// Compatibility exports: old source/ABI consumers remain valid.
+pub use self::blackchpok_line_span as line_span;
+pub use self::blackchpok_line_change as line_change;
+pub use self::blackchpok_append_suffix as append_suffix;
+pub use self::blackchpok_append_text as append_text;
+pub use self::blackchpok_exact_changes as exact_changes;
+pub use self::blackchpok_apply_changes as apply_changes;
 
 #[cfg(test)]
 mod tests {

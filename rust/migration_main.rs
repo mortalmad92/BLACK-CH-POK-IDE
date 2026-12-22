@@ -401,14 +401,14 @@ fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
     let stop_path=profile.join("STOP-DISCOVERY");
     let stop=||match std::fs::symlink_metadata(&stop_path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,_=>true};
     let kind=if knowledge{native_discovery::ProbeKind::Knowledge}else{native_discovery::ProbeKind::Health};
-    if knowledge{println!("KNOWLEDGE_VERSION\t{}",blackchpok_point_edit::agent_knowledge::QUALITY_VERSION);}
+    if knowledge{println!("KNOWLEDGE_VERSION\t{}",blackchpok_point_edit::blackchpok_agent_knowledge::QUALITY_VERSION);}
     let histories=native_discovery_state::watch_kind(&profile,&routes,refresh,once,&Curl(curl),|e|{
         match e{
             WatchEvent::Probe(event)=>{
                 cloud_ui_event(&event);
                 if knowledge{
                     if let native_discovery::Event::KnowledgeScore{endpoint,model,passed,total,missed,..}=&event{
-                        use blackchpok_point_edit::agent_knowledge::{KnowledgeIdentity,KnowledgeScore,save_score};
+                        use blackchpok_point_edit::blackchpok_agent_knowledge::{KnowledgeIdentity,KnowledgeScore,save_score};
                         let score=KnowledgeScore{passed:*passed,total:*total,missed:*missed};
                         match save_score(&profile,&KnowledgeIdentity::cloud(endpoint,model),score){
                             Ok(())=>println!("KNOWLEDGE_PROFILE_SAVED\t{endpoint}\t{model}\tweak={:?}",score.weak_topics()),
@@ -540,7 +540,7 @@ fn local_pass(args:&[std::ffi::OsString])->Result<(),String>{
 }
 
 fn compile_pass(args:&[std::ffi::OsString])->Result<(),String>{
-    use blackchpok_point_edit::{verification_compiler::{Compiler,State,Error},native_migration_drafts::{Store,Status}};
+    use blackchpok_point_edit::{blackchpok_verification_compiler::{Compiler,State,Error},native_migration_drafts::{Store,Status}};
     if args.len()!=4{return Err("Usage: --compile-pass <trusted repository> <full commit SHA> <existing private profile>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
     let revision=args[2].to_str().ok_or("Invalid revision")?;
@@ -581,7 +581,7 @@ fn compile_pass(args:&[std::ffi::OsString])->Result<(),String>{
 }
 
 fn repair_pass(args:&[std::ffi::OsString])->Result<(),String>{
-    use blackchpok_point_edit::{verification_compiler::{Compiler,State,Error},native_migration_drafts::{Store,Status},native_local_model::Client};
+    use blackchpok_point_edit::{blackchpok_verification_compiler::{Compiler,State,Error},native_migration_drafts::{Store,Status},native_local_model::Client};
     use std::{sync::atomic::AtomicBool,time::Duration};
     if args.len()!=8{return Err("Usage: --repair-pass <trusted repository> <full commit SHA> <private profile> <loopback port> <exact model id> <output tokens> <attempt number>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
@@ -904,7 +904,7 @@ fn native_trial_sources(mut sources:Vec<blackchpok_point_edit::native_migration:
 fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
         native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
-        verification_compiler::{Compiler,Receipt,Error as CompilerError}};
+        blackchpok_verification_compiler::{Compiler,Receipt,Error as CompilerError}};
     use std::{sync::atomic::{AtomicBool,Ordering},time::Duration};
     let repeated=args[0]=="--pipeline-watch"||args[0]=="--pipeline-native-watch";
     let diagnostic=args[0]=="--pipeline-native-trial";
@@ -926,7 +926,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let model=args[5].to_str().ok_or("Invalid model")?.to_owned();
     let tokens=args[6].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output tokens")?;
     let attempt=args[7].to_str().and_then(|s|s.parse::<u64>().ok()).filter(|n|*n>0).ok_or("Invalid attempt")?;
-    use blackchpok_point_edit::rust_migration_plan::{Plan,SourceSchedule};
+    use blackchpok_point_edit::blackchpok_rust_migration_plan::{Plan,SourceSchedule};
     let plan_ref=format!("{revision}:docs/NATIVE_MODULE_PLAN.json");
     let mut schedule=match git_bytes(&root,&["cat-file","blob",&plan_ref],4*1024*1024)
         .ok().and_then(|raw|Plan::parse(&raw).ok()).and_then(|plan|plan.schedule(&sources).ok()){
@@ -1018,7 +1018,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             self.infer(|c|c.repair_with_strategy(source,draft,receipt,self.tokens,self.cancel,strategy))
         }
         fn repair_with_interface(&self,source:&str,draft:&str,receipt:&Receipt,strategy:blackchpok_point_edit::native_migration_point::RepairStrategy,
-            linked:Option<&blackchpok_point_edit::rust_migration_plan::InterfaceDiagnostics>)->Result<Completion,ModelError>{
+            linked:Option<&blackchpok_point_edit::blackchpok_rust_migration_plan::InterfaceDiagnostics>)->Result<Completion,ModelError>{
             self.infer(|c|c.repair_with_interface(source,draft,receipt,self.tokens,self.cancel,strategy,linked))
         }
         fn review_compiled(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
@@ -1077,7 +1077,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     impl pipeline::Compiler for Isolated<'_>{
         fn image(&self)->&str{self.compiler.image()}
         fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{let cancel=self.cancel;self.compiler.check(source,&||cancel.load(Ordering::Acquire))}
-        fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::verification_compiler::DependencyReceipt>,CompilerError>{
+        fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::blackchpok_verification_compiler::DependencyReceipt>,CompilerError>{
             let cancel=self.cancel;self.compiler.check_dependency(source,meta,&||cancel.load(Ordering::Acquire))
         }
     }
@@ -1122,7 +1122,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{
             self.checked(|compiler,cancel|compiler.check(source,&||cancel.load(Ordering::Acquire)))
         }
-        fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::verification_compiler::DependencyReceipt>,CompilerError>{
+        fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::blackchpok_verification_compiler::DependencyReceipt>,CompilerError>{
             // A missing profile is normal and cannot authorize a new
             // dependency environment. Reuse the same reconnect/fence port.
             if !Compiler::dependency_profile_configured(){return Ok(None);}
@@ -1379,7 +1379,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
 const TRIAL_FILES:[&str;2]=["blackchpok_ide/context_policy.py","blackchpok_ide/durable_io.py"];
 fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
-        native_migration_drafts::Store,verification_compiler::{Compiler,Receipt,State,Error as CompilerError},
+        native_migration_drafts::Store,blackchpok_verification_compiler::{Compiler,Receipt,State,Error as CompilerError},
         native_local_model::{Client,Completion,Error as ModelError},
         native_public_migration::{Manifest,Work},native_discovery::{self,Event},native_discovery_state::{self,WatchEvent}};
     use std::{collections::BTreeSet,sync::atomic::{AtomicBool,AtomicUsize,Ordering},time::{Duration,Instant}};
@@ -1445,7 +1445,7 @@ fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
     }
     let image=compiler.image().to_owned();
     fn contract<C:pipeline::Compiler>(checker:&mut C,dir:&Path,lane:&str,path:&str,blob:&str,code:&str,r:&Receipt)->std::io::Result<bool>{
-        use blackchpok_point_edit::{native_migration_contract as test,verification_compiler::sha256};
+        use blackchpok_point_edit::{native_migration_contract as test,blackchpok_verification_compiler::sha256};
         if path!=test::PATH{return Ok(false);}
         if r.state!=State::Compiled||Receipt::decode(r.encode().as_bytes(),code,checker.image()).is_err(){
             return Err(std::io::Error::other("Invalid original compiler evidence"));
@@ -1568,12 +1568,12 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
         !matches!(std::fs::symlink_metadata(profile.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound));
     if stop(){return Err("Stop marker present".into());}
     if compile{
-        use blackchpok_point_edit::{verification_compiler::{Compiler,Receipt,Error},native_migration_pipeline};
+        use blackchpok_point_edit::{blackchpok_verification_compiler::{Compiler,Receipt,Error},native_migration_pipeline};
         struct Checker<'a,F>{compiler:Compiler,stop:&'a F}
         impl<F:Fn()->bool> native_migration_pipeline::Compiler for Checker<'_,F>{
             fn image(&self)->&str{self.compiler.image()}
             fn check(&mut self,source:&str)->Result<Receipt,Error>{self.compiler.check(source,self.stop)}
-            fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::verification_compiler::DependencyReceipt>,Error>{
+            fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::blackchpok_verification_compiler::DependencyReceipt>,Error>{
                 self.compiler.check_dependency(source,meta,self.stop)
             }
         }
@@ -1825,7 +1825,7 @@ fn adaptive_kv(args:&[std::ffi::OsString])->Result<(),String>{
     Ok(())
 }
 fn refresh_knowledge(curl:&Path,stop:&impl Fn()->bool)->(usize,usize){
-    use blackchpok_point_edit::agent_knowledge::refresh_online;
+    use blackchpok_point_edit::blackchpok_agent_knowledge::refresh_online;
     let endpoint=Endpoint::parse("https://raw.githubusercontent.com/v1").expect("fixed reference endpoint");
     let mut fenced=false;
     let result=refresh_online(|url|{
@@ -1897,7 +1897,7 @@ fn run()->Result<(),String>{
 /// Read only the exact tracked plan and inventory; never execute source,
 /// dispatch inference, create candidates or modify an existing run.
 fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
-    use blackchpok_point_edit::rust_migration_plan::{Plan,ReviewCounts,ImportIndex,ImportCounts};
+    use blackchpok_point_edit::blackchpok_rust_migration_plan::{Plan,ReviewCounts,ImportIndex,ImportCounts};
     if args.len()!=3{return Err("Usage: --migration-module-plan <trusted repository> <full commit SHA>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
     let rev=args[2].to_str().ok_or("Invalid revision")?;
@@ -2043,9 +2043,9 @@ fn dispatch(args:&[std::ffi::OsString])->Result<(),String>{
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-pass"){return local_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-draft"){return local_draft(&args);}
-    if args.len()==1&&(args[0]=="--migration-knowledge"||args[0]=="--product-knowledge"){print!("{}",blackchpok_point_edit::agent_knowledge::handbook());return Ok(());}
+    if args.len()==1&&(args[0]=="--migration-knowledge"||args[0]=="--product-knowledge"){print!("{}",blackchpok_point_edit::blackchpok_agent_knowledge::handbook());return Ok(());}
     if args.first().is_some_and(|a|a=="--model-knowledge-history"){
-        use blackchpok_point_edit::agent_knowledge::{KnowledgeIdentity,load_history,QUALITY_VERSION};
+        use blackchpok_point_edit::blackchpok_agent_knowledge::{KnowledgeIdentity,load_history,QUALITY_VERSION};
         let id=match args.get(2).and_then(|a|a.to_str()){
             Some("local") if args.len()==6=>{
                 let port=args[3].to_str().and_then(|s|s.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?;
