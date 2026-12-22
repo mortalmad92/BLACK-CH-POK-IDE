@@ -12,6 +12,13 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - Priority: complete actual autonomous native migration; preserve the running owner's process and immutable results.
 - Communicate with the owner in Ukrainian; code identifiers/comments in English, product UI and user-facing errors in UA/EN.
 
+## Continuous autonomous software developer — owner decision 2026-12-23
+- The primary development experience is a continuously working autonomous agent, not chat turns (generate, stop, answer, wait). One user goal starts end-to-end software development from 0% to 100% evidence-based completion; no routine requests for the next prompt.
+- Accept user corrections during active generation. Durably acknowledge and incorporate them into the current plan, re-evaluate affected dependencies and apply targeted revision-bound edits without stopping independent productive work or discarding verified progress. New owner intent supersedes affected older work, not unrelated tasks.
+- Show actual agent activity in the existing IDE: real file/tab navigation, incremental character-level code from live generation and exact corrective edits, with draft/verified/applied states. No fabricated typing, fake progress or blocking narration.
+- Develop the shared programmatic AI augmentation layer for less capable local models on top of the proven Supervisor mechanisms; one shared native Rust implementation per contract, not a second general engine or a requirement to launch migration. See [roadmap](docs/MASTER_ROADMAP.md#continuous-autonomous-software-development--owner-decision-2026-12-23), [architecture](docs/NATIVE_MODULAR_ARCHITECTURE.md#continuous-development-and-live-corrections--owner-contract-2026-12-23) and [Adaptive AI Engine](docs/ADAPTIVE_AI_ENGINE.md#programmatic-agent-augmentation--owner-decision-2026-12-23).
+- "Never stop" means no conversational or artificial idle barrier while authorized actionable work remains. Preserve explicit Stop/Cancel, required consent, hard safety/resource limits and truthful blocked/completed states. Do not keep generating useless work after verified completion, bypass Guardian, or claim 100% from generated code. Continue the current Supervisor-first acceptance sequence; this decision binds all future applicable implementation slices, not immediate deployment.
+
 ## Python first — mandatory before any Rust implementation or repair
 - Read the entire relevant pinned Python implementation, callers, tests, contracts, error/recovery paths and UI.
 - Compare with existing Rust first; map Python symbols to Rust as equivalent, partial, missing or conflicting.
