@@ -554,7 +554,9 @@ mod original_name_compatibility_tests {
         assert_eq!(blackchpok_exact_edit::blackchpok_apply_changes(b"alpha beta", &prefixed).unwrap(), b"alpha gamma");
         let old: fn(&[u8], &str, &str, bool) -> Result<Vec<Change>, &'static str> = exact_changes;
         let new: fn(&[u8], &str, &str, bool) -> Result<Vec<Change>, &'static str> = blackchpok_exact_edit::blackchpok_exact_changes;
-        assert_eq!(old as usize, new as usize);
+        // Compare behavior, not function addresses: codegen can duplicate or merge addresses.
+        assert_eq!(old(b"alpha beta", "beta", "gamma", false), new(b"alpha beta", "beta", "gamma", false));
+        assert_eq!(old(b"alpha", "missing", "gamma", false), new(b"alpha", "missing", "gamma", false));
         let old = exact_changes(b"alpha beta", "beta", "gamma", false).unwrap();
         let new = exact_edit::exact_changes(b"alpha beta", "beta", "gamma", false).unwrap();
         assert_eq!(old, new);
