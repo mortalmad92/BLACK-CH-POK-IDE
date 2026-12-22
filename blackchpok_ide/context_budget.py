@@ -38,6 +38,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
+from . import point_edit
+
 LOG = logging.getLogger("blackchpok.context_budget")
 
 #: Найменше вікно, з яким ще можна працювати агентськи. Менше — це вже
@@ -150,6 +152,15 @@ def latency_seconds(tokens: int) -> float:
 
 
 def _snap_up(target: int) -> int:
+    local_formulas = point_edit.local_formulas
+    if local_formulas and type(target) is int and -2**63 <= target < 2**63:
+        result = local_formulas[1](target, CONTEXT_STEP)
+        if result:
+            return result
+    return _python_snap_up(target)
+
+
+def _python_snap_up(target: int) -> int:
     """Підняти бюджет до найближчого кроку (:data:`CONTEXT_STEP`).
 
     Округлення ВГОРУ, а не вниз: краще дати на 2k більше, ніж обрізати

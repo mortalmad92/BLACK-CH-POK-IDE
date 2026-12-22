@@ -301,16 +301,18 @@ def _looks_blank(raw: bytes) -> bool:
 
 def to_png(width: int, height: int, bgra: bytes, *, quality: int = 6) -> bytes:
     """Закодувати BGRA у PNG (без Pillow)."""
-    raw = bytearray()
-    stride = width * 4
-    for row in range(height):
-        base = row * stride
-        raw.append(0)                       # фільтр «none»
-        line = bgra[base:base + stride]
-        # BGRA → RGB
-        raw.extend(b"".join(
-            bytes((line[col + 2], line[col + 1], line[col]))
-            for col in range(0, len(line), 4)))
+    from .point_edit import native_screenshot_transform
+    raw = native_screenshot_transform(11, bgra, width, height)
+    if raw is None:
+        raw = bytearray()
+        stride = width * 4
+        for row in range(height):
+            base = row * stride
+            raw.append(0)                   # фільтр «none»
+            line = bgra[base:base + stride]
+            raw.extend(b"".join(
+                bytes((line[col + 2], line[col + 1], line[col]))
+                for col in range(0, len(line), 4)))
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         return (struct.pack(">I", len(data)) + tag + data
@@ -435,6 +437,10 @@ def shrink_png(width: int, height: int, bgra: bytes, *, step: int = 2) -> tuple[
     step=min(step,width,height)
     out_w = max(1, width // step)
     out_h = max(1, height // step)
+    from .point_edit import native_screenshot_transform
+    native = native_screenshot_transform(13, bgra, width, height, step)
+    if native is not None:
+        return out_w, out_h, native
     out = bytearray(out_w * out_h * 4)
     area = step * step
     for row in range(out_h):
@@ -552,6 +558,10 @@ def decode_png(raw: bytes) -> Optional[tuple[int, int, bytes]]:
             return None
     except zlib.error:
         return None
+    from .point_edit import native_screenshot_transform
+    native = native_screenshot_transform(12, plain, width, height, channels)
+    if native is not None:
+        return width, height, native
     out = bytearray(width * height * 4)
     previous = bytearray(stride)
     offset = 0

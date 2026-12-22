@@ -241,16 +241,22 @@ class RagService:
             return f"Помилка видалення з індексу: {type(exc).__name__}: {exc}"
 
     # ── пошук ──────────────────────────────────────────────────────────────
-    def search(self, query: str, *, top_k: int = 8, path_prefix: str = "") -> RagAnswer:
+    def search(self, query: str, *, top_k: int = 8, path_prefix: str = "", semantic: bool = True) -> RagAnswer:
         """Пошук фрагментів у проіндексованому проєкті."""
         clean = (query or "").strip()
         if not clean:
             return RagAnswer(message="Порожній запит.")
+        if path_prefix == "core:" or (not path_prefix and clean.casefold().startswith("core:")):
+            from .knowledge_pack import public_knowledge_text
+            text = clean[5:].strip() if clean.casefold().startswith("core:") else clean
+            return RagAnswer(message=public_knowledge_text(text, limit=top_k)
+                             or "No matching bundled public reference.")
         engine = self._ensure()
         if engine is None:
             return RagAnswer(error=self._error or "Рушій RAG недоступний.")
         try:
-            raw_text = engine.search(clean, top_k=top_k, path_prefix=path_prefix)
+            kwargs = {} if semantic else {"semantic": False}
+            raw_text = engine.search(clean, top_k=top_k, path_prefix=path_prefix, **kwargs)
             # Project file retrieval is not a cross-chat memory API.
             # NEUROMESH is queried separately by the agent's governed bridge.
             # Never append global plaintext/JSON to the structured result.
@@ -267,6 +273,11 @@ class RagService:
         clean = (query or "").strip()
         if not clean:
             return RagAnswer(message="Порожній запит.")
+        if path_prefix == "core:" or (not path_prefix and clean.casefold().startswith("core:")):
+            answer = self.search(clean, top_k=top_k, path_prefix=path_prefix, semantic=False)
+            if len(answer.message) > max(0, max_chars):
+                answer.message = ""
+            return answer
         engine = self._ensure()
         if engine is None:
             return RagAnswer(error=self._error or "Рушій RAG недоступний.")

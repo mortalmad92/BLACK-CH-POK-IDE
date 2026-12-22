@@ -14,6 +14,13 @@
       "base": "/api/v1",
       "rule": "billing",
       "docs": "https://blockrun.ai/docs/api-reference/models"
+    },
+    {
+      "key": "grexlabs",
+      "host": "www.grexlabs.in",
+      "base": "/api/v1",
+      "rule": "suffix",
+      "docs": "https://grexlabs.in/docs"
     }
   ]
 }

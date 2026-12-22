@@ -366,5 +366,50 @@ class ToolSearchRankingTests(unittest.TestCase):
         self.assertEqual(router.find("lookup"), [])
 
 
+class CoreKnowledgeTests(unittest.TestCase):
+    def test_no_ordinary_chat_or_unrelated_coding_injection(self):
+        from blackchpok_ide.knowledge_pack import core_knowledge_for_request
+        for query in ("Привіт", "Hello", "write a Rust function", "how does sorting work"):
+            self.assertEqual(core_knowledge_for_request(query), "")
+
+    def test_relevant_offline_cards_and_live_backend(self):
+        from unittest.mock import patch
+        from blackchpok_ide import point_edit
+        from blackchpok_ide.knowledge_pack import core_knowledge_for_request
+        with patch.object(point_edit, "runtime_backend", return_value="rust"):
+            result = core_knowledge_for_request("Як працює Point Edit?")
+        self.assertIn("selected backend: rust", result)
+        self.assertIn("point_edit.py", result)
+        self.assertNotIn("NativeEngine.load", result)
+        with patch.object(point_edit, "runtime_backend", return_value="python"):
+            self.assertIn("selected backend: python",
+                          core_knowledge_for_request("Що таке Point Edit?"))
+
+    def test_core_paging_is_bounded_and_separate(self):
+        from blackchpok_ide.knowledge_pack import CORE_KNOWLEDGE, core_knowledge_text
+        first = core_knowledge_text("", limit=100)
+        second = core_knowledge_text("", offset=3)
+        self.assertLessEqual(len(first), 1500)
+        self.assertIn("offset=3", first)
+        self.assertNotIn(CORE_KNOWLEDGE[0].source, second)
+        self.assertEqual(core_knowledge_text("no matching module"), "")
+        self.assertEqual(core_knowledge_text("", offset=10000), "")
+
+    def test_existing_discovery_route_keeps_normal_tool_search(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.agent import AgentRunner
+        router = LazyToolRouter()
+        router.update([schema("read_file")], budget_tokens=1000,
+                      token_counter=lambda _: 10)
+        runner = SimpleNamespace(lazy_router=lambda: router)
+        card = AgentRunner._call_lazy_control(runner, "find_tools", {"query": "core:NEUROMESH"})
+        self.assertTrue(card.ok)
+        self.assertIn("Neuromesh.remember", card.output)
+        self.assertNotIn("read_file", card.output)
+        tool = AgentRunner._call_lazy_control(runner, "find_tools", {"query": "read_file"})
+        self.assertTrue(tool.ok)
+        self.assertIn("read_file", tool.output)
+
+
 if __name__ == "__main__":
     unittest.main()

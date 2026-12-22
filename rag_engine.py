@@ -1042,14 +1042,53 @@ class LocalRAG:
 
     def _rank_vectors(self, rows, query_vector, limit, *, threshold=0.0):
         """Stream candidates and retain only the exact highest-ranked scores."""
+        from blackchpok_ide import point_edit
+        # Only this exact float scoring contract is accelerated. No changes to
+        # the index, model-tag scope, threshold, heap ordering or tie breaker.
+        native_query = (point_edit.native_rag_query(query_vector)
+                        if type(self) is LocalRAG else None)
+
         def scored():
-            for row in rows:
+            batch = []
+
+            def score_one(row, vector, score=None):
                 try:
-                    score = self._cosine(query_vector, json.loads(row["embedding"]))
+                    if score is None:
+                        score = self._cosine(query_vector, vector)
                 except (TypeError, ValueError, OverflowError):
-                    continue
+                    return
                 if math.isfinite(score) and score > threshold:
                     yield score, int(row["id"])
+
+            def flush():
+                if not batch:
+                    return
+                try:
+                    scores = point_edit.native_rag_scores(native_query, [v for _, v in batch])
+                except (RuntimeError, ValueError, OverflowError):
+                    log.warning("Native RAG batch failed; using Python scores", exc_info=True)
+                    scores = None
+                if scores is None:
+                    scores = [None] * len(batch)
+                for (row, vector), score in zip(batch, scores, strict=True):
+                    yield from score_one(row, vector, score)
+                batch.clear()
+
+            for row in rows:
+                try:
+                    vector = json.loads(row["embedding"])
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if (native_query is None or type(vector) is not list
+                        or len(vector) * 8 != len(native_query)
+                        or any(type(v) is not float for v in vector)):
+                    yield from flush()
+                    yield from score_one(row, vector)
+                    continue
+                batch.append((row, vector))
+                if len(batch) == point_edit.RAG_VECTOR_BATCH:
+                    yield from flush()
+            yield from flush()
         return [item_id for _, item_id in heapq.nlargest(limit, scored())]
 
     @staticmethod

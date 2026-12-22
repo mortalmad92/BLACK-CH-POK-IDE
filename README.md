@@ -1,6 +1,6 @@
 # BLACK·CH·POK IDE
 
-**Community Development:** public ideas, bug reports and reproducible test reports are welcome. See [participation rules](CONTRIBUTING.md) and [COMMUNITY](https://github.com/mortalmad92/BLACK-CH-POK-IDE/tree/COMMUNITY). External code merges are on hold pending rights and security review; the final product license remains undecided.
+**Community Development:** public ideas, bug reports and reproducible test reports are welcome. See [participation rules](CONTRIBUTING.md) and [COMMUNITY](https://github.com/mortalmad92/BLACK-CH-POK-IDE/tree/COMMUNITY). External code merges are on hold pending rights and security review; final product license undecided.
 
 ## Voluntary support for development
 
@@ -268,7 +268,7 @@ There is no single RAM or VRAM requirement that fits every model. Check the size
 3. Run the installer:
 
    ~~~bat
-   install.bat
+   tools/install.cmd
    ~~~
 
    The script creates a virtual environment, installs the dependencies listed in requirements.txt, and runs the built-in self-test.
@@ -298,7 +298,7 @@ bash run_ide.sh
 
 Both platform wrappers use one Python installer, validate Python and Tcl/Tk, preserve existing .venv, install compatible binary dependencies, run pip check and perform a self-test with a temporary profile. No sudo, model downloads or wallet migration. Inspect and manually rename a broken .venv if necessary; do not delete userdata.
 
-Check without installing dependencies: `install.bat --check-only` or `bash install.sh --check-only`. Updating dependencies is explicit with `--upgrade`. From PowerShell use `.\install.bat` and `.\run_ide.bat`.
+Check without installing dependencies: `tools/install.cmd --check-only` or `bash install.sh --check-only`. Updating dependencies is explicit with `--upgrade`. From PowerShell use `.\tools/install.cmd` and `.\run_ide.bat`.
 
 For the consolidated development candidate, use `git switch STABLE` after cloning (or `git clone --branch STABLE`); `main` retains the earlier manual installation path. If the wrapper is unavailable, install dependencies in an isolated venv and run the self-test before launching. No automatic runtime installation on an unsupported configuration.
 
@@ -326,7 +326,7 @@ Use it to check core components and receive a diagnostic result before launching
 The repository includes a Windows build script:
 
 ~~~bat
-build_exe.bat
+tools/build_exe.cmd
 ~~~
 
 The script runs the self-test and uses PyInstaller. The packaged application is expected at:

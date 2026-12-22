@@ -2393,6 +2393,7 @@ class ChatPanel(tk.Frame):
         # Стан стріму теж належить стрічці — інакше новий чат починався б
         # із залишками попередньої відповіді.
         self._stream_parts.clear()
+        self._desktop_preview = ""
         self._stream_reasoning.clear()
         self._stream_dirty = False
         self._stream_widget = None
@@ -4262,6 +4263,7 @@ class ChatPanel(tk.Frame):
             return
         self._stream_dirty = False
         text = response_engine.stream_preview("".join(self._stream_parts))
+        self._desktop_preview = text[-8192:]
         thought = response_engine.stream_preview("".join(self._stream_reasoning))
         if thought:
             log = self._work_log()
@@ -4332,6 +4334,7 @@ class ChatPanel(tk.Frame):
         """Discard provisional stream; only the final event may supply an answer."""
         text = response_engine.clean_for_chat(final_text) if final_text is not None else ""
         self._stream_parts.clear()
+        self._desktop_preview = ""
         self._stream_reasoning.clear()
         self._stream_dirty = False
         card = self._stream_card

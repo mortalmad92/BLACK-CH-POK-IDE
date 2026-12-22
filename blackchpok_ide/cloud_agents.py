@@ -13,6 +13,7 @@ OpenRouter — усі як OpenAI-сумісні endpoint'и. Один шар, �
 
 from __future__ import annotations
 
+import hashlib
 import json
 import urllib.error
 import urllib.request
@@ -38,6 +39,23 @@ class CloudProvider:
     @property
     def is_local(self) -> bool:
         return False
+
+
+# Reviewed against https://aistudio.google.com/docs/pricing on 2026-12-18.
+# Exact text-generation IDs only: catalog presence is not proof of free billing.
+GEMINI_FREE_TEXT_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")
+
+
+def gemini_free_key_fingerprint(key):
+    """Bind local user attestation to the current key; never log the fingerprint."""
+    key = (key or "").strip()
+    return hashlib.sha256(("gemini-free-migration:" + key).encode("utf-8")).hexdigest() if key else ""
+
+
+def gemini_free_confirmed(settings):
+    expected = gemini_free_key_fingerprint(getattr(settings, "api_key", ""))
+    return bool(getattr(settings, "provider", "") == "gemini" and expected
+                and getattr(settings, "gemini_free_key", "") == expected)
 
 
 #: Пресети. Порядок — як показуємо в налаштуваннях.
@@ -83,10 +101,11 @@ PROVIDERS: tuple[CloudProvider, ...] = (
         base_url="https://generativelanguage.googleapis.com/v1beta/openai",
         key_url="https://aistudio.google.com/app/apikey",
         docs_url="https://ai.google.dev/gemini-api/docs",
-        models=("gemini-flash-lite-latest", "gemini-2.0-flash", "gemini-2.5-pro"),
+        models=GEMINI_FREE_TEXT_MODELS,
         context=1_000_000,
-        note="Типово — OpenAI-сумісний шлях /openai. Якщо вказати адресу "
-             "без /openai, IDE сама перейде на нативний :generateContent.",
+        note="Для Rust-міграції — лише дозволені текстові Free Tier моделі; "
+             "перевірте, що проєкт AI Studio не має активного Billing. "
+             "Ручний хмарний чат має окремі налаштування.",
     ),
     CloudProvider(
         key="mistral",

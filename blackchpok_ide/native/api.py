@@ -91,6 +91,7 @@ class NativeRuntime:
         self._pending = 0
         self._cancel_epoch = 0
         self._closing = False
+        self._external_reserved = False
         self._lock = threading.RLock()
         self._hardware: HardwareProfile | None = None
         self._hardware_at = 0.0
@@ -183,13 +184,38 @@ class NativeRuntime:
     def loaded(self) -> bool:
         return self.engine.loaded
 
+    def reserve_external_model(self) -> None:
+        """Release IDE model and fence admission while a supervised worker owns GPU."""
+        if not self.engine._lock.acquire(blocking=False):
+            raise RuntimeBusy("Native engine is busy")
+        try:
+            with self._lock:
+                if self._closing or self._pending or self._external_reserved:
+                    raise RuntimeBusy("Native runtime unavailable for migration")
+                self._external_reserved = True
+            try:
+                self.engine.unload()
+                if self.engine.loaded:
+                    raise RuntimeBusy("Native model still loaded")
+                self._embedder = None
+            except BaseException:
+                with self._lock:
+                    self._external_reserved = False
+                raise
+        finally:
+            self.engine._lock.release()
+
+    def release_external_model(self) -> None:
+        with self._lock:
+            self._external_reserved = False
+
     @contextmanager
     def _lifecycle_guard(self):
         if not self.engine._lock.acquire(blocking=False):
             raise RuntimeBusy("Native engine is busy")
         try:
-            if self._closing:
-                raise RuntimeBusy("Native runtime is shutting down")
+            if self._closing or getattr(self, "_external_reserved", False):
+                raise RuntimeBusy("Native runtime unavailable (shutdown or migration)")
             yield
         finally:
             self.engine._lock.release()
@@ -782,8 +808,8 @@ class NativeRuntime:
 
     def _enter(self, operation: str) -> int:
         with self._lock:
-            if self._closing:
-                raise RuntimeBusy("Native runtime is shutting down")
+            if self._closing or getattr(self, "_external_reserved", False):
+                raise RuntimeBusy("Native runtime unavailable (shutdown or migration)")
             if self._pending >= MAX_PENDING:
                 raise RuntimeBusy(
                     f"Черга запитів переповнена ({MAX_PENDING}). "

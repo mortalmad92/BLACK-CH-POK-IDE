@@ -1,0 +1,106 @@
+name: Rust PyO3 bridge candidate
+
+on:
+  pull_request:
+    branches: [STABLE]
+    paths:
+      - rust/python_bridge/**
+      - rust/*.rs
+      - Cargo.toml
+      - blackchpok_ide/point_edit.py
+      - rag_engine.py
+      - blackchpok_ide/bench.py
+      - blackchpok_ide/cli_logger.py
+      - tests/test_runtime_logging.py
+      - main.py
+      - tools/run_rust_migration.cmd
+      - tests/test_point_edit.py
+      - .github/workflows/rust-python-bridge.yml
+  push:
+    branches: [STABLE, main]
+    paths:
+      - rust/python_bridge/**
+      - rust/*.rs
+      - Cargo.toml
+      - blackchpok_ide/point_edit.py
+      - rag_engine.py
+      - blackchpok_ide/bench.py
+      - blackchpok_ide/cli_logger.py
+      - tests/test_runtime_logging.py
+      - main.py
+      - tools/run_rust_migration.cmd
+      - tests/test_point_edit.py
+      - .github/workflows/rust-python-bridge.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+      BLACKCHPOK_NO_SAVE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.85.1 --profile minimal
+      - name: Prepare isolated CI build tooling
+        run: |
+          python -m pip install --only-binary=:all: --no-deps maturin==1.16.0
+      - name: Fetch exact locked candidate dependencies
+        run: cargo +1.85.1 fetch --locked --manifest-path rust/python_bridge/Cargo.toml
+      - name: Record locked dependency metadata for review
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: cargo +1.85.1 metadata --locked --offline --format-version 1 --manifest-path rust/python_bridge/Cargo.toml > bridge-dependencies.json
+      - name: Build candidate wheel offline
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: 1.85.1
+          CARGO_NET_OFFLINE: "true"
+        run: python -m maturin build --manifest-path rust/python_bridge/Cargo.toml --release --locked --offline --interpreter python --out bridge-wheels
+      - name: Verify actual wheel and Python differential behavior
+        shell: bash
+        run: |
+          python -c "import pathlib, subprocess, sys; wheels=list(pathlib.Path('bridge-wheels').glob('*.whl')); assert len(wheels)==1; subprocess.check_call([sys.executable,'-m','pip','install','--no-index','--no-deps',str(wheels[0])])"
+          python -c "import importlib.metadata as md, importlib.machinery as mach, pathlib, hashlib, os, runpy; dist=md.distribution('blackchpok-native'); names={'_blackchpok_native'+suffix for suffix in mach.EXTENSION_SUFFIXES}; files=[f for f in dist.files if f.name in names]; assert len(files)==1, files; path=pathlib.Path(dist.locate_file(files[0])).resolve(strict=True); os.environ['BLACKCHPOK_PYO3_POINT_EDIT']=str(path); os.environ['BLACKCHPOK_PYO3_SHA256']=hashlib.sha256(path.read_bytes()).hexdigest(); runpy.run_path('tests/test_point_edit.py')['run_pyo3_adapter_checks'](benchmark_path='bridge-benchmark.json')"
+      - name: Record verified candidate wheel hash
+        shell: bash
+        run: |
+          python -c "import pathlib, hashlib, json; w=list(pathlib.Path('bridge-wheels').glob('*.whl')); assert len(w)==1; pathlib.Path('bridge-wheel-sha256.json').write_text(json.dumps({'filename':w[0].name,'sha256':hashlib.sha256(w[0].read_bytes()).hexdigest()},indent=2),encoding='utf8')"
+      - name: Preserve verified candidate and benchmark
+        uses: actions/upload-artifact@v4
+        with:
+          name: bridge-candidate-${{ matrix.os }}
+          path: |
+            bridge-wheels/*.whl
+            bridge-wheel-sha256.json
+            bridge-benchmark.json
+          if-no-files-found: error
+      - name: Install declared GUI dependency for telemetry tests
+        run: |
+          python -m pip install --only-binary=:all: --no-deps "pillow>=10.0.0"
+      - name: Verify runtime telemetry labels
+        run: python -m unittest discover -s tests -p test_runtime_logging.py
+      - name: Preserve candidate lock for independent review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bridge-lock-${{ matrix.os }}
+          path: |
+            rust/python_bridge/Cargo.lock
+            bridge-dependencies.json
+          if-no-files-found: warn

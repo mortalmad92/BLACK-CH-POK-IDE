@@ -155,10 +155,15 @@ def read_png(path: Path | str) -> tuple[int, int, bytearray]:
                          f"color={color_type}")
     channels = 3 if color_type == 2 else 4
     raw = zlib.decompress(bytes(idat))
+    from .point_edit import native_png_frame
+    frame = native_png_frame(raw, width, height, channels)
+    if frame is not None:
+        return width, height, frame
     stride = width * channels
     out = bytearray(width * height * 3)
     previous = bytearray(stride)
     offset = 0
+    from .point_edit import native_png_row
     for row in range(height):
         if offset >= len(raw):
             break
@@ -166,7 +171,11 @@ def read_png(path: Path | str) -> tuple[int, int, bytearray]:
         offset += 1
         line = bytearray(raw[offset:offset + stride])
         offset += stride
-        if filter_type == 1:            # Sub
+        # Batch one whole scanline across the already selected native ABI.
+        native_line = native_png_row(line, previous, channels, filter_type)
+        if native_line is not None:
+            line = native_line
+        elif filter_type == 1:          # Sub
             for i in range(channels, stride):
                 line[i] = (line[i] + line[i - channels]) & 0xFF
         elif filter_type == 2:          # Up
@@ -199,11 +208,14 @@ def write_png(path: Path | str, width: int, height: int, rgb: bytes) -> Path:
     """Записати RGB-буфер у PNG (власний кодер, без Pillow)."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    stride = width * 3
-    raw = bytearray()
-    for row in range(height):
-        raw.append(0)                   # фільтр «none» — швидко й без втрат
-        raw.extend(rgb[row * stride:(row + 1) * stride])
+    from .point_edit import native_png_pack
+    raw = native_png_pack(rgb, width, height)
+    if raw is None:
+        stride = width * 3
+        raw = bytearray()
+        for row in range(height):
+            raw.append(0)               # фільтр «none» — швидко й без втрат
+            raw.extend(rgb[row * stride:(row + 1) * stride])
 
     def chunk(tag: bytes, body: bytes) -> bytes:
         return (struct.pack(">I", len(body)) + tag + body
@@ -225,6 +237,10 @@ def crop_rgb(rgb: bytes, width: int, height: int,
     w, h = max(0, x1 - x0), max(0, y1 - y0)
     if w <= 0 or h <= 0:
         return 0, 0, b""
+    from .point_edit import native_rgb_transform
+    native = native_rgb_transform(7, rgb, width, height, (x0, y0, x1, y1), w, h)
+    if native is not None:
+        return w, h, native
     stride = width * 3
     out = bytearray(w * h * 3)
     for row in range(h):
@@ -245,6 +261,10 @@ def resize_rgb(rgb: bytes, width: int, height: int,
     target_h = max(1, int(target_h))
     if target_w >= width and target_h >= height:
         return width, height, rgb
+    from .point_edit import native_rgb_transform
+    native = native_rgb_transform(8, rgb, width, height, (target_w, target_h), target_w, target_h)
+    if native is not None:
+        return target_w, target_h, native
     out = bytearray(target_w * target_h * 3)
     x_ratio = width / target_w
     y_ratio = height / target_h

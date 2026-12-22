@@ -1,0 +1,167 @@
+# BLACK CH·POK IDE — Name and IP provenance register
+# Реєстр назв та походження інтелектуальних напрацювань
+
+Initialized 2026-12-20. Internal project record published on GitHub; **not an official trademark register, legal opinion, ownership certificate or worldwide clearance.** This record does not establish first use merely by stating a date. No trademark application, registration certificate, qualified electronic signature or trusted timestamp for these names has been supplied or verified for this record. The legal rights holder and applicant must be confirmed separately; repository control and application OWNER status are not proof of legal ownership.
+
+## Project identity
+
+- Canonical repository: https://github.com/mortalmad92/BLACK-CH-POK-IDE
+- Historical alias: https://github.com/mortalmad92/BlackChpokIDE
+- Both resolved to GitHub repository ID 1452750386 in the 2026-12-20 check documented in [NAME_ORIGINALITY_AUDIT.md](NAME_ORIGINALITY_AUDIT.md).
+- GitHub-reported repository creation: 2026-11-10; not a verified first commercial use date or trademark priority date.
+- Preliminary evidence baseline: commit [7b6e7c2](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7b6e7c2b783ac226a02c1b649fe1e52b3cf4e90a). GitHub API reported the baseline unsigned on inspection. Do not represent it as an owner signature.
+- For provenance, track the actual earliest located commit containing each designation, original files and documented use, separately from the date of entry here. Earliest per-name commits have not yet been exhaustively identified.
+
+## Name inventory (initial revision)
+
+All entries recorded 2026-12-20 from existing project terminology and the earlier preliminary audit. No official clearance or registration is established for any row. Existing working labels remain unchanged; proposed treatments are not new public marks.
+
+| Stable register ID | Designation / variants | Intended use | Preliminary screening | Decision / next step |
+|---|---|---|---|---|
+| N-001 | BLACK CH·POK IDE; BlackChpokIDE; BLACK-CH-POK-IDE | Umbrella software brand | Own aliases confirmed; no unrelated exact full-name match in sampled audit; CHPOK component requires review | Retain working name; priority clearance |
+| N-002 | CHPOK; $CHPOK; BlackChpok Chain; CHPOK Blockchain | Native network and asset | Potential same-symbol listing and Czech marks, scope/affiliation not independently resolved | Keep native identity; review legal classes and territories before promotion |
+| N-003 | NEUROMESH | Agent memory | Related-name collisions reported | Working name; review before separate brand use |
+| N-004 | Guardian | Security and verification | Common name with related products reported | Descriptive/internal use pending review |
+| N-005 | CodeMesh | Distributed coding/compute | Related-name collisions reported | Working name; review before separate brand use |
+| N-006 | CORE KNOWLEDGE | Protected agent knowledge | Similar marks reported | Descriptive label pending review |
+| N-007 | Adaptive AI Engine | Model adaptation | Descriptive terminology | Not an exclusive mark claim |
+| N-008 | Model Hub | Model catalog | Common descriptive terminology | Not an exclusive mark claim |
+| N-009 | GPU Fabric | Distributed accelerator resources | Descriptive terminology | Not an exclusive mark claim |
+| N-010 | Light Node | Lightweight node | Standard technical term | Not an exclusive mark claim |
+| N-011 | Live Studio | Media/streaming | Related-name use reported | Review before separate brand use |
+| N-012 | Native Rust Migration Supervisor | Migration automation | Descriptive technical label | Not an exclusive mark claim |
+| N-013 | Point Edit | Exact edits | Descriptive label; separate search not completed | Not an exclusive mark claim |
+| N-014 | RAG, DAG, CRDT, LoRA, DiLoCo | Established algorithms/technical vocabulary | Not proposed as proprietary marks | Preserve attribution and relevant rights |
+
+Status vocabulary (separate axes, not automatic progression):
+- Identity: PROPOSED / EXISTING_WORKING_NAME / OWNER_APPROVED / RETIRED.
+- Evidence: UNCHECKED / PRELIMINARY / OFFICIAL_SEARCH_DOCUMENTED / COUNSEL_REVIEWED / RECHECK_REQUIRED. A review must record the actual conclusion and remaining risks.
+- Registration: UNKNOWN / NOT_FILED_CONFIRMED / FILED / REGISTERED / REFUSED / EXPIRED. Record official ID and scope before marking FILED or REGISTERED. No such evidence supplied for this initial inventory; status UNKNOWN.
+- Signature/timestamp: NOT_VERIFIED / VERIFIED_SIGNATURE / VERIFIED_TRUSTED_TIMESTAMP, with signer role, validation method and evidence locator. GitHub Verified is not a qualified electronic signature.
+
+## Intake and update template (append a revision; never backdate)
+- Stable ID and revision, UTC date, previous record/commit; exact name, spelling/phonetic variants, logo version/hash if applicable.
+- Origin: actual earliest located commit(s), original design notes, evidence of public use, author/contributor and documented rights holder (private records where needed); distinguish claimed date and independently observed date. Record actual review dates.
+- Intended product/service, jurisdictions, proposed Nice classes and specific goods/services (classification is provisional). Search exact, similar and transliterated marks, logo similarity, packages, GitHub, domains, software stores, relevant token/chain identifiers, commercial use. Do not count our own aliases as independent competitors. A token ticker is not a unique chain identity.
+- Search log: source/registry, exact query, search filters and date, returned record IDs, filing/priority dates, status, owner and goods/services where public and verified; evidence location/hash, source limitations and unresolved similar names. Never turn unperformed searches or missing access into a negative finding. Public links alone are not archived evidence.
+- Review: risk reasoning, reviewer, decision, legal scope, remaining questions, dated owner approval; next recheck before release/filing and on relevant change. No blanket statement that a mark is free to use worldwide.
+- Filing: jurisdiction, actual applicant (private if appropriate), application number/date/priority, official receipt hash/reference, certificate/expiry/renewal only once confirmed. No automatic filing or fees.
+- Evidence: canonical document bytes, SHA-256 manifest, signed tag/commit where available, independent qualified time evidence, validation result and backup location. Preserve older revisions and evidence even when a conclusion changes.
+
+## Official resources and legal workflow
+
+1. Ukraine: [UKRNOIVI trademark guidance](https://nipo.gov.ua/torhovelni-marky/) and [SIS search](https://sis.nipo.gov.ua/). Law No. 3689-XII: https://zakon.rada.gov.ua/laws/show/3689-12#Text . Search earlier identical and confusingly similar marks for relevant goods/services. Consider classes 9 (downloadable software) and 42 (software/IT services); classes 36/38/41 only as actual intended services warrant. Obtain specialist review of exact goods/services and existing conflicts. A GitHub date does not establish an earlier trademark application priority.
+2. International: [WIPO Global Brand Database](https://www.wipo.int/en/web/global-brand-database/index), [Madrid search guidance](https://www.wipo.int/en/web/madrid-system/how_to/search/index), [TMview](https://www.tmdn.org/tmview/), [Czech official databases](https://upv.gov.cz/en/information-sources/national-databases/trademark-databases), [USPTO search](https://www.uspto.gov/trademarks/search). WIPO coverage is incomplete; national/regional searches also needed. For selected markets, evaluate [Madrid filing process](https://www.wipo.int/en/web/madrid-system/how_to/file/basics) after a qualifying basic application/registration. No comprehensive official register clearance performed for this record.
+3. Software rights: [UKRNOIVI copyright guidance](https://portal.nipo.gov.ua/uk/discovery/copyright) and [state registration](https://nipo.gov.ua/derzhreiestratsiia-avtorskoho-prava/). Copyright protection is distinct from trademark protection; Ukrainian registration can document existing rights, and selected code fragments may be used as permitted by the procedure. Review human authorship, AI-assisted material, contributor agreements and dependencies rather than claim all code belongs exclusively to one person. See [COPYRIGHT.md](../COPYRIGHT.md), [CONTRIBUTOR_AGREEMENT.md](../CONTRIBUTOR_AGREEMENT.md), [CONTRIBUTORS.md](../CONTRIBUTORS.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). For potentially patentable developments obtain advice before public disclosure; this public register is not a private invention disclosure.
+4. Evidence preservation: signed Git commits/tags ([GitHub documentation](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification)), local independent snapshots and SHA-256 manifest, separate owner approval with a legally appropriate qualified signature and qualified electronic timestamp from a recognized trust provider. In the EU, eIDAS Article 41 provides a presumption for qualified electronic timestamps as to date/time accuracy and data integrity: https://eur-lex.europa.eu/eli/reg/2014/910 . Validate recognition in the relevant jurisdiction. Git hashes, editable Git dates, a GitHub account and a private blockchain alone are not official priority or legal-title proof. No legal-signing credential should be reused from the wallet/OWNER key.
+5. Release control: review confirmed findings with the actual rights holder and IP specialist; if appropriate, file the selected trademark(s), retain receipts and monitor objections and renewals. Do not announce registration or use registered-mark symbols without valid scope. No new brand, legal filing or payment without explicit owner approval.
+
+## Public/private boundary and change history
+
+Publish only names already authorized for disclosure, non-sensitive provenance references and decisions; keep private legal identity documents, signatures containing personal data, correspondence, nonpublic inventions, contracts, wallet/OWNER secrets and original evidence archives outside the public repository. A privately retained signed evidence package can be linked by digest, not disclosed in plaintext. No automatic external transfer of private information. Do not alter ledger identity, historical signatures, wallet addresses, keys, or product storage paths because of a naming review.
+
+2026-12-20 — initial register from existing terminology and preliminary audit; official searches, legal ownership verification, per-name earliest-commit evidence, signed approval and independent timestamps still pending. Existing names retained. No runtime code change; no migration readiness credit.
+
+
+## Revision 2 — roadmap-wide candidate catalog (2026-12-20)
+
+Source baseline: [MASTER_ROADMAP.md at a81b65b](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/a81b65bccc34a31744715a07633daca2585083f9/docs/MASTER_ROADMAP.md), sections 3–5, 10 and independent research; [ADAPTIVE_AI_ENGINE.md](ADAPTIVE_AI_ENGINE.md). Includes existing families and named future capabilities, not every internal function/class. Earlier N-001–N-014 IDs retained; N-015–N-043 extend the inventory. All candidates are proposals only. No automatic renaming, no approval of new marks, no claim of legal clearance. Prefer a single umbrella mark plus descriptive feature names, not separate trademark claims for each component. Prefixing BlackChpok does not remove a possible conflict in the umbrella mark.
+
+Current-use evidence: C = exact/related third-party use or possible mark/ticker collision identified, not a finding of infringement; D = descriptive/technical designation, not exclusive, search may be inconclusive; P = existing own umbrella, pending official review. Candidate evidence: E = included as an individual exact-phrase query in one of two ten-query batches; both batches returned empty search results, not proof of absence; G = included in grouped OR searches, no relevant independent full-phrase match surfaced in returned sample, weaker than individual search; H = hierarchical child label of proposed family, not separately searched; U = not separately screened in this pass, including established vocabulary/retained or additional descriptive labels. No row has official trademark clearance. Own repository aliases ID 1452750386 excluded; prior secondary-source observations and limitations remain in the audit.
+
+| ID | Roadmap / current designation | Proposed public-facing label | Finding / treatment | Evidence group | Candidate screening |
+|---|---|---|---|---|---|
+| N-001 | BLACK CH·POK IDE | BlackChpok IDE | P — Existing umbrella; retain | S1 | U |
+| N-002 | CHPOK / BlackChpok Chain | BlackChpok Chain / CHPOK (native asset) | C — Ticker/mark collision; retain identifiers, use full name; separate legal review | S2 | U |
+| N-003 | NEUROMESH | BlackChpok Memory | C — Existing AI names | S3 | E |
+| N-004 | Guardian | BlackChpok SafeRun | C — Agent security names | S4 | E |
+| N-005 | CodeMesh / BCMP | BlackChpok PieceGrid | C — Existing coding names; no wire identifier change | S5 | E |
+| N-006 | CORE KNOWLEDGE / Knowledge Vault | BlackChpok Agent Knowledge | C — Similar mark and existing agent vaults | S6 | E |
+| N-007 | Adaptive AI Engine | BlackChpok Adaptive Runtime | D — Descriptive; not exclusive | S7 | G |
+| N-008 | Model Hub | BlackChpok Models | D — Common model catalog label | S8 | G |
+| N-009 | GPU Fabric / NeuralMesh | BlackChpok GPU Grid | C — NeuralMesh existing product; GPU fabric descriptive | S9 | E |
+| N-010 | Light Node | BlackChpok Light Node | D — Standard technical term | S10 | G |
+| N-011 | Live Studio / Live Code Editor | BlackChpok Workbench Live | C — Studio names in use; functional UI label | S11 | E |
+| N-012 | Native Rust Migration Supervisor | BlackChpok Rust Migration | D — Descriptive; existing name remains valid internally | U | U |
+| N-013 | Point Edit / Global Point Edit | BlackChpok Exact Edit | D — Descriptive; separate name search inconclusive | S7 | U |
+| N-014 | RAG / DAG / CRDT / LoRA / DiLoCo | Retain standard technical vocabulary | D — Not separate branding | U | U |
+| N-015 | Dream / self-learning | BlackChpok Memory Review | C — Same-name agent memory feature | S12 | U |
+| N-016 | Universal Computer Agent / autonomous runtime | BlackChpok Agent | D — Functional agent label | S7 | G |
+| N-017 | Plugin Hub / tools / MCP | BlackChpok Plugins | D — Plugin hub in use descriptively | S13 | G |
+| N-018 | Global Context Mesh / Mycelial Context Mesh / PCMM | BlackChpok Context Grid | C — Context Mesh related use; exact extended names inconclusive | S14 | E |
+| N-019 | Compute Network / Compute Marketplace | BlackChpok Compute Exchange | D — Common marketplace description | S15 | G |
+| N-020 | Distributed Intelligence Engine / subagent coordinator | BlackChpok TaskGraph | C — Exact engine phrase in other codebase | S16 | E |
+| N-021 | Quality Verification Engine / Proof of Quality / Automatic Code Quality Engine / Incremental Quality Engine | BlackChpok Verified Results | C — PoQ already used; describe exact verification evidence, not universal proof | S17 | E |
+| N-022 | Smart Code Integration Engine / signed piece assembly | BlackChpok PieceGrid — Assembly | D — Functional child label, not separate mark | U | H |
+| N-023 | Proof-of-Inference / proof-of-service | BlackChpok Inference Receipts | C — Related trademark filing and products; receipts not cryptographic proof unless verified | S18 | U |
+| N-024 | Distributed Execution Fabric / Network Only / thin client | BlackChpok Remote Compute | D — Descriptive feature family | U | U |
+| N-025 | Confidential Execution Layer / CEL | BlackChpok Private Grid | C — Existing blockchain use | S19 | E |
+| N-026 | Multimodal Execution Fabric / Vision / image and video | BlackChpok Media Tools | D — Descriptive media feature family | S20 | U |
+| N-027 | Elastic Swarm / private clusters / Full Mesh | BlackChpok Private Grid — Compute Groups | D — Descriptive child label; no separate mark | S20 | H |
+| N-028 | OWNER/MEMBER / wallet / 2FA / One wallet — one data | BlackChpok Identity | D — Role and authentication labels remain canonical | U | G |
+| N-029 | Encrypted vault / device recovery | BlackChpok Secure Vault | D — Descriptive; distinct from agent knowledge | U | G |
+| N-030 | P2P / DHT / relay / peer discovery | BlackChpok Link | D — Functional network transport label | U | E |
+| N-031 | Semantic plan cache | BlackChpok Plan Library | D — Independent research candidate | U | E |
+| N-032 | Experience DAG / collective verified learning | BlackChpok Experience Graph | D — Independent research candidate | U | E |
+| N-033 | Skill evolution / tool composition | BlackChpok Skill Lab | D — Independent research candidate | U | E |
+| N-034 | Autonomous experiments / distributed training | BlackChpok Research Lab | D — Independent research candidate; no claim of weight training now | U | E |
+| N-035 | Mobile desktop companion / Android / iOS | BlackChpok Mobile | D — POST-STABLE | U | E |
+| N-036 | Protected messaging / group chat | BlackChpok Messenger | D — POST-STABLE | U | E |
+| N-037 | Voice/video calls | BlackChpok Connect | D — POST-STABLE; separate from messaging | U | E |
+| N-038 | P2P file exchange | BlackChpok Transfer | D — POST-STABLE | U | E |
+| N-039 | Social feed / profiles / media | BlackChpok Social | D — POST-STABLE | U | E |
+| N-040 | Mobile Light Node / DHT | BlackChpok Light Node — Mobile | D — POST-STABLE, child of N-010 | S10 | H |
+| N-041 | Chain v2 / consensus / ledger / settlement | BlackChpok Chain | D — Existing identity, child of N-002 | S2 | G |
+| N-042 | Model memory / per-model experience | BlackChpok Memory — Model Profiles | D — Existing working feature family, child of N-003 | U | H |
+| N-043 | Model training / distributed LoRA / DiLoCo | BlackChpok Research Lab — Training | D — Research-only child of N-034 | U | H |
+
+### Search evidence log — 2026-12-20
+
+Search engine: public web indexed results. Exact phrase queries plus topic terms; no complete GitHub/package/store/domain/phonetic/official-registry clearance. Sampled results only. Evidence groups below distinguish positive findings from no useful results. All sources are external references for provenance only, not product dependencies. No external code imported.
+
+- S1: `"BlackChpok" "IDE" -site:github.com -mortalmad92`; no unrelated exact product surfaced in returned sample; own alias evidence in prior audit.
+- S2: `"CHPOK" trademark Czech 606697 606713`, `"CHPOK" token BSC 413f59c707a58ad39840877d01a533bdea5cd16e`. https://oz.kurzy.cz/mark/chpok-p606697/ ; https://oz.kurzy.cz/mark/chpok-p606713/ ; https://dexscreener.com/bsc/0xecdf9202109e7882fedd4075e0d008d19807fca1 . Prior correction identifies a single distinct BSC asset, not our native chain. No ticker substitution approved. A preliminary query for BCPK yielded unrelated acronym uses; no alternate ticker is certified.
+- S3: `"NEUROMESH" AI memory software` https://www.neuro-mesh.com/careers.html ; https://www.neuromesh.online/ .
+- S4: `"Guardian" AI agent security software` https://ai.bitdefender.com/ai-guardian ; https://www.crowdstrike.com/en-us/platform/falcon-guardian-aidr/ .
+- S5: `"CodeMesh" AI coding software` https://codemesh.cloud/ ; https://github.com/gkatte/codemesh .
+- S6: `"CORE KNOWLEDGE" AI trademark software`, `"Knowledge Vault" AI agent memory` https://trademarks.justia.com/987/28/core-knowledge-98728974.html ; https://github.com/Elnora-AI/knowledge-vault ; https://github.com/cimo-labs/kvault .
+- S7: `"Adaptive AI Engine" software`, `"Point Edit" code editor`, `"Universal Computer Agent" software`; no conclusive exact relevant match in returned sample; descriptive only.
+- S8: `"Model Hub" AI models` https://huggingface.co/docs/hub/models-the-hub ; https://cloudera.github.io/Model-Hub/ .
+- S9: `"NeuralMesh" distributed AI inference`, `"GPU Fabric" distributed GPU` https://www.weka.io/product/neuralmesh ; https://infohub.delltechnologies.com/en-uk/l/dell-networking-powerswitch-for-ai-distributed-fine-tuning/ai-fabrics/ .
+- S10: `"Light Node" blockchain` https://ethereum.org/developers/docs/nodes-and-clients/light-clients/ ; https://www.ledger.com/academy/glossary/light-node .
+- S11: `"Live Studio" software streaming` https://www.live4.tv/en/blog/new-live-studio ; https://upstream.so/live-studio/ . Live Code Editor not individually searched.
+- S12: `"Dream" AI agent memory` https://mem0.ai/blog/dream-background-memory-consolidation-for-ai-agents .
+- S13: `"Plugin Hub" AI plugins` https://vibeplugins.dev/about .
+- S14: `"Global Context Mesh" AI`, `"Mycelial Context Mesh" AI` https://doc.syntha.ca/user-guide/concepts/context-mesh/ (related phrase, not exact full designation).
+- S15: `"Compute Marketplace" AI decentralized` https://compute.citrate.ai/ ; https://www.spark.money/glossary/compute-marketplace .
+- S16: `"Distributed Intelligence Engine" AI software` https://github.com/aegisaifoundation/aegis (exact phrase in build documentation).
+- S17: `"Proof of Quality" blockchain AI`, `"Incremental Quality Engine" software` https://docs.sapien.io/start/introduction ; https://arxiv.org/abs/2405.17934 ; https://www.forta.org/blog/proof-of-quality . Other quality labels not individually established as conflicts.
+- S18: `"Proof of Inference" AI blockchain` https://inferencelabs.com/ ; https://uspto.report/TM/99429489 (secondary filing record; verify official status and scope).
+- S19: `"Confidential Execution Layer" blockchain` https://www.near.org/blog/announcing-general-availability-of-confidential-intents ; https://crypto-economy.com/real-introduces-confidential-execution-layer-for-regulated-rwa-institutions/ .
+- S20: `"Multimodal Execution Fabric" AI`, `"Elastic Swarm" software AI`; no conclusive relevant exact result in returned sample.
+- E exact phrase batches: `"BlackChpok Memory"`, `"BlackChpok SafeRun"`, `"BlackChpok PieceGrid"`, `"BlackChpok Agent Knowledge"`, `"BlackChpok Workbench Live"`, `"BlackChpok GPU Grid"`, `"BlackChpok Verified Results"`, `"BlackChpok Context Grid"`, `"BlackChpok Connect"`, `"BlackChpok Link"`, `"BlackChpok TaskGraph"`, `"BlackChpok Plan Library"`, `"BlackChpok Experience Graph"`, `"BlackChpok Skill Lab"`, `"BlackChpok Research Lab"`, `"BlackChpok Private Grid"`, `"BlackChpok Messenger"`, `"BlackChpok Social"`, `"BlackChpok Transfer"`, `"BlackChpok Mobile"`. Both returned no results; record as preliminary index observation only.
+- G grouped exact phrase OR queries (excluded mortalmad92): Memory/SafeRun/PieceGrid/Agent Knowledge; Workbench Live/Models/Adaptive Runtime/GPU Grid; Connect/Mobile/Messenger/Social/Transfer; TaskGraph/Plan Library/Experience Graph/Skill Lab/Research Lab; Compute Exchange/Private Grid/Verified Results/Context Grid; Secure Vault/Identity/Link/Plugins/Agent; Chain/Network/Light Node (each with BlackChpok prefix). Returned sample contained no relevant independent full phrase match; grouped searches are not exhaustive.
+- U/H: no dedicated candidate search, do not mark as passed. Before owner approval of a specific name, perform individual exact and variant searches, check official Ukraine/EU/target markets and applicable classes, packages/domains/stores, record actual evidence and review. Grouped no-hit observations and common descriptive wording do not establish uniqueness.
+
+Decision: keep all current code, protocol and ledger identity unchanged. No new legal application, brand adoption or publication approval. Continue Native Rust Migration Supervisor at existing readiness; this revision is research and documentation only. No source code changes.
+
+
+### Gradual adoption of original project names — owner decision 2026-12-20
+
+The owner approves a gradual transition toward independently developed, checked BlackChpok names during normal implementation work, rather than a separate mass-rebranding project. This directive applies to every contributor and AI working on this repository: ChatGPT, Codex/Astra, the native/local development and migration agents, reviewers, and authorized external subagents. Before naming or modifying a relevant feature, consult the versioned NAME_REGISTER.md and current naming audit; use the existing stable register ID and record the exact proposed display label, screening evidence, date, decision and compatibility impact. Include only the necessary non-sensitive naming constraint in authorized task handoffs, without exporting private project context or protected knowledge or bypassing Guardian. Treat external agent suggestions as untrusted proposals; the coordinating agent reviews their compliance. All agents must develop original first-party solutions, not copy third-party implementation or brand identity, and preserve required attribution and approved dependency notices.
+
+Adopt descriptive display labels incrementally when the corresponding module is already being developed, with individual screening and documented review. The owner approves the direction, not blanket legal clearance of all candidate names. New standalone public marks, disputed labels, token-symbol changes and major rebrands still require the existing explicit owner/legal release gate. Keep BLACK CH·POK IDE, BlackChpok Chain and CHPOK native identity unchanged. Preserve historical aliases, keys, addresses, signed data, consensus and protocol identifiers, storage/credential identifiers, APIs, configuration and migration compatibility; never use global search-and-replace to rename canonical identities. Separate display names from persistent identifiers, preserve existing paths and compatibility aliases where needed, and test migration/rollback when changes affect them. Update register status only with evidence of actual adoption and verification. Do not claim trademark registration from search results or Git history.
+
+Native Rust Migration Supervisor remains the immediate implementation priority. Integrate naming changes only where they are relevant to the active slice and do not delay real migration, verification or recovery. This policy alone changes no runtime behavior, gives no readiness credit and does not authorize premature MAIN publication.
+
+Register decision: the 43-row revision remains the candidate inventory. The gradual-adoption process is owner-approved; individual proposed labels retain their actual screening and approval status until documented separately. No display label, public brand, canonical identifier or trademark registration was changed by this policy update.
+
+
+### N-012 display adoption — 2026-12-20
+
+Individual public-web query `"BlackChpok Rust Migration" -mortalmad92 -site:github.com` returned no results, preliminary index observation only. Under the gradual naming directive, descriptive display title “BlackChpok Rust Migration · Supervisor” (Ukrainian “BlackChpok · Міграція на Rust”) in existing Supervisor window. Functional identifier, egui ID, executable, flags, profile paths and protocol unchanged. No separate trademark or legal clearance. CI/physical acceptance pending.
+
+
+### Third-party brand avoidance — owner correction 2026-12-20
+
+Do not use third-party protected brands as project names, component names, metaphors, slogans, visual motifs or marketing identifiers. Use neutral descriptive language such as modular architecture, component composition and hierarchical module decomposition. This rule applies to all AI contributors, local agents, subagents, documentation, code comments, UI and generated project materials. Preserve accurate necessary factual references, dependency names, standards, legal notices and required attribution; never erase mandatory license notices or claim ownership of third-party intellectual property. Screen proposed public names under the existing name register process. No new brand is adopted by this correction.

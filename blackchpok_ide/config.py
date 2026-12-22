@@ -538,6 +538,8 @@ def _write_residence_country(value: Any) -> str:
 
 @dataclass
 class UISettings:
+    native_panel_sizes: str = ""
+    native_theme: str = ""
     show_mature_catalog: bool = False
     residence_country: str = field(default="", repr=False)  # self-declared; not authorization
     font_family: str = ""
@@ -886,6 +888,7 @@ class CloudSettings:
     temperature: float = 0.3
     last_check: str = ""           # коли востаннє перевіряли ключ
     last_status: str = ""
+    gemini_free_key: str = ""  # Local attestation for this exact key; not a billing API check.
 
     @property
     def enabled(self) -> bool:
@@ -1236,6 +1239,7 @@ class Settings:
             temperature=max(0.0, min(2.0, _as_float(cloud_data.get("temperature"), 0.3))),
             last_check=str(cloud_data.get("last_check") or ""),
             last_status=secrets.redact(str(cloud_data.get("last_status") or "")),
+            gemini_free_key=str(cloud_data.get("gemini_free_key") or ""),
         )
         voice_data = data.get("voice") if isinstance(data.get("voice"), dict) else {}
         voice = VoiceSettings(

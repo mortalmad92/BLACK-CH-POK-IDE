@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import app_data_dir
+from . import point_edit
 
 LOG = logging.getLogger("blackchpok.layout")
 MAX_LAYOUT_BYTES = 1024 * 1024
@@ -180,6 +181,14 @@ def safe_geometry(raw: str, screen_w: int, screen_h: int,
 
 
 def clamp(value: int, low: int, high: int) -> int:
+    local_formulas = point_edit.local_formulas
+    if (local_formulas and type(value) is type(low) is type(high) is int
+            and -2**63 <= value < 2**63 and -2**63 <= low < 2**63 and -2**63 <= high < 2**63):
+        return local_formulas[0](value, low, high)
+    return _python_clamp(value, low, high)
+
+
+def _python_clamp(value: int, low: int, high: int) -> int:
     """Обмежити число розумними межами."""
     if high < low:
         high = low

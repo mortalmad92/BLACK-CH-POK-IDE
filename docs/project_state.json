@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T23:52:40Z",
-  "last_code_sha": "5a7dbbefb13eef0a225f7101b51a4608c0bd26a2",
+  "updated_at": "2026-12-21T09:26:06Z",
+  "last_code_sha": "5d4357c8d33dae3dc441e453bf7e081a57a57656",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
   "work_branch": "STABLE",
   "canonical_branch": "STABLE",
   "pull_request": {
-    "number": 51,
-    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51",
+    "number": 59,
+    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/59",
     "state": "open",
     "head": "STABLE",
     "base": "main"
@@ -4648,6 +4648,1633 @@
       "observed_at": "2026-12-17T23:52:40Z",
       "summary": "Startup banner reports Point Edit Python or validated adapter-selected Rust, with unknown on reporting failure. Added two regression methods for active, inactive and unknown states; CI not verified. No Rust activation or main publication.",
       "checks": []
+    },
+    {
+      "id": "point-native-abi-7af9ebe",
+      "kind": "implementation",
+      "subject_sha": "7af9ebec81fd0795a28c0b186c8aaeaa61d04679",
+      "subject_tree_sha": "958428e6a06855f702a92a2832d4a4ccc7f081d5",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7af9ebec81fd0795a28c0b186c8aaeaa61d04679",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Experimental dependency-free C ABI and Python ctypes, explicit trusted local build selection only; no automatic native loading or active production replacement.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T23:59:18Z",
+      "summary": "Implemented ABI v1 with bounded binary requests/responses, separate documented unsafe pointer boundary (pure Rust core still forbids unsafe), digest/ABI/smoke checks, Python default and explicit process-lifetime selection. Added malformed ABI cases, public types/bounds tests, oracle comparison through actual API and optional same-machine benchmark; optimized output capacity. CI run 50188155051 queued; no compilation or parity/performance claim for this new revision. PyO3/Maturin not installed; benchmark dependency-free alternative before deciding.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-abi-ci-a337356",
+      "kind": "ci",
+      "subject_sha": "a337356a1d7f3cc23cecb777be30432914b524ea",
+      "subject_tree_sha": "958428e6a06855f702a92a2832d4a4ccc7f081d5",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50188155051",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows hosted CI",
+        "Linux hosted CI"
+      ],
+      "environment": "Exact equal-tree PR merge candidate 7af9ebe; verified both job logs and core/ABI/Python/test blob hashes.",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-18T00:00:28Z",
+      "summary": "Both platforms passed 16 Python tests, 6 Rust tests including 7489 core differential cases, and 16 public API tests plus 7489 public API differential cases through selected native backend. macOS queued. No adapter benchmark or production activation.",
+      "checks": [
+        {
+          "name": "Python baseline",
+          "platform": "windows",
+          "tests": 16,
+          "skips": 0
+        },
+        {
+          "name": "Rust core and ABI",
+          "platform": "windows",
+          "tests": 6,
+          "skips": 0
+        },
+        {
+          "name": "Native public API",
+          "platform": "windows",
+          "tests": 16,
+          "skips": 0
+        },
+        {
+          "name": "Python baseline",
+          "platform": "linux",
+          "tests": 16,
+          "skips": 0
+        },
+        {
+          "name": "Rust core and ABI",
+          "platform": "linux",
+          "tests": 6,
+          "skips": 0
+        },
+        {
+          "name": "Native public API",
+          "platform": "linux",
+          "tests": 16,
+          "skips": 0
+        }
+      ],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-main-source-presence-476ff48",
+      "kind": "integration",
+      "subject_sha": "476ff48880dab6dccf06c46ef39486f88e2a5ddc",
+      "subject_tree_sha": "958428e6a06855f702a92a2832d4a4ccc7f081d5",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/476ff48880dab6dccf06c46ef39486f88e2a5ddc",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "GitHub main"
+      ],
+      "environment": "Observed concurrent full PR #51 merge; not performed by this development pass. Main tree equals 7af9ebe and CI tree a337356.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:00:28Z",
+      "summary": "Main now contains exact Rust core, ABI wrapper, Python adapter, Cargo and tests. Python remains default, no full acceptance or migration credit. Existing workspace rolling recipe base is stale after the broad merge; preserve historical recipe until reconciliation. No automatic production activation.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-dev-launch-d325e3e",
+      "kind": "implementation",
+      "subject_sha": "d325e3efb936fd8b2ca6b1cd2ba2059209bdab32",
+      "subject_tree_sha": "7759dd841155cdedd682d6ee00f461b4ef02e3a6",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d325e3efb936fd8b2ca6b1cd2ba2059209bdab32",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Explicit source IDE development flag and fixed trusted local build path; no production native installer.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:07:03Z",
+      "summary": "Implemented --rust-point-edit SHA256, five-operation ABI startup probes plus invalid boundary rejection, frozen-build guard and Python restart fallback; scoped push CI concurrency. Actual IDE launch and caller workloads unverified.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-dev-ci-d325e3e",
+      "kind": "ci",
+      "subject_sha": "d325e3efb936fd8b2ca6b1cd2ba2059209bdab32",
+      "subject_tree_sha": "7759dd841155cdedd682d6ee00f461b4ef02e3a6",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50189233649",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows hosted CI",
+        "Linux hosted CI"
+      ],
+      "environment": "Exact STABLE push d325e3e; hosted Python 3.12/Rust 1.85.1. Jobs 154781940103 and 154781939503.",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-18T00:07:03Z",
+      "summary": "Both platforms passed 17 Python tests, 6 Rust tests including 7489 core cases, and 17 native public API tests plus 7489 differential cases. The new local loader and startup probes were exercised by native API tests; actual GUI launch not exercised. macOS queued.",
+      "checks": [
+        {
+          "name": "Python Point Edit",
+          "platform": "windows",
+          "tests": 17,
+          "skips": 0
+        },
+        {
+          "name": "Rust core and ABI",
+          "platform": "windows",
+          "tests": 6,
+          "skips": 0
+        },
+        {
+          "name": "Native public API",
+          "platform": "windows",
+          "tests": 17,
+          "skips": 0
+        },
+        {
+          "name": "Python Point Edit",
+          "platform": "linux",
+          "tests": 17,
+          "skips": 0
+        },
+        {
+          "name": "Rust core and ABI",
+          "platform": "linux",
+          "tests": 6,
+          "skips": 0
+        },
+        {
+          "name": "Native public API",
+          "platform": "linux",
+          "tests": 17,
+          "skips": 0
+        }
+      ],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-owner-benchmark-acb924e",
+      "kind": "manual",
+      "subject_sha": "acb924e29ce5872b6fce04f9a4fc93c19e2566b6",
+      "subject_tree_sha": "e99e46c6918192e99d4947f42cecc6eee9aeda8f",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/acb924e29ce5872b6fce04f9a4fc93c19e2566b6",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows 11 owner PC"
+      ],
+      "environment": "Owner-provided PowerShell transcript; Python 3.12.10 AMD64, Rust 1.85.1, trusted local DLL SHA-256 61caad2b50b42e6107cbb0960843399f5d2ac3fe89907288ddba3e8bd89715e1. 21 samples and two warmups per workload; no independent local reproduction.",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-18T00:16:20Z",
+      "summary": "Owner observed 6 Rust tests, 16 native public API tests and 7489 differential cases at both levels. Eight exact-output benchmark workloads completed. 64,019 bytes: line edit/apply 12.09x faster; 8,000,019 bytes: 7.32x faster. Exact search, append and apply256 slower at both sizes; performance gate remains open. Python traced allocation excludes native memory; CPU timing quantized, no RSS.",
+      "checks": [
+        {
+          "name": "Rust core and ABI",
+          "platform": "windows",
+          "tests": 6,
+          "skips": 0
+        },
+        {
+          "name": "Native public API",
+          "platform": "windows",
+          "tests": 16,
+          "skips": 0
+        },
+        {
+          "name": "Same-machine benchmark workloads",
+          "platform": "windows",
+          "tests": 8,
+          "skips": 0
+        }
+      ],
+      "rust_puzzles": [
+        "point-edit"
+      ],
+      "measurements": {
+        "schema": 1,
+        "artifact_sha256": "61caad2b50b42e6107cbb0960843399f5d2ac3fe89907288ddba3e8bd89715e1",
+        "samples": 21,
+        "warmups": 2,
+        "columns": [
+          "case",
+          "bytes",
+          "python_p50_ms",
+          "python_p95_ms",
+          "rust_p50_ms",
+          "rust_p95_ms"
+        ],
+        "cases": [
+          [
+            "append",
+            64019,
+            0.0438,
+            0.0447,
+            0.0559,
+            0.0583
+          ],
+          [
+            "line_edit_apply",
+            64019,
+            1.3528,
+            1.4734,
+            0.1119,
+            0.1141
+          ],
+          [
+            "exact_edit_apply",
+            64019,
+            0.1059,
+            0.1108,
+            0.3628,
+            0.3925
+          ],
+          [
+            "apply_256",
+            64019,
+            0.4282,
+            0.5218,
+            0.5299,
+            0.5539
+          ],
+          [
+            "append",
+            8000019,
+            10.5681,
+            10.8575,
+            16.2211,
+            16.3497
+          ],
+          [
+            "line_edit_apply",
+            8000019,
+            176.3724,
+            178.8832,
+            24.0813,
+            24.5116
+          ],
+          [
+            "exact_edit_apply",
+            8000019,
+            20.4929,
+            20.6633,
+            61.201,
+            62.2748
+          ],
+          [
+            "apply_256",
+            8000019,
+            12.1155,
+            12.2841,
+            16.4806,
+            22.9835
+          ]
+        ]
+      }
+    },
+    {
+      "id": "point-owner-dev-launch-74a6296",
+      "kind": "manual",
+      "subject_sha": "74a6296978545176e78c9c106cd29635c8f4cb0e",
+      "subject_tree_sha": "f50ab9fe5c1a7b0400d1eed5d5e2216c3aeeabc1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/74a6296978545176e78c9c106cd29635c8f4cb0e",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows 11 owner PC"
+      ],
+      "environment": "Owner screenshot and console transcript; explicit --rust-point-edit digest, RTX 3060 and Ryzen 5 3600.",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-18T00:16:20Z",
+      "summary": "Actual IDE started with Point Edit: Rust (active), model loaded, model switch and chat response observed. This proves developer startup, not actual file-edit caller execution, packaging or full acceptance. 7B switched with GPU layers 0; investigate separately in native resource lifecycle phase.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-copy-search-opt-13239f3",
+      "kind": "implementation",
+      "subject_sha": "13239f30d765e396965cc6ccbc5dc356f3fb9867",
+      "subject_tree_sha": "2e9dad467f60812f98ee2a54f6bb349d010cdc1b",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/13239f30d765e396965cc6ccbc5dc356f3fb9867",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Dependency-free Rust core and existing ABI v1; no external crates.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:16:20Z",
+      "summary": "Skip impossible starts in canonical KMP when no prefix is pending, replace modulo with bounded ring slot, eliminate intermediate full result allocation/copy for append/apply in ABI while preserving status byte. Added prefix/ring/newline regression and ABI byte-layout assertion. Exact CI run 50190787166 queued; improvement not yet measured.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-startup-smoke-terminal-794a18b",
+      "kind": "implementation",
+      "subject_sha": "794a18b47e5af7ed33bcde65377e48a2faaaef48",
+      "subject_tree_sha": "01b2e6d148482677eefcd85a15d00a73bef7f3cc",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/794a18b47e5af7ed33bcde65377e48a2faaaef48",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Existing post-lock background diagnostics and in-process GUI terminal display; no subprocess, compiler or network added to smoke checks.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:28:15Z",
+      "summary": "Six small Point Edit active-backend checks (five public operations plus invalid CRLF rejection), real count/time, explicit full-suite NOT RUN, TEST console logging and one current-session terminal snapshot per panel. Added two regression methods; latest diagnostics code not yet executed on physical PC or CI.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ]
+    },
+    {
+      "id": "point-owner-startup-bench-6f97821",
+      "kind": "manual",
+      "subject_sha": "6f97821024e87c439ae60127220cc5b13ce0adc2",
+      "subject_tree_sha": "022617d15cb397c182ebb64611ae1aeb59a3a4ee",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows owner PC"
+      ],
+      "environment": "Owner startup console, Ryzen 5 3600, RTX 3060; active validated Rust adapter, 21 samples plus 2 warmups; concurrent startup.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:34:42Z",
+      "summary": "Smoke PASS 6/6, 282 source files compiled, zero diagnostic errors; ledger absent, full suite not run. p50 Python/Rust ms for 64019 B: append 0.044/0.073, line 1.143/0.116, exact 0.090/0.135, apply256 0.446/0.553; 8000019 B: append 10.608/14.742, line 134.060/22.646, exact 18.512/22.816, apply256 11.954/14.941. Output parity verified. Line gain 9.85x/5.92x; six regressions, quantized CPU timer, no RSS/VRAM. No isolated benchmark or migration acceptance.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/6f97821024e87c439ae60127220cc5b13ce0adc2"
+    },
+    {
+      "id": "core-knowledge-first-50bbfeb",
+      "kind": "implementation",
+      "subject_sha": "50bbfeb80f393937209eeab83acbe3c0b5c415ac",
+      "subject_tree_sha": "d4d5d3a02d258b12236efeaa86a5137fe5ffab68",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Existing knowledge_pack, find_tools and agent context tail; no additional dependency, network, workspace storage or model training.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:34:42Z",
+      "summary": "Added 13 bundled module cards, bounded three-card lookup via find_tools core: and relevant product-query context; selected Point Edit backend read live, other runtime state unverified; planned Migration Engine labeled planned. Four regression methods added; CI and real model not verified. Full generated tool/module metadata, packaging, revocation, language packs and measurements remain open.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/50bbfeb80f393937209eeab83acbe3c0b5c415ac"
+    },
+    {
+      "id": "point-direct-output-74560f4",
+      "kind": "implementation",
+      "subject_sha": "74560f4a8eb63d047f7dd9f9cb0f221b30075fea",
+      "subject_tree_sha": "65a9f4bcda7330fa17d19331ed2693f35248bff1",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Existing dependency-free Rust and ABI v1; no new crates.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:44:16Z",
+      "summary": "Append/apply prevalidate full size and write directly into caller buffer, avoiding intermediate full-file Rust output allocation/copy. Preserve uninitialized C buffer contract via checked pointer copy, short-buffer no-write, and tag semantics. Added ABI regression; zero thread CPU samples displayed below resolution. CI queued 50194824016; no compilation or speedup measured in this environment.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/74560f4a8eb63d047f7dd9f9cb0f221b30075fea"
+    },
+    {
+      "id": "rust-migration-preflight-3b46de0",
+      "kind": "implementation",
+      "subject_sha": "3b46de0a3208192b9eeb4707d9f1913fee33b6b4",
+      "subject_tree_sha": "77410f871294a9a8528b3eebabefa27353f87dee",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Offline Python standard library AST/symtable, no third-party execution.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:44:16Z",
+      "summary": "Read-only typed top-level function preflight, conservative dependency closure, SHA-256, blockers and optional local candidate source export; six unit test methods added. No converter installed or run; no Rust acceptance. Next evaluate pinned audited py2many on synthetic fixture and PyO3/Maturin packaging only after Point Edit evidence.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3b46de0a3208192b9eeb4707d9f1913fee33b6b4"
+    },
+    {
+      "id": "point-owner-direct-output-31a72a4",
+      "kind": "manual",
+      "subject_sha": "31a72a47f13d7b1f0cf91791849bcc8a257b12ee",
+      "subject_tree_sha": "4179c7afbdf7a737abfc720fdcf094c6896a8522",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows owner PC"
+      ],
+      "environment": "Owner console, Ryzen 5 3600, RTX 3060; Cargo release 0.67s, active Rust, startup benchmark.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:48:40Z",
+      "summary": "Owner build and startup succeeded, smoke 6/6, parity all eight workloads. p50 ratios 64K append 0.79, line 8.76, exact 0.65, apply256 0.80; 8MB 0.79, 6.27, 0.86, 0.90. Full suite not run. Owner explicitly directs continuing next puzzles without further blocking on performance tuning; no production acceptance.",
+      "checks": [],
+      "rust_puzzles": [
+        "point-edit"
+      ],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/31a72a47f13d7b1f0cf91791849bcc8a257b12ee"
+    },
+    {
+      "id": "rust-generator-png-2a99f18",
+      "kind": "implementation",
+      "subject_sha": "2a99f18ee254f96c30d15f65c61135f5282ae25e",
+      "subject_tree_sha": "c5a207914b3a76240d28a178ff535cf2dff96370",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Local standard library generator and dependency-free Rust, existing explicitly selected DLL.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:48:40Z",
+      "summary": "Restricted typed integer AST-to-Rust generator, local compile option and first PNG scanline candidate with four filters and generated Paeth function. Existing Python read_png calls native scanline ABI when available, otherwise Python. Compilation, real image use and benchmark not yet confirmed. No external converter installed.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2a99f18ee254f96c30d15f65c61135f5282ae25e"
+    },
+    {
+      "id": "owner-generator-build-4cd39d9",
+      "kind": "manual",
+      "subject_sha": "4cd39d9053d72e4e75dd13323aea01e2ae4e217c",
+      "subject_tree_sha": "1ee791868549127d2b4e2750310ba5c45adf270e",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows owner PC"
+      ],
+      "environment": "Owner console, local generator verification, Cargo release, RTX 3060.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:54:20Z",
+      "summary": "Generator reproduced checked-in Paeth Rust; release build 0.44s with four style warnings; IDE online and Point Edit 6/6. Point Edit line gains 9.95x/6.28x, six other workloads slower. PNG actual caller not yet verified. No production acceptance.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/4cd39d9053d72e4e75dd13323aea01e2ae4e217c"
+    },
+    {
+      "id": "rgb-rust-2b91d15",
+      "kind": "implementation",
+      "subject_sha": "2b91d1535e57fb6f08daaa98dcd214bed9adb95e",
+      "subject_tree_sha": "f547fa2be0cde5f18c3ce0149baa584ad243257d",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Existing native ABI, no new dependencies.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:54:20Z",
+      "summary": "Clean generated Paeth warnings, bounded Rust RGB crop and box resize with Python fallback, and six tiny native image startup observations. New compilation and use unverified.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2b91d1535e57fb6f08daaa98dcd214bed9adb95e"
+    },
+    {
+      "id": "rust-nightly-aa96290",
+      "kind": "implementation",
+      "subject_sha": "aa9629042e0b96b93af688029d5dd69468aa551b",
+      "subject_tree_sha": "0f4243ae0bdef2d71256b382c4c53d8018c4e629",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Owner requested unattended local PC migration; pinned Git source, no external model provider, stdlib and existing native engine.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T00:54:20Z",
+      "summary": "Nightly runner enumerates eligible functions from nine selected modules, compiles only deterministic AST output to metadata, saves native local model proposals as inert review-only text with per-item report. No automatic product edits, dependency installation or push. Actual local execution unverified. External Converter-Python-to-Rust still not integrated or audited.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/aa9629042e0b96b93af688029d5dd69468aa551b"
+    },
+    {
+      "id": "autonomous-rust-24h-75882d4",
+      "kind": "implementation",
+      "subject_sha": "75882d4eaae5f4762d7153feed0acbc501e63911",
+      "subject_tree_sha": "bdd38c956acdb1e46171b2d82b6b7477ee640b25",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Owner-directed continuous IDE mode, local native model, supervised process.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T01:05:00Z",
+      "summary": "Remove four-hour stop, use explicit Rust profile in existing AutonomousEngine, selected embedded model, reserve/release native runtime, no unattended approval bypass, supervised local process and revision-aware waiting. Physical and CI acceptance pending; AI output remains inert.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/75882d4eaae5f4762d7153feed0acbc501e63911"
+    },
+    {
+      "id": "rust-unattended-43ffd09",
+      "kind": "implementation",
+      "subject_sha": "43ffd09c50b5012c110f51a8472d1087b6255ccc",
+      "subject_tree_sha": "fda217d2f155381f9024c3a5217cf25021f3c29b",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows, RTX 3060 12 GB, Qwen2.5-14B-Instruct-Q4_K_M ctx 8192. Local supervised process and Tk handler harness.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T01:29:06Z",
+      "summary": "22 targeted tests passed. Staging from 1500fcc with local fixes produced a review-only draft and resumed the second item after restart without repeating the first. On 43ffd09 hidden Tk with mocked panels started and stopped the worker, releasing reservation in 4.1s. Forced load timeout and fresh child reload passed. PR 51 merged at 476ff48880dab6dccf06c46ef39486f88e2a5ddc from 7af9ebec81fd0795a28c0b186c8aaeaa61d04679 before these changes. Historical rolling recipe base is stale. No new main publication or credit.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/43ffd09c50b5012c110f51a8472d1087b6255ccc"
+    },
+    {
+      "id": "rust-layout-7762d33",
+      "kind": "implementation",
+      "subject_sha": "7762d339909d3de21ee09fd665cbd80933ee5cac",
+      "subject_tree_sha": "979834dde3adce4ce8802add1db7d69e7d8f2b5c",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows RTX 3060 12 GB, visible IDE, Rust 1.85.1",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T01:35:30Z",
+      "summary": "Windows 7762d33 launcher repair. Visible IDE Point Edit Rust smoke 6/6. Menu started local 14B staging on 67e18d8 with a saved draft. Separate 7762d33 deterministic pass compiled layout.clamp only (completed_with_errors), matching Python for 512 i64 cases. 23 targeted tests passed. No new activation or credit. Soak and CI pending.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7762d339909d3de21ee09fd665cbd80933ee5cac"
+    },
+    {
+      "id": "rust-progress-30f090f",
+      "kind": "implementation",
+      "subject_sha": "30f090f527dc734afffcc1c734523bcbf6855094",
+      "subject_tree_sha": "954f553abf1d89b778ef60ecfe632b0bd8bc8b5b",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows Tk, active local migration report",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T01:38:12Z",
+      "summary": "30f090f shows processed queue percentage, current function, compiled candidates, drafts and failures. 29 targeted tests passed. Windows Tk panel visibility tested and standalone widget observed against live 67e18d8 report. Full integrated session after restart and CI pending. No migration credit.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/30f090f527dc734afffcc1c734523bcbf6855094"
+    },
+    {
+      "id": "rust-png-frame-a988bd6",
+      "kind": "implementation",
+      "subject_sha": "a988bd62907a153b476aa35e8fe7ec88d4767f9e",
+      "subject_tree_sha": "8d85e9e03aadff2af85e6d4dfd09eefe8fa32c15",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows RTX 3060, Rust 1.85.1, DLL SHA256 70e43d1a93ecb56aa4e12d958e913d15c6acb326d9015f0ae14d4c1b6861a8f3",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T01:41:00Z",
+      "summary": "a988bd6 integrates bounded RGB/RGBA frame reconstruction in rust/png_filter.rs through multiscale.read_png. Windows IDE startup image 7/7, Point Edit 6/6, Rust 11 and Python 39 passed. All 16 docs/ui-redesign PNGs matched the prior row adapter. Workspace overview and two tiles identical across Python, prior row and new frame paths. Public read_png median ms (2 warmups, 11 samples) for first three files: 31.901/28.594, 4.433/2.805, 9.570/7.052. Local observation only. No CI/platform acceptance or migration credit.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a988bd62907a153b476aa35e8fe7ec88d4767f9e"
+    },
+    {
+      "id": "rust-local-gpu-dcb4724",
+      "kind": "implementation",
+      "subject_sha": "dcb47243b181ac8e07fd6cff68dbeaff85cd9d12",
+      "subject_tree_sha": "5e26e0173f921f787eaefbbc8b3c44a3f6da73ba",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows RTX 3060, Qwen2.5-14B-Instruct Q4_K_M ctx 2048 GPU layers -1, Rust 1.85.1",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T01:47:53Z",
+      "summary": "dcb4724: run_rust_migration.bat --self-migrate uses local GPU model expression plans for layout.clamp and context_budget._snap_up only. Trusted AST contracts, deterministic Rust emitter, 738 differential cases, exclusive output, local-formulas feature and validated DLL startup. Windows RTX 3060 14B GPU run reached the IDE banner. Final adapter tested separately: 1344 parity, 41 Python and 11 Rust tests. Median us Python vs adapter 0.301/0.881 and 0.395/0.640. Slower; experimental only, no default switch or credit. Normal staging stays read-only. Architecture exception: reviewed tools/rust_migration_engine.py, rust/generated_paeth.rs, rust/point_edit_ffi.rs and Cargo.toml. One isolated rust/generated_local.rs needed for exclusive creation without overwriting the existing PNG oracle or hand-written ABI. No new dependency.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/dcb47243b181ac8e07fd6cff68dbeaff85cd9d12"
+    },
+    {
+      "id": "rust-overnight-ccd3fc2",
+      "kind": "implementation",
+      "subject_sha": "ccd3fc274fc4636de4d7f406c16efb3420ff99a2",
+      "subject_tree_sha": "bb1a7c3239c02c8468e55beb1f634cd6b6eddd00",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows, RTX 3060, Qwen2.5-14B-Instruct Q4_K_M",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T01:53:23Z",
+      "summary": "ccd3fc2: run_rust_nightly.bat without arguments verifies the two approved scalar formulas on local GPU then opens the developer IDE and starts supervised staging without menu interaction. Windows live run on 252e755 with launcher changes passed 738 checks, activated both formulas, compiled one candidate and saved one review-only draft of 99 tasks, then began tile_boxes. Two 512-token loads recovered to 8192 automatically. Subsequent pre-draft context guard tested with mocks. 29 targeted tests passed. CI 50204824314 queued. No full overnight soak, unrestricted model code execution or migration credit.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/ccd3fc274fc4636de4d7f406c16efb3420ff99a2"
+    },
+    {
+      "id": "rust-files-cc2e5e7",
+      "kind": "implementation",
+      "subject_sha": "cc2e5e7ba54bc485f21331ab37b244ed0817cae2",
+      "subject_tree_sha": "30c3c70393095262f70e1f64a2eea29524a088ac",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows RTX 3060, Qwen2.5-14B-Instruct Q4_K_M",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T02:03:06Z",
+      "summary": "a42c3ff replaced the fixed module list with 361 regular non-test Python files in the pinned Git tree. Inert drafts and deterministic candidates staged under ignored rust/staging by model, path and source digest. Three module drafts observed. cc2e5e7 integrates manually reviewed retention logic from the local context_policy draft and shared clamp for adaptive layout. Windows developer IDE banner confirms Rust selection. 6144 policy and 24609 adaptive comparisons, 54 targeted Python tests and 12 Rust tests passed. CI 50206049769 queued at check. No arbitrary draft activation, full file migration credit, performance or soak acceptance. Architecture exception: rust/context_policy.rs isolates pure agent policy with forbid(unsafe_code) from FFI exports. Existing point_edit, png_filter and rgb_transform are unrelated and generated_local must match generator. Reused existing ABI, tests and feature, no new dependency.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/cc2e5e7ba54bc485f21331ab37b244ed0817cae2"
+    },
+    {
+      "id": "rust-review-cc5132b",
+      "kind": "implementation",
+      "subject_sha": "cc5132ba55a2925d1160a7ec0940fe177b0142ee",
+      "subject_tree_sha": "d37ed074d6df09dfb850704b61b941f1864fb13c",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Windows RTX 3060, Qwen2.5-14B-Instruct Q4_K_M",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T02:14:48Z",
+      "summary": "0579c44 + cc5132b: Free AI ranks five synthetic defect categories only, no file text or paths sent. Local static checks and bounded retries apply to drafts, including previously saved parts. Live BlockRun Nemotron-3-super-120b ranking observed and durable_io.py retried for unsafe, platform and panic findings. GPU fallback loaded 32 layers after repeated 512-token contexts. Scalar plan rejected in this run, Python fallback retained. 106 targeted tests passed. No independent semantic validation, full soak or CI acceptance.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/cc5132ba55a2925d1160a7ec0940fe177b0142ee"
+    },
+    {
+      "id": "rust-repair-b41b32a",
+      "kind": "implementation",
+      "subject_sha": "b41b32a9ba3efd3030cc49640dd8da1e950f7fca",
+      "subject_tree_sha": "9bc70f6f4d03b0e114e3ec243d434e949b91cf56",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python 3.12, Rust 1.85.1, RTX 3060, Qwen2.5 14B Q4_K_M",
+      "outcome": "recorded",
+      "skips": 1,
+      "observed_at": "2026-12-18T08:40:53Z",
+      "summary": "STABLE ffd0265 Rust-specific hash-bound compiler spans via shared Point Edit, 31f0667 Paeth decoder parity + CI, 05043f1 canonical test roots, b41b32a configured GPU offload display. Shared diagnostic routing pending generalization. Historical 16 matching hashes, 1 compiled, 11/15 failures include path resolution. Synthetic E0308 Qwen repair via Rust passed 7 bounded cases, 12.05 tok/s. Discovery 3/5 searches, 8 documents, Kilo verified, zero new admissions. Windows line edit p50 10.57x/6.52x at 64KB/8MB, other six slower (0.77-0.92x). No acceptance or new integration.",
+      "checks": [
+        {
+          "name": "Migration, PCMM, Guardian, sandbox and Point Edit",
+          "platform": "Windows",
+          "tests": 386,
+          "skips": 1
+        },
+        {
+          "name": "Cargo release",
+          "platform": "Windows",
+          "tests": 11,
+          "skips": 0
+        },
+        {
+          "name": "Native adapter",
+          "platform": "Windows",
+          "tests": 17,
+          "skips": 0
+        },
+        {
+          "name": "Point Edit differential",
+          "platform": "Windows",
+          "tests": 7489,
+          "skips": 0
+        },
+        {
+          "name": "Paeth frame differential",
+          "platform": "Windows",
+          "tests": 6,
+          "skips": 0
+        }
+      ],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b41b32a9ba3efd3030cc49640dd8da1e950f7fca"
+    },
+    {
+      "id": "ci-migration-b41b32a",
+      "kind": "ci",
+      "subject_sha": "b41b32a9ba3efd3030cc49640dd8da1e950f7fca",
+      "subject_tree_sha": "9bc70f6f4d03b0e114e3ec243d434e949b91cf56",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "environment": "GitHub hosted Rust Point Edit candidate",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-18T08:40:53Z",
+      "summary": "Windows and Linux passed, macOS pending. Targeted STABLE workflow only.",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50258823656"
+    },
+    {
+      "id": "ci-guardian-1e4dbc8",
+      "kind": "ci",
+      "subject_sha": "1e4dbc8a9121080454bc9149cb0efa765d8d5773",
+      "subject_tree_sha": "4473a5d7872e3933816092236f07b9faa78d43f9",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows",
+        "macOS",
+        "Linux"
+      ],
+      "environment": "Hosted Rust Point Edit candidate and local Windows Docker Desktop",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-18T08:55:18Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50260974237",
+      "summary": "Migration-only Windows worker reads explicit HKCU pins when environment is unset. 93 nightly tests passed locally. Three hosted jobs passed. Local Guardian Rust 1.85.1 compiled a valid fixture and returned primary E0308 coordinates for an invalid fixture. Staging scan including historical trials: 44 metadata checks, 1 compiled and 43 failures with locations, no isolation blocks. Not a unique module count."
+    },
+    {
+      "id": "discovery-b0a3967",
+      "kind": "implementation",
+      "subject_sha": "b0a39673734779a62fd8dd91c9d0cab3b6898770",
+      "subject_tree_sha": "26685431334248ca7a45e254ef59e9b1d849dfd8",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux"
+      ],
+      "environment": "Local Windows Python 3.12 and targeted hosted migration CI",
+      "outcome": "recorded",
+      "skips": 1,
+      "observed_at": "2026-12-18T09:13:23Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50263875824",
+      "summary": "Shared DreamApiPool expands protected synthetic admission and rotating discovery. Migration-only paged inventory and failed card recovery verified in Tk. 355 local passes, one Windows skip. Synthetic 90 endpoints including model 130. Live consultations verified Kilo and BlockRun, zero new anonymous admissions. No private source sharing expansion. Hosted Windows/Linux passed and macOS pending at observation."
+    },
+    {
+      "id": "migration-stream-22bbe41",
+      "kind": "implementation",
+      "subject_sha": "22bbe41244ba5ebe97475a5c3e3042abb57b40a7",
+      "subject_tree_sha": "67abfc85c8067a74bfc777636d2624d5cd49cf5b",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "environment": "Local Windows Tk, Docker Guardian Rust 1.85.1 and hosted migration workflow",
+      "outcome": "recorded",
+      "skips": 1,
+      "observed_at": "2026-12-18T09:25:34Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50265876352",
+      "summary": "3ec676c compact panel with active indicators. 76b3762 shared pool opt-in durable endpoint retries, last-hop screening, migration peer assignments and local repair evidence. Real Docker rejected wrong result and locked corrected bounded expression (343 cases). 22bbe41 opt-in SSE and migration-only per-model delivered characters/s. Live BlockRun 1126 chars with four samples and termination, Tk expiry tested. 398 local tests passed, 1 skipped, targeted hosted CI three jobs passed. No continuous 24h acceptance."
+    },
+    {
+      "id": "horde-a72b3ab",
+      "kind": "implementation",
+      "subject_sha": "a72b3abaabda80f595b6e5bedf631883f1c03dd0",
+      "subject_tree_sha": "cc4c3e7fa6b59e1e0f7f3b3bccb8841de50ebf8c",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python 3.12",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-18T09:38:54Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a72b3abaabda80f595b6e5bedf631883f1c03dd0",
+      "summary": "Shared DreamApiPool opt-in anonymous AI Horde reviewer for migration and audit only. 246 local tests passed. Direct fixed synthetic review passed once, subsequent pool admission timed out. No confirmed new active route, no source sharing. Exact CI pending."
+    },
+    {
+      "id": "native-desktop-491fb1a",
+      "kind": "implementation",
+      "subject_sha": "491fb1a5569169dc00bcfa8c2bfc943a5a7e63d9",
+      "subject_tree_sha": "2f7983e8656e5fa498aae1750c8d27556ad18e7a",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows, eframe 0.33.3 Glow, Python 3.12",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-18T18:40:20Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/491fb1a5569169dc00bcfa8c2bfc943a5a7e63d9",
+      "summary": "Opt-in Rust desktop and host adapter on STABLE. 5 Rust, 5 native menu Python and 22 config tests passed locally. Windows shell and model startup, palette, Black theme and persistence observed. Launch to window 3356 ms, Rust initial state 228 ms, 2 s forced egui updates 180.3/s, idle process working set 88170496 bytes and dedicated GPU allocation 23572480 bytes. No CPU time increment observed in 3313 ms. Single observations only. CI 50362896626 failed in Python tests due to a GUI image dependency. Host dialogs, full functionality, platform parity and distribution review pending."
+    },
+    {
+      "id": "native-ui-tests-ab40949",
+      "kind": "implementation",
+      "subject_sha": "ab409490ec4bfeafaa5899fb84c02a16fb547f5e",
+      "subject_tree_sha": "0f0f15e8176a1184a5ee735259c5d70928e5c766",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows, eframe 0.33.3 Glow, Python 3.12",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-18T18:41:59Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50363181567",
+      "summary": "Protocol tests isolated from optional Pillow imports after Linux and Windows CI failure. 5 host and 6 catalog tests passed locally with python -S. Windows and Linux advanced past host tests on retry. Build and macOS pending. Observed automatic Black and Ukrainian selection on restart with local model online. Desktop code remains 491fb1a. Intervening non-UI d13a7a6 brought in via fast-forward without independent acceptance."
+    },
+    {
+      "id": "desktop-chat-b926bc2",
+      "kind": "implementation",
+      "subject_sha": "b926bc2ac66456e4e128d1e1a8fc7711f1fff2b7",
+      "subject_tree_sha": "32686b24bd337c2c7f361e99bb57cf2918aecc03",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe 0.33.3 Glow",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-18T18:59:02Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b926bc2ac66456e4e128d1e1a8fc7711f1fff2b7",
+      "summary": "Desktop fe1f2b7 added adjustable panel placement and visibility, UA/EN flags, atom icon and separate local chain, chat and model status. Markdown code cards use existing parser with bounded frames and isolated drafts. Windows release build and host launch observed. Eight Rust and eight Python native menu tests passed. Manual copy/edit interaction, live streaming, exact CI and full platform acceptance pending. No main switch."
+    },
+    {
+      "id": "native-workspace-a3b9478",
+      "kind": "implementation",
+      "subject_sha": "a3b9478cad32d55809fa1301c932fea27a74527e",
+      "subject_tree_sha": "c2d1db8870faede78b682eb3db9893c4699ca7ae",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe Glow",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-19T07:21:18Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a3b9478cad32d55809fa1301c932fea27a74527e",
+      "summary": "Standalone editor 4d18d21 plus pointer regression a3b9478. Direct Point Edit unique/all, Unicode line navigation, gutter, undo/redo controls, exclusive Save As, resizable code cards and Python palette. Locked offline release tests 23 passed including egui copy output and isolated edit. Windows NATIVE_WORKSPACE_OK and GUI launch on temporary project. One idle sample 110530560 working set bytes, 425533440 dedicated GPU bytes, 0 ms CPU delta over 7505 ms. No Qwen workload, OS clipboard, Python differential, full visual or cross-platform acceptance."
+    },
+    {
+      "id": "native-layout-dd4474c",
+      "kind": "implementation",
+      "subject_sha": "dd4474c8b81e75ea18d8fc2de2770b8c58e63504",
+      "subject_tree_sha": "68a0449aca444dd4be4ca46cf9dbabdf3e1fddff",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe Glow",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-19T07:23:44Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/dd4474c8b81e75ea18d8fc2de2770b8c58e63504",
+      "summary": "Partial header, workspace tools, wide activity rail, Ctrl+B and project search shortcut. Windows release offline locked tests 23 passed, NATIVE_WORKSPACE_OK and standalone launch. Owner reports unfinished appearance. Visual parity not accepted. Next compare live Tk reference with same project, theme and viewport before further layout changes."
+    },
+    {
+      "id": "native-layout-db3a747",
+      "kind": "implementation",
+      "subject_sha": "db3a747737421323fff619baa6e0cb7349081a20",
+      "subject_tree_sha": "b659cb83269f3a70d68bb5dd6c1a75c42c97b37d",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe Glow",
+      "outcome": "recorded",
+      "skips": 0,
+      "observed_at": "2026-12-19T07:29:50Z",
+      "checks": [],
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/db3a747737421323fff619baa6e0cb7349081a20",
+      "summary": "Reference-based Tk workspace layout, platform fonts, draft list/filter and composer with discard guard, file chooser, command palette and welcome grid. Windows release locked offline 24 passed including Ukrainian egui grid and palette click at 1390x880 and 3440x1440. NATIVE_WORKSPACE_OK and maximized standalone Windows launch. Session drafts only, no model or imported history. Full visual, workload and cross-platform acceptance pending."
+    },
+    {
+      "id": "native-settings-982f37c",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows Tk and native eframe",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "982f37c358b6dd6742664fbc7eb64fbd5748bc99",
+      "subject_tree_sha": "30fc2ea2b15f917ebf22a3bd32cd31a1ecff0c83",
+      "observed_at": "2026-12-19T07:53:10Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/982f37c358b6dd6742664fbc7eb64fbd5748bc99",
+      "summary": "2c6ed52 captured 54 isolated Tk states with 7204 widget rows and 1407 static sites. All image hashes verified. 982f37c partial editor settings, session v1 read and v2 options. Windows release locked offline 25 tests passed, NATIVE_WORKSPACE_OK, Ctrl+comma opened real Settings with accessible controls. No full parity or cross-platform acceptance."
+    },
+    {
+      "id": "native-chat-layout-e538e4f",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows Tk and native eframe",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "e538e4f44045da02c7b84511102ddae9cc441e34",
+      "subject_tree_sha": "3fc8fb8c5f59cb4a69cbb098ef5c8f236928a795",
+      "observed_at": "2026-12-19T07:57:35Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e538e4f44045da02c7b84511102ddae9cc441e34",
+      "summary": "Windows 3440x1377 standalone visual comparison. Read saved language, session-only active/archive draft cards, composer positioning and ultrawide sizing. Release offline locked 25 passed and NATIVE_WORKSPACE_OK. No inference or durable history acceptance."
+    },
+    {
+      "id": "native-actions-65c31d4",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows native eframe",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "65c31d424d6bff2141b6b47d8a8a8a97bab2a081",
+      "subject_tree_sha": "4871ec58deef8d9ac170daf4d0215c2763f5f651",
+      "observed_at": "2026-12-19T08:01:29Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/65c31d424d6bff2141b6b47d8a8a8a97bab2a081",
+      "summary": "Tk-aligned vector controls, agent menu and action row, bottom status and bounded workspace I/O journal. Windows 25 release locked offline tests passed including egui journal/palette pointer events at two sizes. NATIVE_WORKSPACE_OK and full window capture. Chat inference, full control parity and cross-platform acceptance remain open."
+    },
+    {
+      "id": "native-export-9df5b74",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe standalone",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "9df5b7449830956c5962477a27cd85560e589032",
+      "subject_tree_sha": "df2c97605b0b872f971d2817b56a90c09e4f7140",
+      "observed_at": "2026-12-20T13:18:57Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/9df5b7449830956c5962477a27cd85560e589032",
+      "summary": "0df7bf0, 59b915f and 9df5b74. Explicit read-only ChatStore Markdown viewer, resize handle, shared syntax coloring. Locked offline release 31 tests and NATIVE_WORKSPACE_OK on unchanged native_menu tree. Actual three-role test export displayed without editor tab. Code copy button and independent snippet window exercised. Protected storage, live generation, OS clipboard contents, Linux and macOS parity not verified. Concurrent b1727f1 retained."
+    },
+    {
+      "id": "native-export-4c55da0",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe standalone",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "4c55da02df805d05d99b0865b07a3cf133d4fa17",
+      "subject_tree_sha": "cc2d7e0dcffcc3469c296e7f826edd09e6b494db",
+      "observed_at": "2026-12-20T13:30:29Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/4c55da02df805d05d99b0865b07a3cf133d4fa17",
+      "summary": "Windows locked offline release build, 31 tests passed and NATIVE_WORKSPACE_OK. Four panel grips, tab reorder, v3 session layout with legacy reader. Root BAT opened responsive standalone window from another working directory. Git Bash checked sh and command argument forwarding with test executable and missing directory handling. Physical Linux and macOS and manual drag across DPI remain pending."
+    },
+    {
+      "id": "native-export-06e5f16",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe standalone",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "06e5f16ae098a930fded8f3c6847d3398c52ab0d",
+      "subject_tree_sha": "a6e41c811fcd04fdaff9d5c3b18abcb0077c17ce",
+      "observed_at": "2026-12-20T13:47:06Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/06e5f16ae098a930fded8f3c6847d3398c52ab0d",
+      "summary": "Windows locked offline native release 32 tests passed including a 51-message export, Unicode filtering, code-only intersection and snippet actions. NATIVE_WORKSPACE_OK. In the standalone test window before adding the code-only toggle the rust query reduced 3 synthetic messages to 1 and clearing restored all 3. Final release launched via root BAT. No model or cross-platform acceptance."
+    },
+    {
+      "id": "native-export-c2117e3",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe standalone",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "c2117e3388cdf2ec4fad0fbf334fabfd0551f6dd",
+      "subject_tree_sha": "5f2013c18552cb2ddb1927e0f82aeedcd705d67d",
+      "observed_at": "2026-12-20T14:04:29Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/c2117e3388cdf2ec4fad0fbf334fabfd0551f6dd",
+      "summary": "Standalone Windows development evidence only. 4a7b37c/f3e116c GGUF metadata, tensor layout and KV panel. fed548a five concurrent launches left one IDE, restart succeeded. 6db7940 split /slots verification observed reuse of 153/154 prompt tokens on dedicated Qwen2.5 7B Coder and 14B Instruct Q4_K_M servers. c2117e3 release built, 114 library and 35 UI tests passed, both opt-in tests additionally passed. Headless 3440x1440 egui pointer test on both physical models exercised load, single-turn send, verified answer, cancellation of a second request, draft preservation and unload. Older window retained pending draft decision. No streaming, persistent chat, tool execution or physical Linux/macOS acceptance."
+    },
+    {
+      "id": "native-export-a1c9611",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe standalone",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "a1c96112551f6f6d13a2d07b475b341ac42b98d3",
+      "subject_tree_sha": "d29451bebdd8681e9d30f9f8d205715834db00ab",
+      "observed_at": "2026-12-20T14:22:41Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a1c96112551f6f6d13a2d07b475b341ac42b98d3",
+      "summary": "Windows standalone release built. Shared Rust llama.cpp client streams chunked SSE to the egui transcript. 115 core and 35 default UI tests passed. The opt-in real_chat_buttons test additionally passed on Qwen2.5 Coder 7B and Instruct 14B, including exact short reply, partial text while generation was active and cancellation preserving text and draft. First partial state sampled after send in headless egui at 123 and 214 ms respectively, single observations on warm models, not screen latency. Old interactive window has an unsaved draft, pending safe restart. Linux and macOS pending."
+    },
+    {
+      "id": "native-export-d4e3fd5",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe standalone",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "d4e3fd5527c9b9fb4637fd0207c56600e210c0d5",
+      "subject_tree_sha": "a80908672a2940f530f5d61b18b58dc059e4c95e",
+      "observed_at": "2026-12-20T14:29:06Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d4e3fd5527c9b9fb4637fd0207c56600e210c0d5",
+      "summary": "Bounded per-chat memory, keyboard submission and isolated metrics. Release built, 116 core tests and 35 UI tests passed. Additional headless egui button and Enter tests with physical local Qwen 7B Coder and 14B Instruct verified follow-up recall, new chat isolation, disabling context, streaming and cancellation. Earlier desktop still open. Windows interactive restart, Linux and macOS pending."
+    },
+    {
+      "id": "m28-live-0d9fcfc",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe standalone",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "0d9fcfc1d7077bf01752f0c96a220715d66e3d74",
+      "subject_tree_sha": "7049d07fa2d6667e5ef795cda65d8c1476173c0a",
+      "observed_at": "2026-12-20T19:32:50Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/0d9fcfc1d7077bf01752f0c96a220715d66e3d74",
+      "summary": "M28 data_refresh only. Pinned detached 175d801 source worktree and separate locked offline release target. Baseline 38.92 s, incremental 6.89 s. Candidate SHA256 56f2543a49ee5b67f891d60baaf2b0b3fdaea98fcee9feb1341f326928a864a4 verified after install. 42 tests passed, two optional model tests excluded. Eight native menu Python tests passed. NATIVE_WORKSPACE_OK. Windows AX interaction verified preview generation 0, chat-only apply generation 1 (5.34 ms) and rollback generation 2 (8.04 ms) in one process. Single operation timings, not frame latency. No claims of binary replacement, crash matrix, Linux/macOS or full M27 acceptance."
+    },
+    {
+      "id": "m29-studio-7f30304",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe standalone",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "7f30304dc8b0b797b53422c34faaf39d23a5fcf5",
+      "subject_tree_sha": "901a466a9427f34ef36042fbcc3d434ca373c86a",
+      "observed_at": "2026-12-20T19:49:20Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7f30304dc8b0b797b53422c34faaf39d23a5fcf5",
+      "summary": "be692d3 integrated with 98adc86. Shared module ownership and dependent lookup, detached worktree source editor, local model proposal to Point Edit preview, guarded save and optional Guardian metadata check. Windows locked offline release 178 core and 38 UI passed plus real linked workspace egui draw and NATIVE_WORKSPACE_OK. No live model, authorized compiler, executable activation or non-Windows acceptance claimed."
+    },
+    {
+      "id": "m29-owner-5243ced",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe standalone",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "5243ced81ea9525cd0ec6f3b59d2959552b4aeab",
+      "subject_tree_sha": "e340a69ad2f31151d1fac20c179ca437c8c918ea",
+      "observed_at": "2026-12-20T19:58:04Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/5243ced81ea9525cd0ec6f3b59d2959552b4aeab",
+      "summary": "Public Tools / IDE modules central view with read-only search and dependency navigation. Agent self-development locked for everyone pending native blockchain OWNER authentication. No Python IPC, node health or wallet-open fallback. Windows offline locked release 179 core + 39 UI passed, separate linked checkout denial render passed, 8 Python regressions, NATIVE_WORKSPACE_OK, installed and launched. No positive OWNER test or non-Windows acceptance."
+    },
+    {
+      "id": "m29-owner-stream-a3bdfbb",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows eframe standalone",
+      "outcome": "recorded",
+      "skips": 0,
+      "checks": [],
+      "subject_sha": "a3bdfbb3c98f8e5ee03ed740a300975a56573725",
+      "subject_tree_sha": "6b2ff42de209effa2bfad56ba6ed6b70c528b6f3",
+      "observed_at": "2026-12-20T20:04:24Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a3bdfbb3c98f8e5ee03ed740a300975a56573725",
+      "summary": "Native OWNER gates for worker dispatch, generation, delivery and file replacement. Private stream separated from normal history. Strict Rust fence preview. Public Modules toolbar and search cache. Windows locked offline release 180 library and 43 UI passed, separately linked checkout denial, 8 Python regressions, NATIVE_WORKSPACE_OK and release launch. Synthetic stream and lease tests. No login issuer, live owner model, activation or non-Windows acceptance."
+    },
+    {
+      "id": "supervisor-monitor-fca5da5",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Rust offline locked release tests",
+      "outcome": "recorded",
+      "skips": 4,
+      "checks": [],
+      "subject_sha": "fca5da55a235330192433b708e42093402f4422d",
+      "subject_tree_sha": "b52f690179f0ed72300a4a59144943ebf5fbb8eb",
+      "observed_at": "2026-12-21T00:39:38Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/fca5da55a235330192433b708e42093402f4422d",
+      "summary": "7378d9c baseline failed hidden_monitor_dispatches_completed_route_once_and_respects_stop: cloud handoff depended on visible dock. Candidate consumes pending route once when allowed even hidden, denies missing executable and ignores completion after stop. preflight_cannot_approve_or_ignore_stop_marker and monitor_unprepared_is_disabled_and_hide_is_not_stop verify storage, UI and approval boundaries at 360/980 px. cargo test --release --offline --locked: 213 core + 2 CLI passed including Guardian, simulated local/cloud wrong-but-compilable repair and restart, free policy and quotas. Native menu release build, 55 UI passed / 4 ignored and 8 Python native-menu tests passed. No live provider/model, Docker or overnight evidence. Exact CI queued/in progress including 50702229752. No acceptance credit."
+    },
+    {
+      "id": "embedded-stop-fef09fd",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Rust offline locked release tests",
+      "outcome": "recorded",
+      "skips": 4,
+      "checks": [],
+      "subject_sha": "fef09fd9d28bf2de482db088c5161ca6be2e08ab",
+      "subject_tree_sha": "9a2e4374c75d14b99cf549c0968dcd10adf84e6a",
+      "observed_at": "2026-12-21T00:49:53Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/fef09fd9d28bf2de482db088c5161ca6be2e08ab",
+      "summary": "12da4d2 baseline failed native_stop_is_consumed_only_after_both_workers_exit. Candidate retains markers during drain, archives owned native requests after exit and rejects changed content. Embedded launcher -OpenIde uses pinned header reuse and automatic backend; no separate llama-server. Native bootstrap SelfTest passed under pwsh including mismatch rejection, 7 matching existing header blobs. Legacy local Windows PowerShell policy denied script execution. Windows locked release 56 UI passed/4 ignored, 213 core + 2 CLI including role fixtures, 8 Python regression tests, menu build passed. CPU bootstrap CI passed; 50703323557 CUDA and 50703323530 GUI pending at checkpoint. No live GPU/model/API/compiler or overnight run."
+    },
+    {
+      "id": "in-ide-embedded-8eed559",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Rust offline locked release tests",
+      "outcome": "recorded",
+      "skips": 4,
+      "checks": [],
+      "subject_sha": "8eed5595012331d326e136fb4cfb1548eed7c731",
+      "subject_tree_sha": "d70713e8e2f1577eebc2992d004ae9792f0abecc",
+      "observed_at": "2026-12-21T01:00:36Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/8eed5595012331d326e136fb4cfb1548eed7c731",
+      "summary": "8d36c9c baseline failed normal_installation_can_offer_embedded_start_without_launcher_env (missing ordinary IDE Start path). Windows build-root UI can now prepare pinned embedded runtime in background. Tests actual_release_layout_matches_pinned_installer and prepared_native_descriptor_is_bounded_and_stop_wins_over_delivery check installation and synthetic handoff, cancellation, tamper refusal. Release offline locked tests 213 library + 2 CLI including simulated local/cloud repair, Guardian and restart. UI 59 passed, 4 ignored. Python native menu 8 passed. Real inventory via BLACKCHPOK_UI_SMOKE_SUPERVISOR and --inventory: 367 eligible. PowerShell SelfTest passed; CI 50704427226 CPU and CUDA builds passed. UI CI 50704427423 passed on Windows, macOS and Linux. Repository checks still failing: Chain 50704431117 (wallet_dialog packaging), Agent runtime 50704431154 (five unclassified tests reproduced via python run_tests.py --list), CodeMesh 50704431171. No physical model, live free APIs, permission change, overnight or parity acceptance."
+    },
+    {
+      "id": "nvml-monitor-a018f89",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Rust offline locked tests and release builds",
+      "outcome": "recorded",
+      "skips": 4,
+      "checks": [],
+      "subject_sha": "a018f893c4ac18945e46ca56a25e586ca7f30466",
+      "subject_tree_sha": "e85ae29ec3f911bc5c5bf6af082ee6dd2bcb0ca0",
+      "observed_at": "2026-12-21T01:17:17Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a018f893c4ac18945e46ca56a25e586ca7f30466",
+      "summary": "Windows running 8bdb281 UI: Qwen preflight 178/29, CUDA process observed, live generation and discovery probes. Reproduced dropped fractional Celsius and missing ProgramFiles NVML initialization, missing test groups and all-layer sentinel failure. Candidate: fractional_driver_temperature and thermal hold fixtures, role_telemetry_replay including rejection of stderr profile, 214 lib + 2 CLI + 59 UI passed, 4 UI ignored. Separate live_nvidia_sample passed (74 percent busy, 2419 MiB free). Python suite runner 7, migration 176, autonomous 125 and native menu 8 passed. Release inventory passed. CI pending, earlier Chain packaging wallet_dialog unresolved. Live 8bdb281 run reached 4096-token Truncated on first source, automatically moved to next input, no draft credited. Running process left intact. Updated local binaries staged at launcher paths with previous versions retained. No parity or overnight credit."
+    },
+    {
+      "id": "cloud-results-4511fa2",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Locked offline Rust tests and release builds",
+      "outcome": "recorded",
+      "skips": 5,
+      "checks": [],
+      "subject_sha": "4511fa2f6e1e406229363ab481cc0f26478662d3",
+      "subject_tree_sha": "ff006c94c35e024b53962883846a1013897fd9e7",
+      "observed_at": "2026-12-21T08:41:39Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/4511fa2f6e1e406229363ab481cc0f26478662d3",
+      "summary": "ca56331 baseline omitted saved point work in public summary and cut 4096-token requests at 25s. saved_cloud_results_exclude_admission and migration_generation_has_time_beyond_health_check failed before and passed after. 75s for long requests, 25s probes. gemini_configuration_is_not_generation rejects stderr and truncated status. 219 library, 4 CLI, 60 native UI tests passed including simulated model/queue/Guardian paths. Both release builds passed. Prior provider timeout and rejection observations only. Exact CI, physical Gemini generation, isolated compilation, restart, UI and overnight acceptance pending."
+    },
+    {
+      "id": "gemini-catalog-3f6b416",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Locked offline Rust and Python reference tests",
+      "outcome": "recorded",
+      "skips": 5,
+      "checks": [],
+      "subject_sha": "3f6b4161d75dc9370d45d9f919396e4153b9df3f",
+      "subject_tree_sha": "ee28e8ac21cbf7bb49d07c0d24959b8db51f445d",
+      "observed_at": "2026-12-21T08:48:53Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3f6b4161d75dc9370d45d9f919396e4153b9df3f",
+      "summary": "See NATIVE_MIGRATION_OVERNIGHT Gemini comparison. Python mock catalog 0/299/300s, changed key. Rust gemini_session_catalog_matches_python_expiry failed at 299s before caching, passed with session isolation, quota expiry and revocation. TTL starts at request, conservatively earlier than Python completion. No persisted key or permissions. 219 library + 5 CLI + 60 UI tests passed including simulated queue and provider failures. 125 test_autonomous_continuous tests passed. Release Supervisor built. Exact CI, live Gemini receipt, Guardian and overnight validation pending."
+    },
+    {
+      "id": "reference-first-c7bf2b7",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows locked offline Rust tests and Supervisor release build",
+      "outcome": "recorded",
+      "skips": 5,
+      "checks": [],
+      "subject_sha": "c7bf2b7526d5510c23ee53d5e2c6152d122f3fed",
+      "subject_tree_sha": "5425270529d4bbd37b0d5f89cb244ae3baa672d7",
+      "observed_at": "2026-12-21T08:53:18Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/c7bf2b7526d5510c23ee53d5e2c6152d122f3fed",
+      "summary": "New owner instruction, no Python feature equivalent. AGENTS.md coordinator mapping and shared MIGRATION_RULES for local translation, repairs, public modules and point tasks. cloud_ui_role_payload_preserves_layout_without_extra_source_disclosure failed on missing instruction before change and passed after. 219 library + 5 CLI + 60 UI tests passed, 5 ignored. Supervisor release built. Prompt delivery is not model compliance. Live model behavior, CI and overnight acceptance remain pending."
+    },
+    {
+      "id": "nightly-local-parts-ce45e7c",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows locked offline Rust tests and Supervisor release build",
+      "outcome": "recorded",
+      "skips": 5,
+      "checks": [],
+      "subject_sha": "ce45e7c586063facbdb64a374eaeaccefddcff07",
+      "subject_tree_sha": "bc710ffb120bb8d85bfb670355ef162973d0ea08",
+      "observed_at": "2026-12-21T09:11:03Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/ce45e7c586063facbdb64a374eaeaccefddcff07",
+      "summary": "22de347 truncation fallback refused mixed modules. tools/rust_migration_nightly.py module_parts mapped to native_migration_parts::local_parts, native_migration_pipeline::translate_source and Store::ensure_chunk_plan. Preserve old function plans, cloud scope and Guardian assembly limit. nightly_local_boundaries_preserve_unicode_and_cloud_scope failed before, passed after. Compared byte lengths using extracted Python module_parts and Rust local_parts for tracked blackchpok_ide Python files >3600 bytes up to 1 MiB outside old plans: 301 matched including six parts of computer_use_windows.py. truncated_mixed_module_resumes_without_repeating_first_chunk verified simulated model, cancellation, restart and mock compiler. 221 library + 5 CLI + 60 UI tests passed, 5 ignored. Supervisor release built. Line boundaries may split methods. No live Qwen, semantic parity, CI or overnight acceptance."
+    },
+    {
+      "id": "local-part-context-1232ff7",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows locked offline Rust tests and Supervisor release build",
+      "outcome": "recorded",
+      "skips": 5,
+      "checks": [],
+      "subject_sha": "1232ff7c68e4b3ce7be129e47729847b93e48896",
+      "subject_tree_sha": "3570a31d72a73b87e136aa434ac40f2fb9e285e0",
+      "observed_at": "2026-12-21T09:16:42Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/1232ff7c68e4b3ce7be129e47729847b93e48896",
+      "summary": "tools/rust_migration_nightly.py source_symbol_inventory and LocalDrafts.draft mapped to native_migration_parts::part_context and native_local_model::Client::translate_part via existing pipeline. e64df2d truncated_mixed_module replay failed on missing context. New replay verifies part order after restart. Lexical qualified name hints differ from Python AST and may be incomplete. loopback_part_context_reaches_template verified mock server delivery. No adjacent bodies in hints. 223 library + 5 CLI + 60 UI tests passed, 5 ignored. 160 Python nightly tests passed. Supervisor release built. No live generation, semantic parity or overnight acceptance. Exact CI pending."
+    },
+    {
+      "id": "geometry-contract-98774a3",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows offline locked Rust, Python reference and rustc metadata fixtures",
+      "outcome": "recorded",
+      "skips": 5,
+      "checks": [],
+      "subject_sha": "98774a30817ab4b84dc3e7d26458b9d8aac07fc8",
+      "subject_tree_sha": "282f3e17fcdb95c57e341dabdbf058fe8c904834",
+      "observed_at": "2026-12-21T09:20:47Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/98774a30817ab4b84dc3e7d26458b9d8aac07fc8",
+      "summary": "718f2e7 workspace_geometry_reference_is_screened failed: no contract. Reviewed workspace_geometry.py blob 9c7fdb0 _width and pane_widths: signed integer chat/editor subset mapped to native_migration_contract::probe_source. pane_spans, migrate_shell_layout, other combinations and visual acceptance excluded. Matched all 12x5 widths against Python. 12 Python tests passed. Real rustc metadata rehearsal: fixed fixtures for correct and repaired pass, 45% mutation compiles alone but fails E0080 with check. No model output executed. Existing local part path carries reviewed interface to definition fragment. 224 library + 5 CLI + 60 UI tests passed, 5 ignored. Supervisor release built. CI, live Qwen, Gemini, Guardian and overnight execution pending."
+    },
+    {
+      "id": "supervisor-diagnostic-5d4357c",
+      "kind": "implementation",
+      "scope": [
+        "S1",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows bounded physical diagnostics and locked offline Rust tests",
+      "outcome": "recorded",
+      "skips": 5,
+      "checks": [],
+      "subject_sha": "5d4357c8d33dae3dc441e453bf7e081a57a57656",
+      "subject_tree_sha": "42070a3cffc6bd658ecfae9587db2ae3d9b220c4",
+      "observed_at": "2026-12-21T09:26:06Z",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/5d4357c8d33dae3dc441e453bf7e081a57a57656",
+      "summary": "Standing diagnostic authorization 7ae8b1a. Local embedded preflight completed with all 49 layers on GPU. Cooperative stop during first translation yielded Model(Cancelled), exit 1 with evidence retained. Concurrent approved anonymous lane saved one point draft. Verified identity, source blob, range, digest and saved byte length independently. No raw outputs published, no compilation or parity credit. Python secrets.decrypt and cloud_agents.gemini_free_key_fingerprint matched while Rust rejected a dotted key. Both gemini_reference_config_catalog_and_wire and gemini_secret_is_stdin_only_and_config_escaping_is_bounded failed before, passed after shared format fix. 224 library, 5 CLI and 60 UI passed, 5 ignored. Release Supervisor built. Diagnostic 5d4357c: real Gemini catalog two eligible models, response with usage, rejected by validation. No Gemini draft credited. Cloud processes exited 0, diagnostic stop markers archived. CI, Guardian, semantic and overnight acceptance pending."
     }
   ],
   "requirements": [
@@ -5887,8 +7514,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify exact-head Dream online, dictionary compression and archive regressions; measure real token/KV savings, 8k–64k rollovers, restart and physical RAM/VRAM; expand trusted public metadata sources only with opt-in and bounded evidence.",
-      "blocker": "Exact-head CI pending. Prior full Linux discovery passed 1941 tests (12 skipped); Windows native desktop smoke activation timed out. Physical GPU, owner Windows/Xlite and long-chat acceptance open.",
+      "next_action": "Verify exact-head Dream online, dictionary compression and archive regressions; measure real token/KV savings, 8k–64k rollovers, restart and physical RAM/VRAM; expand trusted public metadata sources only with opt-in and bounded evidence. Integrate CORE KNOWLEDGE vendor/runtime/private separation with existing NEUROMESH/RAG; verify token savings, offline first-run, stale revocation and atomic pack update/rollback. First 13 CORE KNOWLEDGE cards and existing discovery route published in 50bbfeb; verify fresh offline and actual model behavior, then expand generated metadata and bounded retrieval incrementally. Generalize migration NEUROMESH/RAG, typed repair experience, deduplication, Dream and CORE KNOWLEDGE to all authorized agent and queue consumers; keep private data local and prove bounded retrieval.",
+      "blocker": "Exact-head CI pending. Prior full Linux discovery passed 1941 tests (12 skipped); Windows native desktop smoke activation timed out. Physical GPU, owner Windows/Xlite and long-chat acceptance open. CORE KNOWLEDGE initial implementation is not runtime/CI accepted.",
       "evidence_ids": [
         "local-transcript-c2b0d70",
         "ci-amsi-c6e4c97",
@@ -5923,7 +7550,8 @@
         "dream-compression-b491155",
         "ci-runtime-787ca68",
         "ci-runtime-af96345",
-        "ci-runtime-b491155-pending"
+        "ci-runtime-b491155-pending",
+        "core-knowledge-first-50bbfeb"
       ],
       "affected_paths": [
         "blackchpok_ide/model_verify.py",
@@ -5958,7 +7586,14 @@
         "blackchpok_ide/pcmm/repository.py",
         "blackchpok_ide/pcmm/store.py",
         "blackchpok_ide/settings_dialog.py",
-        "blackchpok_ide/tool_protocol.py"
+        "blackchpok_ide/tool_protocol.py",
+        "blackchpok_ide/knowledge_pack.py",
+        "blackchpok_ide/tool_specs.py",
+        "blackchpok_ide/tool_lazy.py",
+        "blackchpok_ide/ast_index.py",
+        "docs/MASTER_ROADMAP.md",
+        "AGENTS.md",
+        "tests/test_tool_registry_budget.py"
       ]
     },
     {
@@ -6498,8 +8133,8 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules.",
-      "blocker": "Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open.",
+      "next_action": "Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules. Then extend existing knowledge_pack/tool_specs/LazyToolRouter with verified offline self-knowledge of all built-in tools/modules, language/backend metadata and bounded on-demand discovery; preserve active phase and Point Edit order. First 13 CORE KNOWLEDGE cards and existing discovery route published in 50bbfeb; verify fresh offline and actual model behavior, then expand generated metadata and bounded retrieval incrementally. Mandatory shared-agent inheritance: expose admitted external AI APIs as lazy local-agent tools outside migration; reuse common task planning/queue, dispatch, Guardian, recovery, verified results and telemetry. Verify ordinary agent, Inline Edit and autonomous task execution. Future phase after Rust Migration acceptance: generalize verified free cloud model dispatch into local-agent subagents for code generation, analysis, repair, tests and review, with independent slots per model on the same API, no artificial fixed concurrency ceilings, real quotas and resource/security gates. Local AI coordinates and verifies. Do not expand the current migration scope.",
+      "blocker": "Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open. CORE KNOWLEDGE initial implementation is not runtime/CI accepted.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
         "native-tool-recovery-5f40a13",
@@ -6533,7 +8168,8 @@
         "ci-runtime-af96345",
         "ci-runtime-b491155-pending",
         "ci-runtime-21c336c",
-        "ci-runtime-0acd9ef"
+        "ci-runtime-0acd9ef",
+        "core-knowledge-first-50bbfeb"
       ],
       "affected_paths": [
         "blackchpok_ide/llm_client.py",
@@ -6573,7 +8209,14 @@
         "blackchpok_ide/power.py",
         "blackchpok_ide/settings_dialog.py",
         "blackchpok_ide/tool_protocol.py",
-        "tests/test_pcmm_durability.py"
+        "tests/test_pcmm_durability.py",
+        "blackchpok_ide/knowledge_pack.py",
+        "blackchpok_ide/tool_specs.py",
+        "blackchpok_ide/tool_lazy.py",
+        "blackchpok_ide/ast_index.py",
+        "docs/MASTER_ROADMAP.md",
+        "AGENTS.md",
+        "tests/test_tool_registry_budget.py"
       ]
     },
     {
@@ -6588,8 +8231,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Point Edit only: finish macOS exact-core CI; reuse owner Windows and hosted Windows/Linux evidence. Select one reviewed PyO3/Maturin or bounded IPC adapter, expose actual runtime_backend status, verify parity, same-machine performance, callers, packaging and rollback. Build isolated dependency-closed candidate against live main after safe handoff of existing rolling recipe; automatically publish immediately after exact acceptance, verify ref and credit, without another owner reminder. Do not begin the next puzzle first.",
-      "blocker": "Physical Windows and hosted Windows/Linux differential tests passed (7489 cases per run). macOS queued; adapter, benchmark, packaging and isolated main acceptance open. Main 12f4659 lacks Rust and Python Point Edit paths; existing workspace rolling recipe pending. Startup banner added, its regression CI unverified. No migration credit.",
+      "next_action": "Differentiate Gemini response rejection causes without exposing content. Verify assembled public fragments under Guardian and local resume.",
+      "blocker": "24h fault soak and full automatic integration remain open. Synthetic-only anonymous access. Guardian policy block on one restored draft, no isolation outage. No new migration credit. Context service candidate: five Rust test functions authored, eight legacy arithmetic reference cases computed separately; no Rust compiler or owner PC access in this session, its six CI jobs passed on three operating systems, no native chat consumer, hardware benchmark or formal acceptance. New scheduler/RAG candidate: five test functions added (including 96 autonomous flag combinations); all six CI jobs on code SHA 5b32905 passed; journal recovery, scoped retrieval and actual chat integration not yet accepted. Native queue candidate: five tests authored; process-death stale lease requires explicit offline reconciliation, no automatic lease break, no Windows write-through parity, legacy queue migration or trusted journal verifier, no actual native agent consumer or physical power-loss acceptance. Snapshot checksum is corruption detection only. Prior queue CI passed all six jobs. Native journal candidate: all six CI jobs passed; opaque receipts are not cryptographic authentication, independent current-state verification, or exactly-once external execution. V1 interrupted tasks require explicit reconciliation. Retains current attempt journal only; historical attempt audit remains open. No native worker or Guardian integration yet. New durability candidate: all six CI jobs passed; legacy empty/unknown writer sentinel is still explicitly fenced, missing or corrupt committed snapshots require offline review, reviewed stage rollback is not external effect verification, private directory/ACL trust and physical power-loss acceptance remain open. No native worker or Guardian integration; no migration credit. Native Guardian read-only candidate: all six CI jobs passed; no complete filesystem sandbox, no hostile concurrent path/mount race guarantees, Windows directory identity comparison is metadata-based, hardlinked file reads blocked but Windows listing does not verify link count, no mutation/command/provider/skill authority, no actual native model caller. Local observations may contain sensitive content despite name-based filtering; do not send to cloud. No physical owner PC or local Rust compiler in session. Reviewed-edit candidate: latest exact-code CI passed all six jobs; first edit commit had Rust Linux/macOS success and Windows cancellation, not an accepted candidate. Trusted-host API, not model-callable or real approval UI yet. Only existing UTF-8 file edits in cooperative trusted workspace; no adversarial atomic compare-and-swap, protected installed IDE/system-root admission integration, full ACL/xattr parity, staged cleanup UI or real power-loss acceptance. Backup before/after bytes are private local plaintext, checksum detects accidental corruption only; encryption/retention policy and historical evidence acceptance remain open. No automatic recovery/replay or release credit. Native agent integration: deterministic adapter CI passed, actual GGUF tokenizer/generation and cancellation implementation, host approval UI, worker isolation, durable transcript/compaction and independent verification remain open. Scoped RAG: all six CI jobs passed, only in-memory semantic indexing with explicitly selected files and host embedding adapter; no persisted SQLite/FTS5/BM25 parity, automatic crawling, full NEUROMESH, encryption or real embedding measurements. Retained retrieved context is historical untrusted observation, not proof of current revision or authority. No migration acceptance or hardware benchmark. Candidate coverage tracks partial source correspondence only; 0 accepted/published puzzles. Real model adapter not yet implemented. Native migration: 9e73aa0 CI passed, CLI currently inventory only; no native HTTP, actual inference, compiler or unattended translation. Previous speed commit 21b0f4c failed three differential jobs due to two outdated test assumptions; updated tests now mock catalogs and join independent route workers. Latest exact CI passed all six jobs. Legacy discovery still has sequential endpoint-admission fallback and search-stage barriers; no measured live speed or utilization, no full 100% subagent utilization claim, provider quotas/permission and source gates unchanged. Fixed 369-file reporting baseline preserved; overnight eligibility excludes two additional test helpers (367 current candidates before acceptance). Native network diagnostic: Rust invokes trusted external curl (not in-process TLS); public IPv4 only, DNS resolution may block, no automated provider quota handling, no actual network request in CI/this session, no background Discovery/search or source generation. Strict custom bounded JSON parser needs further review/fuzzing. Latest diagnostic differential CI passed all three platforms. No proven live model utilization or full migration acceptance. New multi-provider audit: 2 of six jobs confirmed successful; remaining checks not accepted. Explicit local manifest with one quota group per hostname, no automatic quota inference, HTTP Retry-After persistence or retry loop, no cancellation of in-flight transport, DNS may block. Generic curl HTTPS IPv4 diagnostic only; AI Horde excluded pending its separate protocol. A single run stops endpoint on quota/auth/unavailable response; no source dispatch, shared durable provider pool, real local GGUF, compiler or production readiness. No live endpoints tested here; test adapters are deterministic. Recurring Discovery candidate 3df348672d6a93a9282ea379963f59f348b052bd: 0 of six jobs confirmed successful; remaining checks not accepted. Explicit approved route manifest, fixed synthetic probes only. Persistent history is endpoint-aggregate completed-cycle evidence, not per-model admission or live readiness; interrupted cycle partial counters are not claimed. Numeric Retry-After only (curl >=7.84 write-out header support); date/unknown quota held for operator review, wall-clock deadline depends on trustworthy system clock. Stop file prevents new work after cooperative check, does not kill active curl/DNS. Private profile snapshots are checksummed, not encrypted/authenticated; physical power loss untested, corrupt/staged state requires offline review. No live API testing, automatic internet enumeration, source translation, GGUF or measured throughput; legacy Python remains available. Local inference: first commit all six CI jobs passed using loopback fixture, not real GGUF; requires operator-owned existing llama-server and exact model id, current HTTP response must be nonchunked JSON, no process ownership/installation or weights identity proof, prompt measurement cancellation not propagated through existing LocalModel trait. Local pass: 3 of six jobs confirmed successful; remaining checks not accepted. Sequential local generation only; no cloud source dispatch, chunk splitting, isolated compiler, repair, semantic tests, automatic retries of incomplete drafts or accepted migration. Stop marker checked between files, not active request; per-revision receipts detect accidental corruption but not malicious same-user changes, do not bind model weights or acceptance. Explicit private profile and trusted Git environment required. 1 MiB per source, context-budget failures recorded as review-required, no real hardware run. Native compiler host adapter: CI passes protocol and SHA-256 tests, not a live Docker isolation test. Requires approved trusted local Docker executable, immutable pre-provisioned Guardian image and explicit existing approval flags. Existing Python harness remains inside container; no host Python fallback. Conservative source screen is not full legacy static policy parity. Fixed Linux metadata-only environment, no Cargo/build scripts, execution or behavior tests. Native compiler cleanup marker requires manual operator review if uncertain; separate native writer lock does not coordinate legacy Python sandbox. Repair is an explicit pass with separate attempt number, not continuous Point Edit or integrated supervisor; original never overwritten. Latest repair CI: 0 of six jobs confirmed successful; remaining checks not accepted. No real Qwen inference or hardware acceptance; no cloud source work yet. Native panel is an explicit trusted executable adapter, not an autonomous source-work coordinator. No actual local PC/UI launch, Qwen, Docker or online endpoint run verified here. Separate local stages require user selection, Discovery is synthetic-only; cooperative stop cannot guarantee immediate interruption. UI CI pending. No Python product development or new Python IPC. Unified pipeline: 4/9 exact-code jobs successful at checkpoint; 0 failed, 5 pending. One local sweep and one explicit repair alternative per failed original; prior successful alternatives reused, unresolved initial intent stays held. No continuous 24/7 automatic retry, chunking, source-cloud integration or behavioral parity. Real Qwen/llama-server and approved Docker environment required; synthetic test adapters do not prove hardware execution. Stop checks file marker and cancels native client I/O, not proven to halt server-side inference immediately. Separate Discovery remains synthetic-only; no live utilization measurement. No changes to Codex editor, main UI or themes this pass. Owner requires actual usable automation before PC test; hardware acceptance remains a separate prerequisite and cannot be guaranteed remotely. Knowledge 9/9 successful; static curated advice injected as prompt context, not training or measured speedup. Cloud exercise uses fixed public material, one basic numeric question, not evidence of code translation competency; same aggregate history/quota fence as health. Explicitly authorized route manifest still required. Iterative repair 9/9 successful; repeated sweep stops when no retryable failures, held/incomplete original drafts require review; no automatic cloud source dispatch or semantic parity yet. The latest repaired parent is verified for inference but stored repair receipts still anchor original lineage, not an explicit parent hash. No real Qwen/Docker/online endpoint run in this session. Public-source lane latest CI: 4/9 successful, 0 failed, 5 pending. Only exact whole small modules under blackchpok_ide and embedded published Git list; conservative substring deny screen may exclude harmless code, not a complete secret detector. Git SHA-1 for existing object identity, not cryptographic attestation, trusted repository/build/manifest prerequisite. One approved route group per hostname, no automatic discovery of new URLs or credentials, no AI Horde source lane; no live cloud requests or real hardware tested. Per-model requests follow exact synthetic health success, share durable quota record; uncertain/failed request intents retained and skipped, no automatic retry of those identities. Cloud candidates are compiled separately under approved Guardian; cannot be promoted into local pipeline or product without semantic validation and explicit integration. No model training, verified experience accumulation or large-file splitting yet. No intermediate PC run requested. Monitor code and fixture screenshot gate authored; no exact-revision CI or actual pixel/interaction parity yet. Prior owner screenshot shows native generation preflight, not accepted source migration. All remaining screenshot states, full automatic provider admission, reviewer/NEUROMESH/RAG telemetry and physical parity remain open. No acceptance credit.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -6600,7 +8243,69 @@
         "point-rust-candidate-f203efd",
         "point-rust-physical-windows-f0c265c",
         "point-rust-ci-3af6032",
-        "point-runtime-banner-5a7dbbe"
+        "point-runtime-banner-5a7dbbe",
+        "point-native-abi-7af9ebe",
+        "point-abi-ci-a337356",
+        "point-main-source-presence-476ff48",
+        "point-dev-launch-d325e3e",
+        "point-dev-ci-d325e3e",
+        "point-owner-benchmark-acb924e",
+        "point-owner-dev-launch-74a6296",
+        "point-copy-search-opt-13239f3",
+        "point-startup-smoke-terminal-794a18b",
+        "point-owner-startup-bench-6f97821",
+        "point-direct-output-74560f4",
+        "rust-migration-preflight-3b46de0",
+        "point-owner-direct-output-31a72a4",
+        "rust-generator-png-2a99f18",
+        "owner-generator-build-4cd39d9",
+        "rgb-rust-2b91d15",
+        "rust-nightly-aa96290",
+        "autonomous-rust-24h-75882d4",
+        "rust-unattended-43ffd09",
+        "rust-layout-7762d33",
+        "rust-progress-30f090f",
+        "rust-png-frame-a988bd6",
+        "rust-local-gpu-dcb4724",
+        "rust-overnight-ccd3fc2",
+        "rust-files-cc2e5e7",
+        "rust-review-cc5132b",
+        "rust-repair-b41b32a",
+        "ci-migration-b41b32a",
+        "ci-guardian-1e4dbc8",
+        "discovery-b0a3967",
+        "migration-stream-22bbe41",
+        "horde-a72b3ab",
+        "native-desktop-491fb1a",
+        "native-ui-tests-ab40949",
+        "desktop-chat-b926bc2",
+        "native-workspace-a3b9478",
+        "native-layout-dd4474c",
+        "native-layout-db3a747",
+        "native-settings-982f37c",
+        "native-chat-layout-e538e4f",
+        "native-actions-65c31d4",
+        "native-export-9df5b74",
+        "native-export-4c55da0",
+        "native-export-06e5f16",
+        "native-export-c2117e3",
+        "native-export-a1c9611",
+        "native-export-d4e3fd5",
+        "m28-live-0d9fcfc",
+        "m29-studio-7f30304",
+        "m29-owner-5243ced",
+        "m29-owner-stream-a3bdfbb",
+        "supervisor-monitor-fca5da5",
+        "embedded-stop-fef09fd",
+        "in-ide-embedded-8eed559",
+        "nvml-monitor-a018f89",
+        "cloud-results-4511fa2",
+        "gemini-catalog-3f6b416",
+        "reference-first-c7bf2b7",
+        "nightly-local-parts-ce45e7c",
+        "local-part-context-1232ff7",
+        "geometry-contract-98774a3",
+        "supervisor-diagnostic-5d4357c"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -6621,7 +8326,55 @@
         "Cargo.lock",
         ".github/workflows/rust-point-edit.yml",
         "blackchpok_ide/cli_logger.py",
-        "tests/test_runtime_logging.py"
+        "tests/test_runtime_logging.py",
+        "rust/point_edit_ffi.rs",
+        "main.py",
+        "blackchpok_ide/self_diagnostics.py",
+        "blackchpok_ide/terminal.py",
+        "blackchpok_ide/bench.py",
+        "tools/rust_migration_preflight.py",
+        "tests/test_rust_migration_preflight.py",
+        "tools/rust_migration_engine.py",
+        "rust/generated_paeth.rs",
+        "rust/png_filter.rs",
+        "blackchpok_ide/multiscale.py",
+        "tests/test_rust_migration_engine.py",
+        "run_rust_migration.bat",
+        "rust/rgb_transform.rs",
+        "tools/rust_migration_nightly.py",
+        "run_rust_nightly.bat",
+        "tests/test_rust_migration_nightly.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/autonomous.py",
+        "blackchpok_ide/autonomous_migration.py",
+        "blackchpok_ide/native/api.py",
+        "tests/test_autonomous_continuous.py",
+        "blackchpok_ide/migration_monitor.py",
+        "blackchpok_ide/autonomous_panel.py",
+        "blackchpok_ide/migration_mesh.py",
+        "blackchpok_ide/migration_telemetry.py",
+        "blackchpok_ide/web_ai.py",
+        "tools/audit_discovery.py",
+        "rust/context_policy.rs",
+        "rust/autonomous_policy.rs",
+        "rust/vector_rank.rs",
+        "rust/native_queue.rs",
+        "rust/native_durable.rs",
+        "rust/native_guardian.rs",
+        "rust/native_agent.rs",
+        "rust/native_rag.rs",
+        "rust/native_migration.rs",
+        "rust/migration_main.rs",
+        "rust/native_discovery.rs",
+        "rust/native_discovery_state.rs",
+        "rust/native_local_model.rs",
+        "rust/native_migration_drafts.rs",
+        "rust/native_migration_compiler.rs",
+        "rust/native_menu/src/migration_panel.rs",
+        "rust/native_menu/src/workspace.rs",
+        "rust/native_migration_pipeline.rs",
+        "rust/native_migration_knowledge.rs",
+        "rust/native_public_migration.rs"
       ]
     }
   ],
@@ -6970,7 +8723,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "5a7dbbefb13eef0a225f7101b51a4608c0bd26a2",
+    "expected_ref": "5d4357c8d33dae3dc441e453bf7e081a57a57656",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -7393,34 +9146,31 @@
     "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "18aa7dcb3e2cb684e91be16cd2b8845210262a1d",
-    "observed_at": "2026-12-17T22:44:49Z",
-    "successful_jobs": 8,
+    "subject_sha": "22bbe41244ba5ebe97475a5c3e3042abb57b40a7",
+    "observed_at": "2026-12-18T09:25:34Z",
+    "successful_jobs": 3,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
-    "pending_jobs": 1,
+    "pending_jobs": 0,
     "evidence_ids": [
-      "ci-point-baseline-18aa7dc",
-      "ci-point-full-18aa7dc"
+      "migration-stream-22bbe41"
     ],
-    "note": "Agent runtime run 50173306704: eight successful, macOS Point Edit queued. New optimized code f4b477f run 50176029656 pending; local exact core tests passed separately."
+    "note": "Targeted migration and Point Edit only, not isolated release acceptance."
   },
   "rolling_component": {
-    "id": "workspace-authoritative-settings",
-    "base": "12f465952ab479c1a34549c0348a0bd17bf8b953",
-    "source": "21c336cb035f488a3658c2d104290040f597faf0",
+    "id": "point-edit-copy-optimization",
+    "base": "0f3948d67a2a97407d7a022afe612aeef6ac412c",
+    "source": "13239f30d765e396965cc6ccbc5dc356f3fb9867",
     "commits": [
-      "02f3b65771822571e99e8c041333c700c3879331"
+      "13239f30d765e396965cc6ccbc5dc356f3fb9867"
     ],
-    "candidate": "2b5f243169ad5fe86fb5e941bce64a957f2ef5bb",
-    "tree": "08744a08e3cb9feb33aa03d757b534ebec939d29",
+    "candidate": "77f5d625d4db8374b508a718da38706ccf4af019",
+    "tree": "54dc3e3041810012c17d9eb7c196d6a1cff99f56",
     "paths": [
-      "blackchpok_ide/main_window.py",
-      "tests/test_project_results.py",
-      "tests/test_workspace_binding.py",
-      "tests/test_workspace_dock.py"
+      "rust/point_edit.rs",
+      "rust/point_edit_ffi.rs"
     ],
-    "scope": "Authoritative settings workspace in IDE event and preview handlers; independent of later chat and Chain features. Acceptance pending."
+    "scope": "Exact original Rust matching and ABI copy optimization only; existing optional backend and Python remain unchanged. Prior workspace-authoritative-settings recipe retained in history at ed06c62 (its source is an ancestor of main, later file versions differ; no retrospective acceptance). Isolated CI, applicable physical/adapter and benchmark acceptance pending."
   },
   "rust_puzzles": [
     {
@@ -7430,6 +9180,645 @@
       "source_blob": "7c731fdfeda755ad4c28a27c3b6a04a67b1aa720",
       "status": "candidate",
       "baseline_benchmark_id": "point-performance-baseline-f4b477f"
+    },
+    {
+      "id": "context-retention",
+      "source_path": "blackchpok_ide/context_policy.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "785fac896e594b8afc407e42767bb2e4bbd6fe98",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/context_policy.rs"
+      ],
+      "candidate_sha": "b3d8221697ecd97ee5c7f056d433815a028a43c9",
+      "note": "Partial native implementation related to this source; no full-file behavioral parity, migration acceptance or main publication claimed."
+    },
+    {
+      "id": "context-budget",
+      "source_path": "blackchpok_ide/context_budget.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "93576f993e765ac5f8477283fe78230cfc25f77b",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/context_policy.rs"
+      ],
+      "candidate_sha": "b3d8221697ecd97ee5c7f056d433815a028a43c9",
+      "note": "Partial native implementation related to this source; no full-file behavioral parity, migration acceptance or main publication claimed."
+    },
+    {
+      "id": "autonomous-policy",
+      "source_path": "blackchpok_ide/autonomous.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "0d4dff6c4a94dd5bc88b7086b4fea0182095f828",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/autonomous_policy.rs"
+      ],
+      "candidate_sha": "5b32905f9f0f5fed3a0e4b20eb6a06ba93d13aa6",
+      "note": "Partial native implementation related to this source; no full-file behavioral parity, migration acceptance or main publication claimed."
+    },
+    {
+      "id": "durable-queue",
+      "source_path": "blackchpok_ide/queue_engine.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "e13adcfb39921cf14a8dae00ba2e6f23240dcac0",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_queue.rs"
+      ],
+      "candidate_sha": "e7b2dd4433bdcf906f278b34643916144907b109",
+      "note": "Partial native implementation related to this source; no full-file behavioral parity, migration acceptance or main publication claimed."
+    },
+    {
+      "id": "durable-io",
+      "source_path": "blackchpok_ide/durable_io.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "c840f833cbf44d1b2a757920ad79f0664b5ea872",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_durable.rs"
+      ],
+      "candidate_sha": "e7b2dd4433bdcf906f278b34643916144907b109",
+      "note": "Partial native implementation related to this source; no full-file behavioral parity, migration acceptance or main publication claimed."
+    },
+    {
+      "id": "operation-journal",
+      "source_path": "blackchpok_ide/operation_journal.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "d5a51cbf8270e6b32584bb2baafbe21a85fe0127",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_queue.rs"
+      ],
+      "candidate_sha": "b71acbe694d366875d59df63c7fdf47df1b4e916",
+      "note": "Partial native implementation related to this source; no full-file behavioral parity, migration acceptance or main publication claimed."
+    },
+    {
+      "id": "task-operations",
+      "source_path": "blackchpok_ide/task_operations.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "6dfcb0298b8f2a45c558e4dba96f1f13d183f105",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_guardian.rs",
+        "rust/native_queue.rs"
+      ],
+      "candidate_sha": "82b87497116471d22be6371051296202490292d3",
+      "note": "Partial native implementation related to this source; no full-file behavioral parity, migration acceptance or main publication claimed."
+    },
+    {
+      "id": "permissions",
+      "source_path": "blackchpok_ide/permissions.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "cd635b353375c6b2e04ae572e38273874a0e026e",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_guardian.rs"
+      ],
+      "candidate_sha": "82b87497116471d22be6371051296202490292d3",
+      "note": "Partial native implementation related to this source; no full-file behavioral parity, migration acceptance or main publication claimed."
+    },
+    {
+      "id": "file-evidence",
+      "source_path": "blackchpok_ide/file_evidence.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "0fb027d39c3f6123c0c7881d3fc0c7a01a61b4ef",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_guardian.rs"
+      ],
+      "candidate_sha": "82b87497116471d22be6371051296202490292d3",
+      "note": "Partial native implementation related to this source; no full-file behavioral parity, migration acceptance or main publication claimed."
+    },
+    {
+      "id": "agent-runtime",
+      "source_path": "blackchpok_ide/agent_runtime.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "1dc383905f69deba81130cbeef4fbea689f43039",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_agent.rs",
+        "rust/native_local_model.rs"
+      ],
+      "candidate_sha": "24f02512deb59514ca64d07c0c2a9c3db601a49d",
+      "note": "Partial native agent lifecycle with typed local llama-server adapter; no real UI, hardware or full runtime acceptance."
+    },
+    {
+      "id": "agent-tools",
+      "source_path": "blackchpok_ide/agent_tools.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "9ce2e167fe4ccada9eb23f70b4d22fa98a1221ac",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_guardian.rs"
+      ],
+      "candidate_sha": "82b87497116471d22be6371051296202490292d3",
+      "note": "Partial native implementation related to this source; no full-file behavioral parity, migration acceptance or main publication claimed."
+    },
+    {
+      "id": "rag-service",
+      "source_path": "blackchpok_ide/rag.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "000d222ab2882d178e0c05bac9442f2997257b23",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_rag.rs"
+      ],
+      "candidate_sha": "31dd1968dedb2857141dd0bf4bc60d5aec5f293d",
+      "note": "Partial native implementation related to this source; no full-file behavioral parity, migration acceptance or main publication claimed."
+    },
+    {
+      "id": "rag-engine",
+      "source_path": "rag_engine.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "7d084fc4f7888dc85e5f61625dc43394a654c280",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_rag.rs",
+        "rust/vector_rank.rs"
+      ],
+      "candidate_sha": "31dd1968dedb2857141dd0bf4bc60d5aec5f293d",
+      "note": "Partial native implementation related to this source; no full-file behavioral parity, migration acceptance or main publication claimed."
+    },
+    {
+      "id": "native-migration-supervisor",
+      "source_path": "tools/rust_migration_nightly.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "71c0bdbf62db0f75583dacd6a94154614fb7e95a",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_migration.rs",
+        "rust/migration_main.rs",
+        "rust/native_discovery.rs",
+        "rust/native_discovery_state.rs",
+        "rust/native_local_model.rs",
+        "rust/native_migration_drafts.rs",
+        "rust/native_migration_compiler.rs",
+        "rust/native_migration_pipeline.rs",
+        "rust/native_migration_knowledge.rs",
+        "rust/native_public_migration.rs"
+      ],
+      "candidate_sha": "236137f9bf34ddf99d75e5963f77d71a62746bff",
+      "note": "Partial native local migration pipeline and public-source cloud candidate lane under shared provider quota state; exact embedded publication manifest and Git SHA-1 identity plus SHA-256 receipts, per-model synthetic health gate, immutable alternatives and isolated metadata compilation. No integrated semantic acceptance, full source coverage or physical live-model validation."
+    },
+    {
+      "id": "native-migration-model-pool",
+      "source_path": "blackchpok_ide/migration_mesh.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "ff4e07286d75f308b43355cd169536db54a13a7c",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_migration.rs",
+        "rust/native_discovery.rs",
+        "rust/native_public_migration.rs"
+      ],
+      "candidate_sha": "236137f9bf34ddf99d75e5963f77d71a62746bff",
+      "note": "Partial native local migration pipeline and public-source cloud candidate lane under shared provider quota state; exact embedded publication manifest and Git SHA-1 identity plus SHA-256 receipts, per-model synthetic health gate, immutable alternatives and isolated metadata compilation. No integrated semantic acceptance, full source coverage or physical live-model validation."
+    },
+    {
+      "id": "native-discovery-catalog",
+      "source_path": "blackchpok_ide/web_ai.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "3c6522a95bea164f53fe82abdb90aa411277eb2e",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_migration.rs",
+        "rust/migration_main.rs",
+        "rust/native_discovery.rs",
+        "rust/native_discovery_state.rs",
+        "rust/native_migration_knowledge.rs",
+        "rust/native_public_migration.rs"
+      ],
+      "candidate_sha": "236137f9bf34ddf99d75e5963f77d71a62746bff",
+      "note": "Partial native local migration pipeline and public-source cloud candidate lane under shared provider quota state; exact embedded publication manifest and Git SHA-1 identity plus SHA-256 receipts, per-model synthetic health gate, immutable alternatives and isolated metadata compilation. No integrated semantic acceptance, full source coverage or physical live-model validation."
+    },
+    {
+      "id": "native-discovery-audit",
+      "source_path": "tools/audit_discovery.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "5c3264107c40560d65738181b346e11b4a96bc91",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/migration_main.rs",
+        "rust/native_discovery.rs",
+        "rust/native_discovery_state.rs",
+        "rust/native_migration_knowledge.rs"
+      ],
+      "candidate_sha": "f99490a79fc0c1462b3c6b1ffd9cdc6b2dae18ed",
+      "note": "Partial native inventory, explicit multi-provider synthetic audit and independent recurring provider lanes with durable aggregate history, OS writer lock, atomic snapshots, quota deadline or review fence. No automatic Internet search, model-specific persistent records, complete code generation or acceptance. Shared static reviewed knowledge v1, local targeted context and optional cloud synthetic exercise; not weights training, source-cloud translation or acceptance."
+    },
+    {
+      "id": "native-local-model",
+      "source_path": "blackchpok_ide/runtime.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "37692301f3f7d7d93106c58ff833689a0ae28f3c",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_local_model.rs",
+        "rust/native_migration_knowledge.rs"
+      ],
+      "candidate_sha": "f99490a79fc0c1462b3c6b1ffd9cdc6b2dae18ed",
+      "note": "Partial native loopback llama-server readiness and inference client, exact token budget and typed agent adapter; no owned server installation, startup, process recovery, GPU hardware acceptance or full runtime parity. Shared static reviewed knowledge v1, local targeted context and optional cloud synthetic exercise; not weights training, source-cloud translation or acceptance."
+    },
+    {
+      "id": "native-guardian-compiler",
+      "source_path": "blackchpok_ide/guardian_sandbox.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "5d5ff1a6be2f97ae231b74275ab6fe2d2dc35103",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_migration_compiler.rs"
+      ],
+      "candidate_sha": "83cde5b80178d344cca62ee8059a82cb59b6aee3",
+      "note": "Partial Rust metadata compile protocol, typed result validation and SHA-256 binding. Other Guardian functions and Python harness not migrated."
+    },
+    {
+      "id": "native-container-adapter",
+      "source_path": "blackchpok_ide/codemesh_sandbox.py",
+      "source_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+      "source_blob": "73f72165e2630e84a401f820b99700ec016fc6bd",
+      "status": "candidate",
+      "replacement_paths": [
+        "rust/native_migration_compiler.rs"
+      ],
+      "candidate_sha": "83cde5b80178d344cca62ee8059a82cb59b6aee3",
+      "note": "Partial Docker CLI isolation for metadata compilation, bounded I/O, immutable local image preflight and persistent uncertain cleanup fence. Generic CodeMesh sandbox and full physical acceptance not migrated."
     }
-  ]
+  ],
+  "rust_source_inventory": {
+    "baseline_sha": "4780cc6d8cb6d722af8f1f1465425cc40b800a16",
+    "baseline_tree": "bfcf7e84af9a5de311ce3ecf485df8e211fe070b",
+    "paths": [
+      "agent_tools.py",
+      "blackchpok_ide/__init__.py",
+      "blackchpok_ide/adaptive.py",
+      "blackchpok_ide/agent.py",
+      "blackchpok_ide/agent_runtime.py",
+      "blackchpok_ide/agent_tools.py",
+      "blackchpok_ide/app_control.py",
+      "blackchpok_ide/ast_index.py",
+      "blackchpok_ide/auto_setup.py",
+      "blackchpok_ide/autonomous.py",
+      "blackchpok_ide/autonomous_migration.py",
+      "blackchpok_ide/autonomous_panel.py",
+      "blackchpok_ide/autonomy.py",
+      "blackchpok_ide/bench.py",
+      "blackchpok_ide/browser_panel.py",
+      "blackchpok_ide/cases_panel.py",
+      "blackchpok_ide/cdp.py",
+      "blackchpok_ide/chain_client.py",
+      "blackchpok_ide/chain_control.py",
+      "blackchpok_ide/chain_http.py",
+      "blackchpok_ide/chain_process.py",
+      "blackchpok_ide/chain_server.py",
+      "blackchpok_ide/chain_supervisor.py",
+      "blackchpok_ide/changes_panel.py",
+      "blackchpok_ide/chat_activity_ribbon.py",
+      "blackchpok_ide/chat_activity_view.py",
+      "blackchpok_ide/chat_list_panel.py",
+      "blackchpok_ide/chat_mode_menu.py",
+      "blackchpok_ide/chat_panel.py",
+      "blackchpok_ide/chat_store.py",
+      "blackchpok_ide/cli_logger.py",
+      "blackchpok_ide/cloud_agents.py",
+      "blackchpok_ide/code_quality.py",
+      "blackchpok_ide/codemesh_assembly.py",
+      "blackchpok_ide/codemesh_background.py",
+      "blackchpok_ide/codemesh_cache.py",
+      "blackchpok_ide/codemesh_capacity.py",
+      "blackchpok_ide/codemesh_client.py",
+      "blackchpok_ide/codemesh_container_gate.py",
+      "blackchpok_ide/codemesh_coordinator.py",
+      "blackchpok_ide/codemesh_delivery.py",
+      "blackchpok_ide/codemesh_delivery_controller.py",
+      "blackchpok_ide/codemesh_delivery_host.py",
+      "blackchpok_ide/codemesh_delivery_recovery.py",
+      "blackchpok_ide/codemesh_escrow_sim.py",
+      "blackchpok_ide/codemesh_execution.py",
+      "blackchpok_ide/codemesh_impact.py",
+      "blackchpok_ide/codemesh_journal.py",
+      "blackchpok_ide/codemesh_keys.py",
+      "blackchpok_ide/codemesh_media_artifacts.py",
+      "blackchpok_ide/codemesh_media_backends.py",
+      "blackchpok_ide/codemesh_media_client.py",
+      "blackchpok_ide/codemesh_media_privacy.py",
+      "blackchpok_ide/codemesh_media_protocol.py",
+      "blackchpok_ide/codemesh_media_quality.py",
+      "blackchpok_ide/codemesh_media_service.py",
+      "blackchpok_ide/codemesh_mixed_coordinator.py",
+      "blackchpok_ide/codemesh_mixed_journal.py",
+      "blackchpok_ide/codemesh_mixed_media.py",
+      "blackchpok_ide/codemesh_mixed_plan.py",
+      "blackchpok_ide/codemesh_oracle.py",
+      "blackchpok_ide/codemesh_payment_contract.py",
+      "blackchpok_ide/codemesh_privacy.py",
+      "blackchpok_ide/codemesh_protocol.py",
+      "blackchpok_ide/codemesh_provisioning.py",
+      "blackchpok_ide/codemesh_reputation.py",
+      "blackchpok_ide/codemesh_reputation_router.py",
+      "blackchpok_ide/codemesh_sandbox.py",
+      "blackchpok_ide/codemesh_screening.py",
+      "blackchpok_ide/codemesh_service.py",
+      "blackchpok_ide/codemesh_session.py",
+      "blackchpok_ide/codemesh_storage.py",
+      "blackchpok_ide/codemesh_transfer.py",
+      "blackchpok_ide/codemesh_transport.py",
+      "blackchpok_ide/codemesh_verification.py",
+      "blackchpok_ide/codemesh_wire.py",
+      "blackchpok_ide/codemesh_worker.py",
+      "blackchpok_ide/command_guard.py",
+      "blackchpok_ide/command_menu.py",
+      "blackchpok_ide/command_registry.py",
+      "blackchpok_ide/commands.py",
+      "blackchpok_ide/compute_market.py",
+      "blackchpok_ide/computer_use.py",
+      "blackchpok_ide/computer_use_agent.py",
+      "blackchpok_ide/computer_use_panel.py",
+      "blackchpok_ide/computer_use_windows.py",
+      "blackchpok_ide/config.py",
+      "blackchpok_ide/consensus_rehearsal.py",
+      "blackchpok_ide/context_budget.py",
+      "blackchpok_ide/context_flow.py",
+      "blackchpok_ide/context_panel.py",
+      "blackchpok_ide/context_policy.py",
+      "blackchpok_ide/context_popover.py",
+      "blackchpok_ide/context_probe.py",
+      "blackchpok_ide/context_stats.py",
+      "blackchpok_ide/conversation.py",
+      "blackchpok_ide/crypto_ui.py",
+      "blackchpok_ide/deep_mode.py",
+      "blackchpok_ide/deep_view.py",
+      "blackchpok_ide/device_key_store.py",
+      "blackchpok_ide/dht_diagnostic.py",
+      "blackchpok_ide/dht_discovery.py",
+      "blackchpok_ide/diagnostics.py",
+      "blackchpok_ide/diff_stats.py",
+      "blackchpok_ide/dom_bridge.py",
+      "blackchpok_ide/durable_io.py",
+      "blackchpok_ide/editor.py",
+      "blackchpok_ide/effort.py",
+      "blackchpok_ide/encrypted_owner_storage.py",
+      "blackchpok_ide/encrypted_wallet_storage.py",
+      "blackchpok_ide/endpoint_security.py",
+      "blackchpok_ide/env_setup.py",
+      "blackchpok_ide/evidence.py",
+      "blackchpok_ide/extensions.py",
+      "blackchpok_ide/file_evidence.py",
+      "blackchpok_ide/file_tree.py",
+      "blackchpok_ide/first_run.py",
+      "blackchpok_ide/gdrive_vault.py",
+      "blackchpok_ide/git_repo.py",
+      "blackchpok_ide/gpu_chunk_cache.py",
+      "blackchpok_ide/gpu_fabric.py",
+      "blackchpok_ide/gpu_measurement.py",
+      "blackchpok_ide/gpu_storage_ledger.py",
+      "blackchpok_ide/gpu_weight_artifact.py",
+      "blackchpok_ide/guardian_dependencies.py",
+      "blackchpok_ide/guardian_integrity.py",
+      "blackchpok_ide/guardian_launch.py",
+      "blackchpok_ide/guardian_npm.py",
+      "blackchpok_ide/guardian_npm_artifacts.py",
+      "blackchpok_ide/guardian_npm_install.py",
+      "blackchpok_ide/guardian_npm_installed.py",
+      "blackchpok_ide/guardian_npm_shims.py",
+      "blackchpok_ide/guardian_quarantine.py",
+      "blackchpok_ide/guardian_sandbox.py",
+      "blackchpok_ide/guardian_skill_import.py",
+      "blackchpok_ide/hardware.py",
+      "blackchpok_ide/header_bar.py",
+      "blackchpok_ide/hidpi.py",
+      "blackchpok_ide/history_backup.py",
+      "blackchpok_ide/hmr.py",
+      "blackchpok_ide/hybrid_assistance.py",
+      "blackchpok_ide/hybrid_payment_review.py",
+      "blackchpok_ide/i18n.py",
+      "blackchpok_ide/icons.py",
+      "blackchpok_ide/imaging.py",
+      "blackchpok_ide/in_app_audit.py",
+      "blackchpok_ide/intent_engine.py",
+      "blackchpok_ide/internet.py",
+      "blackchpok_ide/knowledge_pack.py",
+      "blackchpok_ide/language.py",
+      "blackchpok_ide/layout.py",
+      "blackchpok_ide/layout_profiles.py",
+      "blackchpok_ide/ledger_audit.py",
+      "blackchpok_ide/ledger_disk.py",
+      "blackchpok_ide/ledger_migration.py",
+      "blackchpok_ide/ledger_review_bundle.py",
+      "blackchpok_ide/ledger_transition.py",
+      "blackchpok_ide/live_edit.py",
+      "blackchpok_ide/live_preview.py",
+      "blackchpok_ide/live_studio.py",
+      "blackchpok_ide/live_studio_state.py",
+      "blackchpok_ide/llm_client.py",
+      "blackchpok_ide/local_guard.py",
+      "blackchpok_ide/lockfile.py",
+      "blackchpok_ide/longchat.py",
+      "blackchpok_ide/main_window.py",
+      "blackchpok_ide/markdown_view.py",
+      "blackchpok_ide/mcp_client.py",
+      "blackchpok_ide/mcp_panel.py",
+      "blackchpok_ide/mcp_supervisor.py",
+      "blackchpok_ide/mcp_watch.py",
+      "blackchpok_ide/member_rotation.py",
+      "blackchpok_ide/memory_bridge.py",
+      "blackchpok_ide/message_parts.py",
+      "blackchpok_ide/migration_checkpoint.py",
+      "blackchpok_ide/migration_mesh.py",
+      "blackchpok_ide/migration_monitor.py",
+      "blackchpok_ide/migration_recovery.py",
+      "blackchpok_ide/migration_telemetry.py",
+      "blackchpok_ide/mode_learning.py",
+      "blackchpok_ide/model_caps.py",
+      "blackchpok_ide/model_hub.py",
+      "blackchpok_ide/model_hub_panel.py",
+      "blackchpok_ide/model_menu.py",
+      "blackchpok_ide/model_profile.py",
+      "blackchpok_ide/model_selector.py",
+      "blackchpok_ide/model_verify.py",
+      "blackchpok_ide/modes.py",
+      "blackchpok_ide/modes_menu.py",
+      "blackchpok_ide/multiscale.py",
+      "blackchpok_ide/native/__init__.py",
+      "blackchpok_ide/native/_abi.py",
+      "blackchpok_ide/native/_bindings.py",
+      "blackchpok_ide/native/_quant.py",
+      "blackchpok_ide/native/api.py",
+      "blackchpok_ide/native/bridge.py",
+      "blackchpok_ide/native/chatfmt.py",
+      "blackchpok_ide/native/embeddings.py",
+      "blackchpok_ide/native/engine.py",
+      "blackchpok_ide/native/gguf.py",
+      "blackchpok_ide/native/inspect.py",
+      "blackchpok_ide/native/kv.py",
+      "blackchpok_ide/native/manager.py",
+      "blackchpok_ide/native/sampling.py",
+      "blackchpok_ide/native/tokenizer.py",
+      "blackchpok_ide/native/vision.py",
+      "blackchpok_ide/native_menu.py",
+      "blackchpok_ide/nav_sidebar.py",
+      "blackchpok_ide/neuromesh_panel.py",
+      "blackchpok_ide/offline.py",
+      "blackchpok_ide/opening_state.py",
+      "blackchpok_ide/operation_journal.py",
+      "blackchpok_ide/outline_icons.py",
+      "blackchpok_ide/outline_panel.py",
+      "blackchpok_ide/owner_checkpoint_card.py",
+      "blackchpok_ide/palette.py",
+      "blackchpok_ide/path_scan.py",
+      "blackchpok_ide/pcmm/__init__.py",
+      "blackchpok_ide/pcmm/budget.py",
+      "blackchpok_ide/pcmm/models.py",
+      "blackchpok_ide/pcmm/repository.py",
+      "blackchpok_ide/pcmm/retrieval.py",
+      "blackchpok_ide/pcmm/service.py",
+      "blackchpok_ide/pcmm/store.py",
+      "blackchpok_ide/pcmm/tools.py",
+      "blackchpok_ide/permissions.py",
+      "blackchpok_ide/planner.py",
+      "blackchpok_ide/planning.py",
+      "blackchpok_ide/point_edit.py",
+      "blackchpok_ide/polyglot_live.py",
+      "blackchpok_ide/portable_key_vault.py",
+      "blackchpok_ide/power.py",
+      "blackchpok_ide/pq_migration.py",
+      "blackchpok_ide/preview_panel.py",
+      "blackchpok_ide/project_gate.py",
+      "blackchpok_ide/project_result_actions.py",
+      "blackchpok_ide/project_results.py",
+      "blackchpok_ide/project_results_view.py",
+      "blackchpok_ide/provider_adapters.py",
+      "blackchpok_ide/provider_admission.py",
+      "blackchpok_ide/providers.py",
+      "blackchpok_ide/pulse.py",
+      "blackchpok_ide/queue_engine.py",
+      "blackchpok_ide/queue_panel.py",
+      "blackchpok_ide/rag.py",
+      "blackchpok_ide/rag_panel.py",
+      "blackchpok_ide/recovery_phrase.py",
+      "blackchpok_ide/response_engine.py",
+      "blackchpok_ide/runtime.py",
+      "blackchpok_ide/runtime_panel.py",
+      "blackchpok_ide/runtime_posix_install.py",
+      "blackchpok_ide/safe.py",
+      "blackchpok_ide/scoped_code_edit.py",
+      "blackchpok_ide/screenshot.py",
+      "blackchpok_ide/secrets.py",
+      "blackchpok_ide/self_diagnostics.py",
+      "blackchpok_ide/selflearning.py",
+      "blackchpok_ide/selfrepair.py",
+      "blackchpok_ide/semantic_router.py",
+      "blackchpok_ide/server_state.py",
+      "blackchpok_ide/session_header.py",
+      "blackchpok_ide/settings_dialog.py",
+      "blackchpok_ide/shell_session.py",
+      "blackchpok_ide/skill_security.py",
+      "blackchpok_ide/skills.py",
+      "blackchpok_ide/skills_panel.py",
+      "blackchpok_ide/slash_commands.py",
+      "blackchpok_ide/social.py",
+      "blackchpok_ide/stage_strip.py",
+      "blackchpok_ide/stats_bar.py",
+      "blackchpok_ide/stream_apply.py",
+      "blackchpok_ide/swarm_mesh.py",
+      "blackchpok_ide/swarm_p2p.py",
+      "blackchpok_ide/syntax.py",
+      "blackchpok_ide/tabs.py",
+      "blackchpok_ide/task_center.py",
+      "blackchpok_ide/task_executor.py",
+      "blackchpok_ide/task_lifecycle.py",
+      "blackchpok_ide/task_operations.py",
+      "blackchpok_ide/task_plan.py",
+      "blackchpok_ide/task_planner.py",
+      "blackchpok_ide/telemetry_store.py",
+      "blackchpok_ide/terminal.py",
+      "blackchpok_ide/theme.py",
+      "blackchpok_ide/thumbs.py",
+      "blackchpok_ide/tool_dialect.py",
+      "blackchpok_ide/tool_lazy.py",
+      "blackchpok_ide/tool_orchestrator.py",
+      "blackchpok_ide/tool_protocol.py",
+      "blackchpok_ide/tool_router.py",
+      "blackchpok_ide/tool_select.py",
+      "blackchpok_ide/tool_specs.py",
+      "blackchpok_ide/tool_windows.py",
+      "blackchpok_ide/tools_panel.py",
+      "blackchpok_ide/trace_store.py",
+      "blackchpok_ide/transcript_recall.py",
+      "blackchpok_ide/ui_diagnostics.py",
+      "blackchpok_ide/vision.py",
+      "blackchpok_ide/voice.py",
+      "blackchpok_ide/voice_panel.py",
+      "blackchpok_ide/wallet_dialog.py",
+      "blackchpok_ide/wallet_process_lock.py",
+      "blackchpok_ide/web_ai.py",
+      "blackchpok_ide/web_learning.py",
+      "blackchpok_ide/web_server.py",
+      "blackchpok_ide/welcome.py",
+      "blackchpok_ide/widgets.py",
+      "blackchpok_ide/work_log.py",
+      "blackchpok_ide/workspace.py",
+      "blackchpok_ide/workspace_binding.py",
+      "blackchpok_ide/workspace_geometry.py",
+      "blackchpok_ide/workspace_menu.py",
+      "chain_node/device_admission_review.py",
+      "chain_node/funded_service.py",
+      "chain_node/launch_chain.py",
+      "chain_node/light_settlement_review.py",
+      "chain_node/package_standalone.py",
+      "chain_node/reward_registry.py",
+      "chain_node/tpm_quote_review.py",
+      "chain_node/transfer_ledger_review.py",
+      "light_node/blackchpok_light/__init__.py",
+      "light_node/blackchpok_light/__main__.py",
+      "light_node/blackchpok_light/cabinet.py",
+      "light_node/blackchpok_light/dashboard.py",
+      "light_node/blackchpok_light/device_review.py",
+      "light_node/blackchpok_light/dht.py",
+      "light_node/blackchpok_light/economics.py",
+      "light_node/blackchpok_light/file_io.py",
+      "light_node/blackchpok_light/hybrid_session.py",
+      "light_node/blackchpok_light/mesh_directory.py",
+      "light_node/blackchpok_light/metrics.py",
+      "light_node/blackchpok_light/minute_review.py",
+      "light_node/blackchpok_light/public_cache.py",
+      "light_node/blackchpok_light/recovery.py",
+      "light_node/blackchpok_light/recovery_capsule.py",
+      "light_node/blackchpok_light/recovery_link.py",
+      "light_node/blackchpok_light/relay_bridge_review.py",
+      "light_node/blackchpok_light/relay_envelope.py",
+      "light_node/blackchpok_light/relay_policy.py",
+      "light_node/blackchpok_light/rendezvous_review.py",
+      "light_node/blackchpok_light/review_channel.py",
+      "light_node/blackchpok_light/review_wire.py",
+      "light_node/blackchpok_light/reward_binding.py",
+      "light_node/blackchpok_light/service.py",
+      "light_node/blackchpok_light/service_review.py",
+      "light_node/blackchpok_light/singleton.py",
+      "light_node/blackchpok_light/transfer_review.py",
+      "light_node/blackchpok_light/transport.py",
+      "light_node/blackchpok_light/wallet.py",
+      "light_node/build_windows_portable.py",
+      "light_node/launch_light_node.py",
+      "light_node/package_standalone.py",
+      "main.py",
+      "rag_engine.py",
+      "run_tests.py",
+      "tools/audit_discovery.py",
+      "tools/benchmark_chain_hotpath.py",
+      "tools/ci_test_watchdog.py",
+      "tools/codemesh_sandbox/syntax_harness.py",
+      "tools/guardian_sandbox/guardian_harness.py",
+      "tools/ide_startup_smoke.py",
+      "tools/install_ide.py",
+      "tools/local_agent_probe.py",
+      "tools/long_chat_smoke.py",
+      "tools/project_state.py",
+      "tools/rust_migration_engine.py",
+      "tools/rust_migration_nightly.py",
+      "tools/rust_migration_preflight.py",
+      "tools/rust_migration_provision.py"
+    ],
+    "scope": "Tracked regular .py files, excluding tests/ components, test_* components and conftest.py. Includes IDE, chain, Light Node and tools; immutable baseline for coverage reporting."
+  }
 }

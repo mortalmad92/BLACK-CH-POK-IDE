@@ -79,6 +79,28 @@ def validate_entry(key, entry):
 
 
 class CatalogContractTests(unittest.TestCase):
+    def test_english_default_preserves_saved_ukrainian(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        tree = ast.parse((PACKAGE / "i18n.py").read_text(encoding="utf-8"))
+        names = {"DEFAULT_LANGUAGE", "SUPPORTED_LANGUAGES"}
+        nodes = [node for node in tree.body if (
+            isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in node.targets)
+            or isinstance(node, ast.FunctionDef) and node.name == "_read_language")]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            saved = root / "lang.txt"
+            ns = {"Path": Path, "os": os, "language_path": lambda: saved,
+                  "_persist_language": lambda value: saved.write_text(value, encoding="utf8")}
+            exec(compile(ast.Module(body=nodes, type_ignores=[]), "<i18n-contract>", "exec"), ns)
+            with patch.object(Path, "home", return_value=root), patch.dict(os.environ, {"APPDATA": str(root)}):
+                self.assertEqual(ns["_read_language"](), "en")
+                saved.write_text("uk", encoding="utf8")
+                self.assertEqual(ns["_read_language"](), "uk")
+                saved.write_text("invalid", encoding="utf8")
+                self.assertEqual(ns["_read_language"](), "en")
+
     def test_stable_catalog_has_bilingual_named_placeholders(self):
         catalog = stable_catalog((PACKAGE / "i18n.py").read_text(encoding="utf-8"))
         self.assertTrue({"chat.flow.current", "studio.quote", "activity.summary"} <= catalog.keys())

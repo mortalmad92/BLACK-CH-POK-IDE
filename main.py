@@ -280,13 +280,40 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 stop.set()
         threading.Thread(target=watch_parent,name="chain-parent-lease",daemon=True).start()
-        return chain_server.main(actual[1:],parent_stop=stop)
+        def load_account_ui():
+            # Optional IDE-only view. Standalone chain exports no Tk/wallet UI.
+            import tkinter as tk
+            from blackchpok_ide import wallet_dialog
+            return tk, wallet_dialog
+        return chain_server.main(actual[1:],parent_stop=stop,load_account_ui=load_account_ui)
     parser = argparse.ArgumentParser(prog="blackchpok", description="BlackChpok IDE")
     parser.add_argument("workspace", nargs="?", default="", help="Папка проєкту")
     parser.add_argument("--audit-tools", nargs="?", const=0, type=int, default=None, help="Run in-app E2E tool audit")
     parser.add_argument("--selftest", action="store_true", help="Консольна перевірка без вікна")
     parser.add_argument("--version", action="store_true", help="Показати версію")
+    parser.add_argument("--rust-point-edit", metavar="SHA256",
+                        help="Developer opt-in: use the trusted local Rust Point Edit release build")
+    parser.add_argument("--overnight-migration", action="store_true",
+                        help="Start supervised local GPU Rust staging after IDE startup")
+    parser.add_argument("--rust-ui", metavar="SHA256", help="Open the verified local Rust desktop")
     args = parser.parse_args(argv)
+    if args.rust_ui is not None:
+        if args.overnight_migration or args.version or args.selftest or args.audit_tools is not None:
+            parser.error("--rust-ui requires an interactive session")
+        from blackchpok_ide import native_menu
+        binary = Path(__file__).resolve().parent / "rust/native_menu/target/release" / (
+            "blackchpok-menu.exe" if _os_u8.name == "nt" else "blackchpok-menu")
+        _os_u8.environ["BLACKCHPOK_RUST_MENU"] = str(binary)
+        _os_u8.environ["BLACKCHPOK_RUST_MENU_SHA256"] = args.rust_ui
+        try:
+            native_menu.configured_binary()
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        native_menu.desktop_requested = True
+    if args.overnight_migration and args.workspace:
+        parser.error("Overnight migration requires a trusted developer build without a workspace argument")
+    if args.rust_point_edit is not None and (args.version or args.selftest or args.audit_tools is not None):
+        parser.error("--rust-point-edit is only for a normal developer IDE session")
 
     if args.version:
         from blackchpok_ide import APP_NAME, APP_VERSION
@@ -314,6 +341,26 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["BLACKCHPOK_AUDIT_LIMIT"] = str(int(args.audit_tools or 0))
         return run(audit_workspace)
 
+    if args.rust_point_edit is not None:
+        from blackchpok_ide.point_edit import enable_local_rust_candidate
+        try:
+            enable_local_rust_candidate(args.rust_point_edit)
+        except (OSError, ValueError, RuntimeError, AttributeError) as exc:
+            parser.error(f"Rust Point Edit activation failed: {exc}; restart without --rust-point-edit for Python")
+
+    if args.rust_point_edit is None:
+        from blackchpok_ide.point_edit import enable_configured_pyo3, native_policy
+        try:
+            if enable_configured_pyo3():
+                print("Point Edit: Rust / PyO3 (active), policy=" + native_policy(), flush=True)
+        except (OSError, ValueError, RuntimeError, AttributeError, ImportError):
+            print("Point Edit: PyO3 unavailable; using Python.", flush=True)
+
+    if args.overnight_migration:
+        from blackchpok_ide.point_edit import runtime_backend
+        if runtime_backend() != "rust":
+            parser.error("Overnight migration requires a successfully loaded trusted native developer build")
+
     try:
         from blackchpok_ide.cli_logger import setup_clean_terminal_logging, print_startup_banner
         setup_clean_terminal_logging()
@@ -338,6 +385,8 @@ def main(argv: list[str] | None = None) -> int:
         if folder == _ide_dir or _ide_dir in folder.parents:
             parser.error("Choose a project outside the IDE installation directory.")
         _ws_arg = str(folder)
+    if args.overnight_migration:
+        return run(_ws_arg, overnight_migration=True)
     return run(_ws_arg)
 
 

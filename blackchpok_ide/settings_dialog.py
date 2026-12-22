@@ -1289,6 +1289,10 @@ class SettingsDialog(tk.Toplevel):
         # Список типових моделей провайдера — одразу, без натискання
         # «Перевірити ключ». Порожній Combobox виглядав як зламаний.
         self.cloud_model.configure(values=self._cloud_model_hints())
+        if self.settings.cloud.provider == "gemini":
+            self.cloud_model.configure(values=cloud_agents.GEMINI_FREE_TEXT_MODELS)
+            if self.cloud_model.get() not in cloud_agents.GEMINI_FREE_TEXT_MODELS:
+                self.cloud_model.set(cloud_agents.GEMINI_FREE_TEXT_MODELS[0])
         ttk.Button(model_row, text="Перевірити ключ", style="Accent.TButton",
                    command=self._check_cloud).grid(row=0, column=1, padx=(8, 0))
         row += 1
@@ -1300,6 +1304,14 @@ class SettingsDialog(tk.Toplevel):
 
         options = ttk.Frame(frame)
         options.grid(row=row, column=0, columnspan=2, sticky="w")
+        self.cloud_gemini_free = tk.BooleanVar(value=cloud_agents.gemini_free_confirmed(self.settings.cloud))
+        self.cloud_key_var = tk.StringVar(value=self.cloud_key.get())
+        self.cloud_key.configure(textvariable=self.cloud_key_var)
+        self.cloud_key_var.trace_add("write", lambda *_: self.cloud_gemini_free.set(False))
+        ttk.Checkbutton(options, text="Gemini (Rust): підтверджую Free Tier, Billing вимкнено",
+                        variable=self.cloud_gemini_free).grid(row=1, column=0, sticky="w")
+        ttk.Label(options, text="Автономна міграція: лише Free Tier моделі. Перевірте тариф на aistudio.google.com/projects.\nКаталог не підтверджує тариф. Якщо ввімкнули Billing — зніміть позначку.",
+                  style="Dim.TLabel", wraplength=560, justify="left").grid(row=2, column=0, sticky="w")
         self.cloud_reasoning = tk.BooleanVar(value=self.settings.cloud.reasoning)
         ttk.Checkbutton(options, text="Дозволяти reasoning-моделі (deepseek-reasoner, o3…)",
                         variable=self.cloud_reasoning).grid(row=0, column=0, sticky="w")
@@ -1413,12 +1425,21 @@ class SettingsDialog(tk.Toplevel):
         if not key:
             self.cloud_status.configure(text="✗ Ключ не введено.")
             return
+        provider = self._current_provider()
+        gemini = provider is not None and provider.key == "gemini"
         self.cloud_status.configure(text="Перевіряю ключ… (можна працювати далі)")
         results: "queue.Queue[object]" = queue.Queue()
 
         def work() -> None:
             try:
-                results.put(cloud_agents.probe(key, url))
+                if gemini:
+                    from .web_ai import gemini_free_catalog
+                    models = list(gemini_free_catalog(key))
+                    results.put(cloud_agents.ProbeResult(bool(models),
+                        "Каталог Free Tier моделей; тариф і генерацію не підтверджено." if models else
+                        "У каталозі немає дозволених Free Tier моделей.", models=models, provider="gemini"))
+                else:
+                    results.put(cloud_agents.probe(key, url))
             except Exception as exc:  # noqa: BLE001 - показуємо причину
                 results.put(exc)
 
@@ -1446,7 +1467,12 @@ class SettingsDialog(tk.Toplevel):
         detail = secrets.redact(str(getattr(outcome, "detail", "")))[:240]
         ok = bool(getattr(outcome, "ok", False))
         self.cloud_status.configure(text=("✓ " if ok else "✗ ") + detail)
+        provider = self._current_provider()
+        if getattr(outcome, "provider", "") == "gemini" and (provider is None or provider.key != "gemini"):
+            return
         models = list(getattr(outcome, "models", []) or [])
+        if provider is not None and provider.key == "gemini":
+            models = [m for m in models if m in cloud_agents.GEMINI_FREE_TEXT_MODELS]
         if models:
             self.cloud_model.configure(values=models)
             if self.cloud_model.get() not in models:
@@ -2094,6 +2120,8 @@ class SettingsDialog(tk.Toplevel):
         s.cloud.api_key = self.cloud_key.get().strip()
         s.cloud.base_url = cloud_agents.normalise_base_url(self.cloud_url.get().strip())
         s.cloud.model = self.cloud_model.get().strip()
+        s.cloud.gemini_free_key = (cloud_agents.gemini_free_key_fingerprint(s.cloud.api_key)
+                                   if s.cloud.provider == "gemini" and self.cloud_gemini_free.get() else "")
         s.cloud.reasoning = bool(self.cloud_reasoning.get())
         s.cloud.max_tokens = int(self._number("cloud_tokens", "int", 8192))
         s.cloud.temperature = self._number("cloud_temp", "float", 0.3)

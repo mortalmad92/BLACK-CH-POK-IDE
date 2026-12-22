@@ -1,0 +1,40 @@
+name: Native migration Windows bootstrap
+on:
+  pull_request:
+    branches: [STABLE]
+    paths:
+      - tools/start_native_migration.ps1
+      - rust/native_engine_bridge.c
+      - .github/workflows/native-migration-bootstrap.yml
+  push:
+    branches: [STABLE]
+    paths:
+      - tools/start_native_migration.ps1
+      - rust/native_engine_bridge.c
+      - .github/workflows/native-migration-bootstrap.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bootstrap:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [Cpu, Cuda]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: PowerShell 5.1 syntax and regression fixtures
+        shell: powershell
+        run: |
+          $tokens=$null; $errors=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'tools/start_native_migration.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw ($errors | Out-String)}
+          & .\tools\start_native_migration.ps1 -SelfTest
+      - name: Compile pinned ABI adapter and CUDA driver probe (no GPU/model/Guardian)
+        shell: powershell
+        run: |
+          & .\tools\start_native_migration.ps1 -Backend ${{ matrix.backend }} -BuildAdapterOnly

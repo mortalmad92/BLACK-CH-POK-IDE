@@ -334,7 +334,7 @@ def register_all(window) -> None:
         "agent.web_tools", "Інтернет та інструменти агента", "Агент",
         lambda: window.show_side("tools"), group="agent", level=commands.MENU))
     register(commands.Command(
-        "agent.night_shift", "Нічна зміна (4 години)", "Агент",
+        "agent.night_shift", "Universal task queue 24/7", "Агент",
         window.start_night_shift, group="agent", level=commands.MENU))
     register(commands.Command(
         "agent.clear_chat", "Очистити поточний чат", "Чат",

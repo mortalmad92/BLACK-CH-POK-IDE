@@ -1,0 +1,268 @@
+//! Native read-only client for the existing independent CHPOK chain.
+//! Local health and session authentication NEVER grant wallet/OWNER rights.
+use crate::native_migration::{decode_json,Json};
+#[cfg(any(windows,test))]
+use crate::native_local_model::quote;
+use std::{io::{Read,Write},net::{Ipv4Addr,SocketAddrV4,TcpStream},time::{Duration,Instant}};
+#[cfg(windows)]
+#[path="native_chain_windows.rs"]
+mod windows;
+/// M29 needs a live native wallet OWNER proof. No issuer exists in the
+/// health/control client. In particular, a successful cabinet request is
+/// not a login. Do not deserialize grants from disk or accept a UI flag.
+#[derive(Clone)]
+pub struct OwnerDevelopmentGrant(std::sync::Arc<OwnerSession>);
+struct OwnerSession {
+    expires: Instant,
+    revoked: std::sync::atomic::AtomicBool,
+}
+impl OwnerDevelopmentGrant {
+    // Match a specific login, never just a role or the same account after re-login.
+    fn matches(&self, current: Option<&Self>, now: Instant) -> bool {
+        current.is_some_and(|other| std::sync::Arc::ptr_eq(&self.0, &other.0))
+            && now < self.0.expires
+            && !self.0.revoked.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn current(&self) -> bool {
+        self.matches(owner_development_grant().as_ref(), Instant::now())
+    }
+}
+#[test]
+fn owner_session_requires_same_live_login_and_denies_revoked_or_expired_work() {
+    let now=Instant::now();
+    let expires=now+Duration::from_secs(1);
+    let login=|| OwnerDevelopmentGrant(std::sync::Arc::new(OwnerSession{
+        expires,revoked:std::sync::atomic::AtomicBool::new(false)
+    }));
+    let grant=login();
+    let worker=grant.clone();
+    assert!(worker.matches(Some(&grant),now));
+    assert!(!worker.matches(None,now));
+    assert!(!worker.matches(Some(&login()),now));
+    assert!(!worker.matches(Some(&grant),expires));
+    grant.0.revoked.store(true,std::sync::atomic::Ordering::Release);
+    assert!(!worker.matches(Some(&grant),now));
+    assert!(!worker.current());
+}
+pub fn owner_development_grant() -> Option<OwnerDevelopmentGrant> { None }
+
+pub const PORT:u16=39930;
+const HEALTH:&str="blackchpok-chain-health-v1";
+#[cfg(any(windows,test))]
+const CONTROL:&str="blackchpok-control-v1";
+const MAX_HEADER:usize=8192;
+const MAX_BODY:usize=32768;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Error{Unavailable,InvalidResponse,ControlUnavailable,Unsupported}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Mode{LocalRelay,HistoricalReview}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Health{pub mode:Mode,pub audit_pass:bool,pub code:String,pub block_count:u32,pub first_block:Option<u32>,authenticated:bool}
+impl Health{pub fn authenticated(&self)->bool{self.authenticated}}
+fn invalid<T>()->Result<T,Error>{Err(Error::InvalidResponse)}
+fn field<'a>(v:&'a Json,k:&str)->Result<&'a Json,Error>{v.field(k).ok_or(Error::InvalidResponse)}
+fn string<'a>(v:&'a Json,k:&str)->Result<&'a str,Error>{field(v,k)?.text().ok_or(Error::InvalidResponse)}
+fn false_field(v:&Json,k:&str)->Result<(),Error>{if field(v,k)?==&Json::Bool(false){Ok(())}else{invalid()}}
+fn uint(v:&Json)->Result<u32,Error>{
+    let Json::Number(s)=v else{return invalid();};
+    if s.is_empty()||!s.bytes().all(|b|b.is_ascii_digit()){return invalid();}
+    s.parse().map_err(|_|Error::InvalidResponse)
+}
+fn health(v:&Json,authenticated:bool)->Result<Health,Error>{
+    if string(v,"protocol")?!=HEALTH{return invalid();}
+    false_field(v,"activation_authorized")?;
+    let mode=match string(v,"mode")?{"LOCAL_RELAY"=>Mode::LocalRelay,"HISTORICAL_REVIEW_ONLY"=>Mode::HistoricalReview,_=>return invalid()};
+    let audit=field(v,"audit")?;
+    let audit_pass=match string(audit,"status")?{"PASS"=>true,"BLOCKED"=>false,_=>return invalid()};
+    let code=string(audit,"code")?;
+    if code.is_empty()||code.len()>80||!code.as_bytes()[0].is_ascii_uppercase()||
+        !code.bytes().all(|b|b.is_ascii_uppercase()||b.is_ascii_digit()||b==b'_')||audit_pass!=(code=="OK"){return invalid();}
+    let block_count=uint(field(audit,"block_count")?)?;
+    if block_count>10_000_000{return invalid();}
+    let first_block=match field(audit,"first_block")?{Json::Null=>None,v=>Some(uint(v)?)};
+    if first_block.is_some_and(|n|n>=block_count){return invalid();}
+    Ok(Health{mode,audit_pass,code:code.into(),block_count,first_block,authenticated})
+}
+fn remaining(deadline:Instant)->Result<Duration,Error>{
+    deadline.checked_duration_since(Instant::now()).filter(|n|!n.is_zero()).ok_or(Error::Unavailable)
+}
+fn header_size(raw:&[u8])->Result<usize,Error>{
+    let h=std::str::from_utf8(raw).map_err(|_|Error::InvalidResponse)?;
+    if !h.is_ascii(){return invalid();}
+    let mut lines=h.split("\r\n");
+    let mut status=lines.next().ok_or(Error::InvalidResponse)?.split_whitespace();
+    if !matches!(status.next(),Some("HTTP/1.0"|"HTTP/1.1"))||status.next()!=Some("200"){return invalid();}
+    let mut length=None;let mut content_type=false;
+    for line in lines{
+        let(name,value)=line.split_once(':').ok_or(Error::InvalidResponse)?;
+        if name.is_empty()||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return invalid();}
+        let value=value.trim();
+        if name.eq_ignore_ascii_case("transfer-encoding"){return invalid();}
+        if name.eq_ignore_ascii_case("content-length"){
+            if length.is_some()||value.is_empty()||value.len()>5||!value.bytes().all(|b|b.is_ascii_digit()){return invalid();}
+            let size=value.parse::<usize>().map_err(|_|Error::InvalidResponse)?;
+            if size==0||size>MAX_BODY{return invalid();}length=Some(size);
+        }else if name.eq_ignore_ascii_case("content-type"){
+            if content_type||value.split(';').next().map(str::trim)!=Some("application/json"){return invalid();}content_type=true;
+        }
+    }
+    if !content_type{return invalid();}length.ok_or(Error::InvalidResponse)
+}
+// Fixed literal loopback routes only. Absolute deadline, no proxy/redirect.
+fn exchange(port:u16,request:Option<&str>)->Result<Json,Error>{
+    if port==0{return invalid();}
+    let deadline=Instant::now()+Duration::from_secs(3);
+    let addr=SocketAddrV4::new(Ipv4Addr::LOCALHOST,port);
+    let mut conn=TcpStream::connect_timeout(&addr.into(),Duration::from_secs(1)).map_err(|_|Error::Unavailable)?;
+    let frame=if let Some(body)=request{
+        if body.len()>MAX_BODY{return invalid();}
+        format!("POST /control/v1/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len())
+    }else{format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n")};
+    conn.set_write_timeout(Some(remaining(deadline)?)).map_err(|_|Error::Unavailable)?;
+    conn.write_all(frame.as_bytes()).map_err(|_|Error::Unavailable)?;
+    let mut raw=Vec::new();let mut chunk=[0u8;2048];let mut end=None;
+    loop{
+        conn.set_read_timeout(Some(remaining(deadline)?)).map_err(|_|Error::Unavailable)?;
+        let n=conn.read(&mut chunk).map_err(|_|Error::Unavailable)?;
+        if n==0{return invalid();}
+        raw.extend_from_slice(&chunk[..n]);
+        if raw.len()>MAX_HEADER+MAX_BODY+4{return invalid();}
+        if end.is_none(){
+            if let Some(i)=raw.windows(4).position(|w|w==b"\r\n\r\n"){
+                if i>MAX_HEADER{return invalid();}
+                end=Some((i+4,header_size(&raw[..i])?));
+            }else if raw.len()>MAX_HEADER+4{return invalid();}
+        }
+        if let Some((offset,size))=end{
+            if raw.len()>offset+size{return invalid();}
+            if raw.len()==offset+size{return decode_json(&raw[offset..]).map_err(|_|Error::InvalidResponse);}
+        }
+    }
+}
+pub fn read_health()->Result<Health,Error>{health(&exchange(PORT,None)?,false)}
+// Python's existing sorted compact JSON wire uses only ASCII protocol
+// strings and unsigned integer/null/bool values for these two actions.
+#[cfg(any(windows,test))]
+fn canonical(v:&Json)->Result<String,Error>{
+    match v{
+        Json::Null=>Ok("null".into()),Json::Bool(b)=>Ok(b.to_string()),
+        Json::Number(n) if !n.is_empty()&&n.bytes().all(|b|b.is_ascii_digit())&&(n=="0"||!n.starts_with('0'))=>Ok(n.clone()),
+        Json::String(s) if s.bytes().all(|b|(32..=126).contains(&b))=>Ok(quote(s)),
+        Json::Object(m)=>{
+            let mut fields=Vec::with_capacity(m.len());
+            for(k,v)in m{
+                if !k.bytes().all(|b|(32..=126).contains(&b)){return invalid();}
+                fields.push(format!("{}:{}",quote(k),canonical(v)?));
+            }
+            Ok(format!("{{{}}}",fields.join(",")))
+        },
+        _=>invalid(),
+    }
+}
+#[cfg(any(windows,test))]
+fn hex(raw:&[u8])->String{
+    use std::fmt::Write;let mut s=String::with_capacity(raw.len()*2);
+    for b in raw{let _=write!(s,"{b:02x}");}s
+}
+#[cfg(any(windows,test))]
+fn decode_hex(s:&str)->Option<[u8;32]>{
+    if s.len()!=64{return None;}let mut bytes=[0;32];
+    fn nibble(b:u8)->Option<u8>{match b{b'0'..=b'9'=>Some(b-b'0'),b'a'..=b'f'=>Some(b-b'a'+10),_=>None}}
+    for(i,p)in s.as_bytes().chunks_exact(2).enumerate(){bytes[i]=nibble(p[0])?*16+nibble(p[1])?;}Some(bytes)
+}
+#[cfg(any(windows,test))]
+fn verify_envelope<'a>(response:&'a Json,nonce:&str,mac:impl FnOnce(&[u8])->Result<[u8;32],Error>)->Result<&'a Json,Error>{
+    let Json::Object(outer)=response else{return invalid();};
+    if outer.len()!=2{return invalid();}
+    let body=field(response,"body")?;
+    let supplied=decode_hex(string(response,"mac")?).ok_or(Error::InvalidResponse)?;
+    let expected=mac(format!("{CONTROL}:RESPONSE:{}",canonical(body)?).as_bytes())?;
+    if supplied.iter().zip(expected.iter()).fold(0u8,|d,(a,b)|d|(*a^*b))!=0||
+        string(body,"protocol")?!=CONTROL||string(body,"nonce")?!=nonce{return invalid();}
+    false_field(body,"wallet_operations_authorized")?;Ok(body)
+}
+#[cfg(any(windows,test))]
+fn opened(body:&Json)->Result<(),Error>{
+    let Json::Object(m)=body else{return invalid();};
+    if m.len()!=5||string(body,"view")?!="wallet"||field(body,"queued")?!=&Json::Bool(true){return invalid();}Ok(())
+}
+#[cfg(windows)]
+fn control(open:bool)->Result<Option<Health>,Error>{
+    let key=windows::load_session(PORT)?;
+    let nonce=hex(&windows::nonce()?);
+    let timestamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|Error::ControlUnavailable)?.as_secs();
+    let action=if open{"open_account_ui"}else{"status"};
+    let view=if open{",\"view\":\"wallet\""}else{""};
+    let body=format!("{{\"action\":\"{action}\",\"nonce\":\"{nonce}\",\"protocol\":\"{CONTROL}\",\"timestamp\":{timestamp}{view}}}");
+    let tag=hex(&key.mac(format!("{CONTROL}:REQUEST:{body}").as_bytes())?);
+    let response=exchange(PORT,Some(&format!("{{\"body\":{body},\"mac\":\"{tag}\"}}")))?;
+    let reply=verify_envelope(&response,&nonce,|data|key.mac(data))?;
+    if open{opened(reply)?;return Ok(None);}
+    let Json::Object(fields)=reply else{return invalid();};
+    if !(fields.len()==4||(fields.len()==5&&fields.contains_key("financial"))){return invalid();}
+    // Discard any returned financial snapshot; no MEMBER login was proved.
+    Ok(Some(health(field(reply,"health")?,true)?))
+}
+pub const fn supports_control()->bool{cfg!(windows)}
+pub fn authenticated_health()->Result<Health,Error>{
+    #[cfg(windows)]{control(false)?.ok_or(Error::InvalidResponse)}
+    #[cfg(not(windows))]{Err(Error::Unsupported)}
+}
+/// Success means queued only, not signed in, OWNER, or wallet authorization.
+pub fn open_existing_cabinet()->Result<(),Error>{
+    #[cfg(windows)]{control(true).map(|_|())}
+    #[cfg(not(windows))]{Err(Error::Unsupported)}
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    const HEALTHY:&str=r#"{"protocol":"blackchpok-chain-health-v1","mode":"LOCAL_RELAY","activation_authorized":false,"audit":{"status":"PASS","code":"OK","block_count":7,"first_block":null}}"#;
+    #[test]
+    fn health_does_not_grant_identity_and_refuses_invalid_reports(){
+        let h=health(&decode_json(HEALTHY.as_bytes()).unwrap(),false).unwrap();
+        assert_eq!(h.mode,Mode::LocalRelay);assert_eq!(h.block_count,7);assert!(!h.authenticated());
+        for s in [HEALTHY.replace("false","true"),HEALTHY.replace("null","7"),HEALTHY.replace("\"OK\"","\"BROKEN\""),HEALTHY.replace("LOCAL_RELAY","PUBLIC_NETWORK"),HEALTHY.replace("\"block_count\":7","\"block_count\":-1")]{
+            assert!(health(&decode_json(s.as_bytes()).unwrap(),false).is_err());
+        }
+        let s=HEALTHY.replace("LOCAL_RELAY","HISTORICAL_REVIEW_ONLY").replace("\"PASS\"","\"BLOCKED\"").replace("\"OK\"","\"AUDIT_FAILED\"");
+        let h=health(&decode_json(s.as_bytes()).unwrap(),false).unwrap();
+        assert_eq!(h.mode,Mode::HistoricalReview);assert!(!h.audit_pass);
+    }
+    #[test]
+    fn http_requires_bounded_unique_length(){
+        assert_eq!(header_size(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14"),Ok(14));
+        for bad in [b"HTTP/1.1 302 Found\r\nContent-Type: application/json\r\nContent-Length: 14".as_slice(),
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\ncontent-length: 14",
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\nTransfer-Encoding: chunked",
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99999"]{assert!(header_size(bad).is_err());}
+    }
+    #[test]
+    fn isolated_loopback_health(){
+        let listener=std::net::TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();let port=listener.local_addr().unwrap().port();
+        let server=std::thread::spawn(move||{
+            let(mut s,_)=listener.accept().unwrap();s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut req=Vec::new();let mut b=[0u8;1];
+            while !req.ends_with(b"\r\n\r\n"){s.read_exact(&mut b).unwrap();req.push(b[0]);assert!(req.len()<2048);}
+            assert!(req.starts_with(b"GET /health HTTP/1.1\r\n"));
+            s.write_all(format!("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{HEALTHY}",HEALTHY.len()).as_bytes()).unwrap();
+        });
+        let h=health(&exchange(port,None).unwrap(),false).unwrap();
+        assert_eq!(h.block_count,7);assert!(!h.authenticated());server.join().unwrap();
+    }
+    #[test]
+    fn ack_requires_nonce_mac_shape_and_no_authority(){
+        let nonce="a".repeat(64);let tag=hex(&[42;32]);
+        let raw=format!(r#"{{"mac":"{tag}","body":{{"view":"wallet","protocol":"{CONTROL}","queued":true,"wallet_operations_authorized":false,"nonce":"{nonce}"}}}}"#);
+        let v=decode_json(raw.as_bytes()).unwrap();
+        let body=verify_envelope(&v,&nonce,|data|{
+            assert_eq!(std::str::from_utf8(data).unwrap(),format!("{CONTROL}:RESPONSE:{{\"nonce\":\"{nonce}\",\"protocol\":\"{CONTROL}\",\"queued\":true,\"view\":\"wallet\",\"wallet_operations_authorized\":false}}"));Ok([42;32])
+        }).unwrap();
+        assert_eq!(opened(body),Ok(()));
+        assert!(verify_envelope(&v,&"b".repeat(64),|_|Ok([42;32])).is_err());
+        assert!(verify_envelope(&v,&nonce,|_|Ok([43;32])).is_err());
+        let wrong=decode_json(raw.replace("false","true").as_bytes()).unwrap();
+        assert!(verify_envelope(&wrong,&nonce,|_|Ok([42;32])).is_err());
+        let wrong=decode_json(raw.replace("\"wallet\"","\"owner\"").as_bytes()).unwrap();
+        assert!(opened(verify_envelope(&wrong,&nonce,|_|Ok([42;32])).unwrap()).is_err());
+    }
+}

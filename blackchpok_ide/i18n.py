@@ -15,6 +15,8 @@ from .config import app_data_dir
 
 LOG = logging.getLogger(__name__)
 LANGUAGE_CHANGED = "<<UILanguageChanged>>"
+DEFAULT_LANGUAGE = "en"
+SUPPORTED_LANGUAGES = ("en", "uk")
 _CURRENT_LANG: str | None = None
 _FLAG_CACHE: dict[tuple, tk.PhotoImage] = {}
 _OPEN_WINDOWS = WeakSet()
@@ -33,11 +35,11 @@ def _read_language() -> str:
             value = path.read_text(encoding="utf-8").strip().lower()
         except (OSError, UnicodeError):
             continue
-        if value in ("uk", "en"):
+        if value in SUPPORTED_LANGUAGES:
             if path != canonical:
                 _persist_language(value)
             return value
-    return "uk"
+    return DEFAULT_LANGUAGE
 
 
 def get_lang() -> str:
@@ -69,7 +71,8 @@ def _persist_language(language: str) -> None:
 
 def set_lang(lang: str) -> str:
     global _CURRENT_LANG
-    language = "en" if str(lang).strip().lower().startswith("en") else "uk"
+    code = str(lang).strip().lower().replace("_", "-").split("-", 1)[0]
+    language = code if code in SUPPORTED_LANGUAGES else DEFAULT_LANGUAGE
     _CURRENT_LANG = language
     _persist_language(language)
     notify_all_windows(language)
@@ -120,6 +123,45 @@ def get_flag_icon(lang: str, master=None) -> tk.PhotoImage | None:
 
 
 _STRINGS: dict[str, dict[str, str]] = {
+    "rust.live_speed": {"uk": "{speed} симв/с", "en": "{speed} chars/s"},
+    "rust.characters": {"uk": "{count} симв.", "en": "{count} chars"},
+    "rust.metric.drafts": {"uk": "Чернетки", "en": "Drafts"},
+    "rust.metric.ai_compiled": {"uk": "Збірки (meta)", "en": "Built (meta)"},
+    "rust.metric.ai_compile_failed": {"uk": "Збої збірки", "en": "Build errors"},
+    "rust.metric.ai_compile_blocked": {"uk": "Заблоковано", "en": "Blocked"},
+    "rust.metric.quality_functional_passed": {"uk": "Тести виразів", "en": "Expr. checks"},
+    "rust.metric.integrated_modules": {"uk": "Інтегровано", "en": "Integrated"},
+    "rust.more": {"uk": "Деталі", "en": "Details"},
+    "rust.brief.discovery": {"uk": "Кандидати {hits}    ·    Адреси API {urls}    ·    Допущено {apis}", "en": "Candidates {hits}    ·    API endpoints {urls}    ·    Admitted {apis}"},
+    "rust.brief.work": {"uk": "Відповіді {count}    ·    Обрано {used}", "en": "Replies {count}    ·    Selected {used}"},
+    "rust.brief.review": {"uk": "Відповіді {count}", "en": "Replies {count}"},
+    "rust.queue": {"uk": "Оброблено файлів {done} / {total}", "en": "Processed files {done} / {total}"},
+    "rust.session_clock": {"uk": "Сеанс: {elapsed}", "en": "Session: {elapsed}"},
+    "rust.work_clock": {"uk": "Поточна операція: {elapsed}", "en": "Current operation: {elapsed}"},
+    "rust.work_stats": {"uk": "Операцій за прохід: {count} · остання {last} · середня {average}", "en": "Operations this pass: {count} · last {last} · average {average}"},
+    "rust.cargo_ready": {"uk": "Cargo: профіль налаштовано (не є доказом збірки)", "en": "Cargo: profile configured (not build evidence)"},
+    "rust.cargo_missing": {"uk": "Cargo: профіль залежностей недоступний", "en": "Cargo: dependency profile unavailable"},
+    "rust.stats": {"uk": "Скомпільовано функцій {compiled}\nЧернеток {drafts} · Помилок {failed}", "en": "Compiled functions {compiled}\nDrafts {drafts} · Failed {failed}"},
+    "rust.integrated_modules": {"uk": "Інтегровано модулів: {count} / {total}", "en": "Integrated modules: {count} / {total}"},
+    "rust.web_reference_stats": {"uk": "Інтернет: використано довідок {count}", "en": "Internet: references used {count}"},
+    "rust.migration_context": {"uk": "NEUROMESH: записів {stored} · знайдено {remembered} · використано {recall}\nRAG: фрагментів {rag} · залежностей Git {deps}", "en": "NEUROMESH: saved {stored} · recalled {remembered} · used {recall}\nRAG: passages {rag} · Git dependencies {deps}"},
+    "rust.quality_stats": {"uk": "Quality Lock: {quality_locked} · обмежені тести: {quality_functional_passed} · невідповідність: {quality_functional_failed}\nБез функціонального покриття: {quality_not_covered} · конфлікти захисту: {quality_conflicts}", "en": "Quality Lock: {quality_locked} · bounded checks passed: {quality_functional_passed} · mismatches: {quality_functional_failed}\nNo functional coverage: {quality_not_covered} · lock conflicts: {quality_conflicts}"},
+    "rust.compile_stats": {"uk": "AI Rust (metadata): {ai_compiled} · помилок {ai_compile_failed} · заблоковано {ai_compile_blocked}\nВідновлено чернеток: {ai_restored}", "en": "AI Rust (metadata): {ai_compiled} · failed {ai_compile_failed} · blocked {ai_compile_blocked}\nRestored drafts: {ai_restored}"},
+    "rust.repair_outcomes": {"uk": "Машинних правок: {machine} · часткових покращень: {partial} · без прогресу: {stalled}", "en": "Machine repairs: {machine} · partial improvements: {partial} · stalled modules: {stalled}"},
+    "rust.point_stats": {"uk": "Точкових правок: {count} · Без ізоляції: {blocked}", "en": "Point repairs: {count} · Isolation unavailable: {blocked}"},
+    "rust.point_diagnostics": {"uk": "Point Edit: запитів {requested} · успішно {applied} · пропущено {skipped} · відхилено {rejected}", "en": "Point Edit: requests {requested} · applied {applied} · skipped {skipped} · rejected {rejected}"},
+    "rust.api_controls": {"uk": "Дозволи API · список", "en": "API permissions · list"},
+    "rust.api_on": {"uk": "ВКЛ", "en": "ON"},
+    "rust.api_off": {"uk": "ВИКЛ", "en": "OFF"},
+    "rust.copy_api_addresses": {"uk": "Копіювати всі адреси API", "en": "Copy all API addresses"},
+    "rust.copy_api_address": {"uk": "Копіювати адресу API", "en": "Copy API address"},
+    "rust.copy_api_data": {"uk": "Копіювати дані API", "en": "Copy API details"},
+    "rust.copy_staging": {"uk": "Копіювати фактичний шлях до Rust-файлів", "en": "Copy actual Rust output path"},
+    "rust.artifact_stats": {"uk": "На диску перевірено ({checked}): {artifact_files} файлів · {artifact_bytes} байтів\nВідсутні або непідтверджені: {artifact_missing}", "en": "Verified on disk ({checked}): {artifact_files} files · {artifact_bytes} bytes\nMissing or unverified: {artifact_missing}"},
+    "rust.sweep_stats": {"uk": "Прохід №{sweep_round} · Залишилось перевірити metadata: {metadata_remaining}", "en": "Sweep #{sweep_round} · Metadata pending: {metadata_remaining}"},
+    "rust.stage_wait": {"uk": "Metadata перевірено; функціональне приймання окремо", "en": "Metadata checked; functional acceptance is separate"},
+    "rust.wait": {"uk": "Очікування нової ревізії", "en": "Waiting for a new revision"},
+    "rust.prepare": {"uk": "Підготовка черги…", "en": "Preparing queue…"},
     "tool.numbered_listing": {
         "uk": "Файл містить заголовок і номери рядків із read_file. Прочитай файл із raw=true і передай лише вихідний текст.",
         "en": "The file contains a read_file heading and line numbers. Read it with raw=true and submit only the source text.",
@@ -504,6 +546,12 @@ _PAIRS: list[tuple[str, str]] = [
     ("\u041f\u0440\u0430\u0446\u044e\u0454\u2026", "Working\u2026"),
     ("\u0423 \u0447\u0435\u0440\u0437\u0456", "Queued"),
 ]
+
+_STRINGS.update({
+    "autonomy.queue_24_7": {"en": "Universal task queue 24/7", "uk": "Універсальна черга завдань 24/7"},
+    "autonomy.queue_short": {"en": "24/7 queue", "uk": "черга 24/7"},
+    "autonomy.queue_idle": {"en": "Waiting for queued tasks…", "uk": "Очікую завдання черги…"},
+})
 
 _UK_TO_EN = dict(_PAIRS)
 try:
@@ -912,3 +960,165 @@ _STRINGS.update({
 _STRINGS.update({"setup.existing_runtime": {"uk": "Модель уже підключено. Для зміни використовуйте Хаб моделей; майстер не запускатиме другий рушій.", "en": "A model is already connected. Use Models Hub to change it; setup will not start a second engine."}})
 
 _STRINGS.update({"setup.checking_environment": {"uk": "Ще перевіряю бібліотеки та програми. Можна продовжити до IDE без моделі.", "en": "Still checking libraries and programs. You can continue to the IDE without a model."}})
+
+_STRINGS.update({
+  "rust.models": {
+    "uk": "AI-МОДЕЛІ · ЖИВА ТЕЛЕМЕТРІЯ",
+    "en": "AI MODELS · LIVE TELEMETRY"
+  },
+  "rust.repair_wait": {
+    "uk": "Черга оброблена; очікування повторного виправлення",
+    "en": "Queue processed; awaiting repair round"
+  },
+  "rust.model.unknown": {
+    "uk": "не підтверджено",
+    "en": "unverified"
+  },
+  "rust.model.disabled": {
+    "uk": "мережу вимкнено",
+    "en": "network disabled"
+  },
+  "rust.model.waiting": {
+    "uk": "очікування / watchdog",
+    "en": "waiting / watchdog"
+  },
+  "rust.model.generating": {
+    "uk": "генерує",
+    "en": "generating"
+  },
+  "rust.model.working": {
+    "uk": "запит / завантаження",
+    "en": "request / loading"
+  },
+  "rust.model.error": {
+    "uk": "помилка",
+    "en": "error"
+  },
+  "rust.model.stopped": {
+    "uk": "процес зупинено",
+    "en": "process stopped"
+  },
+  "rust.model.cancelled": {
+    "uk": "запит скасовано",
+    "en": "request cancelled"
+  },
+  "rust.model.incomplete": {
+    "uk": "неповна відповідь",
+    "en": "incomplete response"
+  },
+  "rust.model.responded": {
+    "uk": "відповідь отримано",
+    "en": "response received"
+  },
+  "rust.model.last_reply": {
+    "uk": "остання відповідь",
+    "en": "last response"
+  },
+  "rust.model.health_counts": {"uk": "Відомо моделей: {known} · проблемні (2+ поспіль): {unreliable} · карантин: {quarantined} · готові до повтору: {recoverable} · відновлень: {recovered}", "en": "Known models: {known} · repeated failures (2+): {unreliable} · quarantined: {quarantined} · retry eligible: {recoverable} · recoveries: {recovered}"},
+  "rust.model.health_failures": {"uk": "Невдалих запитів: {failed} · порожніх: {empty} · неповних: {incomplete} · недоступність: {unavailable}", "en": "Failed requests: {failed} · empty: {empty} · incomplete: {incomplete} · unavailable: {unavailable}"},
+  "rust.model.health_model": {"uk": "Оцінка {model}: невдалих {failed} · повних відповідей {successes} · поспіль {streak}", "en": "Health {model}: failed {failed} · complete replies {successes} · streak {streak}"},
+  "rust.model.health_retry": {"uk": "Повтор {model} через {seconds} с", "en": "Retry {model} in {seconds}s"},
+  "rust.model.catalog_ready": {"uk": "каталог оновлено", "en": "catalog refreshed"},
+  "rust.group.discovery": {"uk": "DISCOVERY · ПОШУК І ДОПУСК", "en": "DISCOVERY · SEARCH AND ADMISSION"},
+  "rust.group.local": {"uk": "ЛОКАЛЬНА МОДЕЛЬ", "en": "LOCAL MODEL"},
+  "rust.group.cloud": {"uk": "ДОПУЩЕНІ ХМАРНІ API ТА МОДЕЛІ", "en": "ADMITTED CLOUD APIs AND MODELS"},
+  "rust.group.review": {"uk": "ДОПОМІЖНА РЕВІЗІЯ", "en": "AUXILIARY REVIEWS"},
+  "rust.access.translation": {"uk": "Допущено · публічний код і ревізія", "en": "Admitted · public code and review"},
+  "rust.access.review": {"uk": "Допущено до ревізії · переклад ще не підтверджено", "en": "Admitted for review · translation not yet confirmed"},
+  "rust.access.protected": {"uk": "Захищений допуск · нейтральні завдання", "en": "Protected admission · neutral tasks"},
+  "rust.access.pending": {"uk": "Очікує допуску", "en": "Pending admission"},
+  "rust.model.catalog_names": {"uk": "Доступні моделі: {count}", "en": "Eligible models: {count}"},
+  "rust.model.pending_name": {"uk": "Очікує: {name} · {endpoint}", "en": "Pending: {name} · {endpoint}"},
+  "rust.model.discovery_counts": {"uk": "Сканувань: {scans} · допущено API: {apis} · знайдено кандидатів: {candidates}", "en": "Scans: {scans} · admitted APIs: {apis} · candidates: {candidates}"},
+  "rust.model.discovery_directories": {"uk": "Каталоги: {sources}/2 · адрес (до дедуплікації): {endpoints} · адрес у черзі ревізії: {reviews} · допусків із відповіддю: {admitted}", "en": "Directories: {sources}/2 · endpoints before deduplication: {endpoints} · review queue endpoints: {reviews} · verified admissions: {admitted}"},
+  "rust.model.discovery_evidence": {"uk": "Знайдено адрес API: {endpoints} · нових допусків із реальною відповіддю: {verified}", "en": "API endpoints found: {endpoints} · new admissions with real replies: {verified}"},
+  "rust.model.discovery_protected": {"uk": "Захищені ревізори: {admitted} · повтор після паузи: {backoff}", "en": "Protected reviewers: {admitted} · retry backoff: {backoff}"},
+  "rust.model.discovery_admission": {"uk": "Очікують допуску: {pending} · повтор після паузи: {backoff}", "en": "Pending admission: {pending} · retry backoff: {backoff}"},
+  "rust.model.discovery_requests": {"uk": "Пошукових запитів: {total} · успішних: {ok}", "en": "Search requests: {total} · successful: {ok}"},
+  "rust.model.discovery_last": {"uk": "Останнє сканування: {seconds} с тому", "en": "Last scan: {seconds}s ago"},
+  "rust.model.loaded": {
+    "uk": "модель завантажено",
+    "en": "model loaded"
+  },
+  "rust.model.counts": {
+    "uk": "Відповіді {responses} · помилки {failed} · обрано {selected}",
+    "en": "Responses {responses} · errors {failed} · selected {selected}"
+  },
+  "rust.model.translation_count": {
+    "uk": "Відповідей на міграцію: {count}",
+    "en": "Translation responses: {count}"
+  },
+  "rust.model.last": {
+    "uk": "Остання відповідь {seconds} с тому",
+    "en": "Last response {seconds}s ago"
+  },
+  "rust.model.no_data": {
+    "uk": "Очікування фактичних даних",
+    "en": "Waiting for actual telemetry"
+  },
+  "rust.model.events": {
+    "uk": "ОСТАННІ ПОДІЇ МОДЕЛЕЙ",
+    "en": "RECENT MODEL EVENTS"
+  }
+})
+
+_STRINGS.update({
+  "rust.model.open_log": {"uk": "Відкрити журнал · LIVE", "en": "Open log · LIVE"},
+  "rust.dependency_stats": {"uk": "Cargo успішно (окремо): {cargo} · Транспільовано та META: {transpiled}", "en": "Cargo passed (separate): {cargo} · Transpiled and META: {transpiled}"},
+  "rust.cargo_outcomes": {"uk": "Cargo: потребують перевірки {eligible} · помилки {failed} · блок {blocked} · скасовано {cancelled}", "en": "Cargo: eligible {eligible} · failed {failed} · blocked {blocked} · cancelled {cancelled}"},
+  "rust.model.copy_debug": {"uk": "Копіювати для відладки", "en": "Copy debug report"},
+  "rust.model.debug_copied": {"uk": "Діагностику скопійовано. Можна вставити в чат.", "en": "Diagnostics copied. Ready to paste into chat."},
+  "rust.model.debug_copy_failed": {"uk": "Не вдалося скопіювати діагностику", "en": "Could not copy diagnostics"},
+  "rust.model.follow_log": {"uk": "Стежити за кінцем", "en": "Follow tail"},
+  "rust.model.log_unavailable": {"uk": "Журнал ще недоступний", "en": "Log not yet available"},
+  "rust.api_search": {"uk": "Пошук API", "en": "Search APIs"},
+  "rust.api_col_endpoint": {"uk": "Адреса API", "en": "API endpoint"},
+  "rust.api_col_provider": {"uk": "Провайдер", "en": "Provider"},
+  "rust.api_col_permission": {"uk": "Дозвіл", "en": "Permission"},
+  "rust.api_col_status": {"uk": "Стан", "en": "Status"},
+  "rust.api_show_all": {"uk": "Усі збережені API", "en": "All stored APIs"},
+  "rust.api_recovery_authorization": {"uk": "Потрібен дозволений доступ; повторна перевірка пізніше", "en": "Authorized access required; recheck later"},
+  "rust.api_recovery_free_access": {"uk": "Перевірити наявність безкоштовного доступу", "en": "Recheck free access"},
+  "rust.api_recovery_quota": {"uk": "Пауза за квотою провайдера", "en": "Provider quota cooldown"},
+  "rust.api_recovery_catalog": {"uk": "Оновлення каталогу моделей", "en": "Refresh model catalog"},
+  "rust.api_recovery_format": {"uk": "Перевірка сумісності формату запиту", "en": "Recheck request compatibility"},
+  "rust.api_recovery_dns": {"uk": "Повторне DNS-розпізнавання", "en": "Resolve DNS again"},
+  "rust.api_recovery_tls": {"uk": "Повторна захищена TLS-перевірка", "en": "Retry verified TLS"},
+  "rust.api_recovery_security": {"uk": "Блокування небезпечного підключення", "en": "Unsafe connection blocked"},
+  "rust.api_recovery_reconnect": {"uk": "Нове з'єднання після паузи", "en": "Reconnect after cooldown"},
+  "rust.api_recovery_model": {"uk": "Карантин моделі, інші працюють", "en": "Model quarantine; others continue"},
+  "rust.api_recovery_recheck": {"uk": "Повторна фонова перевірка", "en": "Background recheck"},
+  "rust.model.quality_score": {"uk": "Якість {model}: {score}% · спостережень: {samples}", "en": "Quality {model}: {score}% · observations: {samples}"},
+  "rust.model.discovery_registry": {"uk": "Реєстр: {total} · допущено: {admitted} · очікує: {pending}", "en": "Registry: {total} · admitted: {admitted} · pending: {pending}"},
+  "rust.model.discovery_more_reasons": {"uk": "Інші категорії помилок: {count} (див. таблицю API)", "en": "Other error categories: {count} (see API table)"},
+  "rust.api_col_models": {"uk": "Моделі", "en": "Models"},
+  "rust.api_col_reason": {"uk": "Причина / перевірка", "en": "Reason / check"},
+  "rust.api_permission": {"uk": "Автоматично використовувати після перевірки", "en": "Automatically use after verification"},
+  "rust.api_permission_hint": {"uk": "Дозвіл збережено. До успішної перевірки робочі запити не надсилаються.", "en": "Permission saved. Work requires successful admission."},
+  "rust.api_permission_error": {"uk": "Не вдалося зберегти дозвіл", "en": "Unable to save permission"},
+  "rust.api_status_disabled": {"uk": "Вимкнено", "en": "Disabled"},
+  "rust.api_status_offline": {"uk": "Без мережі", "en": "Offline"},
+  "rust.api_status_pending": {"uk": "Очікує тесту", "en": "Awaiting test"},
+  "rust.api_status_ready": {"uk": "Перевірено", "en": "Verified"},
+  "rust.api_status_retry": {"uk": "Очікує відновлення", "en": "Awaiting recovery"},
+  "rust.model.probe_pass": {
+    "uk": "Тест відповіді: пройдено",
+    "en": "Response probe: passed"
+  },
+  "rust.model.probe_failed": {
+    "uk": "Тест відповіді: помилка",
+    "en": "Response probe: failed"
+  },
+  "rust.model.probe_unexpected": {
+    "uk": "Тест: неочікувана відповідь",
+    "en": "Probe: unexpected response"
+  }
+})
+
+
+_STRINGS.update({
+  "rust.activity.open": {"uk": "AI Live Activity · Відкрити", "en": "AI Live Activity · Open"},
+  "rust.activity.follow": {"uk": "Автопрокручування", "en": "Follow live events"},
+  "rust.activity.notice": {"uk": "Реальні події та доступні фрагменти відповідей. Приватні міркування і локальний код не записуються.", "en": "Real events and available response previews. Private reasoning and local code are not logged."},
+  "rust.activity.empty": {"uk": "Подій цієї моделі ще немає.", "en": "No events from this model yet."}
+})

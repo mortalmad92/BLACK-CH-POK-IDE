@@ -1,0 +1,23 @@
+[package]
+name = "blackchpok-menu"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# Independent candidate: root offline Rust build/lock remain unchanged.
+[workspace]
+resolver = "2"
+
+[dependencies]
+blackchpok-point-edit = { path = "../.." }
+getrandom = "=0.4.4"
+tempfile = "=3.27.0"
+eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit"] }
+
+# Already resolved through eframe; direct result is needed on Windows.
+[target.'cfg(windows)'.dependencies]
+arboard = { version = "=3.7.0", default-features = false }
+
+[profile.release]
+strip = true

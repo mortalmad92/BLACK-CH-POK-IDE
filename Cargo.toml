@@ -13,4 +13,11 @@ resolver = "2"
 path = "rust/point_edit_ffi.rs"
 crate-type = ["rlib", "cdylib"]
 
+[[bin]]
+name = "blackchpok-migration"
+path = "rust/migration_main.rs"
+
+[features]
+local-formulas = []
+
 [dependencies]

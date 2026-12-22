@@ -2803,6 +2803,10 @@ class AgentRunner:
         зроблено», не викликаючи інструментів — крок падав на перевірці
         результату, а залежні кроки скасовувались.
         """
+        reserved = getattr(self, "external_work_reserved", None)
+        if callable(reserved) and reserved() is True:
+            self.events.put(AgentEvent("error", "Rust migration owns the local runtime; stop migration to chat."))
+            return False
         if self.busy:
             self.events.put(AgentEvent("error", "Агент ще працює над попереднім запитом."))
             return False
@@ -2985,6 +2989,10 @@ class AgentRunner:
         self._build_plan()
         context_block = self._context_block()
         tail_parts: list[str] = []
+        from .knowledge_pack import core_knowledge_for_request
+        core_block = core_knowledge_for_request(text)
+        if core_block:
+            tail_parts.append(core_block)
         if web_block:
             tail_parts.append(web_block)
         if context_block:
@@ -5326,6 +5334,10 @@ class AgentRunner:
                 offset = max(0, int(data.get("offset") or 0))
             except (TypeError, ValueError, OverflowError):
                 limit, offset = 8, 0
+            if query.casefold().startswith("core:"):
+                from .knowledge_pack import core_knowledge_text
+                reference = core_knowledge_text(query[5:].strip(), limit=limit, offset=offset)
+                return ToolResult(True, reference or "CORE KNOWLEDGE: no matching module cards.")
             found = router.find(query, limit=limit, offset=offset)
             if not found:
                 if offset:

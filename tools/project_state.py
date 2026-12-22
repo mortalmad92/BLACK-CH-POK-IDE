@@ -292,6 +292,43 @@ def rust_puzzle_progress(state):
             "program_modernization_index_percent": min(published, 100)}
 
 
+def validate_rust_source_inventory(inventory):
+    """Validate a recorded fixed baseline, not a live Git tree proof."""
+    if inventory is None:
+        return
+    require(isinstance(inventory, dict), "Rust source inventory: expected object")
+    sha(inventory.get("baseline_sha"), "Rust inventory baseline SHA")
+    sha(inventory.get("baseline_tree"), "Rust inventory baseline tree")
+    require(nonempty(inventory.get("scope")), "Rust inventory scope required")
+    paths = inventory.get("paths")
+    require(isinstance(paths, list) and bool(paths), "Rust inventory paths required")
+    for path in paths:
+        repo_path(path, "Rust inventory")
+        require(path.endswith(".py") and not any(
+            p == "tests" or p.startswith("test_") or p == "conftest.py"
+            for p in path.split("/")), "Rust inventory: non-test Python paths only")
+    require(paths == sorted(set(paths)), "Rust inventory: sorted unique paths required")
+
+
+def rust_source_coverage(state):
+    inventory = state.get("rust_source_inventory")
+    if inventory is None:
+        return None
+    paths = set(inventory["paths"])
+    rows = [p for p in state.get("rust_puzzles", []) if p["source_path"] in paths]
+    counts = {
+        "candidate_or_better": len({p["source_path"] for p in rows if p["status"] in
+                                    {"candidate", "accepted", "published"}}),
+        "accepted": len({p["source_path"] for p in rows if p["status"] in
+                         {"accepted", "published"}}),
+        "published": len({p["source_path"] for p in rows if p["status"] == "published"}),
+    }
+    total = len(paths)
+    return {"baseline_sha": inventory["baseline_sha"], "total": total, **counts,
+            **{key + "_percent": round(100 * count / total, 2)
+               for key, count in counts.items()}}
+
+
 def validate(state, roadmap):
     require(isinstance(state, dict), "state: expected an object")
     require(type(state.get("schema_version")) is int and state["schema_version"] == 1,
@@ -496,6 +533,7 @@ def validate(state, roadmap):
     if state.get("rolling_component") is not None:
         validate_component(state["rolling_component"])
     validate_rust_puzzles(state.get("rust_puzzles", []), evidence)
+    validate_rust_source_inventory(state.get("rust_source_inventory"))
     return state
 
 
@@ -607,6 +645,7 @@ _COMPONENT_REPO = "mortalmad92/BLACK-CH-POK-IDE"
 _COMPONENT_WORKFLOW = ".github/workflows/project-state.yml"
 _COMPONENT_COMMON = ("Bind exact candidate SHA, tree and disposable profile",
                      "Install candidate dependencies", "Compile candidate",
+                     "Compare Point Edit against exact main baseline",
                      "Record evidence boundary")
 _COMPONENT_JOBS = {
     "checkpoint": ("Check roadmap coverage and generated handoff",
@@ -624,7 +663,7 @@ _COMPONENT_JOBS = {
 }
 
 
-def validate_component_ci(plan, run, jobs, *, run_id, head):
+def validate_component_ci(plan, run, jobs, *, run_id, head, pr_number=51):
     """Check metadata from the authenticated GitHub API, never local assertions.
 
     Caller additionally verifies the historical recipe, workflow and live refs.
@@ -638,20 +677,24 @@ def validate_component_ci(plan, run, jobs, *, run_id, head):
             and run.get("head_sha") == head
             and run.get("head_branch") == "STABLE"
             and run.get("path") == _COMPONENT_WORKFLOW
-            and run.get("event") == "pull_request"
+            and run.get("event") in {"pull_request", "push"}
             and run.get("repository", {}).get("full_name") == _COMPONENT_REPO
             and run.get("head_repository", {}).get("full_name") == _COMPONENT_REPO,
             "component: CI run identity mismatch")
     require(run.get("status") == "completed" and run.get("conclusion") == "success",
             "component: CI run is not successful")
-    prs = run.get("pull_requests")
-    require(type(prs) is list and len(prs) == 1
-            and prs[0].get("number") == 51
-            and prs[0].get("head", {}).get("ref") == "STABLE"
-            and prs[0]["head"].get("sha") == head
-            and prs[0].get("base", {}).get("ref") == "main"
-            and prs[0]["base"].get("sha") == plan["base"],
-            "component: CI pull request/base mismatch")
+    if run["event"] == "pull_request":
+        prs = run.get("pull_requests")
+        require(type(pr_number) is int and pr_number > 0
+                and type(prs) is list and len(prs) == 1
+                and prs[0].get("number") == pr_number
+                and prs[0].get("head", {}).get("ref") == "STABLE"
+                and prs[0]["head"].get("sha") == head
+                and prs[0].get("base", {}).get("ref") == "main"
+                and prs[0]["base"].get("sha") == plan["base"],
+                "component: CI pull request/base mismatch")
+    # STABLE push route has no merge ref. The required component-plan job
+    # independently binds the recipe to the live main SHA before testing.
     attempt = run.get("run_attempt")
     require(type(attempt) is int and attempt > 0, "component: invalid run attempt")
     require(type(jobs) is dict and jobs.get("total_count") == len(_COMPONENT_JOBS)
@@ -713,23 +756,30 @@ def check_live_component_ci(root, plan, run_id, *, api=None):
         require(result.returncode == 0, "component: local Git objects unavailable or stale")
         return result.stdout
 
+    run = api("actions/runs/" + str(run_id))
+    event = run.get("event")
+    require(event in {"pull_request", "push"}, "component: unsupported CI event")
     def refs():
         base = api("branches/main")["commit"]["sha"]
         head = api("branches/STABLE")["commit"]["sha"]
-        pr = api("pulls/51")
-        require(pr.get("state") == "open" and pr["head"]["ref"] == "STABLE"
-                and pr["head"]["sha"] == head and pr["base"]["ref"] == "main"
-                and pr["base"]["sha"] == base
-                and pr["head"]["repo"]["full_name"] == _COMPONENT_REPO
-                and pr["base"]["repo"]["full_name"] == _COMPONENT_REPO,
-                "component: live PR/ref mismatch")
+        if event == "pull_request":
+            record = json.loads(git("show", head + ":" + STATE_PATH.as_posix()))["pull_request"]
+            number = record["number"]
+            require(type(number) is int and number > 0, "component: invalid PR number")
+            pr = api("pulls/" + str(number))
+            require(record.get("state") == "open" and pr.get("state") == "open"
+                    and pr["head"]["ref"] == "STABLE"
+                    and pr["head"]["sha"] == head and pr["base"]["ref"] == "main"
+                    and pr["base"]["sha"] == base
+                    and pr["head"]["repo"]["full_name"] == _COMPONENT_REPO
+                    and pr["base"]["repo"]["full_name"] == _COMPONENT_REPO,
+                    "component: live PR/ref mismatch")
         return base, head
 
     base, live_head = refs()
     check_component(root, plan, base=base, head=live_head)
     historical = json.loads(git("show", live_head + ":" + STATE_PATH.as_posix()))
     require(historical.get("rolling_component") == plan, "component: live recipe changed")
-    run = api("actions/runs/" + str(run_id))
     run_head = run.get("head_sha")
     sha(run_head, "component.ci_head")
     git("merge-base", "--is-ancestor", run_head, live_head)
@@ -742,7 +792,11 @@ def check_live_component_ci(root, plan, run_id, *, api=None):
     require(type(attempt) is int and attempt > 0, "component: invalid run attempt")
     jobs = api("actions/runs/" + str(run_id) + "/attempts/" + str(attempt)
                + "/jobs?per_page=100")
-    receipt = validate_component_ci(plan, run, jobs, run_id=run_id, head=run_head)
+    pr_number = historical["pull_request"]["number"] if event == "pull_request" else 51
+    if event == "pull_request":
+        live_record = json.loads(git("show", live_head + ":" + STATE_PATH.as_posix()))["pull_request"]
+        require(live_record["number"] == pr_number, "component: PR record changed")
+    receipt = validate_component_ci(plan, run, jobs, run_id=run_id, head=run_head, pr_number=pr_number)
     latest = api("actions/runs/" + str(run_id))
     require(latest.get("run_attempt") == attempt and latest.get("status") == "completed"
             and latest.get("conclusion") == "success" and latest.get("head_sha") == run_head,
@@ -814,6 +868,7 @@ def release_progress(state):
         "release_acceptance": state["release_acceptance"]["status"],
         "production_authorization": state["production_authorization"]["status"],
         "rust_puzzles": rust_puzzle_progress(state),
+        "rust_source_coverage": rust_source_coverage(state),
         "rust_performance_baselines": rust_baseline_progress(state),
         "rolling_candidate": state.get("rolling_component"),
         "eta": None,
@@ -871,6 +926,14 @@ def render(state, roadmap):
     for row in state.get("rust_puzzles", []):
         lines.append(f"| {cell(row['id'])} | `{cell(row['source_path'])}` | {row['status']} |")
     lines += [""]
+    coverage = progress["rust_source_coverage"]
+    if coverage is not None:
+        lines += ["## Rust — охоплення фіксованої бази Python", "",
+                  f"- База: `{coverage['baseline_sha']}`; {coverage['total']} файлів.",
+                  f"- Є Rust-кандидат (можливо частковий): **{coverage['candidate_or_better']}/{coverage['total']} ({coverage['candidate_or_better_percent']:.2f}%)**.",
+                  f"- Повністю прийняті: **{coverage['accepted']}/{coverage['total']} ({coverage['accepted_percent']:.2f}%)**.",
+                  f"- Опубліковані у main: **{coverage['published']}/{coverage['total']} ({coverage['published_percent']:.2f}%)**.",
+                  "Це рівнозважений облік вихідних файлів, не оцінка обсягу роботи, готовності релізу чи повноти кандидата. Нові Rust-only функції не збільшують чисельник.", ""]
     lines += ["## Rust performance — вимірювання, не оцінка", "",
               "Python baseline; приріст Rust і загальний приріст IDE не виміряні цими записами. "
               "Python traced peak не включає native heap, RSS або VRAM.", ""]

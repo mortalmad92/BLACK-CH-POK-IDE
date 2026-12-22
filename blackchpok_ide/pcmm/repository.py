@@ -99,6 +99,9 @@ class MemoryRepository:
         if (memory.source == "dream-web" or memory.task.startswith("dream-web:")
                 or memory.id.startswith("dream-web:")) and actor != "dream-web":
             raise StoreError("Reserved Dream public metadata namespace")
+        if (memory.source == "bundled-public-knowledge" or memory.task.startswith("bundle:")
+                or memory.id.startswith("bundle:")) and actor != "bundled-public-knowledge":
+            raise StoreError("Reserved bundled public knowledge namespace")
         existing = None
         if check_duplicates:
             existing = self._find_duplicate(memory)
@@ -145,7 +148,7 @@ class MemoryRepository:
     def _find_duplicate(self, memory: Memory) -> Memory | None:
         """Знайти наявний спогад із тим самим змістом."""
         row = self.store.one(
-            "SELECT * FROM memories WHERE content_hash = ? AND kind = ? AND source != 'dream-web' "
+            "SELECT * FROM memories WHERE content_hash = ? AND kind = ? AND source NOT IN ('dream-web','bundled-public-knowledge') "
             "AND superseded_by = '' AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
             "ORDER BY created_at, id LIMIT 1",
             (memory.content_hash, memory.kind, time.time(), time.time()))
@@ -153,7 +156,7 @@ class MemoryRepository:
             return Memory.from_row(row)
         # Лексемний відбиток ловить перефразування з тим самим набором слів.
         rows = self.store.query(
-            "SELECT * FROM memories WHERE fingerprint = ? AND kind = ? AND source != 'dream-web' "
+            "SELECT * FROM memories WHERE fingerprint = ? AND kind = ? AND source NOT IN ('dream-web','bundled-public-knowledge') "
             "AND superseded_by = '' AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
             "ORDER BY created_at, id LIMIT 1",
             (memory.fingerprint, memory.kind, time.time(), time.time()),
@@ -296,7 +299,7 @@ class MemoryRepository:
             memory = self.get(memory_id)
             if memory is None:
                 return None
-            if memory.source == "dream-web" and actor != "dream-web":
+            if memory.source in ("dream-web", "bundled-public-knowledge") and actor != memory.source:
                 return None
             conn.execute(
                 "INSERT INTO memory_versions (memory_id, content, confidence, at, reason) "
@@ -342,7 +345,7 @@ class MemoryRepository:
             old, new = self.get(old_id), self.get(new_id)
             if old is None or new is None or not new.is_active:
                 return False
-            if old.source == "dream-web" or new.source == "dream-web":
+            if old.source in ("dream-web", "bundled-public-knowledge") or new.source in ("dream-web", "bundled-public-knowledge"):
                 return False
             if old.superseded_by or not old.is_active:
                 return False
@@ -467,7 +470,7 @@ class MemoryRepository:
         """Кандидати на конфлікт: схожа тема, інший зміст."""
         rows = self.store.query(
             "SELECT * FROM memories WHERE kind = ? AND superseded_by = '' "
-            "AND source != 'dream-web' "
+            "AND source NOT IN ('dream-web','bundled-public-knowledge') "
             "ORDER BY updated_at DESC LIMIT ?",
             (memory.kind, limit),
         )
@@ -550,7 +553,7 @@ class MemoryRepository:
         rows = self.store.query(
             "SELECT * FROM memories WHERE superseded_by = '' "
             "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
-            "AND substr(content, 1, ?) != ? AND source != 'dream-web' "
+            "AND substr(content, 1, ?) != ? AND source NOT IN ('dream-web','bundled-public-knowledge') "
             "ORDER BY created_at ASC, id ASC",
             (time.time(), time.time(), len(ARCHIVE_PREFIX), ARCHIVE_PREFIX))
         memories = [Memory.from_row(row) for row in rows]

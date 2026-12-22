@@ -3,11 +3,84 @@
 #[path = "point_edit.rs"]
 mod point_edit;
 pub use point_edit::*;
+#[path = "png_filter.rs"]
+mod png_filter;
+#[path = "rgb_transform.rs"]
+mod rgb_transform;
+#[path = "vector_rank.rs"]
+pub mod vector_rank;
+#[path = "autonomous_policy.rs"]
+pub mod autonomous_policy;
+#[path = "native_queue.rs"]
+pub mod native_queue;
+#[path = "native_guardian.rs"]
+pub mod native_guardian;
+#[path = "native_agent.rs"]
+pub mod native_agent;
+#[path = "native_rag.rs"]
+pub mod native_rag;
+#[path = "native_migration.rs"]
+pub mod native_migration;
+#[path = "native_discovery.rs"]
+pub mod native_discovery;
+#[path = "native_discovery_state.rs"]
+pub mod native_discovery_state;
+#[path = "native_process.rs"]
+pub mod native_process;
+#[path = "native_embedded.rs"]
+pub mod native_embedded;
+#[path = "native_local_model.rs"]
+pub mod native_local_model;
+#[path = "native_resources.rs"]
+pub mod native_resources;
+#[path = "native_gguf.rs"]
+pub mod native_gguf;
+#[path = "native_runtime_profile.rs"]
+pub mod native_runtime_profile;
+#[path = "native_migration_drafts.rs"]
+pub mod native_migration_drafts;
+#[path = "native_migration_compiler.rs"]
+pub mod native_migration_compiler;
+#[path = "native_migration_pipeline.rs"]
+pub mod native_migration_pipeline;
+#[path = "native_migration_point.rs"]
+pub mod native_migration_point;
+#[path = "native_migration_contract.rs"]
+pub mod native_migration_contract;
+#[path = "native_migration_parts.rs"]
+pub mod native_migration_parts;
+#[path = "native_module_migration.rs"]
+pub mod native_module_migration;
+#[path = "native_migration_knowledge.rs"]
+pub mod native_migration_knowledge;
+#[path = "native_public_migration.rs"]
+pub mod native_public_migration;
+#[path = "native_durable.rs"]
+mod native_durable;
+#[cfg(feature = "local-formulas")]
+#[allow(unused_parens)]
+#[path = "generated_local.rs"]
+mod generated_local;
+#[path = "context_policy.rs"]
+pub mod context_policy;
+#[path = "native_chain.rs"]
+pub mod native_chain;
+
+#[cfg(feature = "local-formulas")]
+#[no_mangle]
+pub extern "C" fn chpok_retention_v1(mode: u32, intent: u32, steps: i32, flags: u32) -> u32 {
+    context_policy::retention(mode, intent, steps, flags)
+}
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 const MAX_WIRE: usize = MAX_FILE + 256 * 12 + 16;
 const MAX_OUTPUT: usize = MAX_WIRE + 1;
+// Image operations have an independent bounded budget. Text edits retain
+// their original 8 MiB input limit and original wire/output limits.
+pub const MAX_IMAGE: usize = 32 * 1024 * 1024;
+
+fn image_operation(op: u32) -> bool { matches!(op, 6..=13) }
 
 struct Reader<'a> {
     rest: &'a [u8],
@@ -54,7 +127,7 @@ fn change(out: &mut Vec<u8>, c: &Change) {
 
 fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static str> {
     let mut r = Reader { rest: payload };
-    let mut out = vec![0]; // success tag
+    let mut out = Vec::new(); // payload only; the ABI writes its tag separately
     match op {
         1 => {
             let (a, b) = (r.number()?, r.number()?);
@@ -84,10 +157,89 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
                 change(&mut out, c);
             }
         }
+        6 => {
+            let channels = r.take(1)?[0] as usize;
+            let filter = r.take(1)?[0];
+            let previous = r.take(base.len())?;
+            r.done()?;
+            out = png_filter::unfilter(base, previous, channels, filter)?;
+        }
+        7 => {
+            let (w, h) = (r.number()?, r.number()?);
+            let (x0, y0, x1, y1) = (r.number()?, r.number()?, r.number()?, r.number()?);
+            r.done()?;
+            out = rgb_transform::crop(base, w, h, x0, y0, x1, y1)?;
+        }
+        8 => {
+            let (w, h, tw, th) = (r.number()?, r.number()?, r.number()?, r.number()?);
+            r.done()?;
+            out = rgb_transform::resize(base, w, h, tw, th)?;
+        }
+        9 => {
+            let (w, h, channels) = (r.number()?, r.number()?, r.number()?);
+            r.done()?;
+            out = png_filter::decode(base, w, h, channels)?;
+        }
+        10 => {
+            let (w, h) = (r.number()?, r.number()?);
+            r.done()?;
+            out = png_filter::pack_rgb(base, w, h)?;
+        }
+        11 => {
+            let (w, h) = (r.number()?, r.number()?);
+            r.done()?;
+            out = png_filter::pack_bgra(base, w, h)?;
+        }
+        12 => {
+            let (w, h, channels) = (r.number()?, r.number()?, r.number()?);
+            r.done()?;
+            out = png_filter::decode_bgra(base, w, h, channels)?;
+        }
+        13 => {
+            let (w, h, step) = (r.number()?, r.number()?, r.number()?);
+            r.done()?;
+            out = rgb_transform::shrink_bgra(base, w, h, step)?;
+        }
+        14 => {
+            let count = r.number()?;
+            let matrix = r.rest;
+            out = vector_rank::cosine_batch(base, matrix, count)?;
+        }
+        15 => {
+            r.done()?;
+            out = vec![autonomous_policy::decision(base)?];
+        }
+        16 => {
+            if !base.is_empty() { return Err("Invalid migration order base"); }
+            let (repairs, pending) = (r.number()?, r.number()?);
+            r.done()?;
+            out = autonomous_policy::migration_order(repairs, pending)?;
+        }
+        17 => {
+            r.done()?;
+            out = autonomous_policy::dependency_order(base)?;
+        }
+        _ => return Err("Unknown Point Edit operation"),
+    }
+    let output_limit = if image_operation(op) { MAX_IMAGE + 1 } else { MAX_OUTPUT };
+    if out.len() >= output_limit {
+        return Err("Point Edit response exceeds limit");
+    }
+    Ok(out)
+}
+
+/// Write large results directly into caller storage, avoiding a full Rust
+/// allocation and an additional complete file copy. Validate every request
+/// before writing; reserve byte zero for the status tag.
+fn dispatch_into(op: u32, base: &[u8], payload: &[u8], capacity: usize, mut copy: impl FnMut(usize, &[u8]))
+    -> Result<Option<usize>, &'static str>
+{
+    let mut r = Reader { rest: payload };
+    match op {
         4 => {
             let value = r.text()?;
             r.done()?;
-            out.extend_from_slice(&append_text(base, value)?);
+            point_edit::append_into(base, value, capacity, copy)
         }
         5 => {
             let count = r.number()?;
@@ -102,15 +254,64 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
                 changes.push(Change { start, end, replacement });
             }
             r.done()?;
-            out.extend_from_slice(&apply_changes(base, &changes)?);
+            point_edit::apply_into(base, &changes, capacity, copy)
         }
-        _ => return Err("Unknown Point Edit operation"),
+        _ => {
+            let data = dispatch(op, base, payload)?;
+            if capacity < data.len() {
+                return Ok(None);
+            }
+            copy(0, &data);
+            Ok(Some(data.len()))
+        }
     }
-    if out.len() > MAX_OUTPUT {
-        return Err("Point Edit response exceeds limit");
-    }
-    Ok(out)
 }
+
+/// Safe exact-size output for language bindings which own their allocation.
+/// The same wire parser, limits, UTF-8 and preimage checks as operation 5 apply.
+/// On error the caller must discard the output; no bytes are returned as valid.
+pub fn point_edit_apply_exact(base: &[u8], payload: &[u8], output: &mut [u8])
+    -> Result<(), &'static str>
+{
+    if base.len() > MAX_FILE || payload.len() > MAX_WIRE || output.len() > MAX_FILE {
+        return Err("Invalid bounded Point Edit request");
+    }
+    let size = output.len();
+    let result = dispatch_into(5, base, payload, size, |offset, bytes| {
+        output[offset..offset + bytes.len()].copy_from_slice(bytes);
+    })?;
+    if result != Some(size) {
+        return Err("Native edit size mismatch");
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn chpok_png_filter_abi() -> u32 { 1 }
+
+#[no_mangle]
+pub extern "C" fn chpok_png_frame_abi() -> u32 { 1 }
+
+#[no_mangle]
+pub extern "C" fn chpok_rgb_transform_abi() -> u32 { 1 }
+
+#[no_mangle]
+pub extern "C" fn chpok_image_capacity_v1() -> u32 { MAX_IMAGE as u32 }
+
+#[no_mangle]
+pub extern "C" fn chpok_png_pack_abi() -> u32 { 1 }
+
+#[no_mangle]
+pub extern "C" fn chpok_screenshot_abi() -> u32 { 1 }
+
+#[no_mangle]
+pub extern "C" fn chpok_rag_cosine_abi() -> u32 { 1 }
+
+#[no_mangle]
+pub extern "C" fn chpok_autonomous_abi() -> u32 { 1 }
+
+#[no_mangle]
+pub extern "C" fn chpok_dependency_graph_abi() -> u32 { 1 }
 
 #[no_mangle]
 pub extern "C" fn chpok_point_edit_abi() -> u32 {
@@ -135,8 +336,22 @@ pub unsafe extern "C" fn chpok_point_edit_v1(
     output: *mut u8,
     output_capacity: usize,
 ) -> isize {
-    if base_len > MAX_FILE || payload_len > MAX_WIRE
-        || output_capacity == 0 || output_capacity > MAX_OUTPUT
+    let (base_limit, payload_limit, output_limit) = if image_operation(op) {
+        (MAX_IMAGE, if op == 6 { MAX_IMAGE + 2 } else { 24 }, MAX_IMAGE + 1)
+    } else if op == 14 {
+        (vector_rank::MAX_DIM * 8, 4 + vector_rank::MAX_DIM * vector_rank::MAX_ROWS * 8,
+         vector_rank::MAX_ROWS * 8 + 1)
+    } else if op == 15 {
+        (6, 0, 2)
+    } else if op == 16 {
+        (0, 8, autonomous_policy::MAX_ORDER + 1)
+    } else if op == 17 {
+        (autonomous_policy::GRAPH_WIRE, 0, autonomous_policy::GRAPH_NODES * 4 + 1)
+    } else {
+        (MAX_FILE, MAX_WIRE, MAX_OUTPUT)
+    };
+    if base_len > base_limit || payload_len > payload_limit
+        || output_capacity == 0 || output_capacity > output_limit
         || output.is_null()
         || (base_len != 0 && base.is_null())
         || (payload_len != 0 && payload.is_null())
@@ -152,36 +367,90 @@ pub unsafe extern "C" fn chpok_point_edit_v1(
         let payload = if payload_len == 0 { &[] } else {
             unsafe { std::slice::from_raw_parts(payload, payload_len) }
         };
-        match dispatch(op, base, payload) {
-            Ok(value) => value,
+        // A C caller may provide uninitialized writable memory. Do not
+        // construct a Rust reference to that memory; copy initialized input
+        // slices only after the complete operation and capacity are validated.
+        let capacity = output_capacity - 1;
+        let copy = |offset: usize, bytes: &[u8]| {
+            assert!(offset <= capacity && bytes.len() <= capacity - offset);
+            if !bytes.is_empty() {
+                // SAFETY: validated capacity, initialized source slice and
+                // caller-guaranteed non-overlap, including tag at offset zero.
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output.add(offset + 1), bytes.len()) };
+            }
+        };
+        match dispatch_into(op, base, payload, capacity, copy) {
+            Ok(Some(n)) => {
+                unsafe { output.write(0) };
+                (n + 1) as isize
+            }
+            Ok(None) => -3,
             Err(message) => {
-                let mut value = vec![1];
-                value.extend_from_slice(message.as_bytes());
-                value
+                let bytes = message.as_bytes();
+                if bytes.len() > capacity {
+                    return -3;
+                }
+                copy(0, bytes);
+                unsafe { output.write(1) };
+                (bytes.len() + 1) as isize
             }
         }
     }));
-    let result = match result {
+    match result {
         Ok(value) => value,
-        Err(_) => return -2,
-    };
-    if result.len() > output_capacity {
-        return -3;
+        Err(_) => -2,
     }
-    // SAFETY: the caller guarantees a writable non-overlapping output region;
-    // capacity is checked above, and result is an independent owned Vec.
-    unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), output, result.len()) };
-    result.len() as isize
 }
 
 #[cfg(test)]
 mod abi_tests {
     use super::*;
 
+    fn dispatch_slice(op: u32, base: &[u8], payload: &[u8], out: &mut [u8])
+        -> Result<Option<usize>, &'static str>
+    {
+        dispatch_into(op, base, payload, out.len(), |offset, bytes| {
+            out[offset..offset + bytes.len()].copy_from_slice(bytes);
+        })
+    }
+
+    #[test]
+    fn large_image_budget_does_not_raise_text_limit() {
+        let (w, h) = (3440usize, 1440usize);
+        let base = vec![37u8; w*h*3];
+        let mut request = Vec::new();
+        number(&mut request, w);
+        number(&mut request, h);
+        let mut output = vec![0xa5; (w*3+1)*h+1];
+        let size = unsafe {
+            chpok_point_edit_v1(10, base.as_ptr(), base.len(), request.as_ptr(),
+                request.len(), output.as_mut_ptr(), output.len())
+        };
+        assert_eq!(size as usize, output.len());
+        assert_eq!(output[0], 0);
+        assert!(output[1..].chunks_exact(w*3+1).all(|row|
+            row[0] == 0 && row[1..].iter().all(|&v| v == 37)));
+        let rejected = unsafe {
+            chpok_point_edit_v1(1, base.as_ptr(), base.len(), request.as_ptr(),
+                request.len(), output.as_mut_ptr(), output.len())
+        };
+        assert_eq!(rejected, -1);
+        // Reject excessive declared length before any pointer is read.
+        let rejected = unsafe {
+            chpok_point_edit_v1(10, base.as_ptr(), MAX_IMAGE + 1, request.as_ptr(),
+                request.len(), output.as_mut_ptr(), output.len())
+        };
+        assert_eq!(rejected, -1);
+        assert!(dispatch(10, &base[..3], &request).is_err());
+        let mut small = [0xa5; 3];
+        assert_eq!(dispatch_slice(10, &base, &request, &mut small), Ok(None));
+        assert_eq!(small, [0xa5; 3]);
+    }
+
     #[test]
     fn rejects_malformed_frames() {
         for (op, payload) in [(0, vec![]), (1, vec![0]), (4, vec![255; 4]), (5, vec![0; 4])] {
-            assert!(dispatch(op, b"x", &payload).is_err());
+            assert!(dispatch_slice(op, b"x", &payload, &mut [0; 32]).is_err());
         }
         assert!(dispatch(1, b"x", &[1, 0, 0, 0, 1, 0, 0, 0, 0]).is_err());
         let mut out = [0; 16];
@@ -192,9 +461,63 @@ mod abi_tests {
     }
 
     #[test]
+    fn direct_large_output_matches_core_and_preserves_short_buffer() {
+        let base = "ї\r\nx\r\n".as_bytes();
+        let mut append_request = Vec::new();
+        number(&mut append_request, 3);
+        append_request.extend_from_slice(b"a\nb");
+        let expected = append_text(base, "a\nb").unwrap();
+        let mut result = vec![0xa5; expected.len()];
+        assert_eq!(dispatch_slice(4, base, &append_request, &mut result), Ok(Some(expected.len())));
+        assert_eq!(result, expected);
+        let mut short = [0xa5; 2];
+        assert_eq!(dispatch_slice(4, base, &append_request, &mut short), Ok(None));
+        assert_eq!(short, [0xa5; 2]);
+
+        let edits = vec![Change { start: 4, end: 5, replacement: b"hello".to_vec() }];
+        let mut request = Vec::new();
+        number(&mut request, edits.len());
+        change(&mut request, &edits[0]);
+        let expected = apply_changes(base, &edits).unwrap();
+        let mut result = vec![0xa5; expected.len() + 5];
+        assert_eq!(dispatch_slice(5, base, &request, &mut result), Ok(Some(expected.len())));
+        assert_eq!(&result[..expected.len()], expected.as_slice());
+        assert_eq!(&result[expected.len()..], &[0xa5; 5]);
+        assert_eq!(dispatch_slice(5, base, &request, &mut short), Ok(None));
+        assert_eq!(short, [0xa5; 2]);
+        request.push(0);
+        assert!(dispatch_slice(5, base, &request, &mut result).is_err());
+    }
+
+    #[test]
+    fn exact_binding_output_checks_size_and_wire_errors() {
+        let mut request = Vec::new();
+        number(&mut request, 1);
+        change(&mut request, &Change { start: 0, end: 1, replacement: b"yz".to_vec() });
+        let mut exact = [0; 2];
+        assert_eq!(point_edit_apply_exact(b"x", &request, &mut exact), Ok(()));
+        assert_eq!(&exact, b"yz");
+        assert!(point_edit_apply_exact(b"x", &request, &mut [0; 1]).is_err());
+        assert!(point_edit_apply_exact(b"x", &request, &mut [0; 3]).is_err());
+        assert!(point_edit_apply_exact(b"\xff", &request, &mut exact).is_err());
+        request.push(0);
+        assert!(point_edit_apply_exact(b"x", &request, &mut exact).is_err());
+        let mut delete = Vec::new();
+        number(&mut delete, 1);
+        change(&mut delete, &Change { start: 0, end: 1, replacement: vec![] });
+        assert_eq!(point_edit_apply_exact(b"x", &delete, &mut []), Ok(()));
+    }
+
+    #[test]
     fn valid_span_and_small_output() {
         let payload = [1, 0, 0, 0, 1, 0, 0, 0];
-        assert_eq!(dispatch(1, b"x", &payload).unwrap(), vec![0, 0, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(dispatch(1, b"x", &payload).unwrap(), vec![0, 0, 0, 0, 1, 0, 0, 0]);
+        let mut complete = [255; 9];
+        let result = unsafe {
+            chpok_point_edit_v1(1, b"x".as_ptr(), 1, payload.as_ptr(), payload.len(), complete.as_mut_ptr(), complete.len())
+        };
+        assert_eq!(result, 9);
+        assert_eq!(complete, [0, 0, 0, 0, 0, 1, 0, 0, 0]);
         let mut out = [0; 1];
         let result = unsafe {
             chpok_point_edit_v1(1, b"x".as_ptr(), 1, payload.as_ptr(), payload.len(), out.as_mut_ptr(), out.len())

@@ -117,10 +117,29 @@ class SupervisorTests(unittest.TestCase):
         with patch("tkinter.Tk", return_value=root), \
              patch("blackchpok_ide.wallet_dialog.WalletCabinetDialog") as wallet, \
              patch("blackchpok_ide.wallet_dialog.GlobalOnChainChatDialog") as chat:
-            self.assertIsNone(chain_server._serve_account_windows(engine, node, stop, requests))
+            import tkinter as tk
+            from blackchpok_ide import wallet_dialog
+            self.assertIsNone(chain_server._serve_account_windows(engine, node, stop, requests,
+                                                                 load_account_ui=lambda: (tk, wallet_dialog)))
         wallet.assert_called_once_with(root, node, read_only=True)
         chat.assert_called_once_with(root, node, read_only=True)
         root.destroy.assert_called_once()
+
+    def test_standalone_account_window_requests_fail_closed_without_ui_adapter(self):
+        import queue
+        from types import SimpleNamespace
+        from blackchpok_ide import chain_server
+        requests = queue.Queue()
+        requests.put_nowait("wallet")
+        engine = Mock()
+        engine.is_running.return_value = True
+        stop = Mock()
+        stop.wait.side_effect = [False, True]
+        node = SimpleNamespace(chain=SimpleNamespace(_ledger_recovery_required=False))
+        with patch("builtins.print") as output:
+            self.assertIsNone(chain_server._serve_account_windows(engine, node, stop, requests))
+        self.assertIn("LOCAL_WINDOW_UNAVAILABLE", output.call_args.args[0])
+        self.assertTrue(requests.empty())
 
     def test_service_cabinet_login_never_bypasses_2fa_or_builds_mutation_controls(self):
         from types import SimpleNamespace

@@ -23,6 +23,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .layout import clamp as _clamp
+
 #: Абсолютні межі ширини колонки діалогу (px).
 MIN_CHAT_WIDTH = 320
 MAX_CHAT_WIDTH = 1180
@@ -63,12 +65,6 @@ def _dimension(value,default=0):
         return max(0,min(100000,int(value)))
     except (TypeError,ValueError,OverflowError):
         return default
-
-
-def _clamp(value: int, low: int, high: int) -> int:
-    if high < low:
-        high = low
-    return max(low, min(int(value), high))
 
 
 def screen_size(widget=None) -> tuple[int, int]:

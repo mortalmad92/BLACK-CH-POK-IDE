@@ -268,15 +268,33 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
     def test_dream_api_catalog_removes_obsolete_providers_and_rejects_bad_paths(self):
         from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
         row = {"key": "new", "host": "api.example.com", "base": "/v1", "rule": "suffix"}
+        ready = False
+        calls = []
         def transport(host, path, payload, **kwargs):
             if host == "raw.githubusercontent.com":
                 return {"version": 1, "providers": [row]}
+            if host == "api.example.com":
+                calls.append((path, payload))
+                if path == "/v1/models":
+                    return {"data": [{"id": "new:free"}, {"id": "paid"}]}
+                return {"model": "new:free", "choices": [
+                    {"finish_reason": "stop", "message": {"content": "CHPOK_OK" if ready else ""}}]}
             return {"items": []}
-        pool = DreamApiPool(transport=transport)
+        clock = [1000.0]
+        pool = DreamApiPool(transport=transport, clock=lambda: clock[0])
         pool.health["kilo"] = {"last": "offline"}
         pool.maintain()
-        self.assertEqual(set(pool.providers), {"new"})
+        self.assertEqual(set(pool.providers), set())
+        self.assertEqual(set(pool.pending_providers), {"new"})
         self.assertEqual(pool.health, {})
+        self.assertEqual(calls[-1][1]["model"], "new:free")
+        ready = True
+        clock[0] += 61
+        pool.maintain()
+        self.assertEqual(set(pool.providers), {"new"})
+        self.assertEqual(pool.pending_providers, {})
+        self.assertEqual(set(pool.health), {"new"})
+        self.assertEqual(pool.health["new"]["last"], "online")
         with self.assertRaises(DreamApiError):
             pool._manifest({"version": 1, "providers": [{**row, "base": "/../v1"}]})
         with self.assertRaises(DreamApiError):
@@ -1284,3 +1302,45 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BundledPublicKnowledgeTests(unittest.TestCase):
+    def test_seed_is_idempotent_and_does_not_merge_private_records(self):
+        from blackchpok_ide.knowledge_pack import PUBLIC_LESSONS, seed_public_knowledge
+        from blackchpok_ide.pcmm.service import Neuromesh
+        with tempfile.TemporaryDirectory() as folder:
+            with closing(Neuromesh(Path(folder) / "memory.db")) as service:
+                lesson = PUBLIC_LESSONS[0]
+                private = service.remember(lesson.text, source="private", task="private-fixture")
+                first = seed_public_knowledge(service)
+                self.assertEqual(first.added, len(PUBLIC_LESSONS))
+                record = service.repository.get("bundle:" + lesson.key)
+                second = seed_public_knowledge(service)
+                self.assertEqual(second.added, 0)
+                self.assertEqual(second.confirmed, len(PUBLIC_LESSONS))
+                after = service.repository.get(record.id)
+                self.assertEqual(record.confidence, after.confidence)
+                self.assertEqual(record.hits, after.hits)
+                self.assertEqual(after.task, "bundle:" + lesson.key)
+                self.assertFalse(service.agent_memory_allowed(after.id, "", mutate=True))
+                self.assertTrue(service.agent_memory_allowed(after.id, ""))
+                self.assertIsNone(service.repository.update(after.id, content="untrusted"))
+                with self.assertRaises(StoreError):
+                    service.remember("forged", source="bundled-public-knowledge")
+                self.assertTrue(service.search("mutable default")["hits"])
+
+    def test_public_rag_uses_no_workspace_or_private_database(self):
+        from blackchpok_ide.rag import RagService
+        from blackchpok_ide.knowledge_pack import PUBLIC_LESSONS
+        self.assertEqual(len({row.key for row in PUBLIC_LESSONS}), len(PUBLIC_LESSONS))
+        self.assertEqual(len({" ".join(row.text.casefold().split()) for row in PUBLIC_LESSONS}),
+                         len(PUBLIC_LESSONS))
+        with tempfile.TemporaryDirectory() as folder:
+            rag = RagService(Path(folder))
+            with patch.object(rag, "_ensure", side_effect=AssertionError("workspace read")):
+                answer = rag.search("core:E0308")
+                self.assertTrue(answer.ok)
+                self.assertIn("expected and actual types", answer.message)
+                self.assertEqual(answer.hits, [])
+                self.assertNotIn(folder, answer.message)
+                self.assertIn("No matching", rag.search("core:unrelated-fixture").message)

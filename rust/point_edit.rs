@@ -113,7 +113,7 @@ pub fn line_change(base: &[u8], start: usize, end: usize, value: &str) -> EditRe
     Ok(Change { start: left, end: right, replacement })
 }
 
-pub fn append_text(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
+fn append_parts<'a>(base: &'a [u8], value: &str) -> EditResult<(&'a [u8], Vec<u8>, &'a [u8], usize)> {
     validate(base, MAX_FILE)?;
     validate(value.as_bytes(), MAX_REPLACEMENT)?;
     if value.as_bytes().iter().all(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 11 | 12)) {
@@ -130,11 +130,42 @@ pub fn append_text(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
     let tail = if raw.ends_with(style) { b"" } else { style };
     let size = base.len() + separator.len() + raw.len() + tail.len();
     check_size(size)?;
+    Ok((separator, raw, tail, size))
+}
+
+/// Produce only the appended suffix after checking the complete file and
+/// projected length. Bindings can allocate the final object once and copy
+/// the unchanged prefix directly, without a full-sized intermediate Vec.
+pub fn append_suffix(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
+    let (separator, raw, tail, size) = append_parts(base, value)?;
+    let mut suffix = Vec::with_capacity(size - base.len());
+    suffix.extend_from_slice(separator);
+    suffix.extend_from_slice(&raw);
+    suffix.extend_from_slice(tail);
+    Ok(suffix)
+}
+
+pub fn append_text(base: &[u8], value: &str) -> EditResult<Vec<u8>> {
+    let (separator, raw, tail, size) = append_parts(base, value)?;
     let mut result = Vec::with_capacity(size);
     for part in [base, separator, raw.as_slice(), tail] {
         result.extend_from_slice(part);
     }
     Ok(result)
+}
+
+/// Validate before touching caller storage. A short buffer is not an edit error.
+pub(crate) fn append_into(base: &[u8], value: &str, capacity: usize, mut copy: impl FnMut(usize, &[u8])) -> EditResult<Option<usize>> {
+    let (separator, raw, tail, size) = append_parts(base, value)?;
+    if capacity < size {
+        return Ok(None);
+    }
+    let mut cursor = 0;
+    for part in [base, separator, raw.as_slice(), tail] {
+        copy(cursor, part);
+        cursor += part.len();
+    }
+    Ok(Some(size))
 }
 
 /// Streaming KMP on canonical newlines. The ring stores source byte offsets
@@ -161,10 +192,25 @@ pub fn exact_changes(base: &[u8], old: &str, new: &str, replace_all: bool) -> Ed
     }
     let mut ring = vec![0usize; n];
     let mut cursor = if base.starts_with(BOM) { BOM.len() } else { 0 };
-    let mut index = 0usize;
+    let mut slot = 0usize;
     matched = 0;
     let mut spans = Vec::new();
     while cursor < base.len() {
+        // When no prefix is pending, skip bytes that cannot start a match.
+        // CR and LF are equivalent starts only for a canonical newline.
+        // A non-newline UTF-8 needle starts on a non-continuation byte.
+        if matched == 0 {
+            let first = needle[0];
+            let next = if first == b'\n' {
+                base[cursor..].iter().position(|&b| b == b'\r' || b == b'\n')
+            } else {
+                base[cursor..].iter().position(|&b| b == first)
+            };
+            match next {
+                Some(offset) => cursor += offset,
+                None => break,
+            }
+        }
         let start = cursor;
         let b = match base[cursor] {
             b'\r' => {
@@ -176,8 +222,11 @@ pub fn exact_changes(base: &[u8], old: &str, new: &str, replace_all: bool) -> Ed
                 b
             }
         };
-        ring[index % n] = start;
-        index += 1;
+        ring[slot] = start;
+        slot += 1;
+        if slot == n {
+            slot = 0;
+        }
         while matched > 0 && b != needle[matched] {
             matched = prefix[matched - 1];
         }
@@ -185,7 +234,9 @@ pub fn exact_changes(base: &[u8], old: &str, new: &str, replace_all: bool) -> Ed
             matched += 1;
         }
         if matched == n {
-            spans.push((ring[(index - n) % n], cursor));
+            // A full match consumed the last n canonical bytes, so the
+            // next ring slot holds the first source offset of this match.
+            spans.push((ring[slot], cursor));
             if spans.len() > 256 || (spans.len() > 1 && !replace_all) {
                 return Err("Ambiguous or excessive matches; narrow the fragment");
             }
@@ -211,7 +262,7 @@ pub fn exact_changes(base: &[u8], old: &str, new: &str, replace_all: bool) -> Ed
     Ok(changes)
 }
 
-pub fn apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
+fn apply_size(base: &[u8], changes: &[Change]) -> EditResult<usize> {
     validate(base, MAX_FILE)?;
     if changes.is_empty() || changes.len() > 256 {
         return Err("Invalid edit count");
@@ -239,8 +290,13 @@ pub fn apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
         cursor = end;
     }
     check_size(size)?;
+    Ok(size)
+}
+
+pub fn apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
+    let size = apply_size(base, changes)?;
     let mut result = Vec::with_capacity(size);
-    cursor = 0;
+    let mut cursor = 0;
     for change in changes {
         result.extend_from_slice(&base[cursor..change.start]);
         result.extend_from_slice(&change.replacement);
@@ -251,9 +307,44 @@ pub fn apply_changes(base: &[u8], changes: &[Change]) -> EditResult<Vec<u8>> {
     Ok(result)
 }
 
+pub(crate) fn apply_into(base: &[u8], changes: &[Change], capacity: usize, mut copy: impl FnMut(usize, &[u8])) -> EditResult<Option<usize>> {
+    let size = apply_size(base, changes)?;
+    if capacity < size {
+        return Ok(None);
+    }
+    let (mut src, mut dst) = (0, 0);
+    for change in changes {
+        let prefix = &base[src..change.start];
+        copy(dst, prefix);
+        dst += prefix.len();
+        let replacement = &change.replacement;
+        copy(dst, replacement);
+        dst += replacement.len();
+        src = change.end;
+    }
+    copy(dst, &base[src..]);
+    Ok(Some(size))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_suffix_matches_full_append_and_validates_entire_base() {
+        for base in [b"".as_slice(), BOM, b"x\r\n", b"x\r", b"x\nlast", "ї\r\nx".as_bytes()] {
+            for value in ["x", "ї\nlast", "x\r\n"] {
+                let suffix = append_suffix(base, value).unwrap();
+                let mut result = base.to_vec();
+                result.extend_from_slice(&suffix);
+                assert_eq!(result, append_text(base, value).unwrap());
+            }
+        }
+        assert!(append_suffix(b"\xff", "x").is_err());
+        assert!(append_suffix(b"x\0", "x").is_err());
+        assert!(append_suffix(b"x", " \t").is_err());
+        assert!(append_suffix(&vec![b'x'; MAX_FILE], "x").is_err());
+    }
 
     #[test]
     fn mixed_eol_bom_and_unicode() {
@@ -271,6 +362,21 @@ mod tests {
         assert!(exact_changes(b"a\r\nb", "\n\n", "x", false).is_err());
         assert!(exact_changes(b"aaaaa", "aa", "x", false).is_err());
         assert!(exact_changes(&vec![b'x'; 257], "x", "y", true).is_err());
+    }
+
+    #[test]
+    fn exact_prefix_skip_and_ring_wrap() {
+        let base = b"zzzzabababac\r\nskip\rababac\n";
+        let changes = exact_changes(base, "ababac\n", "X", true).unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(apply_changes(base, &changes).unwrap(), b"zzzzabXskip\rX");
+        let base = b"skip\r\nmiss\r\n\r\nend";
+        let changes = exact_changes(base, "\n\n", "X", false).unwrap();
+        assert_eq!(apply_changes(base, &changes).unwrap(), b"skip\r\nmissXend");
+        let base = "їїskipї\r\n".as_bytes();
+        let changes = exact_changes(base, "ї\n", "Y", false).unwrap();
+        assert_eq!(apply_changes(base, &changes).unwrap(), "їїskipY".as_bytes());
+        assert!(exact_changes(b"zzzz", "ab", "x", false).is_err());
     }
 
     #[test]

@@ -147,6 +147,91 @@ class RuntimeLoggingTests(unittest.TestCase):
         emit("failure", logging.ERROR)
         self.assertEqual(stream.getvalue().count("failure"), 2)
 
+    def test_startup_point_edit_smoke_reports_actual_backend(self):
+        from blackchpok_ide import point_edit, self_diagnostics
+        with patch.object(point_edit, "runtime_backend", return_value="python"):
+            status, errors = self_diagnostics.point_edit_smoke()
+        self.assertIn("Point Edit [Python]: PASS 6/6", status)
+        self.assertEqual(errors, [])
+        with patch.object(point_edit, "runtime_backend", return_value="rust"), \
+             patch.object(point_edit, "line_span", return_value=(9, 10)):
+            status, errors = self_diagnostics.point_edit_smoke()
+        self.assertIn("Point Edit [Rust]: FAIL 5/6", status)
+        self.assertEqual(errors, ["[POINT EDIT] line_span failed."])
+        with patch.object(point_edit, "runtime_backend", return_value="unknown"):
+            status, errors = self_diagnostics.point_edit_smoke()
+        self.assertIn("NOT CHECKED", status)
+        self.assertTrue(errors)
+
+    def test_point_edit_benchmark_skips_inactive_rust(self):
+        from blackchpok_ide import bench, point_edit
+        with patch.object(point_edit, "runtime_backend", return_value="python"), \
+             patch.object(bench, "point_edit_benchmark") as measure:
+            lines, raw = bench.active_point_edit_benchmark()
+        measure.assert_not_called()
+        self.assertIn("NOT RUN", lines[0])
+        self.assertIsNone(raw)
+
+    def test_point_edit_benchmark_compares_without_switching(self):
+        from blackchpok_ide import bench, point_edit
+        from copy import deepcopy
+        row = {"case": "append", "input_bytes": 100, "input_sha256": "a",
+               "output_sha256": "b", "wall_p50_ns": 2000, "wall_p95_ns": 4000,
+               "cpu_p50_ns": 1500}
+        left = {"results": [dict(row) for _ in range(8)]}
+        right = deepcopy(left)
+        for item in right["results"]:
+            item["wall_p50_ns"] = 1000
+        with patch.object(point_edit, "runtime_backend", return_value="rust"), \
+             patch.object(bench, "point_edit_benchmark", side_effect=[left, right]) as measure:
+            lines, raw = bench.active_point_edit_benchmark()
+        self.assertIn("2.00x", lines[1])
+        self.assertEqual(len(lines), 10)
+        self.assertIs(raw["rust"], right)
+        self.assertIs(measure.call_args_list[1].args[0], point_edit)
+        self.assertIs(measure.call_args_list[0].args[0].append_text, point_edit._python_append_text)
+        self.assertFalse(measure.call_args_list[0].kwargs["trace_allocations"])
+        right["results"][0]["output_sha256"] = "different"
+        with patch.object(point_edit, "runtime_backend", return_value="rust"), \
+             patch.object(bench, "point_edit_benchmark", side_effect=[left, right]):
+            with self.assertRaisesRegex(AssertionError, "output mismatch"):
+                bench.active_point_edit_benchmark()
+
+    def test_hybrid_benchmark_labels_python_routes_honestly(self):
+        from blackchpok_ide import bench, point_edit
+        row = {"input_bytes": 100, "input_sha256": "a", "output_sha256": "b",
+               "wall_p50_ns": 1000, "wall_p95_ns": 2000, "cpu_p50_ns": 500}
+        cases = ("append", "line_edit_apply", "exact_edit_apply", "apply_256")
+        sample = {"results": [dict(row, case=case) for case in cases * 2]}
+        with patch.object(point_edit, "runtime_backend", return_value="rust"), \
+             patch.object(point_edit, "native_policy", return_value="hybrid"), \
+             patch.object(bench, "point_edit_benchmark", side_effect=[sample, sample]):
+            self.assertIn("Hybrid (PyO3 + Python)", cli_logger._point_edit_runtime_status())
+            lines, raw = bench.active_point_edit_benchmark()
+        self.assertIn("active Hybrid", lines[0])
+        self.assertIn("route=Python", lines[1])
+        self.assertIn("route=PyO3 + Python", lines[2])
+        self.assertEqual(raw["active_policy"], "hybrid")
+        self.assertEqual(raw["routes"]["apply_256"], "Python")
+
+    def test_terminal_displays_current_startup_summary_once(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide import self_diagnostics
+        from blackchpok_ide.terminal import TerminalPanel
+        panel = SimpleNamespace(_shown_startup_summary=(), write_text=Mock())
+        with patch.object(self_diagnostics, "latest_startup_summary", return_value=()):
+            TerminalPanel._show_startup_summary(panel)
+        panel.write_text.assert_not_called()
+        summary = ("Point Edit [Rust]: PASS 6/6 (0.10 ms; startup smoke only)",
+                   "Startup diagnostics: 0 error(s); full suite NOT RUN")
+        with patch.object(self_diagnostics, "latest_startup_summary", return_value=summary):
+            TerminalPanel._show_startup_summary(panel)
+            TerminalPanel._show_startup_summary(panel)
+        self.assertEqual(panel.write_text.call_count, 3)
+        panel.write_text.assert_any_call(summary[0], "info")
+        panel.write_text.assert_any_call(summary[1], "info")
+
     def test_diagnostics_cancellation_prevents_late_publication(self):
         import threading
         from blackchpok_ide import self_diagnostics

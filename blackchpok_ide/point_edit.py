@@ -9,6 +9,9 @@ from hashlib import sha256
 import re
 
 MAX_FILE = 8 * 1024 * 1024
+MAX_IMAGE = 32 * 1024 * 1024
+local_formulas = None
+local_retention = None
 MAX_REPLACEMENT = 256 * 1024
 MAX_FRAGMENT = 32 * 1024
 BOM = b"\xef\xbb\xbf"
@@ -22,7 +25,10 @@ def digest(data: bytes) -> str:
 def text_bytes(data: bytes, *, limit=MAX_FILE) -> bytes:
     if type(data) is not bytes or len(data) > limit or b"\0" in data:
         raise ValueError("Invalid bounded text bytes")
-    data.decode("utf-8", errors="strict")
+    # ASCII is already valid UTF-8. Avoid allocating a full Unicode copy
+    # for the common source-file case; non-ASCII still uses strict decoding.
+    if not data.isascii():
+        data.decode("utf-8", errors="strict")
     return data
 
 
@@ -187,6 +193,14 @@ _python_exact_changes = exact_changes
 _python_append_text = append_text
 _python_apply_changes = apply_changes
 _rust_candidate = None
+_pyo3_module = None
+_hybrid_pyo3 = False
+_local_development_digest = None
+
+
+def local_development_digest():
+    """Only explicit trusted checkout activation may propagate to a worker."""
+    return _local_development_digest if _rust_candidate is not None else None
 
 
 def runtime_backend():
@@ -230,12 +244,195 @@ def enable_rust_candidate(path, expected_sha256):
     # Retain the library for the process lifetime. Validate a real call before
     # reporting selected Rust; failure leaves the original backend selected.
     candidate = (library, call)
-    if _native_call(candidate, 1, b"x\r\n", b"\x01\0\0\0" * 2, 128) != b"\0\0\0\0\x03\0\0\0":
-        raise RuntimeError("Point Edit ABI smoke mismatch")
+    _smoke_native_candidate(candidate)
+    _smoke_native_images(candidate)
+    _smoke_native_rag(candidate)
+    _smoke_native_autonomy(candidate)
+    _smoke_native_graph(candidate)
+    global local_formulas, local_retention
+    retention = getattr(library, "chpok_retention_v1", None)
+    if retention is not None:
+        retention.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32]
+        retention.restype = ctypes.c_uint32
+        if (retention(1, 2, -1, 15), retention(0, 2, 0, 8),
+                retention(0, 0, 6, 8), retention(0, 0, 0, 16)) != (1, 2, 3, 0):
+            raise RuntimeError("Context policy ABI mismatch")
+    clamp = getattr(library, "chpok_clamp_v1", None)
+    snap = getattr(library, "chpok_snap_up_v1", None)
+    if clamp is not None or snap is not None:
+        if clamp is None or snap is None:
+            raise RuntimeError("Incomplete formula ABI")
+        clamp.argtypes = [ctypes.c_int64] * 3
+        snap.argtypes = [ctypes.c_int64] * 2
+        clamp.restype = snap.restype = ctypes.c_int64
+        if (clamp(9, 4, 2), clamp(-3, 1, 5), snap(0, 2048), snap(2049, 2048),
+                snap(2**63-1, 2048)) != (4, 1, 2048, 4096, 0):
+            raise RuntimeError("Local formula ABI mismatch")
+        local_formulas = (clamp, snap)
+    local_retention = retention
     _rust_candidate = candidate
 
 
+def _smoke_native_candidate(candidate):
+    one = b"\x01\0\0\0"
+    base = b"x\r\n"
+    edit = b"\0\0\0\0\x03\0\0\0\x03\0\0\0y\r\n"
+    probes = (
+        (1, base, one * 2, b"\0\0\0\0\x03\0\0\0"),
+        (2, base, one * 2 + _native_blob(b"y"), edit),
+        (3, base, b"\0" + _native_blob(b"x") + _native_blob(b"y"),
+         one + b"\0\0\0\0\x01\0\0\0\x01\0\0\0y"),
+        (4, base, _native_blob(b"y"), b"x\r\ny\r\n"),
+        (5, base, one + edit, b"y\r\n"),
+    )
+    for op, source, request, expected in probes:
+        if _native_call(candidate, op, source, request, 128) != expected:
+            raise RuntimeError(f"Point Edit ABI smoke mismatch (operation {op})")
+    # An invalid offset must be rejected rather than silently accepted.
+    try:
+        _native_call(candidate, 5, base, one + _native_number(2)
+                     + _native_number(3) + _native_blob(b""), 128)
+    except ValueError:
+        pass
+    else:
+        raise RuntimeError("Point Edit ABI invalid-boundary smoke mismatch")
+
+
+def enable_pyo3_candidate(path, expected_sha256):
+    """Explicit trusted local extension only; reuse the existing wire checks."""
+    import hashlib
+    import importlib.machinery
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    global _pyo3_module, _rust_candidate
+    if _rust_candidate is not None or getattr(sys, "frozen", False):
+        raise RuntimeError("Native developer backend unavailable or already selected")
+    path = Path(path)
+    if (not path.is_absolute() or path.resolve(strict=True) != path or not path.is_file()
+            or path.name not in {"_blackchpok_native" + suffix for suffix in importlib.machinery.EXTENSION_SUFFIXES}
+            or not isinstance(expected_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_sha256)):
+        raise ValueError("Expected absolute trusted PyO3 extension and SHA-256")
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != expected_sha256:
+            raise ValueError("Point Edit artifact digest mismatch")
+    name = "_blackchpok_native"
+    if name in sys.modules:
+        raise RuntimeError("Unexpected preloaded PyO3 module")
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or not isinstance(spec.loader, importlib.machinery.ExtensionFileLoader):
+        raise RuntimeError("Expected native extension loader")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if module.abi_version() != 1 or not callable(module.dispatch):
+        raise RuntimeError("Incompatible PyO3 Point Edit ABI")
+    _pyo3_module = module
+    candidate = (module, module.dispatch)
+    try:
+        _smoke_native_candidate(candidate)
+        _smoke_native_images(candidate)
+        _smoke_native_rag(candidate)
+        _smoke_native_autonomy(candidate)
+        _smoke_native_graph(candidate)
+        direct = getattr(module, "apply_exact", None)
+        if direct is not None:
+            request = _native_number(1) + _native_number(0) + _native_number(1) + _native_blob(b"yz")
+            if not callable(direct) or direct(b"x", request, 2) != b"yz":
+                raise RuntimeError("PyO3 exact output smoke mismatch")
+            for size in (1, 3):
+                try:
+                    direct(b"x", request, size)
+                except ValueError:
+                    pass
+                else:
+                    raise RuntimeError("PyO3 exact output accepted wrong size")
+        append = getattr(module, "append_direct", None)
+        if append is not None:
+            if not callable(append) or append(b"x\r\n", b"y") != b"x\r\ny\r\n":
+                raise RuntimeError("PyO3 direct append smoke mismatch")
+            try:
+                append(b"x", b" \t")
+            except ValueError:
+                pass
+            else:
+                raise RuntimeError("PyO3 direct append accepted empty text")
+    except BaseException:
+        _pyo3_module = None
+        raise
+    _rust_candidate = candidate
+
+
+def enable_configured_pyo3():
+    """Developer opt-in in IDE and inherited migration worker environments."""
+    import os
+    path = os.environ.get("BLACKCHPOK_PYO3_POINT_EDIT", "")
+    pin = os.environ.get("BLACKCHPOK_PYO3_SHA256", "")
+    if not path and not pin:
+        return False
+    policy = os.environ.get("BLACKCHPOK_PYO3_POLICY", "native")
+    if policy not in ("native", "hybrid"):
+        raise ValueError("Invalid PyO3 execution policy")
+    enable_pyo3_candidate(path, pin.lower())
+    global _hybrid_pyo3
+    _hybrid_pyo3 = policy == "hybrid"
+    return True
+
+
+def native_binding():
+    return "pyo3" if _pyo3_module is not None and _rust_candidate is not None else (
+        "ctypes" if _rust_candidate is not None else "python")
+
+
+def operation_backend(operation):
+    """Explicit conservative hybrid profile, based on measured workloads."""
+    binding = native_binding()
+    if binding == "pyo3" and _hybrid_pyo3 and operation in (
+            "append_text", "exact_changes", "apply_changes"):
+        return "python"
+    return binding
+
+
+def native_policy():
+    return "hybrid" if native_binding() == "pyo3" and _hybrid_pyo3 else native_binding()
+
+
+def enable_local_rust_candidate(expected_sha256):
+    """Explicit source-development launch; never used by normal/frozen startup.
+
+    Accept only the fixed release build of this checkout and an explicit
+    SHA-256 supplied by its trusted developer. A hash is not authentication.
+    No Cargo invocation, download or DLL discovery happens in the IDE.
+    """
+    import sys
+    from pathlib import Path
+
+    if getattr(sys, "frozen", False):
+        raise RuntimeError("Local Rust development is unavailable in a packaged IDE")
+    if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256):
+        raise ValueError("Expected explicit SHA-256 of the trusted local build")
+    name = ("blackchpok_point_edit.dll" if sys.platform == "win32" else
+            "libblackchpok_point_edit.dylib" if sys.platform == "darwin" else
+            "libblackchpok_point_edit.so")
+    root = Path(__file__).resolve().parents[1]
+    build = root / "target" / "release"
+    if build.resolve() != build:
+        raise ValueError("Native development build directory must not redirect outside its checkout")
+    enable_rust_candidate(build / name, expected_sha256.lower())
+    global _local_development_digest
+    _local_development_digest = expected_sha256.lower()
+
+
 def _native_call(candidate, op, base, payload, capacity):
+    if _pyo3_module is not None and candidate[0] is _pyo3_module:
+        raw = candidate[1](op, base, payload, capacity)
+        if type(raw) is not bytes or not 1 <= len(raw) <= capacity:
+            raise RuntimeError("Point Edit native ABI failure")
+        if raw[:1] == b"\x01":
+            raise ValueError(raw[1:].decode("utf8", "strict"))
+        if raw[:1] != b"\0":
+            raise RuntimeError("Point Edit native response tag mismatch")
+        return raw[1:]
     import ctypes
     output = ctypes.create_string_buffer(capacity)
     size = candidate[1](op, base, len(base), payload, len(payload), output, capacity)
@@ -311,7 +508,7 @@ def line_change(base, start, end, new_string):
 
 def exact_changes(base, old_string, new_string, *, replace_all=False):
     candidate = _rust_candidate
-    if candidate is None:
+    if candidate is None or operation_backend("exact_changes") == "python":
         return _python_exact_changes(base, old_string, new_string, replace_all=replace_all)
     text_bytes(base)
     old, new = _replacement(old_string), _replacement(new_string)
@@ -343,13 +540,19 @@ def exact_changes(base, old_string, new_string, *, replace_all=False):
 
 def append_text(base, value):
     candidate = _rust_candidate
-    if candidate is None:
+    if candidate is None or operation_backend("append_text") == "python":
         return _python_append_text(base, value)
     text_bytes(base)
     raw = _replacement(value)
-    request = _native_blob(raw)
-    capacity = max(128, min(MAX_FILE, len(base) + 2 * len(raw) + 4) + 1)
-    response = _native_call(candidate, 4, base, request, capacity)
+    direct = getattr(_pyo3_module, "append_direct", None) if candidate[0] is _pyo3_module else None
+    if direct is not None:
+        response = direct(base, raw)
+        if type(response) is not bytes:
+            raise RuntimeError("Native append response type mismatch")
+    else:
+        request = _native_blob(raw)
+        capacity = max(128, min(MAX_FILE, len(base) + 2 * len(raw) + 4) + 1)
+        response = _native_call(candidate, 4, base, request, capacity)
     if not response.startswith(base):
         raise RuntimeError("Native append changed original bytes")
     return text_bytes(response)
@@ -357,7 +560,7 @@ def append_text(base, value):
 
 def apply_changes(base, changes):
     candidate = _rust_candidate
-    if candidate is None:
+    if candidate is None or operation_backend("apply_changes") == "python":
         return _python_apply_changes(base, changes)
     text_bytes(base)
     if not changes or len(changes) > 256:
@@ -385,7 +588,381 @@ def apply_changes(base, changes):
     request = _native_number(len(validated)) + b"".join(
         _native_number(a) + _native_number(b) + _native_blob(raw)
         for a, b, raw in validated)
-    response = _native_call(candidate, 5, base, request, max(128, size + 1))
+    direct = getattr(_pyo3_module, "apply_exact", None) if candidate[0] is _pyo3_module else None
+    if direct is not None:
+        response = direct(base, request, size)
+        if type(response) is not bytes:
+            raise RuntimeError("Native edit response type mismatch")
+    else:
+        response = _native_call(candidate, 5, base, request, max(128, size + 1))
     if len(response) != size:
         raise RuntimeError("Native edit size mismatch")
     return text_bytes(response)
+
+
+def _image_capability(candidate, symbol):
+    if candidate is None:
+        return None
+    version = getattr(candidate[0], symbol, None)
+    if version is None:
+        return None
+    if not callable(version):
+        raise RuntimeError("Invalid native image capability")
+    if candidate[0] is not _pyo3_module:
+        import ctypes
+        version.argtypes = []
+        version.restype = ctypes.c_uint32
+    result = version()
+    if type(result) is not int:
+        raise RuntimeError("Invalid native image capability result")
+    return result
+
+
+def _smoke_native_images(candidate):
+    """Test every advertised image operation before selecting the backend."""
+    def wire(*numbers):
+        return b"".join(_native_number(n) for n in numbers)
+
+    capabilities = {
+        "chpok_png_filter_abi": ((6, b"\x01\x02\x03", b"\x03\x02\x04\x05\x06", b"\x05\x07\x09"),),
+        "chpok_png_frame_abi": ((9, b"\x00\x01\x02\x03\xff", wire(1, 1, 4), b"\x01\x02\x03"),),
+        "chpok_rgb_transform_abi": (
+            (7, b"\x01\x02\x03\x04\x05\x06", wire(2, 1, 1, 0, 2, 1), b"\x04\x05\x06"),
+            (8, b"\x02\x04\x06\x04\x06\x08", wire(2, 1, 1, 1), b"\x03\x05\x07")),
+        "chpok_png_pack_abi": ((10, b"\x01\x02\x03", wire(1, 1), b"\x00\x01\x02\x03"),),
+        "chpok_screenshot_abi": (
+            (11, b"\x03\x02\x01\xff", wire(1, 1), b"\x00\x01\x02\x03"),
+            (12, b"\x00\x01\x02\x03\x07", wire(1, 1, 4), b"\x03\x02\x01\x07"),
+            (13, b"\x01\x02\x03\x04" * 16, wire(4, 4, 2), b"\x01\x02\x03\x04" * 4)),
+    }
+    for symbol, probes in capabilities.items():
+        if _image_capability(candidate, symbol) != 1:
+            continue
+        for op, base, request, expected in probes:
+            if _native_call(candidate, op, base, request, 128) != expected:
+                raise RuntimeError(f"Native image ABI smoke mismatch (operation {op})")
+    limit = _image_capability(candidate, "chpok_image_capacity_v1")
+    if limit == MAX_IMAGE and _image_capability(candidate, "chpok_png_pack_abi") != 1:
+        raise RuntimeError("Incomplete native image ABI")
+
+
+def _native_image_limit():
+    # Old hash-approved libraries retain their original limit and fallback.
+    return MAX_IMAGE if _image_capability(_rust_candidate, "chpok_image_capacity_v1") == MAX_IMAGE else MAX_FILE
+
+
+def native_png_pack(rgb, width, height):
+    """Prepare filter-none PNG scanlines with the selected bounded image ABI."""
+    candidate = _rust_candidate
+    if candidate is None or _png_backend("chpok_png_pack_abi") != "rust":
+        return None
+    limit = _native_image_limit()
+    if (type(rgb) not in (bytes, bytearray)
+            or any(type(v) is not int or not 0 < v <= limit for v in (width, height))
+            or width * height * 3 != len(rgb)
+            or (width * 3 + 1) * height > limit):
+        return None
+    request = _native_number(width) + _native_number(height)
+    size = (width * 3 + 1) * height
+    response = _native_call(candidate, 10, bytes(rgb), request, max(128, size + 1))
+    if len(response) != size:
+        raise RuntimeError("Invalid Rust PNG pack length")
+    return response
+
+
+def native_png_row(line, previous, channels, filter_type):
+    """Optional scanline accelerator from the explicitly selected local DLL.
+
+    No new discovery/loading. Older ABI builds or oversized/malformed rows
+    retain the existing Python route. A real native failure is not hidden.
+    """
+    candidate = _rust_candidate
+    if candidate is None or len(line) > _native_image_limit() or len(line) != len(previous):
+        return None
+    if channels not in (3, 4) or filter_type not in (1, 2, 3, 4) or len(line) % channels:
+        return None
+    if native_png_backend() != "rust":
+        return None
+    result = _native_call(candidate, 6, bytes(line), bytes([channels, filter_type]) + bytes(previous),
+                          max(128, len(line) + 1))
+    if len(result) != len(line):
+        raise RuntimeError("Invalid Rust PNG scanline length")
+    return bytearray(result)
+
+
+def native_png_frame(raw, width, height, channels):
+    """Use only the selected frame ABI and preserve legacy handling of unusual rows."""
+    candidate = _rust_candidate
+    if (candidate is None or channels not in (3, 4) or width <= 0 or height <= 0
+            or len(raw) > _native_image_limit() or len(raw) != height * (1 + width * channels)
+            or native_png_frame_backend() != "rust"):
+        return None
+    if max(raw[::1 + width * channels]) > 4:
+        return None
+    size = width * height * 3
+    request = b"".join(_native_number(v) for v in (width, height, channels))
+    result = _native_call(candidate, 9, raw, request, max(128, size + 1))
+    if len(result) != size:
+        raise RuntimeError("Invalid Rust PNG frame length")
+    return bytearray(result)
+
+
+def native_png_frame_backend():
+    return _png_backend("chpok_png_frame_abi")
+
+
+def native_png_backend():
+    """Report availability of the selected PNG ABI, not completed image work."""
+    return _png_backend("chpok_png_filter_abi")
+
+
+def _png_backend(symbol):
+    return "rust" if _image_capability(_rust_candidate, symbol) == 1 else "python"
+
+
+def native_rgb_backend():
+    return _png_backend("chpok_rgb_transform_abi")
+
+
+def native_rgb_transform(op, rgb, width, height, params, out_w, out_h):
+    """Bounded optional acceleration; retain Python behavior outside the ABI."""
+    candidate = _rust_candidate
+    if candidate is None or native_rgb_backend() != "rust":
+        return None
+    dims = (width, height, *params, out_w, out_h)
+    limit = _native_image_limit()
+    if (type(rgb) not in (bytes, bytearray)
+            or any(type(v) is not int or not 0 <= v <= limit for v in dims)
+            or not width or not height or not out_w or not out_h
+            or width * height * 3 != len(rgb) or len(rgb) > limit
+            or out_w * out_h * 3 > limit):
+        return None
+    request = b"".join(_native_number(v) for v in (width, height, *params))
+    size = out_w * out_h * 3
+    response = _native_call(candidate, op, bytes(rgb), request, max(128, size + 1))
+    if len(response) != size:
+        raise RuntimeError("Invalid Rust RGB result length")
+    return response
+
+def native_screenshot_backend():
+    return _png_backend("chpok_screenshot_abi")
+
+
+def native_screenshot_transform(op, raw, width, height, extra=None):
+    """Only exact bounded frames cross the already selected native ABI."""
+    candidate = _rust_candidate
+    if candidate is None or native_screenshot_backend() != "rust":
+        return None
+    limit = _native_image_limit()
+    if (type(raw) not in (bytes, bytearray)
+            or any(type(v) is not int or not 0 < v <= limit for v in (width, height))
+            or len(raw) > limit):
+        return None
+    if op == 11 and extra is None:
+        expected, size = width * height * 4, (width * 3 + 1) * height
+    elif op == 12 and type(extra) is int and extra in (3, 4):
+        expected, size = (width * extra + 1) * height, width * height * 4
+        if len(raw) == expected and max(raw[::width * extra + 1]) > 4:
+            return None
+    elif op == 13 and type(extra) is int and 2 <= extra <= min(width, height) and min(width, height) >= 4:
+        expected, size = width * height * 4, (width // extra) * (height // extra) * 4
+    else:
+        return None
+    if len(raw) != expected or not 0 < size <= limit:
+        return None
+    params = (width, height) if extra is None else (width, height, extra)
+    result = _native_call(candidate, op, bytes(raw), b"".join(_native_number(v) for v in params),
+                          max(128, size + 1))
+    if len(result) != size:
+        raise RuntimeError("Invalid Rust screenshot result length")
+    return result
+
+# Exact float-only CPython 3.12 scoring contract, separate from image limits.
+RAG_VECTOR_DIM = 8192
+RAG_VECTOR_BATCH = 64
+
+
+def _smoke_native_rag(candidate):
+    if _image_capability(candidate, "chpok_rag_cosine_abi") != 1:
+        return
+    import struct
+    query = struct.pack("<2d", 1.0, 0.0)
+    rows = struct.pack("<6d", 1.0, 0.0, -1.0, 0.0, 0.0, 0.0)
+    result = _native_call(candidate, 14, query, _native_number(3) + rows, 25)
+    if result != struct.pack("<3d", 1.0, -1.0, 0.0):
+        raise RuntimeError("Native RAG scoring ABI smoke mismatch")
+
+
+def native_rag_backend():
+    import sys
+    if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12):
+        return "python"
+    return "rust" if _image_capability(_rust_candidate, "chpok_rag_cosine_abi") == 1 else "python"
+
+
+def native_rag_query(query):
+    """Prepare a bounded float-only query once; other values stay in Python."""
+    if (native_rag_backend() != "rust" or type(query) is not list
+            or not 0 < len(query) <= RAG_VECTOR_DIM
+            or any(type(value) is not float for value in query)):
+        return None
+    import struct
+    return struct.pack(f"<{len(query)}d", *query)
+
+
+def native_rag_scores(query, rows):
+    """Return per-row scores or None for unsupported values, without reordering."""
+    import math
+    import struct
+    candidate = _rust_candidate
+    if (native_rag_backend() != "rust" or type(query) is not bytes
+            or not 0 < len(query) <= RAG_VECTOR_DIM * 8 or len(query) % 8
+            or not 0 < len(rows) <= RAG_VECTOR_BATCH):
+        return None
+    dim = len(query) // 8
+    if any(type(row) is not list or len(row) != dim
+           or any(type(value) is not float for value in row) for row in rows):
+        return None
+    fmt = f"<{dim}d"
+    matrix = b"".join(struct.pack(fmt, *row) for row in rows)
+    raw = _native_call(candidate, 14, query, _native_number(len(rows)) + matrix, len(rows)*8+1)
+    if len(raw) != len(rows)*8:
+        raise RuntimeError("Invalid Rust RAG score length")
+    return [score if math.isfinite(score) else None
+            for score in struct.unpack(f"<{len(rows)}d", raw)]
+
+_AUTONOMOUS_ACTIONS = ("off", "stop_wait", "stop_finish", "wait", "run", "recovery", "seed")
+
+
+def _smoke_native_autonomy(candidate):
+    if _image_capability(candidate, "chpok_autonomous_abi") != 1:
+        return
+    if (_native_call(candidate, 15, b"\x01\x00\x01\x00\x01\x00", b"", 2) != b"\x05"
+            or _native_call(candidate, 16, b"", _native_number(2)+_native_number(1), 4) != b"\x00\x01\x00"):
+        raise RuntimeError("Native autonomous scheduler ABI mismatch")
+
+
+def native_autonomous_decision(flags):
+    candidate = _rust_candidate
+    if _image_capability(candidate, "chpok_autonomous_abi") != 1:
+        return None
+    try:
+        result = _native_call(candidate, 15, flags, b"", 2)
+        if len(result) == 1 and result[0] < len(_AUTONOMOUS_ACTIONS):
+            return _AUTONOMOUS_ACTIONS[result[0]]
+    except (ValueError, RuntimeError, OverflowError):
+        pass
+    return None
+
+
+def native_migration_order(repairs, pending):
+    candidate = _rust_candidate
+    if (_image_capability(candidate, "chpok_autonomous_abi") != 1
+            or min(repairs, pending) < 0 or repairs + pending > 65536):
+        return None
+    try:
+        order = _native_call(candidate, 16, b"", _native_number(repairs)+_native_number(pending),
+                             repairs+pending+1)
+        if len(order) == repairs+pending and order.count(0) == repairs and order.count(1) == pending:
+            return order
+    except (ValueError, RuntimeError, OverflowError):
+        pass
+    return None
+
+
+GRAPH_NODES = 8192
+GRAPH_EDGES = 262144
+
+
+def _graph_wire(rows, advisory):
+    import struct
+    n = len(rows)
+    if n > GRAPH_NODES or sum(map(len, rows)) > GRAPH_EDGES:
+        return None
+    data = bytearray(struct.pack("<II", n, int(advisory)))
+    for deps in rows:
+        if len(deps) > n or any(type(dep) is not int or not 0 <= dep < n for dep in deps):
+            return None
+        data.extend(struct.pack(f"<{len(deps)+1}I", len(deps), *deps))
+    return bytes(data)
+
+
+def _smoke_native_graph(candidate):
+    if _image_capability(candidate, "chpok_dependency_graph_abi") != 1:
+        return
+    if (_native_call(candidate, 17, _graph_wire([{2}, set(), set()], False), b"", 13)
+            != b"\x01\0\0\0\x02\0\0\0\0\0\0\0"):
+        raise RuntimeError("Dependency graph ABI mismatch")
+    try:
+        _native_call(candidate, 17, _graph_wire([{1}, {0}], False), b"", 128)
+    except ValueError:
+        pass
+    else:
+        raise RuntimeError("Native task graph admitted a cycle")
+
+
+def python_dependency_order(rows, *, advisory=False):
+    """Deterministic priority order. Strict task graphs never break cycles."""
+    import heapq
+    deps = [set(row) for row in rows]
+    reverse = [[] for _ in deps]
+    for node, parents in enumerate(deps):
+        for parent in parents:
+            reverse[parent].append(node)
+    remaining = set(range(len(deps)))
+    ready = [node for node in remaining if not deps[node]]
+    heapq.heapify(ready)
+    ordered = []
+    while remaining:
+        if ready:
+            node = heapq.heappop(ready)
+        elif not advisory:
+            return None
+        else:
+            chain, positions = [], {}
+            node = min(remaining)
+            while node not in positions:
+                positions[node] = len(chain)
+                chain.append(node)
+                node = min(deps[node])
+            node = min(chain[positions[node]:])
+        remaining.remove(node)
+        ordered.append(node)
+        for consumer in reverse[node]:
+            if consumer in remaining:
+                deps[consumer].discard(node)
+                if not deps[consumer]:
+                    heapq.heappush(ready, consumer)
+    return ordered
+
+
+def native_dependency_order(rows, *, advisory=False):
+    """A native success is a permutation, and a strict success proves all edges."""
+    candidate = _rust_candidate
+    if _image_capability(candidate, "chpok_dependency_graph_abi") != 1:
+        return None
+    wire = _graph_wire(rows, advisory)
+    if wire is None:
+        return None
+    import struct
+    n = len(rows)
+    try:
+        result = _native_call(candidate, 17, wire, b"", max(128, n*4+1))
+        if len(result) != n*4:
+            return None
+        order = list(struct.unpack(f"<{n}I", result))
+        if set(order) != set(range(n)):
+            return None
+        if not advisory:
+            rank = {node: index for index, node in enumerate(order)}
+            if any(rank[dep] >= rank[node] for node, deps in enumerate(rows) for dep in deps):
+                return None
+        return order
+    except (ValueError, RuntimeError, OverflowError):
+        return None
+
+
+def dependency_order_indices(rows, *, advisory=False):
+    """Shared graph kernel, with the Python reference as a compatibility fallback."""
+    native = native_dependency_order(rows, advisory=advisory)
+    return native if native is not None else python_dependency_order(rows, advisory=advisory)

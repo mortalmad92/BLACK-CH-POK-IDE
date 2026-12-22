@@ -11,6 +11,8 @@ import logging
 import os
 import sys
 from threading import Lock
+from collections import OrderedDict
+from copy import deepcopy
 
 from .codemesh_sandbox import (DockerSandbox, SandboxProfile, BackendReleaseUncertain,
                                SandboxPreflightDenied)
@@ -601,3 +603,251 @@ def run(payload: bytes, *, timeout: int = 60, stop=None) -> tuple[bool, str]:
         return False, "Guardian: isolated execution failed; no host fallback."
     finally:
         _LOCK.release()
+
+
+_RUST_APPROVED = os.environ.get("BLACKCHPOK_GUARDIAN_RUST", "") == "1"
+
+
+def rust_diagnostic_locations(value):
+    """Only typed positions; never forward compiler messages or file names."""
+    import re
+    if type(value) is not list:
+        return []
+    result = []
+    for row in value[:16]:
+        if type(row) is not dict or set(row) != {"code", "line", "column"}:
+            continue
+        code, line, column = row["code"], row["line"], row["column"]
+        if (isinstance(code, str) and (code == "syntax" or re.fullmatch(r"E[0-9]{4}", code))
+                and type(line) is int and 1 <= line <= 65536
+                and type(column) is int and 1 <= column <= 65536 and row not in result):
+            result.append(dict(row))
+    return result
+
+
+def rust_machine_suggestions(value, source):
+    """Validate a bounded local patch receipt without applying or executing it."""
+    if type(value) is not list or not 1 <= len(value) <= 4:
+        return []
+    result = []
+    for group in value:
+        if type(group) is not list or not 1 <= len(group) <= 8:
+            continue
+        checked = []
+        for row in group:
+            if type(row) is not dict or set(row) != {"start", "end", "replacement"}:
+                break
+            start, end, replacement = row["start"], row["end"], row["replacement"]
+            if (type(start) is not int or type(end) is not int
+                    or not 0 <= start <= end <= len(source)
+                    or type(replacement) is not str or "\r" in replacement or "\x00" in replacement):
+                break
+            try:
+                if len(replacement.encode("utf8")) > 256:
+                    break
+                source[:start].decode("utf8")
+                source[:end].decode("utf8")
+            except UnicodeError:
+                break
+            checked.append(dict(row))
+        if len(checked) != len(group):
+            continue
+        checked.sort(key=lambda row: (row["start"], row["end"]))
+        if any(left["end"] > right["start"] or left["start"] == right["start"]
+               for left, right in zip(checked, checked[1:])):
+            continue
+        if checked not in result:
+            result.append(checked)
+    return result
+
+
+# Cache negative compiler evidence only, never successful acceptance.
+_RUST_FAILURE_CACHE = OrderedDict()
+_RUST_FAILURE_LOCK = Lock()
+
+
+def compile_rust_snapshot(source, *, stop=None):
+    """Compile metadata only in a separately approved offline container."""
+    import hashlib
+    import json
+    import re
+    from .endpoint_security import scan_findings
+
+    receipt = {"state": "blocked", "codes": [], "target": "linux-container"}
+    if type(source) is not str or not source.strip():
+        return dict(receipt, reason="invalid-source")
+    try:
+        raw = source.encode("utf-8")
+    except UnicodeError:
+        return dict(receipt, reason="invalid-source")
+    receipt["sha256"] = hashlib.sha256(raw).hexdigest()
+    if stop is not None and not callable(stop):
+        return dict(receipt, reason="invalid-cancellation")
+    if stop is not None and stop():
+        return dict(receipt, state="cancelled", reason="cancelled")
+    if len(raw) > 64 * 1024 or scan_findings(source):
+        return dict(receipt, reason="guardian-policy")
+    if re.search(r"\b(?:include|include_str|include_bytes|env|option_env)\s*!|\bextern\s+crate\b", source):
+        return dict(receipt, reason="unsupported-dependency")
+    if not _RUST_APPROVED or _CONFIG[2] != "1" or not all(_CONFIG[:2]) or _UNCERTAIN:
+        return dict(receipt, reason="isolation-unavailable")
+    cache_key = (_CONFIG[0], _CONFIG[1], "rust-metadata-v1", "1.85.1", receipt["sha256"])
+    with _RUST_FAILURE_LOCK:
+        cached = _RUST_FAILURE_CACHE.get(cache_key)
+        if cached is not None:
+            _RUST_FAILURE_CACHE.move_to_end(cache_key)
+            return dict(deepcopy(cached), cache_hit=True)
+    payload = json.dumps({"protocol": "rust-metadata-v1", "source": source},
+                         ensure_ascii=False).encode("utf-8")
+    if len(payload) > 128 * 1024:
+        return dict(receipt, reason="input-limit")
+    ok, body = run(payload, timeout=60, stop=stop)
+    if stop is not None and stop():
+        return dict(receipt, state="cancelled", reason="cancelled")
+    if not ok:
+        return dict(receipt, reason="sandbox-unavailable")
+    try:
+        data = json.loads(body)
+        if (type(data) is not dict or data.get("protocol") != "rust-metadata-v1"
+                or data.get("sha256") != receipt["sha256"]
+                or data.get("compiler") != "1.85.1"
+                or data.get("state") not in ("compiled", "failed", "blocked")
+                or type(data.get("codes")) is not list
+                or len(data["codes"]) > 32
+                or any(type(code) is not str or not re.fullmatch(r"E[0-9]{4}", code)
+                       for code in data["codes"])):
+            raise ValueError("invalid receipt")
+        verified = dict(receipt, state=data["state"], codes=data["codes"],
+                        locations=rust_diagnostic_locations(data.get("locations", [])),
+                        compiler="1.85.1", image=_CONFIG[1],
+                        reason="compiler-" + data["state"])
+        if verified["state"] == "failed" and "suggestions" in data:
+            verified["suggestions"] = rust_machine_suggestions(data["suggestions"], raw)
+        if verified["state"] == "failed" and (verified["codes"] or verified["locations"]):
+            with _RUST_FAILURE_LOCK:
+                _RUST_FAILURE_CACHE[cache_key] = deepcopy(verified)
+                _RUST_FAILURE_CACHE.move_to_end(cache_key)
+                while len(_RUST_FAILURE_CACHE) > 128:
+                    _RUST_FAILURE_CACHE.popitem(last=False)
+        return verified
+    except (ValueError, TypeError, KeyError):
+        return dict(receipt, reason="invalid-sandbox-receipt")
+
+
+# Separate operator opt-in for tool-containing, reviewed immutable images.
+_TRANSPILERS_APPROVED = os.environ.get("BLACKCHPOK_GUARDIAN_TRANSPILERS", "") == "1"
+TRANSPILERS = ("py2many", "depyler")
+
+
+def transpilers_available():
+    return bool(_TRANSPILERS_APPROVED and _RUST_APPROVED and _CONFIG[2] == "1"
+                and all(_CONFIG[:2]) and not _UNCERTAIN)
+
+
+def transpile_rust_snapshot(source, engine, *, stop=None):
+    """Fixed offline conversion only. No arbitrary command or host fallback."""
+    import base64
+    import hashlib
+    import json
+    from . import secrets
+    if (not transpilers_available() or engine not in TRANSPILERS
+            or type(source) is not str or not source.strip()
+            or (stop is not None and not callable(stop))
+            or (callable(stop) and stop())):
+        return None
+    try:
+        raw = source.encode("utf8")
+        if len(raw) > 16 * 1024 or secrets.redact(source) != source or "\x00" in source:
+            return None
+        digest = hashlib.sha256(raw).hexdigest()
+        payload = json.dumps({"protocol": "python-rust-transpile-v1", "engine": engine,
+                              "source": source}, ensure_ascii=True).encode("ascii")
+        ok, body = run(payload, timeout=45, stop=stop)
+        if not ok or (callable(stop) and stop()):
+            return None
+        data = json.loads(body)
+        if (type(data) is not dict or set(data) != {"protocol", "engine", "source_sha256", "rust_b64"}
+                or data["protocol"] != "python-rust-transpile-v1" or data["engine"] != engine
+                or data["source_sha256"] != digest or type(data["rust_b64"]) is not str
+                or len(data["rust_b64"]) > 16000):
+            return None
+        code = base64.b64decode(data["rust_b64"], validate=True).decode("utf8")
+        if not code.strip() or "\x00" in code or len(code.encode("utf8")) > 12*1024:
+            return None
+        return code
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
+        return None
+
+
+# A reviewed image binds all vendor sources; the profile binds the manifest
+# and lock bytes. Neither value may come from model output.
+_CARGO_PROFILE = os.environ.get("BLACKCHPOK_GUARDIAN_CARGO_PROFILE", "")
+
+
+def cargo_profile():
+    import re
+    if (_RUST_APPROVED and _CONFIG[2] == "1" and all(_CONFIG[:2]) and not _UNCERTAIN
+            and re.fullmatch(r"[a-f0-9]{64}", _CARGO_PROFILE)):
+        return _CARGO_PROFILE
+    return None
+
+
+def check_cargo_snapshot(source, *, stop=None):
+    """Dependency-aware check, separate from ordinary rustc metadata."""
+    import hashlib
+    import json
+    import re
+    from .endpoint_security import scan_findings
+    profile = cargo_profile()
+    receipt = {"state": "blocked", "codes": [], "target": "linux-cargo-container",
+               "profile": profile, "image": _CONFIG[1]}
+    if not profile or type(source) is not str or not source.strip():
+        return dict(receipt, reason="cargo-profile-unavailable")
+    if stop is not None and not callable(stop):
+        return dict(receipt, reason="invalid-cancellation")
+    try:
+        raw = source.encode("utf8")
+        receipt["sha256"] = hashlib.sha256(raw).hexdigest()
+        if (len(raw) > 64*1024 or scan_findings(source)
+                or re.search(r"\b(?:include|include_str|include_bytes|env|option_env)\s*!", source)):
+            return dict(receipt, reason="guardian-policy")
+        if stop is not None and stop():
+            return dict(receipt, state="cancelled", reason="cancelled")
+        cache_key = (_CONFIG[0], _CONFIG[1], "rust-cargo-check-v1", "1.85.1", profile, receipt["sha256"])
+        with _RUST_FAILURE_LOCK:
+            cached = _RUST_FAILURE_CACHE.get(cache_key)
+            if cached is not None:
+                _RUST_FAILURE_CACHE.move_to_end(cache_key)
+                return dict(deepcopy(cached), cache_hit=True)
+        payload = json.dumps({"protocol": "rust-cargo-check-v1", "source": source,
+                              "profile": profile}, ensure_ascii=False).encode("utf8")
+        if len(payload) > 128*1024:
+            return dict(receipt, reason="input-limit")
+        ok, body = run(payload, timeout=60, stop=stop)
+        if stop is not None and stop():
+            return dict(receipt, state="cancelled", reason="cancelled")
+        if not ok:
+            return dict(receipt, reason="sandbox-unavailable")
+        data = json.loads(body)
+        if (type(data) is not dict or data.get("protocol") != "rust-cargo-check-v1"
+                or data.get("sha256") != receipt["sha256"] or data.get("profile") != profile
+                or data.get("compiler") != "1.85.1" or data.get("state") not in ("compiled", "failed", "blocked")
+                or not isinstance(data.get("codes"), list) or len(data["codes"]) > 32
+                or any(not isinstance(code, str) or not re.fullmatch(r"E[0-9]{4}", code)
+                       for code in data["codes"])):
+            return dict(receipt, reason="invalid-sandbox-receipt")
+        verified = dict(receipt, state=data["state"], codes=data["codes"], compiler="1.85.1",
+                        reason="cargo-"+data["state"])
+        if "locations" in data:
+            verified["locations"] = rust_diagnostic_locations(data["locations"])
+        if verified["state"] == "failed" and "suggestions" in data:
+            verified["suggestions"] = rust_machine_suggestions(data["suggestions"], raw)
+        if verified["state"] == "failed" and verified["codes"]:
+            with _RUST_FAILURE_LOCK:
+                _RUST_FAILURE_CACHE[cache_key] = deepcopy(verified)
+                _RUST_FAILURE_CACHE.move_to_end(cache_key)
+                while len(_RUST_FAILURE_CACHE) > 128:
+                    _RUST_FAILURE_CACHE.popitem(last=False)
+        return verified
+    except (OSError, ValueError, TypeError, RecursionError):
+        return dict(receipt, reason="invalid-sandbox-receipt")

@@ -74,6 +74,7 @@ class CleanCliFormatter(logging.Formatter):
         "blackchpok.server_state": ("SERVER", "\033[33m"),
         "blackchpok.agent": ("AGENT", "\033[94m"),
         "blackchpok.chain": ("CHAIN", "\033[92m"),
+        "blackchpok.tests": ("TEST", "\033[36m"),
     }
 
     def __init__(self, use_color: bool = True) -> None:
@@ -173,6 +174,8 @@ def _point_edit_runtime_status() -> str:
     except Exception:
         return "Point Edit: unknown | Rust: unconfirmed"
     if backend == "rust":
+        if point_edit.native_policy() == "hybrid":
+            return "Point Edit: Hybrid (PyO3 + Python) | Rust line edits active"
         return "Point Edit: Rust (active)"
     if backend == "python":
         return "Point Edit: Python | Rust: inactive"
@@ -211,6 +214,11 @@ def print_startup_banner(chain_address: str = "", measured_tps: float | None = N
     if live_parts:
         print(f"{dim}  {' | '.join(live_parts)}{rst}")
     print(f"{dim}  {_point_edit_runtime_status()}{rst}")
+    from . import point_edit
+    formulas = "Rust (i64)" if point_edit.local_formulas else "Python"
+    print(f"{dim}  Layout clamp / context snap: {formulas}{rst}")
+    policy = "Rust" if point_edit.local_retention is not None else "Python"
+    print(f"{dim}  Context retention: {policy}{rst}")
     if addr_short:
         print(f"{dim}  Wallet: {addr_short}{rst}")
     print(f"{c1}===================================================================={rst}")
