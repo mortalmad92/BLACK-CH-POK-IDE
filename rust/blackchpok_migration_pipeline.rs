@@ -217,15 +217,32 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
         GenerationStrategy::Direct=>Phase::GenerateDirect,GenerationStrategy::ContractFirst=>Phase::GenerateContractFirst,
         GenerationStrategy::StructureFirst=>Phase::GenerateStructureFirst,GenerationStrategy::Compact=>Phase::GenerateCompact,
     });
-    if !store.chunk_started(index)?{
+    let resumed=store.chunk_started(index)?;
+    let mut capacity_failure=None;
+    if !resumed{
+        if stop(){return Ok(None);}
         match model.translate_with_strategy(source,strategy){
             Ok(c)=>return Ok(Some(c)),
-            Err(e @ (ModelError::ContextFull|ModelError::Truncated))=>emit(model_phase(e)),
+            Err(e @ (ModelError::ContextFull|ModelError::Truncated))=>{emit(model_phase(e));capacity_failure=Some(e);},
             Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
             Err(e)=>{emit(model_phase(e));return Ok(None);},
         }
     }
-    let Some(parts)=crate::native_migration_parts::local_parts(source)else{return Ok(None);};
+    let Some(parts)=crate::native_migration_parts::local_parts(source)else{
+        // v1 deliberately has no persisted chunk plan for a short mixed
+        // module. Preserve that storage contract and try bounded recovery
+        // in memory only after a measured capacity failure.
+        if resumed||capacity_failure.is_none()||stop(){return Ok(None);}
+        let required=format!("{}\n{}",crate::native_migration_knowledge::local_project_advice(source),
+            crate::native_migration_contract::hint(source));
+        let context=format!("Complete Python module, exact source. Preserve all behavior and required interfaces. No duplicate scaffolding. {required}");
+        let mut remaining=63;
+        return match translate_part_recovery(model,source,GenerationStrategy::Compact,&context,&required,stop,emit,5,&mut remaining,false){
+            Ok(c)=>Ok(Some(c)),
+            Err(e) if model_fatal(e)=>Err(Error::Model(e)),
+            Err(e)=>{emit(model_phase(e));Ok(None)},
+        };
+    };
     store.ensure_chunk_plan(index,source)?;
     emit(Phase::Chunking);
     let mut result=Completion{text:String::new(),prompt_tokens:0,generated_tokens:0,output_budget:0};
@@ -1227,6 +1244,34 @@ mod tests{
         let mut context=String::new();
         append_module_context(&mut context,&outline,3..5,&long);
         assert!(context.len()<=2048&&!context.contains("Item999"));
+    }
+    #[test]
+    fn short_mixed_module_capacity_failure_recovers_without_changing_v1_plan(){
+        struct Short(Cell<usize>);
+        impl Model for Short{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{
+                self.0.set(self.0.get()+1);Err(ModelError::ContextFull)
+            }
+            fn translate_part(&self,s:&str,strategy:GenerationStrategy,context:&str)->Result<Completion,ModelError>{
+                self.0.set(self.0.get()+1);
+                assert_eq!(s,"import os\nx = 7\n");
+                assert_eq!(strategy,GenerationStrategy::Compact);
+                assert!(context.contains("Complete Python module"));
+                Ok(completion("const X: i32 = 7;"))
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("repair")}
+        }
+        let p=Temp::new();let src=sources();
+        let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let source="import os\nx = 7\n";
+        assert!(crate::native_migration_parts::local_parts(source).is_none());
+        let model=Short(Cell::new(0));let mut events=vec![];
+        let result=translate_source(&store,0,source,&model,GenerationStrategy::Direct,&||false,&mut |p|events.push(p)).unwrap().unwrap();
+        assert_eq!(result.text,"const X: i32 = 7;");
+        assert_eq!(model.0.get(),2);assert!(!store.chunk_started(0).unwrap());
+        assert!(events.contains(&Phase::ModelContextFull));
+        assert!(translate_source(&store,0,source,&model,GenerationStrategy::Direct,&||true,&mut |_|{}).unwrap().is_none());
+        assert_eq!(model.0.get(),2);
     }
     #[test]
     fn compact_capacity_retry_preserves_source_and_mandatory_hints(){
