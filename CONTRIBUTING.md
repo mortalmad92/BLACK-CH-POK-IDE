@@ -1,6 +1,6 @@
 # Community Development / Спільна розробка
 
-Welcome to BLACK CH·POK IDE. We are building a Rust-first, local-first, multiplatform autonomous AI development environment. This is an active development project, not a production release and not currently licensed as open source.
+Welcome to BLACK CH·POK IDE. We are building a Rust-first, local-first, multiplatform autonomous AI development environment. This is an active development project, not a production release and licensed as source-available under [BCCL-1.0](LICENSE), not as open source.
 
 **Phase 1: public feedback and testing reports.** Anyone can propose ideas, report reproducible bugs, review public architecture and report results from isolated synthetic tests. External implementation PRs are held until contributor rights and repository security controls are approved. See [contributor rights](CONTRIBUTOR_AGREEMENT.md), [copyright](COPYRIGHT.md), [security](SECURITY.md) and [conduct](CODE_OF_CONDUCT.md).
 
@@ -16,4 +16,4 @@ Welcome to BLACK CH·POK IDE. We are building a Rust-first, local-first, multipl
 
 Вітаємо всіх охочих допомогти розвитку BLACK CH·POK IDE. Поточна фаза — публічні ідеї, відтворювані звіти про помилки та результати ізольованого тестування без приватних даних. Сторонні PR із реалізацією не зливаються до затвердження прав на внески й технічного захисту.
 
-`main` — опублікована база; `STABLE` — основна інтеграція; `COMMUNITY` — окрема гілка співпраці. Створюйте власний Fork, узгоджуйте завдання в Issues, зазначайте точний SHA і перевірені результати. Після дозволу відповідального розробника спрямовуйте PR у COMMUNITY. Нова функціональність — Rust, Python зберігається для міграції. Дотримуйтеся мультиплатформності, Guardian, локального пріоритету, чинної дорожньої карти та умов прав на внески. Прямий запис, автоматичне злиття та активація production не дозволені. Остаточна ліцензія ще не обрана.
+`main` — опублікована база; `STABLE` — основна інтеграція; `COMMUNITY` — окрема гілка співпраці. Створюйте власний Fork, узгоджуйте завдання в Issues, зазначайте точний SHA і перевірені результати. Після дозволу відповідального розробника спрямовуйте PR у COMMUNITY. Нова функціональність — Rust, Python зберігається для міграції. Дотримуйтеся мультиплатформності, Guardian, локального пріоритету, чинної дорожньої карти та умов прав на внески. Прямий запис, автоматичне злиття та активація production не дозволені. Власні матеріали ліцензуються за [BCCL-1.0](LICENSE) ([переклад](LICENSE_UA.md)); комерційні права потребують окремої письмової угоди.

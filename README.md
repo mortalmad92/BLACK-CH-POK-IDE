@@ -1,6 +1,8 @@
 # BLACK·CH·POK IDE
 
-**Community Development:** public ideas, bug reports and reproducible test reports are welcome. See [participation rules](CONTRIBUTING.md) and [COMMUNITY](https://github.com/mortalmad92/BLACK-CH-POK-IDE/tree/COMMUNITY). External code merges are on hold pending rights and security review; final product license undecided.
+**License: [BCCL-1.0](LICENSE) — Source-Available.** Free personal, educational and noncommercial use, including local modification. Commercial use, resale and commercial hosting require a separate written license. [Commercial licensing](COMMERCIAL_LICENSE.md) · [Український переклад](LICENSE_UA.md) · [Copyright](COPYRIGHT.md). Third-party licenses remain in force.
+
+**Community Development:** public ideas, bug reports and reproducible test reports are welcome. See [participation rules](CONTRIBUTING.md) and [COMMUNITY](https://github.com/mortalmad92/BLACK-CH-POK-IDE/tree/COMMUNITY). External code merges are on hold pending rights and security review.
 
 ## Voluntary support for development
 
@@ -16,7 +18,7 @@ Contributions are optional, in any amount. By contributing, you acknowledge that
 
 **Think. Plan. Build. Test. Evolve.**
 
-[![Python 3.11 or newer](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](#system-requirements) [![Target platforms](https://img.shields.io/badge/Target-Windows%20%7C%20Linux%20%7C%20macOS-5865F2)](#system-requirements) [![Active development](https://img.shields.io/badge/Status-Active%20development-E59E36)](#roadmap-and-release-status) ![License not published](https://img.shields.io/badge/License-Not%20published-6B7280)
+[![Python 3.11 or newer](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](#system-requirements) [![Target platforms](https://img.shields.io/badge/Target-Windows%20%7C%20Linux%20%7C%20macOS-5865F2)](#system-requirements) [![Active development](https://img.shields.io/badge/Status-Active%20development-E59E36)](#roadmap-and-release-status) [![License BCCL-1.0](https://img.shields.io/badge/License-BCCL--1.0-blue)](LICENSE)
 
 [English](README.md) · [Українська](README_UA.md) · [Third-party software notices](docs/THIRD_PARTY_NOTICES.md)
 
@@ -360,7 +362,7 @@ The [Master Roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE
 
 ### Licensing and pre-releases
 
-Package metadata (`pyproject.toml`) declares `Proprietary`. A standalone LICENSE file and public licensing terms have not been published; source availability does not grant an open-source license. Usage and distribution terms require the owner's decision. The first public pre-release should identify its exact commit, verified capabilities, setup steps and known limitations. Publishing a pre-release does not authorize network activation or real settlement.
+First-party material is available under the [BLACK CH·POK Community & Commercial License 1.0 (BCCL-1.0)](LICENSE), a custom source-available license, not an OSI-approved open-source license. Free noncommercial use and private modification are permitted; redistribution and commercial use are limited as specified in the license. See [commercial terms and inquiries](COMMERCIAL_LICENSE.md), [copyright](COPYRIGHT.md), [name and logo policy](TRADEMARK_POLICY.md), and [third-party notices](docs/THIRD_PARTY_NOTICES.md). The publication of this license is not a release or third-party dependency clearance. The first public pre-release should identify its exact commit, verified capabilities, setup steps and known limitations. Publishing a pre-release does not authorize network activation or real settlement.
 
 ### Optional analyzer components
 
