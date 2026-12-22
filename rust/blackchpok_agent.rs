@@ -117,6 +117,19 @@ impl BlackchpokCorrectionSender {
     }
 }
 
+/// Decisions of an independent trusted host reviewer, never model actions.
+/// Defer preserves the proposal for required consent or unavailable evidence.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackchpokEditVerdict {
+    Defer, Reject, Approve { id:OperationId, binding:OperationId },
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackchpokResultVerdict { Defer, Reject, Verified }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackchpokDriveOutcome {
+    NoReady, ReviewDeferred, Yielded, Stopped,
+}
+
 struct Active {
     ticket: Ticket,
     goal: String,
@@ -401,6 +414,79 @@ impl Agent {
             }
         }
         Ok(Step::Observation)
+    }
+
+    /// Drive the existing agent across task boundaries without conversational
+    /// prompts. A bounded slice gives the runtime a scheduling opportunity;
+    /// Yielded is neither completion nor a request for user input. The host
+    /// can immediately schedule another slice. NoReady is not proof that the
+    /// product is complete: prerequisites or unverified work may remain.
+    /// Review callbacks are independent trusted host policy, not the model.
+    pub fn blackchpok_drive_slice(&mut self,chat:&str,model:&mut impl LocalModel,
+        requested_tokens:u32,max_steps:usize,stop:&AtomicBool,
+        inbox:Option<&BlackchpokCorrectionInbox>,
+        mut edit_verdict:impl FnMut(&Ticket,&ReviewedEdit)->BlackchpokEditVerdict,
+        mut result_verdict:impl FnMut(&Ticket,&str,&str)->BlackchpokResultVerdict)
+        ->Result<BlackchpokDriveOutcome,AgentError>{
+        use BlackchpokDriveOutcome as O;
+        if chat.trim().is_empty()||max_steps==0||max_steps>256||requested_tokens==0{
+            return Err(AgentError::InvalidState);
+        }
+        for _ in 0..max_steps {
+            if stop.load(Ordering::Acquire){
+                if !matches!(self.phase,Phase::Idle|Phase::Fenced){self.stop()?;}
+                return Ok(O::Stopped);
+            }
+            if self.phase==Phase::Fenced{return Err(AgentError::InvalidState);}
+            if self.active.as_ref().is_some_and(|a|a.ticket.chat_id!=chat){
+                return Err(AgentError::InvalidState);
+            }
+            if let Some(inbox)=inbox{self.blackchpok_drain_corrections(inbox,stop)?;}
+            if stop.load(Ordering::Acquire){
+                if self.phase!=Phase::Idle{self.stop()?;}
+                return Ok(O::Stopped);
+            }
+            if self.phase==Phase::Idle&&!self.start_next(chat)?{return Ok(O::NoReady);}
+            let step=self.blackchpok_step_with_inbox(model,requested_tokens,stop,inbox)?;
+            match step {
+                Step::Stopped=>return Ok(O::Stopped),
+                Step::Idle=>return Ok(O::NoReady),
+                Step::Observation=>continue,
+                Step::EditReview|Step::ResultReview=>(),
+            }
+            let ticket=self.blackchpok_ensure_live()?;
+            // A reviewer may take time or receive new user intent. Obtain a
+            // verdict only for this exact proposal, then drain corrections
+            // before consuming it. An active revision invalidates the verdict.
+            let edit=if step==Step::EditReview{
+                Some(edit_verdict(&ticket,self.edit_review().ok_or(AgentError::InvalidState)?))
+            }else{None};
+            let result=if step==Step::ResultReview{
+                let goal=&self.active.as_ref().ok_or(AgentError::InvalidState)?.goal;
+                Some(result_verdict(&ticket,goal,self.result_review().ok_or(AgentError::InvalidState)?))
+            }else{None};
+            if stop.load(Ordering::Acquire){self.stop()?;return Ok(O::Stopped);}
+            if let Some(inbox)=inbox{
+                if self.blackchpok_drain_corrections(inbox,stop)?{continue;}
+            }
+            if stop.load(Ordering::Acquire){self.stop()?;return Ok(O::Stopped);}
+            self.blackchpok_ensure_live()?;
+            if let Some(verdict)=edit{
+                match verdict{
+                    BlackchpokEditVerdict::Defer=>return Ok(O::ReviewDeferred),
+                    BlackchpokEditVerdict::Reject=>{self.review_edit(false,[0;16],[0;16])?;},
+                    BlackchpokEditVerdict::Approve{id,binding}=>{self.review_edit(true,id,binding)?;},
+                }
+            }
+            if let Some(verdict)=result{
+                match verdict{
+                    BlackchpokResultVerdict::Defer=>return Ok(O::ReviewDeferred),
+                    BlackchpokResultVerdict::Reject=>self.review_result(false)?,
+                    BlackchpokResultVerdict::Verified=>self.review_result(true)?,
+                }
+            }
+        }
+        Ok(O::Yielded)
     }
 
     fn blackchpok_propose(&mut self, ticket: &Ticket, path: &str, edit: Edit<'_>) -> Result<Step, AgentError> {
@@ -730,6 +816,68 @@ mod tests {
         assert!(matches!(tx.blackchpok_try_submit(&request),Err(BlackchpokCorrectionSendError::Full)));
         drop(inbox);
         assert!(matches!(tx.blackchpok_try_submit(&request),Err(BlackchpokCorrectionSendError::Closed)));
+    }
+    #[test]
+    fn blackchpok_driver_advances_verified_tasks_and_retries_unverified_result(){
+        let (p,w,mut a)=setup(PermissionMode::Workspace);
+        a.enqueue("next".into(),"chat".into(),"check file".into(),false,vec!["job".into()]).unwrap();
+        let mut m=Script::new(vec![read(),edit(),Action::Final{text:"unsupported".into()},
+            Action::Final{text:"checked".into()},read(),Action::Final{text:"read verified".into()}]);
+        let stop=AtomicBool::new(false);
+        let mut reviews=0;
+        let outcome=a.blackchpok_drive_slice("chat",&mut m,100,16,&stop,None,
+            |_,review|{
+                assert_eq!(review.proposed(),b"one\r\nthree\r\n");
+                BlackchpokEditVerdict::Approve{id:[1;16],binding:[2;16]}
+            },|ticket,goal,text|{
+                reviews+=1;
+                if ticket.id=="job"{
+                    assert_eq!(goal,"edit second line");
+                    if text=="unsupported"{return BlackchpokResultVerdict::Reject;}
+                    assert_eq!(text,"checked");
+                }else{
+                    assert_eq!(ticket.id,"next");assert_eq!(goal,"check file");
+                    assert_eq!(text,"read verified");
+                }
+                BlackchpokResultVerdict::Verified
+            }).unwrap();
+        assert_eq!(outcome,BlackchpokDriveOutcome::NoReady);
+        assert_eq!(m.calls,6);assert_eq!(reviews,3);
+        assert!(a.tasks().iter().all(|t|t.status==TaskStatus::Done));
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\nthree\r\n");
+        drop(a);
+        let a=Agent::open(&p.0,&w.0,PermissionMode::Workspace).unwrap();
+        assert!(a.tasks().iter().all(|t|t.status==TaskStatus::Done));
+    }
+
+    #[test]
+    fn blackchpok_driver_rechecks_correction_after_review_and_honors_defer(){
+        let (_p,w,mut a)=setup(PermissionMode::Workspace);
+        let (tx,inbox)=blackchpok_correction_channel();
+        let request=BlackchpokCorrectionRequest{id:"correction".into(),chat:"chat".into(),goal:"new intent".into(),
+            revisions:vec![],active:Some(BlackchpokActiveRevision{
+                ticket:a.blackchpok_active_ticket().unwrap(),expected:"edit second line".into(),revised:"revised goal".into()})};
+        let mut receipt=None;
+        let mut m=Script::new(vec![read(),edit(),Action::Final{text:"not yet verified".into()}]);
+        let stop=AtomicBool::new(false);
+        let result=a.blackchpok_drive_slice("chat",&mut m,100,8,&stop,Some(&inbox),
+            |_,_|{
+                receipt=Some(tx.blackchpok_try_submit(&request).unwrap());
+                BlackchpokEditVerdict::Approve{id:[1;16],binding:[2;16]}
+            },|_,goal,_|{
+                assert_eq!(goal,"revised goal");
+                BlackchpokResultVerdict::Defer
+            }).unwrap();
+        assert_eq!(result,BlackchpokDriveOutcome::ReviewDeferred);
+        assert_eq!(receipt.unwrap().try_recv(),Ok(Ok(())));
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        assert!(a.tasks()[0].receipts().unwrap().is_empty());
+        assert_eq!(a.phase(),Phase::AwaitingResultReview);
+        assert_eq!(a.tasks()[0].status,TaskStatus::Active);
+        stop.store(true,Ordering::Release);
+        assert_eq!(a.blackchpok_drive_slice("chat",&mut m,100,8,&stop,Some(&inbox),
+            |_,_|panic!("stopped"),|_,_,_|panic!("stopped")),Ok(BlackchpokDriveOutcome::Stopped));
+        assert_eq!(m.calls,3);
     }
     #[test]
     fn intervening_revision_never_overwritten() {
