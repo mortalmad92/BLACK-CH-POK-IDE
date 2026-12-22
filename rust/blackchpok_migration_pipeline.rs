@@ -587,11 +587,10 @@ pub fn blackchpok_run_ordered(store:&Store,schedule:&SourceSchedule,model:&impl 
 /// Select an exact additive compiler proposal not already known to fail.
 /// The original candidate and complete suggestion group remain authoritative.
 fn fresh_machine_trial(store:&Store,index:usize,image:&str,draft:&str,receipt:&Receipt)->io::Result<Option<usize>>{
-    for ordinal in 0..receipt.suggestions.len(){
-        let Some(candidate)=crate::native_migration_compiler::additive_machine_candidate(draft,receipt,ordinal)else{continue;};
-        if store.known_failure(index,image,&candidate)?.is_none(){return Ok(Some(ordinal));}
-    }
-    Ok(None)
+    let proposals=(0..receipt.suggestions.len()).filter_map(|ordinal|
+        crate::native_migration_compiler::additive_machine_candidate(draft,receipt,ordinal)
+            .map(|candidate|(ordinal,candidate))).collect::<Vec<_>>();
+    store.blackchpok_first_unfailed_proposal(index,image,&proposals)
 }
 fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
@@ -731,7 +730,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                     Err(e)=>return Err(Error::Compiler(e)),
                 }
                 prior_diagnostics=selected_diagnostics;
-                println!("MIGRATION_REPAIR_SEED\\tstate=strict_subset\\taccepted=0");
+                println!("MIGRATION_REPAIR_SEED\tstate=strict_subset\taccepted=0");
                 Some((text,meta))
             }else{prior}
         }else{None};

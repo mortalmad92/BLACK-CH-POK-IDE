@@ -809,6 +809,29 @@ impl Store{
         Ok(self.repair_receipts(index,image)?.into_iter().map(|(_,r)|r)
             .find(|r|r.state==State::Failed&&Receipt::decode(r.encode().as_bytes(),source,image).is_ok()))
     }
+    /// Check a small ordered batch of deterministic compiler proposals
+    /// against one snapshot of verified failure evidence. Avoid repeating
+    /// the directory scan and receipt decoding for each suggestion.
+    /// Exact candidate bytes, not diagnostic similarity, establish a hit.
+    pub(crate) fn blackchpok_first_unfailed_proposal(&self,index:usize,image:&str,
+        proposals:&[(usize,String)])->io::Result<Option<usize>>{
+        use crate::native_migration_compiler::{Receipt,State,sha256};
+        if proposals.is_empty(){return Ok(None);}
+        if proposals.len()>4{return Err(invalid());}
+        let root=self.compile_receipt(index,image)?;
+        let history=self.repair_receipts(index,image)?;
+        let mut failed:std::collections::BTreeMap<&str,Vec<&Receipt>>=std::collections::BTreeMap::new();
+        for r in root.iter().chain(history.iter().map(|(_,r)|r)){
+            if r.state==State::Failed{failed.entry(r.sha256.as_str()).or_default().push(r);}
+        }
+        for (ordinal,text) in proposals{
+            let digest=sha256(text.as_bytes());
+            let known=failed.get(digest.as_str()).is_some_and(|rows|rows.iter().any(|r|
+                Receipt::decode(r.encode().as_bytes(),text,image).is_ok()));
+            if !known{return Ok(Some(*ordinal));}
+        }
+        Ok(None)
+    }
     pub fn begin_repair(&self,index:usize,image:&str,attempt:u64)->io::Result<()>{
         if self.repair_status(index,image,attempt)?!=Status::Pending{return Err(invalid());}
         let (intent,_,_)=self.repair_paths(index,image,attempt)?;
@@ -1502,6 +1525,34 @@ mod tests{
         assert_eq!(s.blackchpok_better_failed_seed(0,&image,4,&syntax).unwrap(),None);
         assert_eq!(s.verified_draft(0).unwrap(),root);
         assert_eq!(s.compiled_repair(0,&image).unwrap(),None);
+    }
+    #[test]
+    fn blackchpok_machine_proposals_skip_only_exact_verified_failures(){
+        use crate::native_migration_compiler::{Receipt,State,sha256};
+        let p=Temp::new();let s=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();
+        let image=format!("sha256:{}","a".repeat(64));
+        let other=format!("sha256:{}","b".repeat(64));
+        let original="fn f(){ let x=0; x=1; }";
+        let failed="fn f(){ let mut x=0; x=1; }";
+        let distinct="fn f(){ let mut x=0; x=2; }";
+        let complete=|text:&str|Completion{text:text.into(),prompt_tokens:10,generated_tokens:20,output_budget:100};
+        let receipt=|text:&str,image:&str|Receipt{sha256:sha256(text.as_bytes()),image:image.into(),state:State::Failed,
+            codes:vec!["E0384".into()],locations:vec![],suggestions:vec![]};
+        s.begin(0).unwrap();s.finish(0,&complete(original)).unwrap();
+        s.save_compile_receipt(0,&receipt(original,&image)).unwrap();
+        s.save_compile_receipt(0,&receipt(original,&other)).unwrap();
+        s.begin_repair(0,&image,1).unwrap();s.save_repair_draft(0,&image,1,&complete(failed)).unwrap();
+        s.finish_repair(0,&image,1,&receipt(failed,&image)).unwrap();
+        let candidates=vec![(0,original.into()),(1,failed.into()),(2,distinct.into())];
+        assert_eq!(s.blackchpok_first_unfailed_proposal(0,&image,&candidates).unwrap(),Some(2));
+        assert_eq!(s.blackchpok_first_unfailed_proposal(0,&image,&candidates[..2]).unwrap(),None);
+        assert_eq!(s.blackchpok_first_unfailed_proposal(0,&other,&candidates).unwrap(),Some(1));
+        assert_eq!(s.blackchpok_first_unfailed_proposal(0,&image,&[]).unwrap(),None);
+        assert!(s.known_failure(0,&image,failed).unwrap().is_some());
+        assert!(s.known_failure(0,&image,distinct).unwrap().is_none());
+        let (_,draft,_)=s.repair_paths(0,&image,1).unwrap();fs::write(draft,b"tampered").unwrap();
+        assert!(s.blackchpok_first_unfailed_proposal(0,&image,&candidates).is_err());
+        assert_eq!(s.verified_draft(0).unwrap(),original);
     }
     #[test]
     fn recovery_proof_rejects_partial_legacy_or_modified_repair(){
