@@ -57,6 +57,12 @@ pub trait Model {
     fn repair_with_strategy(&self,source:&str,draft:&str,receipt:&Receipt,strategy:RepairStrategy)->Result<Completion,ModelError>{
         let _=strategy;self.repair(source,draft,receipt)
     }
+    /// Optional exact linked diagnostics. Existing adapters keep their
+    /// standalone contract; only the local migration adapter consumes this.
+    fn repair_with_interface(&self,source:&str,draft:&str,receipt:&Receipt,strategy:RepairStrategy,
+        _linked:Option<&crate::native_module_migration::InterfaceDiagnostics>)->Result<Completion,ModelError>{
+        self.repair_with_strategy(source,draft,receipt,strategy)
+    }
 }
 fn model_phase(e:ModelError)->Phase{
     match e{ModelError::InvalidResponse=>Phase::ModelInvalidResponse,ModelError::ContextFull=>Phase::ModelContextFull,
@@ -89,7 +95,8 @@ pub(crate) fn dependency_review_required(compiler:&mut impl Compiler,source:&str
     Ok(trial.evidence.state==State::Compiled)
 }
 /// Only a review hint. The source and the standalone receipt stay immutable.
-fn interface_review(store:&Store,index:usize,compiler:&mut impl Compiler,draft:&str,meta:&Receipt,event:&mut impl FnMut(Phase))->Result<bool,CompilerError>{
+fn interface_review(store:&Store,index:usize,compiler:&mut impl Compiler,draft:&str,meta:&Receipt,event:&mut impl FnMut(Phase),
+    diagnostics:&mut Option<crate::native_module_migration::InterfaceDiagnostics>)->Result<bool,CompilerError>{
     use crate::native_migration_drafts::{read,write_new};
     if !crate::native_migration_compiler::needs_dependency_trial(meta){return Ok(false);}
     let Some(snapshot)=crate::native_module_migration::interface_snapshot(&store.sources()[index],draft)else{return Ok(false)};
@@ -107,9 +114,13 @@ fn interface_review(store:&Store,index:usize,compiler:&mut impl Compiler,draft:&
             read(&path,65536).map_err(|_|CompilerError::Transport)?.ok_or(CompilerError::InvalidReceipt)?
         }
     };
-    match Receipt::decode(&raw,&snapshot,&image)?.state{
+    let linked=Receipt::decode(&raw,&snapshot,&image)?;
+    match linked.state{
         State::Compiled=>{event(Phase::InterfaceReview);Ok(true)}
-        State::Failed=>{event(Phase::InterfaceFailed);Ok(false)}
+        State::Failed=>{
+            *diagnostics=crate::native_module_migration::interface_diagnostics(&store.sources()[index],draft,meta,&linked);
+            event(Phase::InterfaceFailed);Ok(false)
+        }
         State::Blocked=>Err(CompilerError::Policy),
     }
 }
@@ -462,15 +473,17 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
         // trial, check both the root and latest failed alternative even
         // when the strategy requests a fresh base. An offline-compiled
         // candidate needs reviewed integration, not another rewrite.
+        let mut root_diagnostics=None;
+        let mut prior_diagnostics=None;
         let prior=if saved.is_none(){
             let prior=evidence!(store.previous_failed_repair(i,&image,attempt));
             let decision=(||{
                 if dependency_review_required(compiler,&draft,&receipt)?{return Ok(true);}
-                if interface_review(store,i,compiler,&draft,&receipt,&mut event)?{return Ok(true);}
+                if interface_review(store,i,compiler,&draft,&receipt,&mut event,&mut root_diagnostics)?{return Ok(true);}
                 if let Some((text,meta))=&prior{
                     if meta.sha256!=receipt.sha256{
                         if dependency_review_required(compiler,text,meta)?{return Ok(true);}
-                        if interface_review(store,i,compiler,text,meta,&mut event)?{return Ok(true);}
+                        if interface_review(store,i,compiler,text,meta,&mut event,&mut prior_diagnostics)?{return Ok(true);}
                     }
                 }
                 Ok(false)
@@ -508,8 +521,10 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             let strategy=RepairStrategy::for_attempt(attempt);
             let (repair_input,repair_evidence)=if strategy.fresh_base(){(draft,receipt)}
                 else{prior.unwrap_or((draft,receipt))};
+            let linked=prior_diagnostics.as_ref().filter(|v|v.view(&repair_evidence).is_some())
+                .or_else(||root_diagnostics.as_ref().filter(|v|v.view(&repair_evidence).is_some()));
             event(Phase::Repairing);event(strategy_phase(strategy));
-            let repaired=match model.repair_with_strategy(&code,&repair_input,&repair_evidence,strategy){
+            let repaired=match model.repair_with_interface(&code,&repair_input,&repair_evidence,strategy,linked){
                 Ok(r)=>r,
                 Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
                 Err(ModelError::DependencyReady)=>{report.held+=1;event(Phase::DependencyReview);event(Phase::Held);continue;},
@@ -743,6 +758,62 @@ mod tests{
         assert_eq!(store.compile_receipt(0,&guardian.image).unwrap().unwrap().state,State::Failed);
     }
     #[test]
+    fn linked_failure_reaches_local_repair_without_replacing_original_receipt(){
+        use crate::native_migration_compiler::Location;
+        const BAD:&str="use crate::context_budget;\nfn f(){let _=context_budget::bounded_output_tokens(1,2,3,true);}";
+        const GOOD:&str="use crate::context_budget;\nfn f(){let _=context_budget::bounded_output_tokens(1,2,3,None);}";
+        struct Local(Cell<usize>);
+        impl Model for Local{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{Ok(completion(BAD))}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("linked diagnostic lost")}
+            fn repair_with_interface(&self,_:&str,draft:&str,meta:&Receipt,_:RepairStrategy,
+                linked:Option<&crate::native_module_migration::InterfaceDiagnostics>)->Result<Completion,ModelError>{
+                assert_eq!(draft,BAD);assert_eq!(meta.codes,vec!["E0433"]);
+                let view=linked.unwrap().view(meta).unwrap();
+                assert_eq!(view.codes,vec!["E0308"]);
+                assert_eq!(view.locations,vec![Location{code:"E0308".into(),line:2,column:1}]);
+                self.0.set(self.0.get()+1);Ok(completion(GOOD))
+            }
+        }
+        struct Guardian{image:String,calls:usize}
+        impl Compiler for Guardian{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,text:&str)->Result<Receipt,CompilerError>{
+                self.calls+=1;
+                let linked=text.starts_with("// SR09 ");
+                let ok=linked&&text.contains(GOOD);
+                let mut locations=vec![];
+                if linked&&!ok{
+                    let prefix=text.strip_suffix(&format!("{BAD}\n}}\n")).unwrap();
+                    locations.push(Location{code:"E0308".into(),line:prefix.lines().count() as u32+2,column:1});
+                }
+                Ok(Receipt{sha256:sha256(text.as_bytes()),image:self.image.clone(),
+                    state:if ok{State::Compiled}else{State::Failed},
+                    codes:if ok{vec![]}else if linked{vec!["E0308".into()]}else{vec!["E0433".into()]},
+                    locations,suggestions:vec![]})
+            }
+        }
+        let tmp=Temp::new();let rev="c".repeat(40);
+        let src=[Source{path:"blackchpok_ide/agent.py".into(),blob:"e15bd5e1740aa76d4fb0380f5523af20367ed7ab".into()}];
+        let schedule=SourceSchedule::inventory(&src);let model=Local(Cell::new(0));
+        let mut guardian=Guardian{image:format!("sha256:{}","a".repeat(64)),calls:0};
+        let store=Store::open(&tmp.0,&rev,&src).unwrap();
+        stage_originals_ordered(&store,&schedule,&model,Some(&mut guardian),read,&||false,&|_|{}).unwrap();
+        let mut phases=vec![];
+        let first=run_ready_round_ordered(&store,&schedule,&model,&mut guardian,1,read,||false,|e|phases.push(e.phase)).unwrap();
+        assert_eq!((first.failed,first.metadata_ready,model.0.get()),(1,0,1));
+        assert!(phases.contains(&Phase::InterfaceFailed));
+        drop(store);
+        let store=Store::open(&tmp.0,&rev,&src).unwrap();
+        phases.clear();
+        let second=run_ready_round_ordered(&store,&schedule,&model,&mut guardian,2,read,||false,|e|phases.push(e.phase)).unwrap();
+        assert_eq!((second.held,second.metadata_ready,model.0.get()),(1,0,1));
+        assert!(phases.contains(&Phase::InterfaceReview));
+        assert_eq!(guardian.calls,4);
+        assert_eq!(store.verified_draft(0).unwrap(),BAD);
+        assert_eq!(store.compile_receipt(0,&guardian.image).unwrap().unwrap().state,State::Failed);
+    }
+    #[test]
     fn agent_interface_trial_reuses_evidence_without_rewriting_or_accepting(){agent_trial(false)}
     #[test]
     #[ignore="physical approved Guardian Docker required"]
@@ -797,7 +868,7 @@ mod tests{
                 let meta=probe.check(bad).unwrap();
                 for _ in 0..2{
                     let mut events=Vec::new();
-                    assert!(!interface_review(&store,0,&mut probe,bad,&meta,&mut |phase|events.push(phase)).unwrap());
+                    assert!(!interface_review(&store,0,&mut probe,bad,&meta,&mut |phase|events.push(phase),&mut None).unwrap());
                     assert_eq!(events,vec![Phase::InterfaceFailed]);
                 }
                 assert_eq!(probe.1,4);

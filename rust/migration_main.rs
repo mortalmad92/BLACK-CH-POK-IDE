@@ -1017,6 +1017,10 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         fn repair_with_strategy(&self,source:&str,draft:&str,receipt:&Receipt,strategy:blackchpok_point_edit::native_migration_point::RepairStrategy)->Result<Completion,ModelError>{
             self.infer(|c|c.repair_with_strategy(source,draft,receipt,self.tokens,self.cancel,strategy))
         }
+        fn repair_with_interface(&self,source:&str,draft:&str,receipt:&Receipt,strategy:blackchpok_point_edit::native_migration_point::RepairStrategy,
+            linked:Option<&blackchpok_point_edit::native_module_migration::InterfaceDiagnostics>)->Result<Completion,ModelError>{
+            self.infer(|c|c.repair_with_interface(source,draft,receipt,self.tokens,self.cancel,strategy,linked))
+        }
         fn review_compiled(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
             self.infer(|c|c.review_compiled(source,draft,receipt,self.tokens,self.cancel))
         }

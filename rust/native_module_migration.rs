@@ -487,6 +487,44 @@ pub(crate) fn interface_snapshot(consumer:&Source,draft:&str)->Option<String>{
     let snapshot=format!("// SR09 {} {pins} {}\npub mod context_policy {{\n{target}\n}}\n{alias}pub mod agent {{\n{draft}\n}}\n",consumer.blob,sha256(draft.as_bytes()));
     (snapshot.len()<=65536).then_some(snapshot)
 }
+/// SR-09: a linked diagnostic is a prompt-only projection, never a
+/// standalone compiler receipt or a permission to modify a dependency.
+/// The private field prevents callers from constructing an unverified view.
+pub struct InterfaceDiagnostics{
+    view:crate::native_migration_compiler::Receipt,
+}
+impl InterfaceDiagnostics{
+    pub(crate) fn view(&self,meta:&crate::native_migration_compiler::Receipt)->Option<&crate::native_migration_compiler::Receipt>{
+        (self.view.sha256==meta.sha256&&self.view.image==meta.image
+            &&meta.state==crate::native_migration_compiler::State::Failed).then_some(&self.view)
+    }
+}
+pub(crate) fn interface_diagnostics(consumer:&Source,draft:&str,
+    meta:&crate::native_migration_compiler::Receipt,linked:&crate::native_migration_compiler::Receipt)->Option<InterfaceDiagnostics>{
+    use crate::native_migration_compiler::{Receipt,State};
+    if meta.state!=State::Failed||linked.state!=State::Failed{return None;}
+    Receipt::decode(meta.encode().as_bytes(),draft,&meta.image).ok()?;
+    let snapshot=interface_snapshot(consumer,draft)?;
+    if linked.image!=meta.image{return None;}
+    let verified=Receipt::decode(linked.encode().as_bytes(),&snapshot,&meta.image).ok()?;
+    // The snapshot builder appends the exact unchanged draft as its final
+    // sibling module. Project only positions inside that byte range.
+    let suffix=format!("{draft}\n}}\n");
+    let prefix=snapshot.strip_suffix(&suffix)?;
+    let offset=u32::try_from(prefix.bytes().filter(|b|*b==b'\n').count()).ok()?;
+    let mut locations=Vec::new();
+    for loc in verified.locations{
+        let Some(line)=loc.line.checked_sub(offset).filter(|n|*n>0)else{continue;};
+        let Some(text)=draft.lines().nth((line-1) as usize)else{continue;};
+        if loc.column as usize>text.chars().count().saturating_add(1){continue;}
+        if loc.code!="syntax"&&!verified.codes.contains(&loc.code){continue;}
+        locations.push(crate::native_migration_compiler::Location{line,..loc});
+    }
+    if locations.is_empty(){return None;}
+    let codes=verified.codes.into_iter().filter(|code|locations.iter().any(|loc|&loc.code==code)).collect();
+    let view=Receipt{codes,locations,suggestions:vec![],..meta.clone()};
+    Some(InterfaceDiagnostics{view})
+}
 /// Public planning metadata only; source-only matching requires a unique
 /// exact Git blob. This cannot authorize generation or source export.
 pub(crate) fn model_route_hint(source:&str,path:Option<&str>)->String{
@@ -536,6 +574,34 @@ mod tests{
         src.path="blackchpok_ide/other.py".into();
         src.blob="ad81885d56b72a9ee603245e97d2b5006f9a7cd8".into();
         assert!(interface_snapshot(&src,code).is_none());
+    }
+    #[test]
+    fn linked_diagnostic_projection_is_exact_and_excludes_dependency_positions(){
+        use crate::native_migration_compiler::{sha256,Receipt,State,Location};
+        let src=Source{path:"blackchpok_ide/agent.py".into(),blob:"e15bd5e1740aa76d4fb0380f5523af20367ed7ab".into()};
+        let draft="use crate::context_budget;\nfn f(){let _=context_budget::bounded_output_tokens(1,2,3,true);}";
+        let snapshot=interface_snapshot(&src,draft).unwrap();
+        let offset=snapshot.strip_suffix(&format!("{draft}\n}}\n")).unwrap().lines().count() as u32;
+        let image=format!("sha256:{}","a".repeat(64));
+        let meta=Receipt{sha256:sha256(draft.as_bytes()),image:image.clone(),state:State::Failed,
+            codes:vec!["E0433".into()],locations:vec![],suggestions:vec![]};
+        let linked=Receipt{sha256:sha256(snapshot.as_bytes()),image,state:State::Failed,
+            codes:vec!["E0308".into(),"E0425".into()],locations:vec![
+                Location{code:"E0425".into(),line:2,column:1},
+                Location{code:"E0308".into(),line:offset+2,column:1}],suggestions:vec![]};
+        let evidence=interface_diagnostics(&src,draft,&meta,&linked).unwrap();
+        let view=evidence.view(&meta).unwrap();
+        assert_eq!(view.codes,vec!["E0308"]);
+        assert_eq!(view.locations,vec![Location{code:"E0308".into(),line:2,column:1}]);
+        assert!(view.suggestions.is_empty());
+        assert_eq!(meta.codes,vec!["E0433"]);
+        assert!(interface_diagnostics(&src,&format!("{draft} "),&meta,&linked).is_none());
+        let mut wrong=linked.clone();wrong.image=format!("sha256:{}","b".repeat(64));
+        assert!(interface_diagnostics(&src,draft,&meta,&wrong).is_none());
+        wrong=linked.clone();wrong.locations.retain(|loc|loc.code=="E0425");
+        assert!(interface_diagnostics(&src,draft,&meta,&wrong).is_none());
+        wrong=linked;wrong.locations[1].column=65536;
+        assert!(interface_diagnostics(&src,draft,&meta,&wrong).is_none());
     }
     #[test]
     fn context_budget_linkage_requires_reviewed_routes(){
