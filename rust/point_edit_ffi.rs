@@ -39,16 +39,18 @@ pub use native_agent as blackchpok_agent;
 #[path = "blackchpok_rag.rs"]
 pub mod native_rag;
 pub use native_rag as blackchpok_rag;
-#[path = "native_migration.rs"]
+#[path = "blackchpok_migration.rs"]
 pub mod native_migration;
+pub use native_migration as blackchpok_migration;
 #[path = "blackchpok_discovery.rs"]
 pub mod native_discovery;
 pub use native_discovery as blackchpok_discovery;
 #[path = "blackchpok_discovery_state.rs"]
 pub mod native_discovery_state;
 pub use native_discovery_state as blackchpok_discovery_state;
-#[path = "native_process.rs"]
+#[path = "blackchpok_process.rs"]
 pub mod native_process;
+pub use native_process as blackchpok_process;
 #[path = "blackchpok_embedded_runtime.rs"]
 pub mod native_embedded;
 pub use native_embedded as blackchpok_embedded_runtime;
@@ -58,8 +60,9 @@ pub use native_local_model as blackchpok_local_model;
 #[path = "blackchpok_resources.rs"]
 pub mod native_resources;
 pub use native_resources as blackchpok_resources;
-#[path = "native_gguf.rs"]
+#[path = "blackchpok_gguf.rs"]
 pub mod native_gguf;
+pub use native_gguf as blackchpok_gguf;
 #[path = "blackchpok_runtime_profile.rs"]
 pub mod native_runtime_profile;
 pub use native_runtime_profile as blackchpok_runtime_profile;
@@ -74,12 +77,15 @@ pub use native_migration_compiler as blackchpok_verification_compiler;
 #[path = "blackchpok_migration_pipeline.rs"]
 pub mod native_migration_pipeline;
 pub use native_migration_pipeline as blackchpok_migration_pipeline;
-#[path = "native_migration_point.rs"]
+#[path = "blackchpok_migration_point.rs"]
 pub mod native_migration_point;
-#[path = "native_migration_contract.rs"]
+pub use native_migration_point as blackchpok_migration_point;
+#[path = "blackchpok_migration_contract.rs"]
 pub mod native_migration_contract;
-#[path = "native_migration_parts.rs"]
+pub use native_migration_contract as blackchpok_migration_contract;
+#[path = "blackchpok_migration_parts.rs"]
 pub mod native_migration_parts;
+pub use native_migration_parts as blackchpok_migration_parts;
 #[path = "blackchpok_rust_migration_plan.rs"]
 pub mod native_module_migration;
 pub use native_module_migration as rust_migration_plan;
@@ -601,6 +607,17 @@ mod original_name_compatibility_tests {
 
     #[test]
     fn verification_and_knowledge_aliases_preserve_type_and_version_identity() {
+        assert_eq!(blackchpok_migration::blackchpok_model_id("fixture"), native_migration::model_id("fixture"));
+        assert_eq!(blackchpok_migration::blackchpok_model_id(""), native_migration::model_id(""));
+        assert_eq!(blackchpok_migration::blackchpok_plan_order(&[vec![], vec![0]]), native_migration::plan_order(&[vec![], vec![0]]));
+        assert_eq!(blackchpok_migration_parts::blackchpok_function_parts("def f():\n    return 1\n"), native_migration_parts::function_parts("def f():\n    return 1\n"));
+        assert_eq!(blackchpok_migration_contract::blackchpok_cases(native_migration_contract::PATH, native_migration_contract::BLOB), Some(native_migration_contract::CASES));
+        assert_eq!(blackchpok_migration_contract::blackchpok_cases("unknown.py", ""), None);
+        assert!(blackchpok_gguf::blackchpok_read_metadata(&b"bad"[..], 3).is_err());
+        let _: fn(blackchpok_migration::Source) -> native_migration::Source = |v| v;
+        let _: fn(blackchpok_migration_point::GenerationStrategy) -> native_migration_point::GenerationStrategy = |v| v;
+        #[cfg(windows)]
+        let _: fn(blackchpok_process::blackchpok_process_job::Job) -> native_process::process_job::Job = |v| v;
         // Verify the exact reviewed SR-09 source pins after the physical move.
         let ctx = include_str!("blackchpok_context_policy.rs").replace("\r\n", "\n");
         let auto = include_str!("blackchpok_autonomous_policy.rs").replace("\r\n", "\n");

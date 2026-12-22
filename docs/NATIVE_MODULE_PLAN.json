@@ -55,7 +55,7 @@
       "depends_on": [],
       "native_reference_paths": [
         "rust/blackchpok_verification_compiler.rs",
-        "rust/native_migration.rs",
+        "rust/blackchpok_migration.rs",
         "rust/point_edit_ffi.rs"
       ],
       "python_reference_paths": [
@@ -349,7 +349,7 @@
         "M08"
       ],
       "native_reference_paths": [
-        "rust/native_gguf.rs",
+        "rust/blackchpok_gguf.rs",
         "rust/blackchpok_runtime_profile.rs"
       ],
       "python_reference_paths": [
@@ -578,7 +578,7 @@
       "native_reference_paths": [
         "rust/blackchpok_exact_edit.rs",
         "rust/blackchpok_verification.rs",
-        "rust/native_migration_point.rs"
+        "rust/blackchpok_migration_point.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/point_edit.py",
@@ -626,8 +626,8 @@
       ],
       "native_reference_paths": [
         "rust/blackchpok_verification_compiler.rs",
-        "rust/native_migration_contract.rs",
-        "rust/native_migration_point.rs"
+        "rust/blackchpok_migration_contract.rs",
+        "rust/blackchpok_migration_point.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/code_quality.py",
@@ -771,9 +771,9 @@
         "M17"
       ],
       "native_reference_paths": [
-        "rust/native_migration.rs",
-        "rust/native_migration_parts.rs",
-        "rust/native_migration_contract.rs",
+        "rust/blackchpok_migration.rs",
+        "rust/blackchpok_migration_parts.rs",
+        "rust/blackchpok_migration_contract.rs",
         "rust/blackchpok_migration_pipeline.rs",
         "rust/blackchpok_migration_drafts.rs",
         "rust/migration_main.rs"
