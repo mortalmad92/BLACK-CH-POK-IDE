@@ -274,6 +274,7 @@ impl eframe::App for App {
     fn clear_color(&self,visuals:&egui::Visuals)->[f32;4]{opaque_clear_color(visuals)}
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.draw(ctx);
+        if !self.smoke{pace_native_frame(ctx);}
         if self.smoke {
             self.frames += 1;
             if self.frames >= 3 {
@@ -874,6 +875,7 @@ impl eframe::App for Desktop {
     fn clear_color(&self,visuals:&egui::Visuals)->[f32;4]{opaque_clear_color(visuals)}
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.draw(ctx);
+        pace_native_frame(ctx);
     }
 }
 impl Desktop {
@@ -1762,6 +1764,25 @@ mod desktop_tests {
 fn opaque_clear_color(visuals:&egui::Visuals)->[f32;4]{
     let [r,g,b,_]=visuals.panel_fill.to_array();
     egui::Rgba::from(egui::Color32::from_rgb(r,g,b)).to_array()
+}
+// Regular repaint requests for the focused Windows window are a controlled
+// presentation trial, not a claim of fixed GPU FPS or a change to inference.
+fn steady_frame_delay(windows:bool,enabled:bool,focused:bool,minimized:bool)->Option<Duration>{
+    (windows&&enabled&&focused&&!minimized).then_some(Duration::from_millis(33))
+}
+fn pace_native_frame(ctx:&egui::Context){
+    let enabled=std::env::var("BLACKCHPOK_UI_STEADY_FRAMES").as_deref()!=Ok("0");
+    let (focused,minimized)=ctx.input(|i|(i.viewport().focused.unwrap_or(true),i.viewport().minimized.unwrap_or(false)));
+    if let Some(delay)=steady_frame_delay(cfg!(windows),enabled,focused,minimized){ctx.request_repaint_after(delay);}
+}
+#[cfg(test)]
+#[test]
+fn steady_presentation_is_bounded_to_focused_visible_windows(){
+    assert_eq!(steady_frame_delay(true,true,true,false),Some(Duration::from_millis(33)));
+    assert_eq!(steady_frame_delay(true,true,false,false),None);
+    assert_eq!(steady_frame_delay(true,true,true,true),None);
+    assert_eq!(steady_frame_delay(true,false,true,false),None);
+    assert_eq!(steady_frame_delay(false,true,true,false),None);
 }
 fn stable_native_options()->eframe::NativeOptions{
     eframe::NativeOptions{renderer:eframe::Renderer::Glow,vsync:true,multisampling:0,..Default::default()}

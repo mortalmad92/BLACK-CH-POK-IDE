@@ -1173,7 +1173,7 @@ impl NativeApp {
             copy_name:None,started:std::time::Instant::now(),job_start:None,elapsed:None,
             create_name: String::new(), create_directory: false, show_search: false,
             project_query: String::new(), navigate:None, insensitive: false, search_result: None,
-            smoke, maximize:if smoke{0}else{3}, smoke_frames: 0, smoke_capture:None,smoke_requested:false,smoke_ok,
+            smoke, maximize:0, smoke_frames: 0, smoke_capture:None,smoke_requested:false,smoke_ok,
         };
         // Use the platform UI typeface when available, retaining egui glyph fallbacks.
         let candidates: &[&str] = if cfg!(windows) { &["C:/Windows/Fonts/segoeui.ttf","C:/Windows/Fonts/segoeuib.ttf"] }
@@ -2743,6 +2743,7 @@ impl eframe::App for NativeApp {
         let began=std::time::Instant::now();
         self.draw(ctx);
         self.migration.record_workspace_draw(began.elapsed());
+        if !self.smoke{super::pace_native_frame(ctx);}
     }
 }
 

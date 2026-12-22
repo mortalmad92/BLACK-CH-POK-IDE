@@ -1277,68 +1277,152 @@ fn file_preview(root:&Path,private:&str,file:&FileProgress)->io::Result<String>{
 }
 // Keep rows in pinned inventory order even when generation changes state.
 // The existing active-file status above the map continues to show live work.
-fn file_map_rows(s:&Snapshot)->Vec<(&String,&FileProgress)>{
-    let mut rows=s.file_progress.iter().collect::<Vec<_>>();
+fn file_has_activity(f:&FileProgress)->bool{
+    f.stages.iter().any(|s|*s!=FileDot::Waiting)||!f.chunks.is_empty()||f.export.is_some()
+}
+fn file_map_rows<'a>(s:&'a Snapshot,cloud:Option<&Snapshot>)->Vec<(&'a String,&'a FileProgress)>{
+    let cloud_files=cloud.into_iter().flat_map(|s|s.cloud_points.keys())
+        .map(|(path,blob,_)|(path.as_str(),blob.as_str())).collect::<std::collections::BTreeSet<_>>();
+    let mut rows=s.file_progress.iter().filter(|(path,f)|file_has_activity(f)
+        ||cloud_files.contains(&(path.as_str(),f.blob.as_str()))
+        ||s.cloud_checks.contains_key(path.as_str())).collect::<Vec<_>>();
     rows.sort_by_key(|(_,f)|f.index);
     rows
 }
+const HEAT_ROWS:usize=7;
+const HEAT_CELL:f32=10.;
+const HEAT_GAP:f32=3.;
+const HEAT_HEIGHT:f32=HEAT_ROWS as f32*(HEAT_CELL+HEAT_GAP)-HEAT_GAP;
+const HEAT_CARD_HEIGHT:f32=144.;
+fn heat_columns(width:f32)->usize{
+    (((width+HEAT_GAP)/(HEAT_CELL+HEAT_GAP)).floor() as usize).clamp(1,36)
+}
+fn heat_color(dot:FileDot)->egui::Color32{
+    use FileDot::*;
+    let (r,g,b)=match dot{
+        Waiting=>(22,27,35),Active=>(47,129,247),Saved=>(187,128,9),
+        Failed=>(248,81,73),Held=>(94,82,47),Passed=>(123,208,107),
+    };
+    egui::Color32::from_rgb(r,g,b)
+}
+// A cell is either an exact task or a documented contiguous group of tasks.
+// Empty padding is decoration, not another completed or pending task.
+fn heat_range(index:usize,tasks:usize,capacity:usize)->std::ops::Range<usize>{
+    if tasks<=capacity{index.min(tasks)..(index+1).min(tasks)}
+    else{index*tasks/capacity..(index+1)*tasks/capacity}
+}
+fn heat_group(states:&[(FileDot,String)])->FileDot{
+    use FileDot::*;
+    for dot in [Failed,Active,Held,Waiting,Saved,Passed]{
+        if states.iter().any(|(state,_)|*state==dot){return dot;}
+    }
+    Waiting
+}
+fn file_card_percent(file:&FileProgress)->usize{
+    // Each final checkpoint is worth 25%; verified saved local chunks
+    // provide partial evidence of the first checkpoint only.
+    let partial=if file.stages[0]!=FileDot::Passed&&file.chunk_total>0{
+        (25*file.chunks.values().filter(|s|**s==FileDot::Saved).count()/file.chunk_total).min(24)
+    }else{0};
+    (file.percent()+partial).min(if file.stages.iter().all(|s|*s==FileDot::Passed){100}else{99})
+}
 fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:bool,root:&Path,private:&str){
     let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
-    let p=monitor_palette(ui);
-    if local.file_progress.is_empty(){return;}
+    let rows=file_map_rows(local,cloud);
+    if !rows.is_empty(){
     egui::CollapsingHeader::new(tr("Live file map","Жива карта файлів")).default_open(true).show(ui,|ui|{
-        ui.small(tr("Green = checked; amber = saved draft; blue = working; red = failed. Percentage = passed checkpoints, not estimated completion.","Зелене = перевірено; жовте = чернетка; синє = робота; червоне = помилка. Відсоток — пройдені контрольні етапи, не прогноз."));
-        let rows=file_map_rows(local);
-        // Group cloud evidence once instead of scanning every cloud task
-        // for every one of the 367 source rows on each repaint.
+        ui.small(tr("Green: verified · red: failed · blue: working · amber: saved/held · dark: waiting or unused. Progress: checkpoints + saved local chunks.",
+            "Зелений: перевірено · червоний: помилка · синій: робота · жовтий: збережено/відкладено · темний: очікування або порожня клітинка. Прогрес: етапи + збережені фрагменти."));
         let mut grouped:BTreeMap<(&str,&str),Vec<FileDot>>=BTreeMap::new();
         if let Some(s)=cloud{
             for ((path,blob,_),dot) in &s.cloud_points{
                 grouped.entry((path.as_str(),blob.as_str())).or_default().push(*dot);
             }
         }
-        egui::ScrollArea::vertical().id_salt("live-file-map").max_height(220.).show(ui,|ui|{
-            ui.spacing_mut().item_spacing.y=3.;
-            for (path,file) in rows{
+        // Render only visible cards. Each has a stable height and inventory
+        // identity; no hundreds of individual label widgets per frame.
+        egui::ScrollArea::vertical().id_salt("live-file-map").max_height(290.)
+            .show_rows(ui,HEAT_CARD_HEIGHT,rows.len(),|ui,visible|{
+            for row in visible{
+                let (path,file)=rows[row];
                 ui.push_id(file.index,|ui|{
-                    ui.horizontal_wrapped(|ui|{
-                        for (i,stage) in file.stages.iter().enumerate(){
-                            let name=match i{0=>tr("Saved original receipt","Доказ збереження чернетки"),1=>tr("Guardian metadata","Guardian: метадані"),2=>tr("Reference contract","Контракт еталону"),_=>tr("Accepted integration","Прийнята інтеграція")};
-                            ui.colored_label(stage.color(p),"●").on_hover_text(format!("{name}: {}",stage.label(uk)));
+                    let (rect,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),HEAT_CARD_HEIGHT),egui::Sense::hover());
+                    // Overlay widgets must not grow the virtual row's layout.
+                    let mut card=ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    let ui=&mut card;
+                    let inner=rect.shrink(5.);
+                    ui.painter().rect_filled(rect,3.,egui::Color32::from_rgb(14,17,23));
+                    let title_color=egui::Color32::from_rgb(229,233,240);
+                    let name=path.rsplit('/').next().unwrap_or(path.as_str());
+                    let target=name.strip_suffix(".py").unwrap_or(name);
+                    let percent=file_card_percent(file);
+                    let pct=if percent>0{format!("{percent}%")}else if file.chunks.values().any(|s|*s==FileDot::Saved){
+                        tr("Under 1%","Менше 1%").to_owned()
+                    }else{tr("Started","Розпочато").to_owned()};
+                    let title_rect=egui::Rect::from_min_max(inner.min,egui::pos2((inner.right()-78.).max(inner.left()),inner.top()+19.));
+                    ui.put(title_rect,egui::Label::new(egui::RichText::new(format!("{name} → {target}.rs")).small().color(title_color)).truncate())
+                        .on_hover_text(format!("{path}\n{}",tr("Target name is illustrative; canonical module mapping may differ.","Назва цілі умовна; канонічний модуль може відрізнятися.")));
+                    ui.put(egui::Rect::from_min_max(egui::pos2(title_rect.right(),inner.top()),egui::pos2(inner.right(),inner.top()+19.)),
+                        egui::Label::new(egui::RichText::new(pct).small().strong().color(title_color)).truncate());
+                    let mut tasks=Vec::with_capacity(file.chunk_total+8);
+                    for (i,stage) in file.stages.iter().enumerate(){
+                        let label=match i{0=>tr("Verified draft receipt","Доказ збереження чернетки"),1=>tr("Guardian metadata","Guardian: метадані"),
+                            2=>tr("Reference contract","Контракт еталону"),_=>tr("Accepted integration","Прийнята інтеграція")};
+                        tasks.push((*stage,label.to_owned()));
+                    }
+                    for i in 1..=file.chunk_total{
+                        tasks.push((file.chunks.get(&i).copied().unwrap_or_default(),format!("{} {i}/{}",tr("Local part","Локальний фрагмент"),file.chunk_total)));
+                    }
+                    let points=grouped.get(&(path.as_str(),file.blob.as_str()));
+                    if let Some(points)=points{
+                        for (i,dot) in points.iter().enumerate(){
+                            tasks.push((*dot,format!("{} {}",tr("Cloud task","Хмарне завдання"),i+1)));
                         }
-                        let name=path.rsplit('/').next().unwrap_or(path.as_str());
-                        let target=name.strip_suffix(".py").unwrap_or(name);
-                        ui.small(format!("{name} → {target}.rs · {}%",file.percent())).on_hover_text(format!("{path}\n{}",tr("Target name is illustrative; canonical module mapping may differ.","Назва цілі умовна; канонічний модуль може відрізнятися.")));
-                        if file.export.is_some()&&ui.small_button(tr("Open .rs","Відкрити .rs")).clicked(){
+                    }
+                    if let Some(dot)=local.cloud_checks.get(path){
+                        tasks.push((*dot,tr("Cloud candidate check","Перевірка хмарного кандидата").to_owned()));
+                    }
+                    let cols=heat_columns(inner.width());
+                    let capacity=HEAT_ROWS*cols;
+                    let origin=egui::pos2(inner.left(),inner.top()+23.);
+                    let grid=egui::Rect::from_min_size(origin,egui::vec2(cols as f32*(HEAT_CELL+HEAT_GAP)-HEAT_GAP,HEAT_HEIGHT));
+                    let hovered=ui.ctx().pointer_hover_pos().filter(|pos|grid.contains(*pos));
+                    let mut hint=None;
+                    for i in 0..capacity{
+                        let range=heat_range(i,tasks.len(),capacity);
+                        let states=&tasks[range.clone()];
+                        let dot=heat_group(states);
+                        let pos=origin+egui::vec2((i/HEAT_ROWS) as f32*(HEAT_CELL+HEAT_GAP),(i%HEAT_ROWS) as f32*(HEAT_CELL+HEAT_GAP));
+                        let cell=egui::Rect::from_min_size(pos,egui::vec2(HEAT_CELL,HEAT_CELL));
+                        ui.painter().rect_filled(cell,2.,heat_color(dot));
+                        if hovered.is_some_and(|p|cell.contains(p)){
+                            hint=Some(match states{
+                                []=>tr("Unused cell","Порожня клітинка").to_owned(),
+                                [(state,label)]=>format!("{label}: {}",state.label(uk)),
+                                _=>format!("{} {}–{}: {}",tr("Grouped tasks","Група завдань"),range.start+1,range.end,dot.label(uk)),
+                            });
+                        }
+                    }
+                    if let Some(hint)=hint{ui.interact(grid,ui.id().with("heat"),egui::Sense::hover()).on_hover_text(hint);}
+                    let saved=file.chunks.values().filter(|s|**s==FileDot::Saved).count();
+                    let status=format!("L {saved}/{} · C {} · {}/4",file.chunk_total,points.map_or(0,|v|v.len()),file.stages.iter().filter(|s|**s==FileDot::Passed).count());
+                    let bottom=origin.y+HEAT_HEIGHT+3.;
+                    let button_width=if file.export.is_some(){95.}else{0.};
+                    ui.put(egui::Rect::from_min_max(egui::pos2(inner.left(),bottom),egui::pos2((inner.right()-button_width).max(inner.left()),inner.bottom())),
+                        egui::Label::new(egui::RichText::new(status).small().color(title_color)).truncate());
+                    if file.export.is_some(){
+                        let label=if percent==100{tr("Open file","Відкрити файл")}else{tr("Preview .rs","Перегляд .rs")};
+                        if ui.put(egui::Rect::from_min_max(egui::pos2(inner.right()-button_width,bottom),inner.right_bottom()),egui::Button::new(label).small())
+                            .on_hover_text(tr("Verified read-only handoff; not automatic acceptance","Перевірений пакет лише для читання; не автоматичне приймання")).clicked(){
                             let preview=file_preview(root,private,file).map_err(|_|tr("Verified file unavailable or changed","Перевірений файл недоступний або змінений").to_owned());
                             ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("migration-file-preview"),(path.clone(),preview)));
                         }
-                    });
-                    let points=grouped.get(&(path.as_str(),file.blob.as_str()));
-                    if file.chunk_total>0||points.is_some()||local.cloud_checks.contains_key(path){
-                        ui.horizontal_wrapped(|ui|{
-                            if file.chunk_total>0{
-                                ui.small(format!("L {}/{}",file.chunks.values().filter(|s|**s==FileDot::Saved).count(),file.chunk_total));
-                                for i in 1..=file.chunk_total.min(80){
-                                    let dot=file.chunks.get(&i).copied().unwrap_or_default();
-                                    ui.colored_label(dot.color(p),"●").on_hover_text(format!("{i}/{}: {}",file.chunk_total,dot.label(uk)));
-                                }
-                                if file.chunk_total>80{ui.small("…");}
-                            }
-                            if let Some(points)=points{
-                                if !points.is_empty(){ui.small(format!("C {}",points.len()));}
-                                for dot in points.iter().take(40){
-                                    ui.colored_label(dot.color(p),"●").on_hover_text(dot.label(uk));
-                                }
-                                if points.len()>40{ui.small("…");}
-                            }
-                            if let Some(dot)=local.cloud_checks.get(path){ui.colored_label(dot.color(p),"●").on_hover_text(format!("{}: {}",tr("Cloud candidate check","Перевірка хмарного кандидата"),dot.label(uk)));}
-                        });
                     }
                 });
             }
         });
     });
+    }
     let id=egui::Id::new("migration-file-preview");
     if let Some((name,result))=ui.ctx().data(|d|d.get_temp::<(String,Result<String,String>)>(id)){
         let mut open=true;
@@ -3038,12 +3122,39 @@ mod tests{
         let blob="a".repeat(40);
         s.file_event(&format!("UI_FILE_INVENTORY\t1\tz.py\t{blob}"));
         s.file_event(&format!("UI_FILE_INVENTORY\t2\ta.py\t{blob}"));
+        assert!(file_map_rows(&s,None).is_empty());
+        s.file_progress.get_mut("z.py").unwrap().phase("Generating");
         for phase in ["Generating","ModelTruncated","Drafted","MetadataReady"]{
             s.file_progress.get_mut("a.py").unwrap().phase(phase);
-            let order=file_map_rows(&s).iter().map(|(_,f)|f.index).collect::<Vec<_>>();
+            let order=file_map_rows(&s,None).iter().map(|(_,f)|f.index).collect::<Vec<_>>();
             assert_eq!(order,vec![1,2]);
         }
         assert_eq!(TELEMETRY_REPAINT,Duration::from_millis(200));
+    }
+    #[test]
+    fn heatmap_hides_untouched_inventory_and_keeps_cloud_only_evidence(){
+        let mut local=Snapshot::default();local.inventory=Some(3);
+        let blob="a".repeat(40);let key="b".repeat(64);
+        for (i,path) in ["a.py","b.py","c.py"].into_iter().enumerate(){
+            local.file_event(&format!("UI_FILE_INVENTORY\t{}\t{path}\t{blob}",i+1));
+        }
+        assert!(file_map_rows(&local,None).is_empty());
+        let mut cloud=Snapshot::default();
+        cloud.file_event(&format!("UI_FILE_CLOUD\tb.py\t{blob}\t{key}\tpoint\tfailed"));
+        local.file_event("UI_FILE_CHUNK\ta.py\t1\t14\tsaved");
+        local.file_event("UI_FILE_CHUNK\ta.py\t2\t14\tsaved");
+        let rows=file_map_rows(&local,Some(&cloud));
+        assert_eq!(rows.iter().map(|(_,f)|f.index).collect::<Vec<_>>(),vec![1,2]);
+        assert_eq!(file_card_percent(&local.file_progress["a.py"]),3);
+        assert_eq!(file_card_percent(&local.file_progress["b.py"]),0);
+        assert_eq!(heat_color(FileDot::Waiting).to_array(),[22,27,35,255]);
+        let grouped=vec![(FileDot::Passed,String::new()),(FileDot::Failed,String::new())];
+        assert_eq!(heat_group(&grouped),FileDot::Failed);
+        assert_eq!(heat_group(&[]),FileDot::Waiting);
+        let ranges=(0..70).flat_map(|i|heat_range(i,4096,70)).collect::<Vec<_>>();
+        assert_eq!(ranges,(0..4096).collect::<Vec<_>>());
+        assert!(heat_range(4,4,70).is_empty());
+        assert_eq!(HEAT_ROWS,7);
     }
     #[test]
     fn file_map_tracks_exact_slots_and_never_promotes_drafts_or_cloud_to_acceptance(){
