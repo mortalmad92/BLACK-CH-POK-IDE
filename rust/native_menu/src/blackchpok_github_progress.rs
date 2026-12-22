@@ -157,6 +157,48 @@ fn blackchpok_dir(path:&Path)->Result<(),Status>{
     #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err(Status::Failed);}}
     Ok(())
 }
+// Durable owner intent for this exact destination, not provider admission.
+// Missing, damaged or non-regular records never authorize source transfer.
+const BLACKCHPOK_REVIEW_PREFERENCE:&str="blackchpok_private_review.consent";
+const BLACKCHPOK_REVIEW_ON:&[u8]=b"BC-PRIVATE-REVIEW-1\nmortalmad92/BLACKCHPOK-REVIEW\nallow\n";
+const BLACKCHPOK_REVIEW_OFF:&[u8]=b"BC-PRIVATE-REVIEW-1\nmortalmad92/BLACKCHPOK-REVIEW\ndeny\n";
+pub fn blackchpok_review_preference(profile:&Path)->Result<bool,Status>{
+    blackchpok_dir(profile)?;
+    let path=profile.join(BLACKCHPOK_REVIEW_PREFERENCE);
+    match fs::symlink_metadata(&path){
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(false),
+        Err(_)=>return Err(Status::Failed),
+        Ok(_)=>(),
+    }
+    let raw=blackchpok_plain_read(&path,256)?;
+    match raw.as_slice(){
+        BLACKCHPOK_REVIEW_ON=>Ok(true),
+        BLACKCHPOK_REVIEW_OFF=>Ok(false),
+        _=>Err(Status::Failed),
+    }
+}
+pub fn blackchpok_set_review_preference(profile:&Path,enabled:bool)->Result<(),Status>{
+    blackchpok_dir(profile)?;
+    let path=profile.join(BLACKCHPOK_REVIEW_PREFERENCE);
+    match fs::symlink_metadata(&path){
+        Ok(_)=>{blackchpok_plain_read(&path,256)?;},
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
+        Err(_)=>return Err(Status::Failed),
+    }
+    let mut stage=tempfile::NamedTempFile::new_in(profile).map_err(|_|Status::Failed)?;
+    stage.write_all(if enabled{BLACKCHPOK_REVIEW_ON}else{BLACKCHPOK_REVIEW_OFF}).map_err(|_|Status::Failed)?;
+    stage.as_file().sync_all().map_err(|_|Status::Failed)?;
+    let file=stage.persist(&path).map_err(|_|Status::Failed)?;
+    file.sync_all().map_err(|_|Status::Failed)?;
+    #[cfg(unix)]
+    fs::File::open(profile).and_then(|f|f.sync_all()).map_err(|_|Status::Failed)?;
+    if blackchpok_review_preference(profile)?!=enabled{return Err(Status::Failed);}
+    Ok(())
+}
+fn blackchpok_review_authorized(profile:&Path,cancel:&AtomicBool)->Result<(),Status>{
+    if cancel.load(Ordering::Acquire)||!blackchpok_review_preference(profile)?{return Err(Status::Disabled);}
+    Ok(())
+}
 fn blackchpok_tree_payload(dir:&Path,source:&BlackchpokReviewSource,base_tree:&str)->Result<Option<String>,Status>{
     use std::fmt::Write as _;
     if !blackchpok_oid(base_tree,40)||!matches!(source.revision.len(),40|64)||!blackchpok_oid(&source.revision,source.revision.len())
@@ -283,7 +325,7 @@ fn blackchpok_private_destination(gh:&Path,profile:&Path,cancel:&AtomicBool)->Re
 }
 fn blackchpok_send_review(source:BlackchpokReviewSource,cancel:&AtomicBool)->Status{
     let run=||->Result<Status,Status>{
-        if cancel.load(Ordering::Acquire){return Err(Status::Disabled);}
+        blackchpok_review_authorized(&source.profile,cancel)?;
         let gh=gh_path().ok_or(Status::Unavailable)?;
         blackchpok_dir(&source.profile)?;
         blackchpok_private_destination(&gh,&source.profile,cancel)?;
@@ -301,7 +343,12 @@ fn blackchpok_send_review(source:BlackchpokReviewSource,cancel:&AtomicBool)->Sta
         struct CopyGuard(PathBuf);
         impl Drop for CopyGuard{fn drop(&mut self){if blackchpok_dir(&self.0).is_ok(){let _=fs::remove_dir_all(&self.0);}}}
         let _copy=CopyGuard(dir.clone());
-        let call=|method:&str,suffix:&str,jq:&str,body:Option<&str>|blackchpok_private_api(&gh,&source.profile,method,&format!("{BLACKCHPOK_PRIVATE_ROUTE}{suffix}"),jq,body,cancel);
+        let call=|method:&str,suffix:&str,jq:&str,body:Option<&str>|{
+            // Re-read owner intent before each write, including ref advance.
+            // An interrupted/revoked transaction cannot publish a new ref.
+            if method!="GET"{blackchpok_review_authorized(&source.profile,cancel)?;}
+            blackchpok_private_api(&gh,&source.profile,method,&format!("{BLACKCHPOK_PRIVATE_ROUTE}{suffix}"),jq,body,cancel)
+        };
         let head=call("GET","/git/ref/heads/main",".object.sha",None)?;
         if !blackchpok_oid(&head,40){return Err(Status::Failed);}
         let tree=call("GET",&format!("/git/commits/{head}"),".tree.sha",None)?;
@@ -362,6 +409,34 @@ mod tests{
         assert_eq!(blackchpok_tree_payload(dir,&source,&tree),Err(Status::Failed));
         assert_eq!(blackchpok_json_string("a\n\"\\\t"),"\"a\\n\\\"\\\\\\t\"");
         assert_eq!(blackchpok_send_review(source,&AtomicBool::new(true)),Status::Disabled);
+    }
+    #[test]
+    fn blackchpok_review_owner_intent_survives_restart_and_revokes(){
+        let tmp=tempfile::tempdir().unwrap();let profile=tmp.path();
+        let other=tempfile::tempdir().unwrap();
+        let cancel=AtomicBool::new(false);
+        assert_eq!(blackchpok_review_preference(profile),Ok(false));
+        assert_eq!(blackchpok_review_authorized(profile,&cancel),Err(Status::Disabled));
+        blackchpok_set_review_preference(profile,true).unwrap();
+        assert_eq!(blackchpok_review_preference(profile),Ok(true));
+        assert_eq!(blackchpok_review_authorized(profile,&cancel),Ok(()));
+        assert_eq!(blackchpok_review_preference(other.path()),Ok(false));
+        cancel.store(true,Ordering::Release);
+        assert_eq!(blackchpok_review_authorized(profile,&cancel),Err(Status::Disabled));
+        cancel.store(false,Ordering::Release);
+        blackchpok_set_review_preference(profile,false).unwrap();
+        assert_eq!(blackchpok_review_authorized(profile,&cancel),Err(Status::Disabled));
+        fs::write(profile.join(BLACKCHPOK_REVIEW_PREFERENCE),b"allow").unwrap();
+        assert_eq!(blackchpok_review_preference(profile),Err(Status::Failed));
+        blackchpok_set_review_preference(profile,true).unwrap();
+        assert_eq!(blackchpok_review_preference(profile),Ok(true));
+        #[cfg(unix)]{
+            let path=profile.join(BLACKCHPOK_REVIEW_PREFERENCE);
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(other.path().join("target"),&path).unwrap();
+            assert_eq!(blackchpok_review_preference(profile),Err(Status::Failed));
+            assert_eq!(blackchpok_set_review_preference(profile,true),Err(Status::Failed));
+        }
     }
     #[test]
     fn aggregate_snapshot_never_invents_acceptance_or_rate(){

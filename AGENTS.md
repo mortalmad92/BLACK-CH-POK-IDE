@@ -30,7 +30,7 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - Default autonomous AI: local priority, documented anonymous free routes, real health/admission, quota fences, isolated retries, no random IP scans.
 - Separate owner-configured verified Free Tier (Gemini) and optional paid adapters; paid off/default zero budget, explicit budget/consent, no automatic paid fallback.
 - No secret harvesting, quota circumvention, guessed free access, fake progress or execution of untrusted model output.
-- Public aggregate Supervisor GitHub statistics default on by owner decision; private source transfer requires its own consent and verified private destination.
+- Public aggregate Supervisor GitHub statistics default on by owner decision; private source transfer requires one-time profile-bound owner consent and verified private destination; retain consent across restarts and allow revocation, then run automatically without per-file prompts.
 - Keep BCCL-1.0, provenance, third-party terms and naming clearance; no automatic release, production activation, real payments or key/ledger changes.
 
 ## Small verified slices

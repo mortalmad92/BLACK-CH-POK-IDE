@@ -1695,7 +1695,7 @@ impl DrawTiming{
         if us>33_333{self.slow=self.slow.saturating_add(1);}
     }
 }
-pub struct Panel{draw_timing:DrawTiming,pub open:bool,setup:Option<Setup>,preflight:Option<Preflight>,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String,gemini_input:String,gemini_status:String,github_progress:super::github_progress::Publisher,blackchpok_private_review:super::github_progress::Publisher,blackchpok_review_root:PathBuf}
+pub struct Panel{draw_timing:DrawTiming,pub open:bool,setup:Option<Setup>,preflight:Option<Preflight>,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String,gemini_input:String,gemini_status:String,github_progress:super::github_progress::Publisher,blackchpok_private_review:super::github_progress::Publisher,blackchpok_review_root:PathBuf,blackchpok_review_key:Option<(PathBuf,String)>,blackchpok_review_setting_error:bool}
 impl Panel{
     pub(crate) fn record_workspace_draw(&mut self,elapsed:Duration){self.draw_timing.record(elapsed);}
     fn diagnostics_report(&self)->String{
@@ -1739,7 +1739,7 @@ impl Panel{
             let _=writeln!(report,"discovery_hint provider={} endpoint_id={} policy={policy}",diagnostic_provider(endpoint),diagnostic_id(endpoint));
         }
         let _=writeln!(report,"github_public_progress_enabled={} status={:?}",self.github_progress.enabled(),self.github_progress.status());
-        let _=writeln!(report,"github_private_review_enabled={} status={:?}",self.blackchpok_private_review.enabled(),self.blackchpok_private_review.status());
+        let _=writeln!(report,"github_private_review_enabled={} status={:?} preference_error={}",self.blackchpok_private_review.enabled(),self.blackchpok_private_review.status(),self.blackchpok_review_setting_error);
         let _=writeln!(report,"ui_workspace_draw samples={} last_us={:?} max_us={} over_33ms={} scope=CPU-side_workspace_update_not_GPU_present",self.draw_timing.samples,self.draw_timing.last_us,self.draw_timing.max_us,self.draw_timing.slow);
         let _=writeln!(report,"ui_presentation renderer=Glow acceleration_request={} steady_repaint_trial={} vsync_requested=true",super::ui_presentation_mode(),std::env::var("BLACKCHPOK_UI_STEADY_FRAMES").as_deref()==Ok("1"));
         report.push_str("Privacy: raw logs, prompts, source code, arbitrary identifiers, full paths and credentials excluded. Unknown values are None; hashes correlate rows only.\n");
@@ -1751,7 +1751,7 @@ impl Panel{
             config.online_knowledge=env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")!="0";
             config.cloud_with_continuous=env("BLACKCHPOK_MIGRATION_CLOUD_24_7")!="0";
         }
-        Self{draw_timing:Default::default(),setup:None,preflight:None,open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config,local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new(),gemini_input:String::new(),gemini_status:String::new(),github_progress:super::github_progress::Publisher::blackchpok_public_default(),blackchpok_private_review:Default::default(),blackchpok_review_root:root.to_owned()}}
+        Self{draw_timing:Default::default(),setup:None,preflight:None,open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config,local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new(),gemini_input:String::new(),gemini_status:String::new(),github_progress:super::github_progress::Publisher::blackchpok_public_default(),blackchpok_private_review:Default::default(),blackchpok_review_root:root.to_owned(),blackchpok_review_key:None,blackchpok_review_setting_error:false}}
     fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
     fn can_start(&self,mode:Mode)->bool{
         let trial_running=self.local.as_ref().is_some_and(|j|j.mode==Mode::LiveTest&&j.running());
@@ -1779,7 +1779,32 @@ impl Panel{
         }
         p
     }
+    fn blackchpok_review_profile_text(&self)->String{
+        if self.config.profile.is_empty(){
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+                .map(|p|p.join("BlackChpokMigration").to_string_lossy().into_owned()).unwrap_or_default()
+        }else{self.config.profile.clone()}
+    }
+    fn blackchpok_refresh_review_preference(&mut self,root:&Path){
+        let key=(root.to_owned(),self.blackchpok_review_profile_text());
+        if self.blackchpok_review_key.as_ref()==Some(&key){return;}
+        self.blackchpok_private_review.set_enabled(false);
+        self.blackchpok_review_setting_error=false;
+        if let Ok(private)=profile(root,&key.1){
+            match super::github_progress::blackchpok_review_preference(&private){
+                Ok(enabled)=>self.blackchpok_private_review.set_enabled(enabled),
+                Err(_)=>self.blackchpok_review_setting_error=true,
+            }
+            self.blackchpok_review_key=Some(key);
+        }else{
+            // A bootstrap may create the profile later; start() invalidates
+            // the cached key. Never borrow another profile's permission.
+            self.blackchpok_review_key=Some(key);
+        }
+    }
     pub fn poll(&mut self,ctx:&egui::Context){
+        let root=self.blackchpok_review_root.clone();
+        self.blackchpok_refresh_review_preference(&root);
         self.github_progress.poll(ctx);
         self.blackchpok_private_review.poll(ctx);
         if self.blackchpok_private_review.ready()&&self.config.approved&&self.local.as_ref().is_some_and(|j|j.running()&&matches!(j.mode,Mode::Continuous|Mode::EmbeddedContinuous)){
@@ -1954,7 +1979,7 @@ impl Panel{
         }
         match self.config.plan(root,mode).and_then(|p|launch(p,ctx)){
             Ok(j)=>{
-                if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous){self.config.approved=true;self.cloud_pending=false;self.directory_auto=self.config.cloud_with_continuous;self.blackchpok_review_root=root.to_owned();}
+                if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous){self.config.approved=true;self.cloud_pending=false;self.directory_auto=self.config.cloud_with_continuous;self.blackchpok_review_root=root.to_owned();self.blackchpok_review_key=None;}
                 if mode.discovery(){self.discovery=Some(j);}else{self.local=Some(j);}
                 self.message.clear();
                 if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous)&&self.config.online_knowledge&&executable(&self.config.curl).is_err(){
@@ -2129,10 +2154,20 @@ impl Panel{
         ui.hyperlink_to(tr("Open public progress issue","Відкрити звіт GitHub"),super::github_progress::URL);
         ui.separator();
         ui.strong(tr("Private Rust review","Приватна перевірка Rust"));
-        ui.small(tr("Send verified stored original candidates and their best evidenced repair, including failed compiler checks, to the dedicated private repository every five minutes. This shares generated source and source names with its authorized readers. Keep the repository private; no public fallback. Session consent only; no automatic integration.",
-            "Надсилати збережені оригінальні чернетки та найкраще підтверджене виправлення, включно з невдалими перевірками, до окремого приватного репозиторію кожні п’ять хвилин. Згенерований код та назви джерел будуть доступні його уповноваженим читачам. Не змінюйте видимість на публічну. Дозвіл на сеанс; без автоматичної інтеграції."));
+        ui.small(tr("Send verified stored original candidates and their best evidenced repair, including failed compiler checks, to the dedicated private repository every five minutes. This shares generated source and source names with its authorized readers. Keep the repository private; no public fallback. One-time permission is saved in this private profile and restored automatically on Start. Turn it off to revoke. No automatic integration.",
+            "Надсилати збережені оригінальні чернетки та найкраще підтверджене виправлення, включно з невдалими перевірками, до окремого приватного репозиторію кожні п’ять хвилин. Згенерований код та назви джерел будуть доступні його уповноваженим читачам. Не змінюйте видимість на публічну. Одноразовий дозвіл зберігається у приватному профілі та автоматично відновлюється після Старт. Вимкнення відкликає дозвіл. Без автоматичної інтеграції."));
+        self.blackchpok_refresh_review_preference(root);
+        let review_profile=profile(root,&self.blackchpok_review_profile_text()).ok();
         let mut review=self.blackchpok_private_review.enabled();
-        if ui.checkbox(&mut review,tr("Send Rust files for private review","Надсилати Rust-файли на приватну перевірку")).changed(){self.blackchpok_private_review.set_enabled(review);}
+        if ui.add_enabled(review_profile.is_some(),egui::Checkbox::new(&mut review,tr("Automatically send Rust files for private review","Автоматично надсилати Rust-файли на приватну перевірку"))).changed(){
+            if !review{self.blackchpok_private_review.set_enabled(false);}
+            let saved=review_profile.as_ref().is_some_and(|private|super::github_progress::blackchpok_set_review_preference(private,review).is_ok());
+            self.blackchpok_review_setting_error=!saved;
+            if saved{self.blackchpok_private_review.set_enabled(review);}
+        }
+        if self.blackchpok_review_setting_error{
+            ui.label(tr("Permission not saved or invalid; verify before the next launch.","Дозвіл не збережено або пошкоджено; перевірте перед наступним запуском."));
+        }
         ui.label(match self.blackchpok_private_review.status(){
             Status::Disabled=>tr("Off","Вимкнено"),Status::Waiting=>tr("Waiting for approved run","Очікує дозволеного запуску"),
             Status::Sending=>tr("Preparing / sending snapshot","Підготовка / передавання пакета"),Status::Published=>tr("Snapshot present in private repository","Пакет у приватному репозиторії"),
