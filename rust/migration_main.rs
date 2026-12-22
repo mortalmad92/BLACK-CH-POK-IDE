@@ -1899,7 +1899,7 @@ fn refresh_knowledge(curl:&Path,stop:&impl Fn()->bool)->(usize,usize){
     use blackchpok_point_edit::blackchpok_agent_knowledge::blackchpok_refresh_online;
     let endpoint=Endpoint::parse("https://raw.githubusercontent.com/v1").expect("fixed reference endpoint");
     let mut fenced=false;
-    let result=refresh_online(|url|{
+    let result=blackchpok_refresh_online(|url|{
         if fenced||stop(){return None;}
         match request_url(curl,&endpoint,url,None,16384,"8","text/plain"){
             Ok(body)=>Some(body),
