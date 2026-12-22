@@ -8,7 +8,7 @@ At [d94d0fc](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d94d0fc73243
 
 | Capability family (descriptive) | Current canonical source / boundary | Reuse / limitation |
 |---|---|---|
-| Exact edits | rust/point_edit.rs, rust/point_edit_ffi.rs, rust/native_migration_point.rs | Shared exact byte edits, migration uses compiler-bound proposal, workspace permissions remain separate |
+| Exact edits | rust/blackchpok_exact_edit.rs (legacy path adapter: rust/point_edit.rs), rust/point_edit_ffi.rs, rust/native_migration_point.rs | Shared exact byte edits, migration uses compiler-bound proposal, workspace permissions remain separate |
 | Workspace authorization | rust/native_guardian.rs | Typed read/list/preview and reviewed edit, not general shell/build/deploy authority |
 | Durable state | rust/native_durable.rs, rust/native_queue.rs | Atomic publish, writer lease, ticket and effect evidence; no general distributed transaction |
 | Agent and context | rust/native_agent.rs, rust/autonomous_policy.rs, rust/context_policy.rs | Typed actions and bounded context; extend existing agent, not new self-edit agent |

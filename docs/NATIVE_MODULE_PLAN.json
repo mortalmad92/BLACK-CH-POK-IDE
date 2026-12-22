@@ -576,7 +576,7 @@
         "M13"
       ],
       "native_reference_paths": [
-        "rust/point_edit.rs",
+        "rust/blackchpok_exact_edit.rs",
         "rust/native_guardian.rs",
         "rust/native_migration_point.rs"
       ],

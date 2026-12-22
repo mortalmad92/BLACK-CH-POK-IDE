@@ -1,12 +1,11 @@
 //! Experimental, dependency-free Point Edit ABI. Never performs file edits.
 //! The caller owns both input buffers and output storage for the call.
-#[path = "point_edit.rs"]
-mod point_edit;
-pub use point_edit::*;
-/// Original product-facing API for the existing exact-edit implementation.
-/// Root exports and the legacy C/Python ABI remain unchanged.
+// Preserve the original module/type/test identity while loading the canonical file.
 #[path = "blackchpok_exact_edit.rs"]
-pub mod blackchpok_exact_edit;
+pub mod point_edit;
+pub use point_edit::*;
+/// Canonical product-facing access; the same module, not a second implementation.
+pub use point_edit as blackchpok_exact_edit;
 pub use blackchpok_exact_edit as exact_edit;
 #[path = "png_filter.rs"]
 mod png_filter;
@@ -255,7 +254,7 @@ fn dispatch_into(op: u32, base: &[u8], payload: &[u8], capacity: usize, mut copy
         4 => {
             let value = r.text()?;
             r.done()?;
-            point_edit::append_into(base, value, capacity, copy)
+            blackchpok_exact_edit::blackchpok_append_into(base, value, capacity, copy)
         }
         5 => {
             let count = r.number()?;
@@ -270,7 +269,7 @@ fn dispatch_into(op: u32, base: &[u8], payload: &[u8], capacity: usize, mut copy
                 changes.push(Change { start, end, replacement });
             }
             r.done()?;
-            point_edit::apply_into(base, &changes, capacity, copy)
+            blackchpok_exact_edit::blackchpok_apply_into(base, &changes, capacity, copy)
         }
         _ => {
             let data = dispatch(op, base, payload)?;

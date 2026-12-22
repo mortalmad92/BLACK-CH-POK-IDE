@@ -102,10 +102,17 @@ jobs:
       - name: Record candidate and toolchain
         run: |
           git rev-parse HEAD
-          git hash-object rust/point_edit.rs rust/point_edit_ffi.rs blackchpok_ide/point_edit.py tests/test_point_edit.py
+          git hash-object rust/blackchpok_exact_edit.rs rust/point_edit.rs rust/point_edit_ffi.rs blackchpok_ide/point_edit.py tests/test_point_edit.py
           rustc +1.85.1 --version
       - name: Compile and test isolated Rust candidate
         run: cargo +1.85.1 test --locked --offline --release -- --nocapture
+      - name: Verify direct legacy Rust source path against Python oracle
+        shell: python
+        run: |
+          import os, pathlib, subprocess
+          executable = pathlib.Path(os.environ["RUNNER_TEMP"]) / ("legacy-exact-edit.exe" if os.name == "nt" else "legacy-exact-edit")
+          subprocess.run(["rustc", "+1.85.1", "--edition=2021", "--test", "rust/point_edit.rs", "-o", str(executable)], check=True)
+          subprocess.run([str(executable), "--nocapture"], check=True)
       - name: Build local native candidate
         run: cargo +1.85.1 build --locked --offline --release
       - name: Test public Python API through Rust candidate
