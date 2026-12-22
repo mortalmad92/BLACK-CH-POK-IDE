@@ -882,12 +882,13 @@ fn migration_snapshot(store:&blackchpok_point_edit::native_migration_drafts::Sto
 fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts::Store,
     compiler:&mut impl blackchpok_point_edit::blackchpok_migration_pipeline::Compiler,stop:&impl Fn()->bool,
     repair:Option<(&dyn blackchpok_point_edit::blackchpok_migration_pipeline::Model,u64)>,
-    read:&impl Fn(&blackchpok_point_edit::native_migration::Source)->Result<String,std::io::Error>)->Result<[usize;4],String>{
+    read:&impl Fn(&blackchpok_point_edit::native_migration::Source)->Result<String,std::io::Error>,focus:Option<usize>)->Result<[usize;4],String>{
     use blackchpok_point_edit::native_migration_drafts::Screen;
     use blackchpok_point_edit::native_migration_contract as contract;
     let mut counts=[0usize;4];
     for (i,s) in store.sources().iter().enumerate(){
         if stop(){break;}
+        if focus.is_some_and(|slot|slot!=i){continue;}
         if let Some((model,_))=repair{
             match store.review_static(i,compiler,model,stop,||read(s)){
                 Ok(())=>(),
@@ -912,7 +913,7 @@ fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts
             Err(e)=>return Err(e.to_string()),
         }
     }
-    println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);
+    if focus.is_none(){println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);}
     Ok(counts)
 }
 // SM-18: bounded diagnostic uses the existing native pipeline and exact
@@ -1351,72 +1352,88 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             println!("PIPELINE\t{:?}\t{}/{}\t{}",e.phase,e.index,e.total,e.path);
         };
         let result=if repeated{
-            let mut isolated=image.as_ref().map(|id|Recovering{compiler:None,profile:&profile,image:id.clone(),cancel:&cancel,reserve,load:&load});
-            let mut next=match image.as_ref(){
-                Some(id)=>store.resume_round(id,attempt).map_err(|e|format!("Repair checkpoint requires review: {e}"))?,
-                None=>attempt,
-            };
-            println!("MIGRATION_ROUND_RESUME\tattempt={next}");
+            let image_id=image.as_ref().ok_or("Compiler approval missing; no new drafts started; existing evidence retained")?;
+            let mut compiler=Recovering{compiler:None,profile:&profile,image:image_id.clone(),cancel:&cancel,reserve,load:&load};
+            let mut next=store.resume_round(image_id,attempt).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
+            let order=schedule.indices_for(store.sources()).ok_or("Schedule inventory mismatch")?;
+            let initial=pipeline::blackchpok_initial_focus(&store,&schedule,image_id).map_err(|e|format!("Focus inspection: {e:?}"))?;
+            let mut focus=store.blackchpok_focus_for_attempt(image_id,next,(initial,1)).map_err(|e|format!("File focus checkpoint requires review: {e}"))?;
             let mut idle=30u64;
-            let mut previous_ready=0usize;
-            println!("MIGRATION_LOCAL_PRIMARY\tgeneration=direct\tcloud_required=0\twindow=4");
+            let mut report=pipeline::blackchpok_inventory_report(&store,image_id).map_err(|e|format!("Inventory evidence: {e:?}"))?;
+            let mut previous_ready=report.metadata_ready;
+            let mut lap_progress=false;
+            let mut contract_by_slot=std::collections::BTreeMap::<usize,[usize;4]>::new();
+            println!("MIGRATION_ROUND_RESUME\tattempt={next}");
+            println!("MIGRATION_LOCAL_PRIMARY\tgeneration=direct\tcloud_required=0\twindow=1\tfocus=file");
             'rounds:loop{
-                let window=isolated.is_some().then_some((4,next));
-                let staged=match pipeline::stage_originals_window(&store,&schedule,&local,isolated.as_mut(),
-                    blackchpok_point_edit::native_migration_point::GenerationStrategy::for_attempt(next),window,&read,&stop,&emit){
-                    Ok(s)=>s,
-                    Err(e) if pipeline::cancelled(&e)&&operator_stop()=>return Ok(stopped_report()),
-                    Err(e)=>return Err(format!("Generation stage stopped: {e:?}; evidence retained")),
-                };
-                println!("MIGRATION_STAGE\tgenerated={}\tqueued={}\theld={}\tcompiler_error={:?}",staged.generated,staged.queued,staged.held,staged.compiler_error);
-                if let Some(e)=staged.compiler_error{
-                    if e==CompilerError::Cancelled&&operator_stop(){return Ok(stopped_report());}
-                    return Err(format!("Compiler requires review: {e:?}; completed drafts retained"));
-                }
-                if staged.stopped||stop(){
-                    if operator_stop(){return Ok(stopped_report());}
-                    return Err("Stop evidence requires review; durable originals retained".into());
-                }
-                let compiler=isolated.as_mut().ok_or("Compiler approval missing; durable originals retained")?;
-                let mut report=match pipeline::run_ready_round_ordered(&store,&schedule,&local,compiler,next,&read,&stop,&emit){
+                if stop(){report.stopped=true;break Ok(report);}
+                let (slot,turn)=focus;
+                let path=&store.sources().get(slot).ok_or("File focus outside inventory")?.path;
+                println!("MIGRATION_FILE_FOCUS\t{}\t{turn}/5\tattempt={next}\taccepted=0",path);
+                let retry=std::cell::Cell::new(false);
+                let park=std::cell::Cell::new(false);
+                let focused=match pipeline::blackchpok_run_focused(&store,&schedule,slot,&local,&mut compiler,next,&read,&stop,|e|{
+                    use pipeline::Phase;
+                    if matches!(e.phase,Phase::ModelInvalidResponse|Phase::ModelContextFull|Phase::ModelTruncated|Phase::DuplicateRepair){retry.set(true);}
+                    if matches!(e.phase,Phase::DependencyReview|Phase::EvidenceHeld|Phase::CompilerIncomplete){park.set(true);}
+                    emit(e);
+                }){
                     Ok(r)=>r,
                     Err(e) if pipeline::cancelled(&e)&&operator_stop()=>return Ok(stopped_report()),
-                    Err(e)=>return Err(format!("Pipeline stopped: {e:?}; evidence retained")),
+                    Err(e)=>return Err(format!("Focused pipeline stopped: {e:?}; evidence retained")),
                 };
-                println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\tpending={}\taccepted=0",report.metadata_ready,report.held,report.failed,report.pending);
-                if !report.stopped&&!stop(){
-                    let contract=screen_local_candidates(&store,compiler,&stop,Some((&local,next)),&read)?;
-                    *snapshot_contract.lock().unwrap_or_else(|e|e.into_inner())=Some(contract);
+                if focused.stopped||stop(){report.stopped=true;break Ok(report);}
+                if focused.metadata_ready>0{
+                    let contract=screen_local_candidates(&store,&mut compiler,&stop,Some((&local,next)),&read,Some(slot))?;
+                    contract_by_slot.insert(slot,contract);
+                    let mut counts=[0usize;4];
+                    for value in contract_by_slot.values(){for (i,n) in value.iter().enumerate(){counts[i]+=n;}}
+                    *snapshot_contract.lock().unwrap_or_else(|e|e.into_inner())=Some(counts);
+                    println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);
+                    if contract[1]>0{retry.set(true);}
+                    else{retry.set(false);}
+                }
+                // Remote lanes generate independently. Any local inference to
+                // review their results stays on the same focused source.
+                if !stop(){
                     if let Some(work)=&cloud_work{
-                        match work.compile_saved_round(compiler,&local,next,&stop,|path,state|println!("PUBLIC_WHOLE\t{path}\t{state:?}\taccepted=0")){
-                            Ok(s)=>println!("PUBLIC_WHOLE_SUMMARY\tcompiled={}\tfailed={}\theld={}\trepaired={}\taccepted=0",s.compiled,s.failed,s.held,s.repaired),
+                        match work.blackchpok_compile_saved_file_round(&mut compiler,&local,next,path,&stop,|path,state|println!("PUBLIC_WHOLE\t{path}\t{state:?}\taccepted=0")){
+                            Ok(s)=>println!("PUBLIC_WHOLE_FOCUS\tcompiled={}\tfailed={}\theld={}\trepaired={}\taccepted=0",s.compiled,s.failed,s.held,s.repaired),
                             Err(e)=>eprintln!("Cloud whole-module check deferred; local evidence retained: {e}"),
                         }
-                        match work.assemble_and_repair_round(compiler,Some((&local,next)),&stop,|path,state|println!("PUBLIC_ASSEMBLY\t{path}\t{state:?}\taccepted=0")){
-                            Ok(s)=>{
-                                println!("PUBLIC_ASSEMBLY_SUMMARY\tcompiled={}\tfailed={}\theld={}\tincomplete={}\treused={}\taccepted=0",
-                                    s.compiled,s.failed,s.held,s.incomplete,s.reused);
-                                println!("PUBLIC_ASSEMBLY_REPAIR\tcompiled={}\tfailed={}\theld={}\taccepted=0",s.repaired,s.repair_failed,s.repair_held);
-                            },
+                        match work.blackchpok_assemble_file_round(&mut compiler,Some((&local,next)),path,&stop,|path,state|println!("PUBLIC_ASSEMBLY\t{path}\t{state:?}\taccepted=0")){
+                            Ok(s)=>println!("PUBLIC_ASSEMBLY_FOCUS\tcompiled={}\tfailed={}\theld={}\tincomplete={}\treused={}\trepaired={}\taccepted=0",s.compiled,s.failed,s.held,s.incomplete,s.reused,s.repaired),
                             Err(e)=>eprintln!("Cloud assembly deferred; local evidence retained: {e}"),
                         }
                     }
                 }
-                if report.stopped||stop(){report.stopped=true;break Ok(report);}
-                if report.complete(){
-                    println!("MIGRATION_IDLE_WATCH\tlocal_metadata_complete=1\taccepted=0");
-                }
-                next=store.advance_round(pipeline::Compiler::image(compiler),next).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
-                // Failed/held work remains inspectable. Retry only through
-                // existing evidence gates, never erase or replay uncertainty.
-                let local_progress=staged.generated>0||report.metadata_ready>previous_ready;
+                if stop(){report.stopped=true;break Ok(report);}
+                report=pipeline::blackchpok_inventory_report(&store,image_id).map_err(|e|format!("Inventory evidence: {e:?}"))?;
+                report.drafted=focused.drafted;report.repaired=focused.repaired;
+                println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\tpending={}\taccepted=0",report.metadata_ready,report.held,report.failed,report.pending);
+                lap_progress|=focused.drafted>0||report.metadata_ready>previous_ready;
                 previous_ready=report.metadata_ready;
-                if let Some(seconds)=pipeline::next_round_wait(&mut idle,local_progress){
-                    println!("MIGRATION_RETRY_WAIT\tseconds={seconds}");
-                    let until=std::time::Instant::now()+Duration::from_secs(seconds);
-                    while std::time::Instant::now()<until{
-                        if stop(){report.stopped=true;break 'rounds Ok(report);}
-                        std::thread::sleep(Duration::from_millis(100));
+                let retry_same=!park.get()&&(retry.get()||focused.failed>0);
+                let proposed=pipeline::blackchpok_next_focus(order,focus,retry_same).map_err(|e|format!("Focus transition: {e:?}"))?;
+                let next_attempt=next.checked_add(1).ok_or("Repair attempt exhausted")?;
+                let following=store.blackchpok_focus_for_attempt(image_id,next_attempt,proposed).map_err(|e|format!("File focus checkpoint requires review: {e}"))?;
+                let same_turn=following.0==slot&&following.1>turn;
+                println!("MIGRATION_FILE_FOCUS_RESULT\t{path}\tmetadata_ready={}\tcontract_passed={}\t{}\taccepted=0",focused.metadata_ready,
+                    contract_by_slot.get(&slot).map_or(0,|c|c[0]),if same_turn{"retry_same"}else if focused.metadata_ready>0{"review_candidate"}else{"parked"});
+                next=store.advance_round(image_id,next).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
+                focus=following;
+                // Pacing applies to a full unsuccessful lap, not to each
+                // repair or switch. Completed originals are never regenerated.
+                if !same_turn&&focus.0==order[0]{
+                    if report.complete(){println!("MIGRATION_IDLE_WATCH\tlocal_metadata_complete=1\taccepted=0");}
+                    let progress=lap_progress;lap_progress=false;
+                    if let Some(seconds)=pipeline::next_round_wait(&mut idle,progress){
+                        println!("MIGRATION_RETRY_WAIT\tseconds={seconds}");
+                        let until=std::time::Instant::now()+Duration::from_secs(seconds);
+                        while std::time::Instant::now()<until{
+                            if stop(){report.stopped=true;break 'rounds Ok(report);}
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
                     }
                 }
             }
@@ -1424,7 +1441,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             let mut isolated=Isolated{compiler:compiler.take().ok_or("Compiler unavailable")?,cancel:&cancel};
             let report=pipeline::run_ordered(&store,&schedule,&local,&mut isolated,attempt,&read,&stop,emit);
             if report.as_ref().is_ok_and(|r|!r.stopped)&&!stop(){
-                let contract=screen_local_candidates(&store,&mut isolated,&stop,diagnostic.then_some((&local as &dyn pipeline::Model,attempt)),&read)?;
+                let contract=screen_local_candidates(&store,&mut isolated,&stop,diagnostic.then_some((&local as &dyn pipeline::Model,attempt)),&read,None)?;
                 *snapshot_contract.lock().unwrap_or_else(|e|e.into_inner())=Some(contract);
             }
             if diagnostic&&operator_stop()&&report.as_ref().is_err_and(pipeline::cancelled){return Ok(stopped_report());}

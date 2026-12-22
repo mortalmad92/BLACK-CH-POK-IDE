@@ -422,7 +422,17 @@ impl Work{
     /// per durable sweep. No fixed total attempt ceiling.
     pub fn assemble_and_repair_round(&self,compiler:&mut impl crate::native_migration_pipeline::Compiler,
         repair:Option<(&dyn crate::native_migration_pipeline::Model,u64)>,
-        stop:impl Fn()->bool,mut emit:impl FnMut(&str,crate::native_migration_compiler::State))->io::Result<AssemblySummary>{
+        stop:impl Fn()->bool,emit:impl FnMut(&str,crate::native_migration_compiler::State))->io::Result<AssemblySummary>{
+        self.blackchpok_assemble_scoped(compiler,repair,stop,emit,None)
+    }
+    pub fn blackchpok_assemble_file_round(&self,compiler:&mut impl crate::native_migration_pipeline::Compiler,
+        repair:Option<(&dyn crate::native_migration_pipeline::Model,u64)>,path:&str,
+        stop:impl Fn()->bool,emit:impl FnMut(&str,crate::native_migration_compiler::State))->io::Result<AssemblySummary>{
+        self.blackchpok_assemble_scoped(compiler,repair,stop,emit,Some(path))
+    }
+    fn blackchpok_assemble_scoped(&self,compiler:&mut impl crate::native_migration_pipeline::Compiler,
+        repair:Option<(&dyn crate::native_migration_pipeline::Model,u64)>,
+        stop:impl Fn()->bool,mut emit:impl FnMut(&str,crate::native_migration_compiler::State),focus:Option<&str>)->io::Result<AssemblySummary>{
         use crate::native_migration_compiler::{Receipt,State,Error};
         if repair.is_some_and(|(_,n)|n==0){return Err(invalid());}
         let _lease=crate::native_queue::WriterLease::acquire_named(&self.root,"native-point-assembly.writer")?;
@@ -432,6 +442,7 @@ impl Work{
         let mut out=AssemblySummary{held,..Default::default()};
         for (i,f) in self.fragments.iter().enumerate(){
             if stop(){break;}
+            if focus.is_some_and(|path|path!=f.path.as_str()){continue;}
             let Some(parts)=crate::native_migration_parts::function_parts(&f.text)else{continue;};
             let Some(groups)=parts.iter().map(|p|alternatives.get(&(i,p.start,p.end))).collect::<Option<Vec<_>>>()else{
                 out.incomplete+=1;continue;
@@ -629,7 +640,7 @@ impl Work{
         stop:impl Fn()->bool,emit:impl FnMut(&str,crate::native_migration_compiler::State),
         observe:impl FnMut(&str,&str,&str,&crate::native_migration_compiler::Receipt,&mut C)->io::Result<()>)
         ->io::Result<CompileSummary>{
-        self.compile_with_mode(compiler,repair,None,stop,emit,observe)
+        self.compile_with_mode(compiler,repair,None,stop,emit,observe,None)
     }
     /// Recurring whole-module alternatives use the same local repair
     /// mechanism as point assemblies. No cloud request from this lane.
@@ -637,12 +648,18 @@ impl Work{
         model:&dyn crate::native_migration_pipeline::Model,round:u64,stop:impl Fn()->bool,
         emit:impl FnMut(&str,crate::native_migration_compiler::State))->io::Result<CompileSummary>{
         if round==0{return Err(invalid());}
-        self.compile_with_mode(compiler,None,Some((model,round)),stop,emit,|_,_,_,_,_|Ok(()))
+        self.compile_with_mode(compiler,None,Some((model,round)),stop,emit,|_,_,_,_,_|Ok(()),None)
+    }
+    pub fn blackchpok_compile_saved_file_round<C:crate::native_migration_pipeline::Compiler>(&self,compiler:&mut C,
+        model:&dyn crate::native_migration_pipeline::Model,round:u64,path:&str,stop:impl Fn()->bool,
+        emit:impl FnMut(&str,crate::native_migration_compiler::State))->io::Result<CompileSummary>{
+        if round==0{return Err(invalid());}
+        self.compile_with_mode(compiler,None,Some((model,round)),stop,emit,|_,_,_,_,_|Ok(()),Some(path))
     }
     fn compile_with_mode<C:crate::native_migration_pipeline::Compiler>(&self,compiler:&mut C,
         repair:Option<&dyn crate::native_migration_pipeline::Model>,round:Option<(&dyn crate::native_migration_pipeline::Model,u64)>,
         stop:impl Fn()->bool,mut emit:impl FnMut(&str,crate::native_migration_compiler::State),
-        mut observe:impl FnMut(&str,&str,&str,&crate::native_migration_compiler::Receipt,&mut C)->io::Result<()>)
+        mut observe:impl FnMut(&str,&str,&str,&crate::native_migration_compiler::Receipt,&mut C)->io::Result<()>,focus:Option<&str>)
         ->io::Result<CompileSummary>{
         use crate::native_migration_compiler::{Receipt,State,Error};
         let _lease=crate::native_queue::WriterLease::acquire_named(&self.root,"native-public-compile.writer")?;
@@ -662,6 +679,7 @@ impl Work{
             let Some((f,source))=self.verified_whole(base,&entry.path())?else{
                 out.other_revision+=1;continue;
             };
+            if focus.is_some_and(|path|path!=f.path.as_str()){continue;}
             let source=source.as_str();
             let path=self.root.join(format!("{base}.compile-{image_id}.receipt"));
             let r=if plain_file(&path)?{

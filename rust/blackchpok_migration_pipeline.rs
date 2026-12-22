@@ -486,7 +486,7 @@ pub fn blackchpok_run(store:&Store,model:&impl Model,compiler:&mut impl Compiler
 pub fn blackchpok_run_ordered(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
     emit:impl FnMut(Event))->Result<Report,Error>{
-    run_mode(store,schedule,model,compiler,attempt,source,stop,emit,false,true)
+    run_mode(store,schedule,model,compiler,attempt,source,stop,emit,false,true,None)
 }
 /// Select an exact additive compiler proposal not already known to fail.
 /// The original candidate and complete suggestion group remain authoritative.
@@ -499,12 +499,13 @@ fn fresh_machine_trial(store:&Store,index:usize,image:&str,draft:&str,receipt:&R
 }
 fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
-    mut emit:impl FnMut(Event),recover:bool,generate:bool)->Result<Report,Error>{
+    mut emit:impl FnMut(Event),recover:bool,generate:bool,focus:Option<usize>)->Result<Report,Error>{
     if attempt==0{return Err(Error::InvalidConfig);}
     let order=schedule.indices_for(store.sources()).ok_or(Error::InvalidConfig)?;
     let image=compiler.image().to_owned();
+    if focus.is_some_and(|i|!order.contains(&i)){return Err(Error::InvalidConfig);}
     let mut report=Report{total:store.sources().len(),..Default::default()};
-    for &i in order{
+    for &i in order.iter().filter(|&&i|focus.is_none_or(|slot|slot==i)){
         let s=&store.sources()[i];
         if stop(){report.stopped=true;break;}
         report.visited+=1;
@@ -673,6 +674,69 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
     }
     Ok(report)
 }
+/// Work on exactly one pinned inventory slot using the same generation,
+/// recovery, compiler and repair implementation as the full sweep.
+pub fn blackchpok_run_focused(store:&Store,schedule:&SourceSchedule,index:usize,model:&impl Model,
+    compiler:&mut impl Compiler,attempt:u64,source:impl FnMut(&Source)->Result<String,io::Error>,
+    stop:impl Fn()->bool,emit:impl FnMut(Event))->Result<Report,Error>{
+    run_mode(store,schedule,model,compiler,attempt,source,stop,emit,true,true,Some(index))
+}
+/// Prefer finishing an already generated candidate, then a saved chunk
+/// plan, before starting another file. Keep dependency order within a class.
+pub fn blackchpok_initial_focus(store:&Store,schedule:&SourceSchedule,image:&str)->Result<usize,Error>{
+    let order=schedule.indices_for(store.sources()).ok_or(Error::InvalidConfig)?;
+    let mut draft=None;let mut chunk=None;let mut pending=None;
+    for &i in order{
+        let status=match store.status(i){Ok(v)=>v,Err(e) if e.kind()==io::ErrorKind::InvalidData=>continue,Err(e)=>return Err(e.into())};
+        match status{
+            Status::VerifiedDraft=>match store.compiled_candidate(i,image){
+                Ok(None)=>{draft.get_or_insert(i);},
+                Ok(Some(_))=>(),
+                Err(e) if e.kind()==io::ErrorKind::InvalidData=>(),
+                Err(e)=>return Err(e.into()),
+            },
+            Status::ReviewRequired=>match store.chunk_started(i){
+                Ok(true)=>{chunk.get_or_insert(i);},
+                Ok(false)=>(),
+                Err(e) if e.kind()==io::ErrorKind::InvalidData=>(),
+                Err(e)=>return Err(e.into()),
+            },
+            Status::Pending=>{pending.get_or_insert(i);},
+        }
+    }
+    draft.or(chunk).or(pending).or_else(||order.first().copied()).ok_or(Error::InvalidConfig)
+}
+/// Five strategy turns on one file, then park it for the next dependency
+/// ordered lap. This is a fairness bound, not a total retry ceiling.
+pub fn blackchpok_next_focus(order:&[usize],current:(usize,u8),retry:bool)->Result<(usize,u8),Error>{
+    let rank=order.iter().position(|&i|i==current.0).ok_or(Error::InvalidConfig)?;
+    if !(1..=5).contains(&current.1){return Err(Error::InvalidConfig);}
+    if retry&&current.1<5{Ok((current.0,current.1+1))}
+    else{Ok((order[(rank+1)%order.len()],1))}
+}
+/// Inventory-wide numbers come from stored evidence, not from multiplying
+/// the one-file report. Merely inspecting a pending slot is not processing it.
+pub fn blackchpok_inventory_report(store:&Store,image:&str)->Result<Report,Error>{
+    let mut report=Report{total:store.sources().len(),..Default::default()};
+    for i in 0..report.total{
+        let state=(||->io::Result<(Status,bool,bool)>{
+            let status=store.status(i)?;
+            let compiled=status==Status::VerifiedDraft&&store.compiled_candidate(i,image)?.is_some();
+            let failed=status==Status::VerifiedDraft&&!compiled&&store.compile_receipt(i,image)?.is_some_and(|r|r.state==State::Failed);
+            if status==Status::ReviewRequired&&store.retryable_intent(i)?{return Ok((Status::Pending,false,false));}
+            Ok((status,compiled,failed))
+        })();
+        match state{
+            Ok((Status::Pending,_,_))=>report.pending+=1,
+            Ok((_,true,_))=>{report.visited+=1;report.metadata_ready+=1;},
+            Ok((_,false,true))=>{report.visited+=1;report.failed+=1;},
+            Ok(_)=>{report.visited+=1;report.held+=1;},
+            Err(e) if e.kind()==io::ErrorKind::InvalidData=>{report.visited+=1;report.held+=1;},
+            Err(e)=>return Err(e.into()),
+        }
+    }
+    Ok(report)
+}
 /// Repeat real failed repairs with new attempt identities. Stop when all
 /// metadata receipts are ready, only blocked/duplicate cases remain,
 /// cancellation occurs, or a trusted adapter fails. No fixed retry count.
@@ -686,7 +750,7 @@ pub fn blackchpok_run_repeated(store:&Store,model:&impl Model,compiler:&mut impl
 pub fn blackchpok_run_ready_round_ordered(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
     emit:impl FnMut(Event))->Result<Report,Error>{
-    run_mode(store,schedule,model,compiler,attempt,source,stop,emit,true,false)
+    run_mode(store,schedule,model,compiler,attempt,source,stop,emit,true,false,None)
 }
 /// Do not regenerate held originals immediately after the producer sweep.
 /// Repairs use the same verified store and exact compiler receipts.
@@ -704,7 +768,7 @@ fn repeated_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compile
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
     mut emit:impl FnMut(Event),mut round:impl FnMut(u64,&Report),generate:bool)->Result<Report,Error>{
     loop{
-        let report=run_mode(store,schedule,model,compiler,attempt,&mut source,&stop,&mut emit,true,generate)?;
+        let report=run_mode(store,schedule,model,compiler,attempt,&mut source,&stop,&mut emit,true,generate,None)?;
         round(attempt,&report);
         if report.complete()||report.stopped||report.failed==0||stop(){return Ok(report);}
         attempt=attempt.checked_add(1).ok_or(Error::InvalidConfig)?;
@@ -764,6 +828,44 @@ mod tests{
         assert_eq!(next_round_wait(&mut idle,true),None);
         assert_eq!(next_round_wait(&mut idle,false),Some(30));
         assert_eq!(fs::read(&marker).unwrap(),b"Operator requested stop.\n");
+    }
+    #[test]
+    fn blackchpok_focused_file_retries_and_resumes_before_next_generation(){
+        let p=Temp::new();let src=(0..2).map(|i|Source{path:format!("{i}.py"),blob:format!("{i:040x}")}).collect::<Vec<_>>();
+        let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let order=schedule.indices_for(&src).unwrap();
+        let mut compiler=checker();let image=compiler.image.clone();
+        let first=store.resume_round(&image,1).unwrap();
+        let focus=store.blackchpok_focus_for_attempt(&image,first,(0,1)).unwrap();
+        let model=Fixture{calls:Cell::new(0),fail:true};
+        let mut events=Vec::new();
+        let one=blackchpok_run_focused(&store,&schedule,focus.0,&model,&mut compiler,first,read,||false,|e|events.push(e)).unwrap();
+        assert_eq!((one.visited,one.failed,model.calls.get()),(1,1,2));
+        assert!(events.iter().all(|e|e.index==1));
+        assert_eq!(store.status(1).unwrap(),Status::Pending);
+        let next_focus=blackchpok_next_focus(order,focus,true).unwrap();
+        assert_eq!(next_focus,(0,2));
+        store.blackchpok_focus_for_attempt(&image,2,next_focus).unwrap();
+        // A crash before cursor advance must resume the same file and attempt.
+        assert_eq!(store.resume_round(&image,99).unwrap(),1);
+        assert_eq!(store.blackchpok_focus_for_attempt(&image,1,(1,1)).unwrap(),focus);
+        assert_eq!(store.advance_round(&image,1).unwrap(),2);
+        drop(store);
+        let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        assert_eq!(store.blackchpok_focus_for_attempt(&image,2,(1,1)).unwrap(),(0,2));
+        assert_eq!(blackchpok_initial_focus(&store,&schedule,&image).unwrap(),0);
+        let model=Fixture{calls:Cell::new(0),fail:false};
+        let two=blackchpok_run_focused(&store,&schedule,0,&model,&mut compiler,2,read,||false,|_|{}).unwrap();
+        assert_eq!(two.metadata_ready,1);assert_eq!(model.calls.get(),1);
+        let inventory=blackchpok_inventory_report(&store,&image).unwrap();
+        assert_eq!((inventory.metadata_ready,inventory.pending,inventory.visited),(1,1,1));
+        assert_eq!(store.status(1).unwrap(),Status::Pending);
+        assert_eq!(blackchpok_next_focus(order,(0,2),false).unwrap(),(1,1));
+        assert_eq!(blackchpok_next_focus(order,(0,5),true).unwrap(),(1,1));
+        assert_eq!(blackchpok_next_focus(order,(1,5),true).unwrap(),(0,1));
+        let stopped=blackchpok_run_focused(&store,&schedule,1,&model,&mut compiler,3,read,||true,|_|{}).unwrap();
+        assert!(stopped.stopped);assert_eq!(store.status(1).unwrap(),Status::Pending);
     }
     #[test]
     fn offline_local_windows_rotate_and_repair_before_full_inventory(){

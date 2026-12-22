@@ -371,6 +371,33 @@ impl Store{
         let next=completed.checked_add(1).ok_or_else(invalid)?;
         self.write_round(image,next)?;Ok(next)
     }
+    /// Durable file focus bound to the existing revision, image and attempt.
+    /// A next-attempt intent is published BEFORE the round cursor advances.
+    /// If interrupted between the two writes, the old cursor remains valid.
+    pub fn blackchpok_focus_for_attempt(&self,image:&str,attempt:u64,proposed:(usize,u8))->io::Result<(usize,u8)>{
+        let id=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
+        let path=self.root.join(format!("blackchpok_focus-{id}-{attempt}.checkpoint"));
+        let record=|(slot,turn):(usize,u8)|->io::Result<String>{
+            if !(1..=5).contains(&turn){return Err(invalid());}
+            let body=format!("{}BC-MIGRATION-FOCUS-1\n{slot}\t{turn}\n{}",self.round_record(image,attempt)?,self.identity(slot)?);
+            Ok(format!("{body}{}\n",crate::native_migration_compiler::sha256(body.as_bytes())))
+        };
+        if let Some(raw)=read(&path,65536)?{
+            let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+            let (slot,turn)=text.lines().nth(6).and_then(|s|s.split_once('\t')).ok_or_else(invalid)?;
+            let focus=(slot.parse::<usize>().map_err(|_|invalid())?,turn.parse::<u8>().map_err(|_|invalid())?);
+            if record(focus)?.as_bytes()!=raw.as_slice(){return Err(invalid());}
+            return Ok(focus);
+        }
+        let body=record(proposed)?;
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|invalid())?.as_nanos();
+        let temp=self.root.join(format!(".blackchpok_focus-{}-{stamp}.tmp",std::process::id()));
+        write_new(&temp,body.as_bytes())?;
+        crate::native_durable::publish_replace(&temp,&path)?;
+        sync_directory(&self.root)?;
+        if read(&path,65536)?.as_deref()!=Some(body.as_bytes()){return Err(invalid());}
+        Ok(proposed)
+    }
     pub fn root(&self)->&Path{&self.root}
     pub fn sources(&self)->&[Source]{&self.sources}
     fn paths(&self,index:usize)->io::Result<(PathBuf,PathBuf,PathBuf)>{
