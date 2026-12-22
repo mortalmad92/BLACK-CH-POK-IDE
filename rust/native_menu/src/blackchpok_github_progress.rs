@@ -199,9 +199,11 @@ fn blackchpok_review_authorized(profile:&Path,cancel:&AtomicBool)->Result<(),Sta
     if cancel.load(Ordering::Acquire)||!blackchpok_review_preference(profile)?{return Err(Status::Disabled);}
     Ok(())
 }
-fn blackchpok_tree_payload(dir:&Path,source:&BlackchpokReviewSource,base_tree:&str)->Result<Option<String>,Status>{
-    use std::fmt::Write as _;
-    if !blackchpok_oid(base_tree,40)||!matches!(source.revision.len(),40|64)||!blackchpok_oid(&source.revision,source.revision.len())
+// Validate the complete snapshot before any source is written to GitHub.
+// Partition only the transport, not the evidence or publication transaction.
+fn blackchpok_tree_batches(dir:&Path,source:&BlackchpokReviewSource,limit:usize)->Result<Vec<String>,Status>{
+    const ENVELOPE:usize="{\"base_tree\":\"\",\"tree\":}".len()+40;
+    if !(128..=BLACKCHPOK_TREE_LIMIT).contains(&limit)||!matches!(source.revision.len(),40|64)||!blackchpok_oid(&source.revision,source.revision.len())
         ||!source.image.strip_prefix("sha256:").is_some_and(|s|blackchpok_oid(s,64)){return Err(Status::Failed);}
     blackchpok_dir(dir)?;
     let manifest=blackchpok_plain_read(&dir.join("blackchpok_review.tsv"),BLACKCHPOK_MANIFEST_LIMIT)?;
@@ -214,18 +216,25 @@ fn blackchpok_tree_payload(dir:&Path,source:&BlackchpokReviewSource,base_tree:&s
     let footer:Vec<_>=end.split('\t').collect();
     if footer.len()!=4||footer[0]!="COMPLETE"||footer[1].parse::<usize>().ok()!=Some(rows.len())
         ||!footer[2].strip_prefix("held=").is_some_and(|s|s.parse::<usize>().is_ok())||footer[3]!="accepted=0"||rows.len()>4096{return Err(Status::Failed);}
-    if rows.is_empty(){return Ok(None);}
+    if rows.is_empty(){return Ok(Vec::new());}
     let snapshot=sha256(&manifest);
     let prefix=format!("review/{}/{snapshot}/",source.revision);
-    let mut body=format!("{{\"base_tree\":\"{base_tree}\",\"tree\":[");
+    let mut batches=Vec::new();
+    let mut body=String::from("[");
     let mut seen=std::collections::BTreeSet::new();
     let mut append=|name:&str,contents:&str|->Result<(),Status>{
         if !seen.insert(name.to_owned()){return Err(Status::Failed);}
-        if seen.len()>1{body.push(',');}
         let path=blackchpok_json_string(&format!("{prefix}{name}"));
         let content=blackchpok_json_string(contents);
-        if body.len().saturating_add(path.len()).saturating_add(content.len()).saturating_add(100)>BLACKCHPOK_TREE_LIMIT{return Err(Status::SnapshotTooLarge);}
-        write!(body,"{{\"path\":{path},\"mode\":\"100644\",\"type\":\"blob\",\"content\":{content}}}").map_err(|_|Status::Failed)?;
+        let entry=format!("{{\"path\":{path},\"mode\":\"100644\",\"type\":\"blob\",\"content\":{content}}}");
+        if ENVELOPE+2+entry.len()>limit{return Err(Status::SnapshotTooLarge);}
+        let comma=usize::from(body.len()>1);
+        if ENVELOPE+body.len()+comma+entry.len()+1>limit{
+            body.push(']');
+            batches.push(std::mem::replace(&mut body,String::from("[")));
+        }
+        if body.len()>1{body.push(',');}
+        body.push_str(&entry);
         Ok(())
     };
     let mut originals=std::collections::BTreeMap::new();
@@ -265,7 +274,35 @@ fn blackchpok_tree_payload(dir:&Path,source:&BlackchpokReviewSource,base_tree:&s
     }
     append("blackchpok_review.tsv",text)?;
     drop(append);
-    body.push_str("]}");Ok(Some(body))
+    body.push(']');batches.push(body);Ok(batches)
+}
+fn blackchpok_batch_payload(base_tree:&str,entries:&str)->Result<String,Status>{
+    if !blackchpok_oid(base_tree,40){return Err(Status::Failed);}
+    let payload=format!("{{\"base_tree\":\"{base_tree}\",\"tree\":{entries}}}");
+    if payload.len()>BLACKCHPOK_TREE_LIMIT{return Err(Status::SnapshotTooLarge);}
+    Ok(payload)
+}
+// Every intermediate tree is content-addressed but unpublished. Only the
+// caller may commit the last tree and move the ref after ALL batches succeed.
+fn blackchpok_stage_review_trees(base_tree:&str,batches:&[String],mut stage:impl FnMut(&str)->Result<String,Status>)->Result<String,Status>{
+    if batches.is_empty()||!blackchpok_oid(base_tree,40){return Err(Status::Failed);}
+    let mut tree=base_tree.to_owned();
+    for entries in batches{
+        let payload=blackchpok_batch_payload(&tree,entries)?;
+        let next=stage(&payload)?;
+        if !blackchpok_oid(&next,40){return Err(Status::Failed);}
+        tree=next;
+    }
+    Ok(tree)
+}
+#[cfg(test)]
+fn blackchpok_tree_payload(dir:&Path,source:&BlackchpokReviewSource,base_tree:&str)->Result<Option<String>,Status>{
+    let batches=blackchpok_tree_batches(dir,source,BLACKCHPOK_TREE_LIMIT)?;
+    match batches.as_slice(){
+        []=>Ok(None),
+        [batch]=>Ok(Some(blackchpok_batch_payload(base_tree,batch)?)),
+        _=>Err(Status::SnapshotTooLarge),
+    }
 }
 fn blackchpok_wait(mut cmd:Command,profile:&Path,cancel:&AtomicBool,deadline:Duration)->Result<String,Status>{
     if cancel.load(Ordering::Acquire){return Err(Status::Disabled);}
@@ -353,10 +390,14 @@ fn blackchpok_send_review(source:BlackchpokReviewSource,cancel:&AtomicBool)->Sta
         if !blackchpok_oid(&head,40){return Err(Status::Failed);}
         let tree=call("GET",&format!("/git/commits/{head}"),".tree.sha",None)?;
         if !blackchpok_oid(&tree,40){return Err(Status::Failed);}
-        let Some(payload)=blackchpok_tree_payload(&dir,&source,&tree)?else{return Ok(Status::NoCandidates);};
-        blackchpok_private_destination(&gh,&source.profile,cancel)?;
-        let next=call("POST","/git/trees",".sha",Some(&payload))?;
-        if !blackchpok_oid(&next,40){return Err(Status::Failed);}
+        let batches=blackchpok_tree_batches(&dir,&source,BLACKCHPOK_TREE_LIMIT)?;
+        if batches.is_empty(){return Ok(Status::NoCandidates);}
+        let next=blackchpok_stage_review_trees(&tree,&batches,|payload|{
+            // Check privacy and owner permission before EACH source-bearing
+            // request; no public fallback and no ref mutation on partial upload.
+            blackchpok_private_destination(&gh,&source.profile,cancel)?;
+            call("POST","/git/trees",".sha",Some(payload))
+        })?;
         if next==tree{return Ok(Status::Published);} // identical content; no duplicate commit
         let commit=format!("{{\"message\":\"Review-only native migration snapshot\",\"tree\":\"{next}\",\"parents\":[\"{head}\"]}}");
         let sha=call("POST","/git/commits",".sha",Some(&commit))?;
@@ -409,6 +450,42 @@ mod tests{
         assert_eq!(blackchpok_tree_payload(dir,&source,&tree),Err(Status::Failed));
         assert_eq!(blackchpok_json_string("a\n\"\\\t"),"\"a\\n\\\"\\\\\\t\"");
         assert_eq!(blackchpok_send_review(source,&AtomicBool::new(true)),Status::Disabled);
+    }
+    #[test]
+    fn blackchpok_review_batches_preserve_complete_evidence_and_stop_on_failure(){
+        let tmp=tempfile::tempdir().unwrap();let dir=tmp.path();
+        let source=BlackchpokReviewSource{root:dir.into(),exe:dir.into(),profile:dir.into(),revision:"a".repeat(40),image:format!("sha256:{}","b".repeat(64))};
+        let blob="c".repeat(40);let mut manifest=format!("BC-LOCAL-REVIEW-1\n{}\n{}\n",source.revision,source.image);
+        for index in 0..2{
+            let name=format!("blackchpok_{index:06}_{blob}.rs");
+            let code=format!("// {}\nfn f(){{}}\n","x".repeat(460));
+            fs::write(dir.join(&name),&code).unwrap();
+            manifest.push_str(&format!("{index}\t{blob}\t{index}.py\t{}\tunchecked\t{name}\n",sha256(code.as_bytes())));
+        }
+        manifest.push_str("COMPLETE\t2\theld=0\taccepted=0\n");
+        fs::write(dir.join("blackchpok_review.tsv"),&manifest).unwrap();
+        let batches=blackchpok_tree_batches(dir,&source,1000).unwrap();
+        assert_eq!(batches.len(),3);
+        assert!(batches.last().unwrap().contains("blackchpok_review.tsv"));
+        assert_eq!(blackchpok_tree_batches(dir,&source,1000).unwrap(),batches);
+        let tree="d".repeat(40);
+        assert!(batches.iter().all(|b|blackchpok_batch_payload(&tree,b).unwrap().len()<=1000));
+        let mut staged=0;
+        let final_tree=blackchpok_stage_review_trees(&tree,&batches,|payload|{
+            let expected=if staged==0{tree.clone()}else{format!("{staged:040x}")};
+            assert!(payload.starts_with(&format!("{{\"base_tree\":\"{expected}\",\"tree\":")));
+            staged+=1;Ok(format!("{staged:040x}"))
+        }).unwrap();
+        assert_eq!((staged,final_tree),(3,format!("{:040x}",3)));
+        let mut staged=0;
+        assert_eq!(blackchpok_stage_review_trees(&tree,&batches,|_|{
+            staged+=1;if staged==2{Err(Status::Disabled)}else{Ok("e".repeat(40))}
+        }),Err(Status::Disabled));
+        assert_eq!(staged,2);
+        assert_eq!(blackchpok_stage_review_trees(&tree,&batches,|_|Ok("bad".into())),Err(Status::Failed));
+        assert_eq!(blackchpok_tree_batches(dir,&source,300),Err(Status::SnapshotTooLarge));
+        fs::write(dir.join(format!("blackchpok_000001_{blob}.rs")),"changed").unwrap();
+        assert_eq!(blackchpok_tree_batches(dir,&source,1000),Err(Status::Failed));
     }
     #[test]
     fn blackchpok_review_owner_intent_survives_restart_and_revokes(){
