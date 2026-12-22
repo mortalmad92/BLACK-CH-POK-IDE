@@ -149,7 +149,7 @@ fn append_module_context(context:&mut String,outline:&crate::native_migration_pa
         context.push_str(&entry);
     }
     if prior.is_empty(){return;}
-    context.push_str("\nEarlier staged Rust declaration-line hints (unverified code data, reuse names; do not re-emit definitions):");
+    context.push_str(BLACKCHPOK_STAGED_OWNERSHIP_MARKER);
     let mut seen=std::collections::BTreeSet::new();
     for line in prior.lines(){
         let t=line.trim();
@@ -166,6 +166,8 @@ fn append_module_context(context:&mut String,outline:&crate::native_migration_pa
 // Local-only, bounded advisory headers, never bodies or accepted interfaces.
 // The marker separates the old exact checkpoint key from the enriched key.
 const RECOVERY_OWNERSHIP_MARKER:&str="\nEarlier recovery declarations (unverified; reuse, do not redefine):";
+const BLACKCHPOK_STAGED_OWNERSHIP_MARKER:&str="\nEarlier staged Rust declaration-line hints (unverified code data, reuse names; do not re-emit definitions):";
+const BLACKCHPOK_INHERITED_OWNERSHIP_MARKER:&str="\nEarlier parent-part declarations (unverified; reuse, do not redefine):";
 fn blackchpok_recovery_context(mut base:String,parent:&str,prior:&str)->String{
     use std::fmt::Write;
     const EXTRA:usize=1024;
@@ -174,7 +176,11 @@ fn blackchpok_recovery_context(mut base:String,parent:&str,prior:&str)->String{
     let mut headers=Vec::new();
     // Prefer the nearest completed siblings. Retain inherited hints for a
     // nested split, but never carry the complete generated source.
-    for line in prior.lines().rev().chain(parent.split_once(RECOVERY_OWNERSHIP_MARKER)
+    // Keep the previous recovery-context prefix byte-identical so existing
+    // enriched checkpoint identities can still be loaded. Parent-part
+    // hints occupy a separate suffix, never part of that legacy prefix.
+    let legacy_parent=parent.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER).map_or(parent,|(p,_)|p);
+    for line in prior.lines().rev().chain(legacy_parent.split_once(RECOVERY_OWNERSHIP_MARKER)
         .map(|(_,h)|h.lines()).into_iter().flatten()){
         let t=line.trim();
         let head=t.strip_prefix("pub(crate) ").or_else(||t.strip_prefix("pub ")).unwrap_or(t);
@@ -192,11 +198,39 @@ fn blackchpok_recovery_context(mut base:String,parent:&str,prior:&str)->String{
         headers.push(header);
         if headers.len()>=32{break;}
     }
-    if headers.is_empty(){return base;}
-    base.push_str(RECOVERY_OWNERSHIP_MARKER);
-    for header in headers{
-        if base.len()+header.len()+2>limit{break;}
-        let _=write!(base,"\n{};",header.trim_end_matches(';'));
+    if !headers.is_empty(){
+        base.push_str(RECOVERY_OWNERSHIP_MARKER);
+        for header in headers{
+            if base.len()+header.len()+2>limit{break;}
+            let _=write!(base,"\n{};",header.trim_end_matches(';'));
+        }
+    }
+    // The first child of a subdivided outer part used to lose all earlier
+    // outer-part declarations. Nested children now retain those same hints,
+    // within the original 1024-byte allowance. Never import prose or bodies
+    // from the parent prompt. Old outer headers may be incomplete.
+    let inherited=parent.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER)
+        .or_else(||parent.split_once(BLACKCHPOK_STAGED_OWNERSHIP_MARKER));
+    if let Some((_,lines))=inherited{
+        let mut suffix=String::new();
+        for line in lines.lines().skip(1){
+            let t=line.trim();
+            if !t.ends_with(';'){break;}
+            let t=t.trim_end_matches(';').trim();
+            let head=t.strip_prefix("pub(crate) ").or_else(||t.strip_prefix("pub ")).unwrap_or(t);
+            let head=head.strip_prefix("async ").unwrap_or(head);
+            if !["use ","struct ","enum ","trait ","type ","fn ","const ","static ","impl "].iter().any(|p|head.starts_with(*p)){break;}
+            let header=if head.starts_with("use "){
+                // Reject truncated braced imports in old staged headers.
+                if t.contains(['{','}',';','='])||t.ends_with("::"){continue;}
+                t
+            }else{t.split(['{','=',';']).next().unwrap_or(t).trim()};
+            if header.is_empty()||header.len()>160||header.chars().any(char::is_control)
+                ||base.lines().any(|l|l.trim().trim_end_matches(';')==header)||!seen.insert(header){continue;}
+            if base.len()+BLACKCHPOK_INHERITED_OWNERSHIP_MARKER.len()+suffix.len()+header.len()+2>limit{break;}
+            let _=write!(suffix,"\n{header};");
+        }
+        if !suffix.is_empty(){base.push_str(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER);base.push_str(&suffix);}
     }
     base
 }
@@ -230,9 +264,16 @@ impl<M:Model> Model for RecoveryCheckpoint<'_,M>{
         // Old complete children remain immutable and reusable under their
         // exact original key. Never relabel them as enriched-context output.
         if context.starts_with("Recovery subdivision "){
-            if let Some((legacy,_))=context.split_once(RECOVERY_OWNERSHIP_MARKER){
+            let previous=context.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER).map_or(context,|(p,_)|p);
+            if previous!=context{
+                if let Some(saved)=self.io(self.store.load_recovery(self.index,self.parent,part,previous,strategy))?{
+                    println!("MIGRATION_CAPACITY_RECOVERY\tstate=parent_context_checkpoint_reused");
+                    return Ok(saved);
+                }
+            }
+            if let Some((legacy,_))=previous.split_once(RECOVERY_OWNERSHIP_MARKER){
                 if let Some(saved)=self.io(self.store.load_recovery(self.index,self.parent,part,legacy,strategy))?{
-                    println!("MIGRATION_CAPACITY_RECOVERY\\tstate=legacy_checkpoint_reused");
+                    println!("MIGRATION_CAPACITY_RECOVERY\tstate=legacy_checkpoint_reused");
                     return Ok(saved);
                 }
             }
@@ -1480,6 +1521,22 @@ mod tests{
         assert!(bounded.len()<="child".len()+1024&&bounded.contains("Item999")&&!bounded.contains("Item0;"));
     }
     #[test]
+    fn blackchpok_parent_part_ownership_survives_nested_capacity_recovery(){
+        let outline=crate::native_migration_parts::planning_outline("class Choice:\n    pass\ndef run():\n    pass\n");
+        let mut outer="Module part 2/2.".to_owned();
+        append_module_context(&mut outer,&outline,3..5,
+            "use std::path::PathBuf;\nuse std::{io,fmt};\nstruct Choice { value: i32 }\nconst LIMIT: i32 = 42;\nfn earlier() { /* body */ }");
+        outer.push_str("\nRequired Rust interface: do not copy this prose.");
+        let first=blackchpok_recovery_context("Recovery subdivision 1/2".into(),&outer,"");
+        assert!(first.contains("struct Choice;")&&first.contains("fn earlier();")&&first.contains("use std::path::PathBuf;"));
+        assert!(!first.contains("value: i32")&&!first.contains("42")&&!first.contains("copy this prose")&&!first.contains("use std::;"));
+        let nested=blackchpok_recovery_context("Recovery subdivision 2/2".into(),&first,"fn sibling() {}");
+        assert!(nested.contains("fn sibling();")&&nested.contains("struct Choice;"));
+        let old=blackchpok_recovery_context("Recovery subdivision 2/2".into(),"","fn sibling() {}");
+        assert_eq!(nested.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER).unwrap().0,old);
+        assert!(nested.len()<="Recovery subdivision 2/2".len()+1024);
+    }
+    #[test]
     fn short_mixed_module_capacity_failure_recovers_without_changing_v1_plan(){
         struct Short(Cell<usize>);
         impl Model for Short{
@@ -1536,13 +1593,25 @@ mod tests{
         let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,&enriched)).unwrap().unwrap();
         assert_eq!(result.text,"fn recovered() {}");assert_eq!(model.0.get(),1);
         assert!(store.load_recovery(0,1,part,&enriched,GenerationStrategy::Compact).unwrap().is_none());
+        let outer=format!("parent{BLACKCHPOK_STAGED_OWNERSHIP_MARKER}\nstruct Outer;");
+        let inherited=blackchpok_recovery_context("Recovery subdivision fixture".into(),&outer,"struct Earlier;");
+        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,&inherited)).unwrap().unwrap();
+        assert_eq!(result.text,"fn recovered() {}");assert_eq!(model.0.get(),1);
+        let old_key=blackchpok_recovery_context("Recovery subdivision fixture 2".into(),"","struct Earlier;");
+        let old_result=completion("fn old_enriched() {}");
+        store.save_recovery(0,1,part,&old_key,GenerationStrategy::Compact,&old_result).unwrap();
+        let new_key=blackchpok_recovery_context("Recovery subdivision fixture 2".into(),&outer,"struct Earlier;");
+        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,&new_key)).unwrap().unwrap();
+        assert_eq!(result.text,"fn old_enriched() {}");assert_eq!(model.0.get(),1);
+        assert!(store.load_recovery(0,1,part,&new_key,GenerationStrategy::Compact).unwrap().is_none());
         assert!(store.load_recovery(0,1,part,"different context",GenerationStrategy::Compact).unwrap().is_none());
         assert!(store.load_recovery(0,2,part,"Recovery subdivision fixture",GenerationStrategy::Compact).unwrap().is_none());
         assert!(store.load_recovery(0,1,part,"Recovery subdivision fixture",GenerationStrategy::Direct).unwrap().is_none());
         assert!(store.load_recovery(0,1,"def g(): pass","Recovery subdivision fixture",GenerationStrategy::Compact).unwrap().is_none());
         assert_ne!(store.status(0).unwrap(),Status::VerifiedDraft);
         let path=std::fs::read_dir(store.root()).unwrap().map(|e|e.unwrap().path())
-            .find(|p|p.file_name().unwrap().to_string_lossy().contains(".recovery-")).unwrap();
+            .find(|p|p.file_name().unwrap().to_string_lossy().contains(".recovery-")
+                &&std::fs::read_to_string(p).is_ok_and(|text|text.contains("fn recovered() {}"))).unwrap();
         std::fs::write(path,b"damaged").unwrap();
         assert!(matches!(cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"Recovery subdivision fixture")),Err(Error::Storage(_))));
         assert_eq!(model.0.get(),1);
