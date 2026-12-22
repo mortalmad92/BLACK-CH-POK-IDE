@@ -55,6 +55,14 @@ function Resume-NativeMarkers([string]$folder,[bool]$resume){
     }
     foreach($p in $markers){Remove-Item -LiteralPath $p;Write-Host "Cleared reviewed native UI stop marker: $p"}
 }
+# New policy tooling is outside the old pinned source inventory. Permit
+# ONLY its addition, never changes/removals of any existing Python source.
+function Assert-ResumePythonChanges([string[]]$changes){
+    $allowed=@("A`ttools/blackchpok_check_agent_rules.py","A`ttools/blackchpok_test_agent_rules.py")
+    foreach($change in $changes){
+        if($change -cnotin $allowed){throw "Resume Python source identity changed: $change"}
+    }
+}
 function Default-ReviewedRoutes([string]$folder){
     $existing=Join-Path $folder 'approved-routes.tsv'
     if(Test-Path -LiteralPath $existing -PathType Leaf){return (PlainFile $existing)}
@@ -136,6 +144,13 @@ if($SelfTest){
            $env:BLACKCHPOK_MIGRATION_ROUTES -or $env:BLACKCHPOK_MIGRATION_CURL -or $env:CARGO_NET_OFFLINE -ne 'true'){throw 'Local-only isolation regression'}
     }
     if($OpenIde -or $BuildAdapterOnly -or $Diagnostic){throw 'SelfTest must run alone'}
+    Assert-ResumePythonChanges @()
+    Assert-ResumePythonChanges @("A`ttools/blackchpok_check_agent_rules.py","A`ttools/blackchpok_test_agent_rules.py")
+    foreach($change in @("M`ttools/blackchpok_check_agent_rules.py","D`tblackchpok_ide/main_window.py","A`tblackchpok_ide/new_module.py")){
+        $rejected=$false
+        try{Assert-ResumePythonChanges @($change)}catch{$rejected=$true}
+        if(!$rejected){throw 'Resume source identity regression'}
+    }
     if((Select-Backend Auto 'CUDA_DRIVER_OK version=13000 devices=1' $true) -ne 'cuda'){throw 'CUDA 13.0 regression'}
     if((Select-Backend Auto 'CUDA_DRIVER_OK version=12040 devices=1' $true) -ne 'cuda'){throw 'CUDA 12.4 regression'}
     if((Select-Backend Auto 'CUDA_DRIVER_MISSING error=126' $false) -ne 'cpu'){throw 'CPU regression'}
@@ -454,8 +469,9 @@ try{
         if($Diagnostic -or $InterfaceTrial -or $ResumeRevision -cnotmatch '^[0-9a-f]{40}$'){throw 'Invalid resume revision'}
         & git -C $repo merge-base --is-ancestor $ResumeRevision $env:BLACKCHPOK_MIGRATION_REVISION
         Check-NativeExit 'Resume revision ancestry'
-        & git -C $repo diff --quiet $ResumeRevision $env:BLACKCHPOK_MIGRATION_REVISION -- '*.py'
+        $changes=@(& git -C $repo diff --name-status --no-renames $ResumeRevision $env:BLACKCHPOK_MIGRATION_REVISION -- '*.py')
         Check-NativeExit 'Resume Python source identity'
+        Assert-ResumePythonChanges $changes
         $existing=Join-Path $profile ('native-drafts-'+$ResumeRevision)
         if(!(Test-Path -LiteralPath $existing -PathType Container)){throw 'Resume draft namespace missing'}
         $null=Guard-Directory $existing
