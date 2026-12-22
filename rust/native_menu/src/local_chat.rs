@@ -1,7 +1,7 @@
 //! One explicitly started, loopback-only llama.cpp child for standalone chat.
 use super::{ChatBlock, ChatCard};
 use blackchpok_point_edit::{
-    native_local_model::{Client, Error, ProfileBenchmark, ProfileDecision, QualityProbe, ReplyLanguage, compare_profiles},
+    blackchpok_local_model::{Client, Error, ProfileBenchmark, ProfileDecision, QualityProbe, ReplyLanguage, compare_profiles},
     native_runtime_profile::{self as profile, Candidate, CacheChoice, Loading, Placement, Request},
     native_gguf::inspect_layout,
 };
@@ -652,7 +652,7 @@ impl Chat {
                     let history = self.history.entry(id).or_default();
                     history.push((text, std::mem::take(&mut self.partial)));
                     let remove = history.len()
-                        - blackchpok_point_edit::native_local_model::recent_turns(history).len();
+                        - blackchpok_point_edit::blackchpok_local_model::blackchpok_recent_turns(history).len();
                     history.drain(..remove);
                 }
                 self.metrics.insert(id,(n,seconds));

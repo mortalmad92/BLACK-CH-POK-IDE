@@ -262,7 +262,7 @@
       ],
       "native_reference_paths": [
         "rust/native_queue.rs",
-        "rust/native_agent.rs",
+        "rust/blackchpok_agent.rs",
         "rust/autonomous_policy.rs"
       ],
       "python_reference_paths": [
@@ -305,7 +305,7 @@
       ],
       "native_reference_paths": [
         "rust/native_runtime_profile.rs",
-        "rust/native_local_model.rs"
+        "rust/blackchpok_local_model.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/telemetry_store.py",
@@ -391,7 +391,7 @@
         "M09"
       ],
       "native_reference_paths": [
-        "rust/native_local_model.rs"
+        "rust/blackchpok_local_model.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/llm_client.py",
@@ -445,7 +445,7 @@
       ],
       "native_reference_paths": [
         "rust/context_policy.rs",
-        "rust/native_local_model.rs",
+        "rust/blackchpok_local_model.rs",
         "rust/autonomous_policy.rs"
       ],
       "python_reference_paths": [
@@ -535,7 +535,7 @@
       ],
       "native_reference_paths": [
         "rust/blackchpok_verification.rs",
-        "rust/native_agent.rs"
+        "rust/blackchpok_agent.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/tool_specs.py",
@@ -721,7 +721,7 @@
         "M16"
       ],
       "native_reference_paths": [
-        "rust/native_agent.rs",
+        "rust/blackchpok_agent.rs",
         "rust/autonomous_policy.rs"
       ],
       "python_reference_paths": [

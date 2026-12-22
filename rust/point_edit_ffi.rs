@@ -22,8 +22,9 @@ pub mod native_guardian;
 /// Original name for the existing workspace security and verification API.
 pub use native_guardian as verification;
 pub use native_guardian as blackchpok_verification;
-#[path = "native_agent.rs"]
+#[path = "blackchpok_agent.rs"]
 pub mod native_agent;
+pub use native_agent as blackchpok_agent;
 #[path = "native_rag.rs"]
 pub mod native_rag;
 #[path = "native_migration.rs"]
@@ -34,10 +35,12 @@ pub mod native_discovery;
 pub mod native_discovery_state;
 #[path = "native_process.rs"]
 pub mod native_process;
-#[path = "native_embedded.rs"]
+#[path = "blackchpok_embedded_runtime.rs"]
 pub mod native_embedded;
-#[path = "native_local_model.rs"]
+pub use native_embedded as blackchpok_embedded_runtime;
+#[path = "blackchpok_local_model.rs"]
 pub mod native_local_model;
+pub use native_local_model as blackchpok_local_model;
 #[path = "native_resources.rs"]
 pub mod native_resources;
 #[path = "native_gguf.rs"]
@@ -567,6 +570,12 @@ mod original_name_compatibility_tests {
 
     #[test]
     fn verification_and_knowledge_aliases_preserve_type_and_version_identity() {
+        let _: fn(blackchpok_agent::Agent) -> native_agent::Agent = |value| value;
+        let _: fn(blackchpok_local_model::Client) -> native_local_model::Client = |value| value;
+        assert_eq!(blackchpok_embedded_runtime::ADDRESS, native_embedded::ADDRESS);
+        let history = vec![(String::from("user"), String::from("answer"))];
+        assert_eq!(blackchpok_local_model::blackchpok_recent_turns(&history), native_local_model::recent_turns(&history));
+        assert_eq!(blackchpok_local_model::blackchpok_quote("a\"b"), native_local_model::quote("a\"b"));
         assert_eq!(blackchpok_verification_compiler::blackchpok_sha256(b"fixture"), native_migration_compiler::sha256(b"fixture"));
         let receipt = native_migration_compiler::Receipt { sha256: blackchpok_verification_compiler::blackchpok_sha256(b"fixture"), image: format!("sha256:{}", "a".repeat(64)), state: native_migration_compiler::State::Failed, codes: vec!["E0432".into()], locations: vec![], suggestions: vec![] };
         assert!(blackchpok_verification_compiler::blackchpok_needs_dependency_trial(&receipt));
