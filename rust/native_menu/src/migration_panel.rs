@@ -429,7 +429,7 @@ impl Snapshot{
             if let Some(row)=text.strip_prefix("UI_CLOUD_MODEL\t"){
                 let fields:Vec<_>=row.split('\t').collect();
                 if let [endpoint,model,kind,detail]=fields.as_slice(){
-                    let state=match *kind{"catalog"=>Some(ModelState::Unknown),"probe"=>Some(ModelState::Generating),"verified"=>Some(ModelState::Verified),
+                    let state=match *kind{"catalog"=>Some(ModelState::Unknown),"queued"=>Some(ModelState::Loading),"probe"=>Some(ModelState::Generating),"verified"=>Some(ModelState::Verified),
                         "failed"=>Some(ModelState::Failed),"held"|"cooldown"=>Some(ModelState::Held),"draft"=>Some(ModelState::Draft),
                         "point"=>Some(ModelState::Point),"calibrated"=>Some(ModelState::Calibrated),_=>None};
                     if let Some(state)=state.filter(|state|{
@@ -497,7 +497,7 @@ impl Snapshot{
                         }
                         for ((e,_),m) in self.models.iter_mut(){
                             if e!=endpoint{continue;}
-                            if fenced=="true"||m.state==ModelState::Generating{m.state=ModelState::Held;m.last=Some(Instant::now());m.last_verified=None;}
+                            if fenced=="true"||matches!(m.state,ModelState::Generating|ModelState::Loading){m.state=ModelState::Held;m.last=Some(Instant::now());m.last_verified=None;}
                         }
                     }
                 }
@@ -958,7 +958,7 @@ fn monitor_palette(ui:&egui::Ui)->MonitorPalette{
         MonitorPalette{bg:c(240,239,233),card:c(255,255,255),border:c(229,227,216),accent:c(180,83,43),success:c(30,127,69),fg:c(38,37,30),dim:c(111,109,94),error:c(192,57,43),warn:c(183,121,31),purple:c(124,92,191)}
     }else{
         let black=ui.visuals().panel_fill.r()<16;
-        MonitorPalette{bg:if black{c(9,9,9)}else{c(29,34,44)},card:if black{c(23,23,27)}else{c(34,40,50)},border:if black{c(48,48,48)}else{c(51,61,75)},accent:c(101,231,172),success:c(109,213,162),fg:c(229,233,240),dim:c(182,192,205),error:c(240,138,150),warn:c(242,189,117),purple:c(185,173,250)}
+        MonitorPalette{bg:if black{c(9,9,9)}else{c(24,30,40)},card:if black{c(23,23,27)}else{c(34,42,54)},border:if black{c(58,58,64)}else{c(67,82,102)},accent:c(112,239,181),success:c(126,223,153),fg:c(239,243,249),dim:c(192,205,222),error:c(255,125,139),warn:c(255,201,112),purple:c(195,181,255)}
     }
 }
 // Like Python AutonomousPanel (bd=0, highlightthickness=0), the
@@ -1039,6 +1039,19 @@ fn copy_action(ui:&mut egui::Ui,label:&str,uk:bool,text:impl FnOnce()->String){
             ui.ctx().request_repaint_after(remaining);
         }else{ui.ctx().data_mut(|d|d.remove::<(CopyFeedback,Instant)>(id));}
     }
+}
+// Use eframe's platform clipboard events, preserving the TextEdit selection
+// and undo path. Password fields allow paste but never copy their contents.
+fn edit_context(response:egui::Response,uk:bool,secret:bool,editable:bool)->egui::Response{
+    response.context_menu(|ui|{
+        if !secret&&ui.button(if uk{"Копіювати"}else{"Copy"}).clicked(){
+            response.request_focus();ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestCopy);ui.close();
+        }
+        if ui.add_enabled(editable,egui::Button::new(if uk{"Вставити"}else{"Paste"})).clicked(){
+            response.request_focus();ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);ui.close();
+        }
+    });
+    response
 }
 fn monitor_action(ui:&mut egui::Ui,label:&str,enabled:bool,start:bool)->egui::Response{
     let width=if ui.available_width()<205.{76.}else{96.};
@@ -1326,6 +1339,20 @@ fn heat_group(states:&[(FileDot,String)])->FileDot{
     }
     Waiting
 }
+fn heat_tooltip(states:&[(FileDot,String)],range:std::ops::Range<usize>,uk:bool)->String{
+    use std::fmt::Write as _;
+    let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+    match states{
+        []=>tr("Unused cell · no task or progress","Порожня клітинка · без завдання та прогресу").to_owned(),
+        [(state,label)]=>format!("{label}: {}",state.label(uk)),
+        _=>{
+            let mut out=format!("{} {}–{} · {}: {}",tr("Grouped tasks","Група завдань"),range.start+1,range.end,tr("Overall state","Загальний стан"),heat_group(states).label(uk));
+            for (state,label) in states.iter().take(8){let _=writeln!(out,"\n{label}: {}",state.label(uk));}
+            if states.len()>8{let _=write!(out,"\n… +{}",states.len()-8);}
+            out
+        }
+    }
+}
 fn file_card_percent(file:&FileProgress)->usize{
     // Each final checkpoint is worth 25%; verified saved local chunks
     // provide partial evidence of the first checkpoint only.
@@ -1397,8 +1424,7 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     let capacity=HEAT_ROWS*cols;
                     let origin=egui::pos2(inner.left(),inner.top()+16.);
                     let grid=egui::Rect::from_min_size(origin,egui::vec2(cols as f32*(HEAT_CELL+HEAT_GAP)-HEAT_GAP,HEAT_HEIGHT));
-                    let hovered=ui.ctx().pointer_hover_pos().filter(|pos|grid.contains(*pos));
-                    let mut hint=None;
+                    let _=grid;
                     for i in 0..capacity{
                         let range=heat_range(i,tasks.len(),capacity);
                         let states=&tasks[range.clone()];
@@ -1406,15 +1432,12 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                         let pos=origin+egui::vec2((i/HEAT_ROWS) as f32*(HEAT_CELL+HEAT_GAP),(i%HEAT_ROWS) as f32*(HEAT_CELL+HEAT_GAP));
                         let cell=egui::Rect::from_min_size(pos,egui::vec2(HEAT_CELL,HEAT_CELL));
                         ui.painter().rect_filled(cell,1.,heat_color(dot));
-                        if hovered.is_some_and(|p|cell.contains(p)){
-                            hint=Some(match states{
-                                []=>tr("Unused cell","Порожня клітинка").to_owned(),
-                                [(state,label)]=>format!("{label}: {}",state.label(uk)),
-                                _=>format!("{} {}–{}: {}",tr("Grouped tasks","Група завдань"),range.start+1,range.end,dot.label(uk)),
-                            });
+                        let response=ui.interact(cell,ui.id().with(("heat-cell",i)),egui::Sense::hover());
+                        if response.hovered(){
+                            let hint=heat_tooltip(states,range.clone(),uk);
+                            response.on_hover_text(format!("{path}\n{hint}"));
                         }
                     }
-                    if let Some(hint)=hint{ui.interact(grid,ui.id().with("heat"),egui::Sense::hover()).on_hover_text(hint);}
                     let saved=file.chunks.values().filter(|s|**s==FileDot::Saved).count();
                     let status=format!("L {saved}/{} · C {} · {}/4",file.chunk_total,points.map_or(0,|v|v.len()),file.stages.iter().filter(|s|**s==FileDot::Passed).count());
                     let bottom=origin.y+HEAT_HEIGHT+1.;
@@ -2057,7 +2080,7 @@ impl Panel{
                 let saved=private.as_ref().is_some_and(|p|GeminiConfig::load_owner(p).is_ok());
                 ui.label(if saved{tr("Key saved · verification on next Start","Ключ збережено · перевірка після Старт")}else{tr("No key saved","Ключ не збережено")});
                 ui.add_enabled_ui(cfg!(windows)&&!running,|ui|{
-                    ui.add(egui::TextEdit::singleline(&mut self.gemini_input).password(true).hint_text(tr("Enter Gemini API key","Вставте ключ Gemini API")));
+                    edit_context(ui.add(egui::TextEdit::singleline(&mut self.gemini_input).password(true).hint_text(tr("Enter Gemini API key","Вставте ключ Gemini API"))),uk,true,!running);
                     ui.horizontal_wrapped(|ui|{
                         if ui.add_enabled(GeminiConfig::valid_key_format(self.gemini_input.trim()),egui::Button::new(tr("Save Free Tier key","Зберегти ключ Free Tier"))).clicked(){
                             let result=(||->io::Result<()>{
@@ -2121,6 +2144,11 @@ impl Panel{
         let palette=monitor_palette(ui);
         egui::Frame::new().fill(palette.bg).inner_margin(egui::Margin::same(2)).show(ui,|ui|{
         ui.set_min_size(ui.available_size());
+        ui.visuals_mut().override_text_color=Some(palette.fg);
+        ui.visuals_mut().warn_fg_color=palette.warn;
+        ui.visuals_mut().error_fg_color=palette.error;
+        let dark_mode=ui.visuals().dark_mode;
+        ui.visuals_mut().hyperlink_color=if dark_mode{egui::Color32::from_rgb(116,185,255)}else{egui::Color32::from_rgb(24,91,171)};
         egui::ScrollArea::vertical().id_salt("native-autonomous-scroll").auto_shrink([false,false]).show(ui,|ui|{
             ui.horizontal_wrapped(|ui|{
                 for (view,label) in [
@@ -2131,6 +2159,16 @@ impl Panel{
                 ]{ui.selectable_value(&mut self.view,view,label);}
             });ui.separator();
             ui.horizontal_wrapped(|ui|{
+                let heading=ui.add(egui::Label::new(egui::RichText::new(tr("Live work","Жива робота")).strong().color(palette.accent)).sense(egui::Sense::click()));
+                heading.context_menu(|ui|{
+                    if ui.button(tr("Copy diagnostics","Копіювати діагностику")).clicked(){
+                        let outcome=copy_payload(self.diagnostics_report(),|value|platform_copy(ui.ctx(),value));
+                        ui.ctx().data_mut(|d|d.insert_temp(heading.id,(outcome,Instant::now())));ui.close();
+                    }
+                });
+                if let Some((outcome,at))=ui.ctx().data(|d|d.get_temp::<(CopyFeedback,Instant)>(heading.id)){
+                    if let Some(remaining)=copy_feedback_remaining(at,Instant::now()){ui.label(outcome.label(uk));ui.ctx().request_repaint_after(remaining);}
+                }
                 copy_action(ui,tr("Copy diagnostics","Копіювати діагностику"),uk,||self.diagnostics_report());
                 if ui.button(tr("Gemini API key","Ключ API Gemini")).clicked(){self.view=SupervisorView::Settings;}
             });
@@ -2248,15 +2286,28 @@ impl Panel{
                                     ui.colored_label(monitor_green(ui),format!("{} ×{count}",e.host()));
                                 }
                             }
-                            if models.is_empty(){ui.label(tr("Waiting · see provider details","Очікування · деталі у провайдерах"));}
+                            if active==0{ui.label(tr("No active API requests","Немає активних запитів API"));}
                             let paused=s.models.values().filter(|r|matches!(r.state,ModelState::Held|ModelState::Failed)).count();
                             if paused>0{ui.small(format!("{} {paused}",tr("Paused:","Пауза:")));}
                         });
-                        egui::ScrollArea::vertical().id_salt("cloud-model-pulse").max_height(86.).show(ui,|ui|{
+                        let now_ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d|d.as_millis() as u64);
+                        for (endpoint,(due,hold)) in &s.schedules{
+                            let active=s.models.iter().filter(|((e,_),r)|e==endpoint&&r.state==ModelState::Generating).count();
+                            let queued=s.models.iter().filter(|((e,_),r)|e==endpoint&&r.state==ModelState::Loading).count();
+                            ui.horizontal_wrapped(|ui|{
+                                ui.strong(diagnostic_provider(endpoint)).on_hover_text(endpoint);
+                                ui.colored_label(if active>0{monitor_green(ui)}else{monitor_palette(ui).dim},format!("{} {active} · {} {queued}",tr("In flight","Активні"),tr("Queued","У черзі")));
+                                if let Some(reason)=hold{ui.colored_label(monitor_palette(ui).warn,format!("{} {}",tr("Fence:","Обмеження:"),reason.text()));}
+                                else if active==0{if let Some(n)=now_ms.filter(|n|n<due){ui.small(format!("{} {} s",tr("Next check:","Перевірка через:"),(due-n).div_ceil(1000)));}}
+                            });
+                        }
+                        ui.small(tr("Live API requests · parallel providers and models · speed is last measured response, not live streaming",
+                            "Живі запити API · паралельні провайдери й моделі · швидкість останньої виміряної відповіді, не потік токенів"));
+                        egui::ScrollArea::vertical().id_salt("cloud-model-pulse").max_height(165.).show(ui,|ui|{
                             for ((endpoint,model),r) in models{
                                 ui.horizontal_wrapped(|ui|{
-                                    ui.colored_label(r.state.color(ui),format!("● {model}")).on_hover_text(endpoint);
-                                    ui.label(r.state.label(uk));
+                                    ui.colored_label(r.state.color(ui),format!("● {} · {model}",diagnostic_provider(endpoint))).on_hover_text(endpoint);
+                                    ui.colored_label(r.state.color(ui),if r.state==ModelState::Generating{tr("API request in flight","Активний запит API")}else{r.state.label(uk)});
                                     if r.errors>0{ui.label(format!("{} {}",tr("Errors:","Помилки:"),r.errors));}
                                     if r.state==ModelState::Generating{
                                         if let Some(at)=r.last{ui.small(format!("{} {:.1} s",tr("In flight","У запиті"),at.elapsed().as_secs_f64()));}
@@ -2374,7 +2425,7 @@ impl Panel{
                     });
                     });
                     ui.collapsing(tr("Cloud · providers and quotas","Хмара · провайдери й квоти"),|ui|{
-                    ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));ui.text_edit_singleline(&mut self.model_filter);});
+                    ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));edit_context(ui.text_edit_singleline(&mut self.model_filter),uk,false,true);});
                     if let Some(job)=&self.discovery{let s=lock(&job.state);compact_cloud_cards(ui,&s,job.running(),uk,&self.model_filter);}
                     else{ui.group(|ui|{
                         ui.strong(tr("Cloud models","Хмарні моделі"));
@@ -2423,7 +2474,7 @@ impl Panel{
                             (tr("Trusted curl","Довірений curl"),&mut self.config.curl),
                             (tr("Approved routes TSV","Дозволені API (TSV)"),&mut self.config.routes),
                             (tr("Approved refresh seconds","Дозволений інтервал, с"),&mut self.config.refresh)]{
-                            ui.label(label);changed|=ui.add(egui::TextEdit::singleline(value).desired_width(450.)).changed();ui.end_row();
+                            ui.label(label);changed|=edit_context(ui.add(egui::TextEdit::singleline(value).desired_width(450.)),uk,false,!running).changed();ui.end_row();
                         }
                     });
                     changed|=ui.checkbox(&mut self.config.online_knowledge,tr("Refresh public Rust knowledge online","Оновлювати публічні знання Rust з інтернету")).changed();
@@ -2445,7 +2496,7 @@ impl Panel{
             ui.small(tr("Direct native mode is experimental and needs the matching approved ABI adapter. No server or automatic fallback.","Прямий нативний режим експериментальний і потребує відповідного схваленого ABI-адаптера. Без сервера й автоматичного відкату на HTTP."));
                 },
                 SupervisorView::Discovery=>{
-            ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));ui.text_edit_singleline(&mut self.model_filter);});
+            ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));edit_context(ui.text_edit_singleline(&mut self.model_filter),uk,false,true);});
             ui.checkbox(&mut self.follow_log,tr("Follow activity log","Стежити за журналом"));
             egui::CollapsingHeader::new(tr("Add / approve APIs","Додавання та дозволи API")).default_open(false).show(ui,|ui|{
                 ui.small(tr("Reference candidates only. Verify current provider terms, anonymous access and quotas before approving. No automatic calls or keys.","Лише кандидати з довідника. Перед дозволом перевірте чинні умови, анонімний доступ та квоти. Без автоматичних запитів або ключів."));
@@ -2476,7 +2527,7 @@ impl Panel{
                 ui.add_enabled_ui(editable,|ui|{
                     let mut changed=false;
                     ui.label(tr("Provider address","Адреса провайдера"));
-                    changed|=ui.text_edit_singleline(&mut self.route_endpoint).changed();
+                    changed|=edit_context(ui.text_edit_singleline(&mut self.route_endpoint),uk,false,editable).changed();
                     ui.horizontal_wrapped(|ui|{
                         for (rule,label) in [("suffix",tr("Free model suffix","Позначка безкоштовної моделі")),("billing",tr("Zero-price catalog","Нульова ціна в каталозі")),("anonymous",tr("Reviewed anonymous access","Перевірений анонімний доступ"))]{
                             changed|=ui.selectable_value(&mut self.route_rule,rule.to_owned(),label).changed();
@@ -2484,9 +2535,9 @@ impl Panel{
                     });
                     ui.horizontal_wrapped(|ui|{
                         ui.label(tr("Documented parallel requests","Дозволена паралельність"));
-                        changed|=ui.add(egui::TextEdit::singleline(&mut self.route_parallel).desired_width(70.)).changed();
+                        changed|=edit_context(ui.add(egui::TextEdit::singleline(&mut self.route_parallel).desired_width(70.)),uk,false,editable).changed();
                         ui.label(tr("Minimum interval, ms","Мін. інтервал, мс"));
-                        changed|=ui.add(egui::TextEdit::singleline(&mut self.route_spacing).desired_width(90.)).changed();
+                        changed|=edit_context(ui.add(egui::TextEdit::singleline(&mut self.route_spacing).desired_width(90.)),uk,false,editable).changed();
                     });
                     if changed{self.route_reviewed=false;}
                     if ui.button(tr("Add reviewed route to list","Додати перевірений API до списку")).clicked(){
@@ -2506,7 +2557,7 @@ impl Panel{
                 });
                 egui::CollapsingHeader::new(tr("Advanced import / TSV","Розширений імпорт / TSV")).show(ui,|ui|{
                     ui.small(tr("HTTPS base, catalog rule, parallel requests, minimum interval in ms.","HTTPS-адреса, правило каталогу, паралельність, інтервал у мс."));
-                    if ui.add_enabled(editable,egui::TextEdit::multiline(&mut self.route_draft).desired_rows(4).code_editor()).changed(){self.route_reviewed=false;}
+                    if edit_context(ui.add_enabled(editable,egui::TextEdit::multiline(&mut self.route_draft).desired_rows(4).code_editor()),uk,false,editable).changed(){self.route_reviewed=false;}
                     if ui.add_enabled(editable&&!self.config.routes.is_empty(),egui::Button::new(tr("Load current reviewed list","Завантажити чинний список API"))).clicked(){
                         match executable(&self.config.routes).and_then(|p|{let mut raw=Vec::new();fs::File::open(p)?.take(1024*1024+1).read_to_end(&mut raw)?;blackchpok_point_edit::blackchpok_discovery::blackchpok_parse_manifest(&raw).map_err(|_|invalid("Invalid existing route list"))?;String::from_utf8(raw).map_err(|_|invalid("Invalid route encoding"))}){
                             Ok(raw)=>{self.route_draft=raw;self.route_reviewed=false;},
@@ -2561,7 +2612,7 @@ impl Panel{
                     egui::CollapsingHeader::new(tr("Saved model activity (historical)","Збережена активність моделей (історична)")).default_open(true).show(ui,|ui|{
                         ui.small(endpoint);
                         ui.small(tr("Last 512 completed-cycle events per API. Not evidence of a live connection.","Останні 512 подій завершених циклів API. Не доказ підключення зараз."));
-                        ui.horizontal(|ui|{ui.label(tr("Filter model/events","Фільтр моделей/подій"));ui.text_edit_singleline(&mut self.activity_filter);});
+                        ui.horizontal(|ui|{ui.label(tr("Filter model/events","Фільтр моделей/подій"));edit_context(ui.text_edit_singleline(&mut self.activity_filter),uk,false,true);});
                         if let Some(rows)=&row.activity{
                             let query=self.activity_filter.to_lowercase();
                             let lines=rows.iter().filter(|r|query.is_empty()||r.model.to_lowercase().contains(&query)||r.kind.contains(&query)||r.detail.to_lowercase().contains(&query))
@@ -3204,6 +3255,20 @@ mod tests{
         s.line(b"PUBLIC_WHOLE\ta.py\tCompiled\taccepted=0",false,false);
         assert_eq!(s.cloud_checks["a.py"],FileDot::Passed);
         assert_eq!(s.file_progress["a.py"].percent(),75);
+    }
+    #[test]
+    fn queued_admission_is_not_live_and_peer_requests_overlap(){
+        let mut s=Snapshot::default();
+        let endpoint="https://fixture-a.example/v1";
+        for (model,event) in [("a","queued"),("b","probe"),("c","probe")]{
+            s.line(format!("UI_CLOUD_MODEL\t{endpoint}\t{model}\t{event}\t").as_bytes(),false,false);
+        }
+        assert_eq!(s.models.values().filter(|r|r.state==ModelState::Generating).count(),2);
+        assert_eq!(s.models.values().filter(|r|r.state==ModelState::Loading).count(),1);
+        s.line(format!("UI_CLOUD_REQUEST\t{endpoint}\tb\t1000\t10\t20").as_bytes(),false,false);
+        assert_eq!(s.models.values().filter(|r|r.state==ModelState::Generating).count(),1);
+        assert!(heat_tooltip(&[],0..0,true).contains("Порожня"));
+        assert!(heat_tooltip(&[(FileDot::Failed,"Guardian".into())],0..1,false).contains("Guardian"));
     }
     #[test]
     fn active_cloud_model_keeps_last_measured_rate_without_inventing_live_tokens(){

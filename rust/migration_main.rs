@@ -344,7 +344,7 @@ fn cloud_ui_event(event:&blackchpok_point_edit::native_discovery::Event){
     let row=match event{
         Event::CatalogModel{endpoint,model}=>Some((endpoint,model,"catalog",String::new())),
         Event::RequestStarted{endpoint,model}=>Some((endpoint,model,"probe",String::new())),
-        Event::Started{endpoint,model}=>Some((endpoint,model,"probe",String::new())),
+        Event::Started{endpoint,model}=>Some((endpoint,model,"queued",String::new())),
         Event::Verified{endpoint,model,latency_ms}=>Some((endpoint,model,"verified",latency_ms.to_string())),
         Event::Failed{endpoint,model:Some(model),reason}=>Some((endpoint,model,"failed",format!("{reason:?}"))),
         Event::Held{endpoint,model}=>Some((endpoint,model,"held",String::new())),
