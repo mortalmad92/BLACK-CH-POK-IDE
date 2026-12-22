@@ -1090,6 +1090,17 @@ impl ExportView {
     }
 }
 
+fn remembered_panel_width(previous:u16,measured:f32,user_resize:bool)->u16{
+    if user_resize&&measured.is_finite(){measured.round().clamp(64.,8192.) as u16}else{previous}
+}
+#[cfg(test)]
+#[test]
+fn automatic_layout_clamps_do_not_overwrite_requested_panel_width(){
+    assert_eq!(remembered_panel_width(330,180.,false),330);
+    assert_eq!(remembered_panel_width(0,110.,false),0);
+    assert_eq!(remembered_panel_width(330,280.,true),280);
+    assert_eq!(remembered_panel_width(330,f32::NAN,true),330);
+}
 struct NativeApp {
     studio:studio::Studio,
     views:blackchpok_workbench_live_views::Live,
@@ -2012,6 +2023,9 @@ impl NativeApp {
             if right{egui::SidePanel::right(id)}else{egui::SidePanel::left(id)}
         };
         let panel_width=|i:usize,default:f32|if layout.widths[i]==0{default}else{layout.widths[i] as f32};
+        // Same persisted-layout rule as Desktop: transient animation or
+        // window-size constraints must not become the next requested width.
+        let resize_active=ctx.input(|i|i.pointer.any_down())&&egui::DragAndDrop::payload::<super::PanelDrag>(ctx).is_none();
         let tree=side_panel(0);
         let tree_result=tree.resizable(true).default_width(panel_width(0,281.)).max_width(ctx.content_rect().width()*0.43).show_animated(ctx,self.show_files, |ui| {
             ui.add_space(10.);
@@ -2117,7 +2131,7 @@ impl NativeApp {
                 }
             });
         });
-        if let Some(p)=tree_result{self.panel_widths[0]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
+        if let Some(p)=tree_result{self.panel_widths[0]=remembered_panel_width(self.panel_widths[0],p.response.rect.width(),resize_active&&self.show_files);}
         {
             let width=ctx.content_rect().width();
             let mut pick_model=false;
@@ -2342,7 +2356,7 @@ impl NativeApp {
                     });
                 });
             if pick_model{self.refresh_models(ctx);}
-            if let Some(p)=agent_result{self.panel_widths[1]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
+            if let Some(p)=agent_result{self.panel_widths[1]=remembered_panel_width(self.panel_widths[1],p.response.rect.width(),resize_active&&self.agent);}
         }
         {
             let search_result=side_panel(2).resizable(true).default_width(panel_width(2,330.)).max_width((ctx.available_rect().width()*0.48).max(140.)).show_animated(ctx,self.show_search, |ui| {
@@ -2373,7 +2387,7 @@ impl NativeApp {
                     });
                 }
             });
-            if let Some(p)=search_result{self.panel_widths[2]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
+            if let Some(p)=search_result{self.panel_widths[2]=remembered_panel_width(self.panel_widths[2],p.response.rect.width(),resize_active&&self.show_search);}
         }
         {
             let cards_result=side_panel(3).resizable(true).default_width(panel_width(3,212.)).max_width((ctx.available_rect().width()*0.44).max(96.)).show_animated(ctx,self.show_code,|ui|{
@@ -2401,7 +2415,7 @@ impl NativeApp {
                     }
                 }
             });
-            if let Some(p)=cards_result{self.panel_widths[3]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
+            if let Some(p)=cards_result{self.panel_widths[3]=remembered_panel_width(self.panel_widths[3],p.response.rect.width(),resize_active&&self.show_code);}
         }
         self.local.reserve_migration(self.migration.reserves_model());
         self.chain.draw(ctx,uk,!self.smoke&&self.discard.is_none());
@@ -2725,7 +2739,11 @@ impl NativeApp {
 
 impl eframe::App for NativeApp {
     fn clear_color(&self,visuals:&egui::Visuals)->[f32;4]{super::opaque_clear_color(visuals)}
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) { self.draw(ctx); }
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let began=std::time::Instant::now();
+        self.draw(ctx);
+        self.migration.record_workspace_draw(began.elapsed());
+    }
 }
 
 pub fn run(root: PathBuf, smoke: bool) -> Result<(), Box<dyn std::error::Error>> {

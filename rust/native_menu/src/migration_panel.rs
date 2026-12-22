@@ -1289,6 +1289,14 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
     egui::CollapsingHeader::new(tr("Live file map","Жива карта файлів")).default_open(true).show(ui,|ui|{
         ui.small(tr("Green = checked; amber = saved draft; blue = working; red = failed. Percentage = passed checkpoints, not estimated completion.","Зелене = перевірено; жовте = чернетка; синє = робота; червоне = помилка. Відсоток — пройдені контрольні етапи, не прогноз."));
         let rows=file_map_rows(local);
+        // Group cloud evidence once instead of scanning every cloud task
+        // for every one of the 367 source rows on each repaint.
+        let mut grouped:BTreeMap<(&str,&str),Vec<FileDot>>=BTreeMap::new();
+        if let Some(s)=cloud{
+            for ((path,blob,_),dot) in &s.cloud_points{
+                grouped.entry((path.as_str(),blob.as_str())).or_default().push(*dot);
+            }
+        }
         egui::ScrollArea::vertical().id_salt("live-file-map").max_height(220.).show(ui,|ui|{
             ui.spacing_mut().item_spacing.y=3.;
             for (path,file) in rows{
@@ -1306,7 +1314,8 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                             ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("migration-file-preview"),(path.clone(),preview)));
                         }
                     });
-                    if file.chunk_total>0||cloud.is_some_and(|s|s.cloud_points.keys().any(|(a,b,_)|a==path&&b==&file.blob))||local.cloud_checks.contains_key(path){
+                    let points=grouped.get(&(path.as_str(),file.blob.as_str()));
+                    if file.chunk_total>0||points.is_some()||local.cloud_checks.contains_key(path){
                         ui.horizontal_wrapped(|ui|{
                             if file.chunk_total>0{
                                 ui.small(format!("L {}/{}",file.chunks.values().filter(|s|**s==FileDot::Saved).count(),file.chunk_total));
@@ -1316,10 +1325,9 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                                 }
                                 if file.chunk_total>80{ui.small("…");}
                             }
-                            if let Some(s)=cloud{
-                                let points=s.cloud_points.iter().filter(|((a,b,_),_)|a==path&&b==&file.blob).collect::<Vec<_>>();
+                            if let Some(points)=points{
                                 if !points.is_empty(){ui.small(format!("C {}",points.len()));}
-                                for ((_,_,_),dot) in points.iter().take(40){
+                                for dot in points.iter().take(40){
                                     ui.colored_label(dot.color(p),"●").on_hover_text(dot.label(uk));
                                 }
                                 if points.len()>40{ui.small("…");}
@@ -1555,8 +1563,19 @@ fn prepare_embedded(root:&Path,stop:&AtomicBool,local_only:bool)->io::Result<Con
 fn prepare_embedded(_root:&Path,_stop:&AtomicBool,_local_only:bool)->io::Result<Config>{Err(invalid("Unsupported bootstrap"))}
 struct Setup{stop:Arc<AtomicBool>,rx:mpsc::Receiver<io::Result<Config>>,started:Instant}
 struct Preflight{root:PathBuf,config:Config,rx:Option<mpsc::Receiver<Preparation>>,state:Preparation}
-pub struct Panel{pub open:bool,setup:Option<Setup>,preflight:Option<Preflight>,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String,gemini_input:String,gemini_status:String,github_progress:super::github_progress::Publisher}
+#[derive(Default)]
+struct DrawTiming{samples:u64,slow:u64,last_us:Option<u64>,max_us:u64}
+impl DrawTiming{
+    fn record(&mut self,elapsed:Duration){
+        let us=elapsed.as_micros().min(u64::MAX as u128) as u64;
+        self.samples=self.samples.saturating_add(1);
+        self.last_us=Some(us);self.max_us=self.max_us.max(us);
+        if us>33_333{self.slow=self.slow.saturating_add(1);}
+    }
+}
+pub struct Panel{draw_timing:DrawTiming,pub open:bool,setup:Option<Setup>,preflight:Option<Preflight>,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String,gemini_input:String,gemini_status:String,github_progress:super::github_progress::Publisher}
 impl Panel{
+    pub(crate) fn record_workspace_draw(&mut self,elapsed:Duration){self.draw_timing.record(elapsed);}
     fn diagnostics_report(&self)->String{
         use std::fmt::Write as _;
         let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|v|v.as_secs());
@@ -1598,6 +1617,7 @@ impl Panel{
             let _=writeln!(report,"discovery_hint provider={} endpoint_id={} policy={policy}",diagnostic_provider(endpoint),diagnostic_id(endpoint));
         }
         let _=writeln!(report,"github_public_progress_enabled={} status={:?}",self.github_progress.enabled(),self.github_progress.status());
+        let _=writeln!(report,"ui_workspace_draw samples={} last_us={:?} max_us={} over_33ms={} scope=CPU-side_workspace_update_not_GPU_present",self.draw_timing.samples,self.draw_timing.last_us,self.draw_timing.max_us,self.draw_timing.slow);
         report.push_str("Privacy: raw logs, prompts, source code, arbitrary identifiers, full paths and credentials excluded. Unknown values are None; hashes correlate rows only.\n");
         report
     }
@@ -1607,7 +1627,7 @@ impl Panel{
             config.online_knowledge=env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")!="0";
             config.cloud_with_continuous=env("BLACKCHPOK_MIGRATION_CLOUD_24_7")!="0";
         }
-        Self{setup:None,preflight:None,open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config,local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new(),gemini_input:String::new(),gemini_status:String::new(),github_progress:Default::default()}}
+        Self{draw_timing:Default::default(),setup:None,preflight:None,open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config,local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new(),gemini_input:String::new(),gemini_status:String::new(),github_progress:Default::default()}}
     fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
     fn can_start(&self,mode:Mode)->bool{
         let trial_running=self.local.as_ref().is_some_and(|j|j.mode==Mode::LiveTest&&j.running());
@@ -3004,6 +3024,12 @@ mod tests{
             assert_eq!(labels.matches("tok/s").count(),1,"only the local fixture has measured usage");
         }
         drop(send);
+    }
+    #[test]
+    fn draw_timing_reports_measured_workspace_updates_only(){
+        let mut t=DrawTiming::default();assert_eq!(t.last_us,None);
+        t.record(Duration::from_millis(12));t.record(Duration::from_millis(48));
+        assert_eq!(t.samples,2);assert_eq!(t.last_us,Some(48_000));assert_eq!(t.max_us,48_000);assert_eq!(t.slow,1);
     }
     #[test]
     fn file_map_order_remains_stable_during_live_status_changes(){
