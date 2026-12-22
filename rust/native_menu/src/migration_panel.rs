@@ -237,7 +237,7 @@ fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_
 fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end_matches(')').parse::<f64>().ok()?;(n.is_finite()&&n>=0.).then_some(n)}
 
 #[derive(Default)]
-struct Snapshot{recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
+struct Snapshot{online_requested:bool,recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,interface_failures:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn fresh_cloud_reply(&self,endpoint:&str,row:&ModelRow,running:bool,now:Instant)->bool{
@@ -430,9 +430,19 @@ impl Snapshot{
             if text.starts_with("PIPELINE_ROUND\t")&&text.ends_with("\taccepted=0"){
                 if let (Some(h),Some(f))=(field(&text,"held=").and_then(|n|n.parse().ok()),field(&text,"failed=").and_then(|n|n.parse().ok())){self.round_counts=Some((h,f));}
             }
+            if text.starts_with("KNOWLEDGE_OFFLINE\t"){
+                self.online_requested=false;
+                (self.knowledge_fresh,self.knowledge_available)=(None,None);
+            }
             if let Some(row)=text.strip_prefix("KNOWLEDGE_REFRESH\t"){
-                self.knowledge_fresh=row.split('\t').find_map(|s|s.strip_prefix("fresh=").and_then(|n|n.parse().ok()));
-                self.knowledge_available=row.split('\t').find_map(|s|s.strip_prefix("available=").and_then(|n|n.parse().ok()));
+                let mut fields=row.split('\t');
+                let fresh=fields.next().and_then(|v|v.strip_prefix("fresh=")?.parse::<usize>().ok());
+                let available=fields.next().and_then(|v|v.strip_prefix("available=")?.parse::<usize>().ok());
+                if matches!((fresh,available),(Some(f),Some(a)) if f<=a)
+                    &&fields.next()==Some("public_reference_only")&&fields.next().is_none(){
+                    self.online_requested=true;
+                    (self.knowledge_fresh,self.knowledge_available)=(fresh,available);
+                }
             }
             if let Some(n)=text.strip_prefix("Eligible Python source files: ").and_then(|v|v.parse().ok()){self.inventory=Some(n);}
             if text=="MIGRATION_IDLE_WATCH\tlocal_metadata_complete=1\taccepted=0"{self.idle_watch=true;}
@@ -731,7 +741,7 @@ impl OwnedStop{
 struct Job{mode:Mode,started:Instant,state:Arc<Mutex<Snapshot>>,stop:Arc<AtomicBool>,can_stop:bool,worker:thread::JoinHandle<()>}
 impl Job{fn running(&self)->bool{!self.worker.is_finished()}}
 fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
-    let state=Arc::new(Mutex::new(Snapshot::default()));let stop=Arc::new(AtomicBool::new(false));
+    let state=Arc::new(Mutex::new(Snapshot{online_requested:plan.knowledge_curl.is_some(),..Snapshot::default()}));let stop=Arc::new(AtomicBool::new(false));
     let shared=state.clone();let cancel=stop.clone();let gui=ctx.clone();let mode=plan.mode;
     let can_stop=plan.marker.is_some();let started=Instant::now();
     let worker=thread::Builder::new().name("native-migration-ui".into()).spawn(move||{
@@ -1605,6 +1615,35 @@ impl Panel{
                         progress_panel(ui,Some(&s),Some(s.elapsed.unwrap_or_else(||job.started.elapsed())),uk,project,&mode,buttons);
                         if let Some(note)=&s.outcome{ui.label(note);}
                     }else{progress_panel(ui,None,None,uk,project,readiness.err().unwrap_or(if preparation==Preparation::Bootstrap{tr("Start · auto-prepare embedded engine","Старт · автоматична підготовка вбудованого рушія")}else{tr("Ready","Готовий до запуску")}),buttons);}
+                    // SM-15: report the launched worker, even if settings change mid-run.
+                    ui.horizontal_wrapped(|ui|{
+                        ui.strong(tr("Public references","Публічні джерела"));
+                        if let Some(job)=self.local.as_ref().filter(|j|j.running()){
+                            let s=lock(&job.state);
+                            match (s.knowledge_fresh,s.knowledge_available){
+                                (Some(_),Some(0))=>{ui.label(tr("No online results · bundled only","Немає онлайн-результатів · вбудовані матеріали"));},
+                                (Some(f),Some(a))=>{ui.label(format!("{} {a} · {} {f}",tr("Last check: available","Остання перевірка: доступно"),tr("refreshed","оновлено")));},
+                                _=>{ui.label(if s.online_requested{tr("Awaiting refresh report","Очікування звіту про оновлення")}else{tr("Bundled only","Тільки вбудовані матеріали")});}
+                            }
+                        }else{ui.label(if self.config.online_knowledge{tr("Enabled on start","Увімкнено при старті")}else{tr("Offline","Офлайн")});}
+                        ui.separator();
+                        ui.strong(tr("Cloud subagents","Хмарні субагенти"));
+                        if let Some(job)=self.discovery.as_ref().filter(|j|j.running()){
+                            ui.label(job.mode.title(uk));
+                            if matches!(job.mode,Mode::Public|Mode::PublicWatch){
+                                // Probe replies do not count as saved migration work.
+                                let saved=lock(&job.state).models.values().fold(0u64,|n,m|n.saturating_add(m.drafts));
+                                ui.label(format!("{} {saved}",tr("Draft / Point saves:","Збережень чернеток / Point:")));
+                            }
+                        }else{
+                            let status=if self.route_rx.is_some(){tr("Checking routes","Перевірка маршрутів")}
+                            else if !self.config.cloud_with_continuous{tr("Auto-start off","Автозапуск вимкнено")}
+                            else if !self.route_error.is_empty(){tr("Route setup failed · check settings","Помилка маршруту · перевірте налаштування")}
+                            else if self.cloud_pending{tr("Awaiting clearance","Очікування дозволу")}
+                            else{tr("Idle · approved routes only","Неактивні · лише дозволені маршрути")};
+                            ui.label(status);
+                        }
+                    });
                     if hide{self.open=false;}
                     if let Some(reason)=readiness.err().filter(|_|self.setup.is_none()&&!self.lane_running(Mode::Local)){
                         ui.horizontal_wrapped(|ui|{
@@ -2547,6 +2586,12 @@ mod tests{
         assert!(s.rows.back().unwrap().ends_with("[truncated]"));
         s.line(b"KNOWLEDGE_REFRESH\tfresh=2\tavailable=5\tpublic_reference_only",false,false);
         assert_eq!((s.knowledge_fresh,s.knowledge_available),(Some(2),Some(5)));
+        s.line(b"KNOWLEDGE_OFFLINE\ttrusted curl unavailable; static knowledge retained",false,false);
+        assert_eq!((s.knowledge_fresh,s.knowledge_available),(None,None));
+        s.line(b"KNOWLEDGE_REFRESH\tfresh=3\tavailable=2\tpublic_reference_only",false,false);
+        assert_eq!((s.knowledge_fresh,s.knowledge_available),(None,None));
+        s.line(b"KNOWLEDGE_REFRESH\tfresh=0\tavailable=2\tpublic_reference_only",false,false);
+        assert_eq!((s.knowledge_fresh,s.knowledge_available),(Some(0),Some(2)));
         s.line(b"PIPELINE_ROUND\tattempt=1\tmetadata_ready=5\theld=1\tfailed=0\taccepted=0",false,false);
         assert_eq!(s.metadata_ready,Some(5));
         assert_eq!(Mode::ModulePlan.flag(),"--migration-module-plan");
