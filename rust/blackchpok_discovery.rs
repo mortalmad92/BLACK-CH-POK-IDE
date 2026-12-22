@@ -659,7 +659,12 @@ pub(crate) fn blackchpok_route_audit_work(route:&Route,transport:&impl Transport
 /// successful useful reply clears the streak, never provider quota fences.
 /// This session-local health is not durable authorization.
 #[derive(Default)]
-pub(crate) struct ModelRecovery{next_request:BTreeMap<String,Instant>,models:BTreeMap<String,(u32,Instant)>}
+pub(crate) struct ModelRecovery{
+    next_request:BTreeMap<String,Instant>,models:BTreeMap<String,(u32,Instant)>,
+    // Adaptive concurrency is session-local performance policy, never
+    // authorization or a replacement for the durable provider quota fence.
+    capacity:Option<usize>,capacity_successes:usize,
+}
 impl ModelRecovery{
     fn remaining(&self,model:&str,now:Instant)->Option<(u64,u32)>{
         let &(streak,due)=self.models.get(model)?;
@@ -672,6 +677,28 @@ impl ModelRecovery{
         (ms,streak)
     }
     fn success(&mut self,model:&str){self.models.remove(model);}
+    fn blackchpok_capacity(&self,ceiling:usize)->usize{
+        self.capacity.unwrap_or(ceiling).min(ceiling)
+    }
+    fn blackchpok_capacity_feedback(&mut self,ceiling:usize,verified:usize,fenced:Option<Failure>){
+        let capacity=self.blackchpok_capacity(ceiling);
+        if capacity==0{return;}
+        // Python migration_mesh: halve on quota, increase after useful
+        // success. One reduction per completed provider cycle, never per
+        // late response. A permanent hold is still owned by History.
+        if matches!(fenced,Some(Failure::Quota|Failure::QuotaRetry(_))){
+            self.capacity=Some((capacity/2).max(1));
+            self.capacity_successes=0;
+        }else if fenced.is_some(){
+            self.capacity_successes=0;
+        }else if verified>0{
+            self.capacity_successes=self.capacity_successes.saturating_add(verified);
+            if self.capacity_successes>=capacity{
+                self.capacity=Some(capacity.saturating_add(1).min(ceiling));
+                self.capacity_successes=0;
+            }
+        }
+    }
 }
 fn model_failure(reason:Failure)->bool{matches!(reason,Failure::Rejected|Failure::HttpRejected(_))}
 fn cooldown(health:Option<&Mutex<ModelRecovery>>,endpoint:&str,model:&str,emit:&(impl Fn(Event)+Sync))->Result<(),AuditError>{
@@ -750,7 +777,7 @@ pub(crate) fn blackchpok_route_audit_recovering(route:&Route,transport:&impl Tra
     // SM-11: only a model request may rotate on timeout. Catalog, auth,
     // 429 and service-level failures still use the endpoint recovery path.
     let transient_model=|reason:Failure|(independent||shared)&&matches!(reason,Failure::Timeout);
-    let count=route.parallel.min(pending.len());
+    let count=clocks.lock().map_err(|_|AuditError::Worker)?.blackchpok_capacity(route.parallel).min(pending.len());
     let start=Instant::now();
     let state=Mutex::new(State{pool,pending,next:start,summary});
     let wake=Condvar::new();
@@ -771,13 +798,18 @@ pub(crate) fn blackchpok_route_audit_recovering(route:&Route,transport:&impl Tra
                             let (guard,_)=wake.wait_timeout(s,Duration::from_millis(100)).map_err(|_|AuditError::Worker)?;
                             s=guard;continue;
                         }
-                    }else if now<s.next{
+                    }else if !shared&&now<s.next{
                         let delay=(s.next-now).min(Duration::from_millis(200));
                         let (guard,_)=wake.wait_timeout(s,delay).map_err(|_|AuditError::Worker)?;
                         s=guard;continue;
                     }
                     let (key,translate)=s.pending.pop_front().ok_or(AuditError::Worker)?;
-                    s.next=now.checked_add(Duration::from_millis(route.spacing_ms)).ok_or(AuditError::Worker)?;
+                    // Kilo already reserves its shared clock at the actual
+                    // network boundary. A second queue clock delayed even
+                    // exhausted/cached jobs that never made a request.
+                    if !independent&&!shared{
+                        s.next=now.checked_add(Duration::from_millis(route.spacing_ms)).ok_or(AuditError::Worker)?;
+                    }
                     let lease=if translate{None}else{
                         let lease=s.pool.reserve_probe(&key,millis(start),true).map_err(|_|AuditError::Worker)?;
                         if !work_first{s.summary.attempted+=1;emit(Event::Started{endpoint:endpoint.clone(),model:key.model.clone()});}Some(lease)
@@ -973,6 +1005,13 @@ pub(crate) fn blackchpok_route_audit_recovering(route:&Route,transport:&impl Tra
     s.summary.available=if s.summary.fenced.is_none()&&!stop()&&(!public||work.allowed(&route.endpoint)){
         s.pool.available_count()
     }else{0};
+    // Adapt only after all outstanding requests have returned, keeping
+    // the strongest provider fence and the exact configured upper bound.
+    // Only work-first verified admissions represent saved useful results.
+    if work_first{
+        clocks.lock().map_err(|_|AuditError::Worker)?.blackchpok_capacity_feedback(
+            route.parallel,s.summary.verified,s.summary.fenced);
+    }
     emit(Event::Finished(s.summary.clone()));
     Ok(s.summary)
 }
@@ -1068,6 +1107,57 @@ mod tests{
         assert!(free_rule(&endpoint).is_none());
         assert!(route_policy(&Route{endpoint,rule:CatalogRule::AnonymousSynthetic,parallel:1,spacing_ms:60000}).is_none());
         assert!(Endpoint::parse("https://other.example/v1beta").is_err());
+    }
+    #[test]
+    fn blackchpok_adaptive_capacity_respects_quota_and_configured_ceiling(){
+        let mut h=ModelRecovery::default();
+        assert_eq!(h.blackchpok_capacity(6),6);
+        h.blackchpok_capacity_feedback(6,5,Some(Failure::QuotaRetry(120_000)));
+        assert_eq!(h.blackchpok_capacity(6),3);
+        h.blackchpok_capacity_feedback(6,2,None);
+        assert_eq!(h.blackchpok_capacity(6),3);
+        h.blackchpok_capacity_feedback(6,1,None);
+        assert_eq!(h.blackchpok_capacity(6),4);
+        h.blackchpok_capacity_feedback(6,99,Some(Failure::Authorization));
+        assert_eq!(h.blackchpok_capacity(6),4);
+        h.blackchpok_capacity_feedback(6,4,None);
+        assert_eq!(h.blackchpok_capacity(6),5);
+        h.blackchpok_capacity_feedback(6,99,None);
+        assert_eq!(h.blackchpok_capacity(6),6);
+        h.blackchpok_capacity_feedback(6,99,None);
+        assert_eq!(h.blackchpok_capacity(6),6);
+        assert_eq!(h.blackchpok_capacity(1),1);
+        h.blackchpok_capacity_feedback(1,0,Some(Failure::Quota));
+        assert_eq!(h.blackchpok_capacity(1),1);
+    }
+    #[test]
+    fn blackchpok_kilo_exhausted_tasks_do_not_reserve_network_spacing(){
+        struct T(Mutex<Vec<String>>);
+        impl Transport for T{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{
+                Ok(br#"{"data":[{"id":"a:free"},{"id":"b:free"},{"id":"c:free"}]}"#.to_vec())
+            }
+            fn probe(&self,_:&Endpoint,model:&str)->Result<Vec<u8>,Failure>{
+                self.0.lock().unwrap().push(model.into());Ok(vec![])
+            }
+        }
+        struct W(Mutex<BTreeSet<String>>);
+        impl PublicWork for W{
+            fn allowed(&self,_:&Endpoint)->bool{true}
+            fn work_first(&self,_:&Endpoint)->bool{true}
+            fn run(&self,e:&Endpoint,m:&str,t:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{
+                if m!="c:free"||!self.0.lock().unwrap().insert(m.to_owned()){return Ok(false);}
+                t.probe(e,m)?;Ok(true)
+            }
+        }
+        let r=parse_manifest(format!("{KILO_FREE_BASE}\tsuffix\t1\t31000\n").as_bytes()).unwrap().remove(0);
+        let t=T(Mutex::new(vec![]));let h=Mutex::new(ModelRecovery::default());
+        let start=Instant::now();
+        let out=route_audit_recovering(&r,&t,&|_|{},&||start.elapsed()>Duration::from_secs(2),
+            ProbeKind::Health,&W(Mutex::new(BTreeSet::new())),true,Some(0),Some(&h)).unwrap();
+        assert_eq!((out.attempted,out.verified),(1,1));
+        assert_eq!(t.0.into_inner().unwrap(),["c:free"]);
+        assert!(start.elapsed()<Duration::from_secs(2));
     }
     #[test]
     fn kilo_timeout_rotates_public_work_and_keeps_the_shared_clock(){
