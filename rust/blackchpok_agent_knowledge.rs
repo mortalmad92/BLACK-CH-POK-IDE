@@ -117,6 +117,17 @@ pub(crate) fn blackchpok_migration_lessons(active:&[String],learned:&[String])->
     }
     out
 }
+/// Agent retrieval follows explicit Rust diagnostic relevance. Task text is
+/// data, never proof of a compiler result or permission to access history.
+pub(crate) fn blackchpok_agent_migration_lessons(goal:&str,learned:&[String])->String{
+    if !goal.to_ascii_lowercase().contains("rust"){return String::new();}
+    let active=goal.split(|c:char|!c.is_ascii_alphanumeric()&&c!='_')
+        .filter(|word|word.len()==5)
+        .map(str::to_ascii_uppercase)
+        .filter(|code|blackchpok_repair_lesson(code).is_some())
+        .collect::<Vec<_>>();
+    blackchpok_migration_lessons(&active,learned)
+}
 /// SR-07: port Python nightly migration_crate_hints using the existing
 /// conservative lexical import outline. Static candidate library names are
 /// not an approval, installation request or claim of available linkage.
@@ -722,6 +733,10 @@ mod tests{
         assert!(!out.contains("E0599")&&!out.contains("E0382")&&!out.contains("private-marker"));
         assert_eq!(out.matches("Rust migration repair experience:").count(),2);
         assert!(blackchpok_migration_lessons(&active,&[]).is_empty());
+        let agent=blackchpok_agent_migration_lessons("Rust repair e0308, E0433; private-marker",&learned);
+        assert!(agent.contains("E0308")&&agent.contains("E0433")&&!agent.contains("private-marker"));
+        assert!(blackchpok_agent_migration_lessons("Rust E03080 E0433_suffix",&learned).is_empty());
+        assert!(blackchpok_agent_migration_lessons("unrelated chat E0308",&learned).is_empty());
     }
     #[test]
     fn blackchpok_dependency_hints_use_fixed_candidates_not_source_or_approval(){

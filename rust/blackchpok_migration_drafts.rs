@@ -227,6 +227,62 @@ fn blackchpok_review_repair(root:&Path,base:&Path,original:&crate::native_migrat
     }
     Ok(failed)
 }
+/// Shared read-only lesson projection for both Supervisor and trusted local
+/// agent hosts. All metadata and oracle evidence is decoded against exact
+/// bytes in the same pinned inventory and compiler image. No new storage.
+fn blackchpok_verified_repair_experience(root:&Path,sources:&[Source],current:Option<usize>,image:&str)->io::Result<Vec<String>>{
+    use crate::native_migration_compiler::{Receipt,State,sha256};
+    let id=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
+    if current.is_some_and(|n|n>=sources.len()){return Err(invalid());}
+    let mut learned=std::collections::BTreeSet::new();
+    for (index,source) in sources.iter().enumerate(){
+        if current==Some(index)||crate::native_migration_contract::cases(&source.path,&source.blob).is_none(){continue;}
+        let verified=(||->io::Result<Vec<String>>{
+            let (status,bytes)=blackchpok_read_original(root,index,source)?;
+            if status!=Status::VerifiedDraft{return Ok(vec![]);}
+            let original=String::from_utf8(bytes.ok_or_else(invalid)?).map_err(|_|invalid())?;
+            let (_,draft,_)=blackchpok_original_paths(root,index,source);
+            let base=draft.with_extension(format!("compile-{id}.receipt"));
+            let Some(raw)=read(&base,65536)?else{return Ok(vec![]);};
+            let failed=Receipt::decode(&raw,&original,image).map_err(|_|invalid())?;
+            if failed.state!=State::Failed{return Ok(vec![]);}
+            let mut codes=failed.codes.clone();
+            // Select the same earliest compiled alternative used by export.
+            // Every contributing earlier receipt must be fully verified.
+            for attempt in blackchpok_repair_attempts(root,&base)?{
+                let (intent,draft,evidence)=blackchpok_repair_paths(&base,attempt)?;
+                let identity=blackchpok_repair_identity(&failed,attempt)?;
+                let (_,proof)=blackchpok_read_repair_proof(&intent,&draft,&evidence,&identity,image)?;
+                let (bytes,meta)=proof.ok_or_else(invalid)?;
+                if meta.state==State::Failed{
+                    codes.extend(meta.codes);continue;
+                }
+                if meta.state!=State::Compiled||meta.sha256==failed.sha256{return Ok(vec![]);}
+                let candidate=String::from_utf8(bytes).map_err(|_|invalid())?;
+                let Some(probe)=screen_probe(source,&candidate)else{return Ok(vec![]);};
+                let probe_path=root.join(format!("contract-{id}-{}.receipt",sha256(probe.as_bytes())));
+                let Some(raw)=read(&probe_path,65536)?else{return Ok(vec![]);};
+                let screen=Receipt::decode(&raw,&probe,image).map_err(|_|invalid())?;
+                let passed=match screen.state{
+                    State::Compiled=>true,
+                    State::Failed=>crate::native_migration_contract::winner(root,image,&source.path,&source.blob,&candidate)?
+                        .is_some_and(|(_,receipt,_)|receipt.sha256!=meta.sha256&&receipt.sha256!=failed.sha256),
+                    State::Blocked=>false,
+                };
+                if !passed{return Ok(vec![]);}
+                codes.retain(|code|crate::native_migration_knowledge::blackchpok_repair_lesson(code).is_some());
+                return Ok(codes);
+            }
+            Ok(vec![])
+        })();
+        match verified{
+            Ok(codes)=>learned.extend(codes),
+            Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>continue,
+            Err(e)=>return Err(e),
+        }
+    }
+    Ok(learned.into_iter().collect())
+}
 /// Local review snapshot, including failed original candidates. No writer
 /// lease acquisition, source execution, network action or acceptance credit.
 /// Trusted caller supplies the exact Git inventory, not a profile manifest.
@@ -239,6 +295,15 @@ impl BlackchpokReviewReader{
         let root=profile.join(format!("native-drafts-{revision}"));directory(&root)?;
         if read(&root.join("inventory.tsv"),MAX_MANIFEST)?.as_deref()!=Some(manifest.as_slice()){return Err(invalid());}
         Ok(Self{root,revision:revision.to_owned(),sources:sources.to_vec()})
+    }
+    /// Trusted local host only. Scope matches the canonical profile used
+    /// by the reader and the agent. Return only fixed diagnostic codes, not
+    /// paths, source, receipts, or a new memory/permission grant.
+    pub(crate) fn blackchpok_agent_repair_experience(&self,profile:&Path,image:&str)->io::Result<Vec<String>>{
+        if self.root.parent()!=Some(fs::canonicalize(profile)?.as_path()){return Err(invalid());}
+        let expected=Store::inventory_record(&self.revision,&self.sources)?;
+        if read(&self.root.join("inventory.tsv"),MAX_MANIFEST)?.as_deref()!=Some(expected.as_slice()){return Err(invalid());}
+        blackchpok_verified_repair_experience(&self.root,&self.sources,None,image)
     }
     /// Export inert .rs files for independent review, not product integration.
     /// A new private directory is exclusively created; only a final manifest
@@ -731,32 +796,7 @@ impl Store{
     /// own exact bounded oracle pass can establish a lesson. Reconstruct
     /// from existing receipts after restart, without a second memory store.
     pub(crate) fn blackchpok_repair_experience(&self,current:usize,image:&str)->io::Result<Vec<String>>{
-        use crate::native_migration_compiler::State;
-        if current>=self.sources.len(){return Err(invalid());}
-        let mut learned=std::collections::BTreeSet::new();
-        for (index,source) in self.sources.iter().enumerate(){
-            if index==current||crate::native_migration_contract::cases(&source.path,&source.blob).is_none(){continue;}
-            let verified=(||->io::Result<Vec<String>>{
-                let Some((code,passed,Some(attempt)))=self.compiled_candidate(index,image)?else{return Ok(vec![]);};
-                if self.screen_evidence(source,&code,image)?.0!=Screen::Passed{return Ok(vec![]);}
-                let Some(root)=self.compile_receipt(index,image)?else{return Ok(vec![]);};
-                let mut codes=Vec::new();
-                for r in std::iter::once(root).chain(self.repair_receipts(index,image)?.into_iter()
-                    .filter(|(n,_)|*n<attempt).map(|(_,r)|r)){
-                    if r.state==State::Failed&&r.sha256!=passed.sha256{
-                        codes.extend(r.codes.into_iter().filter(|code|crate::native_migration_knowledge::blackchpok_repair_lesson(code).is_some()));
-                    }
-                }
-                Ok(codes)
-            })();
-            match verified{
-                Ok(codes)=>learned.extend(codes),
-                // Optional guidance must not hold an unrelated active file.
-                Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>continue,
-                Err(e)=>return Err(e),
-            }
-        }
-        Ok(learned.into_iter().collect())
+        blackchpok_verified_repair_experience(&self.root,&self.sources,Some(current),image)
     }
     /// Exact previously failed bytes under the same immutable compiler
     /// image already have a receipt. Reusing it is not a new compilation.
@@ -1399,14 +1439,40 @@ mod tests{
             s.screen_compiled(0,&mut compiler).unwrap();
             let expected=if state==State::Compiled{vec!["E0308".to_owned()]}else{vec![]};
             assert_eq!(s.blackchpok_repair_experience(1,&image).unwrap(),expected);
+            let reader=BlackchpokReviewReader::blackchpok_open(&p.0,&rev,&src).unwrap();
+            assert_eq!(reader.blackchpok_agent_repair_experience(&p.0,&image).unwrap(),expected);
+            let other_profile=Temp::new();
+            assert!(reader.blackchpok_agent_repair_experience(&other_profile.0,&image).is_err());
             assert!(s.blackchpok_repair_experience(0,&image).unwrap().is_empty());
             assert!(s.blackchpok_repair_experience(1,&other).unwrap().is_empty());
             drop(s);
             let s=Store::open(&p.0,&rev,&src).unwrap();
             assert_eq!(s.blackchpok_repair_experience(1,&image).unwrap(),expected);
             let probe=screen_probe(&src[0],fixed).unwrap();
+            if state==State::Failed{
+                // Synthetic exact fixture receipts for the separate reviewed
+                // contract winner. Neither the failed screen nor a mere
+                // candidate is allowed to teach before both passes exist.
+                let corrected="pub const fn migration_retention(_:u32,_:u32,_:i32,_:u32)->u32{2}";
+                let corrected_probe=screen_probe(&src[0],corrected).unwrap();
+                let winner=s.screen_path(&image,&probe).unwrap().with_extension("behavior-winner");
+                let record=format!("BC-CONTRACT-WINNER-1\n{}\n2\n{}\t{}\n{}",sha256(fixed.as_bytes()),
+                    corrected.len(),sha256(corrected.as_bytes()),corrected);
+                write_new(&winner,record.as_bytes()).unwrap();
+                assert!(s.blackchpok_repair_experience(1,&image).unwrap().is_empty());
+                for code in [corrected,corrected_probe.as_str()]{
+                    let pass=Receipt{sha256:sha256(code.as_bytes()),image:image.clone(),state:State::Compiled,
+                        codes:vec![],locations:vec![],suggestions:vec![]};
+                    write_new(&s.screen_path(&image,code).unwrap(),pass.encode().as_bytes()).unwrap();
+                }
+                assert_eq!(s.blackchpok_repair_experience(1,&image).unwrap(),vec!["E0308".to_owned()]);
+                assert_eq!(reader.blackchpok_agent_repair_experience(&p.0,&image).unwrap(),vec!["E0308".to_owned()]);
+                fs::write(s.screen_path(&image,&corrected_probe).unwrap(),b"tampered").unwrap();
+                assert!(s.blackchpok_repair_experience(1,&image).unwrap().is_empty());
+            }
             fs::write(s.screen_path(&image,&probe).unwrap(),b"tampered").unwrap();
             assert!(s.blackchpok_repair_experience(1,&image).unwrap().is_empty());
+            assert!(reader.blackchpok_agent_repair_experience(&p.0,&image).unwrap().is_empty());
             assert_eq!(s.verified_draft(0).unwrap(),original);
         }
     }

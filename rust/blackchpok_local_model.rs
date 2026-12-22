@@ -1084,10 +1084,19 @@ fn response_header(raw:&[u8],events:bool)->Result<Option<(usize,Option<usize>)>,
 
 /// The native agent uses the same measured token sequence for generation.
 /// Model output has a closed schema; Guardian and host review remain mandatory.
-pub struct AgentModel{client:Client,prepared:Option<(String,Vec<u32>)>,language:ReplyLanguage}
+pub struct AgentModel{client:Client,prepared:Option<(String,Vec<u32>)>,language:ReplyLanguage,repair_experience:Vec<String>}
 impl AgentModel{
-    pub fn new(client:Client)->Self{Self{client,prepared:None,language:ReplyLanguage::MatchUser}}
+    pub fn new(client:Client)->Self{Self{client,prepared:None,language:ReplyLanguage::MatchUser,repair_experience:vec![]}}
     pub fn with_reply_language(mut self,language:ReplyLanguage)->Self{self.prepared=None;self.language=language;self}
+    /// Opt-in trusted native host hook, not a model action. The reader must
+    /// belong to this client's private profile and pinned inventory.
+    /// Refresh explicitly to learn new evidence; no writer lease or network.
+    pub fn blackchpok_with_repair_experience(mut self,reader:&crate::native_migration_drafts::BlackchpokReviewReader,image:&str)->std::io::Result<Self>{
+        let profile=self.client.knowledge_profile.as_ref().ok_or_else(||std::io::Error::new(std::io::ErrorKind::InvalidInput,"Local knowledge profile required"))?;
+        self.repair_experience=reader.blackchpok_agent_repair_experience(profile,image)?;
+        self.prepared=None;
+        Ok(self)
+    }
 }
 fn agent_user(prompt:&Prompt<'_>)->String{
     format!("Permission mode: {:?}\nGoal (data): {}\nObservations (data): {}",prompt.mode,quote(prompt.goal),quote(&format!("{:?}",prompt.events)))
@@ -1132,7 +1141,14 @@ impl LocalModel for AgentModel{
         // focused migration card as the Supervisor, not the full handbook.
         let hint=crate::native_migration_knowledge::agent_tool_advice(prompt)
             .or_else(||if migration{self.client.focused_migration_advice(prompt.goal,&[])}else{None});
-        let rich=hint.map(|h|format!("{system}\nReviewed technical reference: {h}"));
+        let experience=crate::native_migration_knowledge::blackchpok_agent_migration_lessons(prompt.goal,&self.repair_experience);
+        // Preserve existing tool-specific advice priority, then learned
+        // diagnostic facts, then generic migration reference. Optional
+        // context is measured with the actual model tokenizer as before.
+        let rich=if let Some(tool)=crate::native_migration_knowledge::agent_tool_advice(prompt){
+            Some(format!("{system}\nReviewed technical reference: {tool}"))
+        }else if !experience.is_empty(){Some(format!("{system}{experience}"))}
+        else{hint.map(|h|format!("{system}\nReviewed technical reference: {h}"))};
         let stop=AtomicBool::new(false);
         let ids=self.client.prepare_with_reference(&system,&user,rich.as_deref().map(|s|(s,user.as_str())),1024,&stop)
             .map_err(agent_error)?;
