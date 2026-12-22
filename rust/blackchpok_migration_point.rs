@@ -238,6 +238,12 @@ pub(crate) fn blackchpok_line_repair(source:&str,draft:&str,receipt:&Receipt)->O
     let lines:Vec<&str>=draft.split_inclusive('\n').collect();
     let mut seen=std::collections::BTreeSet::new();
     for loc in ranked_locations(receipt){
+        // SR-07: duplicate items, reexports and conflicting impls can
+        // require removing a redundant declaration or editing both owners.
+        // The single-line contract forbids deletion; route these locations
+        // to the existing exact-edit protocol instead. Other independently
+        // located errors (including syntax) remain eligible for line repair.
+        if matches!(loc.code.as_str(),"E0252"|"E0255"|"E0364"|"E0365"|"E0428"|"E0592"|"E0119"){continue;}
         let line=loc.line as usize;
         if !seen.insert(line){continue;}
         if line==0||line>lines.len(){continue;}
@@ -355,6 +361,32 @@ mod tests{
         assert!(p.find("Lines 996..1001").unwrap()<p.find("Lines 1..20").unwrap());
         assert!(p.contains("16-entry cap"));
         assert_eq!(line_repair(source,&large,&r).unwrap().line,1001);
+    }
+    #[test]
+    fn blackchpok_structural_diagnostics_keep_exact_edit_available(){
+        use crate::native_migration_compiler::Location;
+        let source="class Choice: pass\ndef f(): return 1";
+        let draft="struct Choice;\nstruct Choice;\nfn f()->i32 { false }\n";
+        let location=|code:&str,line|Location{code:code.into(),line,column:1};
+        for code in ["E0252","E0255","E0364","E0365","E0428","E0592","E0119"]{
+            let mut r=failed(draft);
+            r.codes=vec![code.into()];
+            r.locations=vec![location(code,2)];
+            let before=r.encode();
+            assert!(line_repair(source,draft,&r).is_none());
+            assert!(prompt(source,draft,&r).unwrap().contains(&r.sha256));
+            assert_eq!(r.encode(),before);
+            r.codes.push("E0308".into());r.codes.sort();
+            r.locations.push(location("E0308",3));r.locations.sort();
+            assert_eq!(line_repair(source,draft,&r).unwrap().line,3);
+        }
+        // An exact edit may reconcile a redundant definition without
+        // changing any unrelated bytes; Guardian still has to recompile.
+        let mut r=failed(draft);
+        r.codes=vec!["E0428".into()];
+        r.locations=vec![location("E0428",2)];
+        let response=patch(&r,r#"[{"old":"struct Choice;\nstruct Choice;","new":"struct Choice;"}]"#);
+        assert_eq!(apply(draft,&r,&response).unwrap(),"struct Choice;\nfn f()->i32 { false }\n");
     }
     #[test]
     fn host_selected_line_trial_uses_exact_receipt_and_preserves_repeated_neighbors(){
