@@ -1,5 +1,7 @@
 # BlackChpok Light Node 0.1.2 — independent prototype
 
+**Licensing and identity / Ліцензія та ідентичність:** first-party code is covered by [BCCL-1.0](../LICENSE) ([UA](../LICENSE_UA.md)); third-party rights remain separate. Commercial use requires separate written permission. See [commercial licensing](../COMMERCIAL_LICENSE.md), [name register](../docs/NAME_REGISTER.md) and [IP transition audit](../docs/IP_DEPENDENCY_TRANSITION.md). This is not a trademark registration, independent distribution clearance or production authorization.
+
 [Master roadmap and readiness register (UA)](../docs/MASTER_ROADMAP.md).
 
 A separate command-line package for a CPU-only computer. No IDE, model
