@@ -90,7 +90,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_rust_migration_engine.py'
           python -m unittest discover -s tests -p 'test_rust_migration_nightly.py'
           python -m unittest discover -s tests -p 'test_autonomous_continuous.py'
-          python tools/rust_migration_engine.py blackchpok_ide/multiscale.py --function _paeth --output rust/generated_paeth.rs --verify
+          python tools/rust_migration_engine.py blackchpok_ide/multiscale.py --function _paeth --output rust/blackchpok_generated_paeth.rs --verify
       - name: Generate synthetic oracle
         run: python -c "import os, runpy; runpy.run_path('tests/test_point_edit.py')['write_rust_oracle'](os.environ['POINT_EDIT_FIXTURES'])"
       - name: Install pinned Rust toolchain

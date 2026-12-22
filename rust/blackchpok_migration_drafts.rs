@@ -69,11 +69,13 @@ pub fn blackchpok_verify_handoff(path:&Path,revision:&str,sources:&[Source],imag
     let manifest=std::str::from_utf8(&bytes).map_err(|_|invalid())?;
     // V1 retains inert .rs.txt names; V2 exports real Rust source files.
     // Both versions carry metadata-only evidence and zero acceptance.
-    let (body,extension,screened)=if let Some(body)=manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-3\n{image}\n")){
-        (body,"rs",true)
+    let (body,extension,screened,prefixed)=if let Some(body)=manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-4\n{image}\n")){
+        (body,"rs",true,true)
+    }else if let Some(body)=manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-3\n{image}\n")){
+        (body,"rs",true,false)
     }else if let Some(body)=manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-2\n{image}\n")){
-        (body,"rs",false)
-    }else{(manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-1\n{image}\n")).ok_or_else(invalid)?,"rs.txt",false)};
+        (body,"rs",false,false)
+    }else{(manifest.strip_prefix(&format!("BC-LOCAL-HANDOFF-1\n{image}\n")).ok_or_else(invalid)?,"rs.txt",false,false)};
     let mut lines=body.strip_suffix('\n').ok_or_else(invalid)?.split('\n');
     let mut count=0usize;
     let mut previous=None;
@@ -91,7 +93,7 @@ pub fn blackchpok_verify_handoff(path:&Path,revision:&str,sources:&[Source],imag
         if index.to_string()!=parts[0]||previous.is_some_and(|p|p>=index)||parts[1]!=s.blob||parts[2]!=s.path{return Err(invalid());}
         let attempt=parts[4].parse::<u64>().map_err(|_|invalid())?;
         if attempt.to_string()!=parts[4]{return Err(invalid());}
-        let name=format!("{index:06}-{}.{extension}",s.blob);
+        let name=if prefixed{format!("blackchpok_{index:06}_{}.rs",s.blob)}else{format!("{index:06}-{}.{extension}",s.blob)};
         if parts[5]!=name{return Err(invalid());}
         let receipt_name=format!("{name}.receipt");
         let raw=read(&path.join(&name),MAX_DRAFT)?.ok_or_else(invalid)?;
@@ -472,7 +474,7 @@ impl Store{
         sync_directory(&self.root)?;
         let inventory=read(&self.root.join("inventory.tsv"),MAX_MANIFEST)?.ok_or_else(invalid)?;
         write_new(&path.join("inventory.tsv"),&inventory)?;
-        let mut manifest=format!("BC-LOCAL-HANDOFF-3\n{image}\n");
+        let mut manifest=format!("BC-LOCAL-HANDOFF-4\n{image}\n");
         let mut count=0;let mut invalid_count=0;
         for (index,s) in self.sources.iter().enumerate(){
             let candidate=match self.compiled_candidate(index,image){
@@ -494,7 +496,7 @@ impl Store{
                     Err(e) if e.kind()==io::ErrorKind::InvalidData=>{invalid_count+=1;continue;},
                     Err(e)=>return Err(e),
                 };
-                let filename=format!("{index:06}-{}.rs",s.blob);
+                let filename=format!("blackchpok_{index:06}_{}.rs",s.blob);
                 if let Some(bytes)=evidence{write_new(&path.join(format!("{filename}.contract")),&bytes)?;}
                 write_new(&path.join(&filename),code.as_bytes())?;
                 write_new(&path.join(format!("{filename}.receipt")),receipt.encode().as_bytes())?;
@@ -816,7 +818,7 @@ mod tests{
             assert_eq!(verify_handoff(&out,&rev,&src,&image).unwrap(),1);
             let manifest=fs::read_to_string(out.join("handoff.tsv")).unwrap();
             assert!(manifest.contains(&format!("\t{expected:?}\n")));assert!(manifest.ends_with("accepted=0\n"));
-            fs::write(out.join(format!("000000-{BLOB}.rs.contract")),b"tampered").unwrap();
+            fs::write(out.join(format!("blackchpok_000000_{BLOB}.rs.contract")),b"tampered").unwrap();
             assert!(verify_handoff(&out,&rev,&src,&image).is_err());
             assert_eq!(s.verified_draft(0).unwrap(),code);
         }
@@ -980,17 +982,24 @@ mod tests{
         fs::write(out.join("handoff.tsv"),manifest.replace("COMPLETE\t1","COMPLETE\t2")).unwrap();
         assert!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).is_err());
         fs::write(out.join("handoff.tsv"),&manifest).unwrap();
-        let code_path=out.join(format!("000000-{}.rs","a".repeat(40)));
+        let code_path=out.join(format!("blackchpok_000000_{}.rs","a".repeat(40)));
         fs::write(&code_path,b"changed").unwrap();
         assert!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).is_err());
         fs::write(&code_path,fixed).unwrap();
         assert!(fs::read_to_string(out.join("handoff.tsv")).unwrap().ends_with("COMPLETE\t1\taccepted=0\n"));
         assert_eq!(fs::read_to_string(&code_path).unwrap(),fixed);
+        let prefixed=format!("blackchpok_000000_{}.rs","a".repeat(40));
         let name=format!("000000-{}.rs","a".repeat(40));
         let legacy=format!("{name}.txt");
-        let v2=fs::read_to_string(out.join("handoff.tsv")).unwrap();
-        assert!(v2.starts_with("BC-LOCAL-HANDOFF-3\n"));
-        let v2=v2.replace("BC-LOCAL-HANDOFF-3","BC-LOCAL-HANDOFF-2").replace("\tUnsupported\n","\n");
+        let v4=fs::read_to_string(out.join("handoff.tsv")).unwrap();
+        assert!(v4.starts_with("BC-LOCAL-HANDOFF-4\n"));
+        fs::rename(out.join(&prefixed),out.join(&name)).unwrap();
+        fs::rename(out.join(format!("{prefixed}.receipt")),out.join(format!("{name}.receipt"))).unwrap();
+        assert!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).is_err());
+        let v3=v4.replace("BC-LOCAL-HANDOFF-4","BC-LOCAL-HANDOFF-3").replace(&prefixed,&name);
+        fs::write(out.join("handoff.tsv"),&v3).unwrap();
+        assert_eq!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).unwrap(),1);
+        let v2=v3.replace("BC-LOCAL-HANDOFF-3","BC-LOCAL-HANDOFF-2").replace("\tUnsupported\n","\n");
         fs::write(out.join("handoff.tsv"),&v2).unwrap();
         assert_eq!(verify_handoff(&out,&"c".repeat(40),&sources(),&image).unwrap(),1);
         fs::rename(out.join(&name),out.join(&legacy)).unwrap();

@@ -106,8 +106,8 @@ pub(crate) mod native_durable;
 pub(crate) use native_durable as blackchpok_durable;
 #[cfg(feature = "local-formulas")]
 #[allow(unused_parens)]
-// This exact filename is the verified generator publication contract.
-#[path = "generated_local.rs"]
+// Canonical verified generator publication contract.
+#[path = "blackchpok_generated_local.rs"]
 mod blackchpok_generated_local;
 #[path = "blackchpok_context_policy.rs"]
 pub mod context_policy;

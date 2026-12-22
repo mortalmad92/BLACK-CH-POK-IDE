@@ -1,6 +1,6 @@
 """Offline Rust migration. Stage reviewed builds separately from untrusted drafts under rust/staging.
 
-Explicit --self-migrate may create only rust/generated_local.rs from validated
+Explicit --self-migrate may create only rust/blackchpok_generated_local.rs from validated
 integer plans. Existing files are never replaced.
 
 Deterministic candidates are compiled to metadata with the existing local
@@ -3396,7 +3396,7 @@ def migrate_formulas(model, deadline):
             if stopped() or time.monotonic() >= deadline:
                 return 1
             install_formulas(ROOT, reply, stopped)
-            print("[Migration] Local model formulas verified: rust/generated_local.rs", flush=True)
+            print("[Migration] Local model formulas verified: rust/blackchpok_generated_local.rs", flush=True)
             return 0
         return 1
     finally:

@@ -26,6 +26,18 @@ def ident(name):
     return ("pypriv" if name.startswith("_") else "py_") + name
 
 
+def prefixed_rust_output(path):
+    """Canonical new Rust source path; never move existing evidence."""
+    path = Path(path)
+    if path.suffix != ".rs" or not re.fullmatch(r"[A-Za-z0-9_]+", path.stem):
+        raise ValueError("Expected a Rust source basename using letters, digits and underscores")
+    return path if path.stem.startswith("blackchpok_") else path.with_name("blackchpok_" + path.name)
+
+
+def function_ident(name):
+    return "blackchpok_" + ident(name)
+
+
 class Generator:
     def __init__(self, names):
         self.names = set(names)
@@ -59,7 +71,7 @@ class Generator:
             if n.func.id == "abs" and len(n.args) == 1 and "abs" not in self.names:
                 return f"({self.expr(n.args[0])}).checked_abs().expect(\"candidate integer overflow\")"
             if n.func.id in self.names:
-                return f"{ident(n.func.id)}(" + ", ".join(self.expr(x) for x in n.args) + ")"
+                return f"{function_ident(n.func.id)}(" + ", ".join(self.expr(x) for x in n.args) + ")"
         if isinstance(n, ast.Tuple):
             return "(" + ", ".join(self.expr(x) for x in n.elts) + ("," if len(n.elts) == 1 else "") + ")"
         raise ValueError(f"unsupported expression: {type(n).__name__}")
@@ -127,7 +139,7 @@ class Generator:
             raise ValueError("only int return supported")
         self.params = {x.arg for x in args.args}
         params = ", ".join(f"{ident(x.arg)}: i64" for x in args.args)
-        return "\n".join([f"pub fn {ident(n.name)}({params}) -> i64 {{",
+        return "\n".join([f"pub fn {function_ident(n.name)}({params}) -> i64 {{",
                           *self.body(n.body, 1, {x.arg for x in args.args}), "}"])
 
 
@@ -139,6 +151,7 @@ def generate(raw, names):
     generator = Generator(n.name for n in nodes)
     source = "// Generated candidate by rust_migration_engine.py; review before integration.\n"
     source += "\n\n".join(generator.function(n) for n in nodes) + "\n"
+    source += "\n" + "\n".join(f"pub use self::{function_ident(n.name)} as {ident(n.name)};" for n in nodes) + "\n"
     return source, manifest
 
 
@@ -258,11 +271,12 @@ def formula_source(reply):
         if ast.dump(expr) not in {ast.dump(ast.parse(s, mode="eval")) for s in allowed}:
             raise ValueError("Unproven expression: " + name)
         args = "value: i64, low: i64, high: i64" if name == "clamp" else "target: i64, step: i64"
-        lines += ["#[no_mangle]", f'pub extern "C" fn chpok_{name}_v1({args}) -> i64 {{']
+        lines += [f'#[export_name = "chpok_{name}_v1"]', f'pub extern "C" fn blackchpok_{name}_v1({args}) -> i64 {{']
         if name == "snap_up":
             lines.append("    if step <= 0 { return 0; }")
         lines += [f"    let result = {emit(expr.body)};",
                   "    i64::try_from(result).unwrap_or(0)", "}"]
+    lines += ["", "pub use self::blackchpok_clamp_v1 as chpok_clamp_v1;", "pub use self::blackchpok_snap_up_v1 as chpok_snap_up_v1;"]
     return "\n".join(lines) + "\n"
 
 
@@ -276,7 +290,7 @@ def install_formulas(root, reply, stopped):
     directory = root / "rust"
     if directory.resolve() != directory or directory.is_symlink():
         raise ValueError("Unexpected Rust output directory")
-    dest = directory / "generated_local.rs"
+    dest = prefixed_rust_output(directory / "generated_local.rs")
     values = [-2**63, -1, 0, 1, 2047, 2048, 2049, 65535, 2**63-1]
     checks = [f"assert_eq!(chpok_clamp_v1({a},{b},{c}),{_python_clamp(a,b,c)});"
               for a,b,c in itertools.product(values, repeat=3)]
@@ -315,6 +329,7 @@ def main(argv=None):
     try:
         with args.file.open("rb") as stream:
             source, manifest = generate(stream.read(MAX_SOURCE + 1), args.function)
+        args.output = prefixed_rust_output(args.output)
         if args.check:
             with tempfile.TemporaryDirectory(prefix="chpok-rust-") as tmp:
                 candidate = Path(tmp) / "candidate.rs"

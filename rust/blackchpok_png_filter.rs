@@ -1,7 +1,7 @@
 //! Pure PNG scanline reconstruction. Input/output lengths are bounded by the host ABI.
 #![forbid(unsafe_code)]
-#[path = "generated_paeth.rs"]
-mod generated_paeth;
+#[path = "blackchpok_generated_paeth.rs"]
+mod blackchpok_generated_paeth;
 
 pub fn blackchpok_unfilter(row: &[u8], previous: &[u8], channels: usize, filter: u8) -> Result<Vec<u8>, &'static str> {
     if !matches!(channels, 3 | 4) || row.len() != previous.len()
@@ -22,7 +22,7 @@ fn reconstruct(out: &mut [u8], previous: &[u8], channels: usize, filter: u8) {
             1 => left,
             2 => up,
             3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
-            4 => generated_paeth::pypriv_paeth(i64::from(left), i64::from(up), i64::from(up_left)) as u8,
+            4 => blackchpok_generated_paeth::blackchpok_pypriv_paeth(i64::from(left), i64::from(up), i64::from(up_left)) as u8,
             _ => unreachable!(),
         };
         out[i] = out[i].wrapping_add(predictor);
