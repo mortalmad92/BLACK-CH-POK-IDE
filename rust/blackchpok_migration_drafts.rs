@@ -159,6 +159,74 @@ fn blackchpok_read_original(root:&Path,index:usize,s:&Source)->io::Result<(Statu
         _=>held(),
     }
 }
+/// Both the writer and the read-only reviewer use the same immutable
+/// repair proof decoder. A partly written candidate grants no authority.
+fn blackchpok_read_repair_proof(intent:&Path,draft:&Path,evidence:&Path,identity:&str,image:&str)
+    ->io::Result<(Status,Option<(Vec<u8>,crate::native_migration_compiler::Receipt)>)>{
+    use crate::native_migration_compiler::{Receipt,State,sha256};
+    let held=||Ok((Status::ReviewRequired,None));
+    match (read(intent,65536)?,read(draft,MAX_DRAFT)?,read(evidence,65536)?){
+        (None,None,None)=>Ok((Status::Pending,None)),
+        (Some(i),Some(d),Some(r))=>{
+            if i!=identity.as_bytes(){return held();}
+            let Ok(text)=std::str::from_utf8(&d)else{return held();};
+            let prefix=format!("{identity}{}\t{}\n",d.len(),sha256(&d));
+            let Some(raw)=r.strip_prefix(prefix.as_bytes())else{return held();};
+            match Receipt::decode(raw,text,image){
+                Ok(r) if r.state!=State::Blocked=>Ok((Status::VerifiedDraft,Some((d,r)))),
+                _=>held(),
+            }
+        },
+        _=>held(),
+    }
+}
+fn blackchpok_repair_paths(base:&Path,attempt:u64)->io::Result<(PathBuf,PathBuf,PathBuf)>{
+    if attempt==0{return Err(invalid());}
+    Ok((base.with_extension(format!("repair-{attempt}.pending")),
+        base.with_extension(format!("repair-{attempt}.rs.txt")),
+        base.with_extension(format!("repair-{attempt}.receipt"))))
+}
+fn blackchpok_repair_identity(receipt:&crate::native_migration_compiler::Receipt,attempt:u64)->io::Result<String>{
+    if attempt==0||receipt.state!=crate::native_migration_compiler::State::Failed{return Err(invalid());}
+    Ok(format!("BC-REPAIR-1\n{}{}\n",receipt.encode(),attempt))
+}
+fn blackchpok_repair_attempts(root:&Path,base:&Path)->io::Result<Vec<u64>>{
+    let (_,_,example)=blackchpok_repair_paths(base,1)?;
+    let name=example.file_name().and_then(|s|s.to_str()).ok_or_else(invalid)?;
+    let prefix=name.strip_suffix("1.receipt").ok_or_else(invalid)?;
+    let mut rows=Vec::new();
+    for entry in fs::read_dir(root)?{
+        let entry=entry?;let name=entry.file_name();
+        let Some(name)=name.to_str()else{continue;};
+        let Some(n)=name.strip_prefix(prefix).and_then(|s|s.strip_suffix(".receipt"))else{continue;};
+        let Ok(attempt)=n.parse::<u64>()else{continue;};
+        if attempt!=0&&attempt.to_string()==n{rows.push(attempt);}
+    }
+    rows.sort_unstable();Ok(rows)
+}
+/// Prefer the same earliest compiled alternative as the writer; otherwise
+/// send the latest fully evidenced failed repair for independent diagnosis.
+/// A malformed or torn repair never displaces a valid original.
+fn blackchpok_review_repair(root:&Path,base:&Path,original:&crate::native_migration_compiler::Receipt,image:&str)
+    ->io::Result<Option<(u64,Vec<u8>,crate::native_migration_compiler::Receipt)>>{
+    use crate::native_migration_compiler::State;
+    if original.state!=State::Failed{return Ok(None);}
+    let mut failed=None;
+    for attempt in blackchpok_repair_attempts(root,base)?{
+        let (intent,draft,evidence)=blackchpok_repair_paths(base,attempt)?;
+        let identity=blackchpok_repair_identity(original,attempt)?;
+        let proof=match blackchpok_read_repair_proof(&intent,&draft,&evidence,&identity,image){
+            Ok((Status::VerifiedDraft,Some(proof)))=>proof,
+            Ok(_)=>continue,
+            Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>continue,
+            Err(e)=>return Err(e),
+        };
+        let (bytes,receipt)=proof;
+        if receipt.state==State::Compiled{return Ok(Some((attempt,bytes,receipt)));}
+        failed=Some((attempt,bytes,receipt));
+    }
+    Ok(failed)
+}
 /// Local review snapshot, including failed original candidates. No writer
 /// lease acquisition, source execution, network action or acceptance credit.
 /// Trusted caller supplies the exact Git inventory, not a profile manifest.
@@ -217,6 +285,22 @@ impl BlackchpokReviewReader{
             if let Some(raw)=encoded{write_new(&dest.join(format!("{filename}.receipt")),raw.as_bytes())?;}
             manifest.push_str(&format!("{index}\t{}\t{}\t{digest}\t{state}\t{filename}\n",source.blob,source.path));
             count+=1;
+            if let Some(original)=receipt.as_ref(){
+                if let Some((attempt,repair,proof))=blackchpok_review_repair(&self.root,&receipt_path,original,image)?{
+                    let encoded=proof.encode();
+                    let next=total.saturating_add(repair.len()).saturating_add(encoded.len());
+                    if next<=64*1024*1024{
+                        total=next;
+                        let filename=format!("blackchpok_{index:06}_{}_repair_{attempt}.rs",source.blob);
+                        let state=if proof.state==State::Compiled{"metadata-compiled"}else{"metadata-failed"};
+                        let digest=sha256(&repair);
+                        write_new(&dest.join(&filename),&repair)?;
+                        write_new(&dest.join(format!("{filename}.receipt")),encoded.as_bytes())?;
+                        manifest.push_str(&format!("{index}\t{}\t{}\t{digest}\t{state}\t{filename}\n",source.blob,source.path));
+                        count+=1;
+                    }else{held+=1;}
+                }
+            }
             if manifest.len()>MAX_MANIFEST{return Err(invalid());}
         }
         manifest.push_str(&format!("COMPLETE\t{count}\theld={held}\taccepted=0\n"));
@@ -443,46 +527,21 @@ impl Store{
         Ok(())
     }
     fn repair_paths(&self,index:usize,image:&str,attempt:u64)->io::Result<(PathBuf,PathBuf,PathBuf)>{
-        if attempt==0{return Err(invalid());}
-        let base=self.compile_path(index,image)?;
-        Ok((base.with_extension(format!("repair-{attempt}.pending")),
-            base.with_extension(format!("repair-{attempt}.rs.txt")),
-            base.with_extension(format!("repair-{attempt}.receipt"))))
+        blackchpok_repair_paths(&self.compile_path(index,image)?,attempt)
     }
     fn repair_identity(&self,index:usize,image:&str,attempt:u64)->io::Result<String>{
-        use crate::native_migration_compiler::State;
-        let receipt=self.compile_receipt(index,image)?.ok_or_else(invalid)?;
-        if receipt.state!=State::Failed{return Err(invalid());}
-        Ok(format!("BC-REPAIR-1\n{}{}\n",receipt.encode(),attempt))
+        blackchpok_repair_identity(&self.compile_receipt(index,image)?.ok_or_else(invalid)?,attempt)
     }
     /// A completed alternative is never an accepted replacement.
     pub fn repair_status(&self,index:usize,image:&str,attempt:u64)->io::Result<Status>{
         let identity=self.repair_identity(index,image,attempt)?;
         let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
-        match (read(&intent,65536)?,read(&draft,MAX_DRAFT)?,read(&evidence,65536)?){
-            (None,None,None)=>Ok(Status::Pending),
-            (Some(i),Some(d),Some(r))=>{
-                if i!=identity.as_bytes(){return Ok(Status::ReviewRequired);}
-                let Ok(text)=std::str::from_utf8(&d)else{return Ok(Status::ReviewRequired);};
-                let prefix=format!("{identity}{}\t{}\n",d.len(),crate::native_migration_compiler::sha256(&d));
-                let Some(raw)=r.strip_prefix(prefix.as_bytes())else{return Ok(Status::ReviewRequired);};
-                match crate::native_migration_compiler::Receipt::decode(raw,text,image){
-                    Ok(r) if r.state!=crate::native_migration_compiler::State::Blocked=>Ok(Status::VerifiedDraft),
-                    _=>Ok(Status::ReviewRequired),
-                }
-            },
-            _=>Ok(Status::ReviewRequired),
-        }
+        Ok(blackchpok_read_repair_proof(&intent,&draft,&evidence,&identity,image)?.0)
     }
     pub fn repair_receipt(&self,index:usize,image:&str,attempt:u64)->io::Result<crate::native_migration_compiler::Receipt>{
-        if self.repair_status(index,image,attempt)?!=Status::VerifiedDraft{return Err(invalid());}
         let identity=self.repair_identity(index,image,attempt)?;
-        let (_,draft,evidence)=self.repair_paths(index,image,attempt)?;
-        let raw=read(&draft,MAX_DRAFT)?.ok_or_else(invalid)?;
-        let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
-        let prefix=format!("{identity}{}\t{}\n",raw.len(),crate::native_migration_compiler::sha256(&raw));
-        let data=read(&evidence,65536)?.ok_or_else(invalid)?;
-        crate::native_migration_compiler::Receipt::decode(data.strip_prefix(prefix.as_bytes()).ok_or_else(invalid)?,text,image).map_err(|_|invalid())
+        let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
+        blackchpok_read_repair_proof(&intent,&draft,&evidence,&identity,image)?.1.map(|(_,r)|r).ok_or_else(invalid)
     }
     /// Return only verified metadata-compiled bytes with the exact compiler
     /// receipt. Never export a draft just because it exists.
@@ -618,20 +677,8 @@ impl Store{
             .filter(|(_,r)|r.state==State::Compiled).map(|(n,_)|n).min())
     }
     fn repair_receipts(&self,index:usize,image:&str)->io::Result<Vec<(u64,crate::native_migration_compiler::Receipt)>>{
-        let (_,_,example)=self.repair_paths(index,image,1)?;
-        let name=example.file_name().and_then(|s|s.to_str()).ok_or_else(invalid)?;
-        let prefix=name.strip_suffix("1.receipt").ok_or_else(invalid)?;
-        let mut rows=Vec::new();
-        for entry in fs::read_dir(&self.root)?{
-            let entry=entry?;
-            let name=entry.file_name();
-            let Some(name)=name.to_str()else{continue;};
-            let Some(n)=name.strip_prefix(prefix).and_then(|s|s.strip_suffix(".receipt"))else{continue;};
-            let Ok(attempt)=n.parse::<u64>()else{continue;};
-            if attempt==0||attempt.to_string()!=n{continue;}
-            rows.push((attempt,self.repair_receipt(index,image,attempt)?));
-        }
-        rows.sort_by_key(|(attempt,_)|*attempt);Ok(rows)
+        blackchpok_repair_attempts(&self.root,&self.compile_path(index,image)?)?.into_iter()
+            .map(|attempt|Ok((attempt,self.repair_receipt(index,image,attempt)?))).collect()
     }
     /// Latest verified failed alternative is the next repair input. The
     /// original draft and its receipt remain the immutable lineage root.
@@ -1083,6 +1130,35 @@ mod tests{
         assert_eq!((count,held),(0,2));
         let mut wrong=src.clone();wrong[0].blob="d".repeat(40);
         assert!(BlackchpokReviewReader::blackchpok_open(&p.0,&rev,&wrong).is_err());
+    }
+    #[test]
+    fn blackchpok_review_exports_compiled_repair_alongside_failed_original(){
+        use crate::native_migration_compiler::{Receipt,State,sha256};
+        let p=Temp::new();let src=sources();let rev="c".repeat(40);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let image=format!("sha256:{}","a".repeat(64));
+        let original="fn f()->i32 { false }";let repaired="fn f()->i32 { 1 }";
+        let completion=|text:&str|Completion{text:text.into(),prompt_tokens:10,generated_tokens:10,output_budget:20};
+        store.begin(0).unwrap();store.finish(0,&completion(original)).unwrap();
+        let failed=Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,codes:vec!["E0308".into()],locations:vec![],suggestions:vec![]};
+        store.save_compile_receipt(0,&failed).unwrap();
+        store.begin_repair(0,&image,1).unwrap();
+        store.save_repair_draft(0,&image,1,&completion(repaired)).unwrap();
+        let checked=Receipt{sha256:sha256(repaired.as_bytes()),image:image.clone(),state:State::Compiled,codes:vec![],locations:vec![],suggestions:vec![]};
+        store.finish_repair(0,&image,1,&checked).unwrap();
+        store.begin_repair(0,&image,2).unwrap(); // partial next attempt
+        let reader=BlackchpokReviewReader::blackchpok_open(&p.0,&rev,&src).unwrap();
+        let (dest,count,_)=reader.blackchpok_export(&image,"repaired").unwrap();
+        assert_eq!(count,2);
+        let name=format!("blackchpok_000000_{}_repair_1.rs",src[0].blob);
+        assert_eq!(fs::read_to_string(dest.join(&name)).unwrap(),repaired);
+        assert_eq!(Receipt::decode(&fs::read(dest.join(format!("{name}.receipt"))).unwrap(),repaired,&image).unwrap(),checked);
+        let manifest=fs::read_to_string(dest.join("blackchpok_review.tsv")).unwrap();
+        assert!(manifest.contains("metadata-failed")&&manifest.contains("metadata-compiled")&&manifest.contains("accepted=0"));
+        let (_,draft,_)=store.repair_paths(0,&image,1).unwrap();fs::write(draft,"tampered").unwrap();
+        let (_,count,_)=reader.blackchpok_export(&image,"tampered").unwrap();
+        assert_eq!(count,1); // original still exportable; changed repair refused
+        assert!(Store::open(&p.0,&rev,&src).is_err());
     }
     #[test]
     fn drafts_resume_without_overwriting_and_partial_intent_is_fenced(){

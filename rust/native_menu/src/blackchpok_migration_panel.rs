@@ -2129,8 +2129,8 @@ impl Panel{
         ui.hyperlink_to(tr("Open public progress issue","Відкрити звіт GitHub"),super::github_progress::URL);
         ui.separator();
         ui.strong(tr("Private Rust review","Приватна перевірка Rust"));
-        ui.small(tr("Send verified stored original candidates, including failed compiler checks, to the dedicated private repository every five minutes. This shares generated source and source names with its authorized readers. Keep the repository private; no public fallback. Session consent only; no automatic integration.",
-            "Надсилати збережені оригінальні чернетки, включно з невдалими перевірками, до окремого приватного репозиторію кожні п’ять хвилин. Згенерований код та назви джерел будуть доступні його уповноваженим читачам. Не змінюйте видимість на публічну. Дозвіл на сеанс; без автоматичної інтеграції."));
+        ui.small(tr("Send verified stored original candidates and their best evidenced repair, including failed compiler checks, to the dedicated private repository every five minutes. This shares generated source and source names with its authorized readers. Keep the repository private; no public fallback. Session consent only; no automatic integration.",
+            "Надсилати збережені оригінальні чернетки та найкраще підтверджене виправлення, включно з невдалими перевірками, до окремого приватного репозиторію кожні п’ять хвилин. Згенерований код та назви джерел будуть доступні його уповноваженим читачам. Не змінюйте видимість на публічну. Дозвіл на сеанс; без автоматичної інтеграції."));
         let mut review=self.blackchpok_private_review.enabled();
         if ui.checkbox(&mut review,tr("Send Rust files for private review","Надсилати Rust-файли на приватну перевірку")).changed(){self.blackchpok_private_review.set_enabled(review);}
         ui.label(match self.blackchpok_private_review.status(){

@@ -186,14 +186,24 @@ fn blackchpok_tree_payload(dir:&Path,source:&BlackchpokReviewSource,base_tree:&s
         write!(body,"{{\"path\":{path},\"mode\":\"100644\",\"type\":\"blob\",\"content\":{content}}}").map_err(|_|Status::Failed)?;
         Ok(())
     };
+    let mut originals=std::collections::BTreeMap::new();
+    let mut repairs=std::collections::BTreeSet::new();
     for line in rows{
         let fields:Vec<_>=line.split('\t').collect();
         if fields.len()!=6{return Err(Status::Failed);}
         let index=fields[0].parse::<usize>().map_err(|_|Status::Failed)?;
         let blob=fields[1];let path=fields[2];let digest=fields[3];let state=fields[4];let name=fields[5];
         if index>999999||!blackchpok_oid(blob,source.revision.len())||!blackchpok_oid(digest,64)
-            ||path.is_empty()||!path.ends_with(".py")||path.chars().any(char::is_control)
-            ||name!=format!("blackchpok_{index:06}_{blob}.rs"){return Err(Status::Failed);}
+            ||path.is_empty()||!path.ends_with(".py")||path.chars().any(char::is_control){return Err(Status::Failed);}
+        let stem=format!("blackchpok_{index:06}_{blob}");
+        if name==format!("{stem}.rs"){
+            if originals.insert(index,(blob,path,state)).is_some(){return Err(Status::Failed);}
+        }else{
+            let attempt=name.strip_prefix(&format!("{stem}_repair_")).and_then(|s|s.strip_suffix(".rs")).ok_or(Status::Failed)?;
+            let n=attempt.parse::<u64>().map_err(|_|Status::Failed)?;
+            if n==0||n.to_string()!=attempt||state=="unchecked"
+                ||originals.get(&index)!=Some(&(blob,path,"metadata-failed"))||!repairs.insert(index){return Err(Status::Failed);}
+        }
         let code=blackchpok_plain_read(&dir.join(name),BLACKCHPOK_DRAFT_LIMIT)?;
         if code.is_empty()||sha256(&code)!=digest{return Err(Status::Failed);}
         let code=std::str::from_utf8(&code).map_err(|_|Status::Failed)?;
@@ -329,6 +339,20 @@ mod tests{
         let body=blackchpok_tree_payload(dir,&source,&tree).unwrap().unwrap();
         assert!(body.contains(&name)&&body.contains("E0384")&&body.contains("accepted=0"));
         assert_eq!(blackchpok_tree_payload(dir,&source,&tree).unwrap().unwrap(),body);
+        let repair_name=format!("blackchpok_000001_{blob}_repair_2.rs");
+        let fixed="fn f() {}";
+        let compiled=Receipt{sha256:sha256(fixed.as_bytes()),image:source.image.clone(),state:State::Compiled,codes:vec![],locations:vec![],suggestions:vec![]};
+        fs::write(dir.join(&repair_name),fixed).unwrap();
+        fs::write(dir.join(format!("{repair_name}.receipt")),compiled.encode()).unwrap();
+        let repair_row=format!("1\t{blob}\ta.py\t{}\tmetadata-compiled\t{repair_name}\n",sha256(fixed.as_bytes()));
+        let expanded=manifest.replace("COMPLETE\t1\t",&format!("{repair_row}COMPLETE\t2\t"));
+        fs::write(&path,&expanded).unwrap();
+        assert!(blackchpok_tree_payload(dir,&source,&tree).unwrap().unwrap().contains(&repair_name));
+        fs::write(&path,expanded.replace("_repair_2.rs","_repair_0.rs")).unwrap();
+        assert_eq!(blackchpok_tree_payload(dir,&source,&tree),Err(Status::Failed));
+        fs::write(&path,expanded.replace("a.py\t","b.py\t").replacen("b.py\t","a.py\t",1)).unwrap();
+        assert_eq!(blackchpok_tree_payload(dir,&source,&tree),Err(Status::Failed));
+        fs::write(&path,&manifest).unwrap();
         fs::write(dir.join(&name),"changed").unwrap();
         assert_eq!(blackchpok_tree_payload(dir,&source,&tree),Err(Status::Failed));
         fs::write(dir.join(&name),code).unwrap();
