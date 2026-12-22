@@ -246,7 +246,9 @@ fn blackchpok_verified_repair_experience(root:&Path,sources:&[Source],current:Op
             let Some(raw)=read(&base,65536)?else{return Ok(vec![]);};
             let failed=Receipt::decode(&raw,&original,image).map_err(|_|invalid())?;
             if failed.state!=State::Failed{return Ok(vec![]);}
-            let mut codes=failed.codes.clone();
+            // Keep each failed observation bound to its candidate digest.
+            // A later pass for identical bytes is not a distinct repair.
+            let mut observations=vec![(failed.sha256.clone(),failed.codes.clone())];
             // Select the same earliest compiled alternative used by export.
             // Every contributing earlier receipt must be fully verified.
             for attempt in blackchpok_repair_attempts(root,&base)?{
@@ -255,7 +257,7 @@ fn blackchpok_verified_repair_experience(root:&Path,sources:&[Source],current:Op
                 let (_,proof)=blackchpok_read_repair_proof(&intent,&draft,&evidence,&identity,image)?;
                 let (bytes,meta)=proof.ok_or_else(invalid)?;
                 if meta.state==State::Failed{
-                    codes.extend(meta.codes);continue;
+                    observations.push((meta.sha256,meta.codes));continue;
                 }
                 if meta.state!=State::Compiled||meta.sha256==failed.sha256{return Ok(vec![]);}
                 let candidate=String::from_utf8(bytes).map_err(|_|invalid())?;
@@ -263,15 +265,20 @@ fn blackchpok_verified_repair_experience(root:&Path,sources:&[Source],current:Op
                 let probe_path=root.join(format!("contract-{id}-{}.receipt",sha256(probe.as_bytes())));
                 let Some(raw)=read(&probe_path,65536)?else{return Ok(vec![]);};
                 let screen=Receipt::decode(&raw,&probe,image).map_err(|_|invalid())?;
-                let passed=match screen.state{
-                    State::Compiled=>true,
+                let winner_digest=match screen.state{
+                    State::Compiled=>Some(meta.sha256),
                     State::Failed=>crate::native_migration_contract::winner(root,image,&source.path,&source.blob,&candidate)?
-                        .is_some_and(|(_,receipt,_)|receipt.sha256!=meta.sha256&&receipt.sha256!=failed.sha256),
-                    State::Blocked=>false,
+                        .map(|(_,receipt,_)|receipt.sha256)
+                        .filter(|digest|digest!=&meta.sha256&&digest!=&failed.sha256),
+                    State::Blocked=>None,
                 };
-                if !passed{return Ok(vec![]);}
-                codes.retain(|code|crate::native_migration_knowledge::blackchpok_repair_lesson(code).is_some());
-                return Ok(codes);
+                let Some(winner_digest)=winner_digest else{return Ok(vec![]);};
+                // Python migration_lessons requires a DIFFERENT candidate
+                // for each failed observation, not merely a different root.
+                return Ok(observations.into_iter().filter(|(digest,_)|digest!=&winner_digest)
+                    .flat_map(|(_,codes)|codes)
+                    .filter(|code|crate::native_migration_knowledge::blackchpok_repair_lesson(code).is_some())
+                    .collect());
             }
             Ok(vec![])
         })();
@@ -1454,8 +1461,16 @@ mod tests{
             s.begin(0).unwrap();s.finish(0,&completion(original)).unwrap();
             s.save_compile_receipt(0,&Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,
                 codes:vec!["E0308".into(),"E0428".into()],locations:vec![],suggestions:vec![]}).unwrap();
-            s.begin_repair(0,&image,1).unwrap();s.save_repair_draft(0,&image,1,&completion(fixed)).unwrap();
-            s.finish_repair(0,&image,1,&Receipt{sha256:sha256(fixed.as_bytes()),image:image.clone(),state:State::Compiled,
+            // Deliberately contradictory fixture receipts: identical final
+            // bytes previously reported failed. That error must NOT teach
+            // a lesson from the later pass of those very same bytes.
+            let corrected="pub const fn migration_retention(_:u32,_:u32,_:i32,_:u32)->u32{2}";
+            let same_as_winner=if state==State::Compiled{fixed}else{corrected};
+            s.begin_repair(0,&image,1).unwrap();s.save_repair_draft(0,&image,1,&completion(same_as_winner)).unwrap();
+            s.finish_repair(0,&image,1,&Receipt{sha256:sha256(same_as_winner.as_bytes()),image:image.clone(),state:State::Failed,
+                codes:vec!["E0599".into()],locations:vec![],suggestions:vec![]}).unwrap();
+            s.begin_repair(0,&image,2).unwrap();s.save_repair_draft(0,&image,2,&completion(fixed)).unwrap();
+            s.finish_repair(0,&image,2,&Receipt{sha256:sha256(fixed.as_bytes()),image:image.clone(),state:State::Compiled,
                 codes:vec![],locations:vec![],suggestions:vec![]}).unwrap();
             assert!(s.blackchpok_repair_experience(1,&image).unwrap().is_empty());
             let mut compiler=Check{image:image.clone(),state};
@@ -1476,7 +1491,6 @@ mod tests{
                 // Synthetic exact fixture receipts for the separate reviewed
                 // contract winner. Neither the failed screen nor a mere
                 // candidate is allowed to teach before both passes exist.
-                let corrected="pub const fn migration_retention(_:u32,_:u32,_:i32,_:u32)->u32{2}";
                 let corrected_probe=screen_probe(&src[0],corrected).unwrap();
                 let winner=s.screen_path(&image,&probe).unwrap().with_extension("behavior-winner");
                 let record=format!("BC-CONTRACT-WINNER-1\n{}\n2\n{}\t{}\n{}",sha256(fixed.as_bytes()),
