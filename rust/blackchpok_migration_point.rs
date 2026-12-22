@@ -461,6 +461,7 @@ mod tests{
         ]{
             let mut r=failed(draft);
             r.codes=codes.iter().map(|code|(*code).to_owned()).collect();
+            r.codes.sort();
             let before=r.encode();
             let p=prompt("class Choice: pass",draft,&r).unwrap();
             assert!(p.contains(expected)&&p.contains(&r.sha256));
