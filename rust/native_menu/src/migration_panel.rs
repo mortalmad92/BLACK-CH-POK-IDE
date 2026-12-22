@@ -681,7 +681,7 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
                         ui.colored_label(state.color(ui),format!("● {}",state.label(uk)));
                         ui.small(m.rate_label(uk));
                         if let Some(last)=m.last{ui.small(format!("{} s",last.elapsed().as_secs()));}
-                        if ui.small_button(tr("Copy API","Копіювати API")).clicked(){ui.ctx().copy_text(endpoint.clone());}
+                        copy_action(ui,tr("Copy API","Копіювати API"),uk,CopyStyle::Small,||endpoint.clone());
                     });
                     ui.small(endpoint);
                     ui.horizontal_wrapped(|ui|{
@@ -699,10 +699,9 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
                 });
             }
         });
-        if ui.button(tr("Copy model inventory","Копіювати список моделей")).clicked(){
-            let rows=s.models.iter().map(|((e,m),r)|format!("{e}\t{m}\t{:?}\t{}\t{}\t{}",r.state,r.replies,r.drafts,r.errors)).collect::<Vec<_>>().join("\n");
-            ui.ctx().copy_text(rows);
-        }
+        copy_action(ui,tr("Copy model inventory","Копіювати список моделей"),uk,CopyStyle::Button,||{
+            s.models.iter().map(|((e,m),r)|format!("{e}\t{m}\t{:?}\t{}\t{}\t{}",r.state,r.replies,r.drafts,r.errors)).collect::<Vec<_>>().join("\n")
+        });
     }
 }
 
@@ -871,6 +870,73 @@ fn monitor_card(ui:&mut egui::Ui,bordered:bool,body:impl FnOnce(&mut egui::Ui)){
 fn monitor_link(ui:&mut egui::Ui,label:&str)->egui::Response{
     ui.add(egui::Button::new(egui::RichText::new(label).size(13.).color(monitor_palette(ui).accent)).frame(false))
 }
+// Keep clipboard feedback local to the action, with the same transient
+// acknowledgement pattern as the existing code-copy control.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum CopyFeedback{Copied,Requested,Failed,Empty}
+impl CopyFeedback{
+    fn label(self,uk:bool)->&'static str{
+        match (self,uk){
+            (Self::Copied,true)=>"✓ Скопійовано",(Self::Copied,false)=>"✓ Copied",
+            (Self::Requested,true)=>"Запит на копіювання передано",(Self::Requested,false)=>"Copy requested",
+            (Self::Failed,true)=>"Не вдалося скопіювати",(Self::Failed,false)=>"Copy failed",
+            (Self::Empty,true)=>"Немає даних для копіювання",(Self::Empty,false)=>"Nothing to copy",
+        }
+    }
+}
+const COPY_FEEDBACK_TIME:Duration=Duration::from_millis(2500);
+fn copy_feedback_remaining(at:Instant,now:Instant)->Option<Duration>{
+    COPY_FEEDBACK_TIME.checked_sub(now.checked_duration_since(at)?).filter(|d|!d.is_zero())
+}
+fn copy_payload(text:String,write:impl FnOnce(String)->CopyFeedback)->CopyFeedback{
+    if text.is_empty(){CopyFeedback::Empty}else{write(text)}
+}
+fn platform_copy(ctx:&egui::Context,text:String)->CopyFeedback{
+    // Windows exposes a synchronous result through the already locked
+    // clipboard backend. Do not read the clipboard or log its content.
+    #[cfg(windows)]
+    {
+        let _=ctx;
+        if arboard::Clipboard::new().and_then(|mut c|c.set_text(text)).is_ok(){
+            CopyFeedback::Copied
+        }else{CopyFeedback::Failed}
+    }
+    // Preserve eframe's native selection ownership / Wayland integration.
+    // Egui acknowledges the request, not the eventual platform write.
+    #[cfg(not(windows))]
+    {
+        ctx.copy_text(text);
+        CopyFeedback::Requested
+    }
+}
+#[derive(Clone,Copy)]
+enum CopyStyle{Link,Small,Button}
+fn copy_action(ui:&mut egui::Ui,label:&str,uk:bool,style:CopyStyle,text:impl FnOnce()->String){
+    let response=match style{
+        CopyStyle::Link=>monitor_link(ui,label),
+        CopyStyle::Small=>ui.small_button(label),
+        CopyStyle::Button=>ui.button(label),
+    };
+    let id=response.id.with("copy-feedback");
+    let now=Instant::now();
+    if response.clicked(){
+        let outcome=copy_payload(text(),|value|platform_copy(ui.ctx(),value));
+        ui.ctx().data_mut(|d|d.insert_temp(id,(outcome,now)));
+    }
+    let feedback=ui.ctx().data(|d|d.get_temp::<(CopyFeedback,Instant)>(id));
+    if let Some((outcome,at))=feedback{
+        if let Some(remaining)=copy_feedback_remaining(at,now){
+            let color=match outcome{
+                CopyFeedback::Copied=>monitor_palette(ui).success,
+                CopyFeedback::Requested=>monitor_palette(ui).accent,
+                CopyFeedback::Failed=>ui.visuals().error_fg_color,
+                CopyFeedback::Empty=>ui.visuals().warn_fg_color,
+            };
+            ui.colored_label(color,outcome.label(uk));
+            ui.ctx().request_repaint_after(remaining);
+        }else{ui.ctx().data_mut(|d|d.remove::<(CopyFeedback,Instant)>(id));}
+    }
+}
 fn monitor_action(ui:&mut egui::Ui,label:&str,enabled:bool,start:bool)->egui::Response{
     let width=if ui.available_width()<205.{76.}else{96.};
     let response=ui.add_enabled(enabled,egui::Button::new(egui::RichText::new(format!("    {label}")).size(14.)).min_size(egui::vec2(width,30.)));
@@ -976,11 +1042,10 @@ fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:
             });
             ui.small(format!("{} {} · {} {} · {} {} · {} {} · {} {}",tr("Models","Моделі"),rows.len(),tr("Requests","Запити"),requests,tr("Verified","Перевірені"),replies,tr("Drafts","Чернетки"),drafts,tr("Errors","Помилки"),errors));
             ui.horizontal_wrapped(|ui|{
-                if monitor_link(ui,tr("Copy API address","Копіювати адресу API")).clicked(){ui.ctx().copy_text(endpoint.to_owned());}
-                if monitor_link(ui,tr("Copy API data","Копіювати дані API")).clicked(){
-                    let text=rows.iter().map(|(model,r)|format!("{endpoint}\t{model}\t{:?}\t{}\t{}\t{}",r.state,r.requests,r.drafts,r.errors)).collect::<Vec<_>>().join("\n");
-                    ui.ctx().copy_text(text);
-                }
+                copy_action(ui,tr("Copy API address","Копіювати адресу API"),uk,CopyStyle::Link,||endpoint.to_owned());
+                copy_action(ui,tr("Copy API data","Копіювати дані API"),uk,CopyStyle::Link,||{
+                    rows.iter().map(|(model,r)|format!("{endpoint}\t{model}\t{:?}\t{}\t{}\t{}",r.state,r.requests,r.drafts,r.errors)).collect::<Vec<_>>().join("\n")
+                });
             });
         });
     }
@@ -1033,7 +1098,7 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
             ui.label(egui::RichText::new(project).size(15.).color(p.fg));
             ui.add(egui::Label::new(egui::RichText::new(mode).size(13.)).truncate()).on_hover_text(mode);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                if monitor_link(ui,tr("Copy","Копіювати")).clicked(){ui.ctx().copy_text(project.to_owned());}
+                copy_action(ui,tr("Copy","Копіювати"),uk,CopyStyle::Link,||project.to_owned());
             });
         });
         let progress=s.and_then(processed_coverage);
@@ -1083,7 +1148,7 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
             if let Some(s)=s{
                 if let Some((n,total))=coverage(s){ui.label(format!("{}: {n}/{total}",tr("Metadata only","Лише meta")));}
                 if let Some(round)=s.round{ui.label(format!("{}: {round}",tr("Round","Прохід")));}
-                if let Some(path)=&s.handoff{ui.small(path);if monitor_link(ui,tr("Copy staging path","Копіювати шлях пакета")).clicked(){ui.ctx().copy_text(path.clone());}}
+                if let Some(path)=&s.handoff{ui.small(path);copy_action(ui,tr("Copy staging path","Копіювати шлях пакета"),uk,CopyStyle::Link,||path.clone());}
                 ui.label(tr("Metadata and bounded contracts do not establish full parity.","Meta та обмежені контракти не доводять повну відповідність."));
             }else{ui.small(tr("No evidence yet","Доказів ще немає"));}
         });
@@ -1797,19 +1862,18 @@ impl Panel{
                             if !self.provider_error.is_empty(){ui.small(&self.provider_error);}
                         });
                         ui.columns(2,|cols|{
-                            if monitor_link(&mut cols[0],tr("Copy all API addresses","Копіювати всі адреси API")).clicked(){cols[0].ctx().copy_text(addresses.iter().cloned().collect::<Vec<_>>().join("\n"));}
-                            if monitor_link(&mut cols[1],tr("Copy API data","Копіювати дані API")).clicked(){
-                                let data=addresses.iter().map(|url|{
+                            copy_action(&mut cols[0],tr("Copy all API addresses","Копіювати всі адреси API"),uk,CopyStyle::Link,||addresses.iter().cloned().collect::<Vec<_>>().join("\n"));
+                            copy_action(&mut cols[1],tr("Copy API data","Копіювати дані API"),uk,CopyStyle::Link,||{
+                                addresses.iter().map(|url|{
                                     let status=if providers_current{self.providers.iter().find(|r|r.endpoint==*url).and_then(|r|r.enabled)}else{None};
                                     let policy=blackchpok_point_edit::native_migration::Endpoint::parse(url).ok().map(|e|blackchpok_point_edit::native_discovery::free_access(&e).label()).unwrap_or("rejected-invalid");
                                     format!("{url}\t{policy}\tconfigured={status:?}")
-                                }).collect::<Vec<_>>().join("\n");cols[1].ctx().copy_text(data);
-                            }
+                                }).collect::<Vec<_>>().join("\n")
+                            });
                         });
-                        if monitor_link(ui,tr("Copy API permissions","Копіювати дозволи API")).clicked(){
-                            let rows=self.providers.iter().filter(|_|providers_current).map(|r|format!("{}\t{:?}\t{:?}",r.endpoint,r.enabled,r.history.as_ref().and_then(|h|h.hold))).collect::<Vec<_>>();
-                            ui.ctx().copy_text(rows.join("\n"));
-                        }
+                        copy_action(ui,tr("Copy API permissions","Копіювати дозволи API"),uk,CopyStyle::Link,||{
+                            self.providers.iter().filter(|_|providers_current).map(|r|format!("{}\t{:?}\t{:?}",r.endpoint,r.enabled,r.history.as_ref().and_then(|h|h.hold))).collect::<Vec<_>>().join("\n")
+                        });
                         if !self.config.cloud_with_continuous{ui.label(tr("Automatic cloud assistance disabled","Автоматичну хмарну допомогу вимкнено"));}
                         else if self.config.routes.is_empty(){ui.label(tr("Cloud translation requires a verified free API.","Для хмарного перекладу потрібен перевірений безкоштовний API."));}
                         if !self.route_error.is_empty(){ui.colored_label(ui.visuals().warn_fg_color,tr("Free route setup failed. See diagnostics.","Не вдалося підготувати безкоштовний маршрут. Перевірте діагностику."));}
@@ -1840,22 +1904,22 @@ impl Panel{
                     });
                     ui.collapsing(tr("Log & diagnostics","Журнал і діагностика"),|ui|{
                     ui.horizontal_wrapped(|ui|{
-                        if monitor_link(ui,tr("Copy statistics","Копіювати статистику")).clicked(){
+                        copy_action(ui,tr("Copy statistics","Копіювати статистику"),uk,CopyStyle::Link,||{
                             let mut report=String::new();
                             for job in [&self.local,&self.discovery].into_iter().flatten(){
                                 let s=lock(&job.state);
                                 report.push_str(&format!("{} elapsed_s={} inventory={:?} processed={} drafts={} metadata={:?} accepted={:?} replies={} failures={}\n",job.mode.flag(),s.elapsed.unwrap_or_else(||job.started.elapsed()).as_secs(),s.inventory,s.processed.len(),s.drafts,s.metadata_ready,s.accepted,s.replies,s.failures));
                             }
-                            ui.ctx().copy_text(report);
-                        }
-                        if monitor_link(ui,tr("Copy critical debug log","Копіювати критичний лог")).clicked(){
+                            report
+                        });
+                        copy_action(ui,tr("Copy critical debug log","Копіювати критичний лог"),uk,CopyStyle::Link,||{
                             let mut report=format!("native migration diagnostic\nlocal_running={} cloud_running={} route_configured={} route_error={} provider_error={} preparation_error={}\n",self.lane_running(Mode::Local),self.lane_running(Mode::PublicWatch),!self.config.routes.is_empty(),!self.route_error.is_empty(),!self.provider_error.is_empty(),!self.message.is_empty());
                             for job in [&self.local,&self.discovery].into_iter().flatten(){
                                 report.push_str(job.mode.flag());report.push('\n');
                                 report.push_str(&critical_report(&lock(&job.state)));
                             }
-                            ui.ctx().copy_text(report);
-                        }
+                            report
+                        });
                     });
                     ui.separator();
                     if let Some(job)=&self.local{let s=lock(&job.state);monitor_activity(ui,Some(&s),uk);}else{monitor_activity(ui,None,uk);}
@@ -2006,7 +2070,7 @@ impl Panel{
                                     let mut next=enabled;
                                     if ui.add_enabled(ready,egui::Checkbox::new(&mut next,tr("Public work enabled","Публічна робота дозволена"))).changed(){change=Some((row.endpoint.clone(),next));}
                                 }else{ui.small(tr("Permission evidence unavailable","Доказ дозволу недоступний"));}
-                                if ui.small_button(tr("Copy API","Копіювати API")).clicked(){ui.ctx().copy_text(row.endpoint.clone());}
+                                copy_action(ui,tr("Copy API","Копіювати API"),uk,CopyStyle::Small,||row.endpoint.clone());
                                 if ui.add_enabled(ready,egui::Button::new(tr("Model history","Історія моделей"))).clicked(){selected=Some(row.endpoint.clone());}
                             });
                             if let Some(h)=&row.history{
@@ -2034,7 +2098,7 @@ impl Panel{
                             let query=self.activity_filter.to_lowercase();
                             let lines=rows.iter().filter(|r|query.is_empty()||r.model.to_lowercase().contains(&query)||r.kind.contains(&query)||r.detail.to_lowercase().contains(&query))
                                 .map(|r|format!("{}\t{}\t{}\t{}",r.at_ms,r.model,r.kind,r.detail)).collect::<Vec<_>>();
-                            if ui.button(tr("Copy filtered history","Копіювати відфільтровану історію")).clicked(){ui.ctx().copy_text(lines.join("\n"));}
+                            copy_action(ui,tr("Copy filtered history","Копіювати відфільтровану історію"),uk,CopyStyle::Button,||lines.join("\n"));
                             egui::ScrollArea::vertical().id_salt("persisted-model-history").max_height(220.).stick_to_bottom(self.follow_log).show(ui,|ui|{
                                 for line in lines{ui.add(egui::Label::new(egui::RichText::new(line).monospace()).wrap());}
                             });
@@ -2144,10 +2208,10 @@ impl Panel{
                 if let Some(path)=&s.handoff{
                     ui.label(tr("Local candidate handoff (review before sharing)","Локальний пакет кандидатів (перевірте перед передаванням)"));
                     ui.label(path);
-                    if ui.button(tr("Copy handoff path","Копіювати шлях пакета")).clicked(){ui.ctx().copy_text(path.clone());}
+                    copy_action(ui,tr("Copy handoff path","Копіювати шлях пакета"),uk,CopyStyle::Button,||path.clone());
                 }
                 if let Some(outcome)=&s.outcome{ui.label(outcome);}
-                ui.horizontal_wrapped(|ui|{ui.small(format!("{}: {}/{}",tr("Log tail","Хвіст журналу"),s.rows.len(),s.lines));if ui.small_button(tr("Copy activity for debug","Копіювати журнал для діагностики")).clicked(){ui.ctx().copy_text(s.rows.iter().cloned().collect::<Vec<_>>().join("\n"));}});
+                ui.horizontal_wrapped(|ui|{ui.small(format!("{}: {}/{}",tr("Log tail","Хвіст журналу"),s.rows.len(),s.lines));copy_action(ui,tr("Copy activity for debug","Копіювати журнал для діагностики"),uk,CopyStyle::Small,||s.rows.iter().cloned().collect::<Vec<_>>().join("\n"));});
                 egui::ScrollArea::vertical().id_salt(job.mode.flag()).max_height(240.).stick_to_bottom(self.follow_log).show(ui,|ui|{
                     for row in &s.rows{ui.add(egui::Label::new(egui::RichText::new(row).monospace()).wrap());}
                 });
@@ -2392,6 +2456,25 @@ mod tests{
         assert!(report.contains("interface_review_events=1 interface_failure_events=1"));
         assert!(!report.contains("private_path"));
         assert_eq!(s.accepted,None);
+    }
+    #[test]
+    fn copy_feedback_is_exact_bilingual_bounded_and_failure_aware(){
+        let payload="fixture log\nУкраїнська\n".to_owned();
+        assert_eq!(copy_payload(payload.clone(),|value|{
+            assert_eq!(value,payload);CopyFeedback::Copied
+        }),CopyFeedback::Copied);
+        assert_eq!(copy_payload(payload.clone(),|_|CopyFeedback::Failed),CopyFeedback::Failed);
+        assert_eq!(copy_payload(payload,|_|CopyFeedback::Requested),CopyFeedback::Requested);
+        assert_eq!(copy_payload(String::new(),|_|panic!("empty payload must not clear clipboard")),CopyFeedback::Empty);
+        assert_eq!(CopyFeedback::Copied.label(true),"✓ Скопійовано");
+        assert_eq!(CopyFeedback::Copied.label(false),"✓ Copied");
+        assert_ne!(CopyFeedback::Failed.label(true),CopyFeedback::Copied.label(true));
+        assert_ne!(CopyFeedback::Requested.label(false),CopyFeedback::Copied.label(false));
+        let at=Instant::now();
+        assert_eq!(copy_feedback_remaining(at,at),Some(COPY_FEEDBACK_TIME));
+        assert_eq!(copy_feedback_remaining(at,at+Duration::from_millis(2499)),Some(Duration::from_millis(1)));
+        assert_eq!(copy_feedback_remaining(at,at+COPY_FEEDBACK_TIME),None);
+        assert_eq!(copy_feedback_remaining(at,at+Duration::from_secs(3)),None);
     }
     #[test]
     fn critical_report_never_exports_raw_stderr_or_secrets(){
