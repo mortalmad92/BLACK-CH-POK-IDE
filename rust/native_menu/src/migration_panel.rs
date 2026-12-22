@@ -350,7 +350,8 @@ impl Snapshot{
                         let key=(endpoint.to_string(),model.to_string());
                         if self.models.contains_key(&key)||self.models.len()<MODEL_ROWS{
                             let m=self.models.entry(key).or_default();
-                            m.state=state;m.last=Some(Instant::now());m.detail.clear();
+                            m.state=state;m.last=Some(Instant::now());
+                            if state!=ModelState::Held{m.detail.clear();}
                             match state{
                                 ModelState::Verified=>{m.replies=m.replies.saturating_add(1);m.latency_ms=detail.parse().ok();m.cooldown=None;m.last_verified=m.last;},
                                 ModelState::Failed=>{m.errors=m.errors.saturating_add(1);m.detail=detail.to_string();m.last_verified=None;},
@@ -949,7 +950,7 @@ fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:
             }
             if rows.is_empty(){return;}
             for (model,r) in &rows{
-                if r.replies==0&&r.drafts==0&&r.state==ModelState::Unknown&&r.requests==0{continue;}
+                if !matches!(r.state,ModelState::Generating|ModelState::Verified|ModelState::Draft|ModelState::Point){continue;}
                 let state=if running{r.state}else{ModelState::Unknown};
                 ui.horizontal_wrapped(|ui|{
                     ui.colored_label(state.color(ui),format!("● {model} · {}",state.label(uk)));
@@ -1710,11 +1711,24 @@ impl Panel{
                     });
                     if let Some(job)=self.discovery.as_ref().filter(|j|j.running()){
                         let s=lock(&job.state);
-                        let mut models=s.models.iter().collect::<Vec<_>>();
+                        let mut models=s.models.iter().filter(|(_,r)|matches!(r.state,
+                            ModelState::Generating|ModelState::Verified|ModelState::Draft|ModelState::Point)).collect::<Vec<_>>();
                         models.sort_by_key(|(_,r)|std::cmp::Reverse((r.state==ModelState::Generating,r.drafts>0,r.errors>0,r.last)));
                         let active=models.iter().filter(|(_,r)|r.state==ModelState::Generating).count();
+                        let mut providers=BTreeMap::new();
+                        for ((endpoint,_),row) in &models{
+                            if row.state==ModelState::Generating{*providers.entry(endpoint.as_str()).or_insert(0usize)+=1;}
+                        }
                         ui.horizontal_wrapped(|ui|{
-                            ui.strong(format!("{} {} · {} {active}",tr("Cloud models:","Хмарні моделі:"),models.len(),tr("Requests in flight:","Активні запити:")));
+                            ui.strong(format!("{} {} · {} {active}",tr("Cloud models:","Хмарні моделі:"),s.models.len(),tr("Requests in flight:","Активні запити:")));
+                            for (url,count) in providers{
+                                if let Ok(e)=blackchpok_point_edit::native_migration::Endpoint::parse(url){
+                                    ui.colored_label(monitor_green(ui),format!("{} ×{count}",e.host()));
+                                }
+                            }
+                            if models.is_empty(){ui.label(tr("Waiting · see provider details","Очікування · деталі у провайдерах"));}
+                            let paused=s.models.values().filter(|r|matches!(r.state,ModelState::Held|ModelState::Failed)).count();
+                            if paused>0{ui.small(format!("{} {paused}",tr("Paused:","Пауза:")));}
                         });
                         egui::ScrollArea::vertical().id_salt("cloud-model-pulse").max_height(86.).show(ui,|ui|{
                             for ((endpoint,model),r) in models{
@@ -1722,8 +1736,6 @@ impl Panel{
                                     ui.colored_label(r.state.color(ui),format!("● {model}")).on_hover_text(endpoint);
                                     ui.label(r.state.label(uk));
                                     if r.errors>0{ui.label(format!("{} {}",tr("Errors:","Помилки:"),r.errors));}
-                                    if r.detail=="Timeout"{ui.label(tr("Timeout","Час очікування вичерпано"));}
-                                    if let Some(label)=r.cooldown_label(uk){ui.label(label);}
                                     if r.drafts>0{ui.label(format!("{} {} · {}",tr("Saves:","Збережень:"),r.drafts,r.rate_label(uk)));}
                                     else if let Some(rate)=r.last_request_rate.filter(|_|r.state!=ModelState::Failed){ui.label(format!("{} {rate:.1} tok/s",tr("Last request incl. wait:","Останній запит з очікуванням:")));}
                                 });
@@ -2495,6 +2507,9 @@ mod tests{
         let job=panel.discovery.as_mut().unwrap();
         job.worker=thread::spawn(move||{let _=recv.recv_timeout(Duration::from_secs(10));});
         lock(&job.state).line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tactive-test\tprobe\t",false,false);
+        lock(&job.state).line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tactive-peer\tprobe\t",false,false);
+        lock(&job.state).line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tpaused-test\tcooldown\t60000 1",false,false);
+        lock(&job.state).line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfailed-test\tfailed\tTimeout",false,false);
         for (width,uk) in [(960.,true),(520.,false)]{
             let ctx=egui::Context::default();
             let raw=egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,850.))),..Default::default()};
@@ -2504,7 +2519,9 @@ mod tests{
             let labels=out.shapes.iter().filter_map(|shape|match &shape.shape{
                 egui::Shape::Text(t)=>Some(t.galley.text()),_=>None,
             }).collect::<Vec<_>>().join(" ");
-            assert!(labels.contains("active-test")&&labels.contains(if uk{"Активні запити: 1"}else{"Requests in flight: 1"}),"{labels}");
+            assert!(labels.contains("active-test")&&labels.contains(if uk{"Активні запити: 2"}else{"Requests in flight: 2"}),"{labels}");
+            assert!(labels.contains("fixture-a.example ×2")&&labels.contains("active-peer"));
+            assert!(!labels.contains("paused-test")&&!labels.contains("failed-test"));
             assert!(labels.contains(if uk{"Налаштування"}else{"Settings"})&&labels.contains("Discovery / API"));
             assert!(!labels.contains("UI_CLOUD_MODEL")&&labels.contains("40.00 tok/s"));
             assert_eq!(labels.matches("tok/s").count(),1,"only the local fixture has measured usage");

@@ -452,6 +452,34 @@ mod tests{
     }
     fn routes()->Vec<Route>{parse_manifest(b"https://example.org/v1\tanonymous\t1\t0").unwrap()}
     #[test]
+    fn stalled_api_and_quota_do_not_block_sibling_cycles(){
+        use std::time::Instant;
+        struct Slow(AtomicUsize);
+        impl Transport for Slow{
+            fn catalog(&self,e:&Endpoint)->Result<Vec<u8>,Failure>{
+                Fixture{calls:AtomicUsize::new(0),quota:false}.catalog(e)
+            }
+            fn probe(&self,e:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                if e.host()=="slow.example.org"{
+                    let start=Instant::now();
+                    while self.0.load(Ordering::SeqCst)<2&&start.elapsed()<Duration::from_secs(3){
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    assert!(self.0.load(Ordering::SeqCst)>=2);
+                    return Err(Failure::Quota);
+                }
+                self.0.fetch_add(1,Ordering::SeqCst);
+                Fixture{calls:AtomicUsize::new(0),quota:false}.probe(e,body)
+            }
+        }
+        let p=Temp::new();
+        let r=parse_manifest(b"https://slow.example.org/v1\tanonymous\t1\t0\nhttps://fast.example.org/v1\tanonymous\t1\t0").unwrap();
+        let f=Slow(AtomicUsize::new(0));let now=Instant::now();
+        let out=watch(&p.0,&r,20,false,&f,|_|{},||f.0.load(Ordering::SeqCst)>=5||now.elapsed()>Duration::from_secs(5)).unwrap();
+        assert_eq!(out[0].hold,Some(Hold::Quota));
+        assert!(out[1].verified>=4);
+    }
+    #[test]
     fn verified_model_gets_work_before_later_catalog_quota(){
         use crate::native_discovery::PublicStep;
         struct Meter(AtomicUsize);

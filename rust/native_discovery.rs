@@ -147,11 +147,12 @@ impl FreeAccess{
 pub const KILO_FREE_BASE:&str="https://ai-gateway.kilo.ai/api/v1";
 pub const GEMINI_BASE:&str="https://generativelanguage.googleapis.com/v1beta";
 
+const GENERATION_TIMEOUT_SECONDS:u32=75;
 pub fn request_timeout_seconds(payload:Option<&str>)->u32{
     use crate::native_migration::{decode_json,Json};
     let Some(body)=payload.and_then(|s|decode_json(s.as_bytes()).ok()) else{return 25};
     match body.field("max_tokens"){
-        Some(Json::Number(limit)) if limit=="4096"=>75,
+        Some(Json::Number(limit)) if limit=="4096"=>GENERATION_TIMEOUT_SECONDS,
         _=>25,
     }
 }
@@ -312,23 +313,42 @@ pub fn free_rule(e:&Endpoint)->Option<CatalogRule>{
     if free_access(e)!=FreeAccess::DocumentedAnonymous{return None;}
     Some(if e.url()==KILO_FREE_BASE{CatalogRule::FreeSuffix}else{CatalogRule::AnonymousSynthetic})
 }
+// OVH anonymous quota is per IP AND model. Other reviewed gateways
+// keep their shared IP clock. Limit local OS thread use by host capacity.
+fn model_clock(route:&Route)->bool{
+    route.endpoint.url()==DISCOVERY_SEEDS[5]&&route.rule==CatalogRule::AnonymousSynthetic&&route.parallel>1
+}
+fn model_workers()->usize{thread::available_parallelism().map_or(2,usize::from).max(2)}
 pub fn route_policy(route:&Route)->Option<Route>{
     if free_rule(&route.endpoint)!=Some(route.rule){return None;}
     let mut route=route.clone();
     // OVH: documented 2 RPM/IP/model. Kilo: shared IP allowance;
     // 31 seconds is conservative local pacing, not a published Kilo limit.
-    route.parallel=route.parallel.min(1);
     route.spacing_ms=route.spacing_ms.max(31000);
+    // Kilo shares one IP budget. Only overlap the tail of long requests;
+    // each new start still reserves the same shared spacing window.
+    let workers=if route.endpoint.url()==KILO_FREE_BASE{
+        (u64::from(GENERATION_TIMEOUT_SECONDS)*1000).div_ceil(route.spacing_ms) as usize
+    }else{model_workers()};
+    route.parallel=route.parallel.min(workers);
     Some(route)
 }
 /// Merge verified defaults with stricter existing settings, never restore
 /// an unsafe route or change the durable provider disable/hold records.
 pub fn automatic_free_manifest(existing:Option<&[u8]>)->Result<Vec<u8>,AuditError>{
     let mut routes=parse_manifest(documented_route_manifest(true,false).ok_or(AuditError::InvalidManifest)?)?;
+    // SM-11: only upgrade the exact former auto-generated two-route profile.
+    // Preserve custom serial limits, extra pacing and endpoint grants.
+    let legacy=b"https://oai.endpoints.kepler.ai.cloud.ovh.net/v1\tanonymous\t1\t31000\nhttps://ai-gateway.kilo.ai/api/v1\tsuffix\t1\t31000\n";
+    for r in &mut routes{
+        r.parallel=usize::MAX; // policy below computes the host / quota bound
+        *r=route_policy(r).ok_or(AuditError::InvalidManifest)?;
+    }
     if let Some(raw)=existing{
         for old in parse_manifest(raw)?.iter().filter_map(route_policy){
             if let Some(current)=routes.iter_mut().find(|r|r.endpoint==old.endpoint){
                 current.spacing_ms=current.spacing_ms.max(old.spacing_ms);
+                if raw!=legacy{current.parallel=current.parallel.min(old.parallel);}
             }
         }
     }
@@ -445,10 +465,11 @@ fn measured_usage(raw:&[u8],model:&str)->Option<(u64,u64)>{
     let count=|key:&str|match usage.field(key)?{Json::Number(n)=>n.parse::<u64>().ok().filter(|&v|v<=10_000_000),_=>None};
     Some((count("prompt_tokens")?,count("completion_tokens")?))
 }
-struct Metered<'a,T,F>{inner:&'a T,emit:&'a F,model:&'a str}
+struct Metered<'a,T,F>{permit:&'a (dyn Fn()->Result<(),Failure>+Sync),inner:&'a T,emit:&'a F,model:&'a str}
 impl<T:Transport,F:Fn(Event)+Sync> Transport for Metered<'_,T,F>{
     fn catalog(&self,e:&Endpoint)->Result<Vec<u8>,Failure>{self.inner.catalog(e)}
     fn probe(&self,e:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+        (self.permit)()?;
         let endpoint=e.url();let model=self.model.to_owned();
         (self.emit)(Event::RequestStarted{endpoint:endpoint.clone(),model:model.clone()});
         let began=Instant::now();
@@ -469,7 +490,7 @@ pub(crate) fn route_audit_work(route:&Route,transport:&impl Transport,emit:&(imp
 /// successful useful reply clears the streak, never provider quota fences.
 /// This session-local health is not durable authorization.
 #[derive(Default)]
-pub(crate) struct ModelRecovery{models:BTreeMap<String,(u32,Instant)>}
+pub(crate) struct ModelRecovery{next_request:BTreeMap<String,Instant>,models:BTreeMap<String,(u32,Instant)>}
 impl ModelRecovery{
     fn remaining(&self,model:&str,now:Instant)->Option<(u64,u32)>{
         let &(streak,due)=self.models.get(model)?;
@@ -553,6 +574,13 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
     if interleave&&!pending.is_empty(){
         pending.rotate_left((cycle.unwrap_or_default()%pending.len() as u64) as usize);
     }
+    let independent=model_clock(route);
+    let shared=endpoint==KILO_FREE_BASE&&route.rule==CatalogRule::FreeSuffix;
+    let session=Mutex::new(ModelRecovery::default());
+    let clocks=health.unwrap_or(&session);
+    // SM-11: only a model request may rotate on timeout. Catalog, auth,
+    // 429 and service-level failures still use the endpoint recovery path.
+    let transient_model=|reason:Failure|(independent||shared)&&matches!(reason,Failure::Timeout);
     let count=route.parallel.min(pending.len());
     let start=Instant::now();
     let state=Mutex::new(State{pool,pending,next:start,summary});
@@ -564,7 +592,17 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
                 loop{
                     if stop()||s.summary.fenced.is_some()||s.pending.is_empty()||(public&&!work.allowed(&route.endpoint)){return Ok(());}
                     let now=Instant::now();
-                    if now<s.next{
+                    if independent{
+                        let mut clock=clocks.lock().map_err(|_|AuditError::Worker)?;
+                        clock.next_request.retain(|_,due|*due>now);
+                        let ready=s.pending.iter().position(|(key,_)|!clock.next_request.contains_key(&key.model));
+                        drop(clock);
+                        if let Some(index)=ready{s.pending.rotate_left(index);}
+                        else{
+                            let (guard,_)=wake.wait_timeout(s,Duration::from_millis(100)).map_err(|_|AuditError::Worker)?;
+                            s=guard;continue;
+                        }
+                    }else if now<s.next{
                         let delay=(s.next-now).min(Duration::from_millis(200));
                         let (guard,_)=wake.wait_timeout(s,delay).map_err(|_|AuditError::Worker)?;
                         s=guard;continue;
@@ -578,6 +616,25 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
                     break (key,lease);
                 }
             };
+            // Reserve at the actual network boundary, not when preparing a
+            // candidate. No queue/health lock is held while waiting or doing I/O.
+            let permit=||{
+                if !independent&&!shared{return Ok(());}
+                let slot=if shared{""}else{key.model.as_str()};
+                loop{
+                    if stop()||(public&&!work.allowed(&route.endpoint))||state.lock().map_err(|_|Failure::Worker)?.summary.fenced.is_some(){
+                        return Err(Failure::CatalogStopped);
+                    }
+                    let mut clock=clocks.lock().map_err(|_|Failure::Worker)?;
+                    let now=Instant::now();
+                    if let Some(due)=clock.next_request.get(slot).copied().filter(|due|*due>now){
+                        drop(clock);thread::sleep((due-now).min(Duration::from_millis(100)));continue;
+                    }
+                    let due=now.checked_add(Duration::from_millis(route.spacing_ms)).ok_or(Failure::Worker)?;
+                    clock.next_request.insert(slot.to_owned(),due);
+                    return Ok(());
+                }
+            };
             let Some(lease)=lease else{
                 use std::sync::atomic::{AtomicBool,Ordering};
                 let called=AtomicBool::new(false);
@@ -585,7 +642,7 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
                     if matches!(&event,Event::RequestStarted{..}){called.store(true,Ordering::Relaxed);}
                     emit(event);
                 };
-                let metered=Metered{inner:transport,emit:&observe,model:&key.model};
+                let metered=Metered{permit:&permit,inner:transport,emit:&observe,model:&key.model};
                 let cancelled=||stop()||!work.allowed(&route.endpoint)||state.lock().map(|s|s.summary.fenced.is_some()).unwrap_or(true);
                 let result=if work_first{work.useful_step(&route.endpoint,&key.model,&metered,&cancelled)}else{work.run_step(&route.endpoint,&key.model,&metered,&cancelled)};
                 let mut s=state.lock().map_err(|_|AuditError::Worker)?;
@@ -629,10 +686,10 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
                     },
                     Err(reason)=>{
                         s.pool.probe(&key,Admission::Unknown,false,millis(start),u64::MAX).map_err(|_|AuditError::Worker)?;
-                        s.summary.fenced=fence_for_cycle(reason,s.summary.fenced,health.is_some());
+                        s.summary.fenced=fence_for_cycle(reason,s.summary.fenced,health.is_some()&&!transient_model(reason));
                         if s.summary.fenced.is_some(){wake.notify_all();}
                         emit(Event::PublicFailed{endpoint:endpoint.clone(),model:key.model.clone(),reason});
-                        if model_failure(reason){cooldown(health,&endpoint,&key.model,emit)?;}
+                        if model_failure(reason)||transient_model(reason){cooldown(health,&endpoint,&key.model,emit)?;}
                     }
                 }
                 continue;
@@ -645,7 +702,7 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
                     if matches!(&event,Event::RequestStarted{..}){called.store(true,Ordering::Relaxed);}
                     emit(event);
                 };
-                let metered=Metered{inner:transport,emit:&observe,model:&key.model};
+                let metered=Metered{permit:&permit,inner:transport,emit:&observe,model:&key.model};
                 let cancelled=||stop()||!work.allowed(&route.endpoint)||state.lock().map(|s|s.summary.fenced.is_some()).unwrap_or(true);
                 let result=work.useful_step(&route.endpoint,&key.model,&metered,&cancelled);
                 let elapsed=millis(began);
@@ -673,17 +730,17 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
                     },
                     other=>{
                         let reason=match other{Err(reason)=>reason,Ok(PublicStep::Saved|PublicStep::PointSaved)=>Failure::Worker,_=>Failure::Rejected};
-                        s.summary.fenced=fence_for_cycle(reason,s.summary.fenced,health.is_some());
+                        s.summary.fenced=fence_for_cycle(reason,s.summary.fenced,health.is_some()&&!transient_model(reason));
                         if s.summary.fenced.is_some(){wake.notify_all();}
                         s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX).map_err(|_|AuditError::Worker)?;
                         if called{s.summary.rejected+=1;}else{s.summary.held+=1;}
                         emit(Event::Failed{endpoint:endpoint.clone(),model:Some(key.model.clone()),reason});
-                        if called&&model_failure(reason){cooldown(health,&endpoint,&key.model,emit)?;}
+                        if called&&(model_failure(reason)||transient_model(reason)){cooldown(health,&endpoint,&key.model,emit)?;}
                     }
                 }
                 continue;
             }
-            let metered=Metered{inner:transport,emit,model:&key.model};
+            let metered=Metered{permit:&permit,inner:transport,emit,model:&key.model};
             let payload=match kind{ProbeKind::Health=>synthetic_probe_payload(&key.model),ProbeKind::Knowledge=>knowledge_probe_payload(&key.model)};
             let result=payload.map_err(|_|Failure::Rejected)
                 .and_then(|body|metered.probe(&route.endpoint,&body))
@@ -699,13 +756,13 @@ pub(crate) fn route_audit_recovering(route:&Route,transport:&impl Transport,emit
             // A simultaneous late success is still a real response, but it
             // cannot undo a provider-wide quota/authorization fence.
             if let Err(reason)=result{
-                s.summary.fenced=fence_for_cycle(reason,s.summary.fenced,health.is_some());
+                s.summary.fenced=fence_for_cycle(reason,s.summary.fenced,health.is_some()&&!transient_model(reason));
                 if s.summary.fenced.is_some(){wake.notify_all();}
                 s.summary.rejected+=1;
                 s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX)
                     .map_err(|_|AuditError::Worker)?;
                 emit(Event::Failed{endpoint:endpoint.clone(),model:Some(key.model.clone()),reason});
-                if model_failure(reason){cooldown(health,&endpoint,&key.model,emit)?;}
+                if model_failure(reason)||transient_model(reason){cooldown(health,&endpoint,&key.model,emit)?;}
             }else if s.summary.fenced.is_some(){
                 s.summary.held+=1;
                 s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX)
@@ -833,6 +890,83 @@ mod tests{
         assert!(Endpoint::parse("https://other.example/v1beta").is_err());
     }
     #[test]
+    fn kilo_timeout_rotates_public_work_and_keeps_the_shared_clock(){
+        let mut route=parse_manifest(&automatic_free_manifest(None).unwrap()).unwrap().remove(1);
+        let normal=route_policy(&route).unwrap();
+        assert_eq!(normal.spacing_ms,31000);
+        assert!(!model_clock(&normal));
+        route.spacing_ms=30; // deterministic local transport only
+        struct Test(Mutex<Vec<(String,Instant)>>);
+        impl Transport for Test{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{
+                Ok(br#"{"data":[{"id":"a:free"},{"id":"b:free"},{"id":"c:free"}]}"#.to_vec())
+            }
+            fn probe(&self,_:&Endpoint,model:&str)->Result<Vec<u8>,Failure>{
+                self.0.lock().unwrap().push((model.into(),Instant::now()));
+                if model=="a:free"{thread::sleep(Duration::from_millis(180));Err(Failure::Timeout)}
+                else{Ok(vec![])}
+            }
+        }
+        struct Public(Mutex<BTreeSet<String>>);
+        impl PublicWork for Public{
+            fn allowed(&self,_:&Endpoint)->bool{true}
+            fn work_first(&self,_:&Endpoint)->bool{true}
+            fn run(&self,e:&Endpoint,model:&str,t:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{
+                if !self.0.lock().unwrap().insert(model.to_owned()){return Ok(false);}
+                t.probe(e,model)?;Ok(true)
+            }
+        }
+        let health=Mutex::new(ModelRecovery::default());
+        let t=Test(Mutex::new(vec![]));let start=Instant::now();
+        let out=route_audit_recovering(&route,&t,&|_|{},&||start.elapsed()>Duration::from_secs(3),ProbeKind::Health,
+            &Public(Mutex::new(BTreeSet::new())),true,Some(0),Some(&health)).unwrap();
+        assert_eq!((out.verified,out.fenced),(2,None));
+        assert!(health.lock().unwrap().remaining("a:free",Instant::now()).is_some());
+        let calls=t.0.lock().unwrap();
+        assert_eq!(calls.len(),3);
+        assert!(calls.windows(2).all(|w|w[1].1.duration_since(w[0].1)>=Duration::from_millis(29)));
+        assert!(calls[1].1.duration_since(calls[0].1)<Duration::from_millis(180));
+    }
+    #[test]
+    fn ovh_distinct_models_overlap_without_sharing_a_request_clock(){
+        let legacy=b"https://oai.endpoints.kepler.ai.cloud.ovh.net/v1\tanonymous\t1\t31000\nhttps://ai-gateway.kilo.ai/api/v1\tsuffix\t1\t31000\n";
+        let r=parse_manifest(&automatic_free_manifest(Some(legacy)).unwrap()).unwrap();
+        let route=route_policy(&r[0]).unwrap();
+        assert!(route.parallel>=2);
+        assert_eq!(route.spacing_ms,31000);
+        assert_eq!(route_policy(&r[1]).unwrap().parallel,3);
+        struct Concurrent(AtomicUsize,AtomicUsize);
+        impl Transport for Concurrent{
+            fn catalog(&self,e:&Endpoint)->Result<Vec<u8>,Failure>{
+                Fixture{count:AtomicUsize::new(0),quota:false}.catalog(e)
+            }
+            fn probe(&self,e:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                let n=self.0.fetch_add(1,Ordering::SeqCst)+1;
+                self.1.fetch_max(n,Ordering::SeqCst);
+                let start=Instant::now();
+                while self.1.load(Ordering::SeqCst)<2&&start.elapsed()<Duration::from_secs(2){
+                    thread::sleep(Duration::from_millis(2));
+                }
+                self.0.fetch_sub(1,Ordering::SeqCst);
+                if body.contains("\"slow\""){return Err(Failure::Timeout);}
+                Fixture{count:AtomicUsize::new(0),quota:false}.probe(e,body)
+            }
+        }
+        let transport=Concurrent(AtomicUsize::new(0),AtomicUsize::new(0));
+        let health=Mutex::new(ModelRecovery::default());
+        let begin=Instant::now();
+        let result=route_audit_recovering(&route,&transport,&|_|{},&||begin.elapsed()>Duration::from_secs(4),
+            ProbeKind::Health,&NoWork,false,Some(0),Some(&health)).unwrap();
+        assert!(transport.1.load(Ordering::SeqCst)>=2);
+        assert_eq!((result.verified,result.fenced),(2,None));
+        assert!(health.lock().unwrap().remaining("slow",Instant::now()).is_some());
+        let before=Instant::now();
+        let second=route_audit_recovering(&route,&transport,&|_|{},&||before.elapsed()>Duration::from_millis(120),
+            ProbeKind::Health,&NoWork,false,Some(1),Some(&health)).unwrap();
+        assert_eq!(second.attempted,0,"same model cannot restart before its window");
+        assert!(before.elapsed()<Duration::from_secs(2));
+    }
+    #[test]
     fn strict_free_manifest_excludes_key_paid_unknown_and_clamps_quota(){
         let raw=DISCOVERY_SEEDS.iter().map(|e|format!("{e}\tanonymous\t999\t0\n")).collect::<String>();
         let routes=parse_manifest(raw.as_bytes()).unwrap();
@@ -841,14 +975,16 @@ mod tests{
         assert_eq!(free_access(&routes[7].endpoint),FreeAccess::Paid);
         let merged=parse_manifest(&automatic_free_manifest(Some(raw.as_bytes())).unwrap()).unwrap();
         assert_eq!(merged.len(),2);
-        assert!(merged.iter().all(|r|r.parallel==1&&r.spacing_ms>=31000&&route_policy(r).is_some()));
+        assert!(merged.iter().all(|r|r.parallel==if model_clock(r){model_workers()}else{3}
+            &&r.spacing_ms>=31000&&route_policy(r).is_some()));
         for base in ["https://example.org/v1","https://ai-gateway.kilo.ai/v1","https://oai.endpoints.kepler.ai.cloud.ovh.net.example.org/v1",KILO_FREE_BASE]{
             let row=format!("{base}\tanonymous\t1\t0\n");
             assert!(route_policy(&parse_manifest(row.as_bytes()).unwrap()[0]).is_none());
         }
         let stricter=format!("{KILO_FREE_BASE}\tsuffix\t1\t90000\n");
         let merged=parse_manifest(&automatic_free_manifest(Some(stricter.as_bytes())).unwrap()).unwrap();
-        assert_eq!(merged.iter().find(|r|r.endpoint.url()==KILO_FREE_BASE).unwrap().spacing_ms,90000);
+        let strict=merged.iter().find(|r|r.endpoint.url()==KILO_FREE_BASE).unwrap();
+        assert_eq!((strict.parallel,strict.spacing_ms),(1,90000));
     }
     #[test]
     fn documented_route_roles_require_opt_in_and_live_proof(){
