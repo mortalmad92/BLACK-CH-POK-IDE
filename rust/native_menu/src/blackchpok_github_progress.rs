@@ -1,6 +1,8 @@
-//! Owner-authorized aggregate-only collaboration channel.
-//! No source, raw logs, API credentials or arbitrary identifiers enter the transport.
+//! Owner-authorized collaboration: public aggregate channel and separately
+//! enabled private review snapshots. Neither channel executes draft code.
 use eframe::egui;
+use std::{fs,io::{Read,Write},path::Path};
+use blackchpok_point_edit::native_migration_compiler::{sha256,Receipt,State};
 use std::{path::PathBuf,process::{Command,Stdio},sync::{Arc,atomic::{AtomicBool,Ordering},mpsc},thread,time::{Duration,Instant}};
 pub const URL:&str="https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/62";
 const ROUTE:&str="repos/mortalmad92/BLACK-CH-POK-IDE/issues/62";
@@ -31,7 +33,7 @@ fn gh_path()->Option<PathBuf>{
     candidates.into_iter().find(|p|p.is_absolute()&&p.is_file())
 }
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
-pub enum Status{#[default] Disabled,Waiting,Sending,Published,Unavailable,Failed}
+pub enum Status{#[default] Disabled,Waiting,Sending,Published,Unavailable,Failed,PrivateDestinationRequired,NoCandidates,SnapshotTooLarge}
 fn send(progress:Progress,cancel:&AtomicBool)->Status{
     if cancel.load(Ordering::Acquire){return Status::Disabled;}
     let Some(exe)=gh_path()else{return Status::Unavailable;};
@@ -64,6 +66,11 @@ pub struct Publisher{
     cancel:Option<Arc<AtomicBool>>,status:Status,
 }
 impl Publisher{
+    /// The owner explicitly enabled aggregate-only publication by default
+    /// for Supervisor. Source-code transfer retains independent opt-in.
+    pub fn blackchpok_public_default()->Self{
+        let mut p=Self::default();p.set_enabled(true);p
+    }
     pub fn enabled(&self)->bool{self.enabled}
     pub fn status(&self)->Status{self.status}
     pub fn set_enabled(&mut self,enabled:bool){
@@ -94,12 +101,18 @@ impl Publisher{
     }
     pub fn ready(&self)->bool{self.enabled&&self.pending.is_none()&&self.next.is_none_or(|t|Instant::now()>=t)}
     pub fn submit(&mut self,progress:Progress,ctx:&egui::Context){
+        self.blackchpok_submit_job(ctx,move|halt|send(progress,halt));
+    }
+    pub fn blackchpok_submit_review(&mut self,source:BlackchpokReviewSource,ctx:&egui::Context){
+        self.blackchpok_submit_job(ctx,move|halt|blackchpok_send_review(source,halt));
+    }
+    fn blackchpok_submit_job(&mut self,ctx:&egui::Context,task:impl FnOnce(&AtomicBool)->Status+Send+'static){
         if !self.ready(){return;}
         self.next=Some(Instant::now()+INTERVAL);
         let (tx,rx)=mpsc::channel();let cancel=Arc::new(AtomicBool::new(false));
         let halt=cancel.clone();let gui=ctx.clone();
-        match thread::Builder::new().name("github-public-progress".into()).spawn(move||{
-            let status=send(progress,&halt);let _=tx.send(status);gui.request_repaint();
+        match thread::Builder::new().name("blackchpok-github-sync".into()).spawn(move||{
+            let status=task(&halt);let _=tx.send(status);gui.request_repaint();
         }){
             Ok(_)=>{self.pending=Some(rx);self.cancel=Some(cancel);self.status=Status::Sending;},
             Err(_)=>self.status=Status::Failed,
@@ -107,9 +120,225 @@ impl Publisher{
     }
 }
 impl Drop for Publisher{fn drop(&mut self){if let Some(c)=&self.cancel{c.store(true,Ordering::Release);}}}
+
+pub const BLACKCHPOK_PRIVATE_REVIEW_REPO:&str="mortalmad92/BLACKCHPOK-REVIEW";
+const BLACKCHPOK_PRIVATE_ROUTE:&str="repos/mortalmad92/BLACKCHPOK-REVIEW";
+pub const BLACKCHPOK_PRIVATE_REVIEW_URL:&str="https://github.com/mortalmad92/BLACKCHPOK-REVIEW";
+const BLACKCHPOK_TREE_LIMIT:usize=8*1024*1024;
+const BLACKCHPOK_MANIFEST_LIMIT:usize=512*1024;
+const BLACKCHPOK_DRAFT_LIMIT:usize=4*1024*1024;
+#[derive(Clone)]
+pub struct BlackchpokReviewSource{pub root:PathBuf,pub exe:PathBuf,pub profile:PathBuf,pub revision:String,pub image:String}
+
+fn blackchpok_oid(s:&str,len:usize)->bool{
+    s.len()==len&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+}
+fn blackchpok_json_string(s:&str)->String{
+    let mut out=String::from("\"");
+    for c in s.chars(){match c{
+        '"'=>out.push_str("\\\""),'\\'=>out.push_str("\\\\"),
+        '\n'=>out.push_str("\\n"),'\r'=>out.push_str("\\r"),'\t'=>out.push_str("\\t"),
+        c if c<='\u{1f}'=>{use std::fmt::Write as _;let _=write!(out,"\\u{:04x}",c as u32);},
+        c=>out.push(c),
+    }}
+    out.push('"');out
+}
+fn blackchpok_plain_read(path:&Path,max:usize)->Result<Vec<u8>,Status>{
+    let m=fs::symlink_metadata(path).map_err(|_|Status::Failed)?;
+    if !m.is_file()||m.file_type().is_symlink()||m.len()>max as u64{return Err(Status::Failed);}
+    #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err(Status::Failed);}}
+    let mut bytes=Vec::new();
+    fs::File::open(path).and_then(|f|f.take(max as u64+1).read_to_end(&mut bytes)).map_err(|_|Status::Failed)?;
+    if bytes.len()>max{return Err(Status::Failed);}Ok(bytes)
+}
+fn blackchpok_dir(path:&Path)->Result<(),Status>{
+    let m=fs::symlink_metadata(path).map_err(|_|Status::Failed)?;
+    if !m.is_dir()||m.file_type().is_symlink(){return Err(Status::Failed);}
+    #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err(Status::Failed);}}
+    Ok(())
+}
+fn blackchpok_tree_payload(dir:&Path,source:&BlackchpokReviewSource,base_tree:&str)->Result<Option<String>,Status>{
+    use std::fmt::Write as _;
+    if !blackchpok_oid(base_tree,40)||!matches!(source.revision.len(),40|64)||!blackchpok_oid(&source.revision,source.revision.len())
+        ||!source.image.strip_prefix("sha256:").is_some_and(|s|blackchpok_oid(s,64)){return Err(Status::Failed);}
+    blackchpok_dir(dir)?;
+    let manifest=blackchpok_plain_read(&dir.join("blackchpok_review.tsv"),BLACKCHPOK_MANIFEST_LIMIT)?;
+    let text=std::str::from_utf8(&manifest).map_err(|_|Status::Failed)?;
+    if !text.ends_with('\n'){return Err(Status::Failed);}
+    let mut lines=text.lines();
+    if lines.next()!=Some("BC-LOCAL-REVIEW-1")||lines.next()!=Some(source.revision.as_str())||lines.next()!=Some(source.image.as_str()){return Err(Status::Failed);}
+    let mut rows:Vec<&str>=lines.collect();
+    let end=rows.pop().ok_or(Status::Failed)?;
+    let footer:Vec<_>=end.split('\t').collect();
+    if footer.len()!=4||footer[0]!="COMPLETE"||footer[1].parse::<usize>().ok()!=Some(rows.len())
+        ||!footer[2].strip_prefix("held=").is_some_and(|s|s.parse::<usize>().is_ok())||footer[3]!="accepted=0"||rows.len()>4096{return Err(Status::Failed);}
+    if rows.is_empty(){return Ok(None);}
+    let snapshot=sha256(&manifest);
+    let prefix=format!("review/{}/{snapshot}/",source.revision);
+    let mut body=format!("{{\"base_tree\":\"{base_tree}\",\"tree\":[");
+    let mut seen=std::collections::BTreeSet::new();
+    let mut append=|name:&str,contents:&str|->Result<(),Status>{
+        if !seen.insert(name.to_owned()){return Err(Status::Failed);}
+        if seen.len()>1{body.push(',');}
+        let path=blackchpok_json_string(&format!("{prefix}{name}"));
+        let content=blackchpok_json_string(contents);
+        if body.len().saturating_add(path.len()).saturating_add(content.len()).saturating_add(100)>BLACKCHPOK_TREE_LIMIT{return Err(Status::SnapshotTooLarge);}
+        write!(body,"{{\"path\":{path},\"mode\":\"100644\",\"type\":\"blob\",\"content\":{content}}}").map_err(|_|Status::Failed)?;
+        Ok(())
+    };
+    for line in rows{
+        let fields:Vec<_>=line.split('\t').collect();
+        if fields.len()!=6{return Err(Status::Failed);}
+        let index=fields[0].parse::<usize>().map_err(|_|Status::Failed)?;
+        let blob=fields[1];let path=fields[2];let digest=fields[3];let state=fields[4];let name=fields[5];
+        if index>999999||!blackchpok_oid(blob,source.revision.len())||!blackchpok_oid(digest,64)
+            ||path.is_empty()||!path.ends_with(".py")||path.chars().any(char::is_control)
+            ||name!=format!("blackchpok_{index:06}_{blob}.rs"){return Err(Status::Failed);}
+        let code=blackchpok_plain_read(&dir.join(name),BLACKCHPOK_DRAFT_LIMIT)?;
+        if code.is_empty()||sha256(&code)!=digest{return Err(Status::Failed);}
+        let code=std::str::from_utf8(&code).map_err(|_|Status::Failed)?;
+        if code.contains('\0'){return Err(Status::Failed);}
+        append(name,code)?;
+        match state{
+            "metadata-compiled"|"metadata-failed"=>{
+                let receipt_name=format!("{name}.receipt");
+                let receipt=blackchpok_plain_read(&dir.join(&receipt_name),65536)?;
+                let proof=Receipt::decode(&receipt,code,&source.image).map_err(|_|Status::Failed)?;
+                if (state=="metadata-compiled"&&proof.state!=State::Compiled)||(state=="metadata-failed"&&proof.state!=State::Failed){return Err(Status::Failed);}
+                append(&receipt_name,std::str::from_utf8(&receipt).map_err(|_|Status::Failed)?)?;
+            }
+            "unchecked"=>(),
+            _=>return Err(Status::Failed),
+        }
+    }
+    append("blackchpok_review.tsv",text)?;
+    drop(append);
+    body.push_str("]}");Ok(Some(body))
+}
+fn blackchpok_wait(mut cmd:Command,profile:&Path,cancel:&AtomicBool,deadline:Duration)->Result<String,Status>{
+    if cancel.load(Ordering::Acquire){return Err(Status::Disabled);}
+    // A bounded, private local output file avoids a child blocked on a pipe.
+    let mut capture=tempfile::tempfile_in(profile).map_err(|_|Status::Failed)?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::from(capture.try_clone().map_err(|_|Status::Failed)?)).stderr(Stdio::null());
+    #[cfg(windows)]{use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
+    let mut child=cmd.spawn().map_err(|_|Status::Unavailable)?;
+    let started=Instant::now();
+    loop{
+        match child.try_wait(){
+            Ok(Some(exit))=>{
+                if !exit.success(){return Err(Status::Failed);}
+                break;
+            }
+            Ok(None)=>(),
+            Err(_)=>{let _=child.kill();let _=child.wait();return Err(Status::Failed);}
+        }
+        if cancel.load(Ordering::Acquire)||started.elapsed()>=deadline{
+            let _=child.kill();let _=child.wait();
+            return Err(if cancel.load(Ordering::Acquire){Status::Disabled}else{Status::Failed});
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    use std::io::{Seek,SeekFrom};
+    capture.seek(SeekFrom::Start(0)).map_err(|_|Status::Failed)?;
+    let mut bytes=Vec::new();capture.take(8193).read_to_end(&mut bytes).map_err(|_|Status::Failed)?;
+    if bytes.len()>8192{return Err(Status::Failed);}
+    String::from_utf8(bytes).map(|s|s.trim().to_owned()).map_err(|_|Status::Failed)
+}
+fn blackchpok_private_api(gh:&Path,profile:&Path,method:&str,route:&str,jq:&str,body:Option<&str>,cancel:&AtomicBool)->Result<String,Status>{
+    if !route.starts_with(BLACKCHPOK_PRIVATE_ROUTE)||!matches!(method,"GET"|"POST"|"PATCH"){return Err(Status::Failed);}
+    let mut cmd=Command::new(gh);
+    cmd.args(["api","--hostname","github.com","--method",method,route,"--jq",jq])
+        .env("GH_PROMPT_DISABLED","1").env("GH_NO_UPDATE_NOTIFIER","1")
+        .env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN").env_remove("GH_ENTERPRISE_TOKEN").env_remove("GITHUB_ENTERPRISE_TOKEN")
+        .env_remove("GH_REPO").current_dir(profile);
+    let input=if let Some(body)=body{
+        if body.len()>BLACKCHPOK_TREE_LIMIT{return Err(Status::SnapshotTooLarge);}
+        let mut file=tempfile::NamedTempFile::new_in(profile).map_err(|_|Status::Failed)?;
+        file.write_all(body.as_bytes()).and_then(|_|file.flush()).map_err(|_|Status::Failed)?;
+        cmd.arg("--input").arg(file.path());
+        Some(file)
+    }else{None};
+    let result=blackchpok_wait(cmd,profile,cancel,Duration::from_secs(45));
+    drop(input);result
+}
+fn blackchpok_private_destination(gh:&Path,profile:&Path,cancel:&AtomicBool)->Result<(),Status>{
+    // A fixed owner-approved private data repository only. Never a fallback
+    // to the public source repository, a fork, or an arbitrary user URL.
+    let jq=r#"select(.private == true and .visibility == "private" and .full_name == "mortalmad92/BLACKCHPOK-REVIEW" and .default_branch == "main" and .archived == false and .fork == false and .permissions.push == true) | "private-ready""#;
+    match blackchpok_private_api(gh,profile,"GET",BLACKCHPOK_PRIVATE_ROUTE,jq,None,cancel){
+        Ok(s) if s=="private-ready"=>Ok(()),
+        Err(Status::Disabled)=>Err(Status::Disabled),
+        _=>Err(Status::PrivateDestinationRequired),
+    }
+}
+fn blackchpok_send_review(source:BlackchpokReviewSource,cancel:&AtomicBool)->Status{
+    let run=||->Result<Status,Status>{
+        if cancel.load(Ordering::Acquire){return Err(Status::Disabled);}
+        let gh=gh_path().ok_or(Status::Unavailable)?;
+        blackchpok_dir(&source.profile)?;
+        blackchpok_private_destination(&gh,&source.profile,cancel)?;
+        if !matches!(source.revision.len(),40|64)||!blackchpok_oid(&source.revision,source.revision.len()){return Err(Status::Failed);}
+        let mut random=[0u8;16];getrandom::fill(&mut random).map_err(|_|Status::Failed)?;
+        let name=random.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let dir=source.profile.join(format!("native-drafts-{}",source.revision)).join(format!("blackchpok_review-{name}"));
+        if dir.exists(){return Err(Status::Failed);}
+        let mut cmd=Command::new(&source.exe);
+        cmd.arg("--migration-review-export").arg(&source.root).arg(&source.revision).arg(&source.profile).arg(&source.image).arg(&name)
+            .current_dir(&source.root).env_remove("CHPOK_LOCAL_API_KEY").env_remove("GEMINI_API_KEY").env_remove("GOOGLE_API_KEY");
+        blackchpok_wait(cmd,&source.profile,cancel,Duration::from_secs(90))?;
+        // Only remove this unique temporary copy after the transaction.
+        // The immutable original receipts and drafts are never removed.
+        struct CopyGuard(PathBuf);
+        impl Drop for CopyGuard{fn drop(&mut self){if blackchpok_dir(&self.0).is_ok(){let _=fs::remove_dir_all(&self.0);}}}
+        let _copy=CopyGuard(dir.clone());
+        let call=|method:&str,suffix:&str,jq:&str,body:Option<&str>|blackchpok_private_api(&gh,&source.profile,method,&format!("{BLACKCHPOK_PRIVATE_ROUTE}{suffix}"),jq,body,cancel);
+        let head=call("GET","/git/ref/heads/main",".object.sha",None)?;
+        if !blackchpok_oid(&head,40){return Err(Status::Failed);}
+        let tree=call("GET",&format!("/git/commits/{head}"),".tree.sha",None)?;
+        if !blackchpok_oid(&tree,40){return Err(Status::Failed);}
+        let Some(payload)=blackchpok_tree_payload(&dir,&source,&tree)?else{return Ok(Status::NoCandidates);};
+        blackchpok_private_destination(&gh,&source.profile,cancel)?;
+        let next=call("POST","/git/trees",".sha",Some(&payload))?;
+        if !blackchpok_oid(&next,40){return Err(Status::Failed);}
+        if next==tree{return Ok(Status::Published);} // identical content; no duplicate commit
+        let commit=format!("{{\"message\":\"Review-only native migration snapshot\",\"tree\":\"{next}\",\"parents\":[\"{head}\"]}}");
+        let sha=call("POST","/git/commits",".sha",Some(&commit))?;
+        if !blackchpok_oid(&sha,40){return Err(Status::Failed);}
+        blackchpok_private_destination(&gh,&source.profile,cancel)?;
+        let patch=format!("{{\"sha\":\"{sha}\",\"force\":false}}");
+        if call("PATCH","/git/refs/heads/main",".object.sha",Some(&patch))?!=sha{return Err(Status::Failed);}
+        Ok(Status::Published)
+    };
+    run().unwrap_or_else(|e|e)
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn blackchpok_private_tree_rejects_torn_and_changed_review_records(){
+        let tmp=tempfile::tempdir().unwrap();let dir=tmp.path();
+        let source=BlackchpokReviewSource{root:dir.into(),exe:dir.into(),profile:dir.into(),revision:"a".repeat(40),image:format!("sha256:{}","b".repeat(64))};
+        let blob="c".repeat(40);let name=format!("blackchpok_000001_{blob}.rs");let code="fn f(){ let x=0; x=1; }";
+        let receipt=Receipt{sha256:sha256(code.as_bytes()),image:source.image.clone(),state:State::Failed,codes:vec!["E0384".into()],locations:vec![],suggestions:vec![]};
+        fs::write(dir.join(&name),code).unwrap();
+        fs::write(dir.join(format!("{name}.receipt")),receipt.encode()).unwrap();
+        let manifest=format!("BC-LOCAL-REVIEW-1\n{}\n{}\n1\t{blob}\ta.py\t{}\tmetadata-failed\t{name}\nCOMPLETE\t1\theld=0\taccepted=0\n",source.revision,source.image,sha256(code.as_bytes()));
+        let path=dir.join("blackchpok_review.tsv");fs::write(&path,&manifest).unwrap();
+        let tree="d".repeat(40);
+        let body=blackchpok_tree_payload(dir,&source,&tree).unwrap().unwrap();
+        assert!(body.contains(&name)&&body.contains("E0384")&&body.contains("accepted=0"));
+        assert_eq!(blackchpok_tree_payload(dir,&source,&tree).unwrap().unwrap(),body);
+        fs::write(dir.join(&name),"changed").unwrap();
+        assert_eq!(blackchpok_tree_payload(dir,&source,&tree),Err(Status::Failed));
+        fs::write(dir.join(&name),code).unwrap();
+        fs::write(&path,manifest.replace("accepted=0","accepted=1")).unwrap();
+        assert_eq!(blackchpok_tree_payload(dir,&source,&tree),Err(Status::Failed));
+        fs::write(&path,manifest.replace(&name,"../outside.rs")).unwrap();
+        assert_eq!(blackchpok_tree_payload(dir,&source,&tree),Err(Status::Failed));
+        assert_eq!(blackchpok_json_string("a\n\"\\\t"),"\"a\\n\\\"\\\\\\t\"");
+        assert_eq!(blackchpok_send_review(source,&AtomicBool::new(true)),Status::Disabled);
+    }
     #[test]
     fn aggregate_snapshot_never_invents_acceptance_or_rate(){
         let p=Progress{inventory:Some(367),processed:28,drafts:27,local_rate:Some(f64::NAN),..Default::default()};
@@ -121,6 +350,9 @@ mod tests{
     }
     #[test]
     fn publisher_requires_explicit_consent_and_respects_cadence(){
+        assert!(Publisher::blackchpok_public_default().enabled());
+        assert!(Publisher::blackchpok_public_default().ready());
+        assert!(!Publisher::default().enabled());
         let mut p=Publisher::default();assert!(!p.ready());
         p.set_enabled(true);assert!(p.ready());
         p.next=Some(Instant::now()+INTERVAL);assert!(!p.ready());
