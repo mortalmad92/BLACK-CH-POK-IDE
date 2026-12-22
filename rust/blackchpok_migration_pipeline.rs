@@ -156,6 +156,44 @@ fn append_module_context(context:&mut String,outline:&crate::native_migration_pa
         let _=write!(context,"\n{header};");
     }
 }
+// SR-07: recursive capacity recovery must not lose earlier sibling ownership.
+// Local-only, bounded advisory headers, never bodies or accepted interfaces.
+// The marker separates the old exact checkpoint key from the enriched key.
+const RECOVERY_OWNERSHIP_MARKER:&str="\nEarlier recovery declarations (unverified; reuse, do not redefine):";
+fn blackchpok_recovery_context(mut base:String,parent:&str,prior:&str)->String{
+    use std::fmt::Write;
+    const EXTRA:usize=1024;
+    let limit=base.len().saturating_add(EXTRA);
+    let mut seen=std::collections::BTreeSet::new();
+    let mut headers=Vec::new();
+    // Prefer the nearest completed siblings. Retain inherited hints for a
+    // nested split, but never carry the complete generated source.
+    for line in prior.lines().rev().chain(parent.split_once(RECOVERY_OWNERSHIP_MARKER)
+        .map(|(_,h)|h.lines()).into_iter().flatten()){
+        let t=line.trim();
+        let head=t.strip_prefix("pub(crate) ").or_else(||t.strip_prefix("pub ")).unwrap_or(t);
+        let head=head.strip_prefix("async ").unwrap_or(head);
+        if !["use ","struct ","enum ","trait ","type ","fn ","const ","static ","impl "].iter().any(|p|head.starts_with(*p)){continue;}
+        // Preserve braced imports; omit function bodies and initializer
+        // expressions from the advisory declaration view.
+        let header=if head.starts_with("use "){
+            if !t.ends_with(';'){continue;}
+            t
+        }else{
+            t.split(['{','=']).next().unwrap_or(t).trim().trim_end_matches(';')
+        };
+        if header.is_empty()||header.len()>160||header.chars().any(char::is_control)||!seen.insert(header){continue;}
+        headers.push(header);
+        if headers.len()>=32{break;}
+    }
+    if headers.is_empty(){return base;}
+    base.push_str(RECOVERY_OWNERSHIP_MARKER);
+    for header in headers{
+        if base.len()+header.len()+2>limit{break;}
+        let _=write!(base,"\n{};",header.trim_end_matches(';'));
+    }
+    base
+}
 // Reuse the Model interface and existing private Store, not a second
 // inference path. Storage failure is returned separately to the pipeline;
 // it must not masquerade as a model capacity or response failure.
@@ -182,6 +220,16 @@ impl<M:Model> Model for RecoveryCheckpoint<'_,M>{
         if let Some(saved)=self.io(self.store.load_recovery(self.index,self.parent,part,context,strategy))?{
             println!("MIGRATION_CAPACITY_RECOVERY\tstate=checkpoint_reused");
             return Ok(saved);
+        }
+        // Old complete children remain immutable and reusable under their
+        // exact original key. Never relabel them as enriched-context output.
+        if context.starts_with("Recovery subdivision "){
+            if let Some((legacy,_))=context.split_once(RECOVERY_OWNERSHIP_MARKER){
+                if let Some(saved)=self.io(self.store.load_recovery(self.index,self.parent,part,legacy,strategy))?{
+                    println!("MIGRATION_CAPACITY_RECOVERY\\tstate=legacy_checkpoint_reused");
+                    return Ok(saved);
+                }
+            }
         }
         let result=self.model.translate_part(part,strategy,context)?;
         self.io(self.store.save_recovery(self.index,self.parent,part,context,strategy,&result))?;
@@ -232,8 +280,9 @@ fn translate_part_recovery(model:&impl Model,part:&str,strategy:GenerationStrate
     let total=ranges.len();
     println!("MIGRATION_CAPACITY_RECOVERY\tstate=subdivide\tparts={total}\tdepth={depth}");
     for (i,range) in ranges.into_iter().enumerate(){
-        let context=format!("Recovery subdivision {}/{} of the original part. Return only Rust for these exact Python bytes; preserve ownership and behavior, no duplicate scaffolding. {required}",i+1,total);
-        let c=translate_part_recovery(model,&part[range],GenerationStrategy::Compact,&context,required,stop,emit,depth-1,remaining,false)?;
+        let child=format!("Recovery subdivision {}/{} of the original part. Return only Rust for these exact Python bytes; preserve ownership and behavior, no duplicate scaffolding. {required}",i+1,total);
+        let child=blackchpok_recovery_context(child,context,&result.text);
+        let c=translate_part_recovery(model,&part[range],GenerationStrategy::Compact,&child,required,stop,emit,depth-1,remaining,false)?;
         if result.text.len().saturating_add(c.text.len()).saturating_add(1)>65536{return Err(ModelError::Truncated);}
         if !result.text.is_empty(){result.text.push('\n');}
         result.text.push_str(&c.text);
@@ -1384,6 +1433,18 @@ mod tests{
         assert!(context.len()<=2048&&!context.contains("Item999"));
     }
     #[test]
+    fn blackchpok_recursive_ownership_hints_are_bounded_and_inherited(){
+        let parent=blackchpok_recovery_context("parent".into(),"","use std::{fmt,io};\nstruct Choice { value: i32 }\nfn earlier() { /* private body */ }\nconst VALUE: i32 = 42;");
+        assert!(parent.contains("use std::{fmt,io};")&&parent.contains("struct Choice;")&&parent.contains("fn earlier();"));
+        assert!(!parent.contains("private body")&&!parent.contains("value: i32")&&!parent.contains("42"));
+        let child=blackchpok_recovery_context("child".into(),&parent,"fn next() { /* another body */ }");
+        assert!(child.contains("fn next();")&&child.contains("struct Choice;"));
+        assert!(!child.contains("another body"));
+        let many=(0..1000).map(|i|format!("struct Item{i};\n")).collect::<String>();
+        let bounded=blackchpok_recovery_context("child".into(),&parent,&many);
+        assert!(bounded.len()<="child".len()+1024&&bounded.contains("Item999")&&!bounded.contains("Item0;"));
+    }
+    #[test]
     fn short_mixed_module_capacity_failure_recovers_without_changing_v1_plan(){
         struct Short(Cell<usize>);
         impl Model for Short{
@@ -1428,23 +1489,27 @@ mod tests{
         let store=Store::open(&p.0,&rev,&src).unwrap();store.begin(0).unwrap();
         {
             let cache=RecoveryCheckpoint::new(&model,&store,0,1);
-            let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"exact context")).unwrap().unwrap();
+            let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"Recovery subdivision fixture")).unwrap().unwrap();
             assert_eq!(result.text,"fn recovered() {}");assert_eq!(model.0.get(),1);
         }
         drop(store);
         let store=Store::open(&p.0,&rev,&src).unwrap();
         let cache=RecoveryCheckpoint::new(&model,&store,0,1);
-        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"exact context")).unwrap().unwrap();
+        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"Recovery subdivision fixture")).unwrap().unwrap();
         assert_eq!(result.text,"fn recovered() {}");assert_eq!(model.0.get(),1);
+        let enriched=blackchpok_recovery_context("Recovery subdivision fixture".into(),"","struct Earlier;");
+        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,&enriched)).unwrap().unwrap();
+        assert_eq!(result.text,"fn recovered() {}");assert_eq!(model.0.get(),1);
+        assert!(store.load_recovery(0,1,part,&enriched,GenerationStrategy::Compact).unwrap().is_none());
         assert!(store.load_recovery(0,1,part,"different context",GenerationStrategy::Compact).unwrap().is_none());
-        assert!(store.load_recovery(0,2,part,"exact context",GenerationStrategy::Compact).unwrap().is_none());
-        assert!(store.load_recovery(0,1,part,"exact context",GenerationStrategy::Direct).unwrap().is_none());
-        assert!(store.load_recovery(0,1,"def g(): pass","exact context",GenerationStrategy::Compact).unwrap().is_none());
+        assert!(store.load_recovery(0,2,part,"Recovery subdivision fixture",GenerationStrategy::Compact).unwrap().is_none());
+        assert!(store.load_recovery(0,1,part,"Recovery subdivision fixture",GenerationStrategy::Direct).unwrap().is_none());
+        assert!(store.load_recovery(0,1,"def g(): pass","Recovery subdivision fixture",GenerationStrategy::Compact).unwrap().is_none());
         assert_ne!(store.status(0).unwrap(),Status::VerifiedDraft);
         let path=std::fs::read_dir(store.root()).unwrap().map(|e|e.unwrap().path())
             .find(|p|p.file_name().unwrap().to_string_lossy().contains(".recovery-")).unwrap();
         std::fs::write(path,b"damaged").unwrap();
-        assert!(matches!(cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"exact context")),Err(Error::Storage(_))));
+        assert!(matches!(cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"Recovery subdivision fixture")),Err(Error::Storage(_))));
         assert_eq!(model.0.get(),1);
     }
     #[test]
