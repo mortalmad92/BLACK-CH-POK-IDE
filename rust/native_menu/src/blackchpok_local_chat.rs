@@ -1,7 +1,7 @@
 //! One explicitly started, loopback-only llama.cpp child for standalone chat.
 use super::{ChatBlock, ChatCard};
 use blackchpok_point_edit::{
-    native_local_model::{Client, Error, ProfileBenchmark, ProfileDecision, QualityProbe, ReplyLanguage, compare_profiles},
+    blackchpok_local_model::{Client, Error, ProfileBenchmark, ProfileDecision, QualityProbe, ReplyLanguage, compare_profiles},
     native_runtime_profile::{self as profile, Candidate, CacheChoice, Loading, Placement, Request},
     native_gguf::inspect_layout,
 };
@@ -433,8 +433,12 @@ impl Chat {
         let lease=self.migration_lease.clone();
         let thread = std::thread::spawn(move || {
             let notify = |event| {
+                let streaming=matches!(&event,Event::Delta(_));
                 let _ = tx.send(event);
-                ctx.request_repaint();
+                // Preserve all token chunks; batch only presentation. Terminal
+                // and lifecycle notifications still wake the UI immediately.
+                if streaming{ctx.request_repaint_after(Duration::from_millis(50));}
+                else{ctx.request_repaint();}
             };
             let (mut server, mut client, session) = match launch(&path, &halt,migration) {
                 Ok(v) => v,
@@ -652,7 +656,7 @@ impl Chat {
                     let history = self.history.entry(id).or_default();
                     history.push((text, std::mem::take(&mut self.partial)));
                     let remove = history.len()
-                        - blackchpok_point_edit::native_local_model::recent_turns(history).len();
+                        - blackchpok_point_edit::blackchpok_local_model::blackchpok_recent_turns(history).len();
                     history.drain(..remove);
                 }
                 self.metrics.insert(id,(n,seconds));

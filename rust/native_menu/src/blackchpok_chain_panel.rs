@@ -1,0 +1,339 @@
+//! Native CHPOK account entry and truthful local node indicator.
+use blackchpok_point_edit::native_chain::{self as chain,Health,Mode,Error};
+use eframe::egui;
+#[path="blackchpok_dht.rs"]
+mod blackchpok_dht;
+use blackchpok_dht::BlackchpokReport;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+
+struct BlackchpokLookup{
+    deadline:Instant,
+    cancel:Arc<AtomicBool>,
+    rx:Receiver<Option<BlackchpokReport>>,
+}
+impl Drop for BlackchpokLookup{
+    fn drop(&mut self){self.cancel.store(true,Ordering::Release);}
+}
+#[derive(Clone,Copy)]
+enum BlackchpokDiscovery{Idle,Checking,Timeout,Failed,Report(BlackchpokReport,Instant)}
+impl BlackchpokDiscovery{
+    fn blackchpok_label(self,uk:bool)->(String,egui::Color32){
+        use egui::Color32;
+        let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+        let amber=Color32::from_rgb(219,161,57);
+        match self{
+            Self::Checking=>(tr("Checking…","Перевірка…").into(),amber),
+            Self::Timeout=>(tr("Timed out","Час вичерпано").into(),amber),
+            Self::Failed=>(tr("Unavailable","Недоступно").into(),amber),
+            Self::Report(_,at) if at.elapsed()>=Duration::from_secs(300)=>(tr("Stale","Застаріло").into(),Color32::GRAY),
+            Self::Report(r,_) if r.replies==0=>(tr("No replies","Без відповіді").into(),amber),
+            Self::Report(r,_) =>(format!("{}/{}",r.replies,r.sent),Color32::from_rgb(63,177,112)),
+            Self::Idle=>(tr("Not checked","Без перевірки").into(),Color32::GRAY),
+        }
+    }
+}
+use std::{sync::mpsc::{self,Receiver,TryRecvError},time::{Duration,Instant}};
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+enum BlackchpokStartError{History,Wallet,Installation,Occupied,Stopped}
+impl BlackchpokStartError{
+    fn blackchpok_text(self,uk:bool)->&'static str{
+        match (self,uk){
+            (Self::History,true)=>"Немає доступу до оригіналу chpok_ledger.json. Потрібне відновлення історії.",
+            (Self::History,false)=>"Original chpok_ledger.json unavailable. Restore the existing history.",
+            (Self::Wallet,true)=>"Наявний гаманець недоступний. Новий не створюється.",
+            (Self::Wallet,false)=>"Existing wallet unavailable. No replacement will be created.",
+            (Self::Installation,true)=>"Перевірте інсталяцію сервісу та середовище .venv.",
+            (Self::Installation,false)=>"Check service installation and .venv.",
+            (Self::Occupied,true)=>"Порт зайнятий. Оновіть стан вузла.",
+            (Self::Occupied,false)=>"Port occupied. Refresh node health.",
+            (Self::Stopped,true)=>"Сервіс зупинено. Перевірте аудит і доступ до сховища.",
+            (Self::Stopped,false)=>"Service stopped. Check audit and storage access.",
+        }
+    }
+}
+fn blackchpok_existing_chain(directory:&std::path::Path)->Result<(),BlackchpokStartError>{
+    use BlackchpokStartError::*;
+    for (name,reason) in [("chpok_ledger.json",History),("chpok_wallet.key",Wallet)]{
+        let path=directory.join(name);
+        let info=path.symlink_metadata().map_err(|_|reason)?;
+        if !info.is_file()||info.len()==0||path.canonicalize().ok()!=directory.canonicalize().ok().map(|d|d.join(name)){
+            return Err(reason);
+        }
+        #[cfg(windows)] {
+            use std::os::windows::fs::MetadataExt;
+            if info.file_attributes()&0x400!=0{return Err(reason);}
+        }
+    }
+    Ok(())
+}
+fn blackchpok_local_files()->Result<(),BlackchpokStartError>{
+    let home=std::env::home_dir().ok_or(BlackchpokStartError::History)?;
+    let base=if cfg!(windows){"AppData/Roaming/BlackChpokIDE/chain"}else{".local/share/BlackChpokIDE/chain"};
+    blackchpok_existing_chain(&home.join(base))
+}
+
+// Parent stdin is the service lease. Never signal a foreign process, even
+// if a different server binds the port after an unexpected exit.
+struct BlackchpokLease(Option<std::process::Child>);
+impl Drop for BlackchpokLease{
+    fn drop(&mut self){
+        if let Some(mut child)=self.0.take(){
+            drop(child.stdin.take());
+            let _=std::thread::Builder::new().name("blackchpok-chain-drain".into()).spawn(move||{let _=child.wait();});
+        }
+    }
+}
+fn blackchpok_start_service()->Result<BlackchpokLease,BlackchpokStartError>{
+    use std::{path::Path,process::{Command,Stdio}};
+    use BlackchpokStartError::*;
+    blackchpok_local_files()?;
+    let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().map_err(|_|Installation)?;
+    let binary=root.join("rust/native_menu/target/release").join(format!("blackchpok-menu{}",std::env::consts::EXE_SUFFIX));
+    if std::env::current_exe().and_then(|p|p.canonicalize()).map_err(|_|Installation)?!=binary{return Err(Installation);}
+    for (file,pinned) in [
+        ("main.py",include_bytes!("../../../main.py").as_slice()),
+        ("blackchpok_ide/chain_server.py",include_bytes!("../../../blackchpok_ide/chain_server.py").as_slice()),
+        ("blackchpok_ide/chain_supervisor.py",include_bytes!("../../../blackchpok_ide/chain_supervisor.py").as_slice()),
+    ]{
+        let path=root.join(file);
+        if path.canonicalize().map_err(|_|Installation)?!=path||std::fs::metadata(&path).map_err(|_|Installation)?.len()!=pinned.len() as u64
+            ||std::fs::read(path).map_err(|_|Installation)?!=pinned{return Err(Installation);}
+    }
+    let python=root.join(if cfg!(windows){".venv/Scripts/python.exe"}else{".venv/bin/python"});
+    if !python.is_file(){return Err(Installation);}
+    if std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,chain::PORT)).is_err(){return Err(Occupied);}
+    let mut command=Command::new(&python);
+    command.current_dir(python.parent().ok_or(Installation)?).arg("-I").arg(root.join("main.py"))
+        .args(["--chain-service","serve","--port",&chain::PORT.to_string(),"--authenticated"])
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
+    command.spawn().map(|child|BlackchpokLease(Some(child))).map_err(|_|Installation)
+}
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Job{Probe(bool),Open,Launch}
+enum Reply{Health(Result<Health,Error>,Option<BlackchpokStartError>),Launched(Result<BlackchpokLease,BlackchpokStartError>),Opened(Result<(),Error>)}
+pub(super) struct Panel{
+    lease:Option<BlackchpokLease>,launch_error:Option<BlackchpokStartError>,
+    lookup:Option<BlackchpokLookup>,discovery:BlackchpokDiscovery,
+    pub open:bool,authenticated:bool,last:Option<(Result<Health,Error>,Instant)>,
+    next:Instant,worker:Option<(Job,Receiver<Reply>)>,opened:Option<Result<(),Error>>,
+}
+impl Default for Panel{
+    fn default()->Self{Self{lease:None,launch_error:None,lookup:None,discovery:BlackchpokDiscovery::Idle,open:false,authenticated:false,last:None,next:Instant::now(),worker:None,opened:None}}
+}
+impl Panel{
+    fn blackchpok_lookup(&mut self,ctx:&egui::Context){
+        if self.lookup.is_some(){return;}
+        let deadline=Instant::now()+Duration::from_secs(7);
+        let cancel=Arc::new(AtomicBool::new(false));
+        let stopped=cancel.clone();let (tx,rx)=mpsc::channel();let gui=ctx.clone();
+        if std::thread::Builder::new().name("blackchpok-dht".into()).spawn(move||{
+            let result=blackchpok_dht::blackchpok_check(deadline,&stopped);
+            let _=tx.send(result);gui.request_repaint();
+        }).is_err(){self.discovery=BlackchpokDiscovery::Failed;return;}
+        self.discovery=BlackchpokDiscovery::Checking;
+        self.lookup=Some(BlackchpokLookup{deadline,cancel,rx});
+        ctx.request_repaint_after(Duration::from_secs(7));
+    }
+    fn blackchpok_poll_lookup(&mut self){
+        let Some(task)=self.lookup.as_ref() else{return};
+        if !self.open&&!task.cancel.swap(true,Ordering::AcqRel){self.discovery=BlackchpokDiscovery::Idle;}
+        if Instant::now()>=task.deadline&&!task.cancel.swap(true,Ordering::AcqRel){
+            self.discovery=BlackchpokDiscovery::Timeout;
+        }
+        let event=task.rx.try_recv();
+        if matches!(event,Err(TryRecvError::Empty)){return;}
+        if !task.cancel.load(Ordering::Acquire){
+            self.discovery=match event{
+                Ok(Some(report))=>BlackchpokDiscovery::Report(report,Instant::now()),
+                _=>BlackchpokDiscovery::Failed,
+            };
+        }
+        self.lookup=None;
+    }
+    fn start(&mut self,ctx:&egui::Context,job:Job){
+        if self.worker.is_some(){return;}
+        let(tx,rx)=mpsc::channel();let ctx=ctx.clone();self.worker=Some((job,rx));
+        std::thread::spawn(move||{
+            let reply=match job{
+                Job::Launch=>Reply::Launched(blackchpok_start_service()),
+                Job::Probe(auth)=>{
+                    let result=if auth{chain::authenticated_health()}else{chain::read_health()};
+                    let missing=if matches!(result,Err(Error::Unavailable)){blackchpok_local_files().err()}else{None};
+                    Reply::Health(result,missing)
+                },
+                Job::Open=>Reply::Opened(chain::open_existing_cabinet()),
+            };
+            let _=tx.send(reply);ctx.request_repaint();
+        });
+    }
+    pub fn poll(&mut self,ctx:&egui::Context){
+        self.blackchpok_poll_lookup();
+        if let Some(child)=self.lease.as_mut().and_then(|l|l.0.as_mut()){
+            if matches!(child.try_wait(),Ok(Some(_))){
+                self.lease=None;self.last=None;self.authenticated=false;self.opened=None;
+                self.launch_error=Some(BlackchpokStartError::Stopped);self.next=Instant::now();
+            }
+        }
+        let event=self.worker.as_ref().map(|(job,rx)|(*job,rx.try_recv()));
+        match event{
+            Some((job,Ok(reply)))=>{
+                self.worker=None;
+                match reply{
+                    Reply::Launched(Ok(lease))=>{
+                        self.lease=Some(lease);self.last=None;self.next=Instant::now()+Duration::from_secs(1);
+                    }
+                    Reply::Launched(Err(reason))=>{self.launch_error=Some(reason);self.next=Instant::now();}
+                    Reply::Health(result,missing) if job==Job::Probe(self.authenticated)=>{
+                        if result.is_ok(){self.launch_error=None;}
+                        else if missing.is_some()||matches!(self.launch_error,Some(BlackchpokStartError::History|BlackchpokStartError::Wallet)){
+                            self.launch_error=missing;
+                        }
+                        self.last=Some((result,Instant::now()));self.next=Instant::now()+Duration::from_secs(15);
+                    },
+                    Reply::Opened(result)=>{self.opened=Some(result);self.next=Instant::now();},
+                    _=>(),
+                }
+            },
+            Some((_,Err(TryRecvError::Disconnected)))=>{
+                self.worker=None;self.last=Some((Err(Error::Unavailable),Instant::now()));self.next=Instant::now()+Duration::from_secs(15);
+            },_=>(),
+        }
+        if self.worker.is_none()&&Instant::now()>=self.next{self.start(ctx,Job::Probe(self.authenticated));}
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+    fn current(&self)->Option<&Result<Health,Error>>{
+        self.last.as_ref().filter(|(_,at)|at.elapsed()<Duration::from_secs(35)).map(|(v,_)|v)
+    }
+    fn presentation(&self,uk:bool)->(&'static str,egui::Color32){
+        use egui::Color32;
+        let tr=|en,ua|if uk{ua}else{en};
+        let amber=Color32::from_rgb(219,161,57);
+        match self.current(){
+            Some(Ok(h)) if !h.audit_pass=>(tr("Audit blocked","Аудит заблоковано"),amber),
+            Some(Ok(h)) if h.mode==Mode::HistoricalReview=>(tr("History only","Лише історія"),amber),
+            Some(Ok(h)) if h.authenticated()=>(tr("Online · local verified","Онлайн · локально підтверджено"),Color32::from_rgb(63,177,112)),
+            Some(Ok(_))=>(tr("Local reply · unverified","Локальна відповідь · не підтверджено"),amber),
+            Some(Err(Error::Unavailable))=>(tr("Offline","Офлайн"),Color32::from_rgb(222,103,102)),
+            Some(Err(_))=>(tr("Unavailable / unverified","Недоступно / не підтверджено"),Color32::from_rgb(222,103,102)),
+            None=>(tr("Not verified","Не підтверджено"),Color32::GRAY),
+        }
+    }
+    pub fn badge(&mut self,ui:&mut egui::Ui,uk:bool){
+        let(label,color)=self.presentation(uk);
+        if ui.add(egui::Button::new(egui::RichText::new(format!("● Chain · {label}")).color(color)).frame(false))
+            .on_hover_text(if uk{"Лише стан локального вузла. Публічна мережа та права гаманця не підтверджені."}else{"Local node only. Public network and wallet authority are not verified."}).clicked(){self.open=true;}
+        let (text,fg)=self.discovery.blackchpok_label(uk);
+        if ui.add(egui::Button::new(egui::RichText::new(format!("DHT · {text}")).color(fg)).frame(false))
+            .on_hover_text(if uk{"Відповіді DHT / запити. Перевірити в кабінеті."}else{"DHT replies / queries. Check in cabinet."}).clicked(){self.open=true;}
+    }
+    pub fn draw(&mut self,ctx:&egui::Context,uk:bool,enabled:bool){
+        if !self.open{return;}
+        let tr=|en,ua|if uk{ua}else{en};
+        let mut opened=true;let(label,color)=self.presentation(uk);
+        egui::Window::new(tr("CHPOK · Account cabinet","CHPOK · Кабінет користувача"))
+            .id(egui::Id::new("native-chain-cabinet")).open(&mut opened).default_width(440.).show(ctx,|ui|{
+            ui.heading(tr("Local chain connection","Підключення локального блокчейну"));ui.colored_label(color,label);
+            if let Some(Ok(h))=self.current(){
+                ui.label(format!("{}: {}",tr("Blocks reported","Блоків за звітом"),h.block_count));
+                ui.label(format!("{}: {}",tr("Audit code","Код аудиту"),h.code));
+                if let Some(n)=h.first_block{ui.label(format!("{}: {n}",tr("First rejected block","Перший відхилений блок")));}
+            }
+            ui.weak(tr("Public network and transaction finality are not verified.","Публічна мережа та фінальність транзакцій не підтверджені."));
+            ui.horizontal(|ui|{
+                if ui.add_enabled(enabled&&self.worker.is_none(),egui::Button::new(tr("Refresh","Оновити"))).clicked(){self.next=Instant::now();ctx.request_repaint();}
+                if self.worker.is_some(){ui.spinner();}
+            });
+            if let Some(reason)=self.launch_error{ui.colored_label(ui.visuals().warn_fg_color,reason.blackchpok_text(uk));}
+            if self.lease.is_none()&&matches!(self.current(),Some(Err(Error::Unavailable))){
+                let ready=enabled&&self.worker.is_none()&&!matches!(self.launch_error,Some(BlackchpokStartError::History|BlackchpokStartError::Wallet));
+                if ui.add_enabled(ready,egui::Button::new(tr("Start local node","Запустити вузол"))).on_hover_text(tr("Start the installed chain service with its existing wallet and audit checks.","Запустити встановлений сервіс із наявним гаманцем і перевіркою історії.")).clicked(){
+                    self.launch_error=None;self.start(ctx,Job::Launch);
+                }
+            }
+            if ui.add_enabled(enabled&&chain::supports_control()&&self.worker.is_none()&&(self.authenticated||matches!(self.current(),Some(Ok(h)) if h.mode==Mode::LocalRelay&&h.audit_pass)),egui::Checkbox::new(&mut self.authenticated,tr("Verify local service session","Перевіряти локальну сесію сервісу"))).changed(){
+                self.last=None;self.next=Instant::now();ctx.request_repaint();
+            }
+            ui.separator();
+            ui.horizontal_wrapped(|ui|{
+                let (text,fg)=self.discovery.blackchpok_label(uk);
+                ui.strong("DHT");ui.colored_label(fg,text);
+                if ui.add_enabled(enabled&&self.lookup.is_none(),egui::Button::new(tr("Check DHT","Перевірити DHT"))).clicked(){self.blackchpok_lookup(ctx);}
+                if let BlackchpokDiscovery::Report(r,at)=self.discovery{
+                    if at.elapsed()<Duration::from_secs(300){
+                        ui.label(format!("{} {} · {} s",tr("Candidates","Кандидати"),r.candidates,at.elapsed().as_secs()));
+                    }
+                }
+            });
+            ui.small(tr("Read-only public lookup. Candidates are unverified.","Публічна перевірка без публікації вузла. Кандидатів не перевірено."));
+            ui.separator();ui.heading(tr("Existing wallet","Наявний гаманець"));
+            ui.label(tr("Account access is verified in the existing protected cabinet. This panel does not authenticate users, display a private balance, or grant signing permissions.","Доступ перевіряється в наявному захищеному кабінеті. Ця панель не авторизує користувачів, не показує приватний баланс і не надає дозволу на підпис."));
+            let can_open=enabled&&self.worker.is_none()&&chain::supports_control()&&matches!(self.current(),Some(Ok(h)) if h.authenticated()&&h.audit_pass&&h.mode==Mode::LocalRelay);
+            if ui.add_enabled(can_open,egui::Button::new(tr("Open existing protected cabinet","Відкрити наявний захищений кабінет"))).clicked(){self.opened=None;self.start(ctx,Job::Open);}
+            if !chain::supports_control(){ui.weak(tr("Authenticated control adapter is not available on this platform yet.","Автентифікований адаптер ще недоступний на цій платформі."));}
+            else{ui.weak(tr("Verify the local service session before opening the protected cabinet.","Перед відкриттям кабінету підтвердьте локальну сесію сервісу."));}
+            match &self.opened{
+                Some(Ok(()))=>{ui.label(tr("Display request accepted. Complete verification in the service window.","Запит на показ прийнято. Заверши перевірку у вікні сервісу."));},
+                Some(Err(_))=>{ui.colored_label(ui.visuals().error_fg_color,tr("Cabinet request unavailable or refused. No authorization granted.","Запит кабінету недоступний або відхилений. Дозвіл не надано."));},None=>(),
+            }
+        });
+        self.open=opened;
+        // Session verification is opt-in while the panel is open; no persisted setting.
+        if !opened{self.opened=None;if self.authenticated{self.authenticated=false;self.last=None;self.next=Instant::now();ctx.request_repaint();}}
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn blackchpok_missing_history_explains_offline_state(){
+        let root=tempfile::tempdir().unwrap();
+        assert_eq!(blackchpok_existing_chain(root.path()),Err(BlackchpokStartError::History));
+        let mut panel=Panel::default();panel.open=true;
+        panel.launch_error=Some(BlackchpokStartError::History);
+        panel.last=Some((Err(Error::Unavailable),Instant::now()));
+        let ctx=egui::Context::default();
+        let mut shown=false;
+        for _ in 0..3{
+            let output=ctx.run(egui::RawInput::default(),|ctx|panel.draw(ctx,true,true));
+            shown|=output.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Запустити вузол")));
+        }
+        assert!(shown);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(),0);
+        std::fs::write(root.path().join("chpok_ledger.json"),b"[]").unwrap();
+        assert_eq!(blackchpok_existing_chain(root.path()),Err(BlackchpokStartError::Wallet));
+        std::fs::write(root.path().join("chpok_wallet.key"),b"fixture").unwrap();
+        assert_eq!(blackchpok_existing_chain(root.path()),Ok(()));
+    }
+    #[test]
+    fn blackchpok_dht_expiry_cancel_and_stale_result(){
+        let mut p=Panel::default();p.open=true;
+        let (tx,rx)=mpsc::channel();
+        let cancel=Arc::new(AtomicBool::new(false));
+        p.lookup=Some(BlackchpokLookup{deadline:Instant::now(),cancel:cancel.clone(),rx});
+        p.blackchpok_poll_lookup();
+        assert!(cancel.load(Ordering::Acquire)&&p.lookup.is_some());
+        let data=BlackchpokReport{sent:4,replies:2,candidates:1};
+        tx.send(Some(data)).unwrap();
+        p.blackchpok_poll_lookup();
+        assert!(p.lookup.is_none()&&matches!(p.discovery,BlackchpokDiscovery::Timeout));
+        assert_eq!(BlackchpokDiscovery::Report(data,Instant::now()).blackchpok_label(false).0,"2/4");
+        assert_eq!(BlackchpokDiscovery::Report(data,Instant::now()-Duration::from_secs(301)).blackchpok_label(true).0,"Застаріло");
+        assert!(!p.authenticated&&p.current().is_none());
+    }
+    #[test]
+    fn blackchpok_offline_cabinet_is_explicit(){
+        let mut panel=Panel::default();
+        panel.last=Some((Err(Error::Unavailable),Instant::now()));
+        assert!(panel.presentation(true).0.contains("Офлайн"));
+        assert!(panel.presentation(false).0.contains("Offline"));
+        assert!(panel.opened.is_none()&&!panel.authenticated);
+    }
+    #[test]
+    fn initial_and_expired_health_never_show_online(){
+        let mut p=Panel::default();assert_eq!(p.presentation(false).0,"Not verified");
+        p.last=Some((Err(Error::Unavailable),Instant::now()));assert_eq!(p.presentation(false).0,"Offline");
+        p.last=Some((Err(Error::Unavailable),Instant::now()-Duration::from_secs(36)));assert_eq!(p.presentation(false).0,"Not verified");
+        assert!(!p.authenticated&&p.opened.is_none());
+    }
+}

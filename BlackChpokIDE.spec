@@ -34,6 +34,15 @@ for folder_name in ("assets", "skills", "docs"):
     if src_dir.is_dir():
         datas.append((str(src_dir), folder_name))
 
+for legal_file in ("LICENSE","LICENSE_UA.md","COPYRIGHT.md","COMMERCIAL_LICENSE.md","TRADEMARK_POLICY.md","CONTRIBUTORS.md","CONTRIBUTOR_AGREEMENT.md","docs/THIRD_PARTY_NOTICES.md"):
+    legal_path = ROOT / legal_file
+    if not legal_path.is_file() or not legal_path.stat().st_size:
+        raise FileNotFoundError(f"Missing required legal file: {legal_file}")
+    destination = str(Path(legal_file).parent)
+    # docs is already included as a directory above; do not add duplicate entries.
+    if destination != "docs":
+        datas.append((str(legal_path), destination))
+
 for root_file in ("README.md", "README_UA.md", "agent_tools.py", "rag_engine.py", "night_shift.py"):
     rf = ROOT / root_file
     if rf.is_file():

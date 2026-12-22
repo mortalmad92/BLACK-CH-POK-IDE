@@ -4,11 +4,17 @@
 #![forbid(unsafe_code)]
 
 use eframe::egui;
-mod workspace;
-mod migration_panel;
+mod blackchpok_workspace;
+use self::blackchpok_workspace as workspace;
+mod blackchpok_migration_panel;
+use self::blackchpok_migration_panel as migration_panel;
+mod blackchpok_github_progress;
+use self::blackchpok_github_progress as github_progress;
 use blackchpok_point_edit::{context_policy, native_gguf};
-mod local_chat;
-mod chain_panel;
+mod blackchpok_local_chat;
+use self::blackchpok_local_chat as local_chat;
+mod blackchpok_chain_panel;
+use self::blackchpok_chain_panel as chain_panel;
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
 
@@ -270,8 +276,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self,visuals:&egui::Visuals)->[f32;4]{opaque_clear_color(visuals)}
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.draw(ctx);
+        if !self.smoke{pace_native_frame(ctx);}
         if self.smoke {
             self.frames += 1;
             if self.frames >= 3 {
@@ -350,8 +358,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .with_icon(atom_icon())
             .with_inner_size([440.0, 520.0])
             .with_min_inner_size([300.0, 240.0]),
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
+        ..stable_native_options()
     };
     eframe::run_native(
         "BLACK CH·POK IDE — Menu",
@@ -466,9 +473,7 @@ fn desktop() -> Result<(), Box<dyn std::error::Error>> {
             .with_icon(atom_icon())
             .with_inner_size([1390., 880.])
             .with_min_inner_size([640., 420.]),
-        renderer: eframe::Renderer::Glow,
-        multisampling: 0,
-        ..Default::default()
+        ..stable_native_options()
     };
     eframe::run_native(
         "BLACK CH·POK IDE  /  Rust",
@@ -631,7 +636,7 @@ fn tokens_preserve_unicode_comments_escapes_and_lifetimes(){
 fn highlight_sized(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32,lang:&str)->Arc<egui::Galley>{
     highlight_style(ui,text,width,size,lang,Default::default())
 }
-fn highlight_style(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32,lang:&str,style:workspace::live_view::Style)->Arc<egui::Galley>{
+fn highlight_style(ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32,size:f32,lang:&str,style:workspace::blackchpok_workbench_live_views::Style)->Arc<egui::Galley>{
     let dark=ui.visuals().dark_mode;
     let key=(text.as_str(),lang,size.to_bits(),dark,ui.visuals().text_color(),style.accent(dark));
     // Cache token colors only. Wrapping, DPI and font atlas remain egui's responsibility.
@@ -872,8 +877,10 @@ impl DeskState {
     }
 }
 impl eframe::App for Desktop {
+    fn clear_color(&self,visuals:&egui::Visuals)->[f32;4]{opaque_clear_color(visuals)}
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.draw(ctx);
+        pace_native_frame(ctx);
     }
 }
 impl Desktop {
@@ -1759,6 +1766,55 @@ mod desktop_tests {
 }
 
 // One supersampled mark for the native window, header and start screen.
+fn opaque_clear_color(visuals:&egui::Visuals)->[f32;4]{
+    let [r,g,b,_]=visuals.panel_fill.to_array();
+    egui::Rgba::from(egui::Color32::from_rgb(r,g,b)).to_array()
+}
+// Regular repaint requests for the focused Windows window are a controlled
+// presentation trial, not a claim of fixed GPU FPS or a change to inference.
+fn steady_frame_delay(windows:bool,enabled:bool,focused:bool,minimized:bool)->Option<Duration>{
+    (windows&&enabled&&focused&&!minimized).then_some(Duration::from_millis(33))
+}
+fn pace_native_frame(ctx:&egui::Context){
+    // The owner's physical test showed that periodic presentation did
+    // not cure flashing. Keep it only as an explicit A/B trial.
+    let enabled=std::env::var("BLACKCHPOK_UI_STEADY_FRAMES").as_deref()==Ok("1");
+    let (focused,minimized)=ctx.input(|i|(i.viewport().focused.unwrap_or(true),i.viewport().minimized.unwrap_or(false)));
+    if let Some(delay)=steady_frame_delay(cfg!(windows),enabled,focused,minimized){ctx.request_repaint_after(delay);}
+}
+#[cfg(test)]
+#[test]
+fn steady_presentation_is_bounded_to_focused_visible_windows(){
+    assert_eq!(steady_frame_delay(true,true,true,false),Some(Duration::from_millis(33)));
+    assert_eq!(steady_frame_delay(true,true,false,false),None);
+    assert_eq!(steady_frame_delay(true,true,true,true),None);
+    assert_eq!(steady_frame_delay(true,false,true,false),None);
+    assert_eq!(steady_frame_delay(false,true,true,false),None);
+}
+fn native_acceleration(software_trial:bool)->eframe::HardwareAcceleration{
+    if software_trial{eframe::HardwareAcceleration::Off}else{eframe::HardwareAcceleration::Preferred}
+}
+pub(crate) fn ui_presentation_mode()->&'static str{
+    if std::env::var("BLACKCHPOK_UI_SOFTWARE").as_deref()==Ok("1"){"software_requested"}
+    else{"hardware_preferred"}
+}
+fn stable_native_options()->eframe::NativeOptions{
+    eframe::NativeOptions{renderer:eframe::Renderer::Glow,vsync:true,multisampling:0,
+        hardware_acceleration:native_acceleration(ui_presentation_mode()=="software_requested"),
+        ..Default::default()}
+}
+#[cfg(test)]
+#[test]
+fn native_presentation_is_opaque_and_synchronized_for_all_themes(){
+    for visuals in [egui::Visuals::dark(),egui::Visuals::light()]{
+        assert_eq!(opaque_clear_color(&visuals)[3],1.);
+    }
+    let options=stable_native_options();
+    assert!(options.vsync);
+    assert_eq!(options.multisampling,0);
+    assert_eq!(native_acceleration(false),eframe::HardwareAcceleration::Preferred);
+    assert_eq!(native_acceleration(true),eframe::HardwareAcceleration::Off);
+}
 fn atom_icon() -> egui::IconData {
     const N: usize = 128;
     let mut rgba = Vec::with_capacity(N * N * 4);
@@ -2070,8 +2126,8 @@ fn transcript_at(ui: &mut egui::Ui, s: &mut DeskState, mint: egui::Color32, lila
     let uk = s.uk;
     for index in indices {
         let Some(card)=s.chat.get(index) else {continue};
-        use workspace::live_view;
-        let style=live_view::style(ui.ctx(),if card.role==0{live_view::CODE}else{live_view::CHAT});
+        use workspace::blackchpok_workbench_live_views;
+        let style=blackchpok_workbench_live_views::style(ui.ctx(),if card.role==0{blackchpok_workbench_live_views::CODE}else{blackchpok_workbench_live_views::CHAT});
         let mint=if style.palette==0{mint}else{style.accent(ui.visuals().dark_mode)};
         let mine=card.role==1;
         let bg=if ui.visuals().dark_mode && s.theme!="black" {

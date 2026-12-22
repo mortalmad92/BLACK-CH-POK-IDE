@@ -6,6 +6,7 @@ use std::{collections::{VecDeque,BTreeMap},ffi::OsString,fs::{self,OpenOptions},
     thread,time::{Duration,Instant}};
 const ROWS:usize=240;
 const LINE:usize=2048;
+const TELEMETRY_REPAINT:Duration=Duration::from_millis(200);
 const MODEL_ROWS:usize=4096; // UI only; not a scheduler or provider limit.
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidInput,s)}
 fn env(k:&str)->String{std::env::var(k).unwrap_or_default()}
@@ -176,8 +177,29 @@ impl ModelState{
         }
     }
 }
+// Only the controller's fixed Failure variants enter the privacy-safe
+// report. Never retain arbitrary provider text, URLs or model IDs here.
+fn cloud_failure_reason(detail:&str)->(&'static str,Option<u16>){
+    let kind=match detail{
+        "CatalogStopped"=>"CatalogStopped","Quota"=>"Quota","Authorization"=>"Authorization",
+        "Dns"=>"Dns","Tls"=>"Tls","UnsafeTarget"=>"UnsafeTarget","Unavailable"=>"Unavailable",
+        "Timeout"=>"Timeout","Rejected"=>"Rejected","Worker"=>"Worker",
+        _=>{
+            if detail.strip_prefix("QuotaRetry(").and_then(|v|v.strip_suffix(')')).and_then(|v|v.parse::<u64>().ok()).is_some(){
+                return ("QuotaRetry",None);
+            }
+            for (prefix,kind) in [("HttpRejected(","HttpRejected"),("HttpTemporary(","HttpTemporary")]{
+                if let Some(code)=detail.strip_prefix(prefix).and_then(|v|v.strip_suffix(')')).and_then(|v|v.parse::<u16>().ok()).filter(|n|(100..=599).contains(n)){
+                    return (kind,Some(code));
+                }
+            }
+            "Unknown"
+        }
+    };
+    (kind,None)
+}
 #[derive(Default)]
-struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>,last_verified:Option<Instant>,last_request_rate:Option<f64>,generation_rate:Option<f64>,cooldown:Option<(Instant,u32)>}
+struct ModelRow{requests:u64,usage_samples:u64,prompt:u64,output:u64,request_ms:Option<u64>,state:ModelState,replies:u64,errors:u64,failures_by_reason:BTreeMap<&'static str,u64>,last_failure:Option<(&'static str,Option<u16>)>,drafts:u64,latency_ms:Option<u64>,detail:String,last:Option<Instant>,last_verified:Option<Instant>,last_request_rate:Option<f64>,last_measured_rate:Option<f64>,generation_rate:Option<f64>,cooldown:Option<(Instant,u32)>}
 impl ModelRow{
     // Python migration_monitor.api_toggle_ready uses a 300-second window
     // and rejects recovery-pending evidence. This is display-only.
@@ -236,14 +258,76 @@ struct LocalTelemetry{state:ModelState,context:Option<u32>,address:String,detail
 fn field<'a>(row:&'a str,key:&str)->Option<&'a str>{row.split_whitespace().find_map(|s|s.strip_prefix(key))}
 fn finite_rate(s:&str)->Option<f64>{let n=s.trim_start_matches("Some(").trim_end_matches(')').parse::<f64>().ok()?;(n.is_finite()&&n>=0.).then_some(n)}
 
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+enum FileDot{#[default] Waiting,Active,Saved,Failed,Held,Passed}
+impl FileDot{
+    fn parse(s:&str)->Option<Self>{Some(match s{"active"=>Self::Active,"saved"=>Self::Saved,"failed"=>Self::Failed,"held"=>Self::Held,_=>return None})}
+    fn color(self,p:MonitorPalette)->egui::Color32{match self{Self::Waiting=>p.border,Self::Active=>egui::Color32::from_rgb(70,146,235),Self::Saved=>p.warn,Self::Failed=>p.error,Self::Held=>p.dim,Self::Passed=>p.success}}
+    fn label(self,uk:bool)->&'static str{match (self,uk){
+        (Self::Waiting,true)=>"Очікує",(Self::Active,true)=>"У роботі",(Self::Saved,true)=>"Збережено, не перевірено",(Self::Failed,true)=>"Помилка",(Self::Held,true)=>"Відкладено",(Self::Passed,true)=>"Перевірку пройдено",
+        (Self::Waiting,false)=>"Waiting",(Self::Active,false)=>"In progress",(Self::Saved,false)=>"Saved, not verified",(Self::Failed,false)=>"Failed",(Self::Held,false)=>"Held",(Self::Passed,false)=>"Check passed"}}
+}
 #[derive(Default)]
-struct Snapshot{online_requested:bool,recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
+struct FileProgress{index:usize,blob:String,stages:[FileDot;4],chunks:BTreeMap<usize,FileDot>,chunk_total:usize,export:Option<(String,String)>}
+impl FileProgress{
+    fn phase(&mut self,phase:&str){
+        use FileDot::*;
+        match phase{
+            "Generating"|"Chunking"=>{if self.stages[0]!=Passed{self.stages[0]=Active;}},
+            "Drafted"|"DraftRecovered"=>{self.stages[0]=Passed;},
+            "Compiling"|"Repairing"=>{self.stages[1]=Active;},
+            "MetadataReady"=>{self.stages[0]=Passed;self.stages[1]=Passed;},
+            "Failed"|"InterfaceFailed"|"DuplicateRepair"=>{self.stages[1]=Failed;},
+            "ModelInvalidResponse"|"ModelContextFull"|"ModelTruncated"=>{if self.stages[0]!=Passed{self.stages[0]=Failed;}else if self.stages[1]!=Passed{self.stages[1]=Failed;}},
+            "CompilerIncomplete"|"EvidenceHeld"=>{if self.stages[1]!=Passed{self.stages[1]=Held;}},
+            "Held"=>{if self.stages[0]!=Passed&&self.stages[0]!=Failed{self.stages[0]=Held;}},
+            _=>()
+        }
+    }
+    fn percent(&self)->usize{self.stages.iter().filter(|s|**s==FileDot::Passed).count()*100/self.stages.len()}
+}
+fn file_source_ok(s:&str)->bool{
+    !s.is_empty()&&s.len()<=768&&s.ends_with(".py")&&!s.contains('\\')&&!s.chars().any(char::is_control)
+        &&s.split('/').all(|v|!v.is_empty()&&v!="."&&v!="..")
+}
+fn file_hash(s:&str)->bool{s.len()==64&&revision(s)}
+#[derive(Default)]
+struct Snapshot{file_progress:BTreeMap<String,FileProgress>,cloud_points:BTreeMap<(String,String,String),FileDot>,cloud_checks:BTreeMap<String,FileDot>,online_requested:bool,recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,pending_drafts:Option<usize>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,interface_failures:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
 impl Snapshot{
     fn fresh_cloud_reply(&self,endpoint:&str,row:&ModelRow,running:bool,now:Instant)->bool{
         running&&!self.recovery.contains_key(endpoint)
             &&!self.schedules.get(endpoint).is_some_and(|(_,hold)|hold.is_some())
             &&row.fresh_reply(now)
+    }
+    fn file_event(&mut self,line:&str){
+        let fields:Vec<_>=line.split('\t').collect();
+        match fields.as_slice(){
+            ["UI_FILE_INVENTORY",index,path,blob] if file_source_ok(path)&&revision(blob)=>{
+                let Ok(index)=index.parse::<usize>()else{return;};
+                if index==0||!self.inventory.is_some_and(|n|index<=n)||self.file_progress.len()>=10000{return;}
+                self.file_progress.entry((*path).to_owned()).or_insert_with(||FileProgress{index,blob:(*blob).to_owned(),..Default::default()});
+            },
+            ["UI_FILE_CHUNK",path,ordinal,total,state]=>{
+                let (Ok(ordinal),Ok(total),Some(state))=(ordinal.parse::<usize>(),total.parse::<usize>(),FileDot::parse(state))else{return;};
+                if ordinal==0||ordinal>total||total>4096{return;}
+                if let Some(file)=self.file_progress.get_mut(*path){
+                    if file.chunk_total!=0&&file.chunk_total!=total{return;}
+                    file.chunk_total=total;file.chunks.insert(ordinal,state);
+                }
+            },
+            ["UI_FILE_CLOUD",path,blob,key,kind,state] if file_source_ok(path)&&revision(blob)&&file_hash(key)&&matches!(*kind,"point"|"whole")=>{
+                let Some(state)=FileDot::parse(state)else{return;};
+                let key=((*path).to_owned(),(*blob).to_owned(),(*key).to_owned());
+                if self.cloud_points.len()<10000||self.cloud_points.contains_key(&key){self.cloud_points.insert(key,state);}
+            },
+            ["UI_FILE_EXPORT",path,blob,digest,export] if file_hash(digest)&&export.len()<=1024=>{
+                if let Some(file)=self.file_progress.get_mut(*path).filter(|f|f.blob==*blob){
+                    file.export=Some(((*export).to_owned(),(*digest).to_owned()));
+                }
+            },
+            _=>()
+        }
     }
     fn line(&mut self,bytes:&[u8],stderr:bool,truncated:bool){
         // Exact noisy upstream informational line only. Never hide a real
@@ -265,6 +349,12 @@ impl Snapshot{
                         self.schedules.insert(url.to_owned(),(due,hold));
                     }
                 }
+            }
+            return;
+        }
+        if bytes.starts_with(b"UI_FILE_"){
+            if !stderr&&!truncated{
+                if let Ok(raw)=std::str::from_utf8(bytes){self.file_event(raw.trim_end_matches('\r'));}
             }
             return;
         }
@@ -339,7 +429,7 @@ impl Snapshot{
             if let Some(row)=text.strip_prefix("UI_CLOUD_MODEL\t"){
                 let fields:Vec<_>=row.split('\t').collect();
                 if let [endpoint,model,kind,detail]=fields.as_slice(){
-                    let state=match *kind{"catalog"=>Some(ModelState::Unknown),"probe"=>Some(ModelState::Generating),"verified"=>Some(ModelState::Verified),
+                    let state=match *kind{"catalog"=>Some(ModelState::Unknown),"queued"=>Some(ModelState::Loading),"probe"=>Some(ModelState::Generating),"verified"=>Some(ModelState::Verified),
                         "failed"=>Some(ModelState::Failed),"held"|"cooldown"=>Some(ModelState::Held),"draft"=>Some(ModelState::Draft),
                         "point"=>Some(ModelState::Point),"calibrated"=>Some(ModelState::Calibrated),_=>None};
                     if let Some(state)=state.filter(|state|{
@@ -354,7 +444,13 @@ impl Snapshot{
                             if state!=ModelState::Held{m.detail.clear();}
                             match state{
                                 ModelState::Verified=>{m.replies=m.replies.saturating_add(1);m.latency_ms=detail.parse().ok();m.cooldown=None;m.last_verified=m.last;},
-                                ModelState::Failed=>{m.errors=m.errors.saturating_add(1);m.detail=detail.to_string();m.last_verified=None;},
+                                ModelState::Failed=>{
+                                    m.errors=m.errors.saturating_add(1);m.detail=detail.to_string();m.last_verified=None;
+                                    let reason=cloud_failure_reason(detail);
+                                    m.last_failure=Some(reason);
+                                    let count=m.failures_by_reason.entry(reason.0).or_default();
+                                    *count=count.saturating_add(1);
+                                },
                                 ModelState::Generating=>{m.last_request_rate=None;m.cooldown=None;},
                                 ModelState::Held if *kind=="cooldown"=>{
                                     m.last_verified=None;
@@ -382,7 +478,7 @@ impl Snapshot{
                         if let (Ok(p),Ok(o))=(input.parse::<u64>(),output.parse::<u64>()){
                             if p<=10_000_000&&o<=10_000_000{
                                 m.usage_samples=m.usage_samples.saturating_add(1);m.prompt=m.prompt.saturating_add(p);m.output=m.output.saturating_add(o);
-                                if ms>0{m.last_request_rate=Some(o as f64*1000./ms as f64);}
+                                if ms>0{m.last_request_rate=Some(o as f64*1000./ms as f64);m.last_measured_rate=m.last_request_rate;}
                             }
                         }
                     }
@@ -401,7 +497,7 @@ impl Snapshot{
                         }
                         for ((e,_),m) in self.models.iter_mut(){
                             if e!=endpoint{continue;}
-                            if fenced=="true"||m.state==ModelState::Generating{m.state=ModelState::Held;m.last=Some(Instant::now());m.last_verified=None;}
+                            if fenced=="true"||matches!(m.state,ModelState::Generating|ModelState::Loading){m.state=ModelState::Held;m.last=Some(Instant::now());m.last_verified=None;}
                         }
                     }
                 }
@@ -411,8 +507,9 @@ impl Snapshot{
                 if let (Some(phase),Some(pos),Some(path))=(parts.next(),parts.next(),parts.next()){
                     if let Some((index,total))=pos.split_once('/').and_then(|(a,b)|Some((a.parse::<usize>().ok()?,b.parse::<usize>().ok()?))){
                         if index>0&&index<=total&&!path.is_empty(){
-                            self.active_file=Some((phase.to_owned(),index,total,path.to_owned()));
+                            if phase!="AwaitingDraft"{self.active_file=Some((phase.to_owned(),index,total,path.to_owned()));}
                             if self.inventory==Some(total){
+                                if let Some(file)=self.file_progress.get_mut(path).filter(|f|f.index==index){file.phase(phase);}
                                 if phase=="InterfaceFailed"{self.interface_failures=self.interface_failures.saturating_add(1);}
                                 if phase=="InterfaceReview"{self.interface_reviews=self.interface_reviews.saturating_add(1);}
                                 if phase=="DependencyReview"{self.dependency_reviews=self.dependency_reviews.saturating_add(1);}
@@ -428,8 +525,18 @@ impl Snapshot{
                     }
                 }
             }
+            if let ["MIGRATION_CONTRACT",path,state,_, "accepted=0"]=text.split('\t').collect::<Vec<_>>().as_slice(){
+                if let Some(file)=self.file_progress.get_mut(*path){
+                    file.stages[2]=match *state{"Passed"=>FileDot::Passed,"Failed"=>FileDot::Failed,"Pending"=>FileDot::Active,_=>FileDot::Held};
+                }
+            }
+            if let [kind,path,state,"accepted=0"]=text.split('\t').collect::<Vec<_>>().as_slice(){
+                if matches!(*kind,"PUBLIC_WHOLE"|"PUBLIC_ASSEMBLY")&&self.file_progress.contains_key(*path){
+                    self.cloud_checks.insert((*path).to_owned(),match *state{"Compiled"=>FileDot::Passed,"Failed"=>FileDot::Failed,_=>FileDot::Held});
+                }
+            }
             if text.starts_with("PIPELINE_ROUND\t")&&text.ends_with("\taccepted=0"){
-                if let (Some(h),Some(f))=(field(&text,"held=").and_then(|n|n.parse().ok()),field(&text,"failed=").and_then(|n|n.parse().ok())){self.round_counts=Some((h,f));}
+                if let (Some(h),Some(f))=(field(&text,"held=").and_then(|n|n.parse().ok()),field(&text,"failed=").and_then(|n|n.parse().ok())){self.round_counts=Some((h,f));self.pending_drafts=field(&text,"pending=").and_then(|n|n.parse().ok());}
             }
             if text.starts_with("KNOWLEDGE_OFFLINE\t"){
                 self.online_requested=false;
@@ -655,9 +762,9 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
             if !s.local.detail.is_empty(){ui.small(&s.local.detail);}
         });
         ui.horizontal_wrapped(|ui|{
-            ui.label(if s.guardian_verified&&running{tr("Guardian preflight verified","Guardian: передперевірка пройдена")}
-                else if running&&mode==Mode::EmbeddedContinuous&&!s.compiler_deferred{tr("Guardian check pending at compilation","Guardian очікує етапу компіляції")}
-                else{tr("Guardian preflight unconfirmed","Guardian: передперевірка не підтверджена")});
+            ui.label(if s.guardian_verified&&running{tr("BlackChpok Verification: preflight verified","BlackChpok Verification: передперевірка пройдена")}
+                else if running&&mode==Mode::EmbeddedContinuous&&!s.compiler_deferred{tr("BlackChpok Verification: check pending at compilation","BlackChpok Verification: очікує етапу компіляції")}
+                else{tr("BlackChpok Verification: preflight unconfirmed","BlackChpok Verification: передперевірка не підтверджена")});
             if mode==Mode::EmbeddedContinuous{ui.label(if s.preflight_done{tr("Native generation preflight observed","Нативна тестова генерація підтверджена")}else{tr("Native generation preflight pending","Нативна тестова генерація очікує")});}
         });
         if let Some((phase,index,total,path))=&s.active_file{
@@ -681,7 +788,6 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
                         ui.colored_label(state.color(ui),format!("● {}",state.label(uk)));
                         ui.small(m.rate_label(uk));
                         if let Some(last)=m.last{ui.small(format!("{} s",last.elapsed().as_secs()));}
-                        copy_action(ui,tr("Copy API","Копіювати API"),uk,CopyStyle::Small,||endpoint.clone());
                     });
                     ui.small(endpoint);
                     ui.horizontal_wrapped(|ui|{
@@ -699,9 +805,6 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
                 });
             }
         });
-        copy_action(ui,tr("Copy model inventory","Копіювати список моделей"),uk,CopyStyle::Button,||{
-            s.models.iter().map(|((e,m),r)|format!("{e}\t{m}\t{:?}\t{}\t{}\t{}",r.state,r.replies,r.drafts,r.errors)).collect::<Vec<_>>().join("\n")
-        });
     }
 }
 
@@ -709,9 +812,15 @@ fn lock(s:&Mutex<Snapshot>)->std::sync::MutexGuard<'_,Snapshot>{s.lock().unwrap_
 fn drain(mut input:impl Read,state:&Mutex<Snapshot>,stderr:bool,ctx:&egui::Context){
     let mut buf=[0;4096];let mut row=Vec::new();let mut truncated=false;
     loop{match input.read(&mut buf){
-        Ok(0)=>break,Ok(n)=>for &b in &buf[..n]{
-            if b==b'\n'{lock(state).line(&row,stderr,truncated);row.clear();truncated=false;ctx.request_repaint();}
-            else if row.len()<LINE{row.push(b);}else{truncated=true;}
+        Ok(0)=>break,Ok(n)=>{
+            let mut changed=false;
+            for &b in &buf[..n]{
+                if b==b'\n'{lock(state).line(&row,stderr,truncated);row.clear();truncated=false;changed=true;}
+                else if row.len()<LINE{row.push(b);}else{truncated=true;}
+            }
+            // Consume every event immediately. Coalesce only presentation,
+            // using the same cadence as the existing live monitor poll.
+            if changed{ctx.request_repaint_after(TELEMETRY_REPAINT);}
         },Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,
         Err(_)=>{lock(state).line(b"Supervisor output read failed",true,false);break;}
     }}
@@ -832,7 +941,7 @@ fn reviewed_route_line(endpoint:&str,rule:&str,parallel:&str,spacing:&str)->io::
     let e=blackchpok_point_edit::native_migration::Endpoint::parse(endpoint.trim()).map_err(|_|invalid("Invalid HTTPS API address"))?;
     if [rule,parallel,spacing].iter().any(|s|s.chars().any(char::is_control)){return Err(invalid("Invalid route fields"));}
     let row=format!("{}\t{}\t{}\t{}\n",e.url(),rule,parallel.trim(),spacing.trim());
-    blackchpok_point_edit::native_discovery::parse_manifest(row.as_bytes()).map_err(|_|invalid("Review provider rule and documented request limits"))?;
+    blackchpok_point_edit::blackchpok_discovery::blackchpok_parse_manifest(row.as_bytes()).map_err(|_|invalid("Review provider rule and documented request limits"))?;
     Ok(row)
 }
 fn clock(d:Duration)->String{
@@ -849,7 +958,7 @@ fn monitor_palette(ui:&egui::Ui)->MonitorPalette{
         MonitorPalette{bg:c(240,239,233),card:c(255,255,255),border:c(229,227,216),accent:c(180,83,43),success:c(30,127,69),fg:c(38,37,30),dim:c(111,109,94),error:c(192,57,43),warn:c(183,121,31),purple:c(124,92,191)}
     }else{
         let black=ui.visuals().panel_fill.r()<16;
-        MonitorPalette{bg:if black{c(9,9,9)}else{c(29,34,44)},card:if black{c(23,23,27)}else{c(34,40,50)},border:if black{c(48,48,48)}else{c(51,61,75)},accent:c(101,231,172),success:c(109,213,162),fg:c(229,233,240),dim:c(182,192,205),error:c(240,138,150),warn:c(242,189,117),purple:c(185,173,250)}
+        MonitorPalette{bg:if black{c(9,9,9)}else{c(24,30,40)},card:if black{c(23,23,27)}else{c(34,42,54)},border:if black{c(58,58,64)}else{c(67,82,102)},accent:c(112,239,181),success:c(126,223,153),fg:c(239,243,249),dim:c(192,205,222),error:c(255,125,139),warn:c(255,201,112),purple:c(195,181,255)}
     }
 }
 // Like Python AutonomousPanel (bd=0, highlightthickness=0), the
@@ -909,14 +1018,8 @@ fn platform_copy(ctx:&egui::Context,text:String)->CopyFeedback{
         CopyFeedback::Requested
     }
 }
-#[derive(Clone,Copy)]
-enum CopyStyle{Link,Small,Button}
-fn copy_action(ui:&mut egui::Ui,label:&str,uk:bool,style:CopyStyle,text:impl FnOnce()->String){
-    let response=match style{
-        CopyStyle::Link=>monitor_link(ui,label),
-        CopyStyle::Small=>ui.small_button(label),
-        CopyStyle::Button=>ui.button(label),
-    };
+fn copy_action(ui:&mut egui::Ui,label:&str,uk:bool,text:impl FnOnce()->String){
+    let response=ui.button(label);
     let id=response.id.with("copy-feedback");
     let now=Instant::now();
     if response.clicked(){
@@ -936,6 +1039,19 @@ fn copy_action(ui:&mut egui::Ui,label:&str,uk:bool,style:CopyStyle,text:impl FnO
             ui.ctx().request_repaint_after(remaining);
         }else{ui.ctx().data_mut(|d|d.remove::<(CopyFeedback,Instant)>(id));}
     }
+}
+// Use eframe's platform clipboard events, preserving the TextEdit selection
+// and undo path. Password fields allow paste but never copy their contents.
+fn edit_context(response:egui::Response,uk:bool,secret:bool,editable:bool)->egui::Response{
+    response.context_menu(|ui|{
+        if !secret&&ui.button(if uk{"Копіювати"}else{"Copy"}).clicked(){
+            response.request_focus();ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestCopy);ui.close();
+        }
+        if ui.add_enabled(editable,egui::Button::new(if uk{"Вставити"}else{"Paste"})).clicked(){
+            response.request_focus();ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);ui.close();
+        }
+    });
+    response
 }
 fn monitor_action(ui:&mut egui::Ui,label:&str,enabled:bool,start:bool)->egui::Response{
     let width=if ui.available_width()<205.{76.}else{96.};
@@ -1041,12 +1157,6 @@ fn compact_cloud_cards(ui:&mut egui::Ui,s:&Snapshot,running:bool,uk:bool,filter:
                 }
             });
             ui.small(format!("{} {} · {} {} · {} {} · {} {} · {} {}",tr("Models","Моделі"),rows.len(),tr("Requests","Запити"),requests,tr("Verified","Перевірені"),replies,tr("Drafts","Чернетки"),drafts,tr("Errors","Помилки"),errors));
-            ui.horizontal_wrapped(|ui|{
-                copy_action(ui,tr("Copy API address","Копіювати адресу API"),uk,CopyStyle::Link,||endpoint.to_owned());
-                copy_action(ui,tr("Copy API data","Копіювати дані API"),uk,CopyStyle::Link,||{
-                    rows.iter().map(|(model,r)|format!("{endpoint}\t{model}\t{:?}\t{}\t{}\t{}",r.state,r.requests,r.drafts,r.errors)).collect::<Vec<_>>().join("\n")
-                });
-            });
         });
     }
     ui.small(tr("Last observed events, not proof of current online availability.","Останні підтверджені події, не доказ доступності зараз."));
@@ -1065,9 +1175,72 @@ fn critical_report(s:&Snapshot)->String{
         if row.errors==0{continue;}
         // Only typed counters; remote names and messages can contain secrets.
         let _=(endpoint,model);
-        out.push_str(&format!("cloud_model_error_count={} state={:?}\n",row.errors,row.state));
+        out.push_str(&format!("cloud_model_error_count={} state={:?}",row.errors,row.state));
+        if let Some((reason,http))=row.last_failure{
+            out.push_str(&format!(" last_reason={reason}"));
+            if let Some(code)=http{out.push_str(&format!(" http_status={code}"));}
+        }
+        if !row.failures_by_reason.is_empty(){
+            out.push_str(" reasons=");
+            for (i,(reason,n)) in row.failures_by_reason.iter().enumerate(){
+                if i>0{out.push(',');}
+                out.push_str(&format!("{reason}:{n}"));
+            }
+        }
+        out.push('\n');
     }
     out
+}
+// Stable diagnostic references correlate rows without exporting arbitrary
+// remote identifiers, private source paths, prompts or credentials.
+fn diagnostic_id(value:&str)->String{
+    blackchpok_point_edit::native_migration_compiler::sha256(value.as_bytes())[..16].to_owned()
+}
+fn diagnostic_provider(endpoint:&str)->&'static str{
+    use blackchpok_point_edit::native_migration::Endpoint;
+    let Ok(e)=Endpoint::parse(endpoint)else{return "invalid";};
+    match e.host(){
+        "ai-gateway.kilo.ai"=>"Kilo",
+        "oai.endpoints.kepler.ai.cloud.ovh.net"=>"OVH",
+        "generativelanguage.googleapis.com"=>"Gemini",
+        "api-inference.modelscope.cn"=>"ModelScope","api.groq.com"=>"Groq",
+        "api.sambanova.ai"=>"SambaNova","integrate.api.nvidia.com"=>"NVIDIA",
+        "openrouter.ai"=>"OpenRouter","api.llm7.io"=>"LLM7","synap402.com"=>"Synap402",
+        _=>"other",
+    }
+}
+fn diagnostic_snapshot(out:&mut String,s:&Snapshot,elapsed:Duration,running:bool){
+    use std::fmt::Write as _;
+    let l=&s.local;
+    let _=writeln!(out,"running={running} elapsed_s={} inventory={:?} processed={} verified_draft_slots={} drafts={} point_drafts={} saved_chunks={} metadata={:?} accepted={:?} replies={} failures={} round={:?} round_held_failed={:?} pending={:?}",
+        elapsed.as_secs(),s.inventory,s.processed.len(),s.draft_slots.len(),s.drafts,s.point_drafts,s.parts_saved,s.metadata_ready,s.accepted,s.replies,s.failures,s.round,s.round_counts,s.pending_drafts);
+    let _=writeln!(out,"local state={:?} context={:?} gpu_layers={:?} kv_gpu={:?} replies={} errors={} prompt_tokens={} output_tokens={} last_ms={:?} last_measured_tok_s={:?} cached={:?} prefill={:?} decode={:?} progress_ready_total_generated_budget_ms={:?}",
+        l.state,l.context,l.gpu_layers,l.kv_gpu,l.replies,l.errors,l.prompt,l.output,l.last_ms,l.rate,l.cached,l.prefill,l.decode,l.progress);
+    let _=writeln!(out,"hardware gpu_busy_pct={:?} gpu_temp_c={:?} vram_free_mib={:?} cpu_busy_pct={:?} cpu_paced={} memory_pressure={:?}",
+        s.gpu_busy,s.gpu_temp,s.gpu_free,s.cpu_busy,s.cpu_paced,s.memory_pressure.as_deref().filter(|v|matches!(*v,"Normal"|"Hold"|"Unknown")));
+    let _=writeln!(out,"knowledge fresh={:?} available={:?} online_requested={} compiler_checks={} queued={:?} contracts_pass_failed_pending_held={:?} whole={:?} assembly={:?} assembly_repair={:?} duplicates={} handoff_count={:?} handoff_invalid={:?} handoff_deferred={} retry_wait={:?}",
+        s.knowledge_fresh,s.knowledge_available,s.online_requested,s.compiler,s.stage_queued,s.contract,s.whole,s.assembly,s.assembly_repair,s.duplicates,s.handoff_count,s.handoff_invalid,s.handoff_deferred,s.retry_wait);
+    let _=writeln!(out,"cloud models={} model_overflow={} calibrations={} gemini_attested={:?} gemini_policy_blocked={}",
+        s.models.len(),s.model_overflow,s.calibrations,s.gemini_attested,s.gemini_policy_blocked);
+    for ((endpoint,model),row) in &s.models{
+        let _=writeln!(out,"cloud_model provider={} endpoint_id={} model_id={} state={:?} requests={} usage_samples={} prompt_tokens={} output_tokens={} verified={} drafts={} errors={} probe_ms={:?} request_ms={:?} last_completed_tok_s_including_wait={:?} generation_tok_s_including_wait={:?} cooldown_remaining_ms={:?} failure_reason={:?} reason_counts={:?}",
+            diagnostic_provider(endpoint),diagnostic_id(endpoint),diagnostic_id(model),row.state,row.requests,row.usage_samples,row.prompt,row.output,row.replies,row.drafts,row.errors,row.latency_ms,row.request_ms,row.last_measured_rate,row.generation_rate,
+            row.cooldown.map(|(due,_)|due.saturating_duration_since(Instant::now()).as_millis()),row.last_failure,row.failures_by_reason);
+    }
+    for (endpoint,(due,hold)) in &s.schedules{
+        let _=writeln!(out,"schedule provider={} endpoint_id={} next_due_ms={due} hold={hold:?}",diagnostic_provider(endpoint),diagnostic_id(endpoint));
+    }
+    if let Some((_,index,total,path))=&s.active_file{
+        let _=writeln!(out,"active_file index={index} total={total} source_id={}",diagnostic_id(path));
+    }
+    for (path,file) in &s.file_progress{
+        if file.stages.iter().all(|v|*v==FileDot::Waiting)&&file.chunks.is_empty(){continue;}
+        let _=writeln!(out,"file index={} source_id={} checks={:?} checkpoint_pct={} chunk_total={} observed_chunks={:?} exported={}",file.index,diagnostic_id(path),file.stages,file.percent(),file.chunk_total,file.chunks,file.export.is_some());
+    }
+    for ((path,blob,key),dot) in &s.cloud_points{
+        let _=writeln!(out,"cloud_file source_id={} blob_id={} task_id={} state={dot:?}",diagnostic_id(path),diagnostic_id(blob),diagnostic_id(key));
+    }
+    out.push_str(&critical_report(s));
 }
 fn monitor_activity(ui:&mut egui::Ui,s:Option<&Snapshot>,uk:bool){
     monitor_section(ui,if uk{"ЖУРНАЛ ДІЙ · UTC"}else{"ACTIVITY LOG · UTC"});
@@ -1088,6 +1261,213 @@ fn recent_model_events(ui:&mut egui::Ui,local:Option<&Snapshot>,cloud:Option<&Sn
         ui.label(egui::RichText::new(format!("{} · {row}",clock(Duration::from_secs(at%86400)))).size(12.).color(monitor_palette(ui).dim));
     }
 }
+// Read-only preview of a specific verified handoff file. Never launch a
+// program, write into the repository or follow an arbitrary stdout path.
+fn file_preview(root:&Path,private:&str,file:&FileProgress)->io::Result<String>{
+    let (path,digest)=file.export.as_ref().ok_or_else(||invalid("No verified handoff"))?;
+    let private=profile(root,private)?;
+    let path=Path::new(path);
+    let handoff=path.parent().ok_or_else(||invalid("Invalid handoff path"))?;
+    let store=handoff.parent().ok_or_else(||invalid("Invalid draft path"))?;
+    let rev=store.file_name().and_then(|n|n.to_str()).and_then(|n|n.strip_prefix("native-drafts-")).filter(|s|revision(s)).ok_or_else(||invalid("Invalid draft revision"))?;
+    let _=rev;
+    if !handoff.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("handoff-")&&n.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')){
+        return Err(invalid("Invalid handoff"));
+    }
+    let expected=format!("{:06}-{}.rs",file.index.checked_sub(1).ok_or_else(||invalid("Invalid source index"))?,file.blob);
+    if path.file_name().and_then(|n|n.to_str())!=Some(expected.as_str())||store.parent()!=Some(private.as_path()){
+        return Err(invalid("Unexpected handoff file"));
+    }
+    for p in [store,handoff,path]{
+        let meta=fs::symlink_metadata(p)?;
+        if meta.file_type().is_symlink(){return Err(invalid("Linked handoff refused"));}
+        #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err(invalid("Reparse point refused"));}}
+    }
+    if path.canonicalize()?.parent()!=Some(handoff.canonicalize()?.as_path())||!path.is_file(){return Err(invalid("Invalid handoff file"));}
+    let mut raw=Vec::new();fs::File::open(path)?.take(4*1024*1024+1).read_to_end(&mut raw)?;
+    if raw.len()>4*1024*1024||blackchpok_point_edit::native_migration_compiler::sha256(&raw)!=*digest{return Err(invalid("Handoff changed"));}
+    String::from_utf8(raw).map_err(|_|invalid("Invalid UTF-8 handoff"))
+}
+// Keep rows in pinned inventory order even when generation changes state.
+// The existing active-file status above the map continues to show live work.
+fn file_has_activity(f:&FileProgress)->bool{
+    f.stages.iter().any(|s|*s!=FileDot::Waiting)||!f.chunks.is_empty()||f.export.is_some()
+}
+fn file_map_rows<'a>(s:&'a Snapshot,cloud:Option<&Snapshot>)->Vec<(&'a String,&'a FileProgress)>{
+    let cloud_files=cloud.into_iter().flat_map(|s|s.cloud_points.keys())
+        .map(|(path,blob,_)|(path.as_str(),blob.as_str())).collect::<std::collections::BTreeSet<_>>();
+    let mut rows=s.file_progress.iter().filter(|(path,f)|file_has_activity(f)
+        ||cloud_files.contains(&(path.as_str(),f.blob.as_str()))
+        ||s.cloud_checks.contains_key(path.as_str())).collect::<Vec<_>>();
+    rows.sort_by_key(|(_,f)|f.index);
+    rows
+}
+const HEAT_ROWS:usize=7;
+const HEAT_CELL:f32=6.;
+const HEAT_GAP:f32=2.;
+const HEAT_HEIGHT:f32=HEAT_ROWS as f32*(HEAT_CELL+HEAT_GAP)-HEAT_GAP;
+const HEAT_CARD_HEIGHT:f32=92.;
+const HEAT_CARD_MIN_WIDTH:f32=245.;
+const HEAT_CARD_MAX_WIDTH:f32=312.;
+const HEAT_CARD_GAP:f32=5.;
+fn heat_card_layout(width:f32)->(usize,f32){
+    let columns=(((width+HEAT_CARD_GAP)/(HEAT_CARD_MIN_WIDTH+HEAT_CARD_GAP)).floor() as usize).clamp(1,4);
+    let card_width=((width-HEAT_CARD_GAP*(columns-1) as f32)/columns as f32).clamp(1.,HEAT_CARD_MAX_WIDTH);
+    (columns,card_width)
+}
+fn heat_columns(width:f32)->usize{
+    (((width+HEAT_GAP)/(HEAT_CELL+HEAT_GAP)).floor() as usize).clamp(1,36)
+}
+fn heat_color(dot:FileDot)->egui::Color32{
+    use FileDot::*;
+    let (r,g,b)=match dot{
+        Waiting=>(22,27,35),Active=>(47,129,247),Saved=>(187,128,9),
+        Failed=>(248,81,73),Held=>(94,82,47),Passed=>(123,208,107),
+    };
+    egui::Color32::from_rgb(r,g,b)
+}
+// A cell is either an exact task or a documented contiguous group of tasks.
+// Empty padding is decoration, not another completed or pending task.
+fn heat_range(index:usize,tasks:usize,capacity:usize)->std::ops::Range<usize>{
+    if tasks<=capacity{index.min(tasks)..(index+1).min(tasks)}
+    else{index*tasks/capacity..(index+1)*tasks/capacity}
+}
+fn heat_group(states:&[(FileDot,String)])->FileDot{
+    use FileDot::*;
+    for dot in [Failed,Active,Held,Waiting,Saved,Passed]{
+        if states.iter().any(|(state,_)|*state==dot){return dot;}
+    }
+    Waiting
+}
+fn heat_tooltip(states:&[(FileDot,String)],range:std::ops::Range<usize>,uk:bool)->String{
+    use std::fmt::Write as _;
+    let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+    match states{
+        []=>tr("Unused cell · no task or progress","Порожня клітинка · без завдання та прогресу").to_owned(),
+        [(state,label)]=>format!("{label}: {}",state.label(uk)),
+        _=>{
+            let mut out=format!("{} {}–{} · {}: {}",tr("Grouped tasks","Група завдань"),range.start+1,range.end,tr("Overall state","Загальний стан"),heat_group(states).label(uk));
+            for (state,label) in states.iter().take(8){let _=writeln!(out,"\n{label}: {}",state.label(uk));}
+            if states.len()>8{let _=write!(out,"\n… +{}",states.len()-8);}
+            out
+        }
+    }
+}
+fn file_card_percent(file:&FileProgress)->usize{
+    // Each final checkpoint is worth 25%; verified saved local chunks
+    // provide partial evidence of the first checkpoint only.
+    let partial=if file.stages[0]!=FileDot::Passed&&file.chunk_total>0{
+        (25*file.chunks.values().filter(|s|**s==FileDot::Saved).count()/file.chunk_total).min(24)
+    }else{0};
+    (file.percent()+partial).min(if file.stages.iter().all(|s|*s==FileDot::Passed){100}else{99})
+}
+fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:bool,root:&Path,private:&str){
+    let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+    let rows=file_map_rows(local,cloud);
+    if !rows.is_empty(){
+    egui::CollapsingHeader::new(tr("Live file map","Жива карта файлів")).default_open(true).show(ui,|ui|{
+        ui.small(tr("Green: verified · red: failed · blue: working · amber: saved/held · dark: waiting or unused. Progress: checkpoints + saved local chunks.",
+            "Зелений: перевірено · червоний: помилка · синій: робота · жовтий: збережено/відкладено · темний: очікування або порожня клітинка. Прогрес: етапи + збережені фрагменти."));
+        let mut grouped:BTreeMap<(&str,&str),Vec<FileDot>>=BTreeMap::new();
+        if let Some(s)=cloud{
+            for ((path,blob,_),dot) in &s.cloud_points{
+                grouped.entry((path.as_str(),blob.as_str())).or_default().push(*dot);
+            }
+        }
+        // Render only visible cards. Each has a stable height and inventory
+        // identity; no hundreds of individual label widgets per frame.
+        let (cards_per_row,card_width)=heat_card_layout((ui.available_width()-16.).max(1.));
+        egui::ScrollArea::vertical().id_salt("live-file-map").max_height(220.)
+            .show_rows(ui,HEAT_CARD_HEIGHT,rows.len().div_ceil(cards_per_row),|ui,visible|{
+            for row in visible{
+                ui.horizontal(|ui|{
+                    ui.spacing_mut().item_spacing.x=HEAT_CARD_GAP;
+                    for (path,file) in rows.iter().skip(row*cards_per_row).take(cards_per_row).copied(){
+                ui.push_id(file.index,|ui|{
+                    let (rect,_)=ui.allocate_exact_size(egui::vec2(card_width.min(ui.available_width().max(1.)),HEAT_CARD_HEIGHT),egui::Sense::hover());
+                    // Overlay widgets must not grow the virtual row's layout.
+                    let mut card=ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    let ui=&mut card;
+                    let inner=rect.shrink(3.);
+                    ui.painter().rect_filled(rect,3.,egui::Color32::from_rgb(14,17,23));
+                    let title_color=egui::Color32::from_rgb(229,233,240);
+                    let name=path.rsplit('/').next().unwrap_or(path.as_str());
+                    let target=name.strip_suffix(".py").unwrap_or(name);
+                    let percent=file_card_percent(file);
+                    let pct=if percent>0{format!("{percent}%")}else if file.chunks.values().any(|s|*s==FileDot::Saved){
+                        tr("Under 1%","Менше 1%").to_owned()
+                    }else{tr("Started","Розпочато").to_owned()};
+                    let title_rect=egui::Rect::from_min_max(inner.min,egui::pos2((inner.right()-78.).max(inner.left()),inner.top()+15.));
+                    ui.put(title_rect,egui::Label::new(egui::RichText::new(format!("{name} → {target}.rs")).small().color(title_color)).truncate())
+                        .on_hover_text(format!("{path}\n{}",tr("Target name is illustrative; canonical module mapping may differ.","Назва цілі умовна; канонічний модуль може відрізнятися.")));
+                    ui.put(egui::Rect::from_min_max(egui::pos2(title_rect.right(),inner.top()),egui::pos2(inner.right(),inner.top()+15.)),
+                        egui::Label::new(egui::RichText::new(pct).small().strong().color(title_color)).truncate());
+                    let mut tasks=Vec::with_capacity(file.chunk_total+8);
+                    for (i,stage) in file.stages.iter().enumerate(){
+                        let label=match i{0=>tr("Verified draft receipt","Доказ збереження чернетки"),1=>tr("Guardian metadata","Guardian: метадані"),
+                            2=>tr("Reference contract","Контракт еталону"),_=>tr("Accepted integration","Прийнята інтеграція")};
+                        tasks.push((*stage,label.to_owned()));
+                    }
+                    for i in 1..=file.chunk_total{
+                        tasks.push((file.chunks.get(&i).copied().unwrap_or_default(),format!("{} {i}/{}",tr("Local part","Локальний фрагмент"),file.chunk_total)));
+                    }
+                    let points=grouped.get(&(path.as_str(),file.blob.as_str()));
+                    if let Some(points)=points{
+                        for (i,dot) in points.iter().enumerate(){
+                            tasks.push((*dot,format!("{} {}",tr("Cloud task","Хмарне завдання"),i+1)));
+                        }
+                    }
+                    if let Some(dot)=local.cloud_checks.get(path){
+                        tasks.push((*dot,tr("Cloud candidate check","Перевірка хмарного кандидата").to_owned()));
+                    }
+                    let cols=heat_columns(inner.width());
+                    let capacity=HEAT_ROWS*cols;
+                    let origin=egui::pos2(inner.left(),inner.top()+16.);
+                    let grid=egui::Rect::from_min_size(origin,egui::vec2(cols as f32*(HEAT_CELL+HEAT_GAP)-HEAT_GAP,HEAT_HEIGHT));
+                    let _=grid;
+                    for i in 0..capacity{
+                        let range=heat_range(i,tasks.len(),capacity);
+                        let states=&tasks[range.clone()];
+                        let dot=heat_group(states);
+                        let pos=origin+egui::vec2((i/HEAT_ROWS) as f32*(HEAT_CELL+HEAT_GAP),(i%HEAT_ROWS) as f32*(HEAT_CELL+HEAT_GAP));
+                        let cell=egui::Rect::from_min_size(pos,egui::vec2(HEAT_CELL,HEAT_CELL));
+                        ui.painter().rect_filled(cell,1.,heat_color(dot));
+                        let response=ui.interact(cell,ui.id().with(("heat-cell",i)),egui::Sense::hover());
+                        if response.hovered(){
+                            let hint=heat_tooltip(states,range.clone(),uk);
+                            response.on_hover_text(format!("{path}\n{hint}"));
+                        }
+                    }
+                    let saved=file.chunks.values().filter(|s|**s==FileDot::Saved).count();
+                    let status=format!("L {saved}/{} · C {} · {}/4",file.chunk_total,points.map_or(0,|v|v.len()),file.stages.iter().filter(|s|**s==FileDot::Passed).count());
+                    let bottom=origin.y+HEAT_HEIGHT+1.;
+                    let button_width=if file.export.is_some(){95.}else{0.};
+                    ui.put(egui::Rect::from_min_max(egui::pos2(inner.left(),bottom),egui::pos2((inner.right()-button_width).max(inner.left()),inner.bottom())),
+                        egui::Label::new(egui::RichText::new(status).small().color(title_color)).truncate());
+                    if file.export.is_some(){
+                        let label=if percent==100{tr("Open file","Відкрити файл")}else{tr("Preview .rs","Перегляд .rs")};
+                        if ui.put(egui::Rect::from_min_max(egui::pos2(inner.right()-button_width,bottom),inner.right_bottom()),egui::Button::new(label).small())
+                            .on_hover_text(tr("Verified read-only handoff; not automatic acceptance","Перевірений пакет лише для читання; не автоматичне приймання")).clicked(){
+                            let preview=file_preview(root,private,file).map_err(|_|tr("Verified file unavailable or changed","Перевірений файл недоступний або змінений").to_owned());
+                            ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("migration-file-preview"),(path.clone(),preview)));
+                        }
+                    }
+                });
+                    }
+                });
+            }
+        });
+    });
+    }
+    let id=egui::Id::new("migration-file-preview");
+    if let Some((name,result))=ui.ctx().data(|d|d.get_temp::<(String,Result<String,String>)>(id)){
+        let mut open=true;
+        egui::Window::new(format!("{} · {name}",tr("Read-only Rust candidate","Rust-кандидат: лише читання"))).id(id.with("window")).open(&mut open).default_width(560.).show(ui.ctx(),|ui|{
+            match result{Ok(mut code)=>{egui::ScrollArea::vertical().max_height(440.).show(ui,|ui|{ui.add(egui::TextEdit::multiline(&mut code).font(egui::TextStyle::Monospace).interactive(false).desired_width(f32::INFINITY));});},Err(e)=>{ui.label(e);}}
+        });
+        if !open{ui.ctx().data_mut(|d|d.remove::<(String,Result<String,String>)>(id));}
+    }
+}
 fn metric_columns(width:f32)->usize{if width>=720.{6}else if width>=360.{3}else if width>=240.{2}else{1}}
 fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,uk:bool,project:&str,mode:&str,controls:impl FnOnce(&mut egui::Ui)){
     let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
@@ -1097,9 +1477,6 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
         ui.horizontal(|ui|{
             ui.label(egui::RichText::new(project).size(15.).color(p.fg));
             ui.add(egui::Label::new(egui::RichText::new(mode).size(13.)).truncate()).on_hover_text(mode);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                copy_action(ui,tr("Copy","Копіювати"),uk,CopyStyle::Link,||project.to_owned());
-            });
         });
         let progress=s.and_then(processed_coverage);
         ui.horizontal(|ui|{
@@ -1122,7 +1499,8 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
             (tr("Drafts","Чернетки"),number(s.map(|s|s.draft_slots.len())),p.accent),
             (tr("Builds (meta)","Збірки (meta)"),number(s.and_then(|s|s.metadata_ready)),p.success),
             (tr("Build failures / round","Збої проходу"),number(s.and_then(|s|s.round_counts).map(|(_,n)|n)),p.error),
-            (tr("Held","Заблоковано"),number(s.and_then(|s|s.round_counts).map(|(n,_)|n)),p.warn),
+            (tr("Held","Відкладено"),number(s.and_then(|s|s.round_counts).map(|(n,_)|n)),p.warn),
+            (tr("Awaiting draft","Очікують чернетку"),number(s.and_then(|s|s.pending_drafts)),p.dim),
             (tr("Contracts passed","Контракти"),number(s.and_then(|s|s.contract).map(|v|v[0])),p.purple),
             (tr("Integrated","Інтегровано"),number(s.and_then(|s|s.accepted)),p.success),
         ];
@@ -1148,7 +1526,7 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
             if let Some(s)=s{
                 if let Some((n,total))=coverage(s){ui.label(format!("{}: {n}/{total}",tr("Metadata only","Лише meta")));}
                 if let Some(round)=s.round{ui.label(format!("{}: {round}",tr("Round","Прохід")));}
-                if let Some(path)=&s.handoff{ui.small(path);copy_action(ui,tr("Copy staging path","Копіювати шлях пакета"),uk,CopyStyle::Link,||path.clone());}
+                if let Some(path)=&s.handoff{ui.small(path);}
                 ui.label(tr("Metadata and bounded contracts do not establish full parity.","Meta та обмежені контракти не доводять повну відповідність."));
             }else{ui.small(tr("No evidence yet","Доказів ще немає"));}
         });
@@ -1204,7 +1582,9 @@ impl Preparation{
 fn bootstrap_files(root:&Path,exe:&Path)->io::Result<()>{
     let root=root.canonicalize()?;
     if root!=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?{return Err(invalid("Not the IDE build workspace"));}
-    if root.join("rust/native_menu/target/release/blackchpok-menu.exe")!=exe.canonicalize()? ||
+    let exe=exe.canonicalize()?;
+    let allowed=["blackchpok.exe","blackchpok_dx12.exe","blackchpok-menu.exe"];
+    if !allowed.iter().any(|name|root.join("rust/native_menu/target/release").join(name)==exe) ||
         root.join("target/release").join(binary_name())!=root.join("target/release").join(binary_name()).canonicalize()?{
         return Err(invalid("Different native installation"));
     }
@@ -1253,7 +1633,7 @@ fn decode_prepared(root:&Path,line:&str)->io::Result<Config>{
     let bridge=executable(row[4])?;
     if bridge.file_name().and_then(|n|n.to_str())!=Some("blackchpok_native_bridge.dll")
         ||fs::metadata(&bridge)?.len()>32*1024*1024
-        ||blackchpok_point_edit::native_migration_compiler::sha256(&fs::read(bridge)?)!=row[5]{
+        ||blackchpok_point_edit::blackchpok_verification_compiler::sha256(&fs::read(bridge)?)!=row[5]{
         return Err(invalid("Adapter changed after preparation"));
     }
     executable(row[8])?;
@@ -1305,15 +1685,73 @@ fn prepare_embedded(root:&Path,stop:&AtomicBool,local_only:bool)->io::Result<Con
 fn prepare_embedded(_root:&Path,_stop:&AtomicBool,_local_only:bool)->io::Result<Config>{Err(invalid("Unsupported bootstrap"))}
 struct Setup{stop:Arc<AtomicBool>,rx:mpsc::Receiver<io::Result<Config>>,started:Instant}
 struct Preflight{root:PathBuf,config:Config,rx:Option<mpsc::Receiver<Preparation>>,state:Preparation}
-pub struct Panel{pub open:bool,setup:Option<Setup>,preflight:Option<Preflight>,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String}
+#[derive(Default)]
+struct DrawTiming{samples:u64,slow:u64,last_us:Option<u64>,max_us:u64}
+impl DrawTiming{
+    fn record(&mut self,elapsed:Duration){
+        let us=elapsed.as_micros().min(u64::MAX as u128) as u64;
+        self.samples=self.samples.saturating_add(1);
+        self.last_us=Some(us);self.max_us=self.max_us.max(us);
+        if us>33_333{self.slow=self.slow.saturating_add(1);}
+    }
+}
+pub struct Panel{draw_timing:DrawTiming,pub open:bool,setup:Option<Setup>,preflight:Option<Preflight>,view:SupervisorView,config:Config,local:Option<Job>,discovery:Option<Job>,message:String,model_filter:String,follow_log:bool,providers:Vec<ProviderRow>,provider_rx:Option<mpsc::Receiver<io::Result<Vec<ProviderRow>>>>,provider_identity:Option<(String,String)>,provider_error:String,history_endpoint:Option<String>,activity_filter:String,route_draft:String,route_endpoint:String,route_rule:String,route_parallel:String,route_spacing:String,route_reviewed:bool,cloud_pending:bool,route_rx:Option<mpsc::Receiver<io::Result<PathBuf>>>,route_identity:Option<(String,String)>,route_error:String,provider_refresh:Option<Instant>,directory_auto:bool,directory_at:Option<Instant>,directory_identity:Option<String>,directory_rx:Option<mpsc::Receiver<io::Result<(Vec<String>,String)>>>,directory_hints:std::collections::BTreeSet<String>,directory_status:String,gemini_input:String,gemini_status:String,github_progress:super::github_progress::Publisher,blackchpok_private_review:super::github_progress::Publisher,blackchpok_review_root:PathBuf,blackchpok_review_key:Option<(PathBuf,String)>,blackchpok_review_setting_error:bool}
 impl Panel{
+    pub(crate) fn record_workspace_draw(&mut self,elapsed:Duration){self.draw_timing.record(elapsed);}
+    fn diagnostics_report(&self)->String{
+        use std::fmt::Write as _;
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|v|v.as_secs());
+        let mut report=format!("native migration diagnostic v2\ncaptured_unix_s={now:?} snapshots=per_lane; historical_states_are_not_live_guarantees\n");
+        let _=writeln!(report,"local_running={} cloud_running={} route_configured={} route_error={} provider_error={} preparation_error={} cloud_auto={} directory_auto={} approved={} setup_pending={} cloud_pending={} configured_source_revision={:?}",
+            self.lane_running(Mode::Local),self.lane_running(Mode::PublicWatch),!self.config.routes.is_empty(),!self.route_error.is_empty(),!self.provider_error.is_empty(),!self.message.is_empty(),self.config.cloud_with_continuous,self.directory_auto,self.config.approved,self.setup.is_some(),self.cloud_pending,
+            Some(self.config.revision.as_str()).filter(|v|revision(v)));
+        let model=Path::new(&self.config.native_model).file_name().and_then(|v|v.to_str()).unwrap_or("");
+        let label=match model{
+            "Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf"=>"Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf",
+            "Qwen2.5-14B-Instruct-Q4_K_M.gguf"=>"Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+            _=>"other_or_unset",
+        };
+        let _=writeln!(report,"configured_local_model={label} model_id={} requested_output_tokens={:?} refresh_seconds={:?}",diagnostic_id(model),self.config.tokens.parse::<u32>().ok(),self.config.refresh.parse::<u64>().ok());
+        for (lane,job) in [("local",&self.local),("cloud",&self.discovery)]{
+            match job{
+                Some(job)=>{
+                    let s=lock(&job.state);
+                    let _=writeln!(report,"{} lane={lane}",job.mode.flag());
+                    diagnostic_snapshot(&mut report,&s,s.elapsed.unwrap_or_else(||job.started.elapsed()),job.running());
+                },
+                None=>{let _=writeln!(report,"lane={lane} not_started");}
+            }
+        }
+        let current=self.provider_identity.as_ref()==Some(&(self.config.profile.clone(),self.config.routes.clone()));
+        let hints_current=self.directory_identity.as_deref()==Some(self.config.profile.as_str());
+        let _=writeln!(report,"discovery provider_snapshot_current={current} hints_current={hints_current} provider_refresh_age_s={:?} directory_refresh_age_s={:?} provider_rows={} directory_hints={} refresh_pending={} directory_pending={}",
+            self.provider_refresh.map(|v|v.elapsed().as_secs()),self.directory_at.map(|v|v.elapsed().as_secs()),self.providers.len(),self.directory_hints.len(),self.provider_rx.is_some(),self.directory_rx.is_some());
+        for row in &self.providers{
+            let _=writeln!(report,"provider={} endpoint_id={} enabled={:?} history_error={} activity_error={} activity_count={:?}",
+                diagnostic_provider(&row.endpoint),diagnostic_id(&row.endpoint),row.enabled,row.history_error,row.activity_error,row.activity.as_ref().map(|v|v.len()));
+            if let Some(h)=&row.history{
+                let _=writeln!(report,"provider_history cycles={} attempted={} verified={} rejected={} in_flight={} next_due_ms={} hold={:?}",h.cycles,h.attempted,h.verified,h.rejected,h.in_flight,h.next_due_ms,h.hold);
+            }
+        }
+        for endpoint in &self.directory_hints{
+            let policy=blackchpok_point_edit::native_migration::Endpoint::parse(endpoint).ok()
+                .map(|e|blackchpok_point_edit::blackchpok_discovery::blackchpok_free_access(&e).label()).unwrap_or("rejected-invalid");
+            let _=writeln!(report,"discovery_hint provider={} endpoint_id={} policy={policy}",diagnostic_provider(endpoint),diagnostic_id(endpoint));
+        }
+        let _=writeln!(report,"github_public_progress_enabled={} status={:?}",self.github_progress.enabled(),self.github_progress.status());
+        let _=writeln!(report,"github_private_review_enabled={} status={:?} preference_error={}",self.blackchpok_private_review.enabled(),self.blackchpok_private_review.status(),self.blackchpok_review_setting_error);
+        let _=writeln!(report,"ui_workspace_draw samples={} last_us={:?} max_us={} over_33ms={} scope=CPU-side_workspace_update_not_GPU_present",self.draw_timing.samples,self.draw_timing.last_us,self.draw_timing.max_us,self.draw_timing.slow);
+        let _=writeln!(report,"ui_presentation renderer=Glow acceleration_request={} steady_repaint_trial={} vsync_requested=true",super::ui_presentation_mode(),std::env::var("BLACKCHPOK_UI_STEADY_FRAMES").as_deref()==Ok("1"));
+        report.push_str("Privacy: raw logs, prompts, source code, arbitrary identifiers, full paths and credentials excluded. Unknown values are None; hashes correlate rows only.\n");
+        report
+    }
     pub fn new(root:&Path)->Self{
         let mut config=Config::new(root);
         if cfg!(windows)&&env("BLACKCHPOK_MIGRATION_OPEN_PANEL")!="1"{
             config.online_knowledge=env("BLACKCHPOK_MIGRATION_ONLINE_KNOWLEDGE")!="0";
             config.cloud_with_continuous=env("BLACKCHPOK_MIGRATION_CLOUD_24_7")!="0";
         }
-        Self{setup:None,preflight:None,open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config,local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new()}}
+        Self{draw_timing:Default::default(),setup:None,preflight:None,open:env("BLACKCHPOK_MIGRATION_OPEN_PANEL")=="1",view:SupervisorView::Monitor,config,local:None,discovery:None,message:String::new(),model_filter:String::new(),follow_log:true,providers:Vec::new(),provider_rx:None,provider_identity:None,provider_error:String::new(),history_endpoint:None,activity_filter:String::new(),route_draft:String::new(),route_endpoint:String::new(),route_rule:String::new(),route_parallel:String::new(),route_spacing:String::new(),route_reviewed:false,cloud_pending:false,route_rx:None,route_identity:None,route_error:String::new(),provider_refresh:None,directory_auto:false,directory_at:None,directory_identity:None,directory_rx:None,directory_hints:std::collections::BTreeSet::new(),directory_status:String::new(),gemini_input:String::new(),gemini_status:String::new(),github_progress:super::github_progress::Publisher::blackchpok_public_default(),blackchpok_private_review:Default::default(),blackchpok_review_root:root.to_owned(),blackchpok_review_key:None,blackchpok_review_setting_error:false}}
     fn lane_running(&self,mode:Mode)->bool{let j=if mode.discovery(){&self.discovery}else{&self.local};j.as_ref().is_some_and(Job::running)}
     fn can_start(&self,mode:Mode)->bool{
         let trial_running=self.local.as_ref().is_some_and(|j|j.mode==Mode::LiveTest&&j.running());
@@ -1324,7 +1762,62 @@ impl Panel{
     pub(super) fn sync_runtime(&mut self,session:Option<&super::local_chat::RuntimeSession>){
         if !self.lane_running(Mode::Local){self.config.sync_session(session);}
     }
+    fn public_progress(&self)->super::github_progress::Progress{
+        let mut p=super::github_progress::Progress::default();
+        if let Some(job)=&self.local{
+            let s=lock(&job.state);
+            p.local_running=job.running();p.inventory=s.inventory;p.processed=s.processed.len();
+            p.drafts=s.draft_slots.len();p.chunks=s.parts_saved;p.metadata=s.metadata_ready;p.accepted=s.accepted;
+            p.local_replies=s.local.replies;p.local_errors=s.local.errors;p.failures=s.failures;
+            p.local_rate=s.local.rate;p.round=s.round;
+        }
+        if let Some(job)=&self.discovery{
+            let s=lock(&job.state);p.cloud_running=job.running();p.cloud_models=s.models.len();
+            p.cloud_requests=s.models.values().fold(0u64,|n,r|n.saturating_add(r.requests));
+            p.cloud_errors=s.models.values().fold(0u64,|n,r|n.saturating_add(r.errors));
+            p.cloud_saves=s.cloud_points.values().filter(|v|**v==FileDot::Saved).count();
+        }
+        p
+    }
+    fn blackchpok_review_profile_text(&self)->String{
+        if self.config.profile.is_empty(){
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+                .map(|p|p.join("BlackChpokMigration").to_string_lossy().into_owned()).unwrap_or_default()
+        }else{self.config.profile.clone()}
+    }
+    fn blackchpok_refresh_review_preference(&mut self,root:&Path){
+        let key=(root.to_owned(),self.blackchpok_review_profile_text());
+        if self.blackchpok_review_key.as_ref()==Some(&key){return;}
+        self.blackchpok_private_review.set_enabled(false);
+        self.blackchpok_review_setting_error=false;
+        if let Ok(private)=profile(root,&key.1){
+            match super::github_progress::blackchpok_review_preference(&private){
+                Ok(enabled)=>self.blackchpok_private_review.set_enabled(enabled),
+                Err(_)=>self.blackchpok_review_setting_error=true,
+            }
+            self.blackchpok_review_key=Some(key);
+        }else{
+            // A bootstrap may create the profile later; start() invalidates
+            // the cached key. Never borrow another profile's permission.
+            self.blackchpok_review_key=Some(key);
+        }
+    }
     pub fn poll(&mut self,ctx:&egui::Context){
+        let root=self.blackchpok_review_root.clone();
+        self.blackchpok_refresh_review_preference(&root);
+        self.github_progress.poll(ctx);
+        self.blackchpok_private_review.poll(ctx);
+        if self.blackchpok_private_review.ready()&&self.config.approved&&self.local.as_ref().is_some_and(|j|j.running()&&matches!(j.mode,Mode::Continuous|Mode::EmbeddedContinuous)){
+            let root=&self.blackchpok_review_root;
+            if let (Ok(root),Ok(exe),Ok(private))=(root.canonicalize(),executable(&self.config.exe),profile(root,&self.config.profile)){
+                let source=super::github_progress::BlackchpokReviewSource{root,exe,profile:private,revision:self.config.revision.clone(),image:self.config.runtime_value("BLACKCHPOK_GUARDIAN_IMAGE")};
+                self.blackchpok_private_review.blackchpok_submit_review(source,ctx);
+            }
+        }
+        if self.github_progress.ready()&&self.running()&&self.config.approved{
+            let progress=self.public_progress();
+            self.github_progress.submit(progress,ctx);
+        }
         if self.setup.is_some(){ctx.request_repaint_after(Duration::from_millis(150));}
         if !self.running(){
             for job in [&self.local,&self.discovery].into_iter().flatten(){
@@ -1338,7 +1831,7 @@ impl Panel{
             }
         }
 
-        if self.running()||self.provider_rx.is_some()||self.route_rx.is_some()||self.directory_rx.is_some(){ctx.request_repaint_after(Duration::from_millis(200));}
+        if self.running()||self.provider_rx.is_some()||self.route_rx.is_some()||self.directory_rx.is_some(){ctx.request_repaint_after(TELEMETRY_REPAINT);}
         match self.directory_rx.as_ref().map(|rx|rx.try_recv()){
             Some(Ok(result))=>{
                 self.directory_rx=None;
@@ -1395,7 +1888,7 @@ impl Panel{
             let (tx,rx)=mpsc::channel();let gui=ctx.clone();
             match thread::Builder::new().name("native-directory-history".into()).spawn(move||{
                 let seeds=blackchpok_point_edit::native_discovery::DISCOVERY_SEEDS.iter().copied().chain([blackchpok_point_edit::native_discovery::KILO_FREE_BASE]).map(str::to_owned).collect::<Vec<_>>();
-                let result=blackchpok_point_edit::native_discovery_state::merge_directory_hints(&private,&seeds).map(|rows|(rows.into_iter().collect(),"Saved unreviewed hints and owner seeds".into()));
+                let result=blackchpok_point_edit::blackchpok_discovery_state::blackchpok_merge_directory_hints(&private,&seeds).map(|rows|(rows.into_iter().collect(),"Saved unreviewed hints and owner seeds".into()));
                 let _=tx.send(result);gui.request_repaint();
             }){Ok(_)=>self.directory_rx=Some(rx),Err(e)=>self.directory_status=e.to_string()}
             return;
@@ -1420,8 +1913,8 @@ impl Panel{
                         if let Ok(e)=blackchpok_point_edit::native_migration::Endpoint::parse(url){if e.url()==url&&!e.horde(){hints.push(url.to_owned());}}
                     }else if line.starts_with("DIRECTORY_SCAN\t"){status.push(line.to_owned());}
                 }
-                if !output.status.success(){status.push("Directory scan incomplete; previous hints retained".into());}
-                match blackchpok_point_edit::native_discovery_state::merge_directory_hints(&private,&hints){
+                if !output.status.success(){status.push("Web/directory scan incomplete; previous hints retained".into());}
+                match blackchpok_point_edit::blackchpok_discovery_state::blackchpok_merge_directory_hints(&private,&hints){
                     Ok(rows)=>Ok((rows.into_iter().collect(),status.join("\n"))),
                     Err(e)=>{status.push(format!("Hint storage unavailable: {e}"));Ok((hints,status.join("\n")))}
                 }
@@ -1435,7 +1928,7 @@ impl Panel{
         let root=root.to_owned();let private=self.config.profile.clone();let raw=self.route_draft.as_bytes().to_vec();
         let (tx,rx)=mpsc::channel();let gui=ctx.clone();
         match thread::Builder::new().name("native-route-setup".into()).spawn(move||{
-            let result=profile(&root,&private).and_then(|p|blackchpok_point_edit::native_discovery::create_reviewed_manifest(&p,&raw));
+            let result=profile(&root,&private).and_then(|p|blackchpok_point_edit::blackchpok_discovery::blackchpok_create_reviewed_manifest(&p,&raw));
             let _=tx.send(result);gui.request_repaint();
         }){
             Ok(_)=>{self.route_identity=Some((self.config.profile.clone(),self.config.routes.clone()));self.route_rx=Some(rx);},Err(e)=>self.route_error=e.to_string()
@@ -1455,8 +1948,8 @@ impl Panel{
                     fs::File::open(executable(&existing)?)?.take(1024*1024+1).read_to_end(&mut raw)?;
                     Some(raw)
                 };
-                let approved=blackchpok_point_edit::native_discovery::automatic_free_manifest(raw.as_deref()).map_err(|_|invalid("Invalid previous route manifest; free policy refused"))?;
-                blackchpok_point_edit::native_discovery::create_reviewed_manifest(&p,&approved)
+                let approved=blackchpok_point_edit::blackchpok_discovery::blackchpok_automatic_free_manifest(raw.as_deref()).map_err(|_|invalid("Invalid previous route manifest; free policy refused"))?;
+                blackchpok_point_edit::blackchpok_discovery::blackchpok_create_reviewed_manifest(&p,&approved)
             })();
             let _=tx.send(result);gui.request_repaint();
         }){
@@ -1486,7 +1979,7 @@ impl Panel{
         }
         match self.config.plan(root,mode).and_then(|p|launch(p,ctx)){
             Ok(j)=>{
-                if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous){self.config.approved=true;self.cloud_pending=false;self.directory_auto=self.config.cloud_with_continuous;}
+                if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous){self.config.approved=true;self.cloud_pending=false;self.directory_auto=self.config.cloud_with_continuous;self.blackchpok_review_root=root.to_owned();self.blackchpok_review_key=None;}
                 if mode.discovery(){self.discovery=Some(j);}else{self.local=Some(j);}
                 self.message.clear();
                 if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous)&&self.config.online_knowledge&&executable(&self.config.curl).is_err(){
@@ -1610,6 +2103,82 @@ impl Panel{
         if !allow{return Err(tr("Finish the current operation before starting.","Спочатку завершіть поточну операцію."));}
         preparation.reason(uk)
     }
+    pub(crate) fn draw_gemini_settings(&mut self,ui:&mut egui::Ui,uk:bool,root:&Path){
+        let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
+        let running=self.running();
+                use blackchpok_point_edit::native_discovery::GeminiConfig;
+                ui.strong("Gemini · Free Tier");
+                ui.small(tr("Use only a Free Tier project without active billing. Saving confirms this. Only approved public code is sent; Google may use free-tier data. Models and request pacing are automatic.","Лише проєкт Free Tier без активного білінгу. Збереження підтверджує це. Передається лише дозволений публічний код; Google може використовувати дані Free Tier. Моделі та інтервали автоматичні."));
+                let profile_path=if self.config.profile.is_empty(){
+                    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).map(|p|p.join("BlackChpokMigration"))
+                }else{Some(PathBuf::from(&self.config.profile))};
+                let private=profile_path.as_ref().and_then(|p|profile(root,&p.to_string_lossy()).ok());
+                let saved=private.as_ref().is_some_and(|p|GeminiConfig::load_owner(p).is_ok());
+                ui.label(if saved{tr("Key saved · verification on next Start","Ключ збережено · перевірка після Старт")}else{tr("No key saved","Ключ не збережено")});
+                ui.add_enabled_ui(cfg!(windows)&&!running,|ui|{
+                    edit_context(ui.add(egui::TextEdit::singleline(&mut self.gemini_input).password(true).hint_text(tr("Enter Gemini API key","Вставте ключ Gemini API"))),uk,true,!running);
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.add_enabled(GeminiConfig::valid_key_format(self.gemini_input.trim()),egui::Button::new(tr("Save Free Tier key","Зберегти ключ Free Tier"))).clicked(){
+                            let result=(||->io::Result<()>{
+                                let p=profile_path.as_ref().ok_or_else(||invalid("Private profile unavailable"))?;
+                                if !p.exists()&&self.config.profile.is_empty(){fs::create_dir(p)?;}
+                                let p=profile(root,&p.to_string_lossy())?;
+                                GeminiConfig::save_owner_key(&p,self.gemini_input.trim())
+                            })();
+                            self.gemini_input.clear();
+                            self.gemini_status=if result.is_ok(){tr("Saved. Gemini will join automatically on Start.","Збережено. Gemini автоматично підключиться після Старт.").into()}else{tr("Key not saved: invalid profile or credential protection failed.","Ключ не збережено: недоступний профіль або помилка захисту.").into()};
+                        }
+                        if ui.add_enabled(private.is_some(),egui::Button::new(tr("Remove key","Видалити ключ"))).clicked(){
+                            self.gemini_input.clear();
+                            self.gemini_status=if private.as_ref().is_some_and(|p|GeminiConfig::remove_owner_key(p).is_ok()){tr("Key removed","Ключ видалено").into()}else{tr("Could not remove key","Не вдалося видалити ключ").into()};
+                        }
+                    });
+                });
+                if running{ui.small(tr("Stop migration before changing credentials.","Зупиніть перенесення перед зміною ключа."));}
+                if !cfg!(windows){ui.small(tr("Secure key storage is currently Windows-only.","Захищене зберігання ключів наразі лише у Windows."));}
+                if !self.gemini_status.is_empty(){ui.label(&self.gemini_status);}
+        ui.separator();
+        ui.strong(tr("GitHub collaboration","Співпраця через GitHub"));
+        ui.small(tr("Public aggregate progress only, every five minutes during an approved run. Enabled by owner default; can be switched off for this session. Uses existing GitHub CLI login. No code or private logs.","Лише публічна зведена статистика кожні п’ять хвилин дозволеного запуску. Увімкнено за замовчуванням за рішенням власника; можна вимкнути на сеанс. Наявний вхід GitHub CLI. Без коду та приватних журналів."));
+        let mut enabled=self.github_progress.enabled();
+        if ui.checkbox(&mut enabled,tr("Publish public progress","Публікувати зведення прогресу")).changed(){
+            self.github_progress.set_enabled(enabled);
+        }
+        use super::github_progress::Status;
+        ui.label(match self.github_progress.status(){
+            Status::Disabled=>tr("Off","Вимкнено"),Status::Waiting=>tr("Waiting for approved run","Очікує дозволеного запуску"),
+            Status::Sending=>tr("Sending","Передавання"),Status::Published=>tr("Last send succeeded","Остання передача успішна"),
+            Status::Unavailable=>tr("GitHub CLI unavailable","GitHub CLI недоступний"),Status::Failed=>tr("Send failed; retry after interval","Помилка передачі; повтор після інтервалу"),
+            Status::PrivateDestinationRequired|Status::NoCandidates|Status::SnapshotTooLarge=>tr("Not applicable","Не застосовується"),
+        });
+        ui.hyperlink_to(tr("Open public progress issue","Відкрити звіт GitHub"),super::github_progress::URL);
+        ui.separator();
+        ui.strong(tr("Private Rust review","Приватна перевірка Rust"));
+        ui.small(tr("Send verified stored original candidates and their best evidenced repair, including failed compiler checks, to the dedicated private repository every five minutes. This shares generated source and source names with its authorized readers. Keep the repository private; no public fallback. One-time permission is saved in this private profile and restored automatically on Start. Turn it off to revoke. No automatic integration.",
+            "Надсилати збережені оригінальні чернетки та найкраще підтверджене виправлення, включно з невдалими перевірками, до окремого приватного репозиторію кожні п’ять хвилин. Згенерований код та назви джерел будуть доступні його уповноваженим читачам. Не змінюйте видимість на публічну. Одноразовий дозвіл зберігається у приватному профілі та автоматично відновлюється після Старт. Вимкнення відкликає дозвіл. Без автоматичної інтеграції."));
+        self.blackchpok_refresh_review_preference(root);
+        let review_profile=profile(root,&self.blackchpok_review_profile_text()).ok();
+        let mut review=self.blackchpok_private_review.enabled();
+        if ui.add_enabled(review_profile.is_some(),egui::Checkbox::new(&mut review,tr("Automatically send Rust files for private review","Автоматично надсилати Rust-файли на приватну перевірку"))).changed(){
+            if !review{self.blackchpok_private_review.set_enabled(false);}
+            let saved=review_profile.as_ref().is_some_and(|private|super::github_progress::blackchpok_set_review_preference(private,review).is_ok());
+            self.blackchpok_review_setting_error=!saved;
+            if saved{self.blackchpok_private_review.set_enabled(review);}
+        }
+        if self.blackchpok_review_setting_error{
+            ui.label(tr("Permission not saved or invalid; verify before the next launch.","Дозвіл не збережено або пошкоджено; перевірте перед наступним запуском."));
+        }
+        ui.label(match self.blackchpok_private_review.status(){
+            Status::Disabled=>tr("Off","Вимкнено"),Status::Waiting=>tr("Waiting for approved run","Очікує дозволеного запуску"),
+            Status::Sending=>tr("Preparing / sending snapshot","Підготовка / передавання пакета"),Status::Published=>tr("Snapshot present in private repository","Пакет у приватному репозиторії"),
+            Status::Unavailable=>tr("Required executable unavailable","Необхідна програма недоступна"),Status::Failed=>tr("Review send failed; retry after interval","Помилка передачі; повтор після інтервалу"),
+            Status::PrivateDestinationRequired=>tr("Private BLACKCHPOK-REVIEW repository and write access required","Потрібен приватний BLACKCHPOK-REVIEW і доступ на запис"),
+            Status::NoCandidates=>tr("No complete candidates yet","Повних чернеток ще немає"),
+            Status::SnapshotTooLarge=>tr("Snapshot exceeds upload limit; local originals retained","Пакет перевищує ліміт; оригінали збережено"),
+        });
+        ui.hyperlink_to(tr("Open private review repository","Відкрити приватний репозиторій перевірки"),super::github_progress::BLACKCHPOK_PRIVATE_REVIEW_URL);
+        ui.small(super::github_progress::BLACKCHPOK_PRIVATE_REVIEW_REPO);
+    }
     pub fn draw(&mut self,ctx:&egui::Context,uk:bool,root:&Path,allow_start:bool,model_loaded:bool){
         if !self.open{
             self.finish_setup(ctx,root,allow_start&&!model_loaded,uk);
@@ -1638,6 +2207,11 @@ impl Panel{
         let palette=monitor_palette(ui);
         egui::Frame::new().fill(palette.bg).inner_margin(egui::Margin::same(2)).show(ui,|ui|{
         ui.set_min_size(ui.available_size());
+        ui.visuals_mut().override_text_color=Some(palette.fg);
+        ui.visuals_mut().warn_fg_color=palette.warn;
+        ui.visuals_mut().error_fg_color=palette.error;
+        let dark_mode=ui.visuals().dark_mode;
+        ui.visuals_mut().hyperlink_color=if dark_mode{egui::Color32::from_rgb(116,185,255)}else{egui::Color32::from_rgb(24,91,171)};
         egui::ScrollArea::vertical().id_salt("native-autonomous-scroll").auto_shrink([false,false]).show(ui,|ui|{
             ui.horizontal_wrapped(|ui|{
                 for (view,label) in [
@@ -1647,6 +2221,20 @@ impl Panel{
                     (SupervisorView::Settings,tr("Settings","Налаштування")),
                 ]{ui.selectable_value(&mut self.view,view,label);}
             });ui.separator();
+            ui.horizontal_wrapped(|ui|{
+                let heading=ui.add(egui::Label::new(egui::RichText::new(tr("Live work","Жива робота")).strong().color(palette.accent)).sense(egui::Sense::click()));
+                heading.context_menu(|ui|{
+                    if ui.button(tr("Copy diagnostics","Копіювати діагностику")).clicked(){
+                        let outcome=copy_payload(self.diagnostics_report(),|value|platform_copy(ui.ctx(),value));
+                        ui.ctx().data_mut(|d|d.insert_temp(heading.id,(outcome,Instant::now())));ui.close();
+                    }
+                });
+                if let Some((outcome,at))=ui.ctx().data(|d|d.get_temp::<(CopyFeedback,Instant)>(heading.id)){
+                    if let Some(remaining)=copy_feedback_remaining(at,Instant::now()){ui.label(outcome.label(uk));ui.ctx().request_repaint_after(remaining);}
+                }
+                copy_action(ui,tr("Copy diagnostics","Копіювати діагностику"),uk,||self.diagnostics_report());
+                if ui.button(tr("Gemini API key","Ключ API Gemini")).clicked(){self.view=SupervisorView::Settings;}
+            });
             if self.view!=SupervisorView::Monitor{
             ui.horizontal_wrapped(|ui|{
                 if ui.add_enabled(can_start,egui::Button::new(tr("▷ Start","▷ Старт"))).clicked(){start=Some(Mode::EmbeddedContinuous);}
@@ -1744,6 +2332,62 @@ impl Panel{
                             if let Some(n)=Path::new(&self.config.native_model).file_name().and_then(|n|n.to_str()){ui.label(n);}
                         });
                     }
+                    if let Some(job)=self.discovery.as_ref().filter(|j|j.running()){
+                        let s=lock(&job.state);
+                        let mut models=s.models.iter().filter(|(_,r)|matches!(r.state,
+                            ModelState::Generating|ModelState::Verified|ModelState::Draft|ModelState::Point)).collect::<Vec<_>>();
+                        models.sort_by_key(|(_,r)|std::cmp::Reverse((r.state==ModelState::Generating,r.drafts>0,r.errors>0,r.last)));
+                        let active=models.iter().filter(|(_,r)|r.state==ModelState::Generating).count();
+                        let mut providers=BTreeMap::new();
+                        for ((endpoint,_),row) in &models{
+                            if row.state==ModelState::Generating{*providers.entry(endpoint.as_str()).or_insert(0usize)+=1;}
+                        }
+                        ui.horizontal_wrapped(|ui|{
+                            ui.strong(format!("{} {} · {} {active}",tr("Cloud models:","Хмарні моделі:"),s.models.len(),tr("Requests in flight:","Активні запити:")));
+                            for (url,count) in providers{
+                                if let Ok(e)=blackchpok_point_edit::native_migration::Endpoint::parse(url){
+                                    ui.colored_label(monitor_green(ui),format!("{} ×{count}",e.host()));
+                                }
+                            }
+                            if active==0{ui.label(tr("No active API requests","Немає активних запитів API"));}
+                            let paused=s.models.values().filter(|r|matches!(r.state,ModelState::Held|ModelState::Failed)).count();
+                            if paused>0{ui.small(format!("{} {paused}",tr("Paused:","Пауза:")));}
+                        });
+                        let now_ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d|d.as_millis() as u64);
+                        for (endpoint,(due,hold)) in &s.schedules{
+                            let active=s.models.iter().filter(|((e,_),r)|e==endpoint&&r.state==ModelState::Generating).count();
+                            let queued=s.models.iter().filter(|((e,_),r)|e==endpoint&&r.state==ModelState::Loading).count();
+                            ui.horizontal_wrapped(|ui|{
+                                ui.strong(diagnostic_provider(endpoint)).on_hover_text(endpoint);
+                                ui.colored_label(if active>0{monitor_green(ui)}else{monitor_palette(ui).dim},format!("{} {active} · {} {queued}",tr("In flight","Активні"),tr("Queued","У черзі")));
+                                if let Some(reason)=hold{ui.colored_label(monitor_palette(ui).warn,format!("{} {}",tr("Fence:","Обмеження:"),reason.text()));}
+                                else if active==0{if let Some(n)=now_ms.filter(|n|n<due){ui.small(format!("{} {} s",tr("Next check:","Перевірка через:"),(due-n).div_ceil(1000)));}}
+                            });
+                        }
+                        ui.small(tr("Live API requests · parallel providers and models · speed is last measured response, not live streaming",
+                            "Живі запити API · паралельні провайдери й моделі · швидкість останньої виміряної відповіді, не потік токенів"));
+                        egui::ScrollArea::vertical().id_salt("cloud-model-pulse").max_height(165.).show(ui,|ui|{
+                            for ((endpoint,model),r) in models{
+                                ui.horizontal_wrapped(|ui|{
+                                    ui.colored_label(r.state.color(ui),format!("● {} · {model}",diagnostic_provider(endpoint))).on_hover_text(endpoint);
+                                    ui.colored_label(r.state.color(ui),if r.state==ModelState::Generating{tr("API request in flight","Активний запит API")}else{r.state.label(uk)});
+                                    if r.errors>0{ui.label(format!("{} {}",tr("Errors:","Помилки:"),r.errors));}
+                                    if r.state==ModelState::Generating{
+                                        if let Some(at)=r.last{ui.small(format!("{} {:.1} s",tr("In flight","У запиті"),at.elapsed().as_secs_f64()));}
+                                        if let Some(rate)=r.generation_rate.or(r.last_measured_rate){
+                                            ui.colored_label(monitor_palette(ui).dim,format!("{} {rate:.2} tok/s",tr("Last completed (incl. wait):","Останній завершений (з очікуванням):")));
+                                        }else{ui.small(tr("Awaiting first measurement","Очікування першого виміру"));}
+                                    }else if r.drafts>0{ui.label(format!("{} {} · {}",tr("Saves:","Збережень:"),r.drafts,r.rate_label(uk)));}
+                                    else if let Some(rate)=r.last_request_rate{ui.label(format!("{} {rate:.1} tok/s",tr("Last request incl. wait:","Останній запит з очікуванням:")));}
+                                });
+                            }
+                        });
+                    }
+                    if let Some(job)=&self.local{
+                        let local=lock(&job.state);
+                        let cloud=self.discovery.as_ref().map(|j|lock(&j.state));
+                        draw_file_map(ui,&local,cloud.as_deref(),uk,root,&self.config.profile);
+                    }
                     // SM-15: report the launched worker, even if settings change mid-run.
                     ui.horizontal_wrapped(|ui|{
                         ui.strong(tr("Public references","Публічні джерела"));
@@ -1774,39 +2418,6 @@ impl Panel{
                             ui.label(status);
                         }
                     });
-                    if let Some(job)=self.discovery.as_ref().filter(|j|j.running()){
-                        let s=lock(&job.state);
-                        let mut models=s.models.iter().filter(|(_,r)|matches!(r.state,
-                            ModelState::Generating|ModelState::Verified|ModelState::Draft|ModelState::Point)).collect::<Vec<_>>();
-                        models.sort_by_key(|(_,r)|std::cmp::Reverse((r.state==ModelState::Generating,r.drafts>0,r.errors>0,r.last)));
-                        let active=models.iter().filter(|(_,r)|r.state==ModelState::Generating).count();
-                        let mut providers=BTreeMap::new();
-                        for ((endpoint,_),row) in &models{
-                            if row.state==ModelState::Generating{*providers.entry(endpoint.as_str()).or_insert(0usize)+=1;}
-                        }
-                        ui.horizontal_wrapped(|ui|{
-                            ui.strong(format!("{} {} · {} {active}",tr("Cloud models:","Хмарні моделі:"),s.models.len(),tr("Requests in flight:","Активні запити:")));
-                            for (url,count) in providers{
-                                if let Ok(e)=blackchpok_point_edit::native_migration::Endpoint::parse(url){
-                                    ui.colored_label(monitor_green(ui),format!("{} ×{count}",e.host()));
-                                }
-                            }
-                            if models.is_empty(){ui.label(tr("Waiting · see provider details","Очікування · деталі у провайдерах"));}
-                            let paused=s.models.values().filter(|r|matches!(r.state,ModelState::Held|ModelState::Failed)).count();
-                            if paused>0{ui.small(format!("{} {paused}",tr("Paused:","Пауза:")));}
-                        });
-                        egui::ScrollArea::vertical().id_salt("cloud-model-pulse").max_height(86.).show(ui,|ui|{
-                            for ((endpoint,model),r) in models{
-                                ui.horizontal_wrapped(|ui|{
-                                    ui.colored_label(r.state.color(ui),format!("● {model}")).on_hover_text(endpoint);
-                                    ui.label(r.state.label(uk));
-                                    if r.errors>0{ui.label(format!("{} {}",tr("Errors:","Помилки:"),r.errors));}
-                                    if r.drafts>0{ui.label(format!("{} {} · {}",tr("Saves:","Збережень:"),r.drafts,r.rate_label(uk)));}
-                                    else if let Some(rate)=r.last_request_rate.filter(|_|r.state!=ModelState::Failed){ui.label(format!("{} {rate:.1} tok/s",tr("Last request incl. wait:","Останній запит з очікуванням:")));}
-                                });
-                            }
-                        });
-                    }
                     if !running&&(preparation==Preparation::Bootstrap||!self.config.prepared.is_empty()){
                         ui.horizontal_wrapped(|ui|{
                             let before=(self.config.cloud_with_continuous,self.config.online_knowledge);
@@ -1861,19 +2472,6 @@ impl Panel{
                             if !self.directory_status.is_empty(){ui.small(&self.directory_status);}
                             if !self.provider_error.is_empty(){ui.small(&self.provider_error);}
                         });
-                        ui.columns(2,|cols|{
-                            copy_action(&mut cols[0],tr("Copy all API addresses","Копіювати всі адреси API"),uk,CopyStyle::Link,||addresses.iter().cloned().collect::<Vec<_>>().join("\n"));
-                            copy_action(&mut cols[1],tr("Copy API data","Копіювати дані API"),uk,CopyStyle::Link,||{
-                                addresses.iter().map(|url|{
-                                    let status=if providers_current{self.providers.iter().find(|r|r.endpoint==*url).and_then(|r|r.enabled)}else{None};
-                                    let policy=blackchpok_point_edit::native_migration::Endpoint::parse(url).ok().map(|e|blackchpok_point_edit::native_discovery::free_access(&e).label()).unwrap_or("rejected-invalid");
-                                    format!("{url}\t{policy}\tconfigured={status:?}")
-                                }).collect::<Vec<_>>().join("\n")
-                            });
-                        });
-                        copy_action(ui,tr("Copy API permissions","Копіювати дозволи API"),uk,CopyStyle::Link,||{
-                            self.providers.iter().filter(|_|providers_current).map(|r|format!("{}\t{:?}\t{:?}",r.endpoint,r.enabled,r.history.as_ref().and_then(|h|h.hold))).collect::<Vec<_>>().join("\n")
-                        });
                         if !self.config.cloud_with_continuous{ui.label(tr("Automatic cloud assistance disabled","Автоматичну хмарну допомогу вимкнено"));}
                         else if self.config.routes.is_empty(){ui.label(tr("Cloud translation requires a verified free API.","Для хмарного перекладу потрібен перевірений безкоштовний API."));}
                         if !self.route_error.is_empty(){ui.colored_label(ui.visuals().warn_fg_color,tr("Free route setup failed. See diagnostics.","Не вдалося підготувати безкоштовний маршрут. Перевірте діагностику."));}
@@ -1890,7 +2488,7 @@ impl Panel{
                     });
                     });
                     ui.collapsing(tr("Cloud · providers and quotas","Хмара · провайдери й квоти"),|ui|{
-                    ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));ui.text_edit_singleline(&mut self.model_filter);});
+                    ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));edit_context(ui.text_edit_singleline(&mut self.model_filter),uk,false,true);});
                     if let Some(job)=&self.discovery{let s=lock(&job.state);compact_cloud_cards(ui,&s,job.running(),uk,&self.model_filter);}
                     else{ui.group(|ui|{
                         ui.strong(tr("Cloud models","Хмарні моделі"));
@@ -1903,24 +2501,6 @@ impl Panel{
                     });}
                     });
                     ui.collapsing(tr("Log & diagnostics","Журнал і діагностика"),|ui|{
-                    ui.horizontal_wrapped(|ui|{
-                        copy_action(ui,tr("Copy statistics","Копіювати статистику"),uk,CopyStyle::Link,||{
-                            let mut report=String::new();
-                            for job in [&self.local,&self.discovery].into_iter().flatten(){
-                                let s=lock(&job.state);
-                                report.push_str(&format!("{} elapsed_s={} inventory={:?} processed={} drafts={} metadata={:?} accepted={:?} replies={} failures={}\n",job.mode.flag(),s.elapsed.unwrap_or_else(||job.started.elapsed()).as_secs(),s.inventory,s.processed.len(),s.drafts,s.metadata_ready,s.accepted,s.replies,s.failures));
-                            }
-                            report
-                        });
-                        copy_action(ui,tr("Copy critical debug log","Копіювати критичний лог"),uk,CopyStyle::Link,||{
-                            let mut report=format!("native migration diagnostic\nlocal_running={} cloud_running={} route_configured={} route_error={} provider_error={} preparation_error={}\n",self.lane_running(Mode::Local),self.lane_running(Mode::PublicWatch),!self.config.routes.is_empty(),!self.route_error.is_empty(),!self.provider_error.is_empty(),!self.message.is_empty());
-                            for job in [&self.local,&self.discovery].into_iter().flatten(){
-                                report.push_str(job.mode.flag());report.push('\n');
-                                report.push_str(&critical_report(&lock(&job.state)));
-                            }
-                            report
-                        });
-                    });
                     ui.separator();
                     if let Some(job)=&self.local{let s=lock(&job.state);monitor_activity(ui,Some(&s),uk);}else{monitor_activity(ui,None,uk);}
                     });
@@ -1938,6 +2518,9 @@ impl Panel{
                     });
                 },
                 SupervisorView::Settings=>{
+            egui::CollapsingHeader::new(tr("Personal API keys","Власні API-ключі")).default_open(true).show(ui,|ui|{
+                self.draw_gemini_settings(ui,uk,root);
+            });
             egui::CollapsingHeader::new(tr("Configuration","Конфігурація")).default_open(true).show(ui,|ui|{
                 ui.add_enabled_ui(!running&&self.route_rx.is_none(),|ui|{
                     let mut changed=false;
@@ -1954,7 +2537,7 @@ impl Panel{
                             (tr("Trusted curl","Довірений curl"),&mut self.config.curl),
                             (tr("Approved routes TSV","Дозволені API (TSV)"),&mut self.config.routes),
                             (tr("Approved refresh seconds","Дозволений інтервал, с"),&mut self.config.refresh)]{
-                            ui.label(label);changed|=ui.add(egui::TextEdit::singleline(value).desired_width(450.)).changed();ui.end_row();
+                            ui.label(label);changed|=edit_context(ui.add(egui::TextEdit::singleline(value).desired_width(450.)),uk,false,!running).changed();ui.end_row();
                         }
                     });
                     changed|=ui.checkbox(&mut self.config.online_knowledge,tr("Refresh public Rust knowledge online","Оновлювати публічні знання Rust з інтернету")).changed();
@@ -1976,12 +2559,12 @@ impl Panel{
             ui.small(tr("Direct native mode is experimental and needs the matching approved ABI adapter. No server or automatic fallback.","Прямий нативний режим експериментальний і потребує відповідного схваленого ABI-адаптера. Без сервера й автоматичного відкату на HTTP."));
                 },
                 SupervisorView::Discovery=>{
-            ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));ui.text_edit_singleline(&mut self.model_filter);});
+            ui.horizontal(|ui|{ui.label(tr("Model / API search","Пошук моделі / API"));edit_context(ui.text_edit_singleline(&mut self.model_filter),uk,false,true);});
             ui.checkbox(&mut self.follow_log,tr("Follow activity log","Стежити за журналом"));
             egui::CollapsingHeader::new(tr("Add / approve APIs","Додавання та дозволи API")).default_open(false).show(ui,|ui|{
                 ui.small(tr("Reference candidates only. Verify current provider terms, anonymous access and quotas before approving. No automatic calls or keys.","Лише кандидати з довідника. Перед дозволом перевірте чинні умови, анонімний доступ та квоти. Без автоматичних запитів або ключів."));
                 let editable=self.config.approved&&!self.lane_running(Mode::PublicWatch)&&self.route_rx.is_none()&&self.provider_rx.is_none();
-                if let Ok(candidates)=blackchpok_point_edit::native_discovery::reference_candidates(){
+                if let Ok(candidates)=blackchpok_point_edit::blackchpok_discovery::blackchpok_reference_candidates(){
                     for candidate in candidates{
                         ui.horizontal_wrapped(|ui|{
                             ui.label(&candidate.endpoint);ui.hyperlink_to(tr("Provider documentation","Документація провайдера"),&candidate.docs);
@@ -1990,8 +2573,8 @@ impl Panel{
                     }
                 }
                 ui.separator();
-                ui.add_enabled(self.config.approved,egui::Checkbox::new(&mut self.directory_auto,tr("Automatically refresh public directory hints","Автоматично оновлювати підказки публічних каталогів")));
-                if ui.add_enabled(self.config.approved&&self.directory_rx.is_none(),egui::Button::new(tr("Scan public directories","Пошук у публічних каталогах"))).clicked(){self.scan_directories(root,ctx,true);}
+                ui.add_enabled(self.config.approved,egui::Checkbox::new(&mut self.directory_auto,tr("Automatically search public web and directories","Автоматично шукати у відкритому вебі та каталогах")));
+                if ui.add_enabled(self.config.approved&&self.directory_rx.is_none(),egui::Button::new(tr("Search public web and directories","Пошук у відкритому вебі та каталогах"))).clicked(){self.scan_directories(root,ctx,true);}
                 if self.directory_rx.is_some(){ui.spinner();}
                 if !self.directory_status.is_empty(){ui.small(&self.directory_status);}
                 ui.small(tr("Saved hints are unreviewed, not live availability or permission. Scans continue while this panel is open, even with setup collapsed.","Збережені підказки не є дозволом або доказом доступності. Пошук триває, поки панель відкрита, навіть зі згорнутими налаштуваннями."));
@@ -2007,7 +2590,7 @@ impl Panel{
                 ui.add_enabled_ui(editable,|ui|{
                     let mut changed=false;
                     ui.label(tr("Provider address","Адреса провайдера"));
-                    changed|=ui.text_edit_singleline(&mut self.route_endpoint).changed();
+                    changed|=edit_context(ui.text_edit_singleline(&mut self.route_endpoint),uk,false,editable).changed();
                     ui.horizontal_wrapped(|ui|{
                         for (rule,label) in [("suffix",tr("Free model suffix","Позначка безкоштовної моделі")),("billing",tr("Zero-price catalog","Нульова ціна в каталозі")),("anonymous",tr("Reviewed anonymous access","Перевірений анонімний доступ"))]{
                             changed|=ui.selectable_value(&mut self.route_rule,rule.to_owned(),label).changed();
@@ -2015,9 +2598,9 @@ impl Panel{
                     });
                     ui.horizontal_wrapped(|ui|{
                         ui.label(tr("Documented parallel requests","Дозволена паралельність"));
-                        changed|=ui.add(egui::TextEdit::singleline(&mut self.route_parallel).desired_width(70.)).changed();
+                        changed|=edit_context(ui.add(egui::TextEdit::singleline(&mut self.route_parallel).desired_width(70.)),uk,false,editable).changed();
                         ui.label(tr("Minimum interval, ms","Мін. інтервал, мс"));
-                        changed|=ui.add(egui::TextEdit::singleline(&mut self.route_spacing).desired_width(90.)).changed();
+                        changed|=edit_context(ui.add(egui::TextEdit::singleline(&mut self.route_spacing).desired_width(90.)),uk,false,editable).changed();
                     });
                     if changed{self.route_reviewed=false;}
                     if ui.button(tr("Add reviewed route to list","Додати перевірений API до списку")).clicked(){
@@ -2026,7 +2609,7 @@ impl Panel{
                                 let mut next=self.route_draft.clone();
                                 if !next.is_empty()&&!next.ends_with('\n'){next.push('\n');}
                                 next.push_str(&line);
-                                if blackchpok_point_edit::native_discovery::parse_manifest(next.as_bytes()).is_ok(){
+                                if blackchpok_point_edit::blackchpok_discovery::blackchpok_parse_manifest(next.as_bytes()).is_ok(){
                                     self.route_draft=next;self.route_reviewed=false;self.route_error.clear();
                                 }else{self.route_error="Duplicate or invalid route list".into();}
                             },
@@ -2037,9 +2620,9 @@ impl Panel{
                 });
                 egui::CollapsingHeader::new(tr("Advanced import / TSV","Розширений імпорт / TSV")).show(ui,|ui|{
                     ui.small(tr("HTTPS base, catalog rule, parallel requests, minimum interval in ms.","HTTPS-адреса, правило каталогу, паралельність, інтервал у мс."));
-                    if ui.add_enabled(editable,egui::TextEdit::multiline(&mut self.route_draft).desired_rows(4).code_editor()).changed(){self.route_reviewed=false;}
+                    if edit_context(ui.add_enabled(editable,egui::TextEdit::multiline(&mut self.route_draft).desired_rows(4).code_editor()),uk,false,editable).changed(){self.route_reviewed=false;}
                     if ui.add_enabled(editable&&!self.config.routes.is_empty(),egui::Button::new(tr("Load current reviewed list","Завантажити чинний список API"))).clicked(){
-                        match executable(&self.config.routes).and_then(|p|{let mut raw=Vec::new();fs::File::open(p)?.take(1024*1024+1).read_to_end(&mut raw)?;blackchpok_point_edit::native_discovery::parse_manifest(&raw).map_err(|_|invalid("Invalid existing route list"))?;String::from_utf8(raw).map_err(|_|invalid("Invalid route encoding"))}){
+                        match executable(&self.config.routes).and_then(|p|{let mut raw=Vec::new();fs::File::open(p)?.take(1024*1024+1).read_to_end(&mut raw)?;blackchpok_point_edit::blackchpok_discovery::blackchpok_parse_manifest(&raw).map_err(|_|invalid("Invalid existing route list"))?;String::from_utf8(raw).map_err(|_|invalid("Invalid route encoding"))}){
                             Ok(raw)=>{self.route_draft=raw;self.route_reviewed=false;},
                             Err(e)=>self.route_error=e.to_string(),
                         }
@@ -2070,7 +2653,6 @@ impl Panel{
                                     let mut next=enabled;
                                     if ui.add_enabled(ready,egui::Checkbox::new(&mut next,tr("Public work enabled","Публічна робота дозволена"))).changed(){change=Some((row.endpoint.clone(),next));}
                                 }else{ui.small(tr("Permission evidence unavailable","Доказ дозволу недоступний"));}
-                                copy_action(ui,tr("Copy API","Копіювати API"),uk,CopyStyle::Small,||row.endpoint.clone());
                                 if ui.add_enabled(ready,egui::Button::new(tr("Model history","Історія моделей"))).clicked(){selected=Some(row.endpoint.clone());}
                             });
                             if let Some(h)=&row.history{
@@ -2093,12 +2675,11 @@ impl Panel{
                     egui::CollapsingHeader::new(tr("Saved model activity (historical)","Збережена активність моделей (історична)")).default_open(true).show(ui,|ui|{
                         ui.small(endpoint);
                         ui.small(tr("Last 512 completed-cycle events per API. Not evidence of a live connection.","Останні 512 подій завершених циклів API. Не доказ підключення зараз."));
-                        ui.horizontal(|ui|{ui.label(tr("Filter model/events","Фільтр моделей/подій"));ui.text_edit_singleline(&mut self.activity_filter);});
+                        ui.horizontal(|ui|{ui.label(tr("Filter model/events","Фільтр моделей/подій"));edit_context(ui.text_edit_singleline(&mut self.activity_filter),uk,false,true);});
                         if let Some(rows)=&row.activity{
                             let query=self.activity_filter.to_lowercase();
                             let lines=rows.iter().filter(|r|query.is_empty()||r.model.to_lowercase().contains(&query)||r.kind.contains(&query)||r.detail.to_lowercase().contains(&query))
                                 .map(|r|format!("{}\t{}\t{}\t{}",r.at_ms,r.model,r.kind,r.detail)).collect::<Vec<_>>();
-                            copy_action(ui,tr("Copy filtered history","Копіювати відфільтровану історію"),uk,CopyStyle::Button,||lines.join("\n"));
                             egui::ScrollArea::vertical().id_salt("persisted-model-history").max_height(220.).stick_to_bottom(self.follow_log).show(ui,|ui|{
                                 for line in lines{ui.add(egui::Label::new(egui::RichText::new(line).monospace()).wrap());}
                             });
@@ -2208,10 +2789,9 @@ impl Panel{
                 if let Some(path)=&s.handoff{
                     ui.label(tr("Local candidate handoff (review before sharing)","Локальний пакет кандидатів (перевірте перед передаванням)"));
                     ui.label(path);
-                    copy_action(ui,tr("Copy handoff path","Копіювати шлях пакета"),uk,CopyStyle::Button,||path.clone());
                 }
                 if let Some(outcome)=&s.outcome{ui.label(outcome);}
-                ui.horizontal_wrapped(|ui|{ui.small(format!("{}: {}/{}",tr("Log tail","Хвіст журналу"),s.rows.len(),s.lines));copy_action(ui,tr("Copy activity for debug","Копіювати журнал для діагностики"),uk,CopyStyle::Small,||s.rows.iter().cloned().collect::<Vec<_>>().join("\n"));});
+                ui.small(format!("{}: {}/{}",tr("Log tail","Хвіст журналу"),s.rows.len(),s.lines));
                 egui::ScrollArea::vertical().id_salt(job.mode.flag()).max_height(240.).stick_to_bottom(self.follow_log).show(ui,|ui|{
                     for row in &s.rows{ui.add(egui::Label::new(egui::RichText::new(row).monospace()).wrap());}
                 });
@@ -2243,7 +2823,7 @@ mod tests{
         let bridge=private.join("blackchpok_native_bridge.dll");
         let model=private.join("local model.gguf");
         for f in [&exe,&bridge,&model]{fs::write(f,b"synthetic").unwrap();}
-        let hash=blackchpok_point_edit::native_migration_compiler::sha256(b"synthetic");
+        let hash=blackchpok_point_edit::blackchpok_verification_compiler::sha256(b"synthetic");
         let line=format!("BC_NATIVE_READY_1\t{}\t{}\t{}\t{}\t{}\tauto\t1\t{}\tsha256:{}\t\t\t60\tEND",
             private.display(),"a".repeat(40),model.display(),bridge.display(),hash,exe.display(),"b".repeat(64));
         let config=decode_prepared(&root,&line).unwrap();
@@ -2289,9 +2869,11 @@ mod tests{
     #[test]
     fn actual_release_layout_matches_pinned_installer(){
         let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-        let exe=root.join("rust/native_menu/target/release/blackchpok-menu.exe");
-        if exe.is_file()&&root.join("target/release").join(binary_name()).is_file(){
-            bootstrap_files(&root,&exe).unwrap();
+        for name in ["blackchpok.exe","blackchpok_dx12.exe","blackchpok-menu.exe"]{
+            let exe=root.join("rust/native_menu/target/release").join(name);
+            if exe.is_file()&&root.join("target/release").join(binary_name()).is_file(){
+                bootstrap_files(&root,&exe).unwrap();
+            }
         }
     }
     #[test]
@@ -2477,6 +3059,48 @@ mod tests{
         assert_eq!(copy_feedback_remaining(at,at+Duration::from_secs(3)),None);
     }
     #[test]
+    fn cloud_failure_reasons_survive_catalog_and_cooldown_without_exporting_secrets(){
+        let mut s=Snapshot::default();
+        let key=("https://fixture-a.example/v1".to_owned(),"fixture-model".to_owned());
+        for detail in ["Timeout","QuotaRetry(120000)","HttpRejected(400)","PRIVATE_TEST_SECRET","Timeout"]{
+            s.line(format!("UI_CLOUD_MODEL\t{}\t{}\tfailed\t{detail}",key.0,key.1).as_bytes(),false,false);
+        }
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture-model\tcooldown\t60000 1",false,false);
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture-model\tcatalog\t",false,false);
+        let row=&s.models[&key];
+        assert_eq!(row.errors,5);assert_eq!(row.last_failure,Some(("Timeout",None)));
+        assert_eq!(row.failures_by_reason["Timeout"],2);assert_eq!(row.failures_by_reason["Unknown"],1);
+        assert_eq!(cloud_failure_reason("HttpRejected(400)"),("HttpRejected",Some(400)));
+        assert_eq!(cloud_failure_reason("HttpRejected(700)"),("Unknown",None));
+        let out=critical_report(&s);
+        assert!(out.contains("last_reason=Timeout"));assert!(out.contains("HttpRejected:1"));
+        assert!(out.contains("QuotaRetry:1"));assert!(out.contains("Timeout:2"));
+        assert!(!out.contains("PRIVATE_TEST_SECRET")&&!out.contains("fixture-model")&&!out.contains("fixture-a.example"));
+    }
+    #[test]
+    fn unified_diagnostics_contains_measurements_without_raw_secrets(){
+        let mut s=Snapshot::default();
+        s.inventory=Some(367);s.metadata_ready=Some(0);s.accepted=Some(0);
+        s.local.rate=Some(26.03);s.local.context=Some(8192);s.local.address="PRIVATE_TEST_SECRET".into();
+        s.local.detail="PRIVATE_TEST_SECRET".into();s.gpu_busy=Some(98);s.gpu_free=Some(777);
+        s.rows.push_back("Authorization: Bearer PRIVATE_TEST_SECRET".into());
+        s.handoff=Some("C:/PRIVATE_TEST_SECRET".into());
+        s.active_file=Some(("Generating".into(),3,367,"private.py".into()));
+        let endpoint="https://ai-gateway.kilo.ai/v1";
+        let model="PRIVATE_TEST_SECRET";
+        s.line(format!("UI_CLOUD_MODEL\t{endpoint}\t{model}\tfailed\tHttpRejected(400)").as_bytes(),false,false);
+        let mut out=String::new();diagnostic_snapshot(&mut out,&s,Duration::from_secs(1111),true);
+        for expected in ["elapsed_s=1111","inventory=Some(367)","accepted=Some(0)","last_measured_tok_s=Some(26.03)","gpu_busy_pct=Some(98)","provider=Kilo","HttpRejected","index=3 total=367"]{
+            assert!(out.contains(expected),"missing {expected}");
+        }
+        for private in ["PRIVATE_TEST_SECRET","private.py",endpoint]{assert!(!out.contains(private));}
+        let mut panel=Panel::new(Path::new("."));panel.gemini_input="PRIVATE_TEST_SECRET".into();
+        panel.config.model="PRIVATE_TEST_SECRET".into();panel.message="PRIVATE_TEST_SECRET".into();
+        let out=panel.diagnostics_report();
+        assert!(out.contains("lane=local not_started")&&out.contains("lane=cloud not_started"));
+        assert!(!out.contains("PRIVATE_TEST_SECRET"));
+    }
+    #[test]
     fn critical_report_never_exports_raw_stderr_or_secrets(){
         let mut s=Snapshot::default();
         s.line(b"Authorization: Bearer PRIVATE_TEST_SECRET",true,false);
@@ -2540,6 +3164,10 @@ mod tests{
         s.line(b"PIPELINE\tMetadataReady\t8/10\tb.py",false,false);
         s.line(b"PIPELINE\tHeld\t2/10\ta.py",false,false);
         assert_eq!(processed_coverage(&s),Some((2,10)));assert_eq!(s.draft_slots.len(),1);
+        for i in 1..=10{s.line(format!("PIPELINE\tAwaitingDraft\t{i}/10\tfixture.py").as_bytes(),false,false);}
+        assert_eq!(processed_coverage(&s),Some((2,10)));
+        s.line(b"PIPELINE_ROUND\tattempt=2\tmetadata_ready=1\theld=1\tfailed=0\tpending=8\taccepted=0",false,false);
+        assert_eq!(s.pending_drafts,Some(8));
         let ctx=egui::Context::default();
         let mut panel=Panel::new(Path::new("."));
         panel.open=true;panel.config.approved=false;
@@ -2610,6 +3238,115 @@ mod tests{
             assert_eq!(labels.matches("tok/s").count(),1,"only the local fixture has measured usage");
         }
         drop(send);
+    }
+    #[test]
+    fn draw_timing_reports_measured_workspace_updates_only(){
+        let mut t=DrawTiming::default();assert_eq!(t.last_us,None);
+        t.record(Duration::from_millis(12));t.record(Duration::from_millis(48));
+        assert_eq!(t.samples,2);assert_eq!(t.last_us,Some(48_000));assert_eq!(t.max_us,48_000);assert_eq!(t.slow,1);
+    }
+    #[test]
+    fn file_map_order_remains_stable_during_live_status_changes(){
+        let mut s=Snapshot::default();
+        s.inventory=Some(2);
+        let blob="a".repeat(40);
+        s.file_event(&format!("UI_FILE_INVENTORY\t1\tz.py\t{blob}"));
+        s.file_event(&format!("UI_FILE_INVENTORY\t2\ta.py\t{blob}"));
+        assert!(file_map_rows(&s,None).is_empty());
+        s.file_progress.get_mut("z.py").unwrap().phase("Generating");
+        for phase in ["Generating","ModelTruncated","Drafted","MetadataReady"]{
+            s.file_progress.get_mut("a.py").unwrap().phase(phase);
+            let order=file_map_rows(&s,None).iter().map(|(_,f)|f.index).collect::<Vec<_>>();
+            assert_eq!(order,vec![1,2]);
+        }
+        assert_eq!(TELEMETRY_REPAINT,Duration::from_millis(200));
+    }
+    #[test]
+    fn heatmap_hides_untouched_inventory_and_keeps_cloud_only_evidence(){
+        let mut local=Snapshot::default();local.inventory=Some(3);
+        let blob="a".repeat(40);let key="b".repeat(64);
+        for (i,path) in ["a.py","b.py","c.py"].into_iter().enumerate(){
+            local.file_event(&format!("UI_FILE_INVENTORY\t{}\t{path}\t{blob}",i+1));
+        }
+        assert!(file_map_rows(&local,None).is_empty());
+        let mut cloud=Snapshot::default();
+        cloud.file_event(&format!("UI_FILE_CLOUD\tb.py\t{blob}\t{key}\tpoint\tfailed"));
+        local.file_event("UI_FILE_CHUNK\ta.py\t1\t14\tsaved");
+        local.file_event("UI_FILE_CHUNK\ta.py\t2\t14\tsaved");
+        let rows=file_map_rows(&local,Some(&cloud));
+        assert_eq!(rows.iter().map(|(_,f)|f.index).collect::<Vec<_>>(),vec![1,2]);
+        assert_eq!(file_card_percent(&local.file_progress["a.py"]),3);
+        assert_eq!(file_card_percent(&local.file_progress["b.py"]),0);
+        assert_eq!(heat_color(FileDot::Waiting).to_array(),[22,27,35,255]);
+        let grouped=vec![(FileDot::Passed,String::new()),(FileDot::Failed,String::new())];
+        assert_eq!(heat_group(&grouped),FileDot::Failed);
+        assert_eq!(heat_group(&[]),FileDot::Waiting);
+        let ranges=(0..70).flat_map(|i|heat_range(i,4096,70)).collect::<Vec<_>>();
+        assert_eq!(ranges,(0..4096).collect::<Vec<_>>());
+        assert!(heat_range(4,4,70).is_empty());
+        assert_eq!(HEAT_ROWS,7);
+        assert_eq!(HEAT_HEIGHT,54.);
+        assert_eq!(heat_card_layout(300.),(1,300.));
+        assert_eq!(heat_card_layout(650.),(2,312.));
+        assert_eq!(heat_card_layout(950.),(3,312.));
+        assert_eq!(heat_card_layout(1300.),(4,312.));
+    }
+    #[test]
+    fn file_map_tracks_exact_slots_and_never_promotes_drafts_or_cloud_to_acceptance(){
+        let mut s=Snapshot::default();
+        let blob="a".repeat(40);let key="b".repeat(64);
+        s.line(b"Eligible Python source files: 2",false,false);
+        s.line(format!("UI_FILE_INVENTORY\t1\ta.py\t{blob}").as_bytes(),false,false);
+        s.line(format!("UI_FILE_INVENTORY\t2\tb.py\t{blob}").as_bytes(),true,false);
+        assert_eq!(s.file_progress.len(),1);
+        s.line(b"UI_FILE_CHUNK\ta.py\t1\t2\tfailed",false,false);
+        assert_eq!(s.file_progress["a.py"].chunks[&1],FileDot::Failed);
+        s.line(b"UI_FILE_CHUNK\ta.py\t1\t2\tactive",false,false);
+        assert_eq!(s.file_progress["a.py"].chunks[&1],FileDot::Active);
+        s.line(b"UI_FILE_CHUNK\ta.py\t1\t2\tsaved",false,false);
+        assert_eq!(s.file_progress["a.py"].chunks[&1],FileDot::Saved);
+        assert_eq!(s.file_progress["a.py"].percent(),0);
+        s.line(b"PIPELINE\tDraftRecovered\t1/2\ta.py",false,false);
+        assert_eq!(s.file_progress["a.py"].percent(),25);
+        s.line(b"PIPELINE\tMetadataReady\t2/2\ta.py",false,false);
+        assert_eq!(s.file_progress["a.py"].percent(),25);
+        s.line(b"PIPELINE\tMetadataReady\t1/2\ta.py",false,false);
+        s.line(b"MIGRATION_CONTRACT\ta.py\tPassed\tcases=12\taccepted=0",false,false);
+        assert_eq!(s.file_progress["a.py"].percent(),75);
+        s.line(format!("UI_FILE_CLOUD\ta.py\t{blob}\t{key}\tpoint\tsaved").as_bytes(),false,false);
+        assert_eq!(s.cloud_points.len(),1);
+        assert_eq!(s.file_progress["a.py"].percent(),75);
+        assert_eq!(s.file_progress["a.py"].stages[3],FileDot::Waiting);
+        s.line(b"PUBLIC_WHOLE\ta.py\tCompiled\taccepted=0",false,false);
+        assert_eq!(s.cloud_checks["a.py"],FileDot::Passed);
+        assert_eq!(s.file_progress["a.py"].percent(),75);
+    }
+    #[test]
+    fn queued_admission_is_not_live_and_peer_requests_overlap(){
+        let mut s=Snapshot::default();
+        let endpoint="https://fixture-a.example/v1";
+        for (model,event) in [("a","queued"),("b","probe"),("c","probe")]{
+            s.line(format!("UI_CLOUD_MODEL\t{endpoint}\t{model}\t{event}\t").as_bytes(),false,false);
+        }
+        assert_eq!(s.models.values().filter(|r|r.state==ModelState::Generating).count(),2);
+        assert_eq!(s.models.values().filter(|r|r.state==ModelState::Loading).count(),1);
+        s.line(format!("UI_CLOUD_REQUEST\t{endpoint}\tb\t1000\t10\t20").as_bytes(),false,false);
+        assert_eq!(s.models.values().filter(|r|r.state==ModelState::Generating).count(),1);
+        assert!(heat_tooltip(&[],0..0,true).contains("Порожня"));
+        assert!(heat_tooltip(&[(FileDot::Failed,"Guardian".into())],0..1,false).contains("Guardian"));
+    }
+    #[test]
+    fn active_cloud_model_keeps_last_measured_rate_without_inventing_live_tokens(){
+        let mut s=Snapshot::default();
+        let key=("https://fixture-a.example/v1".to_owned(),"fixture".to_owned());
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\tprobe\t",false,false);
+        assert_eq!(s.models[&key].last_measured_rate,None);
+        s.line(b"UI_CLOUD_REQUEST\thttps://fixture-a.example/v1\tfixture\t500\t10\t20",false,false);
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\tdraft\t",false,false);
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\tprobe\t",false,false);
+        let row=&s.models[&key];assert_eq!(row.state,ModelState::Generating);
+        assert_eq!(row.last_request_rate,None);assert_eq!(row.last_measured_rate,Some(40.));
+        assert_eq!(row.generation_rate,Some(40.));
     }
     #[test]
     fn cloud_schedule_is_structured_and_private(){

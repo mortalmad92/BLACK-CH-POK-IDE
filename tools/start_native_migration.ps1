@@ -1,7 +1,7 @@
 # Windows x64 owner-operated native Rust migration bootstrap.
 # No Python, llama-server, implicit HTTP fallback, new Guardian approval or model download.
 [CmdletBinding()]
-param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[switch]$LocalOnly,[int]$PrepareForIde=0,[switch]$BuildAdapterOnly,[switch]$SelfTest,[switch]$Diagnostic,[switch]$InterfaceTrial)
+param([string]$ModelPath,[string]$RuntimeDir,[string]$RoutesPath,[string]$CurlPath,[switch]$Resume,[ValidateSet('Auto','Cuda','Cpu')][string]$Backend='Auto',[switch]$OpenIde,[switch]$LocalOnly,[int]$PrepareForIde=0,[switch]$BuildAdapterOnly,[switch]$SelfTest,[switch]$Diagnostic,[switch]$InterfaceTrial,[string]$ResumeRevision)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 Set-StrictMode -Version Latest
@@ -54,6 +54,14 @@ function Resume-NativeMarkers([string]$folder,[bool]$resume){
         }
     }
     foreach($p in $markers){Remove-Item -LiteralPath $p;Write-Host "Cleared reviewed native UI stop marker: $p"}
+}
+# New policy tooling is outside the old pinned source inventory. Permit
+# ONLY its addition, never changes/removals of any existing Python source.
+function Assert-ResumePythonChanges([string[]]$changes){
+    $allowed=@("A`ttools/blackchpok_check_agent_rules.py","A`ttools/blackchpok_test_agent_rules.py")
+    foreach($change in $changes){
+        if($change -cnotin $allowed){throw "Resume Python source identity changed: $change"}
+    }
 }
 function Default-ReviewedRoutes([string]$folder){
     $existing=Join-Path $folder 'approved-routes.tsv'
@@ -136,6 +144,13 @@ if($SelfTest){
            $env:BLACKCHPOK_MIGRATION_ROUTES -or $env:BLACKCHPOK_MIGRATION_CURL -or $env:CARGO_NET_OFFLINE -ne 'true'){throw 'Local-only isolation regression'}
     }
     if($OpenIde -or $BuildAdapterOnly -or $Diagnostic){throw 'SelfTest must run alone'}
+    Assert-ResumePythonChanges @()
+    Assert-ResumePythonChanges @("A`ttools/blackchpok_check_agent_rules.py","A`ttools/blackchpok_test_agent_rules.py")
+    foreach($change in @("M`ttools/blackchpok_check_agent_rules.py","D`tblackchpok_ide/main_window.py","A`tblackchpok_ide/new_module.py")){
+        $rejected=$false
+        try{Assert-ResumePythonChanges @($change)}catch{$rejected=$true}
+        if(!$rejected){throw 'Resume source identity regression'}
+    }
     if((Select-Backend Auto 'CUDA_DRIVER_OK version=13000 devices=1' $true) -ne 'cuda'){throw 'CUDA 13.0 regression'}
     if((Select-Backend Auto 'CUDA_DRIVER_OK version=12040 devices=1' $true) -ne 'cuda'){throw 'CUDA 12.4 regression'}
     if((Select-Backend Auto 'CUDA_DRIVER_MISSING error=126' $false) -ne 'cpu'){throw 'CPU regression'}
@@ -225,10 +240,11 @@ if($BuildAdapterOnly -and ($OpenIde -or $ModelPath -or $Resume -or $RoutesPath -
 if($PrepareForIde){
     if($OpenIde -or $Resume -or $BuildAdapterOnly -or $PrepareForIde -le 0){throw 'Invalid preparation mode'}
     $owner=Get-Process -Id $PrepareForIde -ErrorAction Stop
-    $expected=PlainFile (Join-Path $repo 'rust\native_menu\target\release\blackchpok-menu.exe')
-    if($owner.Path -ine $expected){throw 'Unexpected IDE process'}
+    $allowed=@('blackchpok.exe','blackchpok_dx12.exe','blackchpok-menu.exe')
+    $expected=Join-Path $repo ('rust\native_menu\target\release\'+[IO.Path]::GetFileName($owner.Path))
+    if(([IO.Path]::GetFileName($owner.Path) -cnotin $allowed) -or ($owner.Path -ine (PlainFile $expected))){throw 'Unexpected IDE process'}
 }
-if(!$BuildAdapterOnly -and @(Get-Process -Name 'llama-server','blackchpok-menu','blackchpok-migration' -ErrorAction SilentlyContinue|Where-Object {$_.Id -ne $PrepareForIde}).Count){throw 'Close IDE and existing model/migration processes first; no processes were killed'}
+if(!$BuildAdapterOnly -and @(Get-Process -Name 'llama-server','blackchpok','blackchpok_dx12','blackchpok-menu','blackchpok-migration' -ErrorAction SilentlyContinue|Where-Object {$_.Id -ne $PrepareForIde}).Count){throw 'Close IDE and existing model/migration processes first; no processes were killed'}
 $roots=@()
 if($env:BLACKCHPOK_HOME){$roots+=$env:BLACKCHPOK_HOME}
 $roots+=@(Join-Path $env:APPDATA 'BlackChpokIDE'),(Join-Path $repo 'userdata'),$repo
@@ -449,6 +465,19 @@ try{
     $env:BLACKCHPOK_MIGRATION_PROFILE=$profile
     $env:BLACKCHPOK_MIGRATION_REVISION=(& git -C $repo rev-parse HEAD).Trim()
     Check-NativeExit 'Pin project revision'
+    if($ResumeRevision){
+        if($Diagnostic -or $InterfaceTrial -or $ResumeRevision -cnotmatch '^[0-9a-f]{40}$'){throw 'Invalid resume revision'}
+        & git -C $repo merge-base --is-ancestor $ResumeRevision $env:BLACKCHPOK_MIGRATION_REVISION
+        Check-NativeExit 'Resume revision ancestry'
+        $changes=@(& git -C $repo diff --name-status --no-renames $ResumeRevision $env:BLACKCHPOK_MIGRATION_REVISION -- '*.py')
+        Check-NativeExit 'Resume Python source identity'
+        Assert-ResumePythonChanges $changes
+        $existing=Join-Path $profile ('native-drafts-'+$ResumeRevision)
+        if(!(Test-Path -LiteralPath $existing -PathType Container)){throw 'Resume draft namespace missing'}
+        $null=Guard-Directory $existing
+        $env:BLACKCHPOK_MIGRATION_REVISION=$ResumeRevision
+        Write-Host "RESUME_PINNED_SOURCE $ResumeRevision"
+    }
     if(!$env:BLACKCHPOK_MIGRATION_REFRESH_SECONDS){$env:BLACKCHPOK_MIGRATION_REFRESH_SECONDS='60'}
     if(!$env:BLACKCHPOK_NATIVE_GPU_LAYERS){if($backend -eq 'cuda'){$env:BLACKCHPOK_NATIVE_GPU_LAYERS='auto'}else{$env:BLACKCHPOK_NATIVE_GPU_LAYERS='0'}}
     if($backend -eq 'cuda'){$env:BLACKCHPOK_NATIVE_REQUIRE_GPU='1'}else{$env:BLACKCHPOK_NATIVE_REQUIRE_GPU='0'}

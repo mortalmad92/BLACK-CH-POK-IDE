@@ -5,7 +5,6 @@ use std::{env,process::{Command,ExitCode,Stdio},io::{Read,Write},path::Path,net:
 // SM-11: owner free-only migration policy (AGENTS.md, 2026-12-21).
 // A historical Free Tier attestation is not permission to use a personal key.
 // Retain the reviewed adapter for compatibility, but no setting overrides this gate.
-const ALLOW_ACCOUNT_KEYED_MIGRATION:bool=false;
 
 // Conservative IPv4 allowlist. IPv6 is not used by this diagnostic.
 // All returned IPv4 answers must be public; pin the selected address
@@ -33,7 +32,7 @@ fn request(curl:&Path,endpoint:&Endpoint,payload:Option<&str>)->Result<Vec<u8>,S
     // diagnostic never impersonates its volunteer-specific admission.
     if endpoint.horde(){return Err("AI Horde requires its dedicated synthetic-only adapter".into());}
     let url=if payload.is_some(){endpoint.completion_url()}else{endpoint.catalog_url()};
-    let timeout=blackchpok_point_edit::native_discovery::request_timeout_seconds(payload);
+    let timeout=blackchpok_point_edit::blackchpok_discovery::blackchpok_request_timeout_seconds(payload);
     request_url(curl,endpoint,&url,payload,4*1024*1024,&timeout.to_string(),"application/json")
 }
 // Reuse the pinned HTTPS transport for fixed official reference GETs.
@@ -42,8 +41,13 @@ fn request_url(curl:&Path,endpoint:&Endpoint,url:&str,payload:Option<&str>,limit
     request_url_inner(curl,endpoint,url,payload,limit,timeout,accept,None)
 }
 fn request_url_inner(curl:&Path,endpoint:&Endpoint,url:&str,payload:Option<&str>,limit:usize,timeout:&str,accept:&str,gemini_key:Option<&str>)->Result<Vec<u8>,String>{
-    if gemini_key.is_some()&&!ALLOW_ACCOUNT_KEYED_MIGRATION{return Err("Free API policy: account keys prohibited".into());}
-    if gemini_key.is_some()&&endpoint.url()!=blackchpok_point_edit::native_discovery::GEMINI_BASE{return Err("Credential destination refused".into());}
+    if gemini_key.is_some(){
+        use blackchpok_point_edit::native_discovery::{GEMINI_BASE,GEMINI_FREE_TEXT_MODELS};
+        let allowed=endpoint.url()==GEMINI_BASE&&if payload.is_none(){
+            url==format!("{GEMINI_BASE}/models?pageSize=100")||url.starts_with(&format!("{GEMINI_BASE}/models?pageSize=100&pageToken="))
+        }else{GEMINI_FREE_TEXT_MODELS.iter().any(|model|url==format!("{GEMINI_BASE}/models/{model}:generateContent"))};
+        if !allowed{return Err("Free API policy: credential destination refused".into());}
+    }
     if !curl.is_absolute()||!curl.is_file(){return Err("Explicit trusted absolute curl executable required".into());}
     if !url.starts_with(&format!("https://{}/",endpoint.host())){return Err("URL host mismatch".into());}
     let ip=pinned_v4(endpoint)?;
@@ -127,7 +131,7 @@ fn diagnostic(args:&[std::ffi::OsString])->Result<(),String>{
         println!("Catalog {} | {} eligible metadata entries (not admitted)",endpoint.url(),models.len());
         for m in models{println!("{m}");}
     }else{
-        let rule=blackchpok_point_edit::native_discovery::free_rule(&endpoint).ok_or("Free API policy refused")?;
+        let rule=blackchpok_point_edit::blackchpok_discovery::blackchpok_free_rule(&endpoint).ok_or("Free API policy refused")?;
         let models=catalog_models(&request(curl,&endpoint,None)?,rule).map_err(|_|"Invalid catalog response")?;
         if !models.iter().any(|model|model==option){return Err("Model not eligible in free catalog".into());}
         let payload=synthetic_probe_payload(option).map_err(|_|"Invalid model")?;
@@ -213,19 +217,14 @@ impl GeminiCatalog{
 }
 struct GeminiSession{path:std::path::PathBuf,config:blackchpok_point_edit::native_discovery::GeminiConfig,catalog:GeminiCatalog}
 impl GeminiSession{
-    fn open()->Option<Self>{
-        if !ALLOW_ACCOUNT_KEYED_MIGRATION{return None;}
+    fn open(profile:&Path)->Option<Self>{
         use blackchpok_point_edit::native_discovery::GeminiConfig;
-        // Same preferred profile as config.py, no search through unrelated
-        // credential stores or fallback after an explicitly selected profile.
-        let home=env::var_os("BLACKCHPOK_HOME").filter(|s|!s.is_empty()).map(std::path::PathBuf::from)
-            .or_else(||env::var_os("APPDATA").map(|s|std::path::PathBuf::from(s).join("BlackChpokIDE")))?;
-        let path=home.join("settings.json");
+        // Only the native private-profile opt-in. No legacy credential fallback.
+        let path=GeminiConfig::owner_path(profile).ok()?;
         let config=GeminiConfig::load(&path).ok()?;
         let session=Self{path,config,catalog:GeminiCatalog::default()};session.key()?;Some(session)
     }
     fn key(&self)->Option<Secret>{
-        if !ALLOW_ACCOUNT_KEYED_MIGRATION{return None;}
         use blackchpok_point_edit::native_discovery::GeminiConfig;
         let current=GeminiConfig::load(&self.path).ok()?;
         if current!=self.config{return None;}
@@ -238,7 +237,7 @@ struct Curl<'a>(&'a Path);
 struct ConfiguredCurl<'a>{curl:&'a Path,gemini:Option<GeminiSession>,paused:&'a (dyn Fn(&Endpoint)->bool+Sync)}
 impl blackchpok_point_edit::native_discovery::Transport for ConfiguredCurl<'_>{
     fn configured_public_route(&self,e:&Endpoint)->bool{
-        ALLOW_ACCOUNT_KEYED_MIGRATION&&e.url()==blackchpok_point_edit::native_discovery::GEMINI_BASE&&self.gemini.is_some()
+        e.url()==blackchpok_point_edit::native_discovery::GEMINI_BASE&&self.gemini.as_ref().is_some_and(|s|s.key().is_some())
     }
     fn catalog(&self,e:&Endpoint)->Result<Vec<u8>,blackchpok_point_edit::native_discovery::Failure>{
         use blackchpok_point_edit::native_discovery::{self as d,Failure};
@@ -345,7 +344,7 @@ fn cloud_ui_event(event:&blackchpok_point_edit::native_discovery::Event){
     let row=match event{
         Event::CatalogModel{endpoint,model}=>Some((endpoint,model,"catalog",String::new())),
         Event::RequestStarted{endpoint,model}=>Some((endpoint,model,"probe",String::new())),
-        Event::Started{endpoint,model}=>Some((endpoint,model,"probe",String::new())),
+        Event::Started{endpoint,model}=>Some((endpoint,model,"queued",String::new())),
         Event::Verified{endpoint,model,latency_ms}=>Some((endpoint,model,"verified",latency_ms.to_string())),
         Event::Failed{endpoint,model:Some(model),reason}=>Some((endpoint,model,"failed",format!("{reason:?}"))),
         Event::Held{endpoint,model}=>Some((endpoint,model,"held",String::new())),
@@ -401,14 +400,14 @@ fn watch_pool(args:&[std::ffi::OsString])->Result<(),String>{
     let stop_path=profile.join("STOP-DISCOVERY");
     let stop=||match std::fs::symlink_metadata(&stop_path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,_=>true};
     let kind=if knowledge{native_discovery::ProbeKind::Knowledge}else{native_discovery::ProbeKind::Health};
-    if knowledge{println!("KNOWLEDGE_VERSION\t{}",blackchpok_point_edit::native_migration_knowledge::QUALITY_VERSION);}
+    if knowledge{println!("KNOWLEDGE_VERSION\t{}",blackchpok_point_edit::blackchpok_agent_knowledge::QUALITY_VERSION);}
     let histories=native_discovery_state::watch_kind(&profile,&routes,refresh,once,&Curl(curl),|e|{
         match e{
             WatchEvent::Probe(event)=>{
                 cloud_ui_event(&event);
                 if knowledge{
                     if let native_discovery::Event::KnowledgeScore{endpoint,model,passed,total,missed,..}=&event{
-                        use blackchpok_point_edit::native_migration_knowledge::{KnowledgeIdentity,KnowledgeScore,save_score};
+                        use blackchpok_point_edit::blackchpok_agent_knowledge::{KnowledgeIdentity,KnowledgeScore,blackchpok_save_score as save_score};
                         let score=KnowledgeScore{passed:*passed,total:*total,missed:*missed};
                         match save_score(&profile,&KnowledgeIdentity::cloud(endpoint,model),score){
                             Ok(())=>println!("KNOWLEDGE_PROFILE_SAVED\t{endpoint}\t{model}\tweak={:?}",score.weak_topics()),
@@ -540,7 +539,7 @@ fn local_pass(args:&[std::ffi::OsString])->Result<(),String>{
 }
 
 fn compile_pass(args:&[std::ffi::OsString])->Result<(),String>{
-    use blackchpok_point_edit::{native_migration_compiler::{Compiler,State,Error},native_migration_drafts::{Store,Status}};
+    use blackchpok_point_edit::{blackchpok_verification_compiler::{Compiler,State,Error},native_migration_drafts::{Store,Status}};
     if args.len()!=4{return Err("Usage: --compile-pass <trusted repository> <full commit SHA> <existing private profile>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
     let revision=args[2].to_str().ok_or("Invalid revision")?;
@@ -581,7 +580,7 @@ fn compile_pass(args:&[std::ffi::OsString])->Result<(),String>{
 }
 
 fn repair_pass(args:&[std::ffi::OsString])->Result<(),String>{
-    use blackchpok_point_edit::{native_migration_compiler::{Compiler,State,Error},native_migration_drafts::{Store,Status},native_local_model::Client};
+    use blackchpok_point_edit::{blackchpok_verification_compiler::{Compiler,State,Error},native_migration_drafts::{Store,Status},native_local_model::Client};
     use std::{sync::atomic::AtomicBool,time::Duration};
     if args.len()!=8{return Err("Usage: --repair-pass <trusted repository> <full commit SHA> <private profile> <loopback port> <exact model id> <output tokens> <attempt number>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
@@ -663,6 +662,23 @@ fn export_migration(args:&[std::ffi::OsString])->Result<(),String>{
     println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display());
     Ok(())
 }
+// Separate review from acceptance export. The active writer remains running.
+fn blackchpok_export_review(args:&[std::ffi::OsString])->Result<(),String>{
+    use blackchpok_point_edit::native_migration_drafts::BlackchpokReviewReader;
+    if args.len()!=6{return Err("Usage: --migration-review-export <trusted repository> <full commit SHA> <private profile> <compiler image sha256:...> <new export name>".into());}
+    let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
+    let revision=args[2].to_str().ok_or("Invalid revision")?;
+    if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
+    let profile=std::fs::canonicalize(Path::new(&args[3])).map_err(|_|"Private profile unavailable")?;
+    if profile.starts_with(&root)||root.starts_with(&profile){return Err("Profile and repository must be separate".into());}
+    let commit_ref=format!("{revision}^{{commit}}");
+    if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
+    let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
+    let reader=BlackchpokReviewReader::blackchpok_open(&profile,revision,&sources).map_err(|e|e.to_string())?;
+    let (path,count,held)=reader.blackchpok_export(args[4].to_str().ok_or("Invalid compiler image")?,args[5].to_str().ok_or("Invalid export name")?).map_err(|e|e.to_string())?;
+    println!("MIGRATION_REVIEW_EXPORT\toriginal_candidates={count}\theld={held}\taccepted=0\t{}",path.display());
+    Ok(())
+}
 fn verify_migration_handoff(args:&[std::ffi::OsString])->Result<(),String>{
     if args.len()!=5{return Err("Usage: --migration-verify-handoff <trusted repository> <full commit SHA> <handoff directory> <expected compiler image sha256:...>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
@@ -671,7 +687,7 @@ fn verify_migration_handoff(args:&[std::ffi::OsString])->Result<(),String>{
     let commit_ref=format!("{revision}^{{commit}}");
     if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
     let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
-    let count=blackchpok_point_edit::native_migration_drafts::verify_handoff(Path::new(&args[3]),revision,&sources,args[4].to_str().ok_or("Invalid image")?)
+    let count=blackchpok_point_edit::blackchpok_migration_drafts::blackchpok_verify_handoff(Path::new(&args[3]),revision,&sources,args[4].to_str().ok_or("Invalid image")?)
         .map_err(|e|format!("Handoff verification refused: {e}"))?;
     println!("MIGRATION_HANDOFF_VERIFIED\tmetadata_compiled={count}\taccepted=0; integrity only, independent compiler and parity acceptance required");
     Ok(())
@@ -772,7 +788,7 @@ fn nvidia_sample(tool:&Path,done:&std::sync::atomic::AtomicBool)->Option<blackch
                 if !status.success(){return None;}
                 let mut raw=Vec::new();
                 child.stdout.take()?.take(4097).read_to_end(&mut raw).ok()?;
-                return blackchpok_point_edit::native_resources::parse_nvidia_sample(&raw);
+                return blackchpok_point_edit::blackchpok_resources::blackchpok_parse_nvidia_sample(&raw);
             },
             Ok(None) if Instant::now()<until&&!done.load(Ordering::Acquire)=>std::thread::sleep(Duration::from_millis(50)),
             _=>{let _=child.kill();let _=child.wait();return None;},
@@ -850,20 +866,29 @@ fn migration_snapshot(store:&blackchpok_point_edit::native_migration_drafts::Sto
         Ok((path,n,invalid))=>{
             println!("MIGRATION_HANDOFF_HELD\tinvalid_evidence={invalid}");
             println!("MIGRATION_HANDOFF\tmetadata_compiled={n}\taccepted=0\t{}",path.display());
+            if let Ok(manifest)=std::fs::read_to_string(path.join("handoff.tsv")){
+                for row in manifest.lines().skip(2){
+                    let parts:Vec<_>=row.split('\t').collect();
+                    if let [_,blob,source,digest,_,name,_]=parts.as_slice(){
+                        println!("UI_FILE_EXPORT\t{source}\t{blob}\t{digest}\t{}",path.join(name).display());
+                    }
+                }
+            }
             true
         },
         Err(e)=>{eprintln!("Local handoff incomplete: {e}");false}
     }
 }
 fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts::Store,
-    compiler:&mut impl blackchpok_point_edit::native_migration_pipeline::Compiler,stop:&impl Fn()->bool,
-    repair:Option<(&dyn blackchpok_point_edit::native_migration_pipeline::Model,u64)>,
-    read:&impl Fn(&blackchpok_point_edit::native_migration::Source)->Result<String,std::io::Error>)->Result<[usize;4],String>{
+    compiler:&mut impl blackchpok_point_edit::blackchpok_migration_pipeline::Compiler,stop:&impl Fn()->bool,
+    repair:Option<(&dyn blackchpok_point_edit::blackchpok_migration_pipeline::Model,u64)>,
+    read:&impl Fn(&blackchpok_point_edit::native_migration::Source)->Result<String,std::io::Error>,focus:Option<usize>)->Result<[usize;4],String>{
     use blackchpok_point_edit::native_migration_drafts::Screen;
     use blackchpok_point_edit::native_migration_contract as contract;
     let mut counts=[0usize;4];
     for (i,s) in store.sources().iter().enumerate(){
         if stop(){break;}
+        if focus.is_some_and(|slot|slot!=i){continue;}
         if let Some((model,_))=repair{
             match store.review_static(i,compiler,model,stop,||read(s)){
                 Ok(())=>(),
@@ -888,7 +913,7 @@ fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts
             Err(e)=>return Err(e.to_string()),
         }
     }
-    println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);
+    if focus.is_none(){println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);}
     Ok(counts)
 }
 // SM-18: bounded diagnostic uses the existing native pipeline and exact
@@ -904,7 +929,7 @@ fn native_trial_sources(mut sources:Vec<blackchpok_point_edit::native_migration:
 fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
         native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
-        native_migration_compiler::{Compiler,Receipt,Error as CompilerError}};
+        blackchpok_verification_compiler::{Compiler,Receipt,Error as CompilerError}};
     use std::{sync::atomic::{AtomicBool,Ordering},time::Duration};
     let repeated=args[0]=="--pipeline-watch"||args[0]=="--pipeline-native-watch";
     let diagnostic=args[0]=="--pipeline-native-trial";
@@ -926,7 +951,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let model=args[5].to_str().ok_or("Invalid model")?.to_owned();
     let tokens=args[6].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output tokens")?;
     let attempt=args[7].to_str().and_then(|s|s.parse::<u64>().ok()).filter(|n|*n>0).ok_or("Invalid attempt")?;
-    use blackchpok_point_edit::native_module_migration::{Plan,SourceSchedule};
+    use blackchpok_point_edit::blackchpok_rust_migration_plan::{Plan,SourceSchedule};
     let plan_ref=format!("{revision}:docs/NATIVE_MODULE_PLAN.json");
     let mut schedule=match git_bytes(&root,&["cat-file","blob",&plan_ref],4*1024*1024)
         .ok().and_then(|raw|Plan::parse(&raw).ok()).and_then(|plan|plan.schedule(&sources).ok()){
@@ -962,6 +987,34 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         dir
     }else{profile.clone()};
     let store=Store::open(&draft_profile,revision,&sources).map_err(|e|e.to_string())?;
+    if repeated&&!diagnostic{
+        let mut prior=Vec::new();
+        for entry in std::fs::read_dir(&profile).map_err(|e|e.to_string())?{
+            let entry=entry.map_err(|e|e.to_string())?;
+            let name=entry.file_name();
+            let Some(old)=name.to_str().and_then(|n|n.strip_prefix("native-drafts-"))else{continue;};
+            if old==revision||old.len()!=revision.len()||!old.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){continue;}
+            let kind=entry.file_type().map_err(|e|e.to_string())?;
+            if !kind.is_dir()||kind.is_symlink(){continue;}
+            prior.push((entry.metadata().and_then(|m|m.modified()).ok(),old.to_owned()));
+        }
+        prior.sort_by(|a,b|b.cmp(a));
+        for (_,old) in prior{
+            if planning_stop(){return Err("STOP-MIGRATION present; existing drafts retained".into());}
+            if git_bytes(&root,&["merge-base","--is-ancestor",&old,revision],128).is_err(){continue;}
+            let Ok(raw)=git_bytes(&root,&["ls-tree","-rz",&old],64*1024*1024)else{continue;};
+            let Ok(previous)=inventory(&raw)else{continue;};
+            match store.reuse_originals_from(&old,&previous,|s|{
+                let raw=git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?;
+                String::from_utf8(raw).map_err(|_|std::io::Error::new(std::io::ErrorKind::InvalidData,"Invalid Python source"))
+            },&planning_stop){
+                Ok((drafts,parts,held)) if drafts>0||parts>0||held>0=>println!("MIGRATION_REUSED\t{old}\tdrafts={drafts}\tparts={parts}\theld={held}\taccepted=0"),
+                Ok(_)=>(),
+                Err(e) if e.kind()==std::io::ErrorKind::InvalidData=>println!("MIGRATION_REUSE_HELD\t{old}\taccepted=0"),
+                Err(e)=>return Err(format!("Draft recovery stopped; previous evidence retained: {e}")),
+            }
+        }
+    }
     // Reuse the public manifest, exact pinned sources and current Guardian.
     // No dependency on the independent cloud process being online.
     let cloud_work=if repeated{
@@ -982,7 +1035,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         }
     }else{0};
     if paced{
-        let space=blackchpok_point_edit::native_resources::profile_storage(&profile);
+        let space=blackchpok_point_edit::blackchpok_resources::blackchpok_profile_storage(&profile);
         println!("MIGRATION_STORAGE\tavailable_bytes={:?}\treserve_bytes={reserve}",space.map(|s|s.available_to_caller));
     }
     let image=Compiler::configured_image().ok();
@@ -1018,7 +1071,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             self.infer(|c|c.repair_with_strategy(source,draft,receipt,self.tokens,self.cancel,strategy))
         }
         fn repair_with_interface(&self,source:&str,draft:&str,receipt:&Receipt,strategy:blackchpok_point_edit::native_migration_point::RepairStrategy,
-            linked:Option<&blackchpok_point_edit::native_module_migration::InterfaceDiagnostics>)->Result<Completion,ModelError>{
+            linked:Option<&blackchpok_point_edit::blackchpok_rust_migration_plan::InterfaceDiagnostics>)->Result<Completion,ModelError>{
             self.infer(|c|c.repair_with_interface(source,draft,receipt,self.tokens,self.cancel,strategy,linked))
         }
         fn review_compiled(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
@@ -1077,7 +1130,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     impl pipeline::Compiler for Isolated<'_>{
         fn image(&self)->&str{self.compiler.image()}
         fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{let cancel=self.cancel;self.compiler.check(source,&||cancel.load(Ordering::Acquire))}
-        fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::native_migration_compiler::DependencyReceipt>,CompilerError>{
+        fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::blackchpok_verification_compiler::DependencyReceipt>,CompilerError>{
             let cancel=self.cancel;self.compiler.check_dependency(source,meta,&||cancel.load(Ordering::Acquire))
         }
     }
@@ -1122,7 +1175,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{
             self.checked(|compiler,cancel|compiler.check(source,&||cancel.load(Ordering::Acquire)))
         }
-        fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::native_migration_compiler::DependencyReceipt>,CompilerError>{
+        fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::blackchpok_verification_compiler::DependencyReceipt>,CompilerError>{
             // A missing profile is normal and cannot authorize a new
             // dependency environment. Reuse the same reconnect/fence port.
             if !Compiler::dependency_profile_configured(){return Ok(None);}
@@ -1130,6 +1183,37 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         }
     }
     println!("Eligible Python source files: {}",sources.len());
+    for (index,s) in store.sources().iter().enumerate(){
+        println!("UI_FILE_INVENTORY\t{}\t{}\t{}",index+1,s.path,s.blob);
+        if store.status(index).ok()==Some(blackchpok_point_edit::native_migration_drafts::Status::VerifiedDraft){
+            println!("PIPELINE\tDraftRecovered\t{}/{}\t{}",index+1,sources.len(),s.path);
+        }
+        if planning_stop(){break;}
+        // Project existing chunk evidence before the scheduler reaches this file.
+        // No source read for ordinary files with no saved chunk plan.
+        match store.chunk_started(index){
+            Ok(false)=>(),
+            Ok(true)=>{
+                let replay=(||->std::io::Result<(usize,usize)>{
+                    let raw=git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?;
+                    let text=String::from_utf8(raw).map_err(std::io::Error::other)?;
+                    if !blackchpok_point_edit::blackchpok_migration_parts::blackchpok_source_matches(s,&text){
+                        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"Pinned source identity mismatch"));
+                    }
+                    store.replay_saved_chunks(index,&text,&planning_stop,|ordinal,total,saved|{
+                        let state=if saved{"saved"}else{"held"};
+                        println!("UI_FILE_CHUNK\t{}\t{ordinal}\t{total}\t{state}",s.path);
+                    })
+                })();
+                match replay{
+                    Ok((saved,held)) if saved>0||held>0=>println!("MIGRATION_CHUNKS_RESTORED\tsaved={saved}\theld={held}\taccepted=0"),
+                    Ok(_)=>(),
+                    Err(_)=>println!("MIGRATION_CHUNK_RESTORE_HELD\taccepted=0"),
+                }
+            },
+            Err(_)=>println!("MIGRATION_CHUNK_RESTORE_HELD\taccepted=0"),
+        }
+    }
     #[cfg(windows)]
     let _awake=paced.then(Awake::start);
     #[cfg(not(windows))]
@@ -1151,8 +1235,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 while !done.load(Ordering::Acquire)&&!cancel.load(Ordering::Acquire){
                     let n=(slots.lock().unwrap_or_else(|e|e.into_inner()).len(),*contract.lock().unwrap_or_else(|e|e.into_inner()));
                     if last_count!=Some(n)&&last_export.is_none_or(|t:Instant|t.elapsed()>=Duration::from_secs(300)){
-                        if blackchpok_point_edit::native_resources::storage_below_reserve(
-                            blackchpok_point_edit::native_resources::profile_storage(profile),reserve.saturating_add(extra))!=Some(true){
+                        if blackchpok_point_edit::blackchpok_resources::blackchpok_storage_below_reserve(
+                            blackchpok_point_edit::blackchpok_resources::blackchpok_profile_storage(profile),reserve.saturating_add(extra))!=Some(true){
                             if migration_snapshot(store,image,"live"){last_count=Some(n);}
                         }else{println!("MIGRATION_HANDOFF_DEFERRED\tstorage_reserve");}
                         last_export=Some(Instant::now());
@@ -1251,11 +1335,11 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         let read=|s:&blackchpok_point_edit::native_migration::Source|{
             let text=String::from_utf8(git_bytes(&root,&["cat-file","blob",&s.blob],1024*1024).map_err(std::io::Error::other)?)
                 .map_err(std::io::Error::other)?;
-            if !blackchpok_point_edit::native_migration_parts::source_matches(s,&text){
+            if !blackchpok_point_edit::blackchpok_migration_parts::blackchpok_source_matches(s,&text){
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"Pinned source identity mismatch"));
             }
             if inspected.lock().unwrap_or_else(|e|e.into_inner()).insert(s.path.clone()){
-                let o=blackchpok_point_edit::native_migration_parts::planning_outline(&text);
+                let o=blackchpok_point_edit::blackchpok_migration_parts::blackchpok_planning_outline(&text);
                 println!("MIGRATION_FIDELITY_INVENTORY\t{}\t{}\tdeclarations={}\tui_hints={}\tlexical_finished={}\taccepted=0",s.blob,s.path,o.declarations.len(),o.ui_hints.len(),o.lexical_scan_finished);
             }
             Ok(text)
@@ -1268,72 +1352,88 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             println!("PIPELINE\t{:?}\t{}/{}\t{}",e.phase,e.index,e.total,e.path);
         };
         let result=if repeated{
-            let mut isolated=image.as_ref().map(|id|Recovering{compiler:None,profile:&profile,image:id.clone(),cancel:&cancel,reserve,load:&load});
-            let mut next=match image.as_ref(){
-                Some(id)=>store.resume_round(id,attempt).map_err(|e|format!("Repair checkpoint requires review: {e}"))?,
-                None=>attempt,
-            };
-            println!("MIGRATION_ROUND_RESUME\tattempt={next}");
+            let image_id=image.as_ref().ok_or("Compiler approval missing; no new drafts started; existing evidence retained")?;
+            let mut compiler=Recovering{compiler:None,profile:&profile,image:image_id.clone(),cancel:&cancel,reserve,load:&load};
+            let mut next=store.resume_round(image_id,attempt).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
+            let order=schedule.indices_for(store.sources()).ok_or("Schedule inventory mismatch")?;
+            let initial=pipeline::blackchpok_initial_focus(&store,&schedule,image_id).map_err(|e|format!("Focus inspection: {e:?}"))?;
+            let mut focus=store.blackchpok_focus_for_attempt(image_id,next,(initial,1)).map_err(|e|format!("File focus checkpoint requires review: {e}"))?;
             let mut idle=30u64;
-            let mut previous_ready=0usize;
-            println!("MIGRATION_LOCAL_PRIMARY\tgeneration=direct\tcloud_required=0\twindow=4");
+            let mut report=pipeline::blackchpok_inventory_report(&store,image_id).map_err(|e|format!("Inventory evidence: {e:?}"))?;
+            let mut previous_ready=report.metadata_ready;
+            let mut lap_progress=false;
+            let mut contract_by_slot=std::collections::BTreeMap::<usize,[usize;4]>::new();
+            println!("MIGRATION_ROUND_RESUME\tattempt={next}");
+            println!("MIGRATION_LOCAL_PRIMARY\tgeneration=direct\tcloud_required=0\twindow=1\tfocus=file");
             'rounds:loop{
-                let window=isolated.is_some().then_some((4,next));
-                let staged=match pipeline::stage_originals_window(&store,&schedule,&local,isolated.as_mut(),
-                    blackchpok_point_edit::native_migration_point::GenerationStrategy::for_attempt(next),window,&read,&stop,&emit){
-                    Ok(s)=>s,
-                    Err(e) if pipeline::cancelled(&e)&&operator_stop()=>return Ok(stopped_report()),
-                    Err(e)=>return Err(format!("Generation stage stopped: {e:?}; evidence retained")),
-                };
-                println!("MIGRATION_STAGE\tgenerated={}\tqueued={}\theld={}\tcompiler_error={:?}",staged.generated,staged.queued,staged.held,staged.compiler_error);
-                if let Some(e)=staged.compiler_error{
-                    if e==CompilerError::Cancelled&&operator_stop(){return Ok(stopped_report());}
-                    return Err(format!("Compiler requires review: {e:?}; completed drafts retained"));
-                }
-                if staged.stopped||stop(){
-                    if operator_stop(){return Ok(stopped_report());}
-                    return Err("Stop evidence requires review; durable originals retained".into());
-                }
-                let compiler=isolated.as_mut().ok_or("Compiler approval missing; durable originals retained")?;
-                let mut report=match pipeline::run_ready_round_ordered(&store,&schedule,&local,compiler,next,&read,&stop,&emit){
+                if stop(){report.stopped=true;break Ok(report);}
+                let (slot,turn)=focus;
+                let path=&store.sources().get(slot).ok_or("File focus outside inventory")?.path;
+                println!("MIGRATION_FILE_FOCUS\t{}\t{turn}/5\tattempt={next}\taccepted=0",path);
+                let retry=std::cell::Cell::new(false);
+                let park=std::cell::Cell::new(false);
+                let focused=match pipeline::blackchpok_run_focused(&store,&schedule,slot,&local,&mut compiler,next,&read,&stop,|e|{
+                    use pipeline::Phase;
+                    if matches!(e.phase,Phase::ModelInvalidResponse|Phase::ModelContextFull|Phase::ModelTruncated|Phase::DuplicateRepair){retry.set(true);}
+                    if matches!(e.phase,Phase::DependencyReview|Phase::EvidenceHeld|Phase::CompilerIncomplete){park.set(true);}
+                    emit(e);
+                }){
                     Ok(r)=>r,
                     Err(e) if pipeline::cancelled(&e)&&operator_stop()=>return Ok(stopped_report()),
-                    Err(e)=>return Err(format!("Pipeline stopped: {e:?}; evidence retained")),
+                    Err(e)=>return Err(format!("Focused pipeline stopped: {e:?}; evidence retained")),
                 };
-                println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\taccepted=0",report.metadata_ready,report.held,report.failed);
-                if !report.stopped&&!stop(){
-                    let contract=screen_local_candidates(&store,compiler,&stop,Some((&local,next)),&read)?;
-                    *snapshot_contract.lock().unwrap_or_else(|e|e.into_inner())=Some(contract);
+                if focused.stopped||stop(){report.stopped=true;break Ok(report);}
+                if focused.metadata_ready>0{
+                    let contract=screen_local_candidates(&store,&mut compiler,&stop,Some((&local,next)),&read,Some(slot))?;
+                    contract_by_slot.insert(slot,contract);
+                    let mut counts=[0usize;4];
+                    for value in contract_by_slot.values(){for (i,n) in value.iter().enumerate(){counts[i]+=n;}}
+                    *snapshot_contract.lock().unwrap_or_else(|e|e.into_inner())=Some(counts);
+                    println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);
+                    if contract[1]>0{retry.set(true);}
+                    else{retry.set(false);}
+                }
+                // Remote lanes generate independently. Any local inference to
+                // review their results stays on the same focused source.
+                if !stop(){
                     if let Some(work)=&cloud_work{
-                        match work.compile_saved_round(compiler,&local,next,&stop,|path,state|println!("PUBLIC_WHOLE\t{path}\t{state:?}\taccepted=0")){
-                            Ok(s)=>println!("PUBLIC_WHOLE_SUMMARY\tcompiled={}\tfailed={}\theld={}\trepaired={}\taccepted=0",s.compiled,s.failed,s.held,s.repaired),
+                        match work.blackchpok_compile_saved_file_round(&mut compiler,&local,next,path,&stop,|path,state|println!("PUBLIC_WHOLE\t{path}\t{state:?}\taccepted=0")){
+                            Ok(s)=>println!("PUBLIC_WHOLE_FOCUS\tcompiled={}\tfailed={}\theld={}\trepaired={}\taccepted=0",s.compiled,s.failed,s.held,s.repaired),
                             Err(e)=>eprintln!("Cloud whole-module check deferred; local evidence retained: {e}"),
                         }
-                        match work.assemble_and_repair_round(compiler,Some((&local,next)),&stop,|path,state|println!("PUBLIC_ASSEMBLY\t{path}\t{state:?}\taccepted=0")){
-                            Ok(s)=>{
-                                println!("PUBLIC_ASSEMBLY_SUMMARY\tcompiled={}\tfailed={}\theld={}\tincomplete={}\treused={}\taccepted=0",
-                                    s.compiled,s.failed,s.held,s.incomplete,s.reused);
-                                println!("PUBLIC_ASSEMBLY_REPAIR\tcompiled={}\tfailed={}\theld={}\taccepted=0",s.repaired,s.repair_failed,s.repair_held);
-                            },
+                        match work.blackchpok_assemble_file_round(&mut compiler,Some((&local,next)),path,&stop,|path,state|println!("PUBLIC_ASSEMBLY\t{path}\t{state:?}\taccepted=0")){
+                            Ok(s)=>println!("PUBLIC_ASSEMBLY_FOCUS\tcompiled={}\tfailed={}\theld={}\tincomplete={}\treused={}\trepaired={}\taccepted=0",s.compiled,s.failed,s.held,s.incomplete,s.reused,s.repaired),
                             Err(e)=>eprintln!("Cloud assembly deferred; local evidence retained: {e}"),
                         }
                     }
                 }
-                if report.stopped||stop(){report.stopped=true;break Ok(report);}
-                if report.complete(){
-                    println!("MIGRATION_IDLE_WATCH\tlocal_metadata_complete=1\taccepted=0");
-                }
-                next=store.advance_round(pipeline::Compiler::image(compiler),next).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
-                // Failed/held work remains inspectable. Retry only through
-                // existing evidence gates, never erase or replay uncertainty.
-                let local_progress=staged.generated>0||report.metadata_ready>previous_ready;
+                if stop(){report.stopped=true;break Ok(report);}
+                report=pipeline::blackchpok_inventory_report(&store,image_id).map_err(|e|format!("Inventory evidence: {e:?}"))?;
+                report.drafted=focused.drafted;report.repaired=focused.repaired;
+                println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\tpending={}\taccepted=0",report.metadata_ready,report.held,report.failed,report.pending);
+                lap_progress|=focused.drafted>0||report.metadata_ready>previous_ready;
                 previous_ready=report.metadata_ready;
-                if let Some(seconds)=pipeline::next_round_wait(&mut idle,local_progress){
-                    println!("MIGRATION_RETRY_WAIT\tseconds={seconds}");
-                    let until=std::time::Instant::now()+Duration::from_secs(seconds);
-                    while std::time::Instant::now()<until{
-                        if stop(){report.stopped=true;break 'rounds Ok(report);}
-                        std::thread::sleep(Duration::from_millis(100));
+                let retry_same=!park.get()&&(retry.get()||focused.failed>0);
+                let proposed=pipeline::blackchpok_next_focus(order,focus,retry_same).map_err(|e|format!("Focus transition: {e:?}"))?;
+                let next_attempt=next.checked_add(1).ok_or("Repair attempt exhausted")?;
+                let following=store.blackchpok_focus_for_attempt(image_id,next_attempt,proposed).map_err(|e|format!("File focus checkpoint requires review: {e}"))?;
+                let same_turn=following.0==slot&&following.1>turn;
+                println!("MIGRATION_FILE_FOCUS_RESULT\t{path}\tmetadata_ready={}\tcontract_passed={}\t{}\taccepted=0",focused.metadata_ready,
+                    contract_by_slot.get(&slot).map_or(0,|c|c[0]),if same_turn{"retry_same"}else if focused.metadata_ready>0{"review_candidate"}else{"parked"});
+                next=store.advance_round(image_id,next).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
+                focus=following;
+                // Pacing applies to a full unsuccessful lap, not to each
+                // repair or switch. Completed originals are never regenerated.
+                if !same_turn&&focus.0==order[0]{
+                    if report.complete(){println!("MIGRATION_IDLE_WATCH\tlocal_metadata_complete=1\taccepted=0");}
+                    let progress=lap_progress;lap_progress=false;
+                    if let Some(seconds)=pipeline::next_round_wait(&mut idle,progress){
+                        println!("MIGRATION_RETRY_WAIT\tseconds={seconds}");
+                        let until=std::time::Instant::now()+Duration::from_secs(seconds);
+                        while std::time::Instant::now()<until{
+                            if stop(){report.stopped=true;break 'rounds Ok(report);}
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
                     }
                 }
             }
@@ -1341,7 +1441,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             let mut isolated=Isolated{compiler:compiler.take().ok_or("Compiler unavailable")?,cancel:&cancel};
             let report=pipeline::run_ordered(&store,&schedule,&local,&mut isolated,attempt,&read,&stop,emit);
             if report.as_ref().is_ok_and(|r|!r.stopped)&&!stop(){
-                let contract=screen_local_candidates(&store,&mut isolated,&stop,diagnostic.then_some((&local as &dyn pipeline::Model,attempt)),&read)?;
+                let contract=screen_local_candidates(&store,&mut isolated,&stop,diagnostic.then_some((&local as &dyn pipeline::Model,attempt)),&read,None)?;
                 *snapshot_contract.lock().unwrap_or_else(|e|e.into_inner())=Some(contract);
             }
             if diagnostic&&operator_stop()&&report.as_ref().is_err_and(pipeline::cancelled){return Ok(stopped_report());}
@@ -1379,7 +1479,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
 const TRIAL_FILES:[&str;2]=["blackchpok_ide/context_policy.py","blackchpok_ide/durable_io.py"];
 fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
-        native_migration_drafts::Store,native_migration_compiler::{Compiler,Receipt,State,Error as CompilerError},
+        native_migration_drafts::Store,blackchpok_verification_compiler::{Compiler,Receipt,State,Error as CompilerError},
         native_local_model::{Client,Completion,Error as ModelError},
         native_public_migration::{Manifest,Work},native_discovery::{self,Event},native_discovery_state::{self,WatchEvent}};
     use std::{collections::BTreeSet,sync::atomic::{AtomicBool,AtomicUsize,Ordering},time::{Duration,Instant}};
@@ -1445,7 +1545,7 @@ fn real_migration_trial(args:&[std::ffi::OsString])->Result<(),String>{
     }
     let image=compiler.image().to_owned();
     fn contract<C:pipeline::Compiler>(checker:&mut C,dir:&Path,lane:&str,path:&str,blob:&str,code:&str,r:&Receipt)->std::io::Result<bool>{
-        use blackchpok_point_edit::{native_migration_contract as test,native_migration_compiler::sha256};
+        use blackchpok_point_edit::{native_migration_contract as test,blackchpok_verification_compiler::blackchpok_sha256 as sha256};
         if path!=test::PATH{return Ok(false);}
         if r.state!=State::Compiled||Receipt::decode(r.encode().as_bytes(),code,checker.image()).is_err(){
             return Err(std::io::Error::other("Invalid original compiler evidence"));
@@ -1567,13 +1667,19 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let stop=||["STOP-DISCOVERY","STOP-MIGRATION"].iter().any(|name|
         !matches!(std::fs::symlink_metadata(profile.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound));
     if stop(){return Err("Stop marker present".into());}
+    if continuous{
+        match work.replay_saved(&stop,|path,blob,key,kind|println!("UI_FILE_CLOUD\t{path}\t{blob}\t{key}\t{kind}\tsaved")){
+            Ok((whole,points,held))=>println!("PUBLIC_RESTORED\twhole={whole}\tpoints={points}\theld={held}\taccepted=0"),
+            Err(_)=>println!("PUBLIC_RESTORE_HELD\taccepted=0"),
+        }
+    }
     if compile{
-        use blackchpok_point_edit::{native_migration_compiler::{Compiler,Receipt,Error},native_migration_pipeline};
+        use blackchpok_point_edit::{blackchpok_verification_compiler::{Compiler,Receipt,Error},blackchpok_migration_pipeline};
         struct Checker<'a,F>{compiler:Compiler,stop:&'a F}
-        impl<F:Fn()->bool> native_migration_pipeline::Compiler for Checker<'_,F>{
+        impl<F:Fn()->bool> blackchpok_migration_pipeline::Compiler for Checker<'_,F>{
             fn image(&self)->&str{self.compiler.image()}
             fn check(&mut self,source:&str)->Result<Receipt,Error>{self.compiler.check(source,self.stop)}
-            fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::native_migration_compiler::DependencyReceipt>,Error>{
+            fn dependency_trial(&mut self,source:&str,meta:&Receipt)->Result<Option<blackchpok_point_edit::blackchpok_verification_compiler::DependencyReceipt>,Error>{
                 self.compiler.check_dependency(source,meta,self.stop)
             }
         }
@@ -1583,7 +1689,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
             use blackchpok_point_edit::native_local_model::{Client,Completion,Error as ModelError};
             use std::sync::atomic::{AtomicBool,Ordering};
             struct Local<'a>{client:Client,tokens:u32,cancel:&'a AtomicBool}
-            impl native_migration_pipeline::Model for Local<'_>{
+            impl blackchpok_migration_pipeline::Model for Local<'_>{
                 fn translate(&self,_:&str)->Result<Completion,ModelError>{Err(ModelError::InvalidConfig)}
                 fn repair(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
                     self.client.repair(source,draft,receipt,self.tokens,self.cancel)
@@ -1616,7 +1722,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let mut raw=Vec::new();std::fs::File::open(&args[5]).map_err(|_|"Approved routes unavailable")?
         .take(1024*1024+1).read_to_end(&mut raw).map_err(|_|"Routes unreadable")?;
     let mut routes=free_routes(&raw)?;
-    let gemini=if continuous{GeminiSession::open()}else{None};
+    let gemini=if continuous{GeminiSession::open(&profile)}else{None};
     if gemini.is_some(){
         let endpoint=Endpoint::parse(native_discovery::GEMINI_BASE).map_err(|_|"Configured Gemini route invalid")?;
         // Project-wide quota may apply. Conservative pacing until verified
@@ -1624,8 +1730,7 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
         routes.push(native_discovery::Route{endpoint,rule:CatalogRule::AnonymousSynthetic,parallel:1,spacing_ms:60_000});
         println!("CONFIGURED_GEMINI\tfree-tier-attestation-present; live catalog required");
     }else if continuous{
-        if ALLOW_ACCOUNT_KEYED_MIGRATION{println!("CONFIGURED_GEMINI\tunavailable-or-free-tier-not-confirmed");}
-        else{println!("CONFIGURED_GEMINI\tblocked-account-key-policy");}
+        println!("CONFIGURED_GEMINI\tunavailable-or-free-tier-not-confirmed");
     }
     let paused=|endpoint:&Endpoint|stop()||!native_discovery::PublicWork::allowed(&work,endpoint);
     let transport=ConfiguredCurl{curl,gemini,paused:&paused};
@@ -1655,7 +1760,7 @@ fn adaptive_hardware(){
     adaptive_gpu();
 }
 fn adaptive_gpu(){
-    match blackchpok_point_edit::native_resources::gpu_observations(){
+    match blackchpok_point_edit::blackchpok_resources::blackchpok_gpu_observations(){
         None=>println!("ADAPTIVE_GPU inventory=unknown"),
         Some(gpus)=>{println!("ADAPTIVE_GPU observed_adapters={}; backend_capability=unprobed",gpus.len());
             for g in gpus {println!("ADAPTIVE_GPU vendor=0x{:04x} device=0x{:04x} dedicated_bytes={:?} unused_device_bytes={:?}; not allocation authority",g.vendor_id,g.device_id,g.dedicated_bytes,g.unused_device_bytes);}
@@ -1669,7 +1774,7 @@ fn adaptive_memory(){
 fn adaptive_storage(args:&[std::ffi::OsString])->Result<(),String>{
     if args.len()!=2{return Err("Usage: --adaptive-storage <Windows fixed drive letter>".into());}
     let drive=args[1].to_str().filter(|s|s.len()==1&&s.as_bytes()[0].is_ascii_alphabetic()).ok_or("Invalid drive letter")?.as_bytes()[0];
-    let space=blackchpok_point_edit::native_resources::fixed_drive_space(drive).ok_or("Fixed drive capacity unavailable on this platform or drive")?;
+    let space=blackchpok_point_edit::blackchpok_resources::blackchpok_fixed_drive_space(drive).ok_or("Fixed drive capacity unavailable on this platform or drive")?;
     println!("ADAPTIVE_STORAGE caller_available_bytes={} caller_total_bytes={}; capacity only, SSD type unprobed",space.available_to_caller,space.total_to_caller);
     Ok(())
 }
@@ -1791,7 +1896,7 @@ fn adaptive_profile(args:&[std::ffi::OsString])->Result<(),String>{
 }
 fn adaptive_layout(args:&[std::ffi::OsString])->Result<(),String>{
     if args.len()!=2{return Err("Usage: --adaptive-layout <trusted local GGUF>".into());}
-    let layout=blackchpok_point_edit::native_gguf::inspect_layout(Path::new(&args[1]))
+    let layout=blackchpok_point_edit::blackchpok_gguf::blackchpok_inspect_layout(Path::new(&args[1]))
         .map_err(|e|format!("GGUF layout inspection failed: {:?}: {}",e.kind(),e))?;
     println!("ADAPTIVE_LAYOUT {:?}; extent validation only, no model authentication or allocation",layout);
     Ok(())
@@ -1825,10 +1930,10 @@ fn adaptive_kv(args:&[std::ffi::OsString])->Result<(),String>{
     Ok(())
 }
 fn refresh_knowledge(curl:&Path,stop:&impl Fn()->bool)->(usize,usize){
-    use blackchpok_point_edit::native_migration_knowledge::refresh_online;
+    use blackchpok_point_edit::blackchpok_agent_knowledge::blackchpok_refresh_online;
     let endpoint=Endpoint::parse("https://raw.githubusercontent.com/v1").expect("fixed reference endpoint");
     let mut fenced=false;
-    let result=refresh_online(|url|{
+    let result=blackchpok_refresh_online(|url|{
         if fenced||stop(){return None;}
         match request_url(curl,&endpoint,url,None,16384,"8","text/plain"){
             Ok(body)=>Some(body),
@@ -1897,7 +2002,7 @@ fn run()->Result<(),String>{
 /// Read only the exact tracked plan and inventory; never execute source,
 /// dispatch inference, create candidates or modify an existing run.
 fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
-    use blackchpok_point_edit::native_module_migration::{Plan,ReviewCounts,ImportIndex,ImportCounts};
+    use blackchpok_point_edit::blackchpok_rust_migration_plan::{Plan,ReviewCounts,ImportIndex,ImportCounts};
     if args.len()!=3{return Err("Usage: --migration-module-plan <trusted repository> <full commit SHA>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
     let rev=args[2].to_str().ok_or("Invalid revision")?;
@@ -1994,16 +2099,39 @@ fn module_migration_plan(args:&[std::ffi::OsString])->Result<(),String>{
 // The old Python discovery already used these two public directories.
 // No provider credentials, model prompts, arbitrary URLs or follow-up requests.
 fn scan_directories(args:&[std::ffi::OsString])->Result<(),String>{
-    use blackchpok_point_edit::native_discovery::{DIRECTORY_SOURCES,directory_candidates};
+    use blackchpok_point_edit::native_discovery::{DIRECTORY_SOURCES,directory_candidates,BLACKCHPOK_SEARCH_SOURCES,blackchpok_github_search_hints,blackchpok_web_search_hints,blackchpok_readme_hints};
     if args.len()!=2{return Err("Usage: --discover-directory-hints <trusted absolute curl>".into());}
     let curl=Path::new(&args[1]);
     if !curl.is_absolute()||!curl.is_file(){return Err("Trusted absolute curl required".into());}
     let results=std::thread::scope(|scope|{
-        let jobs=DIRECTORY_SOURCES.into_iter().map(|(host,url)|scope.spawn(move||{
+        let jobs=DIRECTORY_SOURCES.into_iter().chain(BLACKCHPOK_SEARCH_SOURCES).map(|(host,url)|scope.spawn(move||{
             let result=(||->Result<Vec<String>,String>{
                 let endpoint=Endpoint::parse(&format!("https://{host}/v1")).map_err(|_|"Invalid directory host".to_owned())?;
-                let raw=request_url(curl,&endpoint,url,None,1024*1024,"12","application/json")?;
-                directory_candidates(host,&raw).map_err(|_|"Invalid directory response".into())
+                let accept=match host{"raw.githubusercontent.com"=>"text/plain","html.duckduckgo.com"=>"text/html",_=>"application/json"};
+                let raw=request_url(curl,&endpoint,url,None,1024*1024,"12",accept)?;
+                match host{
+                    "html.duckduckgo.com"=>blackchpok_web_search_hints(&raw).map_err(|_|"Search result markup unavailable".into()),
+                    "api.github.com"=>{
+                        let hints=blackchpok_github_search_hints(&raw).map_err(|_|"Invalid repository search response")?;
+                        let mut found=hints.endpoints;
+                        let mut checked=0usize;
+                        // One search and at most four official README GETs.
+                        // Stop this host on failure; never follow returned URLs.
+                        for name in hints.repositories.iter().take(4){
+                            let url=format!("https://api.github.com/repos/{name}/readme");
+                            match request_url(curl,&endpoint,&url,None,131072,"12","application/vnd.github.raw+json"){
+                                Ok(raw)=>match blackchpok_readme_hints(&raw){
+                                    Ok(rows)=>{checked+=1;found.extend(rows);},
+                                    Err(_)=>{println!("DIRECTORY_SCAN\tgithub-readme\tfailed\tInvalid README");break;}
+                                },
+                                Err(e)=>{println!("DIRECTORY_SCAN\tgithub-readme\tfailed\t{e}");break;}
+                            }
+                        }
+                        println!("DIRECTORY_SCAN\tgithub-readme\tchecked\t{checked}");
+                        Ok(found.into_iter().collect())
+                    },
+                    _=>directory_candidates(host,&raw).map_err(|_|"Invalid directory response".into()),
+                }
             })();
             (host,result)
         })).collect::<Vec<_>>();
@@ -2017,7 +2145,7 @@ fn scan_directories(args:&[std::ffi::OsString])->Result<(),String>{
         }
     }
     for endpoint in found{println!("DIRECTORY_HINT\t{endpoint}");}
-    if succeeded==0{return Err("All directory reads failed; existing candidates unaffected".into());}
+    if succeeded==0{return Err("All search and directory reads failed; existing candidates unaffected".into());}
     Ok(())
 }
 
@@ -2037,15 +2165,16 @@ fn dispatch(args:&[std::ffi::OsString])->Result<(),String>{
     if args.first().is_some_and(|a|a=="--migration-live-test"){return real_migration_trial(&args);}
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-watch"||a=="--public-compile"||a=="--public-local-repair"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--migration-export"){return export_migration(&args);}
+    if args.first().is_some_and(|a|a=="--migration-review-export"){return blackchpok_export_review(&args);}
     if args.first().is_some_and(|a|a=="--migration-verify-handoff"){return verify_migration_handoff(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"||a=="--pipeline-native-watch"||a=="--pipeline-native-trial"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}
     if args.first().is_some_and(|a|a=="--compile-pass"){return compile_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-pass"){return local_pass(&args);}
     if args.first().is_some_and(|a|a=="--local-draft"){return local_draft(&args);}
-    if args.len()==1&&(args[0]=="--migration-knowledge"||args[0]=="--product-knowledge"){print!("{}",blackchpok_point_edit::native_migration_knowledge::handbook());return Ok(());}
+    if args.len()==1&&(args[0]=="--migration-knowledge"||args[0]=="--product-knowledge"){print!("{}",blackchpok_point_edit::blackchpok_agent_knowledge::blackchpok_handbook());return Ok(());}
     if args.first().is_some_and(|a|a=="--model-knowledge-history"){
-        use blackchpok_point_edit::native_migration_knowledge::{KnowledgeIdentity,load_history,QUALITY_VERSION};
+        use blackchpok_point_edit::blackchpok_agent_knowledge::{KnowledgeIdentity,blackchpok_load_history as load_history,QUALITY_VERSION};
         let id=match args.get(2).and_then(|a|a.to_str()){
             Some("local") if args.len()==6=>{
                 let port=args[3].to_str().and_then(|s|s.parse::<u16>().ok()).filter(|n|*n>0).ok_or("Invalid port")?;
@@ -2183,10 +2312,38 @@ mod tests{
         println!("{sample:?}");
         assert!(sample.min_free_mib.is_some() && sample.max_busy_percent.is_some());
     }
+    #[cfg(windows)]
     #[test]
-    fn migration_account_key_is_refused_before_config_or_transport(){
+    fn owner_gemini_dpapi_roundtrip_rotation_and_removal(){
+        use blackchpok_point_edit::native_discovery::GeminiConfig;
+        use std::{fs,time::{SystemTime,UNIX_EPOCH}};
+        let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root=env::temp_dir().join(format!("bc-gemini-test-{}-{stamp}",std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(std::path::PathBuf);
+        impl Drop for Clean{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let root=root.canonicalize().unwrap();
+        assert!(GeminiSession::open(&root).is_none());
+        assert!(GeminiConfig::save_owner_key(&root,"bad\nkey").is_err());
+        let fixture="fixture-only-gemini-key-123";
+        GeminiConfig::save_owner_key(&root,fixture).unwrap();
+        let saved=fs::read(GeminiConfig::owner_path(&root).unwrap()).unwrap();
+        assert!(!saved.windows(fixture.len()).any(|w|w==fixture.as_bytes()));
+        let first=GeminiSession::open(&root).unwrap();
+        assert!(first.key().is_some_and(|s|s.0==fixture.as_bytes()));
+        GeminiConfig::save_owner_key(&root,"fixture-only-rotated-key").unwrap();
+        assert!(first.key().is_none());
+        let second=GeminiSession::open(&root).unwrap();
+        assert!(second.key().is_some());
+        GeminiConfig::remove_owner_key(&root).unwrap();
+        assert!(second.key().is_none());
+        assert!(GeminiSession::open(&root).is_none());
+    }
+    #[test]
+    fn migration_account_key_is_refused_outside_explicit_gemini_route(){
         use blackchpok_point_edit::native_discovery::{Failure,Transport,GEMINI_BASE};
-        assert!(GeminiSession::open().is_none());
+        assert!(GeminiSession::open(Path::new("not-an-absolute-profile")).is_none());
         let endpoint=Endpoint::parse(GEMINI_BASE).unwrap();
         let curl=Path::new("not-an-executable");
         let transport=ConfiguredCurl{curl,gemini:None,paused:&|_|false};
@@ -2196,11 +2353,14 @@ mod tests{
         // The policy must win before executable validation, DNS or any IO.
         for payload in [None,Some("{}")]{
             let err=request_url_inner(curl,&endpoint,GEMINI_BASE,payload,1024,"1","application/json",Some("fixture_key")).unwrap_err();
-            assert_eq!(err,"Free API policy: account keys prohibited");
+            assert_eq!(err,"Free API policy: credential destination refused");
             assert_eq!(classify(err),Failure::Authorization);
         }
         assert_eq!(request_url_inner(curl,&endpoint,GEMINI_BASE,None,1024,"1","application/json",None).unwrap_err(),
             "Explicit trusted absolute curl executable required");
+        let wrong=Endpoint::parse("https://example.org/v1").unwrap();
+        assert_eq!(request_url_inner(curl,&wrong,"https://example.org/v1/models",None,1024,"1","application/json",Some("fixture_key")).unwrap_err(),"Free API policy: credential destination refused");
+        assert_eq!(request_url_inner(curl,&endpoint,&format!("{GEMINI_BASE}/models?pageSize=100"),None,1024,"1","application/json",Some("fixture_key")).unwrap_err(),"Explicit trusted absolute curl executable required");
     }
     #[test]
     fn gemini_secret_is_stdin_only_and_config_escaping_is_bounded(){

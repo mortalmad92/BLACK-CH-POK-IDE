@@ -20,7 +20,7 @@ if /i "%~1"=="--self-migrate" (
     )
 )
 echo [Migration] Generate Rust candidate from actual Python and verify checked-in module
-"%PY%" -X utf8 tools\rust_migration_engine.py blackchpok_ide\multiscale.py --function _paeth --output rust\generated_paeth.rs --verify
+"%PY%" -X utf8 tools\rust_migration_engine.py blackchpok_ide\multiscale.py --function _paeth --output rust\blackchpok_generated_paeth.rs --verify
 if errorlevel 1 exit /b 1
 echo [Migration] Compile Rust modules
 cargo +1.85.1 build --locked --offline --release %FORMULAS%

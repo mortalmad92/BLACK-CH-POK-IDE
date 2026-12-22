@@ -1,70 +1,130 @@
 //! Experimental, dependency-free Point Edit ABI. Never performs file edits.
 //! The caller owns both input buffers and output storage for the call.
-#[path = "point_edit.rs"]
-mod point_edit;
+// Preserve the original module/type/test identity while loading the canonical file.
+#[path = "blackchpok_exact_edit.rs"]
+pub mod point_edit;
 pub use point_edit::*;
-#[path = "png_filter.rs"]
+/// Canonical product-facing access; the same module, not a second implementation.
+pub use point_edit as blackchpok_exact_edit;
+pub use blackchpok_exact_edit as exact_edit;
+#[path = "blackchpok_png_filter.rs"]
 mod png_filter;
-#[path = "rgb_transform.rs"]
+use png_filter as blackchpok_png_filter;
+#[path = "blackchpok_rgb_transform.rs"]
 mod rgb_transform;
-#[path = "vector_rank.rs"]
+use rgb_transform as blackchpok_rgb_transform;
+#[path = "blackchpok_vector_rank.rs"]
 pub mod vector_rank;
-#[path = "autonomous_policy.rs"]
+pub use vector_rank as blackchpok_vector_rank;
+#[path = "blackchpok_autonomous_policy.rs"]
 pub mod autonomous_policy;
-#[path = "native_queue.rs"]
+/// Prefixed access to the byte-pinned SR-09 implementation; preserve the legacy module identity.
+pub mod blackchpok_autonomous_policy {
+    pub use super::autonomous_policy::*;
+    pub use super::autonomous_policy::decide as blackchpok_decide;
+    pub use super::autonomous_policy::decision as blackchpok_decision;
+    pub use super::autonomous_policy::migration_order as blackchpok_migration_order;
+    pub use super::autonomous_policy::order_indices as blackchpok_order_indices;
+    pub use super::autonomous_policy::dependency_order as blackchpok_dependency_order;
+    pub use super::autonomous_policy::next_ready as blackchpok_next_ready;
+}
+#[path = "blackchpok_queue.rs"]
 pub mod native_queue;
-#[path = "native_guardian.rs"]
+pub use native_queue as blackchpok_queue;
+#[path = "blackchpok_verification.rs"]
 pub mod native_guardian;
-#[path = "native_agent.rs"]
+/// Original name for the existing workspace security and verification API.
+pub use native_guardian as verification;
+pub use native_guardian as blackchpok_verification;
+#[path = "blackchpok_agent.rs"]
 pub mod native_agent;
-#[path = "native_rag.rs"]
+pub use native_agent as blackchpok_agent;
+#[path = "blackchpok_rag.rs"]
 pub mod native_rag;
-#[path = "native_migration.rs"]
+pub use native_rag as blackchpok_rag;
+#[path = "blackchpok_migration.rs"]
 pub mod native_migration;
-#[path = "native_discovery.rs"]
+pub use native_migration as blackchpok_migration;
+#[path = "blackchpok_discovery.rs"]
 pub mod native_discovery;
-#[path = "native_discovery_state.rs"]
+pub use native_discovery as blackchpok_discovery;
+#[path = "blackchpok_discovery_state.rs"]
 pub mod native_discovery_state;
-#[path = "native_process.rs"]
+pub use native_discovery_state as blackchpok_discovery_state;
+#[path = "blackchpok_process.rs"]
 pub mod native_process;
-#[path = "native_embedded.rs"]
+pub use native_process as blackchpok_process;
+#[path = "blackchpok_embedded_runtime.rs"]
 pub mod native_embedded;
-#[path = "native_local_model.rs"]
+pub use native_embedded as blackchpok_embedded_runtime;
+#[path = "blackchpok_local_model.rs"]
 pub mod native_local_model;
-#[path = "native_resources.rs"]
+pub use native_local_model as blackchpok_local_model;
+#[path = "blackchpok_resources.rs"]
 pub mod native_resources;
-#[path = "native_gguf.rs"]
+pub use native_resources as blackchpok_resources;
+#[path = "blackchpok_gguf.rs"]
 pub mod native_gguf;
-#[path = "native_runtime_profile.rs"]
+pub use native_gguf as blackchpok_gguf;
+#[path = "blackchpok_runtime_profile.rs"]
 pub mod native_runtime_profile;
-#[path = "native_migration_drafts.rs"]
+pub use native_runtime_profile as blackchpok_runtime_profile;
+#[path = "blackchpok_migration_drafts.rs"]
 pub mod native_migration_drafts;
-#[path = "native_migration_compiler.rs"]
+pub use native_migration_drafts as blackchpok_migration_drafts;
+#[path = "blackchpok_verification_compiler.rs"]
 pub mod native_migration_compiler;
-#[path = "native_migration_pipeline.rs"]
+/// The isolated compiler/receipt adapter of BlackChpok Verification.
+pub use native_migration_compiler as verification_compiler;
+pub use native_migration_compiler as blackchpok_verification_compiler;
+#[path = "blackchpok_migration_pipeline.rs"]
 pub mod native_migration_pipeline;
-#[path = "native_migration_point.rs"]
+pub use native_migration_pipeline as blackchpok_migration_pipeline;
+#[path = "blackchpok_migration_point.rs"]
 pub mod native_migration_point;
-#[path = "native_migration_contract.rs"]
+pub use native_migration_point as blackchpok_migration_point;
+#[path = "blackchpok_migration_contract.rs"]
 pub mod native_migration_contract;
-#[path = "native_migration_parts.rs"]
+pub use native_migration_contract as blackchpok_migration_contract;
+#[path = "blackchpok_migration_parts.rs"]
 pub mod native_migration_parts;
-#[path = "native_module_migration.rs"]
+pub use native_migration_parts as blackchpok_migration_parts;
+#[path = "blackchpok_rust_migration_plan.rs"]
 pub mod native_module_migration;
-#[path = "native_migration_knowledge.rs"]
+pub use native_module_migration as rust_migration_plan;
+pub use native_module_migration as blackchpok_rust_migration_plan;
+#[path = "blackchpok_agent_knowledge.rs"]
 pub mod native_migration_knowledge;
-#[path = "native_public_migration.rs"]
+/// Reviewed migration and agent knowledge; existing versioned storage is unchanged.
+pub use native_migration_knowledge as agent_knowledge;
+pub use native_migration_knowledge as blackchpok_agent_knowledge;
+#[path = "blackchpok_public_migration.rs"]
 pub mod native_public_migration;
-#[path = "native_durable.rs"]
-mod native_durable;
+pub use native_public_migration as blackchpok_public_migration;
+#[path = "blackchpok_durable.rs"]
+pub(crate) mod native_durable;
+pub(crate) use native_durable as blackchpok_durable;
 #[cfg(feature = "local-formulas")]
 #[allow(unused_parens)]
-#[path = "generated_local.rs"]
-mod generated_local;
-#[path = "context_policy.rs"]
+// Canonical verified generator publication contract.
+#[path = "blackchpok_generated_local.rs"]
+mod blackchpok_generated_local;
+#[path = "blackchpok_context_policy.rs"]
 pub mod context_policy;
-#[path = "native_chain.rs"]
+/// Prefixed access to the byte-pinned SR-09 implementation; preserve the legacy module identity.
+pub mod blackchpok_context_policy {
+    pub use super::context_policy::*;
+    pub use super::context_policy::select_retention as blackchpok_select_retention;
+    pub use super::context_policy::retention as blackchpok_retention;
+    pub use super::context_policy::working_window as blackchpok_working_window;
+    pub use super::context_policy::plan as blackchpok_plan;
+    pub use super::context_policy::optional_knowledge_fits as blackchpok_optional_knowledge_fits;
+    pub use super::context_policy::bounded_output_tokens as blackchpok_bounded_output_tokens;
+    pub use super::context_policy::estimate_kv as blackchpok_estimate_kv;
+}
+#[path = "blackchpok_chain_client.rs"]
 pub mod native_chain;
+pub use native_chain as blackchpok_chain_client;
 
 #[cfg(feature = "local-formulas")]
 #[no_mangle]
@@ -162,48 +222,48 @@ fn dispatch(op: u32, base: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static st
             let filter = r.take(1)?[0];
             let previous = r.take(base.len())?;
             r.done()?;
-            out = png_filter::unfilter(base, previous, channels, filter)?;
+            out = blackchpok_png_filter::blackchpok_unfilter(base, previous, channels, filter)?;
         }
         7 => {
             let (w, h) = (r.number()?, r.number()?);
             let (x0, y0, x1, y1) = (r.number()?, r.number()?, r.number()?, r.number()?);
             r.done()?;
-            out = rgb_transform::crop(base, w, h, x0, y0, x1, y1)?;
+            out = blackchpok_rgb_transform::blackchpok_crop(base, w, h, x0, y0, x1, y1)?;
         }
         8 => {
             let (w, h, tw, th) = (r.number()?, r.number()?, r.number()?, r.number()?);
             r.done()?;
-            out = rgb_transform::resize(base, w, h, tw, th)?;
+            out = blackchpok_rgb_transform::blackchpok_resize(base, w, h, tw, th)?;
         }
         9 => {
             let (w, h, channels) = (r.number()?, r.number()?, r.number()?);
             r.done()?;
-            out = png_filter::decode(base, w, h, channels)?;
+            out = blackchpok_png_filter::blackchpok_decode(base, w, h, channels)?;
         }
         10 => {
             let (w, h) = (r.number()?, r.number()?);
             r.done()?;
-            out = png_filter::pack_rgb(base, w, h)?;
+            out = blackchpok_png_filter::blackchpok_pack_rgb(base, w, h)?;
         }
         11 => {
             let (w, h) = (r.number()?, r.number()?);
             r.done()?;
-            out = png_filter::pack_bgra(base, w, h)?;
+            out = blackchpok_png_filter::blackchpok_pack_bgra(base, w, h)?;
         }
         12 => {
             let (w, h, channels) = (r.number()?, r.number()?, r.number()?);
             r.done()?;
-            out = png_filter::decode_bgra(base, w, h, channels)?;
+            out = blackchpok_png_filter::blackchpok_decode_bgra(base, w, h, channels)?;
         }
         13 => {
             let (w, h, step) = (r.number()?, r.number()?, r.number()?);
             r.done()?;
-            out = rgb_transform::shrink_bgra(base, w, h, step)?;
+            out = blackchpok_rgb_transform::blackchpok_shrink_bgra(base, w, h, step)?;
         }
         14 => {
             let count = r.number()?;
             let matrix = r.rest;
-            out = vector_rank::cosine_batch(base, matrix, count)?;
+            out = blackchpok_vector_rank::blackchpok_cosine_batch(base, matrix, count)?;
         }
         15 => {
             r.done()?;
@@ -239,7 +299,7 @@ fn dispatch_into(op: u32, base: &[u8], payload: &[u8], capacity: usize, mut copy
         4 => {
             let value = r.text()?;
             r.done()?;
-            point_edit::append_into(base, value, capacity, copy)
+            blackchpok_exact_edit::blackchpok_append_into(base, value, capacity, copy)
         }
         5 => {
             let count = r.number()?;
@@ -254,7 +314,7 @@ fn dispatch_into(op: u32, base: &[u8], payload: &[u8], capacity: usize, mut copy
                 changes.push(Change { start, end, replacement });
             }
             r.done()?;
-            point_edit::apply_into(base, &changes, capacity, copy)
+            blackchpok_exact_edit::blackchpok_apply_into(base, &changes, capacity, copy)
         }
         _ => {
             let data = dispatch(op, base, payload)?;
@@ -524,5 +584,110 @@ mod abi_tests {
         };
         assert_eq!(result, -3);
         assert_eq!(out, [0]);
+    }
+}
+
+#[cfg(test)]
+mod original_name_compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn exact_edit_new_and_legacy_exports_share_implementation() {
+        let prefixed = blackchpok_exact_edit::blackchpok_exact_changes(b"alpha beta", "beta", "gamma", false).unwrap();
+        assert_eq!(prefixed, exact_changes(b"alpha beta", "beta", "gamma", false).unwrap());
+        assert_eq!(blackchpok_exact_edit::blackchpok_apply_changes(b"alpha beta", &prefixed).unwrap(), b"alpha gamma");
+        let old: fn(&[u8], &str, &str, bool) -> Result<Vec<Change>, &'static str> = exact_changes;
+        let new: fn(&[u8], &str, &str, bool) -> Result<Vec<Change>, &'static str> = blackchpok_exact_edit::blackchpok_exact_changes;
+        // Compare behavior, not function addresses: codegen can duplicate or merge addresses.
+        assert_eq!(old(b"alpha beta", "beta", "gamma", false), new(b"alpha beta", "beta", "gamma", false));
+        assert_eq!(old(b"alpha", "missing", "gamma", false), new(b"alpha", "missing", "gamma", false));
+        let old = exact_changes(b"alpha beta", "beta", "gamma", false).unwrap();
+        let new = exact_edit::exact_changes(b"alpha beta", "beta", "gamma", false).unwrap();
+        assert_eq!(old, new);
+        assert_eq!(exact_edit::apply_changes(b"alpha beta", &old).unwrap(), b"alpha gamma");
+        assert_eq!(exact_edit::BOM, BOM);
+        assert_eq!(exact_edit::MAX_FILE, MAX_FILE);
+        assert!(exact_edit::exact_changes(b"alpha", "missing", "gamma", false).is_err());
+    }
+
+    #[test]
+    fn verification_and_knowledge_aliases_preserve_type_and_version_identity() {
+        let row = [1u8, 2, 3, 4, 5, 6];
+        let previous = [0u8; 6];
+        assert_eq!(blackchpok_png_filter::blackchpok_unfilter(&row, &previous, 3, 1), png_filter::unfilter(&row, &previous, 3, 1));
+        assert_eq!(blackchpok_rgb_transform::blackchpok_crop(&row, 2, 1, 0, 0, 1, 1), rgb_transform::crop(&row, 2, 1, 0, 0, 1, 1));
+        assert_eq!(blackchpok_vector_rank::blackchpok_cosine_scores(&[1.0, 0.0], &[&[1.0, 0.0]]), vector_rank::cosine_scores(&[1.0, 0.0], &[&[1.0, 0.0]]));
+        assert!(blackchpok_vector_rank::blackchpok_cosine_scores(&[], &[]).is_err());
+        let _: fn() -> Result<native_chain::Health, native_chain::Error> = blackchpok_chain_client::blackchpok_read_health;
+        assert_eq!(blackchpok_chain_client::PORT, native_chain::PORT);
+        assert_eq!(blackchpok_chain_client::blackchpok_supports_control(), native_chain::supports_control());
+        assert!(blackchpok_chain_client::blackchpok_owner_development_grant().is_none());
+        assert_eq!(blackchpok_migration::blackchpok_model_id("fixture"), native_migration::model_id("fixture"));
+        assert_eq!(blackchpok_migration::blackchpok_model_id(""), native_migration::model_id(""));
+        assert_eq!(blackchpok_migration::blackchpok_plan_order(&[vec![], vec![0]]), native_migration::plan_order(&[vec![], vec![0]]));
+        assert_eq!(blackchpok_migration_parts::blackchpok_function_parts("def f():\n    return 1\n"), native_migration_parts::function_parts("def f():\n    return 1\n"));
+        assert_eq!(blackchpok_migration_contract::blackchpok_cases(native_migration_contract::PATH, native_migration_contract::BLOB), Some(native_migration_contract::CASES));
+        assert_eq!(blackchpok_migration_contract::blackchpok_cases("unknown.py", ""), None);
+        assert!(blackchpok_gguf::blackchpok_read_metadata(&b"bad"[..], 3).is_err());
+        let _: fn(blackchpok_migration::Source) -> native_migration::Source = |v| v;
+        let _: fn(blackchpok_migration_point::GenerationStrategy) -> native_migration_point::GenerationStrategy = |v| v;
+        #[cfg(windows)]
+        let _: fn(blackchpok_process::blackchpok_process_job::Job) -> native_process::process_job::Job = |v| v;
+        // Verify the exact reviewed SR-09 source pins after the physical move.
+        let ctx = include_str!("blackchpok_context_policy.rs").replace("\r\n", "\n");
+        let auto = include_str!("blackchpok_autonomous_policy.rs").replace("\r\n", "\n");
+        assert_eq!(blackchpok_verification_compiler::blackchpok_sha256(ctx.as_bytes()), "5712d324e64c978e9ae9093b412bb251c0fd3306a6f8e3056571401ef80fdc07");
+        assert_eq!(blackchpok_verification_compiler::blackchpok_sha256(auto.as_bytes()), "2bd034419d90255450f809fa06d7cd77ed0f66bad3b025501778f01c0d96fcdf");
+        assert_eq!(blackchpok_context_policy::blackchpok_retention(0, 0, 0, 0), context_policy::retention(0, 0, 0, 0));
+        assert_eq!(blackchpok_autonomous_policy::blackchpok_decision(&[0; 6]), autonomous_policy::decision(&[0; 6]));
+        assert_eq!(blackchpok_public_migration::blackchpok_git_blob(b"fixture"), native_public_migration::git_blob(b"fixture"));
+        let _: fn(&std::path::Path, &str, &[native_migration::Source], &str)->std::io::Result<usize> = blackchpok_migration_drafts::blackchpok_verify_handoff;
+        assert_eq!(blackchpok_queue::blackchpok_checksum(b"fixture"), native_queue::checksum(b"fixture"));
+        let _: fn(blackchpok_queue::NativeQueue) -> native_queue::NativeQueue = |value| value;
+        let _: fn(blackchpok_rag::Index) -> native_rag::Index = |value| value;
+        let _: fn(&std::path::Path)->std::io::Result<()> = blackchpok_durable::blackchpok_sync_directory;
+        let _: fn(&std::path::Path,&std::path::Path,bool)->std::io::Result<()> = blackchpok_durable::blackchpok_publish_staged;
+        let mut a=0; let mut b=0;
+        for progress in [false,false,true,false] { assert_eq!(blackchpok_migration_pipeline::blackchpok_next_round_wait(&mut a,progress),native_migration_pipeline::next_round_wait(&mut b,progress)); assert_eq!(a,b); }
+        let manifest = b"https://example.org/v1\tanonymous\t1\t31000\n";
+        assert_eq!(blackchpok_discovery::blackchpok_parse_manifest(manifest), native_discovery::parse_manifest(manifest));
+        assert!(blackchpok_discovery::blackchpok_parse_manifest(b"invalid").is_err());
+        let endpoint = native_migration::Endpoint::parse("https://example.org/v1").unwrap();
+        assert_eq!(blackchpok_discovery::blackchpok_free_rule(&endpoint), None);
+        assert_eq!(blackchpok_discovery::blackchpok_free_access(&endpoint), native_discovery::FreeAccess::Unverified);
+        assert_eq!(blackchpok_resources::blackchpok_storage_below_reserve(None, 1024), native_resources::storage_below_reserve(None, 1024));
+        assert_eq!(blackchpok_resources::blackchpok_parse_nvidia_sample(b"invalid"), native_resources::parse_nvidia_sample(b"invalid"));
+        let _: fn(blackchpok_discovery_state::History) -> native_discovery_state::History = |value| value;
+        let _: fn(blackchpok_runtime_profile::Candidate) -> native_runtime_profile::Candidate = |value| value;
+        let _: fn(blackchpok_agent::Agent) -> native_agent::Agent = |value| value;
+        let _: fn(blackchpok_local_model::Client) -> native_local_model::Client = |value| value;
+        assert_eq!(blackchpok_embedded_runtime::ADDRESS, native_embedded::ADDRESS);
+        let history = vec![(String::from("user"), String::from("answer"))];
+        assert_eq!(blackchpok_local_model::blackchpok_recent_turns(&history), native_local_model::recent_turns(&history));
+        assert_eq!(blackchpok_local_model::blackchpok_quote("a\"b"), native_local_model::quote("a\"b"));
+        assert_eq!(blackchpok_verification_compiler::blackchpok_sha256(b"fixture"), native_migration_compiler::sha256(b"fixture"));
+        let receipt = native_migration_compiler::Receipt { sha256: blackchpok_verification_compiler::blackchpok_sha256(b"fixture"), image: format!("sha256:{}", "a".repeat(64)), state: native_migration_compiler::State::Failed, codes: vec!["E0432".into()], locations: vec![], suggestions: vec![] };
+        assert!(blackchpok_verification_compiler::blackchpok_needs_dependency_trial(&receipt));
+        assert_eq!(blackchpok_verification_compiler::blackchpok_needs_dependency_trial(&receipt), native_migration_compiler::needs_dependency_trial(&receipt));
+        assert_eq!(blackchpok_rust_migration_plan::blackchpok_model_route_hint("# unknown fixture", None), native_module_migration::model_route_hint("# unknown fixture", None));
+        assert!(blackchpok_rust_migration_plan::blackchpok_model_route_hint("# unknown fixture", None).is_empty());
+        assert_eq!(blackchpok_agent_knowledge::blackchpok_score_quality("BABABBBBBB"), native_migration_knowledge::score_quality("BABABBBBBB"));
+        assert_eq!(blackchpok_agent_knowledge::blackchpok_score_quality("invalid"), None);
+        assert_eq!(blackchpok_agent_knowledge::blackchpok_cloud_advice(), native_migration_knowledge::cloud_advice());
+        assert_eq!(blackchpok_agent_knowledge::blackchpok_visual_parity_advice("widget.grid()"), native_migration_knowledge::visual_parity_advice("widget.grid()"));
+        let old: native_guardian::PermissionMode = verification::PermissionMode::ReadOnly;
+        assert_eq!(old, native_guardian::PermissionMode::ReadOnly);
+        let state: native_migration_compiler::State = blackchpok_verification_compiler::State::Compiled;
+        let _: verification::PermissionMode = blackchpok_verification::PermissionMode::ReadOnly;
+        let _: fn(blackchpok_rust_migration_plan::Plan) -> rust_migration_plan::Plan = |value| value;
+        assert_eq!(blackchpok_agent_knowledge::VERSION, agent_knowledge::VERSION);
+        assert_eq!(state, native_migration_compiler::State::Compiled);
+        assert_eq!(verification_compiler::sha256(b"fixture"), native_migration_compiler::sha256(b"fixture"));
+        let score: native_migration_knowledge::KnowledgeScore = agent_knowledge::KnowledgeScore { passed: 10, total: 10, missed: 0 };
+        assert_eq!(score.passed, 10);
+        assert_eq!(agent_knowledge::VERSION, native_migration_knowledge::VERSION);
+        assert_eq!(agent_knowledge::QUALITY_VERSION, native_migration_knowledge::QUALITY_VERSION);
+        fn same_plan(value: rust_migration_plan::Plan) -> native_module_migration::Plan { value }
+        let _identity: fn(rust_migration_plan::Plan) -> native_module_migration::Plan = same_plan;
     }
 }

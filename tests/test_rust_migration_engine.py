@@ -91,7 +91,7 @@ class MigrationEngineTests(unittest.TestCase):
     def test_real_generated_paeth_matches_checked_in_candidate(self):
         root = Path(__file__).resolve().parents[1]
         rust, manifest = generate((root / "blackchpok_ide/multiscale.py").read_bytes(), ["_paeth"])
-        self.assertEqual(rust, (root / "rust/generated_paeth.rs").read_text(encoding="utf-8"))
+        self.assertEqual(rust, (root / "rust/blackchpok_generated_paeth.rs").read_text(encoding="utf-8"))
         self.assertFalse(manifest["accepted"])
 
     def test_refuses_unsupported_operation(self):
@@ -114,3 +114,24 @@ class MigrationEngineTests(unittest.TestCase):
                              (1,2,bytes([30,40,50,70,80,90])))
             self.assertEqual(multiscale.resize_rgb(pixels, 2, 2, 1, 1),
                              (1,1,bytes([40,50,60])))
+
+    def test_generated_output_names_are_automatic_idempotent_and_non_overwriting(self):
+        import tempfile
+        from tools.rust_migration_engine import main, prefixed_rust_output
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "fixture.py"
+            source.write_text("def f(a: int) -> int:\n    return a + 1\n", encoding="utf-8")
+            old = root / "candidate.rs"
+            new = root / "blackchpok_candidate.rs"
+            old.write_text("legacy evidence", encoding="utf-8")
+            self.assertEqual(prefixed_rust_output(old), new)
+            self.assertEqual(prefixed_rust_output(new), new)
+            self.assertEqual(main([str(source), "--function", "f", "--output", str(old)]), 0)
+            self.assertIn("pub fn blackchpok_py_f(", new.read_text(encoding="utf-8"))
+            self.assertEqual(old.read_text(encoding="utf-8"), "legacy evidence")
+            self.assertEqual(main([str(source), "--function", "f", "--output", str(old), "--verify"]), 0)
+            with self.assertRaises(SystemExit):
+                main([str(source), "--function", "f", "--output", str(old)])
+            with self.assertRaises(ValueError):
+                prefixed_rust_output(root / "candidate.txt")

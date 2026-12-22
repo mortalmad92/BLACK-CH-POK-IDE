@@ -17,8 +17,8 @@
       "phase": "foundation",
       "depends_on": [],
       "native_reference_paths": [
-        "rust/native_resources.rs",
-        "rust/native_durable.rs"
+        "rust/blackchpok_resources.rs",
+        "rust/blackchpok_durable.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/hardware.py",
@@ -54,8 +54,8 @@
       "phase": "foundation",
       "depends_on": [],
       "native_reference_paths": [
-        "rust/native_migration_compiler.rs",
-        "rust/native_migration.rs",
+        "rust/blackchpok_verification_compiler.rs",
+        "rust/blackchpok_migration.rs",
         "rust/point_edit_ffi.rs"
       ],
       "python_reference_paths": [
@@ -88,9 +88,9 @@
         "M02"
       ],
       "native_reference_paths": [
-        "rust/native_durable.rs",
-        "rust/native_queue.rs",
-        "rust/native_migration_drafts.rs"
+        "rust/blackchpok_durable.rs",
+        "rust/blackchpok_queue.rs",
+        "rust/blackchpok_migration_drafts.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/durable_io.py",
@@ -177,8 +177,8 @@
         "M04"
       ],
       "native_reference_paths": [
-        "rust/native_guardian.rs",
-        "rust/autonomous_policy.rs"
+        "rust/blackchpok_verification.rs",
+        "rust/blackchpok_autonomous_policy.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/permissions.py",
@@ -216,7 +216,7 @@
         "M05"
       ],
       "native_reference_paths": [
-        "rust/native_resources.rs"
+        "rust/blackchpok_resources.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/gpu_measurement.py",
@@ -261,9 +261,9 @@
         "M06"
       ],
       "native_reference_paths": [
-        "rust/native_queue.rs",
-        "rust/native_agent.rs",
-        "rust/autonomous_policy.rs"
+        "rust/blackchpok_queue.rs",
+        "rust/blackchpok_agent.rs",
+        "rust/blackchpok_autonomous_policy.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/queue_engine.py",
@@ -304,8 +304,8 @@
         "M05"
       ],
       "native_reference_paths": [
-        "rust/native_runtime_profile.rs",
-        "rust/native_local_model.rs"
+        "rust/blackchpok_runtime_profile.rs",
+        "rust/blackchpok_local_model.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/telemetry_store.py",
@@ -349,8 +349,8 @@
         "M08"
       ],
       "native_reference_paths": [
-        "rust/native_gguf.rs",
-        "rust/native_runtime_profile.rs"
+        "rust/blackchpok_gguf.rs",
+        "rust/blackchpok_runtime_profile.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/model_hub.py",
@@ -391,7 +391,7 @@
         "M09"
       ],
       "native_reference_paths": [
-        "rust/native_local_model.rs"
+        "rust/blackchpok_local_model.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/llm_client.py",
@@ -444,9 +444,9 @@
         "M10"
       ],
       "native_reference_paths": [
-        "rust/context_policy.rs",
-        "rust/native_local_model.rs",
-        "rust/autonomous_policy.rs"
+        "rust/blackchpok_context_policy.rs",
+        "rust/blackchpok_local_model.rs",
+        "rust/blackchpok_autonomous_policy.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/context_budget.py",
@@ -490,9 +490,9 @@
         "M11"
       ],
       "native_reference_paths": [
-        "rust/native_rag.rs",
-        "rust/vector_rank.rs",
-        "rust/native_migration_knowledge.rs"
+        "rust/blackchpok_rag.rs",
+        "rust/blackchpok_vector_rank.rs",
+        "rust/blackchpok_agent_knowledge.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/rag.py",
@@ -534,8 +534,8 @@
         "M11"
       ],
       "native_reference_paths": [
-        "rust/native_guardian.rs",
-        "rust/native_agent.rs"
+        "rust/blackchpok_verification.rs",
+        "rust/blackchpok_agent.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/tool_specs.py",
@@ -576,9 +576,9 @@
         "M13"
       ],
       "native_reference_paths": [
-        "rust/point_edit.rs",
-        "rust/native_guardian.rs",
-        "rust/native_migration_point.rs"
+        "rust/blackchpok_exact_edit.rs",
+        "rust/blackchpok_verification.rs",
+        "rust/blackchpok_migration_point.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/point_edit.py",
@@ -625,9 +625,9 @@
         "M14"
       ],
       "native_reference_paths": [
-        "rust/native_migration_compiler.rs",
-        "rust/native_migration_contract.rs",
-        "rust/native_migration_point.rs"
+        "rust/blackchpok_verification_compiler.rs",
+        "rust/blackchpok_migration_contract.rs",
+        "rust/blackchpok_migration_point.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/code_quality.py",
@@ -673,9 +673,9 @@
         "M10"
       ],
       "native_reference_paths": [
-        "rust/native_discovery.rs",
-        "rust/native_discovery_state.rs",
-        "rust/native_public_migration.rs"
+        "rust/blackchpok_discovery.rs",
+        "rust/blackchpok_discovery_state.rs",
+        "rust/blackchpok_public_migration.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/cloud_agents.py",
@@ -721,8 +721,8 @@
         "M16"
       ],
       "native_reference_paths": [
-        "rust/native_agent.rs",
-        "rust/autonomous_policy.rs"
+        "rust/blackchpok_agent.rs",
+        "rust/blackchpok_autonomous_policy.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/agent_runtime.py",
@@ -771,11 +771,11 @@
         "M17"
       ],
       "native_reference_paths": [
-        "rust/native_migration.rs",
-        "rust/native_migration_parts.rs",
-        "rust/native_migration_contract.rs",
-        "rust/native_migration_pipeline.rs",
-        "rust/native_migration_drafts.rs",
+        "rust/blackchpok_migration.rs",
+        "rust/blackchpok_migration_parts.rs",
+        "rust/blackchpok_migration_contract.rs",
+        "rust/blackchpok_migration_pipeline.rs",
+        "rust/blackchpok_migration_drafts.rs",
         "rust/migration_main.rs"
       ],
       "python_reference_paths": [
@@ -853,7 +853,7 @@
         "M19"
       ],
       "native_reference_paths": [
-        "rust/native_chain.rs",
+        "rust/blackchpok_chain_client.rs",
         "rust/native_chain_windows.rs"
       ],
       "python_reference_paths": [
@@ -897,7 +897,7 @@
         "M20"
       ],
       "native_reference_paths": [
-        "rust/native_chain.rs"
+        "rust/blackchpok_chain_client.rs"
       ],
       "python_reference_paths": [
         "blackchpok_ide/wallet_dialog.py",
@@ -1085,8 +1085,8 @@
         "M15"
       ],
       "native_reference_paths": [
-        "rust/png_filter.rs",
-        "rust/rgb_transform.rs",
+        "rust/blackchpok_png_filter.rs",
+        "rust/blackchpok_rgb_transform.rs",
         "rust/point_edit_ffi.rs"
       ],
       "python_reference_paths": [
@@ -1610,7 +1610,7 @@
       "end_line": 46,
       "module": "M11",
       "capability": "context.select",
-      "target_path": "rust/context_policy.rs",
+      "target_path": "rust/blackchpok_context_policy.rs",
       "target_symbol": "select_retention",
       "action": "reuse_review",
       "notes": "Normalized typed inputs; Python malformed values, enum and ABI adapters still need review."
@@ -1623,7 +1623,7 @@
       "end_line": 270,
       "module": "M11",
       "capability": "context.budget",
-      "target_path": "rust/context_policy.rs",
+      "target_path": "rust/blackchpok_context_policy.rs",
       "target_symbol": "working_window",
       "action": "reuse_review",
       "notes": "Typed sizing only; compare defaults, coercion and extreme inputs."
@@ -1636,7 +1636,7 @@
       "end_line": 476,
       "module": "M11",
       "capability": "context.budget",
-      "target_path": "rust/context_policy.rs",
+      "target_path": "rust/blackchpok_context_policy.rs",
       "target_symbol": "plan",
       "action": "reuse_review",
       "notes": "Compare legacy budget properties and defaults; no full-file claim."
@@ -1649,7 +1649,7 @@
       "end_line": 538,
       "module": "M11",
       "capability": "context.budget",
-      "target_path": "rust/context_policy.rs",
+      "target_path": "rust/blackchpok_context_policy.rs",
       "target_symbol": "bounded_output_tokens",
       "action": "reuse_review",
       "notes": "Typed count contract; Python negative/invalid inputs need adapter review."
@@ -1662,7 +1662,7 @@
       "end_line": 15,
       "module": "M03",
       "capability": "storage.commit",
-      "target_path": "rust/native_durable.rs",
+      "target_path": "rust/blackchpok_durable.rs",
       "target_symbol": "sync_directory",
       "action": "reuse_review",
       "notes": "Existing OS primitive; verify actual callers and supported platforms."
@@ -1675,7 +1675,7 @@
       "end_line": 35,
       "module": "M03",
       "capability": "storage.commit",
-      "target_path": "rust/native_durable.rs",
+      "target_path": "rust/blackchpok_durable.rs",
       "target_symbol": "publish_staged",
       "action": "extend_review",
       "notes": "Preserve no-replace and POSIX hard-link vs Windows move behavior; trusted-directory adapter only."
@@ -1688,7 +1688,7 @@
       "end_line": 889,
       "module": "M17",
       "capability": "agent.step",
-      "target_path": "rust/autonomous_policy.rs",
+      "target_path": "rust/blackchpok_autonomous_policy.rs",
       "target_symbol": "decision",
       "action": "reuse_review",
       "notes": "Match valid six-byte flags and decision names; retain typed invalid-input checks and separate side effects in callers."
@@ -1701,7 +1701,7 @@
       "end_line": 720,
       "module": "M07",
       "capability": "task.enqueue",
-      "target_path": "rust/native_queue.rs",
+      "target_path": "rust/blackchpok_queue.rs",
       "target_symbol": "enqueue",
       "action": "extend_review",
       "notes": "Existing durable enqueue requires typed IDs, chat and workspace; preserve supported metadata and ordering through reviewed adapters. Do not weaken scope, duplicate or dependency checks."
@@ -1714,7 +1714,7 @@
       "end_line": 1267,
       "module": "M07",
       "capability": "task.claim",
-      "target_path": "rust/autonomous_policy.rs",
+      "target_path": "rust/blackchpok_autonomous_policy.rs",
       "target_symbol": "next_ready",
       "action": "extend_review",
       "notes": "Shared pure user-first selection. Python permits an empty chat filter; Rust intentionally requires a scope. Keep recovery fencing and durable reservation separate; never dispatch from a planning hint."

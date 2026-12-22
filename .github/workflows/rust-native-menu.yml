@@ -7,6 +7,7 @@ on:
       - rust/native_menu/**
       - rust/migration_main.rs
       - rust/native_*.rs
+      - rust/blackchpok_*.rs
       - rust/point_edit_ffi.rs
       - Cargo.toml
       - Cargo.lock
@@ -20,6 +21,7 @@ on:
       - rust/native_menu/**
       - rust/migration_main.rs
       - rust/native_*.rs
+      - rust/blackchpok_*.rs
       - rust/point_edit_ffi.rs
       - Cargo.toml
       - Cargo.lock
@@ -148,15 +150,53 @@ jobs:
           name: rust-migration-visual-smoke
           path: migration-visual/
           if-no-files-found: warn
+      - name: Rehearse Windows installer without Get-FileHash
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $fixture=Join-Path ([IO.Path]::GetTempPath()) ('blackchpok-install-'+[guid]::NewGuid().ToString('N'))
+          try {
+            $dir=Join-Path $fixture 'rust\native_menu\target\release'
+            New-Item -ItemType Directory -Path $dir,(Join-Path $fixture 'tools') -Force | Out-Null
+            $installer=Join-Path $fixture 'tools\blackchpok_install_windows_ide.ps1'
+            Copy-Item ./tools/blackchpok_install_windows_ide.ps1 $installer
+            $source=Join-Path $dir 'blackchpok-menu.exe'
+            $dest=Join-Path $dir 'blackchpok.exe'
+            function Get-FileHash { throw 'Unavailable cmdlet fixture' }
+            [IO.File]::WriteAllText($source,'abc',[Text.UTF8Encoding]::new($false))
+            $out=& $installer 6>&1
+            if (($out -join ' ') -notmatch 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'){throw 'Known SHA-256 vector mismatch'}
+            if ([IO.File]::ReadAllText($dest) -cne 'abc'){throw 'First install mismatch'}
+            $before=(Get-Item -LiteralPath $dest).LastWriteTimeUtc
+            & $installer
+            if ((Get-Item -LiteralPath $dest).LastWriteTimeUtc -ne $before){throw 'Idempotent install changed file'}
+            [IO.File]::WriteAllText($source,'replacement',[Text.UTF8Encoding]::new($false))
+            & $installer
+            if ([IO.File]::ReadAllText($dest) -cne 'replacement' -or [IO.File]::ReadAllText($source) -cne 'replacement'){throw 'Replacement mismatch'}
+            if (@(Get-ChildItem -LiteralPath $dir -Filter '*.tmp').Count){throw 'Staged files remain'}
+            & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $installer
+            if ($LASTEXITCODE -ne 0){throw 'Windows PowerShell compatibility failed'}
+          } finally {
+            Remove-Item -LiteralPath $fixture -Recurse -Force
+          }
+      - name: Install canonical Windows executable name
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./tools/blackchpok_install_windows_ide.ps1
+          $p='rust/native_menu/target/release'
+          if((Get-FileHash "$p/blackchpok.exe").Hash -ne (Get-FileHash "$p/blackchpok-menu.exe").Hash){throw 'Executable identity mismatch'}
+          ./tools/blackchpok_install_windows_ide.ps1
       - name: Record binary SHA-256
         shell: bash
-        run: python -c "import hashlib,pathlib,json; p=pathlib.Path('rust/native_menu/target/release'); f=next(x for x in p.iterdir() if x.name in ('blackchpok-menu','blackchpok-menu.exe')); pathlib.Path('menu-binary-sha256.json').write_text(json.dumps({'filename':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()}))"
+        run: python -c "import hashlib,pathlib,json; p=pathlib.Path('rust/native_menu/target/release'); f=p/('blackchpok.exe' if (p/'blackchpok.exe').is_file() else 'blackchpok-menu'); pathlib.Path('menu-binary-sha256.json').write_text(json.dumps({'filename':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()}))"
       - uses: actions/upload-artifact@v4
         with:
           name: rust-menu-candidate-${{ matrix.os }}
           path: |
             rust/native_menu/target/release/blackchpok-menu
-            rust/native_menu/target/release/blackchpok-menu.exe
+            rust/native_menu/target/release/blackchpok.exe
             menu-binary-sha256.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -166,4 +206,86 @@ jobs:
           path: |
             rust/native_menu/Cargo.lock
             menu-dependencies.json
+          if-no-files-found: warn
+
+  dx12-rehearsal:
+    # Explicit trial commit only; normal product build/lock remain unchanged.
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[dx12-rehearsal]')
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+      PYTHONUTF8: "1"
+      BLACKCHPOK_NO_SAVE: "1"
+      BLACKCHPOK_UI_RENDERER: dx12
+      WGPU_BACKEND: dx12
+      BLACKCHPOK_UI_SOFTWARE: "0"
+      BLACKCHPOK_UI_STEADY_FRAMES: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Resolve separate diagnostic candidate and preserve lock evidence
+        shell: bash
+        run: |
+          python - <<'PY'
+          import pathlib, json, hashlib, subprocess, tomllib
+          root = pathlib.Path('rust/native_menu')
+          out = pathlib.Path('blackchpok-dx12-review')
+          out.mkdir(exist_ok=False)
+          def edit(path, replacements):
+              text = path.read_text(encoding='utf-8')
+              for old, new in replacements:
+                  if text.count(old) != 1: raise SystemExit('Unexpected source anchor: '+str(path))
+                  text = text.replace(old, new)
+              path.write_text(text, encoding='utf-8', newline='\n')
+          edit(root/'Cargo.toml', [("features = [\"default_fonts\", \"glow\", \"wayland\", \"x11\", \"accesskit\"]", "features = [\"default_fonts\", \"glow\", \"wgpu\", \"wayland\", \"x11\", \"accesskit\"]"), ("arboard = { version = \"=3.7.0\", default-features = false }", "arboard = { version = \"=3.7.0\", default-features = false }\nwgpu = { version = \"=27.0.1\", default-features = false, features = [\"dx12\"] }")])
+          edit(root/'src/main.rs', [("fn stable_native_options()->eframe::NativeOptions{\n    eframe::NativeOptions{renderer:eframe::Renderer::Glow,vsync:true,multisampling:0,", "fn blackchpok_trial_renderer(dx12:bool)->eframe::Renderer{\n    if dx12{eframe::Renderer::Wgpu}else{eframe::Renderer::Glow}\n}\nfn blackchpok_trial_dx12_requested()->bool{\n    cfg!(windows)&&(std::env::var(\"BLACKCHPOK_UI_RENDERER\").as_deref()==Ok(\"dx12\")||std::env::current_exe().ok().and_then(|p|p.file_name().map(|n|n==\"blackchpok_dx12.exe\")).unwrap_or(false))\n}\nfn stable_native_options()->eframe::NativeOptions{\n    eframe::NativeOptions{renderer:blackchpok_trial_renderer(blackchpok_trial_dx12_requested()),vsync:true,multisampling:0,"), ("    let options=stable_native_options();\n    assert!(options.vsync);", "    assert!(matches!(blackchpok_trial_renderer(true),eframe::Renderer::Wgpu));\n    assert!(matches!(blackchpok_trial_renderer(false),eframe::Renderer::Glow));\n    let options=stable_native_options();\n    assert!(options.vsync);")])
+          edit(root/'src/blackchpok_migration_panel.rs', [("        let _=writeln!(report,\"ui_presentation renderer=Glow acceleration_request={} steady_repaint_trial={} vsync_requested=true\",super::ui_presentation_mode(),std::env::var(\"BLACKCHPOK_UI_STEADY_FRAMES\").as_deref()==Ok(\"1\"));", "        let _=writeln!(report,\"ui_presentation renderer_requested={} acceleration_request={} steady_repaint_trial={} vsync_requested=true\",if super::blackchpok_trial_dx12_requested(){\"Wgpu/DX12\"}else{\"Glow\"},super::ui_presentation_mode(),std::env::var(\"BLACKCHPOK_UI_STEADY_FRAMES\").as_deref()==Ok(\"1\"));")])
+          old = tomllib.loads((root/'Cargo.lock').read_text(encoding='utf-8'))
+          (out/'original-lock.toml').write_bytes((root/'Cargo.lock').read_bytes())
+          subprocess.run(['cargo','+1.95.0','metadata','--format-version','1','--manifest-path',str(root/'Cargo.toml')],check=True,stdout=subprocess.DEVNULL)
+          new = tomllib.loads((root/'Cargo.lock').read_text(encoding='utf-8'))
+          def pins(lock): return {(p['name'],p['version'],p.get('source',''),p.get('checksum','')) for p in lock['package'] if p.get('source')}
+          removed = pins(old)-pins(new)
+          added = pins(new)-pins(old)
+          (out/'lock-delta.json').write_text(json.dumps({'removed':sorted(removed),'added':sorted(added)},indent=2),encoding='utf-8')
+          if removed: raise SystemExit('Existing registry pins changed; review required')
+          for p in [root/'Cargo.toml',root/'Cargo.lock']:
+              (out/p.name).write_bytes(p.read_bytes())
+          (out/'candidate.patch').write_bytes(subprocess.check_output(['git','diff','--','rust/native_menu']))
+          (out/'source.json').write_text(json.dumps({'base':subprocess.check_output(['git','rev-parse','HEAD']).decode().strip(),'files':{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in [root/'Cargo.toml',root/'Cargo.lock',root/'src/main.rs',root/'src/blackchpok_migration_panel.rs']}},indent=2),encoding='utf-8')
+          PY
+      - name: Fetch exact resolved trial dependencies
+        run: cargo +1.95.0 fetch --locked --manifest-path rust/native_menu/Cargo.toml
+      - name: Build matching supervisor
+        run: cargo +1.95.0 build --release --locked --offline --bin blackchpok-migration
+      - name: Prepare reference fixtures
+        run: python -c "import runpy; runpy.run_path('tests/test_point_edit.py')['write_rust_oracle']('point-edit-oracle.tsv')"
+      - name: Test trial UI with existing regression fixtures
+        env:
+          POINT_EDIT_FIXTURES: ${{ github.workspace }}/point-edit-oracle.tsv
+          BLACKCHPOK_UI_SMOKE_SUPERVISOR: ${{ github.workspace }}/target/release/blackchpok-migration.exe
+        run: cargo +1.95.0 test --release --locked --offline --manifest-path rust/native_menu/Cargo.toml
+      - name: Link DX12 candidate executable
+        run: cargo +1.95.0 build --release --locked --offline --manifest-path rust/native_menu/Cargo.toml
+      - name: Name the linked DX12 diagnostic executable
+        shell: pwsh
+        run: |
+          $src='rust/native_menu/target/release/blackchpok-menu.exe'
+          $dest='blackchpok-dx12-review/blackchpok_dx12.exe'
+          Copy-Item -LiteralPath $src -Destination $dest
+          if((Get-FileHash $src).Hash -ne (Get-FileHash $dest).Hash){throw 'DX12 executable copy mismatch'}
+          (Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content -Encoding ascii 'blackchpok-dx12-review/blackchpok_dx12.sha256'
+      - name: Preserve reviewable diagnostic patch and lock
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blackchpok-dx12-review
+          path: blackchpok-dx12-review/
           if-no-files-found: warn

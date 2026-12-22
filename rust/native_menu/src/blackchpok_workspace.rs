@@ -4,11 +4,15 @@
 #![forbid(unsafe_code)]
 
 use eframe::egui;
-use blackchpok_point_edit as point_edit;
-#[path="studio.rs"]
+use blackchpok_point_edit::blackchpok_exact_edit;
+#[path="blackchpok_studio.rs"]
 mod studio;
-#[path="live_view.rs"]
+#[path="blackchpok_live_view.rs"]
 pub(crate) mod live_view;
+// One implementation; keep the original module path and descriptor IDs.
+pub(crate) use live_view as blackchpok_workbench_live_views;
+#[allow(unused_imports)]
+pub(crate) use live_view as workbench_live_views;
 use egui::text::{CCursor, CCursorRange};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
@@ -295,7 +299,7 @@ impl Workspace {
         let path=folder.join(name);
         let mut stage=Staged::create(&parent,"copy")?;
         let file=stage.file.as_mut().unwrap();
-        if bom{file.write_all(point_edit::BOM)?;}
+        if bom{file.write_all(blackchpok_exact_edit::BOM)?;}
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         stage.close_file();
@@ -432,8 +436,8 @@ impl Tab {
 
     fn replace_exact(&mut self, all:bool)->Result<usize,&'static str>{
         let source=self.draft.as_bytes();
-        let edits=point_edit::exact_changes(source,&self.query,&self.replacement,all)?;
-        let result=point_edit::apply_changes(source,&edits)?;
+        let edits=blackchpok_exact_edit::blackchpok_exact_changes(source,&self.query,&self.replacement,all)?;
+        let result=blackchpok_exact_edit::blackchpok_apply_changes(source,&edits)?;
         if result.len()+usize::from(self.buffer.bom)*3>MAX_FILE {return Err("File limit");}
         let first=&edits[0];
         let start=self.draft[..first.start].chars().count();
@@ -476,7 +480,7 @@ impl Tab {
             ui.horizontal_top(|ui|{
                 ui.add_space(gutter);
                 let lang=self.buffer.path.extension().and_then(|v|v.to_str()).unwrap_or("");
-                let mut syntax=|ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32|super::highlight_style(ui,text,width,prefs.size as f32,lang,live_view::style(ui.ctx(),live_view::EDITOR));
+                let mut syntax=|ui:&egui::Ui,text:&dyn egui::TextBuffer,width:f32|super::highlight_style(ui,text,width,prefs.size as f32,lang,blackchpok_workbench_live_views::style(ui.ctx(),blackchpok_workbench_live_views::EDITOR));
                 let edit=egui::TextEdit::multiline(&mut self.draft)
                     .code_editor().id(id).char_limit(MAX_FILE).desired_width(f32::INFINITY)
                     .desired_rows(26).layouter(&mut syntax);
@@ -810,8 +814,8 @@ impl Workspace {
 
 enum Reply {
     Development(blackchpok_point_edit::native_chain::OwnerDevelopmentGrant,io::Result<studio::ResultMsg>),
-    Views(io::Result<live_view::Snapshot>),
-    Startup(io::Result<live_view::Snapshot>,io::Result<Listing>),
+    Views(io::Result<blackchpok_workbench_live_views::Snapshot>),
+    Startup(io::Result<blackchpok_workbench_live_views::Snapshot>,io::Result<Listing>),
     Models(io::Result<Listing>,HardwareSnapshot),
     Metadata(PathBuf,io::Result<ModelReport>),
     Export(Option<ExportView>),
@@ -1086,9 +1090,20 @@ impl ExportView {
     }
 }
 
+fn remembered_panel_width(previous:u16,measured:f32,user_resize:bool)->u16{
+    if user_resize&&measured.is_finite(){measured.round().clamp(64.,8192.) as u16}else{previous}
+}
+#[cfg(test)]
+#[test]
+fn automatic_layout_clamps_do_not_overwrite_requested_panel_width(){
+    assert_eq!(remembered_panel_width(330,180.,false),330);
+    assert_eq!(remembered_panel_width(0,110.,false),0);
+    assert_eq!(remembered_panel_width(330,280.,true),280);
+    assert_eq!(remembered_panel_width(330,f32::NAN,true),330);
+}
 struct NativeApp {
     studio:studio::Studio,
-    views:live_view::Live,
+    views:blackchpok_workbench_live_views::Live,
     workspace: Workspace,
     migration: super::migration_panel::Panel,
     chain: super::chain_panel::Panel,
@@ -1158,7 +1173,7 @@ impl NativeApp {
             copy_name:None,started:std::time::Instant::now(),job_start:None,elapsed:None,
             create_name: String::new(), create_directory: false, show_search: false,
             project_query: String::new(), navigate:None, insensitive: false, search_result: None,
-            smoke, maximize:if smoke{0}else{3}, smoke_frames: 0, smoke_capture:None,smoke_requested:false,smoke_ok,
+            smoke, maximize:0, smoke_frames: 0, smoke_capture:None,smoke_requested:false,smoke_ok,
         };
         // Use the platform UI typeface when available, retaining egui glyph fallbacks.
         let candidates: &[&str] = if cfg!(windows) { &["C:/Windows/Fonts/segoeui.ttf","C:/Windows/Fonts/segoeuib.ttf"] }
@@ -1187,7 +1202,7 @@ impl NativeApp {
             }
             app.open(PathBuf::from("smoke.txt"), ctx);
         }
-        else { app.start(ctx,|w|Ok(Reply::Startup(w.view_snapshot(Default::default(),live_view::Action::Recover),w.list(Path::new(""))))); }
+        else { app.start(ctx,|w|Ok(Reply::Startup(w.view_snapshot(Default::default(),blackchpok_workbench_live_views::Action::Recover),w.list(Path::new(""))))); }
         app
     }
 
@@ -1456,7 +1471,7 @@ impl NativeApp {
         let mut migration_load=false;
         let mut benchmark=None;
         let panel=&mut self.models;
-        egui::Window::new(tr("Local models · GGUF","Локальні моделі · GGUF"))
+        egui::Window::new(tr("BlackChpok Models · GGUF","BlackChpok Models · GGUF"))
             .id(egui::Id::new("local-models")).open(&mut open).default_width(560.).vscroll(true).show(ctx,|ui|{
             ui.horizontal(|ui|{
                 ui.strong("models/");
@@ -1775,7 +1790,7 @@ impl NativeApp {
                     if ui.button(tr("Local chain status…","Стан локального блокчейну…")).clicked(){self.chain.open=true;ui.close();}
                 });
                 ui.menu_button(tr("Model","Модель"),|ui|{
-                    if ui.add_enabled(!busy,egui::Button::new(tr("Local models · GGUF","Локальні моделі · GGUF"))).clicked(){
+                    if ui.add_enabled(!busy,egui::Button::new(tr("BlackChpok Models · GGUF","BlackChpok Models · GGUF"))).clicked(){
                         self.refresh_models(ctx);
                         ui.close();
                     }
@@ -1905,7 +1920,7 @@ impl NativeApp {
                     ui.horizontal_top(|ui|{
                         ui.vertical(|ui|{
                             ui.set_width(155.);
-                            for (idx,title) in [tr("Editor","Редактор"),tr("Workspace","Робоча область"),support_title(uk),tr("Live appearance","Вигляд наживо")].into_iter().enumerate(){
+                            for (idx,title) in [tr("Editor","Редактор"),tr("Workspace","Робоча область"),support_title(uk),tr("Live appearance","Вигляд наживо"),tr("Cloud AI / API","Хмарні ШІ / API")].into_iter().enumerate(){
                                 ui.selectable_value(&mut self.settings_page,idx,title);
                             }
                         });
@@ -1923,6 +1938,8 @@ impl NativeApp {
                                 ui.checkbox(&mut self.editor.active_line,tr("Highlight current line","Підсвічувати поточний рядок"));
                                 ui.label(egui::RichText::new("fn main() {}").monospace().size(self.editor.size as f32));
                                 if ui.button(tr("Reset editor","Скинути параметри редактора")).clicked(){self.editor=EditorPrefs::default();}
+                            }else if self.settings_page==4{
+                                self.migration.draw_gemini_settings(ui,uk,&self.workspace.root);
                             }else if self.settings_page==3{
                                 if let Some((expected,action))=self.views.panel(ui,uk,self.pending.is_some()){
                                     self.start(ctx,move|w|Ok(Reply::Views(w.view_snapshot(expected,action))));
@@ -1941,7 +1958,7 @@ impl NativeApp {
                         });
                     });
                     ui.separator();
-                    if self.settings_page!=3{
+                    if self.settings_page!=3&&self.settings_page!=4{
                     ui.label(tr("Changes apply immediately. Save session keeps editor preferences, layout, theme and language.","Зміни діють одразу. Сеанс зберігає параметри редактора, розкладку, тему й мову."));
                     save_session|=ui.add_enabled(!locked&&!dirty,egui::Button::new(tr("Save session","Зберегти сеанс"))).clicked();
                     }
@@ -2006,6 +2023,9 @@ impl NativeApp {
             if right{egui::SidePanel::right(id)}else{egui::SidePanel::left(id)}
         };
         let panel_width=|i:usize,default:f32|if layout.widths[i]==0{default}else{layout.widths[i] as f32};
+        // Same persisted-layout rule as Desktop: transient animation or
+        // window-size constraints must not become the next requested width.
+        let resize_active=ctx.input(|i|i.pointer.any_down())&&egui::DragAndDrop::payload::<super::PanelDrag>(ctx).is_none();
         let tree=side_panel(0);
         let tree_result=tree.resizable(true).default_width(panel_width(0,281.)).max_width(ctx.content_rect().width()*0.43).show_animated(ctx,self.show_files, |ui| {
             ui.add_space(10.);
@@ -2111,7 +2131,7 @@ impl NativeApp {
                 }
             });
         });
-        if let Some(p)=tree_result{self.panel_widths[0]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
+        if let Some(p)=tree_result{self.panel_widths[0]=remembered_panel_width(self.panel_widths[0],p.response.rect.width(),resize_active&&self.show_files);}
         {
             let width=ctx.content_rect().width();
             let mut pick_model=false;
@@ -2336,7 +2356,7 @@ impl NativeApp {
                     });
                 });
             if pick_model{self.refresh_models(ctx);}
-            if let Some(p)=agent_result{self.panel_widths[1]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
+            if let Some(p)=agent_result{self.panel_widths[1]=remembered_panel_width(self.panel_widths[1],p.response.rect.width(),resize_active&&self.agent);}
         }
         {
             let search_result=side_panel(2).resizable(true).default_width(panel_width(2,330.)).max_width((ctx.available_rect().width()*0.48).max(140.)).show_animated(ctx,self.show_search, |ui| {
@@ -2367,7 +2387,7 @@ impl NativeApp {
                     });
                 }
             });
-            if let Some(p)=search_result{self.panel_widths[2]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
+            if let Some(p)=search_result{self.panel_widths[2]=remembered_panel_width(self.panel_widths[2],p.response.rect.width(),resize_active&&self.show_search);}
         }
         {
             let cards_result=side_panel(3).resizable(true).default_width(panel_width(3,212.)).max_width((ctx.available_rect().width()*0.44).max(96.)).show_animated(ctx,self.show_code,|ui|{
@@ -2395,7 +2415,7 @@ impl NativeApp {
                     }
                 }
             });
-            if let Some(p)=cards_result{self.panel_widths[3]=p.response.rect.width().round().clamp(64.,8192.) as u16;}
+            if let Some(p)=cards_result{self.panel_widths[3]=remembered_panel_width(self.panel_widths[3],p.response.rect.width(),resize_active&&self.show_code);}
         }
         self.local.reserve_migration(self.migration.reserves_model());
         self.chain.draw(ctx,uk,!self.smoke&&self.discard.is_none());
@@ -2462,7 +2482,7 @@ impl NativeApp {
                 });
                 if !tab.query.is_empty() {
                     ui.horizontal_wrapped(|ui|{
-                        ui.label("Point Edit");
+                        ui.label("BlackChpok Exact Edit");
                         ui.add(egui::TextEdit::singleline(&mut tab.replacement).char_limit(4096).desired_width(175.).hint_text(tr("Replacement","Заміна")));
                         for (all,label) in [(false,tr("Replace unique","Замінити єдиний збіг")),(true,tr("Replace all","Замінити всі"))]{
                             if ui.add_enabled(!locked,egui::Button::new(label)).clicked(){
@@ -2475,7 +2495,7 @@ impl NativeApp {
                                         state.set_undoer(undo);
                                         state.store(ctx,id);
                                         self.show_diff=true;
-                                        self.status=format!("Point Edit · {} {count}",tr("Replacements:","Замін:"));
+                                        self.status=format!("BlackChpok Exact Edit · {} {count}",tr("Replacements:","Замін:"));
                                     }
                                     Err(_)=>self.status=tr("Refused. Check exact match, ambiguity and size limits.","Відхилено. Перевірте збіги, неоднозначність і розмір.").into()
                                 }
@@ -2718,7 +2738,13 @@ impl NativeApp {
 }
 
 impl eframe::App for NativeApp {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) { self.draw(ctx); }
+    fn clear_color(&self,visuals:&egui::Visuals)->[f32;4]{super::opaque_clear_color(visuals)}
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let began=std::time::Instant::now();
+        self.draw(ctx);
+        self.migration.record_workspace_draw(began.elapsed());
+        if !self.smoke{super::pace_native_frame(ctx);}
+    }
 }
 
 pub fn run(root: PathBuf, smoke: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -2734,7 +2760,7 @@ pub fn run(root: PathBuf, smoke: bool) -> Result<(), Box<dyn std::error::Error>>
     }else{[1390.,880.]};
     let opts = eframe::NativeOptions {
         viewport: if smoke {viewport.with_inner_size(size)} else {viewport.with_maximized(true)},
-        renderer: eframe::Renderer::Glow, multisampling: 0, ..Default::default()
+        ..super::stable_native_options()
     };
     eframe::run_native("BLACK CH·POK IDE / Native Workspace", opts, Box::new(move |cc|
         Ok(Box::new(NativeApp::new(workspace, &cc.egui_ctx, smoke, result)))))?;

@@ -17,6 +17,7 @@ PUBLIC_FILES=("README.md","requirements.txt","start_chain.bat","start_chain.sh",
               "device_admission_review.py","tests/test_device_admission_review.py",
               "tpm_quote_review.py","tests/test_tpm_quote_review.py",
               "funded_service.py","tests/test_funded_service.py")
+LEGAL_FILES=("LICENSE","LICENSE_UA.md","COPYRIGHT.md","COMMERCIAL_LICENSE.md","TRADEMARK_POLICY.md","CONTRIBUTORS.md","CONTRIBUTOR_AGREEMENT.md","docs/THIRD_PARTY_NOTICES.md")
 MAX_FILE=2*1024*1024
 
 
@@ -60,6 +61,10 @@ def verify_imports(name,body):
 def build(repo,output):
     repo=Path(repo).resolve(strict=True)
     payload={name:read_source(repo/"chain_node",name) for name in PUBLIC_FILES}
+    legal={name:read_source(repo,name) for name in LEGAL_FILES}
+    if any(not body for body in legal.values()):
+        raise ValueError("Empty required legal file")
+    payload.update(legal)
     # Retain the internal namespace for existing relative imports, but NOT
     # the IDE's package initializer, which imports settings and launches UI.
     payload["blackchpok_ide/__init__.py"]=b'"""Shared BlackChpok Chain implementation; no IDE entry point."""\n'

@@ -1,5 +1,7 @@
 # BLACK·CH·POK IDE
 
+**Component naming transition:** BlackChpok Memory (NEUROMESH), BlackChpok PieceGrid (CodeMesh), BlackChpok GPU Grid (NeuralMesh), BlackChpok Verification (Guardian), BlackChpok Workbench Live (Live Studio), BlackChpok Models (Model Hub). These are preliminarily screened working presentation labels in STABLE, not registered marks. Legacy code, protocol and data identifiers remain valid. [Name register](docs/NAME_REGISTER.md).
+
 **License: [BCCL-1.0](LICENSE) — Source-Available.** Free personal, educational and noncommercial use, including local modification. Commercial use, resale and commercial hosting require a separate written license. [Commercial licensing](COMMERCIAL_LICENSE.md) · [Український переклад](LICENSE_UA.md) · [Copyright](COPYRIGHT.md). Third-party licenses remain in force.
 
 **Community Development:** public ideas, bug reports and reproducible test reports are welcome. See [participation rules](CONTRIBUTING.md) and [COMMUNITY](https://github.com/mortalmad92/BLACK-CH-POK-IDE/tree/COMMUNITY). External code merges are on hold pending rights and security review.
@@ -33,12 +35,12 @@ The architecture combines three complementary AI capabilities:
 | Capability | Purpose |
 | --- | --- |
 | **Local AI** | Run your own model and work with local files and tools. |
-| **CodeMesh** | Delegate bounded tasks to independent agents running compatible models on other computers. |
-| **NeuralMesh** | Distribute the computation of one large model across many compatible computers. |
+| **BlackChpok PieceGrid** | Delegate bounded tasks to independent agents running compatible models on other computers. |
+| **BlackChpok GPU Grid** | Distribute the computation of one large model across many compatible computers. |
 
 A unified chat, owner-first resource scheduling and a proposed CHPOK service economy connect these capabilities. The long-term goal is to make advanced AI accessible to both powerful workstations and modest CPU-only computers, without requiring users to share resources.
 
-**Development status — active, not production-ready.** The local IDE and experimental components exist. NeuralMesh distributed inference, autonomous public model sharing, complete remote agent workflows, confidential execution, finalized CHPOK payments and exchange integration remain targets, not released services. The latest consolidated [development roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) is tracked in [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51); the default branch may lag behind the candidate. No public network or financial activation is authorized.
+**Development status — active, not production-ready.** The local IDE and experimental components exist. BlackChpok GPU Grid distributed inference, autonomous public model sharing, complete remote agent workflows, confidential execution, finalized CHPOK payments and exchange integration remain targets, not released services. The latest consolidated [development roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) is tracked in [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51); the default branch may lag behind the candidate. No public network or financial activation is authorized.
 
 ## Contents
 
@@ -48,7 +50,7 @@ A unified chat, owner-first resource scheduling and a proposed CHPOK service eco
 - [The development experience](#the-development-experience)
 - [Target architecture](#target-architecture)
 - [Distributed intelligence and quality](#distributed-intelligence-and-quality)
-- [NeuralMesh: collective AI models](#neuralmesh-collective-ai-models)
+- [BlackChpok GPU Grid: collective AI models](#blackchpok-gpu-grid-collective-ai-models)
 - [Security and privacy](#security--privacy)
 - [BlackChpok Chain and CHPOK](#blackchpok-chain-and-chpok)
 - [Light Node](#light-node)
@@ -67,7 +69,7 @@ A unified chat, owner-first resource scheduling and a proposed CHPOK service eco
 | --- | --- |
 | BLACK | Brand identity |
 | C — Context | Project-aware knowledge and relevant working context |
-| H — Hub | Unified context management, local RAG and NEUROMESH memory |
+| H — Hub | Unified context management, local RAG and BlackChpok Memory memory |
 | P — Peer-to-Peer | Optional distributed compute across authorized network participants |
 | O — Orchestration | Coordination of models, agents, tools, tasks and resources |
 | K — Kernel | The logical orchestration core, not an operating-system kernel |
@@ -94,7 +96,7 @@ The architecture targets Windows, Linux and macOS. Common protocol, wallet and c
 | Mode | Main agent | Optional network assistance |
 | --- | --- | --- |
 | Local Only | Your local model | Off; no network inference charges |
-| Hybrid | Your local model | CodeMesh **or** NeuralMesh, one at a time |
+| Hybrid | Your local model | BlackChpok PieceGrid **or** BlackChpok GPU Grid, one at a time |
 | Network Only | A chosen network model | Direct network inference with a lightweight local tool controller; no local model or GPU required |
 
 Choose a local model, open a project folder, create a chat and describe a task. In Hybrid, a compact selector beside the message field enables one type of network helper and its model list. The primary agent can delegate a scoped task through a tool, report which helper it uses and why, independently review the result and integrate accepted changes. No extra chat or mandatory configuration wizard.
@@ -105,8 +107,8 @@ Network Only is designed for users who want to purchase computing services witho
 
 *Target — sharing is optional and independent of the chosen chat mode.*
 
-- Offer an already installed compatible model as a CodeMesh worker, reusing immutable weights when safe and isolating other users' inference sessions from personal files, prompts and memory.
-- Contribute only approved model parts or a separately authorized seed role to NeuralMesh. A persistent storage limit, starting at zero, controls the aggregate contribution; no fixed 1 GB allocation.
+- Offer an already installed compatible model as a BlackChpok PieceGrid worker, reusing immutable weights when safe and isolating other users' inference sessions from personal files, prompts and memory.
+- Contribute only approved model parts or a separately authorized seed role to BlackChpok GPU Grid. A persistent storage limit, starting at zero, controls the aggregate contribution; no fixed 1 GB allocation.
 - Automatically use spare GPU capacity **between the owner's requests** when sufficient memory, thermal and workload headroom exists. One provider compute mode at a time by default. No external GPU admission while the owner has an active task.
 - On a new owner request, stop accepting remote work, safely drain or hand it over, and release the required resources before local inference. Resume sharing when safe; never force the user to wait for an entire remote task or repeatedly reload models without benefit.
 - Compact settings and truthful status indicators show real use, available resources and verified rewards. Sharing is off by default; local work always comes first.
@@ -119,7 +121,7 @@ Network Only is designed for users who want to purchase computing services witho
 
 Describe a goal in chat. The agent inspects the workspace, retrieves relevant context, plans numbered tasks, selects tools and compatible models, edits permitted files, runs checks, evaluates failures, repairs candidates and presents evidence for review. Long-running work should support pause, resume, cancellation and recovery without losing the user's changes.
 
-### BlackChpok Live Studio
+### BlackChpok Workbench Live
 
 The creation process is visualized directly inside the main IDE and chat. An embedded, collapsible Studio will show:
 
@@ -129,7 +131,7 @@ The creation process is visualized directly inside the main IDE and chat. An emb
 - Transparent model selection, privacy and consent, effort, budgets and resource measurements when available.
 - Integrated review, approval and recovery controls with real actions behind every enabled control.
 
-The left-hand chat list and main editor remain accessible. Model Hub, Terminal, Tasks and Search retain independently manageable panels or windows; Live Studio itself never becomes a separate floating window. Layout, geometry and preferences persist. The target is responsive, accessible rendering, optional reduced motion, and full Ukrainian/English localization with extensible language catalogs.
+The left-hand chat list and main editor remain accessible. BlackChpok Models, Terminal, Tasks and Search retain independently manageable panels or windows; BlackChpok Workbench Live itself never becomes a separate floating window. Layout, geometry and preferences persist. The target is responsive, accessible rendering, optional reduced motion, and full Ukrainian/English localization with extensible language catalogs.
 
 ### Multimodal creation
 
@@ -141,16 +143,16 @@ The following conceptual diagram includes components that are not yet fully inte
 
 ~~~mermaid
 flowchart TD
-    U[Developer] --> W[IDE workspace and embedded Live Studio]
+    U[Developer] --> W[IDE workspace and embedded BlackChpok Workbench Live]
     W --> A[Agent and task orchestration]
-    A <--> C[Context Hub: NEUROMESH and Local RAG]
+    A <--> C[Context Hub: BlackChpok Memory and Local RAG]
     A --> T[Permission-aware tools and MCP]
     A --> M{Execution mode}
     M --> L[Local models]
     M --> N[Authorized network execution]
     N --> X{Select one network mode}
-    X --> D[CodeMesh: independent agents]
-    X --> F[NeuralMesh: one distributed model]
+    X --> D[BlackChpok PieceGrid: independent agents]
+    X --> F[BlackChpok GPU Grid: one distributed model]
     D --> P[Compatible compute providers]
     F --> Q[Verified partial weights and elastic GPU groups]
     Q --> P
@@ -166,13 +168,13 @@ flowchart TD
 
 ### Context Hub
 
-NEUROMESH persistent memory, local RAG, workspace indexing, code navigation, contextual retrieval and lazy tool-schema routing form the foundation for handling large projects. The goal is bounded, relevant context and crash-safe continuity rather than a claim of an unlimited model context window. Model context capacity and actual retrieval quality depend on the configured backend and validation.
+BlackChpok Memory persistent memory, local RAG, workspace indexing, code navigation, contextual retrieval and lazy tool-schema routing form the foundation for handling large projects. The goal is bounded, relevant context and crash-safe continuity rather than a claim of an unlimited model context window. Model context capacity and actual retrieval quality depend on the configured backend and validation.
 
 ## Distributed intelligence and quality
 
 *Target — reliable coordination and verified results rather than a collection of independent AI responses.*
 
-**CodeMesh (BCMP)** will decompose complex goals into a dependency graph of bounded, versioned work units, route approved context to suitable agents, transfer content-addressed artifacts with integrity checks, resume interrupted transfers and assemble the accepted result transactionally. Heavy builds, tests and integration may run remotely on authorized workers to keep a thin client responsive.
+**BlackChpok PieceGrid (BCMP)** will decompose complex goals into a dependency graph of bounded, versioned work units, route approved context to suitable agents, transfer content-addressed artifacts with integrity checks, resume interrupted transfers and assemble the accepted result transactionally. Heavy builds, tests and integration may run remotely on authorized workers to keep a thin client responsive.
 
 The proposed Compute Marketplace uses discovery hints from DHT, signed capabilities, measured network latency, inference throughput, queue availability, task quality and quoted cost to select compatible providers. DHT proximity alone is not a reliable performance measure. User-selected effort (Local Only, Low, Medium, High, Maximum) controls the allowed degree of parallel assistance together with the actual dependency graph and budget; no fixed number of agents is guaranteed.
 
@@ -180,11 +182,13 @@ The proposed Compute Marketplace uses discovery hints from DHT, signed capabilit
 
 Candidate generation, verification, accepted delivery and settlement are distinct states. Failed or rejected work must not be charged as accepted work; unused reservations are released under the agreed rules. A bounded repair loop can retry without exceeding the approved aggregate budget. Independent verification and explicit acceptance are required before production settlement.
 
-## NeuralMesh: collective AI models
+<a id="neuralmesh-collective-ai-models"></a>
+
+## BlackChpok GPU Grid: collective AI models
 
 *Target — distributed inference, not a claim of physically unified VRAM.*
 
-NeuralMesh is intended to let compatible computers cooperate on one model too large for an individual participant. It is different from CodeMesh independent agents and from NEUROMESH persistent memory.
+BlackChpok GPU Grid is intended to let compatible computers cooperate on one model too large for an individual participant. It is different from BlackChpok PieceGrid independent agents and from BlackChpok Memory persistent memory.
 
 - **Integrated model catalog:** choose approved model revisions directly in chat, view verified online contributors, executable coverage, active groups, reserves, availability, measured speed and request load. Green readiness requires an actually usable complete route; downloaded bytes alone are not enough.
 - **Partial-only provisioning:** ordinary workers and coordinators fetch only needed verified ranges or approved prepartitioned artifacts from Hugging Face or authorized peers. No automatic full-model download or reassembly. Full Seed is a separate voluntary, license-compliant role; Partial Seed distributes permitted cached pieces.
@@ -202,7 +206,7 @@ Local-first processing does not mean that every operation is offline. Users choo
 
 The distributed design requires explicit disclosure of exact job scope, authorized recipients, data classification, deadlines and revocable consent. Remote workers must not gain unrestricted access to the user's workspace, shell, credentials or wallet. Transport uses authenticated signed messages and encrypted channels; storage, keys, logs and artifacts require bounded access and lifecycle controls.
 
-TLS and ordinary containers do not protect plaintext against a privileged remote host. Private distributed execution must remain blocked until a separately audited confidential execution layer, compatible hardware-backed attestation, verified key release and provider isolation satisfy the roadmap. No silent privacy downgrade. Current CodeMesh review/testnet work is limited to public or synthetic fixtures.
+TLS and ordinary containers do not protect plaintext against a privileged remote host. Private distributed execution must remain blocked until a separately audited confidential execution layer, compatible hardware-backed attestation, verified key release and provider isolation satisfy the roadmap. No silent privacy downgrade. Current BlackChpok PieceGrid review/testnet work is limited to public or synthetic fixtures.
 
 The chain and wallet design requires standard cryptography, protected keys, authenticated recovery, explicit owner/member authorization and preservation of existing balances, history and 2FA. No automatic migration or mainnet activation is authorized. See [Security architecture](docs/SECURITY_ARCHITECTURE.md) and [development rules](AGENTS.md).
 
@@ -216,8 +220,8 @@ BlackChpok Chain is intended to coordinate shared wallet identity, finalized led
 
 | Provider role | Proposed payable service |
 | --- | --- |
-| CodeMesh | Accepted independent inference or task results |
-| NeuralMesh | Verified useful computation in an accepted complete result |
+| BlackChpok PieceGrid | Accepted independent inference or task results |
+| BlackChpok GPU Grid | Verified useful computation in an accepted complete result |
 | Full / Partial Seed | Unique verified useful delivery of permitted weights |
 | Storage / reserve | Necessary verified retention or availability under a separately funded contract |
 | Light Node / verifier | Independently verified network or review service |
@@ -255,7 +259,7 @@ There is no single RAM or VRAM requirement that fits every model. Check the size
 
 ## Installation & Quick Start
 
-**Installer status:** the source installer is a development candidate. Windows, Linux and macOS are target platforms; clean-install CI for Python 3.11/3.12 is pending. A successful source setup is not a native model, GUI, hardware or Guardian acceptance. The PR candidate includes verified managed llama.cpp first-install paths for Windows ZIP, Linux glibc x64/ARM64 (CPU), and macOS Intel/Apple Silicon TAR.GZ. Assets require official URLs, exact size and SHA-256; fresh POSIX publication requires a loader probe and does not overwrite existing runtimes. Physical compatibility and actual model execution remain unverified; a separately configured compatible local server is still supported. No native macOS/Linux application package is released.
+**Installer status:** the source installer is a development candidate. Windows, Linux and macOS are target platforms; clean-install CI for Python 3.11/3.12 is pending. A successful source setup is not a native model, GUI, hardware or BlackChpok Verification acceptance. The PR candidate includes verified managed llama.cpp first-install paths for Windows ZIP, Linux glibc x64/ARM64 (CPU), and macOS Intel/Apple Silicon TAR.GZ. Assets require official URLs, exact size and SHA-256; fresh POSIX publication requires a loader probe and does not overwrite existing runtimes. Physical compatibility and actual model execution remain unverified; a separately configured compatible local server is still supported. No native macOS/Linux application package is released.
 
 ### Windows
 
@@ -366,7 +370,7 @@ First-party material is available under the [BLACK CH·POK Community & Commercia
 
 ### Optional analyzer components
 
-The IDE uses its own Guardian Native security policy and is preparing optional Ruff (MIT) and Biome (MIT OR Apache-2.0) integrations. Reviewed release assets may be staged in the background; this revision does not automatically execute or activate them. See [third-party software notices](docs/THIRD_PARTY_NOTICES.md) for upstream attribution and remaining distribution requirements.
+The IDE uses its own BlackChpok Verification security policy and is preparing optional Ruff (MIT) and Biome (MIT OR Apache-2.0) integrations. Reviewed release assets may be staged in the background; this revision does not automatically execute or activate them. See [third-party software notices](docs/THIRD_PARTY_NOTICES.md) for upstream attribution and remaining distribution requirements.
 
 ## Contributing
 
