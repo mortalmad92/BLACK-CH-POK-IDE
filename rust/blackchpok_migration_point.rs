@@ -269,21 +269,28 @@ fn blackchpok_diagnostic_span_repair(source:&str,draft:&str,receipt:&Receipt,clu
             let barrier=receipt.locations.iter().filter(|v|v.line as usize>=line&&
                 (blackchpok_structural_location(&v.code)||(loc.code=="syntax")!=(v.code=="syntax")))
                 .map(|v|v.line as usize).min().unwrap_or(usize::MAX);
-            let candidate=receipt.locations.iter().filter(|v|!blackchpok_structural_location(&v.code)&&
+            let candidates=receipt.locations.iter().filter(|v|!blackchpok_structural_location(&v.code)&&
                 (loc.code=="syntax")== (v.code=="syntax"))
-                .map(|v|v.line as usize).filter(|&n|n>line&&n<=line.saturating_add(7)&&n<barrier&&n<=lines.len()).max();
-            if let Some(n)=candidate{
+                .map(|v|v.line as usize).filter(|&n|n>line&&n<=line.saturating_add(7)&&n<barrier&&n<=lines.len())
+                .collect::<std::collections::BTreeSet<_>>();
+            // The farthest diagnostic may overflow the byte budget while
+            // a closer pair still fits. Prefer the largest admissible span,
+            // not an immediate collapse to one line. At most seven ends.
+            for n in candidates.into_iter().rev(){
                 if let Ok((start,finish))=crate::line_span(draft.as_bytes(),line,n){
                     if start==left&&finish>right&&finish-left<=1600&&!(left==0&&finish==draft.len()){
-                        end=n;right=finish;
+                        end=n;right=finish;break;
                     }
                 }
             }
         }
         let selected=draft.get(left..right)?;
         if selected.trim().is_empty(){continue;}
-        let first=line.saturating_sub(8);
-        let last=end.saturating_add(7).min(lines.len());
+        // Python's compact cluster uses four lines of surrounding context;
+        // the narrow alternative keeps the wider seven-line neighborhood.
+        let radius=if end>line{4}else{7};
+        let first=line.saturating_sub(radius+1);
+        let last=end.saturating_add(radius).min(lines.len());
         let context=lines[first..last].concat();
         // Preserve exact selected bytes even if neighboring lines are large.
         let context=if context.len()<=4096{context.as_str()}else{selected};
@@ -444,6 +451,23 @@ mod tests{
         r.codes=vec!["E0308".into()];
         r.locations=vec![Location{code:"E0308".into(),line:2,column:1},Location{code:"E0308".into(),line:4,column:1}];
         assert_eq!(blackchpok_cluster_repair("def f(): return 1",&large,&r).unwrap().end,2);
+        let mixed=format!("// keep\nfn f()->i32 {{ false }}\nfn g()->i32 {{ true }}\n// {}\nfn h()->i32 {{ false }}\n// keep\n","x".repeat(1700));
+        let mut r=failed(&mixed);r.codes=vec!["E0308".into()];
+        r.locations=vec![Location{code:"E0308".into(),line:2,column:1},
+            Location{code:"E0308".into(),line:3,column:1},Location{code:"E0308".into(),line:5,column:1}];
+        let trial=blackchpok_cluster_repair("def f(): return 1",&mixed,&r).unwrap();
+        assert_eq!((trial.line,trial.end),(2,3));
+        let response=format!(r#"{{"sha256":"{}","replacement":{}}}"#,r.sha256,quote("fn f()->i32 { 1 }\nfn g()->i32 { 2 }"));
+        assert_eq!(trial.apply(&mixed,&r,&response).unwrap(),mixed.replace("fn f()->i32 { false }\nfn g()->i32 { true }","fn f()->i32 { 1 }\nfn g()->i32 { 2 }"));
+        let source="def f(): return 1";
+        let context="// far before\n// 2\n// 3\n// 4\n// 5\n// 6\nfn f()->i32 { false }\nfn g()->i32 { true }\n// 9\n// 10\n// 11\n// 12\n// far after\n";
+        let mut r=failed(context);r.codes=vec!["E0308".into()];
+        r.locations=vec![Location{code:"E0308".into(),line:7,column:1},Location{code:"E0308".into(),line:8,column:1}];
+        let cluster=blackchpok_cluster_repair(source,context,&r).unwrap();
+        let narrow=blackchpok_line_repair(source,context,&r).unwrap();
+        assert!(!cluster.prompt().contains("far before")&&!cluster.prompt().contains("far after"));
+        assert!(narrow.prompt().contains("far before")&&narrow.prompt().contains("far after"));
+        assert!(cluster.prompt().contains(source)&&narrow.prompt().contains(source));
     }
     #[test]
     fn host_selected_line_trial_uses_exact_receipt_and_preserves_repeated_neighbors(){
