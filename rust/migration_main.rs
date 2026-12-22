@@ -1608,6 +1608,12 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let stop=||["STOP-DISCOVERY","STOP-MIGRATION"].iter().any(|name|
         !matches!(std::fs::symlink_metadata(profile.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound));
     if stop(){return Err("Stop marker present".into());}
+    if continuous{
+        match work.replay_saved(&stop,|path,blob,key,kind|println!("UI_FILE_CLOUD\t{path}\t{blob}\t{key}\t{kind}\tsaved")){
+            Ok((whole,points,held))=>println!("PUBLIC_RESTORED\twhole={whole}\tpoints={points}\theld={held}\taccepted=0"),
+            Err(_)=>println!("PUBLIC_RESTORE_HELD\taccepted=0"),
+        }
+    }
     if compile{
         use blackchpok_point_edit::{blackchpok_verification_compiler::{Compiler,Receipt,Error},blackchpok_migration_pipeline};
         struct Checker<'a,F>{compiler:Compiler,stop:&'a F}

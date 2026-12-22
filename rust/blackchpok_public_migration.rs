@@ -321,7 +321,7 @@ impl Work{
     }
     /// Read only complete, identity-bound point proposals. A concurrent
     /// incomplete receipt is not a candidate. Do not send anything online.
-    fn point_alternatives(&self,stop:&impl Fn()->bool)->io::Result<(BTreeMap<(usize,usize,usize),Vec<PointAlternative>>,usize)>{
+    fn point_alternatives(&self,stop:&impl Fn()->bool,mut verified:impl FnMut(&Fragment,&str))->io::Result<(BTreeMap<(usize,usize,usize),Vec<PointAlternative>>,usize)>{
         let jobs=point_jobs(&self.fragments);
         let mut result:BTreeMap<(usize,usize,usize),Vec<PointAlternative>>=BTreeMap::new();
         let mut held=0;
@@ -352,7 +352,10 @@ impl Work{
                 Ok(Some(((i,a,b),PointAlternative{key:key.into(),code})))
             };
             match read_one(){
-                Ok(Some((range,alt)))=>result.entry(range).or_default().push(alt),
+                Ok(Some((range,alt)))=>{
+                    verified(&self.fragments[range.0],&alt.key);
+                    result.entry(range).or_default().push(alt);
+                },
                 Ok(None)=>(),
                 Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>held+=1,
                 Err(e)=>return Err(e),
@@ -364,6 +367,48 @@ impl Work{
             variants.retain(|a|seen.insert(sha256(a.code.as_bytes())));
         }
         Ok((result,held))
+    }
+    /// Same verifier for compiler input and read-only restart projection.
+    fn verified_whole(&self,base:&str,path:&Path)->io::Result<Option<(&Fragment,String)>>{
+            let bytes=read(path,8192)?;
+            let text=std::str::from_utf8(&bytes).map_err(|_|invalid())?;
+            let rows:Vec<_>=text.lines().collect();
+            if rows.len()!=7||rows[0]!="BC-PUBLIC-DRAFT-1"{return Err(invalid());}
+            let endpoint=Endpoint::parse(rows[1]).map_err(|_|invalid())?;
+            if endpoint.url()!=rows[1]||endpoint.horde()||!model_ok(rows[2]){return Err(invalid());}
+            let Some(f)=self.fragments.iter().find(|f|f.path==rows[3]&&f.blob==rows[4]&&f.digest==rows[5])else{
+                // Another pinned revision may own this receipt.
+                return Ok(None);
+            };
+            let identity=Self::identity(f,&endpoint,rows[2]);
+            if sha256(identity.as_bytes())!=base{return Err(invalid());}
+            let (intent,draft,_)=self.paths(&identity);
+            let raw=read(&draft,MAX_DRAFT)?;
+            if read(&intent,8192)?!=identity.as_bytes()
+                ||bytes!=format!("{identity}{}\t{}\n",raw.len(),sha256(&raw)).as_bytes(){return Err(invalid());}
+            let source=String::from_utf8(raw).map_err(|_|invalid())?;
+            Ok(Some((f,source)))
+    }
+    /// Restore only exact saved evidence for this pinned source inventory.
+    /// No API call, credential read, quota change, acceptance or new draft.
+    pub fn replay_saved(&self,stop:&impl Fn()->bool,mut emit:impl FnMut(&str,&str,&str,&str))->io::Result<(usize,usize,usize)>{
+        let mut points=0usize;
+        let (_,mut held)=self.point_alternatives(stop,|f,key|{
+            points+=1;emit(&f.path,&f.blob,key,"point");
+        })?;
+        let mut whole=0usize;
+        for entry in fs::read_dir(&self.root)?{
+            if stop(){break;}
+            let entry=entry?;let name=entry.file_name();
+            let Some(base)=name.to_str().and_then(|s|s.strip_suffix(".receipt")).filter(|s|hex(s,64))else{continue;};
+            match self.verified_whole(base,&entry.path()){
+                Ok(Some((f,_)))=>{whole+=1;emit(&f.path,&f.blob,base,"whole");},
+                Ok(None)=>(),
+                Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>held+=1,
+                Err(e)=>return Err(e),
+            }
+        }
+        Ok((whole,points,held))
     }
     /// Assemble only the existing strict full partition, never partial
     /// reviewed ranges with missing imports, classes or global state.
@@ -383,7 +428,7 @@ impl Work{
         let _lease=crate::native_queue::WriterLease::acquire_named(&self.root,"native-point-assembly.writer")?;
         let image=compiler.image().to_owned();
         let image_id=image.strip_prefix("sha256:").filter(|s|hex(s,64)).ok_or_else(invalid)?;
-        let (alternatives,held)=self.point_alternatives(&stop)?;
+        let (alternatives,held)=self.point_alternatives(&stop,|_,_|{})?;
         let mut out=AssemblySummary{held,..Default::default()};
         for (i,f) in self.fragments.iter().enumerate(){
             if stop(){break;}
@@ -614,23 +659,10 @@ impl Work{
             if stop(){out.stopped=true;break;}
             let name=entry.file_name();
             let Some(base)=name.to_str().and_then(|s|s.strip_suffix(".receipt")).filter(|s|hex(s,64))else{continue;};
-            let bytes=read(&entry.path(),8192)?;
-            let text=std::str::from_utf8(&bytes).map_err(|_|invalid())?;
-            let rows:Vec<_>=text.lines().collect();
-            if rows.len()!=7||rows[0]!="BC-PUBLIC-DRAFT-1"{return Err(invalid());}
-            let endpoint=Endpoint::parse(rows[1]).map_err(|_|invalid())?;
-            if endpoint.url()!=rows[1]||endpoint.horde()||!model_ok(rows[2]){return Err(invalid());}
-            let Some(f)=self.fragments.iter().find(|f|f.path==rows[3]&&f.blob==rows[4]&&f.digest==rows[5])else{
-                // Another pinned revision may own this receipt.
+            let Some((f,source))=self.verified_whole(base,&entry.path())?else{
                 out.other_revision+=1;continue;
             };
-            let identity=Self::identity(f,&endpoint,rows[2]);
-            if sha256(identity.as_bytes())!=base{return Err(invalid());}
-            let (intent,draft,_)=self.paths(&identity);
-            let raw=read(&draft,MAX_DRAFT)?;
-            if read(&intent,8192)?!=identity.as_bytes()
-                ||bytes!=format!("{identity}{}\t{}\n",raw.len(),sha256(&raw)).as_bytes(){return Err(invalid());}
-            let source=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+            let source=source.as_str();
             let path=self.root.join(format!("{base}.compile-{image_id}.receipt"));
             let r=if plain_file(&path)?{
                 Receipt::decode(&read(&path,65536)?,source,&image).map_err(|_|invalid())?
@@ -856,6 +888,46 @@ mod tests{
         assert!(Manifest::embedded().is_ok());
         assert!(answer(br#"{"model":"other","choices":[{"finish_reason":"stop","message":{"content":"fn f() {}"}}]}"#,"m").is_err());
         assert!(answer(br#"{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"fn f() {}","tool_calls":[{}]}}]}"#,"m").is_err());
+    }
+    #[test]
+    fn saved_cloud_dots_replay_only_exact_complete_current_evidence(){
+        let text="def a():\n    return 1\ndef b():\n    return 2\n";
+        let f=Fragment{path:"blackchpok_ide/example.py".into(),blob:git_blob(text.as_bytes()),digest:sha256(text.as_bytes()),text:text.into()};
+        let root=std::env::temp_dir().join(format!("bc-public-replay-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let w=Work::open(&root,vec![f.clone()]).unwrap().with_specialization();
+        let endpoint=Endpoint::parse("https://example.org/v1").unwrap();
+        let identity=Work::identity(&f,&endpoint,"m");
+        let (intent,path,receipt)=w.paths(&identity);
+        let code="fn a()->i32 { 1 } fn b()->i32 { 2 }";
+        write_new(&intent,identity.as_bytes()).unwrap();write_new(&path,code.as_bytes()).unwrap();
+        write_new(&receipt,format!("{identity}{}\t{}\n",code.len(),sha256(code.as_bytes())).as_bytes()).unwrap();
+        let job=&w.points[0];
+        let digest=sha256(f.text[job.start..job.end].as_bytes());
+        let identity=format!("BC-PUBLIC-POINT-1\n{}\nm\n{}\n{}\n{}\n{}\t{}\n{digest}\n",endpoint.url(),f.path,f.blob,f.digest,job.start,job.end);
+        let key=sha256(identity.as_bytes());
+        let part="fn a()->i32 { 1 }";
+        write_new(&w.root.join(format!("{key}.point.pending")),identity.as_bytes()).unwrap();
+        write_new(&w.root.join(format!("{key}.point.rs")),part.as_bytes()).unwrap();
+        write_new(&w.root.join(format!("{key}.point.evidence")),format!("{identity}{}\t{}\n",part.len(),sha256(part.as_bytes())).as_bytes()).unwrap();
+        let (pending,_,_)=w.paths(&Work::identity(&f,&endpoint,"other"));
+        write_new(&pending,Work::identity(&f,&endpoint,"other").as_bytes()).unwrap();
+        drop(w);
+        let w=Work::open(&root,vec![f.clone()]).unwrap().with_specialization();
+        let mut events=vec![];
+        assert_eq!(w.replay_saved(&||false,|path,blob,_,kind|{
+            assert_eq!(path,f.path.as_str());assert_eq!(blob,f.blob.as_str());events.push(kind.to_owned());
+        }).unwrap(),(1,1,0));
+        assert_eq!(events,vec!["point","whole"]);
+        assert_eq!(w.replay_saved(&||true,|_,_,_,_|panic!("stopped")).unwrap(),(0,0,0));
+        fs::write(&path,b"changed").unwrap();
+        assert_eq!(w.replay_saved(&||false,|_,_,_,kind|assert_eq!(kind,"point")).unwrap(),(0,1,1));
+        let mut other=f.clone();other.blob="a".repeat(40);
+        let w=Work::open(&root,vec![other]).unwrap();
+        assert_eq!(w.replay_saved(&||false,|_,_,_,_|panic!("wrong source")).unwrap(),(0,0,0));
+        assert!(pending.is_file());
     }
     #[test]
     fn local_repair_of_cloud_candidate_is_resumable_and_never_resubmitted(){
