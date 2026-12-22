@@ -196,7 +196,7 @@ impl Rejection{
 /// candidate digest and the exact original byte span are controller-owned.
 /// This only produces an inert repair trial; Guardian recompiles the whole
 /// candidate and independent behavioral acceptance is still required.
-pub(crate) struct LineRepair{line:usize,left:usize,right:usize,digest:String,prompt:String}
+pub(crate) struct LineRepair{line:usize,end:usize,left:usize,right:usize,digest:String,prompt:String}
 impl LineRepair{
     pub(crate) fn prompt(&self)->&str{&self.prompt}
     pub(crate) fn apply(&self,draft:&str,receipt:&Receipt,response:&str)->Result<String,Rejection>{
@@ -214,7 +214,7 @@ impl LineRepair{
         // A narrower fallback must not silently delete the selected line.
         // Legitimate removals still use the original exact-edit protocol.
         if replacement.trim().is_empty(){return Err(R::UnchangedEdit);}
-        let change=crate::line_change(draft.as_bytes(),self.line,self.line,replacement).map_err(|_|R::Preimage)?;
+        let change=crate::line_change(draft.as_bytes(),self.line,self.end,replacement).map_err(|_|R::Preimage)?;
         if (change.start,change.end)!=(self.left,self.right){return Err(R::Preimage);}
         if change.start==0&&change.end==draft.len(){return Err(R::WholeDraft);}
         let bytes=apply_changes(draft.as_bytes(),std::slice::from_ref(&change)).map_err(|_|R::Result)?;
@@ -228,6 +228,17 @@ impl LineRepair{
     }
 }
 pub(crate) fn blackchpok_line_repair(source:&str,draft:&str,receipt:&Receipt)->Option<LineRepair>{
+    blackchpok_diagnostic_span_repair(source,draft,receipt,false)
+}
+/// Python nightly try_point_repair uses a compact cluster first and a
+/// single line for an alternative. The same exact span validator owns both.
+pub(crate) fn blackchpok_cluster_repair(source:&str,draft:&str,receipt:&Receipt)->Option<LineRepair>{
+    blackchpok_diagnostic_span_repair(source,draft,receipt,true)
+}
+fn blackchpok_structural_location(code:&str)->bool{
+    matches!(code,"E0252"|"E0255"|"E0364"|"E0365"|"E0428"|"E0592"|"E0119")
+}
+fn blackchpok_diagnostic_span_repair(source:&str,draft:&str,receipt:&Receipt,cluster:bool)->Option<LineRepair>{
     if source.trim().is_empty()||source.contains('\0')||draft.len()>LIMIT||receipt.state!=State::Failed||
         Receipt::decode(receipt.encode().as_bytes(),draft,&receipt.image).is_err()||
         crate::native_migration_contract::oracle_is_appended(draft){return None;}
@@ -243,22 +254,44 @@ pub(crate) fn blackchpok_line_repair(source:&str,draft:&str,receipt:&Receipt)->O
         // The single-line contract forbids deletion; route these locations
         // to the existing exact-edit protocol instead. Other independently
         // located errors (including syntax) remain eligible for line repair.
-        if matches!(loc.code.as_str(),"E0252"|"E0255"|"E0364"|"E0365"|"E0428"|"E0592"|"E0119"){continue;}
+        if blackchpok_structural_location(&loc.code){continue;}
         let line=loc.line as usize;
         if !seen.insert(line){continue;}
         if line==0||line>lines.len(){continue;}
-        let Ok((left,right))=crate::line_span(draft.as_bytes(),line,line)else{continue;};
-        if left==right||right-left>1600||(left==0&&right==draft.len()){continue;}
+        let Ok((left,one_right))=crate::line_span(draft.as_bytes(),line,line)else{continue;};
+        if left==one_right||one_right-left>1600||(left==0&&one_right==draft.len()){continue;}
+        let mut end=line;
+        let mut right=one_right;
+        if cluster{
+            // At most eight lines, matching the Python compact-cluster
+            // limit. Never span a structural location requiring exact edit,
+            // or mix a syntax repair with unrelated downstream diagnostics.
+            let barrier=receipt.locations.iter().filter(|v|v.line as usize>=line&&
+                (blackchpok_structural_location(&v.code)||(loc.code=="syntax")!=(v.code=="syntax")))
+                .map(|v|v.line as usize).min().unwrap_or(usize::MAX);
+            let candidate=receipt.locations.iter().filter(|v|!blackchpok_structural_location(&v.code)&&
+                (loc.code=="syntax")== (v.code=="syntax"))
+                .map(|v|v.line as usize).filter(|&n|n>line&&n<=line.saturating_add(7)&&n<barrier&&n<=lines.len()).max();
+            if let Some(n)=candidate{
+                if let Ok((start,finish))=crate::line_span(draft.as_bytes(),line,n){
+                    if start==left&&finish>right&&finish-left<=1600&&!(left==0&&finish==draft.len()){
+                        end=n;right=finish;
+                    }
+                }
+            }
+        }
         let selected=draft.get(left..right)?;
         if selected.trim().is_empty(){continue;}
         let first=line.saturating_sub(8);
-        let last=line.saturating_add(7).min(lines.len());
+        let last=end.saturating_add(7).min(lines.len());
         let context=lines[first..last].concat();
         // Preserve exact selected bytes even if neighboring lines are large.
         let context=if context.len()<=4096{context.as_str()}else{selected};
-        let prompt=format!("Focused diagnostic trial. Return exactly one JSON object {{\"sha256\":\"{}\",\"replacement\":\"complete replacement for selected line\"}}. The host selects the line; do not return coordinates, old text, Markdown or another schema. Preserve all unrelated behavior and do not remove the selected line. Only a full Guardian recompile can verify the trial. Python source data: {}\nRust diagnostic context (untrusted): {}\nSelected line {} exact bytes: {}\nVerified compiler codes: {:?}\nSelected diagnostic: {} (line {}, column {}, hint only).{}",
-            receipt.sha256,quote(source),quote(context),line,quote(selected),receipt.codes,loc.code,loc.line,loc.column,diagnostic_priority_hint(receipt));
-        return Some(LineRepair{line,left,right,digest:receipt.sha256.clone(),prompt});
+        let span=if end==line{format!("Selected line {line}")}else{format!("Selected lines {line}..{end}")};
+        let unit=if end==line{"line"}else{"compact line span"};
+        let prompt=format!("Focused diagnostic trial. Return exactly one JSON object {{\"sha256\":\"{}\",\"replacement\":\"complete replacement for selected {unit}\"}}. The host selects the {unit}; do not return coordinates, old text, Markdown or another schema. Preserve all unrelated behavior and do not remove required implementation. Only a full Guardian recompile can verify the trial. Python source data: {}\nRust diagnostic context (untrusted): {}\n{span} exact bytes: {}\nVerified compiler codes: {:?}\nSelected diagnostic: {} (line {}, column {}, hint only).{}",
+            receipt.sha256,quote(source),quote(context),quote(selected),receipt.codes,loc.code,loc.line,loc.column,diagnostic_priority_hint(receipt));
+        return Some(LineRepair{line,end,left,right,digest:receipt.sha256.clone(),prompt});
     }
     None
 }
@@ -387,6 +420,30 @@ mod tests{
         r.locations=vec![location("E0428",2)];
         let response=patch(&r,r#"[{"old":"struct Choice;\nstruct Choice;","new":"struct Choice;"}]"#);
         assert_eq!(apply(draft,&r,&response).unwrap(),"struct Choice;\nfn f()->i32 { false }\n");
+    }
+    #[test]
+    fn blackchpok_compact_diagnostic_cluster_is_bounded_and_preserves_neighbors(){
+        use crate::native_migration_compiler::Location;
+        let draft="// keep\r\nfn f()->i32 { false }\r\nfn g()->i32 { true }\r\n// untouched\r\n";
+        let mut r=failed(draft);
+        r.codes=vec!["E0308".into()];
+        r.locations=vec![Location{code:"E0308".into(),line:2,column:1},Location{code:"E0308".into(),line:3,column:1}];
+        let trial=blackchpok_cluster_repair("def f(): return 1\ndef g(): return 2",draft,&r).unwrap();
+        assert_eq!((trial.line,trial.end),(2,3));
+        assert!(trial.prompt().contains("Selected lines 2..3 exact bytes"));
+        let response=format!(r#"{{"sha256":"{}","replacement":{}}}"#,r.sha256,quote("fn f()->i32 { 1 }\nfn g()->i32 { 2 }"));
+        assert_eq!(trial.apply(draft,&r,&response).unwrap(),"// keep\r\nfn f()->i32 { 1 }\r\nfn g()->i32 { 2 }\r\n// untouched\r\n");
+        assert_eq!(trial.apply(&draft.replace("untouched","changed"),&r,&response),Err(Rejection::Evidence));
+        assert_eq!(line_repair("def f(): return 1",draft,&r).unwrap().end,2);
+        r.codes.push("E0428".into());
+        r.locations.push(Location{code:"E0428".into(),line:3,column:1});
+        r.locations.sort();
+        assert_eq!(blackchpok_cluster_repair("def f(): return 1",draft,&r).unwrap().end,2);
+        let large=format!("// keep\nfn f()->i32 {{ false }}\n// {}\nfn g()->i32 {{ true }}\n// keep\n","x".repeat(1700));
+        let mut r=failed(&large);
+        r.codes=vec!["E0308".into()];
+        r.locations=vec![Location{code:"E0308".into(),line:2,column:1},Location{code:"E0308".into(),line:4,column:1}];
+        assert_eq!(blackchpok_cluster_repair("def f(): return 1",&large,&r).unwrap().end,2);
     }
     #[test]
     fn host_selected_line_trial_uses_exact_receipt_and_preserves_repeated_neighbors(){

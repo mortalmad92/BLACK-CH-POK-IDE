@@ -794,6 +794,23 @@ impl Client{
         // Keep a distinct exact-edit strategy on other turns. Do not spend
         // two full-file inference budgets before attempting a single line.
         if let Some(trial)=line.as_ref().filter(|_|blackchpok_prefer_line(strategy)){
+            // Python's first bounded trial can cover a compact cluster.
+            // The later alternative and capacity fallback stay single-line.
+            let cluster=if strategy==crate::native_migration_point::RepairStrategy::Focused{
+                crate::native_migration_point::blackchpok_cluster_repair(source,draft,diagnostic)
+            }else{None};
+            if let Some(cluster)=cluster.as_ref().filter(|c|c.prompt()!=trial.prompt()){
+                let budget=blackchpok_line_budget(requested);
+                match prepare_line(cluster.prompt(),budget){
+                    Ok(ids)=>{
+                        println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=diagnostic_cluster_primary");
+                        return blackchpok_run_line_trial(draft,receipt,cluster,stop,requested,|_,budget|
+                            self.generate_tokens_mode(&ids,budget,stop,None));
+                    },
+                    Err(Error::ContextFull)=>(),
+                    Err(e)=>return Err(e),
+                }
+            }
             println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=diagnostic_line_primary");
             return blackchpok_run_line_trial(draft,receipt,trial,stop,requested,|prompt,budget|{
                 let ids=prepare_line(prompt,budget)?;
