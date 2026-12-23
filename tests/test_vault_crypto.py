@@ -1183,6 +1183,65 @@ class OwnerCheckpointCardTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     card.load_recovery_phrase(path, role)
 
+    def test_explicit_recovery_import_keeps_role_checksum_and_full_format(self):
+        from blackchpok_ide import owner_checkpoint_card as card, recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes(32))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "history.txt"
+            original = phrase.numbered_text(generated, "HISTORY")
+            path.write_bytes(b"\xef\xbb\xbf" + original.replace("\n", "\r\n").encode())
+            self.assertEqual(card.load_recovery_phrase(path, "HISTORY", user_selected=True), generated)
+            for bad in (original.replace("Role: HISTORY", "Role: OWNER"),
+                        original.replace("Words: 24", "Words: 24\nRole: OWNER"),
+                        original.replace("24. art", "24. abandon"),
+                        original + "extra", "x" * 8193):
+                path.write_text(bad, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    card.load_recovery_phrase(path, "HISTORY", user_selected=True)
+
+    def test_explicit_virtual_recovery_import_requires_two_identical_reads(self):
+        import os
+        from blackchpok_ide import skill_security as sec
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            path = root / "history.txt"
+            path.write_bytes(b"fixture")
+            other = root / "other.txt"
+            other.write_bytes(b"changed")
+            identity = (1, 0, 0, 7, 0, 1, 0, 0)
+            # Mock only the native virtual-disk metadata/read boundary.
+            # Never touch a real cloud account or private recovery file.
+            for changed in (False, True):
+                files = iter((path, other if changed else path))
+                def open_virtual(candidate, *, selected_recovery_import=False):
+                    self.assertTrue(selected_recovery_import)
+                    self.assertEqual(candidate, path)
+                    return os.open(next(files), os.O_RDONLY | getattr(os, "O_BINARY", 0)), identity
+                with patch.object(sec, "read_bounded_bytes", side_effect=PermissionError("skill-not-regular")), \
+                        patch.object(sec.os, "name", "nt"), \
+                        patch.object(sec, "Path", side_effect=lambda value: value), \
+                        patch.object(sec, "checked_skill_path", return_value=path), \
+                        patch.object(sec, "_windows_read_handle", side_effect=open_virtual) as native:
+                    if changed:
+                        with self.assertRaisesRegex(PermissionError, "recovery-import-changed"):
+                            sec._read_selected_recovery_bytes(path)
+                    else:
+                        self.assertEqual(sec._read_selected_recovery_bytes(path), b"fixture")
+                    self.assertEqual(native.call_count, 2)
+
+    def test_virtual_recovery_import_never_falls_back_on_other_security_denials(self):
+        from blackchpok_ide import skill_security as sec
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "history.txt"
+            for reason in ("skill-link", "file-size-limit", "skill-file-changed"):
+                with patch.object(sec, "read_bounded_bytes", side_effect=PermissionError(reason)), \
+                        patch.object(sec.os, "name", "nt"), \
+                        patch.object(sec, "Path", side_effect=lambda value: value), \
+                        patch.object(sec, "_windows_read_handle") as native:
+                    with self.assertRaises(PermissionError):
+                        sec._read_selected_recovery_bytes(path)
+                    native.assert_not_called()
+
     def test_new_member_recovery_file_has_separate_role(self):
         from blackchpok_ide import owner_checkpoint_card as card, recovery_phrase as phrase
         generated = phrase.encode_entropy(bytes(32))

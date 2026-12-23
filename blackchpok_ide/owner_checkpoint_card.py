@@ -57,11 +57,23 @@ def save_card(path: Path, revision: str, digest: str) -> None:
         os.fsync(stream.fileno())
 
 
-def load_recovery_phrase(path: Path, role: str) -> str:
-    """Read exact generated role-specific words; never store or log them."""
+def load_recovery_phrase(path: Path, role: str, *, user_selected: bool = False) -> str:
+    """Read exact generated role-specific words; never store or log them.
+
+    Only a local explicit file picker may set user_selected. This does not
+    authorize recovery, a checkpoint, account changes or payment.
+    """
     if role not in ("MEMBER", "OWNER", "HISTORY", "NEW_MEMBER"):
         raise ValueError("Unknown recovery role.")
-    lines = _read_text(path).strip().splitlines()
+    if user_selected is True:
+        from .skill_security import _read_selected_recovery_bytes
+        try:
+            text = _read_selected_recovery_bytes(Path(path)).decode("utf-8-sig")
+        except PermissionError as exc:
+            raise ValueError("Expected a bounded recovery TXT.") from exc
+    else:
+        text = _read_text(path)
+    lines = text.replace("\r\n", "\n").rstrip("\n").split("\n")
     if lines[:3] != ["BlackChpok Recovery Phrase", f"Role: {role}", "Words: 24"]:
         raise ValueError("Expected a numbered recovery file for the selected role.")
     words = []
@@ -72,6 +84,9 @@ def load_recovery_phrase(path: Path, role: str) -> str:
         words.append(match[1])
     phrase = " ".join(words)
     recovery_phrase._words(phrase)
+    # Do not silently ignore extra lines, injected headers or alternate roles.
+    if text.replace("\r\n", "\n").rstrip("\n") != recovery_phrase.numbered_text(phrase, role).rstrip("\n"):
+        raise ValueError("Invalid recovery file format.")
     # Verify BIP39 checksum, without deriving wallet keys.
     value = 0
     for word in words:
@@ -81,5 +96,5 @@ def load_recovery_phrase(path: Path, role: str) -> str:
     return phrase
 
 
-def load_owner_phrase(path: Path) -> str:
-    return load_recovery_phrase(path, "OWNER")
+def load_owner_phrase(path: Path, *, user_selected: bool = False) -> str:
+    return load_recovery_phrase(path, "OWNER", user_selected=user_selected)

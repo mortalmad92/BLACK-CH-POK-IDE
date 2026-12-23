@@ -159,7 +159,7 @@ def ask_owner_credentials(parent, title: str, *, fixed=None):
                                                 filetypes=[("TXT", "*.txt")])
             if filename:
                 try:
-                    self.phrase.set(card.load_owner_phrase(Path(filename)))
+                    self.phrase.set(card.load_owner_phrase(Path(filename), user_selected=True))
                     self.status.configure(text="24 слова OWNER завантажено.", fg=theme.ACCENT)
                 except (OSError, ValueError):
                     self.status.configure(text="Не вдалося прочитати пронумеровані 24 слова OWNER.",
@@ -228,7 +228,7 @@ def ask_history_recovery_phrase(parent, title: str, *, role: str = "HISTORY") ->
             filename = filedialog.askopenfilename(parent=self, title=title, filetypes=[("TXT", "*.txt")])
             if filename:
                 try:
-                    self.phrase.set(load_recovery_phrase(Path(filename), role))
+                    self.phrase.set(load_recovery_phrase(Path(filename), role, user_selected=True))
                     self.status.configure(text=f"24 слова {role} завантажено.")
                 except (OSError, ValueError):
                     self.status.configure(text=f"Неправильний файл {role}.")

@@ -272,7 +272,7 @@ def checked_skill_path(path: Path, root: Path) -> Path:
     return candidate
 
 
-def _windows_read_handle(path):
+def _windows_read_handle(path, *, selected_recovery_import=False):
     """Open a disk file without following the final reparse point.
 
     Compare native handle metadata, not CRT fstat against path lstat.
@@ -304,7 +304,13 @@ def _windows_read_handle(path):
         info=FileInfo()
         if api.GetFileType(handle)!=1 or not api.GetFileInformationByHandle(handle,ctypes.byref(info)):
             raise PermissionError("skill-not-regular")
-        if info.attributes & (0x10|0x400) or info.links!=1 or not (info.index_hi or info.index_lo):
+        # Explicit user-selected credential imports are untrusted input, not
+        # filesystem identity evidence. Some virtual disks omit stable IDs.
+        # Keep the default agent/workspace contract exactly as strict as before.
+        missing_id = not (info.index_hi or info.index_lo)
+        virtual_import = selected_recovery_import and missing_id and info.links in (0, 1)
+        if info.attributes & (0x10|0x400) or (not virtual_import and
+                (info.links != 1 or missing_id)):
             raise PermissionError("skill-not-regular")
         identity=(info.volume,info.index_hi,info.index_lo,
                   (info.size_hi<<32)|info.size_lo,
@@ -380,6 +386,45 @@ def read_bounded_bytes(path: Path, root: Path, *, limit: int) -> bytes:
     if len(data) > limit or len(data) != after.st_size:
         raise PermissionError("file-size-limit-or-changed")
     return data
+
+
+def _read_selected_recovery_bytes(path: Path) -> bytes:
+    """Read an explicitly chosen, untrusted recovery TXT; never a skill or pin.
+
+    First use the exact regular-file reader. Only the Windows missing-identity
+    case can use the narrow virtual-disk lane. No symlink/reparse, device,
+    hardlink, oversize or changed-file fallback. Two simultaneous read handles
+    must agree on metadata and bytes; this is not a durable trust anchor.
+    The caller must check the exact role, format, checksum and authenticated
+    backup before any use. No plaintext staging or cloud/network upload.
+    """
+    path = Path(path)
+    if path.suffix.lower() != ".txt" or ":" in path.name:
+        raise ValueError("Expected recovery TXT.")
+    try:
+        return read_bounded_bytes(path, path.parent, limit=8192)
+    except PermissionError as exc:
+        if os.name != "nt" or exc.args != ("skill-not-regular",):
+            raise
+    candidate = checked_skill_path(path, path.parent)
+    fd, first = _windows_read_handle(candidate, selected_recovery_import=True)
+    with os.fdopen(fd, "rb") as stream:
+        # The alternative is only for missing stable identity, never for
+        # other failures or a regular-file identity that subsequently changes.
+        if first[1] or first[2] or first[6] not in (0, 1) or not 0 < first[3] <= 8192:
+            raise PermissionError("recovery-import-identity-or-size")
+        raw = stream.read(8193)
+        if len(raw) != first[3] or len(raw) > 8192:
+            raise PermissionError("recovery-import-size-changed")
+        if checked_skill_path(path, path.parent) != candidate:
+            raise PermissionError("recovery-import-path-changed")
+        second_fd, second = _windows_read_handle(candidate, selected_recovery_import=True)
+        with os.fdopen(second_fd, "rb") as check:
+            if second != first or check.read(8193) != raw:
+                raise PermissionError("recovery-import-changed")
+        if checked_skill_path(path, path.parent) != candidate:
+            raise PermissionError("recovery-import-path-changed")
+    return raw
 
 
 def read_bounded_text(path: Path, root: Path) -> str:
