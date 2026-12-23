@@ -52,3 +52,9 @@
 - Base: `54685cc71b24b29187091f3e39258da65ebe2dbe`. Detect lexical regression in latest failed repair relative to immutable root, reuse earlier verified strict-subset progress or fall back to root. Shared review predicate, Rust only; prior evidence and dependency gates retained.
 - Verification: synthetic restart fixture added, static review only; actual Rust CI and Guardian pending. Incremental private review found no new unique candidate/receipt bytes. No acceptance credit.
 - Next: verify exact CI and actual model repair outcomes; do not restart the running owner overnight build.
+
+## 2026-12-24 — bounded assembly provenance recovery
+
+- Base: `e12b730c1c7c7c6a09db68b493da2c6000db9110`. Distinguish compiler source limit from exact reconstructed assembly evidence length; retain artifact identity, receipt verification and fail-closed storage rules. Rust only.
+- Verification: 500-part restart/corruption/recovery fixture added; size arithmetic 11280 Rust bytes / 70387 manifest bytes checked independently. Actual Rust CI and Guardian pending. No acceptance credit. REVIEW head unchanged at inspection.
+- Next: verify exact CI and representative real assembly results; keep running owner overnight build untouched.

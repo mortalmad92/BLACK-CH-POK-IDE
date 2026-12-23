@@ -637,7 +637,11 @@ impl Work{
                     let mut missing=[false;2];
                     for (n,(path,expected)) in artifacts.iter().enumerate(){
                         if plain_file(path)?{
-                            if read(path,65536)?.as_slice()!=*expected{return Err(invalid());}
+                            // The compiler's byte limit applies to Rust,
+                            // not the per-part provenance manifest. Bound
+                            // disk reads by the already reconstructed
+                            // exact expected bytes, never file metadata.
+                            if read(path,expected.len())?.as_slice()!=*expected{return Err(invalid());}
                         }else{missing[n]=true;}
                     }
                     let receipt=if plain_file(&checked)?{
@@ -1994,6 +1998,73 @@ mod tests{
         assert_eq!(fs::read(&checked).unwrap(),artifacts[2].1);
         let stopped=work.compile_point_assemblies(&mut checker,||true,|_,_|panic!("stopped")).unwrap();
         assert_eq!((stopped.compiled,stopped.reused,checker.seen.len()),(0,0,2));
+    }
+    #[test]
+    fn blackchpok_large_assembly_manifest_reuses_exact_receipt_after_restart(){
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        let text=(0..500).map(|n|format!("def f{n}():\n    return {n}\n")).collect::<String>();
+        let f=Fragment{path:"blackchpok_ide/example.py".into(),blob:git_blob(text.as_bytes()),digest:sha256(text.as_bytes()),text};
+        let root=std::env::temp_dir().join(format!("bc-public-large-manifest-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let work=Work::open(&root,vec![f.clone()]).unwrap();
+        let endpoint=Endpoint::parse("https://example.org/v1").unwrap();
+        let parts=crate::native_migration_parts::function_parts(&f.text).unwrap();
+        assert_eq!(parts.len(),500);
+        let mut expected=String::new();
+        for (n,range) in parts.iter().enumerate(){
+            let identity=format!("BC-PUBLIC-POINT-1\n{}\nmodel-a\n{}\n{}\n{}\n{}\t{}\n{}\n",
+                endpoint.url(),f.path,f.blob,f.digest,range.start,range.end,sha256(f.text[range.clone()].as_bytes()));
+            let key=sha256(identity.as_bytes());
+            let code=format!("fn f{n}()->i32 {{ {n} }}\n");
+            // Fixture setup only. The assembly itself uses durable writes.
+            fs::write(work.root.join(format!("{key}.point.pending")),identity.as_bytes()).unwrap();
+            fs::write(work.root.join(format!("{key}.point.rs")),code.as_bytes()).unwrap();
+            fs::write(work.root.join(format!("{key}.point.evidence")),
+                format!("{identity}{}\t{}\n",code.len(),sha256(code.as_bytes()))).unwrap();
+            expected.push_str(&code);
+        }
+        assert!(expected.len()<BLACKCHPOK_ASSEMBLY_LIMIT);
+        struct Check{image:String,calls:usize,expected:String}
+        impl crate::native_migration_pipeline::Compiler for Check{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,Error>{
+                self.calls+=1;assert_eq!(code,self.expected);
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:State::Compiled,
+                    codes:vec![],locations:vec![],suggestions:vec![]})
+            }
+        }
+        let mut checker=Check{image:format!("sha256:{}","a".repeat(64)),calls:0,expected};
+        let first=work.compile_point_assemblies(&mut checker,||false,|_,_|{}).unwrap();
+        assert_eq!((first.compiled,first.held,checker.calls),(1,0,1));
+        let manifest=fs::read_dir(&work.root).unwrap().map(|e|e.unwrap().path())
+            .find(|p|p.file_name().unwrap().to_string_lossy().starts_with("assembly-")&&
+                p.extension().is_some_and(|e|e=="evidence")).unwrap();
+        let bytes=fs::read(&manifest).unwrap();
+        assert!(bytes.len()>BLACKCHPOK_ASSEMBLY_LIMIT);
+        drop(work);
+        let work=Work::open(&root,vec![f]).unwrap();
+        let reused=work.compile_point_assemblies(&mut checker,||false,|_,_|{}).unwrap();
+        assert_eq!((reused.reused,reused.held,checker.calls),(1,0,1));
+        // Reject longer, shorter and same-size inconsistent manifests
+        // without rewriting them or dispatching another compiler trial.
+        let mut longer=bytes.clone();longer.push(b'x');
+        let mut altered=bytes.clone();altered[0]=b'x';
+        for damaged in [longer,bytes[..bytes.len()-1].to_vec(),altered]{
+            fs::write(&manifest,&damaged).unwrap();
+            let held=work.compile_point_assemblies(&mut checker,||false,|_,state|assert_eq!(state,State::Blocked)).unwrap();
+            assert_eq!((held.reused,held.held,checker.calls),(0,1,1));
+            assert_eq!(fs::read(&manifest).unwrap(),damaged);
+        }
+        fs::write(&manifest,&bytes).unwrap();
+        let restored=work.compile_point_assemblies(&mut checker,||false,|_,_|{}).unwrap();
+        assert_eq!((restored.reused,restored.held,checker.calls),(1,0,1));
+        fs::remove_file(&manifest).unwrap();
+        let recovered=work.compile_point_assemblies(&mut checker,||false,|_,_|{}).unwrap();
+        assert_eq!((recovered.reused,recovered.held,checker.calls),(1,0,1));
+        assert_eq!(fs::read(&manifest).unwrap(),bytes);
     }
     #[test]
     fn blackchpok_oversized_assembly_does_not_starve_verified_shorter_alternative(){
