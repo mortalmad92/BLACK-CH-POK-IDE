@@ -92,11 +92,14 @@ def status(local: Path, address: str) -> dict:
     try:
         raw = ledger_disk.read_bytes(local / "chpok_ledger.json")
         manifest, audit = migration.prepare_archive(raw)
-        review = "MATCH" if receipt and migration.verify_review_receipt(raw, receipt) else (
-            "MISMATCH" if receipt else "MISSING")
+        if receipt is None:
+            review, ledger_status = "MISSING", "PRESENT_UNREVIEWED"
+        elif migration.verify_review_receipt(raw, receipt):
+            review, ledger_status = "MATCH", "PRESENT_REVIEWED"
+        else:
+            review, ledger_status = "MISMATCH", "PRESENT_REVIEW_MISMATCH"
         matches = pin is not None and manifest["archive_sha256"] == pin["archive_sha256"]
         audit_code = audit["code"]
-        ledger_status = "PRESENT_REVIEWED"
     except FileNotFoundError:
         review, matches, audit_code = "LEDGER_UNAVAILABLE_OR_INVALID", False, "LEDGER_UNAVAILABLE_OR_INVALID"
         ledger_status = "MISSING_RECOVERY_REQUIRED"
