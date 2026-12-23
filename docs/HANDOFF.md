@@ -13,3 +13,10 @@
 - Verification: prior native-anchor commit agent rules and source filename policy passed; compiler/provider runs queued. Two new Rust tests added, not executed (no local toolchain). No acceptance credit or production activity.
 - Blockers: journal has no persistent storage, trusted monotonic pin or transport yet; expired unresolved packet deliberately blocks; long-gap ancestry proof, key enrollment/custody, native lock and physical tests remain open. OI-007 Web-node remains design candidate.
 - Next: inspect CI; integrate journal with shared durable writer and independent pin/recovery policy, then authenticated expired-state reconciliation, scoped signing and HTTPS. Do not update owner PC before pre-PC gates.
+
+## 2026-12-24 — website-first priority and immutable publication bundle
+
+- Base: `b7d510e9e0cdf26c75f9d0ad1dfe33ae9d7e6e49`. Owner revised priority: verified public explorer first, then Rust OWNER/MEMBER login. Updated OI-003, AGENTS.md and current roadmap; preserve existing work item/acceptance scope and original-history/security prerequisites.
+- Implemented local immutable journal + pending wire bundle save/restore and exact fresh readback after restart in shared Rust public feed, reusing canonical durable helpers. No Python, dependency or site source changes. One new filesystem test, not executed. Prior 527f748 agent/source policy CI passed; compiler/provider queued, no local Rust toolchain.
+- Blockers: independent monotonic pin/enrollment, exclusive ownership, retention/crash recovery, expired-request reconciliation, signer and HTTPS, native/physical and exact CI/Guardian gates. No real history, key/credential changes, deployment or payment activation. OI-007 optional Web-node remains a design candidate.
+- Next: inspect actual CI; connect independently scoped publisher pin and key custody, then authenticated expired-state reconciliation and HTTPS. No ordinary owner-PC update until pre-PC gates pass.

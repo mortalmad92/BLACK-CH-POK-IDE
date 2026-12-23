@@ -18,7 +18,7 @@ const BLACKCHPOK_SIMULATION_ADDRESSES:[&str;6]=[
     "chpok1f356f04a217a9c0dacdb08e0c60eccc7d55e33",
 ];
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum BlackchpokPublicFeedError{InvalidPin,InvalidArchive,UnsupportedAmount,InvalidClock,InvalidAccounting,InvalidSignature,UnsupportedLegacyBinding,InvalidReward,AuditBudgetExceeded,InvalidReviewReceipt,UnsupportedReviewHistory,InvalidPublicationSignature,InvalidWireEnvelope,InvalidLedgerAnchor,InvalidPublicationJournal,PublicationUnresolved}
+pub enum BlackchpokPublicFeedError{InvalidPin,InvalidArchive,UnsupportedAmount,InvalidClock,InvalidAccounting,InvalidSignature,UnsupportedLegacyBinding,InvalidReward,AuditBudgetExceeded,InvalidReviewReceipt,UnsupportedReviewHistory,InvalidPublicationSignature,InvalidWireEnvelope,InvalidLedgerAnchor,InvalidPublicationJournal,PublicationUnresolved,PublicationStorageUnavailable}
 type BlackchpokResult<T>=Result<T,BlackchpokPublicFeedError>;
 
 fn blackchpok_hex(s:&str,n:usize)->bool{
@@ -516,6 +516,85 @@ pub struct BlackchpokPublicationJournal{
     committed:Option<BlackchpokPublicationCheckpoint>,
     pending:Option<BlackchpokPublicationCheckpoint>,
 }
+// One immutable, digest-addressed bundle contains the canonical journal
+// and exact pending wire bytes. No wallet data or secrets are accepted.
+// The root must be an existing trusted, user-private local directory.
+// Independent native pin / retention / exclusive publisher ownership are
+// still external gates; this is not a production sender or pin writer.
+const BLACKCHPOK_PUBLICATION_BUNDLE_MAGIC:&[u8]=b"BLACKCHPOK-PUBLICATION-BUNDLE-V1\n";
+const BLACKCHPOK_PUBLICATION_BUNDLE_LIMIT:usize=BLACKCHPOK_PUBLIC_WIRE_LIMIT+8192;
+static BLACKCHPOK_PUBLICATION_STAGE:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+
+fn blackchpok_publication_bundle_path(digest:&str)->BlackchpokResult<std::path::PathBuf>{
+    if !blackchpok_hex(digest,64){return Err(BlackchpokPublicFeedError::InvalidPublicationJournal);}
+    Ok(format!("publication-{digest}.bundle").into())
+}
+
+fn blackchpok_write_publication_bundle(root:&std::path::Path,raw:&[u8])->BlackchpokResult<String>{
+    use crate::blackchpok_durable::{blackchpok_read_verified_file,blackchpok_writer_options,
+        blackchpok_publish_staged,blackchpok_sync_directory};
+    use std::{fs,io::Write,sync::atomic::Ordering};
+    use BlackchpokPublicFeedError::PublicationStorageUnavailable as E;
+    if raw.is_empty()||raw.len()>BLACKCHPOK_PUBLICATION_BUNDLE_LIMIT{return Err(E);}
+    let digest=blackchpok_sha256(raw);
+    let relative=blackchpok_publication_bundle_path(&digest)?;
+    let read=||blackchpok_read_verified_file(root,&relative,BLACKCHPOK_PUBLICATION_BUNDLE_LIMIT).map_err(|_|E);
+    if let Some(existing)=read()?{
+        if existing.bytes!=raw{return Err(E);}
+        blackchpok_sync_directory(root).map_err(|_|E)?;
+        return Ok(digest);
+    }
+    let id=BLACKCHPOK_PUBLICATION_STAGE.fetch_add(1,Ordering::Relaxed);
+    let staged=root.join(format!(".publication-stage-{}-{id}",std::process::id()));
+    let mut file=blackchpok_writer_options(true).open(&staged).map_err(|_|E)?;
+    let written=file.write_all(raw).and_then(|_|file.sync_all());
+    drop(file);
+    let result=written.and_then(|_|blackchpok_publish_staged(&staged,&root.join(&relative),false));
+    // On Unix the shared no-replace helper creates a hard link. Remove only
+    // this exclusively created stage before verifying the single-link file.
+    // Windows moves it, so a missing stage is normal. Interrupted hard-link
+    // publication can leave an alias; the verified reader must refuse it.
+    match fs::remove_file(&staged){
+        Ok(())=>(),
+        Err(err) if err.kind()==std::io::ErrorKind::NotFound=>(),
+        Err(_)=>return Err(E),
+    }
+    match result{
+        Ok(())=>(),
+        Err(err) if err.kind()==std::io::ErrorKind::AlreadyExists=>(),
+        Err(_)=>return Err(E),
+    }
+    blackchpok_sync_directory(root).map_err(|_|E)?;
+    if read()?.is_none_or(|value|value.bytes!=raw){return Err(E);}
+    Ok(digest)
+}
+
+/// Restored offline candidate. The independently retained digest must select
+/// the entire exact bundle, not a digest obtained from the imported file.
+pub struct BlackchpokStoredPublicationRehearsal{
+    journal:BlackchpokPublicationJournal,
+    pending_body:Option<Vec<u8>>,
+}
+impl BlackchpokStoredPublicationRehearsal{
+    pub fn blackchpok_journal(&self)->&BlackchpokPublicationJournal{&self.journal}
+    pub fn blackchpok_pending_body(&self)->Option<&[u8]>{self.pending_body.as_deref()}
+    /// Reconcile the original immutable bytes, without regenerating a
+    /// signature or timestamps. Expired or ambiguous requests stay pending.
+    pub fn blackchpok_reconcile_saved_readback(&mut self,status:u16,raw:&[u8],now_ms:u64)->BlackchpokResult<()>{
+        let body=self.pending_body.as_deref().ok_or(BlackchpokPublicFeedError::InvalidPublicationJournal)?;
+        if body!=raw{return Err(BlackchpokPublicFeedError::PublicationUnresolved);}
+        self.journal.blackchpok_reconcile_exact_readback(status,raw,now_ms)?;
+        self.pending_body=None;
+        Ok(())
+    }
+    /// A new immutable bundle; caller must advance the independent pin
+    /// only after verified durable save. No deletion of prior evidence.
+    pub fn blackchpok_save(&self,root:&std::path::Path)->BlackchpokResult<String>{
+        self.journal.blackchpok_save_bundle(root,self.pending_body.as_deref())
+    }
+    pub fn blackchpok_into_journal(self)->BlackchpokPublicationJournal{self.journal}
+}
+
 impl BlackchpokPublicationJournal{
     /// Explicit synthetic initialization only, not production enrollment.
     pub fn blackchpok_new_rehearsal(network:&str)->BlackchpokResult<Self>{
@@ -583,11 +662,67 @@ impl BlackchpokPublicationJournal{
         status:u16,readback:&[u8],now_ms:u64)->BlackchpokResult<()>{
         use BlackchpokPublicFeedError as E;
         let pending=self.pending.as_ref().ok_or(E::InvalidPublicationJournal)?;
-        if pending!=&wire.checkpoint||status!=200||readback!=wire.body.as_slice()||
+        if pending!=&wire.checkpoint||readback!=wire.body.as_slice(){return Err(E::PublicationUnresolved);}
+        self.blackchpok_reconcile_exact_readback(status,readback,now_ms)
+    }
+    fn blackchpok_reconcile_exact_readback(&mut self,status:u16,readback:&[u8],now_ms:u64)->BlackchpokResult<()>{
+        use BlackchpokPublicFeedError as E;
+        let pending=self.pending.as_ref().ok_or(E::InvalidPublicationJournal)?;
+        if status!=200||readback.is_empty()||readback.len()>BLACKCHPOK_PUBLIC_WIRE_LIMIT||
             now_ms>BLACKCHPOK_SAFE_INTEGER||pending.issued_ms>now_ms.saturating_add(5000)||
-            pending.expires_ms<=now_ms{return Err(E::PublicationUnresolved);}
+            pending.expires_ms<=now_ms||blackchpok_sha256(readback)!=pending.envelope_sha256{
+            return Err(E::PublicationUnresolved);
+        }
         self.committed=self.pending.take();
         Ok(())
+    }
+    fn blackchpok_save_bundle(&self,root:&std::path::Path,body:Option<&[u8]>)->BlackchpokResult<String>{
+        use BlackchpokPublicFeedError::InvalidPublicationJournal as E;
+        match (&self.pending,body){
+            (None,None)=>(),
+            (Some(p),Some(bytes)) if !bytes.is_empty()&&bytes.len()<=BLACKCHPOK_PUBLIC_WIRE_LIMIT&&
+                blackchpok_sha256(bytes)==p.envelope_sha256=>(),
+            _=>return Err(E),
+        }
+        let journal=self.blackchpok_checkpoint_bytes();
+        if journal.len()>4096{return Err(E);}
+        let mut raw=Vec::with_capacity(BLACKCHPOK_PUBLICATION_BUNDLE_MAGIC.len()+4+journal.len()+body.map_or(0,|b|b.len()));
+        raw.extend_from_slice(BLACKCHPOK_PUBLICATION_BUNDLE_MAGIC);
+        raw.extend_from_slice(&(journal.len() as u32).to_be_bytes());
+        raw.extend_from_slice(&journal);
+        if let Some(bytes)=body{raw.extend_from_slice(bytes);}
+        blackchpok_write_publication_bundle(root,&raw)
+    }
+    /// Save exact typed wire and checkpoint together, prior to any
+    /// future send. The returned digest is not itself a trusted pin.
+    pub fn blackchpok_save_rehearsal(&self,root:&std::path::Path,wire:Option<&BlackchpokPublicWireRehearsal>)->BlackchpokResult<String>{
+        if let Some(value)=wire{
+            if self.pending.as_ref()!=Some(&value.checkpoint){return Err(BlackchpokPublicFeedError::InvalidPublicationJournal);}
+        }
+        self.blackchpok_save_bundle(root,wire.map(|w|w.body.as_slice()))
+    }
+    /// No directory scan, fallback, auto-enrollment or stale-pin recovery.
+    /// Restore only the independently selected exact immutable bundle.
+    pub fn blackchpok_restore_saved_rehearsal(root:&std::path::Path,expected_digest:&str,network:&str)->BlackchpokResult<BlackchpokStoredPublicationRehearsal>{
+        use crate::blackchpok_durable::blackchpok_read_verified_file;
+        use BlackchpokPublicFeedError as E;
+        let relative=blackchpok_publication_bundle_path(expected_digest)?;
+        let raw=blackchpok_read_verified_file(root,&relative,BLACKCHPOK_PUBLICATION_BUNDLE_LIMIT)
+            .map_err(|_|E::PublicationStorageUnavailable)?.ok_or(E::PublicationStorageUnavailable)?.bytes;
+        if blackchpok_sha256(&raw)!=expected_digest{return Err(E::InvalidPublicationJournal);}
+        let rest=raw.strip_prefix(BLACKCHPOK_PUBLICATION_BUNDLE_MAGIC).ok_or(E::InvalidPublicationJournal)?;
+        let length=u32::from_be_bytes(rest.get(..4).ok_or(E::InvalidPublicationJournal)?.try_into().map_err(|_|E::InvalidPublicationJournal)?) as usize;
+        if !(1..=4096).contains(&length){return Err(E::InvalidPublicationJournal);}
+        let journal=rest.get(4..4+length).ok_or(E::InvalidPublicationJournal)?;
+        let state=Self::blackchpok_restore_rehearsal(journal,&blackchpok_sha256(journal),network)?;
+        let body=&rest[4+length..];
+        let pending_body=match &state.pending{
+            None if body.is_empty()=>None,
+            Some(p) if !body.is_empty()&&body.len()<=BLACKCHPOK_PUBLIC_WIRE_LIMIT&&
+                blackchpok_sha256(body)==p.envelope_sha256=>Some(body.to_vec()),
+            _=>return Err(E::InvalidPublicationJournal),
+        };
+        Ok(BlackchpokStoredPublicationRehearsal{journal:state,pending_body})
     }
     pub fn blackchpok_pending_sequence(&self)->Option<u64>{self.pending.as_ref().map(|p|p.sequence)}
     pub fn blackchpok_committed_sequence(&self)->Option<u64>{self.committed.as_ref().map(|p|p.sequence)}
@@ -1262,6 +1397,47 @@ mod tests{
         next.blocks.clear();
         assert_eq!(journal.blackchpok_reserve_rehearsal(&next,now),Err(E::InvalidLedgerAnchor));
         assert_eq!(journal.blackchpok_pending_sequence(),None);
+    }
+    #[test]
+    #[cfg(any(windows,target_os="macos",all(target_os="linux",any(target_arch="x86",target_arch="x86_64"))))]
+    fn blackchpok_publication_bundle_restores_original_wire_and_preserves_prior_revision(){
+        use std::{fs,sync::atomic::Ordering};
+        use BlackchpokPublicFeedError as E;
+        struct BlackchpokFixture(std::path::PathBuf);
+        impl Drop for BlackchpokFixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let path=std::env::temp_dir().join(format!("blackchpok-publication-test-{}-{}",std::process::id(),
+            BLACKCHPOK_PUBLICATION_STAGE.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&path).unwrap();
+        let root=BlackchpokFixture(path);
+        let network="b".repeat(64);
+        let now=1_700_000_010_000;
+        let first=blackchpok_journal_fixture(1);
+        let second=blackchpok_journal_fixture(2);
+        let mut journal=BlackchpokPublicationJournal::blackchpok_new_rehearsal(&network).unwrap();
+        assert!(matches!(BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(&root.0,&"0".repeat(64),&network),Err(E::PublicationStorageUnavailable)));
+        journal.blackchpok_reserve_rehearsal(&first,now).unwrap();
+        assert_eq!(journal.blackchpok_save_rehearsal(&root.0,None),Err(E::InvalidPublicationJournal));
+        assert_eq!(journal.blackchpok_save_rehearsal(&root.0,Some(&second)),Err(E::InvalidPublicationJournal));
+        let digest=journal.blackchpok_save_rehearsal(&root.0,Some(&first)).unwrap();
+        assert_eq!(journal.blackchpok_save_rehearsal(&root.0,Some(&first)).unwrap(),digest);
+        let file=root.0.join(blackchpok_publication_bundle_path(&digest).unwrap());
+        let original=fs::read(&file).unwrap();
+        let mut restored=BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(&root.0,&digest,&network).unwrap();
+        assert_eq!(restored.blackchpok_pending_body(),Some(first.body.as_slice()));
+        assert_eq!(restored.blackchpok_reconcile_saved_readback(200,&first.body,1_700_000_070_000),Err(E::PublicationUnresolved));
+        assert_eq!(restored.blackchpok_reconcile_saved_readback(200,&second.body,now),Err(E::PublicationUnresolved));
+        restored.blackchpok_reconcile_saved_readback(200,&first.body,now).unwrap();
+        let next=restored.blackchpok_save(&root.0).unwrap();
+        assert_ne!(next,digest);
+        assert_eq!(fs::read(&file).unwrap(),original);
+        let confirmed=BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(&root.0,&next,&network).unwrap();
+        assert_eq!(confirmed.blackchpok_journal().blackchpok_committed_sequence(),Some(1));
+        assert!(confirmed.blackchpok_pending_body().is_none());
+        assert!(BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(&root.0,&digest,&"c".repeat(64)).is_err());
+        fs::write(&file,b"corrupted fixture").unwrap();
+        assert!(BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(&root.0,&digest,&network).is_err());
+        assert!(journal.blackchpok_save_rehearsal(&root.0,Some(&first)).is_err());
+        assert_eq!(fs::read(&file).unwrap(),b"corrupted fixture");
     }
     #[test]
     fn blackchpok_public_money_is_exact_and_bounded(){
