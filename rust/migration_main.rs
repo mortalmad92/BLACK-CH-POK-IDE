@@ -317,6 +317,7 @@ fn probe_pool(args:&[std::ffi::OsString])->Result<(),String>{
             Event::KnowledgeScore{endpoint,model,passed,total,missed,latency_ms}=>println!("KNOWLEDGE_SCORE\t{endpoint}\t{model}\t{passed}/{total}\tmissed={missed}\t{latency_ms}ms"),
             Event::Failed{endpoint,model,reason}=>println!("FAILED\t{endpoint}\t{}\t{reason:?}",model.as_deref().unwrap_or("-")),
             Event::Held{endpoint,model}=>println!("HELD\t{endpoint}\t{model}"),
+            e @ Event::PublicExhausted{..}=>cloud_ui_event(&e),
             e @ Event::ModelCooldown{..}=>cloud_ui_event(&e),
             Event::PublicSaved{endpoint,model}=>println!("PUBLIC_DRAFT\t{endpoint}\t{model}"),
             Event::PublicPointSaved{endpoint,model}=>println!("PUBLIC_POINT\t{endpoint}\t{model}"),
@@ -348,6 +349,7 @@ fn cloud_ui_event(event:&blackchpok_point_edit::native_discovery::Event){
         Event::Verified{endpoint,model,latency_ms}=>Some((endpoint,model,"verified",latency_ms.to_string())),
         Event::Failed{endpoint,model:Some(model),reason}=>Some((endpoint,model,"failed",format!("{reason:?}"))),
         Event::Held{endpoint,model}=>Some((endpoint,model,"held",String::new())),
+        Event::PublicExhausted{endpoint,model}=>Some((endpoint,model,"held","no_eligible_work".into())),
         Event::ModelCooldown{endpoint,model,retry_ms,streak}=>Some((endpoint,model,"cooldown",format!("{retry_ms} {streak}"))),
         Event::PublicSaved{endpoint,model}=>Some((endpoint,model,"draft",String::new())),
         Event::PublicPointSaved{endpoint,model}=>Some((endpoint,model,"point",String::new())),
@@ -679,6 +681,28 @@ fn blackchpok_export_review(args:&[std::ffi::OsString])->Result<(),String>{
     println!("MIGRATION_REVIEW_EXPORT\toriginal_candidates={count}\theld={held}\taccepted=0\t{}",path.display());
     Ok(())
 }
+fn blackchpok_audit_review(args:&[std::ffi::OsString])->Result<(),String>{
+    if args.len()!=5{return Err("Usage: --migration-review-audit <trusted repository> <full commit SHA> <private review snapshot directory> <expected compiler image sha256:...>".into());}
+    let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
+    let revision=args[2].to_str().ok_or("Invalid revision")?;
+    if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Full commit SHA required".into());}
+    let commit_ref=format!("{revision}^{{commit}}");
+    if std::str::from_utf8(&git_bytes(&root,&["rev-parse","--verify",&commit_ref],128)?).map_err(|_|"Invalid commit")?.trim()!=revision{return Err("Not an exact commit".into());}
+    let sources=inventory(&git_bytes(&root,&["ls-tree","-rz",revision],64*1024*1024)?).map_err(|_|"Invalid inventory")?;
+    let report=blackchpok_point_edit::blackchpok_migration_drafts::blackchpok_audit_review(
+        Path::new(&args[3]),revision,&sources,args[4].to_str().ok_or("Invalid compiler image")?,|source|{
+            let bytes=git_bytes(&root,&["cat-file","blob",&source.blob],1024*1024).map_err(std::io::Error::other)?;
+            String::from_utf8(bytes).map_err(std::io::Error::other)
+        }).map_err(|e|format!("Review audit refused: {e}"))?;
+    println!("MIGRATION_REVIEW_AUDIT\tinventory={}\toriginals={}\trepairs={}\tcompiled={}\tfailed={}\tunchecked={}\theld={}\tstub_hints={}\tmissing_hints={}\taccepted=0",
+        sources.len(),report.originals,report.repairs,report.compiled,report.failed,report.unchecked,report.held,report.stub_candidates,report.missing_candidates);
+    for (code,count) in report.diagnostics{println!("MIGRATION_REVIEW_DIAGNOSTIC\tcode={code}\tcandidates={count}");}
+    for (kind,counts) in report.findings{
+        println!("MIGRATION_REVIEW_FINDING\tkind={kind}\tcompiled={}\tfailed={}\tunchecked={}\taccepted=0",
+            counts.compiled,counts.failed,counts.unchecked);
+    }
+    Ok(())
+}
 fn verify_migration_handoff(args:&[std::ffi::OsString])->Result<(),String>{
     if args.len()!=5{return Err("Usage: --migration-verify-handoff <trusted repository> <full commit SHA> <handoff directory> <expected compiler image sha256:...>".into());}
     let root=std::fs::canonicalize(Path::new(&args[1])).map_err(|_|"Repository unavailable")?;
@@ -879,6 +903,19 @@ fn migration_snapshot(store:&blackchpok_point_edit::native_migration_drafts::Sto
         Err(e)=>{eprintln!("Local handoff incomplete: {e}");false}
     }
 }
+// The aggregate is a projection of distinct slots, not a sum of turns.
+fn blackchpok_contract_totals(by_slot:&std::collections::BTreeMap<usize,[usize;4]>)->[usize;4]{
+    let mut counts=[0usize;4];
+    for value in by_slot.values(){for (i,n) in value.iter().enumerate(){counts[i]+=n;}}
+    counts
+}
+fn blackchpok_restored_contract_slot(supported:bool,screen:Option<blackchpok_point_edit::native_migration_drafts::Screen>)->Option<[usize;4]>{
+    use blackchpok_point_edit::native_migration_drafts::Screen;
+    if !supported{return None;}
+    let mut count=[0;4];
+    count[match screen?{Screen::Passed=>0,Screen::Failed=>1,Screen::Pending=>2,Screen::Unsupported=>3}]=1;
+    Some(count)
+}
 fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts::Store,
     compiler:&mut impl blackchpok_point_edit::blackchpok_migration_pipeline::Compiler,stop:&impl Fn()->bool,
     repair:Option<(&dyn blackchpok_point_edit::blackchpok_migration_pipeline::Model,u64)>,
@@ -926,6 +963,31 @@ fn native_trial_sources(mut sources:Vec<blackchpok_point_edit::native_migration:
     }
     Ok(sources)
 }
+fn blackchpok_pinned_source_schedule(root:&Path,revision:&str,sources:&[blackchpok_point_edit::native_migration::Source],planning_stop:&impl Fn()->bool)
+    ->Result<blackchpok_point_edit::blackchpok_rust_migration_plan::SourceSchedule,String>{
+    use blackchpok_point_edit::blackchpok_rust_migration_plan::{Plan,SourceSchedule};
+    let plan_ref=format!("{revision}:docs/NATIVE_MODULE_PLAN.json");
+    let mut schedule=match git_bytes(root,&["cat-file","blob",&plan_ref],4*1024*1024)
+        .ok().and_then(|raw|Plan::parse(&raw).ok()).and_then(|plan|plan.schedule(sources).ok()){
+        Some(s)=>s,
+        None=>{println!("MIGRATION_SCHEDULE_FALLBACK\tpinned_plan_unavailable_or_invalid");SourceSchedule::inventory(sources)}
+    };
+    // SR-09: exact Git static-import scheduling is independent of
+    // model inference and compiler acceptance. Unknown input stays in
+    // the inventory. Stop requests during the local scan prevent launch.
+    if planning_stop(){return Err("STOP-MIGRATION present".into());}
+    match schedule.prefer_imports(sources,|s|{
+        if planning_stop(){return None;}
+        git_bytes(root,&["cat-file","blob",&s.blob],512*1024).ok().and_then(|raw|String::from_utf8(raw).ok())
+    }){
+        Ok(c)=>println!("MIGRATION_IMPORT_PRIORITY\tscanned={}\tunavailable={}\tedges={}\taccepted=0",c.scanned,c.unavailable,c.edges),
+        Err(e)=>println!("MIGRATION_IMPORT_PRIORITY\tfallback={e}\taccepted=0"),
+    }
+    if planning_stop(){return Err("STOP-MIGRATION present; no queue started".into());}
+    println!("MIGRATION_SCHEDULE\texact={}\tstale={}\tunknown={}\tfallback={}\tindex=inventory_slot\taccepted=0",
+        schedule.exact,schedule.stale,schedule.unknown,schedule.fallback);
+    Ok(schedule)
+}
 fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     use blackchpok_point_edit::{native_migration_pipeline as pipeline,
         native_migration_drafts::Store,native_local_model::{Client,Completion,Error as ModelError},
@@ -951,28 +1013,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let model=args[5].to_str().ok_or("Invalid model")?.to_owned();
     let tokens=args[6].to_str().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n>0).ok_or("Invalid output tokens")?;
     let attempt=args[7].to_str().and_then(|s|s.parse::<u64>().ok()).filter(|n|*n>0).ok_or("Invalid attempt")?;
-    use blackchpok_point_edit::blackchpok_rust_migration_plan::{Plan,SourceSchedule};
-    let plan_ref=format!("{revision}:docs/NATIVE_MODULE_PLAN.json");
-    let mut schedule=match git_bytes(&root,&["cat-file","blob",&plan_ref],4*1024*1024)
-        .ok().and_then(|raw|Plan::parse(&raw).ok()).and_then(|plan|plan.schedule(&sources).ok()){
-        Some(s)=>s,
-        None=>{println!("MIGRATION_SCHEDULE_FALLBACK\tpinned_plan_unavailable_or_invalid");SourceSchedule::inventory(&sources)}
-    };
-    // SR-09: exact Git static-import scheduling is independent of
-    // model inference and compiler acceptance. Unknown input stays in
-    // the inventory. Stop requests during the local scan prevent launch.
     let planning_stop=||!matches!(std::fs::symlink_metadata(profile.join("STOP-MIGRATION")),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
-    if planning_stop(){return Err("STOP-MIGRATION present".into());}
-    match schedule.prefer_imports(&sources,|s|{
-        if planning_stop(){return None;}
-        git_bytes(&root,&["cat-file","blob",&s.blob],512*1024).ok().and_then(|raw|String::from_utf8(raw).ok())
-    }){
-        Ok(c)=>println!("MIGRATION_IMPORT_PRIORITY\tscanned={}\tunavailable={}\tedges={}\taccepted=0",c.scanned,c.unavailable,c.edges),
-        Err(e)=>println!("MIGRATION_IMPORT_PRIORITY\tfallback={e}\taccepted=0"),
-    }
-    if planning_stop(){return Err("STOP-MIGRATION present; no queue started".into());}
-    println!("MIGRATION_SCHEDULE\texact={}\tstale={}\tunknown={}\tfallback={}\tindex=inventory_slot\taccepted=0",
-        schedule.exact,schedule.stale,schedule.unknown,schedule.fallback);
+    let schedule=blackchpok_pinned_source_schedule(&root,revision,&sources,&planning_stop)?;
     // The diagnostic may not create a new compiler approval or bypass
     // the existing parent Guardian lease/fence. Only draft data is separate.
     if diagnostic&&attempt!=1{return Err("Native diagnostic requires initial attempt 1".into());}
@@ -1021,7 +1063,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         use blackchpok_point_edit::native_public_migration::{Manifest,Work};
         Manifest::embedded().ok().and_then(|manifest|{
             let fragments=sources.iter().filter(|s|manifest.eligible(s)).filter_map(|s|
-                git_bytes(&root,&["cat-file","blob",&s.blob],3600).ok().and_then(|raw|manifest.admit(s,&raw))).collect::<Vec<_>>();
+                git_bytes(&root,&["cat-file","blob",&s.blob],blackchpok_point_edit::native_public_migration::BLACKCHPOK_PUBLIC_PARENT_LIMIT)
+                    .ok().and_then(|raw|manifest.blackchpok_admit_parent(s,&raw))).collect::<Vec<_>>();
             if fragments.is_empty(){None}else{match Work::open(&profile,fragments){
                 Ok(w)=>Some(w),Err(e)=>{eprintln!("Cloud assembly unavailable: {e}");None}
             }}
@@ -1073,6 +1116,10 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         fn repair_with_interface(&self,source:&str,draft:&str,receipt:&Receipt,strategy:blackchpok_point_edit::native_migration_point::RepairStrategy,
             linked:Option<&blackchpok_point_edit::blackchpok_rust_migration_plan::InterfaceDiagnostics>)->Result<Completion,ModelError>{
             self.infer(|c|c.repair_with_interface(source,draft,receipt,self.tokens,self.cancel,strategy,linked))
+        }
+        fn blackchpok_repair_with_experience(&self,source:&str,draft:&str,receipt:&Receipt,strategy:blackchpok_point_edit::native_migration_point::RepairStrategy,
+            linked:Option<&blackchpok_point_edit::blackchpok_rust_migration_plan::InterfaceDiagnostics>,learned:&[String])->Result<Completion,ModelError>{
+            self.infer(|c|c.blackchpok_repair_with_experience(source,draft,receipt,self.tokens,self.cancel,strategy,linked,learned))
         }
         fn review_compiled(&self,source:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
             self.infer(|c|c.review_compiled(source,draft,receipt,self.tokens,self.cancel))
@@ -1182,11 +1229,33 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             self.checked(|compiler,cancel|compiler.check_dependency(source,meta,&||cancel.load(Ordering::Acquire)))
         }
     }
+    let mut restored_contract_by_slot=std::collections::BTreeMap::<usize,[usize;4]>::new();
     println!("Eligible Python source files: {}",sources.len());
     for (index,s) in store.sources().iter().enumerate(){
         println!("UI_FILE_INVENTORY\t{}\t{}\t{}",index+1,s.path,s.blob);
         if store.status(index).ok()==Some(blackchpok_point_edit::native_migration_drafts::Status::VerifiedDraft){
             println!("PIPELINE\tDraftRecovered\t{}/{}\t{}",index+1,sources.len(),s.path);
+            if let Some(image)=image.as_deref(){
+                use blackchpok_point_edit::{native_migration_drafts::Screen,native_migration_compiler::State};
+                let (metadata,contract)=match store.blackchpok_saved_file_stages(index,image){
+                    Ok((state,screen))=>{
+                        // Use the same exact reviewed contract eligibility
+                        // as screen_local_candidates. Unsupported ordinary
+                        // files and unchecked drafts do not become contracts.
+                        if let Some(count)=blackchpok_restored_contract_slot(
+                            blackchpok_point_edit::native_migration_contract::cases(&s.path,&s.blob).is_some(),screen){
+                            restored_contract_by_slot.insert(index,count);
+                        }
+                        let metadata=match state{Some(State::Compiled)=>"compiled",Some(State::Failed)=>"failed",
+                            Some(State::Blocked)=>"held",None=>"unchecked"};
+                        let contract=match screen{Some(Screen::Passed)=>"passed",Some(Screen::Failed)=>"failed",
+                            _=>"waiting"};
+                        (metadata,contract)
+                    },
+                    Err(_)=>("held","waiting"),
+                };
+                println!("UI_FILE_RESTORED\t{}\t{}\t{}\t{metadata}\t{contract}",index+1,s.path,s.blob);
+            }
         }
         if planning_stop(){break;}
         // Project existing chunk evidence before the scheduler reaches this file.
@@ -1219,7 +1288,11 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     #[cfg(not(windows))]
     if paced{println!("MIGRATION_POWER\tidle_sleep_inhibited=unknown");}
     let snapshot_slots=std::sync::Mutex::new(std::collections::BTreeSet::<usize>::new());
-    let snapshot_contract=std::sync::Mutex::new(None::<[usize;4]>);
+    let snapshot_contract=std::sync::Mutex::new(
+        if repeated&&image.is_some()&&!planning_stop(){Some(blackchpok_contract_totals(&restored_contract_by_slot))}else{None});
+    if let Some(counts)=*snapshot_contract.lock().unwrap_or_else(|e|e.into_inner()){
+        println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);
+    }
     let result=std::thread::scope(|scope|->Result<pipeline::Report,String>{
         let _done=Done(&done);
         let stopped_report=||pipeline::Report{total:sources.len(),stopped:true,..Default::default()};
@@ -1356,14 +1429,19 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             let mut compiler=Recovering{compiler:None,profile:&profile,image:image_id.clone(),cancel:&cancel,reserve,load:&load};
             let mut next=store.resume_round(image_id,attempt).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
             let order=schedule.indices_for(store.sources()).ok_or("Schedule inventory mismatch")?;
-            let initial=pipeline::blackchpok_initial_focus(&store,&schedule,image_id).map_err(|e|format!("Focus inspection: {e:?}"))?;
-            let mut focus=store.blackchpok_focus_for_attempt(image_id,next,(initial,1)).map_err(|e|format!("File focus checkpoint requires review: {e}"))?;
+            let mut focus=store.blackchpok_focus_for_attempt_with(image_id,next,||{
+                pipeline::blackchpok_initial_focus_with_recovery(&store,&schedule,image_id,Some(next))
+                    .map(|initial|(initial,1))
+            }).map_err(|e|format!("File focus checkpoint or initial inspection requires review: {e:?}"))?;
             let mut idle=30u64;
             let mut report=pipeline::blackchpok_inventory_report(&store,image_id).map_err(|e|format!("Inventory evidence: {e:?}"))?;
             let mut previous_ready=report.metadata_ready;
             let mut lap_progress=false;
-            let mut contract_by_slot=std::collections::BTreeMap::<usize,[usize;4]>::new();
+            let mut contract_by_slot=restored_contract_by_slot;
             println!("MIGRATION_ROUND_RESUME\tattempt={next}");
+            // Publish the already verified inventory before the first
+            // potentially long model request. No extra scan or inference.
+            println!("{}",report.blackchpok_inventory_round_line(next));
             println!("MIGRATION_LOCAL_PRIMARY\tgeneration=direct\tcloud_required=0\twindow=1\tfocus=file");
             'rounds:loop{
                 if stop(){report.stopped=true;break Ok(report);}
@@ -1372,22 +1450,29 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 println!("MIGRATION_FILE_FOCUS\t{}\t{turn}/5\tattempt={next}\taccepted=0",path);
                 let retry=std::cell::Cell::new(false);
                 let park=std::cell::Cell::new(false);
+                let mut repair_turn=pipeline::BlackchpokRepairTurn::default();
                 let focused=match pipeline::blackchpok_run_focused(&store,&schedule,slot,&local,&mut compiler,next,&read,&stop,|e|{
                     use pipeline::Phase;
+                    repair_turn.blackchpok_observe(e.phase);
                     if matches!(e.phase,Phase::ModelInvalidResponse|Phase::ModelContextFull|Phase::ModelTruncated|Phase::DuplicateRepair){retry.set(true);}
                     if matches!(e.phase,Phase::DependencyReview|Phase::EvidenceHeld|Phase::CompilerIncomplete){park.set(true);}
                     emit(e);
                 }){
                     Ok(r)=>r,
                     Err(e) if pipeline::cancelled(&e)&&operator_stop()=>return Ok(stopped_report()),
-                    Err(e)=>return Err(format!("Focused pipeline stopped: {e:?}; evidence retained")),
+                    Err(e)=>{
+                        // Even a failed focus has useful stage observations.
+                        // Emit the fixed projection before the fatal return.
+                        println!("{}",repair_turn.blackchpok_exit(next,&e).blackchpok_encode());
+                        return Err(format!("Focused pipeline stopped: {e:?}; evidence retained"));
+                    },
                 };
+                println!("{}",repair_turn.blackchpok_summary(next,&focused));
                 if focused.stopped||stop(){report.stopped=true;break Ok(report);}
                 if focused.metadata_ready>0{
                     let contract=screen_local_candidates(&store,&mut compiler,&stop,Some((&local,next)),&read,Some(slot))?;
                     contract_by_slot.insert(slot,contract);
-                    let mut counts=[0usize;4];
-                    for value in contract_by_slot.values(){for (i,n) in value.iter().enumerate(){counts[i]+=n;}}
+                    let counts=blackchpok_contract_totals(&contract_by_slot);
                     *snapshot_contract.lock().unwrap_or_else(|e|e.into_inner())=Some(counts);
                     println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);
                     if contract[1]>0{retry.set(true);}
@@ -1410,7 +1495,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 if stop(){report.stopped=true;break Ok(report);}
                 report=pipeline::blackchpok_inventory_report(&store,image_id).map_err(|e|format!("Inventory evidence: {e:?}"))?;
                 report.drafted=focused.drafted;report.repaired=focused.repaired;
-                println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\tpending={}\taccepted=0",report.metadata_ready,report.held,report.failed,report.pending);
+                println!("{}",report.blackchpok_inventory_round_line(next));
                 lap_progress|=focused.drafted>0||report.metadata_ready>previous_ready;
                 previous_ready=report.metadata_ready;
                 let retry_same=!park.get()&&(retry.get()||focused.failed>0);
@@ -1655,15 +1740,26 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let manifest=Manifest::embedded().map_err(|_|"Embedded publication manifest invalid")?;
     let mut fragments=Vec::new();
     for source in sources.iter().filter(|s|manifest.eligible(s)){
-        if let Ok(raw)=git_bytes(&root,&["cat-file","blob",&source.blob],3600){
-            if let Some(f)=manifest.admit(source,&raw){fragments.push(f);}
+        let limit=if continuous||compile{blackchpok_point_edit::native_public_migration::BLACKCHPOK_PUBLIC_PARENT_LIMIT}else{3600};
+        if let Ok(raw)=git_bytes(&root,&["cat-file","blob",&source.blob],limit){
+            let admitted=if continuous||compile{manifest.blackchpok_admit_parent(source,&raw)}else{manifest.admit(source,&raw)};
+            if let Some(f)=admitted{fragments.push(f);}
         }
     }
-    if fragments.is_empty(){return Err("No exact public whole-module source eligible".into());}
+    if fragments.is_empty(){return Err("No exact public source eligible".into());}
     let work=Work::open(&profile,fragments).map_err(|e|format!("Public draft store refused: {e}"))?;
     let work=if continuous{work.with_specialization()}else{work};
-    println!("PUBLIC_ELIGIBLE\t{}\twhole small published modules; private files remain local",work.count());
-    if continuous{println!("PUBLIC_SPECIALIZATION\tpoint_tasks={}\twhole_tasks={}\taccepted=0",work.point_count(),work.count());}
+    let work=if continuous{
+        let stopped=||["STOP-DISCOVERY","STOP-MIGRATION"].iter().any(|name|
+            !matches!(std::fs::symlink_metadata(profile.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound));
+        match blackchpok_point_edit::blackchpok_verification_compiler::Compiler::configured_image().ok()
+            .zip(blackchpok_pinned_source_schedule(&root,revision,&sources,&stopped).ok()){
+            Some((image,schedule))=>work.blackchpok_with_lookahead(revision,&sources,&schedule,image),
+            None=>work,
+        }
+    }else{work};
+    println!("PUBLIC_ELIGIBLE\t{}\tverified published source parents; private files remain local",work.count());
+    if continuous{println!("PUBLIC_SPECIALIZATION\tpoint_tasks={}\twhole_tasks={}\taccepted=0",work.point_count(),work.blackchpok_whole_count());}
     let stop=||["STOP-DISCOVERY","STOP-MIGRATION"].iter().any(|name|
         !matches!(std::fs::symlink_metadata(profile.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound));
     if stop(){return Err("Stop marker present".into());}
@@ -2166,6 +2262,7 @@ fn dispatch(args:&[std::ffi::OsString])->Result<(),String>{
     if args.first().is_some_and(|a|a=="--public-pass"||a=="--public-watch"||a=="--public-compile"||a=="--public-local-repair"){return public_pass(&args);}
     if args.first().is_some_and(|a|a=="--migration-export"){return export_migration(&args);}
     if args.first().is_some_and(|a|a=="--migration-review-export"){return blackchpok_export_review(&args);}
+    if args.first().is_some_and(|a|a=="--migration-review-audit"){return blackchpok_audit_review(&args);}
     if args.first().is_some_and(|a|a=="--migration-verify-handoff"){return verify_migration_handoff(&args);}
     if args.first().is_some_and(|a|a=="--pipeline-pass"||a=="--pipeline-watch"||a=="--pipeline-native-watch"||a=="--pipeline-native-trial"){return pipeline_pass(&args);}
     if args.first().is_some_and(|a|a=="--repair-pass"){return repair_pass(&args);}
@@ -2228,6 +2325,22 @@ fn main()->ExitCode{match run(){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("{e
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn blackchpok_restored_contract_totals_survive_unrelated_focus_and_replace_same_slot(){
+        use blackchpok_point_edit::native_migration_drafts::Screen;
+        let mut by_slot=std::collections::BTreeMap::new();
+        assert_eq!(blackchpok_restored_contract_slot(false,Some(Screen::Unsupported)),None);
+        assert_eq!(blackchpok_restored_contract_slot(true,None),None);
+        by_slot.insert(4,blackchpok_restored_contract_slot(true,Some(Screen::Passed)).unwrap());
+        by_slot.insert(8,blackchpok_restored_contract_slot(true,Some(Screen::Pending)).unwrap());
+        assert_eq!(blackchpok_contract_totals(&by_slot),[1,0,1,0]);
+        by_slot.insert(12,[0,0,0,0]);
+        assert_eq!(blackchpok_contract_totals(&by_slot),[1,0,1,0]);
+        by_slot.insert(8,[0,1,0,0]);
+        assert_eq!(blackchpok_contract_totals(&by_slot),[1,1,0,0]);
+        by_slot.insert(8,[1,0,0,0]);
+        assert_eq!(blackchpok_contract_totals(&by_slot),[2,0,0,0]);
+    }
     #[test]
     fn native_diagnostic_selects_only_existing_reference_files(){
         use blackchpok_point_edit::native_migration::Source;

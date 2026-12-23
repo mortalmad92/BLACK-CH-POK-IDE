@@ -146,10 +146,18 @@ impl Config{
                 None=>None,
             }
         }else{None};
-        Ok(Plan{exe,root,args,marker,mode,knowledge_curl,local_key,prepared:self.prepared.clone()})
+        // Freeze the approved launch identity, not the mutable settings
+        // displayed after a worker has exited. No credentials in this value.
+        let review_source=if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous){
+            Some(super::github_progress::BlackchpokReviewSource{
+                root:root.clone(),exe:exe.clone(),profile:profile(&root,&self.profile)?,
+                revision:self.revision.clone(),image:self.runtime_value("BLACKCHPOK_GUARDIAN_IMAGE"),
+            })
+        }else{None};
+        Ok(Plan{exe,root,args,marker,mode,knowledge_curl,local_key,prepared:self.prepared.clone(),review_source})
     }
 }
-struct Plan{prepared:BTreeMap<String,String>,exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>,local_key:Option<String>}
+struct Plan{prepared:BTreeMap<String,String>,exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>,local_key:Option<String>,review_source:Option<super::github_progress::BlackchpokReviewSource>}
 
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 enum ModelState{#[default] Unknown,Loading,Generating,Response,Failed,Held,Verified,Draft,Point,Calibrated}
@@ -276,11 +284,16 @@ impl FileProgress{
             "Generating"|"Chunking"=>{if self.stages[0]!=Passed{self.stages[0]=Active;}},
             "Drafted"|"DraftRecovered"=>{self.stages[0]=Passed;},
             "Compiling"|"Repairing"=>{self.stages[1]=Active;},
+            "RepairDrafted"=>{if self.stages[1]!=Passed{self.stages[1]=Saved;}},
+            "DependencyReview"|"InterfaceReview"=>{if self.stages[1]!=Passed{self.stages[1]=Held;}},
             "MetadataReady"=>{self.stages[0]=Passed;self.stages[1]=Passed;},
             "Failed"|"InterfaceFailed"|"DuplicateRepair"=>{self.stages[1]=Failed;},
             "ModelInvalidResponse"|"ModelContextFull"|"ModelTruncated"=>{if self.stages[0]!=Passed{self.stages[0]=Failed;}else if self.stages[1]!=Passed{self.stages[1]=Failed;}},
             "CompilerIncomplete"|"EvidenceHeld"=>{if self.stages[1]!=Passed{self.stages[1]=Held;}},
-            "Held"=>{if self.stages[0]!=Passed&&self.stages[0]!=Failed{self.stages[0]=Held;}},
+            "Held"=>{
+                if self.stages[0]!=Passed&&self.stages[0]!=Failed{self.stages[0]=Held;}
+                else if self.stages[0]==Passed&&matches!(self.stages[1],Active|Saved|Waiting){self.stages[1]=Held;}
+            },
             _=>()
         }
     }
@@ -293,8 +306,22 @@ fn file_source_ok(s:&str)->bool{
 fn file_hash(s:&str)->bool{s.len()==64&&revision(s)}
 #[derive(Default)]
 struct Snapshot{file_progress:BTreeMap<String,FileProgress>,cloud_points:BTreeMap<(String,String,String),FileDot>,cloud_checks:BTreeMap<String,FileDot>,online_requested:bool,recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,pending_drafts:Option<usize>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
-    import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,interface_failures:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,interface_failures:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,focus_exit:Option<blackchpok_point_edit::native_migration_pipeline::BlackchpokFocusExit>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool,process_exited:bool,exit_code:Option<i32>}
 impl Snapshot{
+    /// Called only after the process exit was observed and its pipes were
+    /// drained. Unfinished work is held, never inferred to be saved,
+    /// failed, verified or accepted. The other lane owns its own snapshot.
+    fn blackchpok_finish_file_activity(&mut self){
+        if !self.process_exited{return;}
+        for file in self.file_progress.values_mut(){
+            for dot in file.stages.iter_mut().chain(file.chunks.values_mut()){
+                if *dot==FileDot::Active{*dot=FileDot::Held;}
+            }
+        }
+        for dot in self.cloud_points.values_mut().chain(self.cloud_checks.values_mut()){
+            if *dot==FileDot::Active{*dot=FileDot::Held;}
+        }
+    }
     fn fresh_cloud_reply(&self,endpoint:&str,row:&ModelRow,running:bool,now:Instant)->bool{
         running&&!self.recovery.contains_key(endpoint)
             &&!self.schedules.get(endpoint).is_some_and(|(_,hold)|hold.is_some())
@@ -307,6 +334,19 @@ impl Snapshot{
                 let Ok(index)=index.parse::<usize>()else{return;};
                 if index==0||!self.inventory.is_some_and(|n|index<=n)||self.file_progress.len()>=10000{return;}
                 self.file_progress.entry((*path).to_owned()).or_insert_with(||FileProgress{index,blob:(*blob).to_owned(),..Default::default()});
+            },
+            ["UI_FILE_RESTORED",index,path,blob,metadata,contract]=>{
+                let Ok(index)=index.parse::<usize>()else{return;};
+                let metadata=match *metadata{"compiled"=>FileDot::Passed,"failed"=>FileDot::Failed,
+                    "held"=>FileDot::Held,"unchecked"=>FileDot::Waiting,_=>return};
+                let contract=match *contract{"passed" if metadata==FileDot::Passed=>FileDot::Passed,
+                    "failed" if metadata==FileDot::Passed=>FileDot::Failed,"waiting"=>FileDot::Waiting,_=>return};
+                if let Some(file)=self.file_progress.get_mut(*path).filter(|f|f.index==index&&f.blob==*blob){
+                    file.stages[0]=FileDot::Passed;file.stages[1]=metadata;file.stages[2]=contract;
+                    if matches!(metadata,FileDot::Passed|FileDot::Failed){
+                        self.processed.entry(index).or_insert_with(||(*path).to_owned());
+                    }
+                }
             },
             ["UI_FILE_CHUNK",path,ordinal,total,state]=>{
                 let (Ok(ordinal),Ok(total),Some(state))=(ordinal.parse::<usize>(),total.parse::<usize>(),FileDot::parse(state))else{return;};
@@ -347,6 +387,16 @@ impl Snapshot{
                             }
                         }
                         self.schedules.insert(url.to_owned(),(due,hold));
+                    }
+                }
+            }
+            return;
+        }
+        if bytes.starts_with(b"MIGRATION_FOCUS_EXIT\t"){
+            if !stderr&&!truncated{
+                if let Ok(raw)=std::str::from_utf8(bytes){
+                    if let Some(exit)=blackchpok_point_edit::native_migration_pipeline::BlackchpokFocusExit::blackchpok_parse(raw.trim_end_matches('\r')){
+                        if self.focus_exit.is_none_or(|previous|exit.attempt>=previous.attempt){self.focus_exit=Some(exit);}
                     }
                 }
             }
@@ -441,7 +491,7 @@ impl Snapshot{
                         if self.models.contains_key(&key)||self.models.len()<MODEL_ROWS{
                             let m=self.models.entry(key).or_default();
                             m.state=state;m.last=Some(Instant::now());
-                            if state!=ModelState::Held{m.detail.clear();}
+                            if state!=ModelState::Held||m.detail=="no_eligible_work"{m.detail.clear();}
                             match state{
                                 ModelState::Verified=>{m.replies=m.replies.saturating_add(1);m.latency_ms=detail.parse().ok();m.cooldown=None;m.last_verified=m.last;},
                                 ModelState::Failed=>{
@@ -458,7 +508,10 @@ impl Snapshot{
                                         if (1..=1_800_000).contains(&ms)&&(1..=16).contains(&streak){m.cooldown=Instant::now().checked_add(Duration::from_millis(ms)).map(|due|(due,streak));}
                                     }
                                 },
-                                ModelState::Held=>{m.last_verified=None;},
+                                ModelState::Held=>{
+                                    m.last_verified=None;
+                                    if *detail=="no_eligible_work"{m.detail="no_eligible_work".into();m.cooldown=None;}
+                                },
                                 ModelState::Draft|ModelState::Point=>{m.drafts=m.drafts.saturating_add(1);m.generation_rate=m.last_request_rate.take();m.cooldown=None;},
                                 _=>(),
                             }
@@ -497,7 +550,7 @@ impl Snapshot{
                         }
                         for ((e,_),m) in self.models.iter_mut(){
                             if e!=endpoint{continue;}
-                            if fenced=="true"||matches!(m.state,ModelState::Generating|ModelState::Loading){m.state=ModelState::Held;m.last=Some(Instant::now());m.last_verified=None;}
+                            if fenced=="true"||matches!(m.state,ModelState::Generating|ModelState::Loading){m.state=ModelState::Held;m.last=Some(Instant::now());m.last_verified=None;if m.detail=="no_eligible_work"{m.detail.clear();}}
                         }
                     }
                 }
@@ -507,7 +560,7 @@ impl Snapshot{
                 if let (Some(phase),Some(pos),Some(path))=(parts.next(),parts.next(),parts.next()){
                     if let Some((index,total))=pos.split_once('/').and_then(|(a,b)|Some((a.parse::<usize>().ok()?,b.parse::<usize>().ok()?))){
                         if index>0&&index<=total&&!path.is_empty(){
-                            if phase!="AwaitingDraft"{self.active_file=Some((phase.to_owned(),index,total,path.to_owned()));}
+                            if !matches!(phase,"AwaitingDraft"|"DraftRecovered"){self.active_file=Some((phase.to_owned(),index,total,path.to_owned()));}
                             if self.inventory==Some(total){
                                 if let Some(file)=self.file_progress.get_mut(path).filter(|f|f.index==index){file.phase(phase);}
                                 if phase=="InterfaceFailed"{self.interface_failures=self.interface_failures.saturating_add(1);}
@@ -527,7 +580,7 @@ impl Snapshot{
             }
             if let ["MIGRATION_CONTRACT",path,state,_, "accepted=0"]=text.split('\t').collect::<Vec<_>>().as_slice(){
                 if let Some(file)=self.file_progress.get_mut(*path){
-                    file.stages[2]=match *state{"Passed"=>FileDot::Passed,"Failed"=>FileDot::Failed,"Pending"=>FileDot::Active,_=>FileDot::Held};
+                    file.stages[2]=match *state{"Passed"=>FileDot::Passed,"Failed"=>FileDot::Failed,"Pending"=>FileDot::Held,_=>FileDot::Held};
                 }
             }
             if let [kind,path,state,"accepted=0"]=text.split('\t').collect::<Vec<_>>().as_slice(){
@@ -801,7 +854,10 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
                         else{ui.small(tr("Token usage unavailable","Токени не повідомлено"));}
                     });
                     if let Some(label)=m.cooldown_label(uk){ui.small(label);}
-                    if !m.detail.is_empty(){ui.small(&m.detail);}
+                    if m.detail=="no_eligible_work"{
+                        ui.small(tr("No eligible public task for this model; no generation request sent",
+                            "Немає доступного дозволеного публічного завдання для цієї моделі; запит генерації не надсилався"));
+                    }else if !m.detail.is_empty(){ui.small(&m.detail);}
                 });
             }
         });
@@ -847,12 +903,29 @@ impl OwnedStop{
         fs::rename(p,dir.join(p.file_name().ok_or_else(||invalid("Missing marker name"))?))
     }
 }
-struct Job{mode:Mode,started:Instant,state:Arc<Mutex<Snapshot>>,stop:Arc<AtomicBool>,can_stop:bool,worker:thread::JoinHandle<()>}
-impl Job{fn running(&self)->bool{!self.worker.is_finished()}}
+struct Job{mode:Mode,started:Instant,state:Arc<Mutex<Snapshot>>,stop:Arc<AtomicBool>,can_stop:bool,worker:thread::JoinHandle<()>,review_source:Option<super::github_progress::BlackchpokReviewSource>,final_review_submitted:bool,final_review_pending:bool}
+impl Job{
+    fn running(&self)->bool{!self.worker.is_finished()}
+    fn blackchpok_review_due(&self,current:&super::github_progress::BlackchpokReviewSource)->bool{
+        if self.review_source.as_ref()!=Some(current){return false;}
+        self.running()||(!self.final_review_submitted&&!self.final_review_pending&&lock(&self.state).process_exited)
+    }
+    // Called before another private submission can replace the status.
+    // A failed, cancelled or disconnected worker leaves the final turn
+    // eligible for the publisher's existing bounded retry interval.
+    fn blackchpok_finish_review(&mut self,in_flight:bool,status:super::github_progress::Status){
+        use super::github_progress::Status;
+        if self.final_review_pending&&!in_flight{
+            self.final_review_pending=false;
+            self.final_review_submitted=matches!(status,Status::Published|Status::NoCandidates);
+        }
+    }
+}
 fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
     let state=Arc::new(Mutex::new(Snapshot{online_requested:plan.knowledge_curl.is_some(),..Snapshot::default()}));let stop=Arc::new(AtomicBool::new(false));
     let shared=state.clone();let cancel=stop.clone();let gui=ctx.clone();let mode=plan.mode;
     let can_stop=plan.marker.is_some();let started=Instant::now();
+    let review_source=plan.review_source.clone();
     let worker=thread::Builder::new().name("native-migration-ui".into()).spawn(move||{
         let run=||->io::Result<bool>{
             let mut cmd=Command::new(&plan.exe);
@@ -889,19 +962,27 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
                             lock(&shared).line(note.as_bytes(),false,false);gui.request_repaint();
                         }
                     }
-                    match child.try_wait(){Ok(Some(s))=>break Ok(s.success()),
+                    match child.try_wait(){Ok(Some(status))=>{
+                        // Retain only fixed process-exit facts, not raw OS
+                        // diagnostic text or arguments in copied telemetry.
+                        let mut snapshot=lock(&shared);
+                        snapshot.process_exited=true;
+                        snapshot.exit_code=status.code();
+                        break Ok(status.success());
+                    },
                         Ok(None)=>thread::sleep(Duration::from_millis(100)),Err(e)=>break Err(e)}
                 };
                 let _=a.join();let _=b.join();result
             })
         };
         let result=run();let mut s=lock(&shared);if result.is_err(){s.own_stop=None;}s.success=matches!(&result,Ok(true));s.elapsed=Some(started.elapsed());
+        s.blackchpok_finish_file_activity();
         s.outcome=Some(match result{Ok(true) if s.operator_stopped=>"Stopped by operator; evidence retained (not migration acceptance).".into(),
             Ok(true)=>"Process finished (not migration acceptance).".into(),
             Ok(false)=>"Process incomplete or stopped; review evidence.".into(),Err(e)=>format!("Process error: {e}")});
         gui.request_repaint();
     })?;
-    Ok(Job{mode,started,state,stop,can_stop,worker})
+    Ok(Job{mode,started,state,stop,can_stop,worker,review_source,final_review_submitted:false,final_review_pending:false})
 }
 
 struct ProviderRow{endpoint:String,enabled:Option<bool>,history:Option<blackchpok_point_edit::native_discovery_state::History>,history_error:bool,activity:Option<VecDeque<blackchpok_point_edit::native_discovery_state::Activity>>,activity_error:bool}
@@ -968,6 +1049,36 @@ fn monitor_dock_frame(background:egui::Color32)->egui::Frame{
     egui::Frame::NONE.fill(background)
 }
 fn monitor_green(ui:&egui::Ui)->egui::Color32{monitor_palette(ui).success}
+/// Keep local migration and cloud-only activity distinguishable. This is
+/// a presentation projection, not a change to worker ownership or Stop.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum BlackchpokMonitorState{Cancelling,Preparing,Stopping,Local,CloudOnly,Stopped}
+fn blackchpok_monitor_state(preparing:bool,cancelling:bool,stopping:bool,local:bool,cloud:bool)->BlackchpokMonitorState{
+    use BlackchpokMonitorState::*;
+    if preparing&&cancelling{Cancelling}else if preparing{Preparing}else if stopping{Stopping}
+    else if local{Local}else if cloud{CloudOnly}else{Stopped}
+}
+impl BlackchpokMonitorState{
+    fn blackchpok_label(self,uk:bool)->&'static str{
+        use BlackchpokMonitorState::*;
+        match (self,uk){
+            (Cancelling,true)=>"Скасування підготовки",(Cancelling,false)=>"Cancelling preparation",
+            (Preparing,true)=>"Підготовка",(Preparing,false)=>"Preparing",
+            (Stopping,true)=>"Зупинка",(Stopping,false)=>"Stopping",
+            (Local,true)=>"Локальне перенесення працює",(Local,false)=>"Local migration running",
+            (CloudOnly,true)=>"Локальне перенесення зупинено · хмарний процес активний",
+            (CloudOnly,false)=>"Local migration stopped · cloud worker active",
+            (Stopped,true)=>"Зупинено",(Stopped,false)=>"Stopped",
+        }
+    }
+    fn blackchpok_color(self,ui:&egui::Ui)->egui::Color32{
+        match self{
+            Self::Local=>monitor_green(ui),
+            Self::Stopped=>monitor_palette(ui).dim,
+            _=>ui.visuals().warn_fg_color,
+        }
+    }
+}
 fn monitor_card(ui:&mut egui::Ui,bordered:bool,body:impl FnOnce(&mut egui::Ui)){
     let p=monitor_palette(ui);
     egui::Frame::new().fill(p.card).stroke(if bordered{egui::Stroke::new(1.,p.border)}else{egui::Stroke::NONE})
@@ -1212,6 +1323,8 @@ fn diagnostic_provider(endpoint:&str)->&'static str{
 fn diagnostic_snapshot(out:&mut String,s:&Snapshot,elapsed:Duration,running:bool){
     use std::fmt::Write as _;
     let l=&s.local;
+    let _=writeln!(out,"process_exited={} exit_code={:?} operator_stopped={} process_success={}",s.process_exited,s.exit_code,s.operator_stopped,s.success);
+    if let Some(exit)=s.focus_exit{let _=writeln!(out,"{}",exit.blackchpok_encode());}
     let _=writeln!(out,"running={running} elapsed_s={} inventory={:?} processed={} verified_draft_slots={} drafts={} point_drafts={} saved_chunks={} metadata={:?} accepted={:?} replies={} failures={} round={:?} round_held_failed={:?} pending={:?}",
         elapsed.as_secs(),s.inventory,s.processed.len(),s.draft_slots.len(),s.drafts,s.point_drafts,s.parts_saved,s.metadata_ready,s.accepted,s.replies,s.failures,s.round,s.round_counts,s.pending_drafts);
     let _=writeln!(out,"local state={:?} context={:?} gpu_layers={:?} kv_gpu={:?} replies={} errors={} prompt_tokens={} output_tokens={} last_ms={:?} last_measured_tok_s={:?} cached={:?} prefill={:?} decode={:?} progress_ready_total_generated_budget_ms={:?}",
@@ -1223,9 +1336,9 @@ fn diagnostic_snapshot(out:&mut String,s:&Snapshot,elapsed:Duration,running:bool
     let _=writeln!(out,"cloud models={} model_overflow={} calibrations={} gemini_attested={:?} gemini_policy_blocked={}",
         s.models.len(),s.model_overflow,s.calibrations,s.gemini_attested,s.gemini_policy_blocked);
     for ((endpoint,model),row) in &s.models{
-        let _=writeln!(out,"cloud_model provider={} endpoint_id={} model_id={} state={:?} requests={} usage_samples={} prompt_tokens={} output_tokens={} verified={} drafts={} errors={} probe_ms={:?} request_ms={:?} last_completed_tok_s_including_wait={:?} generation_tok_s_including_wait={:?} cooldown_remaining_ms={:?} failure_reason={:?} reason_counts={:?}",
+        let _=writeln!(out,"cloud_model provider={} endpoint_id={} model_id={} state={:?} requests={} usage_samples={} prompt_tokens={} output_tokens={} verified={} drafts={} errors={} probe_ms={:?} request_ms={:?} last_completed_tok_s_including_wait={:?} generation_tok_s_including_wait={:?} cooldown_remaining_ms={:?} no_eligible_work={} failure_reason={:?} reason_counts={:?}",
             diagnostic_provider(endpoint),diagnostic_id(endpoint),diagnostic_id(model),row.state,row.requests,row.usage_samples,row.prompt,row.output,row.replies,row.drafts,row.errors,row.latency_ms,row.request_ms,row.last_measured_rate,row.generation_rate,
-            row.cooldown.map(|(due,_)|due.saturating_duration_since(Instant::now()).as_millis()),row.last_failure,row.failures_by_reason);
+            row.cooldown.map(|(due,_)|due.saturating_duration_since(Instant::now()).as_millis()),row.detail=="no_eligible_work",row.last_failure,row.failures_by_reason);
     }
     for (endpoint,(due,hold)) in &s.schedules{
         let _=writeln!(out,"schedule provider={} endpoint_id={} next_due_ms={due} hold={hold:?}",diagnostic_provider(endpoint),diagnostic_id(endpoint));
@@ -1353,6 +1466,41 @@ fn heat_tooltip(states:&[(FileDot,String)],range:std::ops::Range<usize>,uk:bool)
         }
     }
 }
+/// One bilingual legend, drawn with exactly the same palette as the map.
+/// Dark unused cells share the waiting color but are not work items.
+fn blackchpok_heat_legend(uk:bool)->[(FileDot,&'static str);6]{
+    use FileDot::*;
+    if uk{[
+        (Passed,"Зелений — перевірку етапу пройдено"),
+        (Active,"Синій — виконується робота"),
+        (Saved,"Жовтий — збережено, ще не перевірено"),
+        (Failed,"Червоний — помилка"),
+        (Held,"Коричневий — відкладено"),
+        (Waiting,"Темний — очікує або клітинка порожня"),
+    ]}else{[
+        (Passed,"Green — checkpoint passed"),
+        (Active,"Blue — work in progress"),
+        (Saved,"Amber — saved, not verified yet"),
+        (Failed,"Red — failed"),
+        (Held,"Brown — held"),
+        (Waiting,"Dark — waiting or unused cell"),
+    ]}
+}
+fn blackchpok_heat_hover(ui:&mut egui::Ui,detail:&str,uk:bool){
+    ui.label(detail);
+    ui.separator();
+    ui.strong(if uk{"Кольори живої карти"}else{"Live map colors"});
+    for (dot,label) in blackchpok_heat_legend(uk){
+        ui.horizontal(|ui|{
+            let (rect,_)=ui.allocate_exact_size(egui::vec2(9.,9.),egui::Sense::hover());
+            ui.painter().rect_filled(rect,1.,heat_color(dot));
+            ui.painter().rect_stroke(rect,1.,egui::Stroke::new(0.5,ui.visuals().text_color()),egui::StrokeKind::Inside);
+            ui.label(label);
+        });
+    }
+    ui.small(if uk{"Точки показують етапи та фрагменти, не рядки коду. Зелений не означає прийняту інтеграцію всього файлу."}
+        else{"Cells show checkpoints and parts, not code lines. Green does not mean the entire file is accepted."});
+}
 fn file_card_percent(file:&FileProgress)->usize{
     // Each final checkpoint is worth 25%; verified saved local chunks
     // provide partial evidence of the first checkpoint only.
@@ -1366,8 +1514,8 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
     let rows=file_map_rows(local,cloud);
     if !rows.is_empty(){
     egui::CollapsingHeader::new(tr("Live file map","Жива карта файлів")).default_open(true).show(ui,|ui|{
-        ui.small(tr("Green: verified · red: failed · blue: working · amber: saved/held · dark: waiting or unused. Progress: checkpoints + saved local chunks.",
-            "Зелений: перевірено · червоний: помилка · синій: робота · жовтий: збережено/відкладено · темний: очікування або порожня клітинка. Прогрес: етапи + збережені фрагменти."));
+        ui.small(tr("Green: verified · red: failed · blue: working · amber: saved · brown: held · dark: waiting or unused. Progress: checkpoints + saved local chunks.",
+            "Зелений: перевірено · червоний: помилка · синій: робота · жовтий: збережено · коричневий: відкладено · темний: очікування або порожня клітинка. Прогрес: етапи + збережені фрагменти."));
         let mut grouped:BTreeMap<(&str,&str),Vec<FileDot>>=BTreeMap::new();
         if let Some(s)=cloud{
             for ((path,blob,_),dot) in &s.cloud_points{
@@ -1384,7 +1532,7 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     ui.spacing_mut().item_spacing.x=HEAT_CARD_GAP;
                     for (path,file) in rows.iter().skip(row*cards_per_row).take(cards_per_row).copied(){
                 ui.push_id(file.index,|ui|{
-                    let (rect,_)=ui.allocate_exact_size(egui::vec2(card_width.min(ui.available_width().max(1.)),HEAT_CARD_HEIGHT),egui::Sense::hover());
+                    let (rect,card_hover)=ui.allocate_exact_size(egui::vec2(card_width.min(ui.available_width().max(1.)),HEAT_CARD_HEIGHT),egui::Sense::hover());
                     // Overlay widgets must not grow the virtual row's layout.
                     let mut card=ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     let ui=&mut card;
@@ -1399,9 +1547,10 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     }else{tr("Started","Розпочато").to_owned()};
                     let title_rect=egui::Rect::from_min_max(inner.min,egui::pos2((inner.right()-78.).max(inner.left()),inner.top()+15.));
                     ui.put(title_rect,egui::Label::new(egui::RichText::new(format!("{name} → {target}.rs")).small().color(title_color)).truncate())
-                        .on_hover_text(format!("{path}\n{}",tr("Target name is illustrative; canonical module mapping may differ.","Назва цілі умовна; канонічний модуль може відрізнятися.")));
+                        .on_hover_ui(|ui|blackchpok_heat_hover(ui,&format!("{path}\n{}",tr("Target name is illustrative; canonical module mapping may differ.","Назва цілі умовна; канонічний модуль може відрізнятися.")),uk));
                     ui.put(egui::Rect::from_min_max(egui::pos2(title_rect.right(),inner.top()),egui::pos2(inner.right(),inner.top()+15.)),
-                        egui::Label::new(egui::RichText::new(pct).small().strong().color(title_color)).truncate());
+                        egui::Label::new(egui::RichText::new(pct).small().strong().color(title_color)).truncate())
+                        .on_hover_ui(|ui|blackchpok_heat_hover(ui,&format!("{path}\n{}: {percent}%",tr("Checkpoint progress","Прогрес контрольних етапів")),uk));
                     let mut tasks=Vec::with_capacity(file.chunk_total+8);
                     for (i,stage) in file.stages.iter().enumerate(){
                         let label=match i{0=>tr("Verified draft receipt","Доказ збереження чернетки"),1=>tr("Guardian metadata","Guardian: метадані"),
@@ -1423,8 +1572,9 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     let cols=heat_columns(inner.width());
                     let capacity=HEAT_ROWS*cols;
                     let origin=egui::pos2(inner.left(),inner.top()+16.);
-                    let grid=egui::Rect::from_min_size(origin,egui::vec2(cols as f32*(HEAT_CELL+HEAT_GAP)-HEAT_GAP,HEAT_HEIGHT));
-                    let _=grid;
+                    // The cell/label tooltips own their own hit regions. Only
+                    // use the card background response in the empty margins.
+                    let mut cell_hovered=false;
                     for i in 0..capacity{
                         let range=heat_range(i,tasks.len(),capacity);
                         let states=&tasks[range.clone()];
@@ -1434,8 +1584,9 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                         ui.painter().rect_filled(cell,1.,heat_color(dot));
                         let response=ui.interact(cell,ui.id().with(("heat-cell",i)),egui::Sense::hover());
                         if response.hovered(){
+                            cell_hovered=true;
                             let hint=heat_tooltip(states,range.clone(),uk);
-                            response.on_hover_text(format!("{path}\n{hint}"));
+                            response.on_hover_ui(|ui|blackchpok_heat_hover(ui,&format!("{path}\n{hint}"),uk));
                         }
                     }
                     let saved=file.chunks.values().filter(|s|**s==FileDot::Saved).count();
@@ -1443,7 +1594,14 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     let bottom=origin.y+HEAT_HEIGHT+1.;
                     let button_width=if file.export.is_some(){95.}else{0.};
                     ui.put(egui::Rect::from_min_max(egui::pos2(inner.left(),bottom),egui::pos2((inner.right()-button_width).max(inner.left()),inner.bottom())),
-                        egui::Label::new(egui::RichText::new(status).small().color(title_color)).truncate());
+                        egui::Label::new(egui::RichText::new(status).small().color(title_color)).truncate())
+                        .on_hover_ui(|ui|blackchpok_heat_hover(ui,&format!("{path}\n{}",tr("L: saved local parts · C: cloud tasks · passed checkpoints / 4","L: збережені локальні фрагменти · C: хмарні завдання · пройдені етапи / 4")),uk));
+                    if !cell_hovered&&card_hover.hover_pos().is_some_and(|pos|{
+                        // Exclude title/footer (including preview button).
+                        pos.y>=origin.y&&pos.y<bottom
+                    }){
+                        card_hover.on_hover_ui(|ui|blackchpok_heat_hover(ui,path,uk));
+                    }
                     if file.export.is_some(){
                         let label=if percent==100{tr("Open file","Відкрити файл")}else{tr("Preview .rs","Перегляд .rs")};
                         if ui.put(egui::Rect::from_min_max(egui::pos2(inner.right()-button_width,bottom),inner.right_bottom()),egui::Button::new(label).small())
@@ -1491,9 +1649,11 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
         let (rect,response)=ui.allocate_exact_size(egui::vec2(ui.available_width().max(1.),7.),egui::Sense::hover());
         ui.painter().rect_filled(rect,0.,p.border);
         if fraction>0.{ui.painter().rect_filled(egui::Rect::from_min_size(rect.min,egui::vec2(rect.width()*fraction,rect.height())),0.,p.success);}
-        response.on_hover_text(tr("Unique source slots with a terminal event in this session, including held or failed. Not integration.","Унікальні файли з кінцевою подією сеансу, включно з помилками та відкладеними. Не інтеграція."));
+        response.on_hover_text(tr("Unique source slots with restored evidence or a terminal event, including held or failed. Not integration.","Унікальні файли з відновленими доказами або кінцевою подією, включно з помилками та відкладеними. Не інтеграція."));
         if let Some((phase,index,total,path))=s.and_then(|s|s.active_file.as_ref()){
-            ui.label(egui::RichText::new(format!("{index}/{total} · {phase} · {path}")).size(14.).color(p.accent));
+            let ended=s.is_some_and(|v|v.process_exited);
+            let prefix=if ended{tr("Last event · ","Остання подія · ")}else{""};
+            ui.label(egui::RichText::new(format!("{prefix}{index}/{total} · {phase} · {path}")).size(14.).color(if ended{p.dim}else{p.accent}));
         }else if s.is_some_and(|v|v.outcome.is_none()){ui.label(egui::RichText::new(tr("Waiting for file data","Очікування даних про файли")).size(14.).color(p.accent));}
         let metrics=[
             (tr("Drafts","Чернетки"),number(s.map(|s|s.draft_slots.len())),p.accent),
@@ -1807,11 +1967,25 @@ impl Panel{
         self.blackchpok_refresh_review_preference(&root);
         self.github_progress.poll(ctx);
         self.blackchpok_private_review.poll(ctx);
-        if self.blackchpok_private_review.ready()&&self.config.approved&&self.local.as_ref().is_some_and(|j|j.running()&&matches!(j.mode,Mode::Continuous|Mode::EmbeddedContinuous)){
+        if let Some(job)=self.local.as_mut(){
+            job.blackchpok_finish_review(self.blackchpok_private_review.blackchpok_in_flight(),
+                self.blackchpok_private_review.status());
+        }
+        if self.blackchpok_private_review.ready()&&self.config.approved{
             let root=&self.blackchpok_review_root;
-            if let (Ok(root),Ok(exe),Ok(private))=(root.canonicalize(),executable(&self.config.exe),profile(root,&self.config.profile)){
+            if let (Some(job),Ok(root),Ok(exe),Ok(private))=(self.local.as_mut(),root.canonicalize(),executable(&self.config.exe),profile(root,&self.config.profile)){
                 let source=super::github_progress::BlackchpokReviewSource{root,exe,profile:private,revision:self.config.revision.clone(),image:self.config.runtime_value("BLACKCHPOK_GUARDIAN_IMAGE")};
-                self.blackchpok_private_review.blackchpok_submit_review(source,ctx);
+                if job.blackchpok_review_due(&source){
+                    // Capture exit before the decision: a concurrent exit
+                    // cannot label a still-running submission as the final
+                    // one. The normal publisher interval and live consent
+                    // checks continue to govern all private writes.
+                    let final_turn=!job.running();
+                    if job.blackchpok_review_due(&source){
+                        let started=self.blackchpok_private_review.blackchpok_submit_review(source,ctx);
+                        if final_turn&&started{job.final_review_pending=true;}
+                    }
+                }
             }
         }
         if self.github_progress.ready()&&self.running()&&self.config.approved{
@@ -2001,7 +2175,7 @@ impl Panel{
             let mut snapshot=Snapshot::default();
             for line in lines{snapshot.line(line.as_bytes(),false,false);}
             snapshot.elapsed=Some(Duration::from_secs(85));
-            Job{mode,started:Instant::now(),state:Arc::new(Mutex::new(snapshot)),stop:Arc::new(AtomicBool::new(false)),can_stop:false,worker:thread::spawn(||{})}
+            Job{mode,started:Instant::now(),state:Arc::new(Mutex::new(snapshot)),stop:Arc::new(AtomicBool::new(false)),can_stop:false,worker:thread::spawn(||{}),review_source:None,final_review_submitted:false,final_review_pending:false}
         }
         self.open=true;self.config.approved=false;self.config.routes.clear();self.directory_auto=false;
         self.message="VISUAL SMOKE — SYNTHETIC FIXTURE — NO MIGRATION OR NETWORK".into();
@@ -2254,13 +2428,17 @@ impl Panel{
             match self.view{
                 SupervisorView::Monitor=>{
                     ui.spacing_mut().item_spacing.y=4.;
+                    let monitor_state=blackchpok_monitor_state(self.setup.is_some(),
+                        self.setup.as_ref().is_some_and(|s|s.stop.load(Ordering::Acquire)),
+                        [&self.local,&self.discovery].into_iter().flatten().any(|j|j.running()&&j.stop.load(Ordering::Acquire)),
+                        self.lane_running(Mode::Local),self.lane_running(Mode::Watch));
                     ui.horizontal(|ui|{
                         monitor_section(ui,tr("AUTONOMOUS MODE","АВТОНОМНИЙ РЕЖИМ"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                             let elapsed=self.setup.as_ref().map(|s|clock(s.started.elapsed())).or_else(||self.local.as_ref().map(|j|clock(lock(&j.state).elapsed.unwrap_or_else(||j.started.elapsed()))));
-                            let stopping=[&self.local,&self.discovery].into_iter().flatten().any(|j|j.running()&&j.stop.load(Ordering::Acquire));
-                            let state=if self.setup.as_ref().is_some_and(|s|s.stop.load(Ordering::Acquire)){tr("● cancelling","● скасування")}else if self.setup.is_some(){tr("● preparing","● підготовка")}else if stopping{tr("● stopping","● зупинка")}else if running{tr("● running","● працює")}else{tr("● stopped","● зупинено")};
-                            ui.colored_label(if running{monitor_green(ui)}else{monitor_palette(ui).dim},format!("{state}{}",elapsed.map(|v|format!(" · {v}")).unwrap_or_default()));
+                            let state=monitor_state.blackchpok_label(uk);
+                            ui.colored_label(monitor_state.blackchpok_color(ui),format!("● {state}{}",elapsed.map(|v|format!(" · {v}")).unwrap_or_default()))
+                                .on_hover_text(tr("Clock: local migration session, not cloud uptime","Час: сеанс локального перенесення, не час роботи хмари"));
                         });
                     });
                     let project=root.file_name().and_then(|s|s.to_str()).unwrap_or("BlackChpokIDE");
@@ -2280,7 +2458,17 @@ impl Panel{
                         let s=lock(&job.state);
                         let mode=format!("{}: {} · {}",tr("Now","Зараз"),job.mode.title(uk),if job.running(){tr("running","працює")}else{tr("stopped","зупинено")});
                         progress_panel(ui,Some(&s),Some(s.elapsed.unwrap_or_else(||job.started.elapsed())),uk,project,&mode,buttons);
-                        if let Some(note)=&s.outcome{ui.label(note);}
+                        if let Some(note)=&s.outcome{
+                            ui.horizontal_wrapped(|ui|{
+                                ui.label(note);
+                                if s.process_exited{
+                                    match s.exit_code{
+                                        Some(code)=>{ui.small(format!("{}: {code}",tr("Exit code","Код завершення")));},
+                                        None=>{ui.small(tr("Exit code unavailable","Код завершення недоступний"));},
+                                    }
+                                }
+                            });
+                        }
                     }else{progress_panel(ui,None,None,uk,project,readiness.err().unwrap_or(if preparation==Preparation::Bootstrap{tr("Start · auto-prepare embedded engine","Старт · автоматична підготовка вбудованого рушія")}else{tr("Ready","Готовий до запуску")}),buttons);}
                     if let Some(job)=&self.local{
                         let s=lock(&job.state);
@@ -2513,7 +2701,7 @@ impl Panel{
                     });
                     ui.separator();
                     ui.horizontal_wrapped(|ui|{
-                        ui.small(if running{tr("Autonomous mode is running","Автономний режим уже працює")}else{tr("Autonomous mode stopped","Автономний режим зупинено")});
+                        ui.small(monitor_state.blackchpok_label(uk));
 
                     });
                 },
@@ -2895,13 +3083,13 @@ mod tests{
         let (done,wait)=mpsc::channel::<()>();
         let local=Job{mode:Mode::EmbeddedContinuous,started:Instant::now(),
             state:Arc::new(Mutex::new(Snapshot::default())),stop:Arc::new(AtomicBool::new(true)),
-            can_stop:true,worker:thread::spawn(||{})};
+            can_stop:true,worker:thread::spawn(||{}),review_source:None,final_review_submitted:false,final_review_pending:false};
         lock(&local.state).outcome=Some("stopped".into());
         lock(&local.state).own_stop=Some(stop_marker(&path).unwrap());
         panel.local=Some(local);
         panel.discovery=Some(Job{mode:Mode::PublicWatch,started:Instant::now(),
             state:Arc::new(Mutex::new(Snapshot::default())),stop:Arc::new(AtomicBool::new(true)),
-            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();})});
+            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();}),review_source:None,final_review_submitted:false,final_review_pending:false});
         let ctx=egui::Context::default();panel.poll(&ctx);assert!(path.exists());
         done.send(()).unwrap();
         while panel.running(){thread::yield_now();}
@@ -2977,7 +3165,7 @@ mod tests{
         let (done,wait)=mpsc::channel::<()>();
         p.local=Some(Job{mode:Mode::EmbeddedContinuous,started:Instant::now(),
             state:Arc::new(Mutex::new(Snapshot::default())),stop:Arc::new(AtomicBool::new(false)),
-            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();})});
+            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();}),review_source:None,final_review_submitted:false,final_review_pending:false});
         let route=|p:&mut Panel|{
             let (tx,rx)=mpsc::channel();p.route_rx=Some(rx);
             p.route_identity=Some((p.config.profile.clone(),p.config.routes.clone()));
@@ -3057,6 +3245,25 @@ mod tests{
         assert_eq!(copy_feedback_remaining(at,at+Duration::from_millis(2499)),Some(Duration::from_millis(1)));
         assert_eq!(copy_feedback_remaining(at,at+COPY_FEEDBACK_TIME),None);
         assert_eq!(copy_feedback_remaining(at,at+Duration::from_secs(3)),None);
+    }
+    #[test]
+    fn blackchpok_cloud_exhaustion_does_not_fabricate_quota_or_requests(){
+        let mut s=Snapshot::default();
+        let key=("https://fixture-a.example/v1".to_owned(),"fixture".to_owned());
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\theld\tno_eligible_work",false,false);
+        let row=&s.models[&key];
+        assert_eq!(row.state,ModelState::Held);
+        assert_eq!(row.detail,"no_eligible_work");
+        assert_eq!((row.requests,row.errors,row.replies,row.drafts),(0,0,0,0));
+        assert!(row.last_failure.is_none()&&row.cooldown.is_none());
+        let mut out=String::new();diagnostic_snapshot(&mut out,&s,Duration::ZERO,true);
+        assert!(out.contains("no_eligible_work=true"));
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\theld\t",false,false);
+        assert_ne!(s.models[&key].detail,"no_eligible_work");
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\theld\tno_eligible_work",false,false);
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\tprobe\t",false,false);
+        assert_eq!(s.models[&key].state,ModelState::Generating);
+        assert!(s.models[&key].detail.is_empty());
     }
     #[test]
     fn cloud_failure_reasons_survive_catalog_and_cooldown_without_exporting_secrets(){
@@ -3148,6 +3355,27 @@ mod tests{
             assert_eq!(frame.inner_margin,egui::Margin::same(0));
             assert_eq!(frame.outer_margin,egui::Margin::same(0));
         }
+    }
+    #[test]
+    fn blackchpok_startup_inventory_line_restores_metrics_before_first_focus(){
+        use blackchpok_point_edit::native_migration_pipeline::Report;
+        let mut s=Snapshot::default();
+        s.line(b"Eligible Python source files: 367",false,false);
+        assert_eq!(s.metadata_ready,None);
+        let report=Report{total:367,visited:148,metadata_ready:1,failed:142,held:5,pending:219,..Default::default()};
+        s.line(report.blackchpok_inventory_round_line(734).as_bytes(),false,false);
+        assert_eq!(coverage(&s),Some((1,367)));
+        assert_eq!(s.round,Some(734));
+        assert_eq!(s.round_counts,Some((5,142)));
+        assert_eq!(s.pending_drafts,Some(219));
+        assert_eq!(s.accepted,Some(0));
+        assert!(s.active_file.is_none());
+        assert!(s.processed.is_empty()); // summary does not forge per-file events
+        s.line(b"MIGRATION_CONTRACT_SUMMARY\tpassed=0\tfailed=0\tpending=1\theld=0\taccepted=0",false,false);
+        assert_eq!(s.contract,Some([0,0,1,0]));
+        s.line(b"PIPELINE\tChunking\t213/367\tfixture.py",false,false);
+        assert_eq!(s.metadata_ready,Some(1));
+        assert_eq!(s.round_counts,Some((5,142)));
     }
     #[test]
     fn monitor_role_rehearsal_progress_unknown_and_verified_counts(){
@@ -3246,6 +3474,133 @@ mod tests{
         assert_eq!(t.samples,2);assert_eq!(t.last_us,Some(48_000));assert_eq!(t.max_us,48_000);assert_eq!(t.slow,1);
     }
     #[test]
+    fn blackchpok_focus_exit_copy_preserves_only_valid_typed_observation(){
+        let mut s=Snapshot::default();
+        let good="MIGRATION_FOCUS_EXIT\tattempt=733\treason=compiler_uncertain\tmodel_trial=1\tsaved=1\trepair_compile=1\taccepted=0";
+        s.line(good.as_bytes(),false,false);
+        assert_eq!(s.focus_exit.unwrap().attempt,733);
+        s.line(good.replace("compiler_uncertain","PRIVATE_PATH_OR_TOKEN").as_bytes(),false,false);
+        s.line(good.replace("733","734").as_bytes(),true,false);
+        s.line(good.replace("733","735").as_bytes(),false,true);
+        s.line(good.replace("733","732").as_bytes(),false,false);
+        assert_eq!(s.focus_exit.unwrap().attempt,733);
+        let mut out=String::new();
+        diagnostic_snapshot(&mut out,&s,Duration::ZERO,false);
+        assert!(out.contains(good));
+        assert!(!out.contains("PRIVATE_PATH_OR_TOKEN"));
+    }
+    #[test]
+    fn blackchpok_final_review_is_bound_to_confirmed_exit_and_launch_identity(){
+        use super::super::github_progress::BlackchpokReviewSource;
+        let source=BlackchpokReviewSource{root:PathBuf::from("fixture-root"),exe:PathBuf::from("fixture-exe"),
+            profile:PathBuf::from("fixture-profile"),revision:"a".repeat(40),image:format!("sha256:{}","b".repeat(64))};
+        let (done,wait)=mpsc::channel::<()>();
+        let mut job=Job{mode:Mode::EmbeddedContinuous,started:Instant::now(),state:Arc::new(Mutex::new(Snapshot::default())),
+            stop:Arc::new(AtomicBool::new(false)),can_stop:true,worker:thread::spawn(move||{let _=wait.recv();}),
+            review_source:Some(source.clone()),final_review_submitted:false,final_review_pending:false};
+        assert!(job.blackchpok_review_due(&source));
+        let mut changed=source.clone();changed.revision="c".repeat(40);
+        assert!(!job.blackchpok_review_due(&changed));
+        changed=source.clone();changed.profile=PathBuf::from("other");
+        assert!(!job.blackchpok_review_due(&changed));
+        done.send(()).unwrap();
+        while job.running(){thread::yield_now();}
+        assert!(!job.blackchpok_review_due(&source));
+        lock(&job.state).process_exited=true;
+        assert!(job.blackchpok_review_due(&source));
+        assert!(!job.blackchpok_review_due(&changed));
+        use super::super::github_progress::Status;
+        for failed in [Status::Failed,Status::Unavailable,Status::Disabled,Status::PrivateDestinationRequired,Status::SnapshotTooLarge]{
+            job.final_review_pending=true;
+            assert!(!job.blackchpok_review_due(&source));
+            job.blackchpok_finish_review(true,Status::Sending);
+            assert!(job.final_review_pending);
+            job.blackchpok_finish_review(false,failed);
+            assert!(!job.final_review_pending);
+            assert!(job.blackchpok_review_due(&source));
+        }
+        job.final_review_pending=true;
+        job.blackchpok_finish_review(false,Status::Published);
+        assert!(job.final_review_submitted&&!job.final_review_pending);
+        assert!(!job.blackchpok_review_due(&source));
+        job.worker.join().unwrap();
+    }
+    #[test]
+    fn blackchpok_confirmed_exit_holds_only_unfinished_file_activity(){
+        use FileDot::*;
+        let mut local=Snapshot::default();
+        let mut file=FileProgress{stages:[Passed,Active,Waiting,Waiting],..Default::default()};
+        file.chunks.extend([(1,Saved),(2,Active),(3,Failed)]);
+        local.file_progress.insert("a.py".into(),file);
+        local.active_file=Some(("Compiling".into(),1,1,"a.py".into()));
+        local.accepted=Some(0);
+        let mut cloud=Snapshot::default();
+        let key=("a.py".into(),"a".repeat(40),"fixture".into());
+        cloud.cloud_points.insert(key.clone(),Active);
+        local.blackchpok_finish_file_activity();
+        assert_eq!(local.file_progress["a.py"].stages[1],Active);
+        local.process_exited=true;
+        local.blackchpok_finish_file_activity();
+        let file=&local.file_progress["a.py"];
+        assert_eq!(file.stages,[Passed,Held,Waiting,Waiting]);
+        assert_eq!(file.chunks[&1],Saved);
+        assert_eq!(file.chunks[&2],Held);
+        assert_eq!(file.chunks[&3],Failed);
+        assert_eq!(local.accepted,Some(0));
+        assert_eq!(local.active_file.as_ref().unwrap().0,"Compiling");
+        assert_eq!(cloud.cloud_points[&key],Active);
+        cloud.process_exited=true;
+        cloud.blackchpok_finish_file_activity();
+        assert_eq!(cloud.cloud_points[&key],Held);
+        // Idempotent finalization; no durable storage or new work.
+        local.blackchpok_finish_file_activity();
+        assert_eq!(local.file_progress["a.py"].stages,[Passed,Held,Waiting,Waiting]);
+    }
+    #[test]
+    fn blackchpok_monitor_distinguishes_local_exit_from_cloud_activity(){
+        use BlackchpokMonitorState::*;
+        for (preparing,cancelling,stopping,local,cloud,expected) in [
+            (false,false,false,true,true,Local),
+            (false,false,false,true,false,Local),
+            (false,false,false,false,true,CloudOnly),
+            (false,false,false,false,false,Stopped),
+            (true,false,false,false,false,Preparing),
+            (true,true,false,false,true,Cancelling),
+            (false,false,true,false,true,Stopping),
+        ]{
+            let state=blackchpok_monitor_state(preparing,cancelling,stopping,local,cloud);
+            assert_eq!(state,expected);
+            assert!(!state.blackchpok_label(true).is_empty());
+            assert_ne!(state.blackchpok_label(true),state.blackchpok_label(false));
+        }
+        assert!(CloudOnly.blackchpok_label(true).contains("зупинено"));
+        assert!(CloudOnly.blackchpok_label(false).contains("cloud worker active"));
+        let mut report=String::new();
+        let snapshot=Snapshot{process_exited:true,exit_code:Some(1),..Default::default()};
+        diagnostic_snapshot(&mut report,&snapshot,Duration::from_secs(10),false);
+        assert!(report.contains("process_exited=true exit_code=Some(1) operator_stopped=false process_success=false"));
+        let mut report=String::new();
+        diagnostic_snapshot(&mut report,&Snapshot::default(),Duration::ZERO,false);
+        assert!(report.contains("process_exited=false exit_code=None"));
+    }
+    #[test]
+    fn blackchpok_live_map_legend_covers_every_color_in_both_languages(){
+        let ua=blackchpok_heat_legend(true);
+        let en=blackchpok_heat_legend(false);
+        let expected=[FileDot::Passed,FileDot::Active,FileDot::Saved,FileDot::Failed,FileDot::Held,FileDot::Waiting];
+        assert_eq!(ua.map(|(dot,_)|dot),expected);
+        assert_eq!(en.map(|(dot,_)|dot),expected);
+        for (a,b) in ua.iter().zip(en.iter()){
+            assert_eq!(heat_color(a.0),heat_color(b.0));
+            assert_ne!(a.1,b.1);
+        }
+        assert!(ua[2].1.contains("не перевірено"));
+        assert!(ua[4].1.contains("відкладено"));
+        assert!(ua[5].1.contains("порожня"));
+        assert!(en[5].1.contains("unused"));
+        assert!(heat_tooltip(&[],0..0,true).contains("Порожня"));
+    }
+    #[test]
     fn file_map_order_remains_stable_during_live_status_changes(){
         let mut s=Snapshot::default();
         s.inventory=Some(2);
@@ -3290,6 +3645,33 @@ mod tests{
         assert_eq!(heat_card_layout(650.),(2,312.));
         assert_eq!(heat_card_layout(950.),(3,312.));
         assert_eq!(heat_card_layout(1300.),(4,312.));
+    }
+    #[test]
+    fn blackchpok_live_map_restores_verified_stages_without_fake_active_work(){
+        let mut s=Snapshot::default();
+        let blob="a".repeat(40);
+        s.line(b"Eligible Python source files: 2",false,false);
+        s.line(format!("UI_FILE_INVENTORY\t1\ta.py\t{blob}").as_bytes(),false,false);
+        s.line(b"PIPELINE\tDraftRecovered\t1/2\ta.py",false,false);
+        assert!(s.active_file.is_none());
+        s.line(format!("UI_FILE_RESTORED\t2\ta.py\t{blob}\tcompiled\tpassed").as_bytes(),false,false);
+        s.line(format!("UI_FILE_RESTORED\t1\ta.py\t{}\tcompiled\tpassed","b".repeat(40)).as_bytes(),false,false);
+        assert_eq!(s.file_progress["a.py"].percent(),25);
+        s.line(format!("UI_FILE_RESTORED\t1\ta.py\t{blob}\tfailed\tpassed").as_bytes(),false,false);
+        assert_eq!(s.file_progress["a.py"].percent(),25);
+        s.line(format!("UI_FILE_RESTORED\t1\ta.py\t{blob}\tfailed\twaiting").as_bytes(),false,false);
+        assert_eq!(s.file_progress["a.py"].stages[1],FileDot::Failed);
+        s.line(b"PIPELINE\tRepairing\t1/2\ta.py",false,false);
+        assert_eq!(s.file_progress["a.py"].stages[1],FileDot::Active);
+        s.line(b"PIPELINE\tRepairDrafted\t1/2\ta.py",false,false);
+        assert_eq!(s.file_progress["a.py"].stages[1],FileDot::Saved);
+        s.line(b"PIPELINE\tCompiling\t1/2\ta.py",false,false);
+        s.line(b"PIPELINE\tHeld\t1/2\ta.py",false,false);
+        assert_eq!(s.file_progress["a.py"].stages[1],FileDot::Held);
+        s.line(format!("UI_FILE_RESTORED\t1\ta.py\t{blob}\tcompiled\tpassed").as_bytes(),false,false);
+        assert_eq!(s.file_progress["a.py"].percent(),75);
+        assert_eq!(s.file_progress["a.py"].stages[3],FileDot::Waiting);
+        assert_eq!(s.processed.len(),1);
     }
     #[test]
     fn file_map_tracks_exact_slots_and_never_promotes_drafts_or_cloud_to_acceptance(){

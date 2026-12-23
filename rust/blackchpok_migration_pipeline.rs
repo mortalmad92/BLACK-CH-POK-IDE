@@ -16,6 +16,112 @@ pub struct Report { pub total:usize,pub visited:usize,pub drafted:usize,pub meta
     pub repaired:usize,pub held:usize,pub pending:usize,pub failed:usize,pub stopped:bool }
 impl Report{
     pub fn complete(&self)->bool{!self.stopped&&self.visited==self.total&&self.metadata_ready==self.total}
+    /// Same inventory-wide projection before the first focus and after
+    /// subsequent turns. A one-file report must not be substituted here.
+    pub fn blackchpok_inventory_round_line(&self,attempt:u64)->String{
+        format!("PIPELINE_ROUND\tattempt={attempt}\tmetadata_ready={}\theld={}\tfailed={}\tpending={}\taccepted=0",
+            self.metadata_ready,self.held,self.failed,self.pending)
+    }
+}
+/// Local per-focus observations, not counts of model API requests or
+/// accepted modules. Keep the stages separate: a repair may be planned,
+/// generated, independently compiled, or held before any of those steps.
+#[derive(Default,Debug,PartialEq,Eq)]
+pub struct BlackchpokRepairTurn{
+    model_trial:bool, machine_trial:bool, saved:bool, repair_compile:bool,
+    duplicate:bool, context_full:bool, invalid_response:bool, truncated:bool,
+    dependency_review:bool, interface_review:bool, interface_failed:bool,
+    evidence_held:bool, compiler_incomplete:bool, held:bool,
+}
+impl BlackchpokRepairTurn{
+    pub fn blackchpok_observe(&mut self,phase:Phase){
+        match phase{
+            Phase::Repairing=>self.model_trial=true,
+            Phase::MachineRepairDrafted=>self.machine_trial=true,
+            Phase::RepairDrafted=>self.saved=true,
+            Phase::Compiling if self.saved=>self.repair_compile=true,
+            Phase::DuplicateRepair=>self.duplicate=true,
+            Phase::ModelContextFull=>self.context_full=true,
+            Phase::ModelInvalidResponse=>self.invalid_response=true,
+            Phase::ModelTruncated=>self.truncated=true,
+            Phase::DependencyReview=>self.dependency_review=true,
+            Phase::InterfaceReview=>self.interface_review=true,
+            Phase::InterfaceFailed=>self.interface_failed=true,
+            Phase::EvidenceHeld=>self.evidence_held=true,
+            Phase::CompilerIncomplete=>self.compiler_incomplete=true,
+            Phase::Held=>self.held=true,
+            _=>(),
+        }
+    }
+    /// Fixed fields only. No source, model output, paths, credentials,
+    /// or new network transfer. A saved repair can be a recovered draft;
+    /// a model_trial flag never implies an inference actually started.
+    pub fn blackchpok_summary(&self,attempt:u64,report:&Report)->String{
+        let bit=|v:bool|u8::from(v);
+        format!("MIGRATION_REPAIR_TURN\tattempt={attempt}\tmodel_trial={}\tmachine_trial={}\tsaved={}\trepair_compile={}\tduplicate={}\tcontext_full={}\tinvalid_response={}\ttruncated={}\tdependency_review={}\tinterface_review={}\tinterface_failed={}\tevidence_held={}\tcompiler_incomplete={}\theld_event={}\tmetadata_ready={}\trepaired={}\tfailed={}\theld={}\tstopped={}\taccepted=0",
+            bit(self.model_trial),bit(self.machine_trial),bit(self.saved),bit(self.repair_compile),
+            bit(self.duplicate),bit(self.context_full),bit(self.invalid_response),bit(self.truncated),
+            bit(self.dependency_review),bit(self.interface_review),bit(self.interface_failed),
+            bit(self.evidence_held),bit(self.compiler_incomplete),bit(self.held),
+            report.metadata_ready,report.repaired,report.failed,report.held,bit(report.stopped))
+    }
+}
+/// Fixed, bounded terminal telemetry. Never serialize the underlying
+/// storage error text, model reply, path, or compiler invocation.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackchpokFocusExit{
+    pub attempt:u64,pub reason:&'static str,pub model_trial:bool,pub saved:bool,pub repair_compile:bool,
+}
+const BLACKCHPOK_FOCUS_EXIT_REASONS:&[&str]=&[
+    "storage_invalid_evidence","storage_io","invalid_config",
+    "model_invalid_config","model_unavailable","model_invalid_response","model_wrong_model",
+    "model_context_full","model_cancelled","model_truncated","model_dependency_ready",
+    "compiler_approval","compiler_preflight","compiler_policy","compiler_transport",
+    "compiler_candidate_incomplete","compiler_uncertain","compiler_invalid_receipt","compiler_cancelled",
+];
+impl BlackchpokFocusExit{
+    pub fn blackchpok_encode(&self)->String{
+        format!("MIGRATION_FOCUS_EXIT\tattempt={}\treason={}\tmodel_trial={}\tsaved={}\trepair_compile={}\taccepted=0",
+            self.attempt,self.reason,u8::from(self.model_trial),u8::from(self.saved),u8::from(self.repair_compile))
+    }
+    pub fn blackchpok_parse(line:&str)->Option<Self>{
+        let mut fields=line.split('\t');
+        if fields.next()? !="MIGRATION_FOCUS_EXIT"{return None;}
+        let raw=fields.next()?.strip_prefix("attempt=")?;
+        let attempt=raw.parse::<u64>().ok()?;
+        if attempt==0||attempt.to_string()!=raw{return None;}
+        let raw=fields.next()?.strip_prefix("reason=")?;
+        let reason=BLACKCHPOK_FOCUS_EXIT_REASONS.iter().copied().find(|v|*v==raw)?;
+        let bit=|field:&str,key:&str|match field.strip_prefix(key)?{"0"=>Some(false),"1"=>Some(true),_=>None};
+        let model_trial=bit(fields.next()?,"model_trial=")?;
+        let saved=bit(fields.next()?,"saved=")?;
+        let repair_compile=bit(fields.next()?,"repair_compile=")?;
+        if repair_compile&&!saved{return None;}
+        if fields.next()? !="accepted=0"||fields.next().is_some(){return None;}
+        Some(Self{attempt,reason,model_trial,saved,repair_compile})
+    }
+}
+impl BlackchpokRepairTurn{
+    pub fn blackchpok_exit(&self,attempt:u64,error:&Error)->BlackchpokFocusExit{
+        let reason=match error{
+            Error::Storage(e) if e.kind()==io::ErrorKind::InvalidData=>"storage_invalid_evidence",
+            Error::Storage(_)=>"storage_io",
+            Error::InvalidConfig=>"invalid_config",
+            Error::Model(e)=>match e{
+                ModelError::InvalidConfig=>"model_invalid_config",ModelError::Unavailable=>"model_unavailable",
+                ModelError::InvalidResponse=>"model_invalid_response",ModelError::WrongModel=>"model_wrong_model",
+                ModelError::ContextFull=>"model_context_full",ModelError::Cancelled=>"model_cancelled",
+                ModelError::Truncated=>"model_truncated",ModelError::DependencyReady=>"model_dependency_ready",
+            },
+            Error::Compiler(e)=>match e{
+                CompilerError::Approval=>"compiler_approval",CompilerError::Preflight=>"compiler_preflight",
+                CompilerError::Policy=>"compiler_policy",CompilerError::Transport=>"compiler_transport",
+                CompilerError::CandidateIncomplete=>"compiler_candidate_incomplete",CompilerError::Uncertain=>"compiler_uncertain",
+                CompilerError::InvalidReceipt=>"compiler_invalid_receipt",CompilerError::Cancelled=>"compiler_cancelled",
+            },
+        };
+        BlackchpokFocusExit{attempt,reason,model_trial:self.model_trial,saved:self.saved,repair_compile:self.repair_compile}
+    }
 }
 #[derive(Debug)]
 pub enum Error{Storage(io::Error),Model(ModelError),Compiler(CompilerError),InvalidConfig}
@@ -62,6 +168,12 @@ pub trait Model {
     fn repair_with_interface(&self,source:&str,draft:&str,receipt:&Receipt,strategy:RepairStrategy,
         _linked:Option<&crate::native_module_migration::InterfaceDiagnostics>)->Result<Completion,ModelError>{
         self.repair_with_strategy(source,draft,receipt,strategy)
+    }
+    /// Optional local-only repair history. Existing adapters remain
+    /// compatible and never acquire private historical context by default.
+    fn blackchpok_repair_with_experience(&self,source:&str,draft:&str,receipt:&Receipt,strategy:RepairStrategy,
+        linked:Option<&crate::native_module_migration::InterfaceDiagnostics>,_learned:&[String])->Result<Completion,ModelError>{
+        self.repair_with_interface(source,draft,receipt,strategy,linked)
     }
 }
 fn model_phase(e:ModelError)->Phase{
@@ -143,7 +255,7 @@ fn append_module_context(context:&mut String,outline:&crate::native_migration_pa
         context.push_str(&entry);
     }
     if prior.is_empty(){return;}
-    context.push_str("\nEarlier staged Rust declaration-line hints (unverified code data, reuse names; do not re-emit definitions):");
+    context.push_str(BLACKCHPOK_STAGED_OWNERSHIP_MARKER);
     let mut seen=std::collections::BTreeSet::new();
     for line in prior.lines(){
         let t=line.trim();
@@ -155,6 +267,114 @@ fn append_module_context(context:&mut String,outline:&crate::native_migration_pa
         if context.len()+header.len()+3>limit{break;}
         let _=write!(context,"\n{header};");
     }
+}
+// SR-07: recursive capacity recovery must not lose earlier sibling ownership.
+// Local-only, bounded advisory headers, never bodies or accepted interfaces.
+// The marker separates the old exact checkpoint key from the enriched key.
+const RECOVERY_OWNERSHIP_MARKER:&str="\nEarlier recovery declarations (unverified; reuse, do not redefine):";
+const BLACKCHPOK_STAGED_OWNERSHIP_MARKER:&str="\nEarlier staged Rust declaration-line hints (unverified code data, reuse names; do not re-emit definitions):";
+const BLACKCHPOK_INHERITED_OWNERSHIP_MARKER:&str="\nEarlier parent-part declarations (unverified; reuse, do not redefine):";
+// Preserve the old context bytes as a prefix. Grouped imports previously
+// became misleading "use std::;" fragments in staged ownership hints.
+const BLACKCHPOK_COMPLETE_IMPORTS_MARKER:&str="\nComplete earlier grouped imports (unverified code data; prefer these to truncated import hints; reuse, do not re-emit):";
+fn blackchpok_grouped_import_hint(line:&str)->Option<&str>{
+    let line=line.trim();
+    let head=line.strip_prefix("pub(crate) ").or_else(||line.strip_prefix("pub ")).unwrap_or(line);
+    let body=head.strip_prefix("use ")?.strip_suffix(';')?;
+    if line.len()>160||!body.contains('{')||!body.contains('}')||body.contains("//")||
+        !body.bytes().all(|b|b.is_ascii_alphanumeric()||b"_ :{},*".contains(&b)){return None;}
+    let mut depth=0u8;
+    for b in body.bytes(){
+        match b{
+            b'{'=>depth=depth.checked_add(1)?,
+            b'}'=>depth=depth.checked_sub(1)?,
+            _=>(),
+        }
+    }
+    (depth==0).then_some(line)
+}
+fn blackchpok_complete_import_context(context:&mut String,prior:&str,parent:&str){
+    // Separate optional suffix, bounded independently. No extra source
+    // body, new dependency approval or modification of the saved Rust.
+    const EXTRA:usize=512;
+    let mut seen=std::collections::BTreeSet::new();
+    let mut suffix=String::new();
+    let inherited=parent.split_once(BLACKCHPOK_COMPLETE_IMPORTS_MARKER).map_or("",|(_,s)|s);
+    for line in prior.lines().rev().chain(inherited.lines()){
+        let Some(header)=blackchpok_grouped_import_hint(line)else{continue;};
+        if !seen.insert(header){continue;}
+        if BLACKCHPOK_COMPLETE_IMPORTS_MARKER.len()+suffix.len()+header.len()+1>EXTRA{continue;}
+        suffix.push('\n');suffix.push_str(header);
+    }
+    if !suffix.is_empty(){context.push_str(BLACKCHPOK_COMPLETE_IMPORTS_MARKER);context.push_str(&suffix);}
+}
+fn blackchpok_recovery_context(mut base:String,parent:&str,prior:&str)->String{
+    use std::fmt::Write;
+    const EXTRA:usize=1024;
+    let limit=base.len().saturating_add(EXTRA);
+    let mut seen=std::collections::BTreeSet::new();
+    let mut headers=Vec::new();
+    // Prefer the nearest completed siblings. Retain inherited hints for a
+    // nested split, but never carry the complete generated source.
+    // Keep the previous recovery-context prefix byte-identical so existing
+    // enriched checkpoint identities can still be loaded. Parent-part
+    // hints occupy a separate suffix, never part of that legacy prefix.
+    let parent_without_imports=parent.split_once(BLACKCHPOK_COMPLETE_IMPORTS_MARKER).map_or(parent,|(p,_)|p);
+    let legacy_parent=parent_without_imports.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER).map_or(parent_without_imports,|(p,_)|p);
+    for line in prior.lines().rev().chain(legacy_parent.split_once(RECOVERY_OWNERSHIP_MARKER)
+        .map(|(_,h)|h.lines()).into_iter().flatten()){
+        let t=line.trim();
+        let head=t.strip_prefix("pub(crate) ").or_else(||t.strip_prefix("pub ")).unwrap_or(t);
+        let head=head.strip_prefix("async ").unwrap_or(head);
+        if !["use ","struct ","enum ","trait ","type ","fn ","const ","static ","impl "].iter().any(|p|head.starts_with(*p)){continue;}
+        // Preserve braced imports; omit function bodies and initializer
+        // expressions from the advisory declaration view.
+        let header=if head.starts_with("use "){
+            if !t.ends_with(';'){continue;}
+            t
+        }else{
+            t.split(['{','=']).next().unwrap_or(t).trim().trim_end_matches(';')
+        };
+        if header.is_empty()||header.len()>160||header.chars().any(char::is_control)||!seen.insert(header){continue;}
+        headers.push(header);
+        if headers.len()>=32{break;}
+    }
+    if !headers.is_empty(){
+        base.push_str(RECOVERY_OWNERSHIP_MARKER);
+        for header in headers{
+            if base.len()+header.len()+2>limit{break;}
+            let _=write!(base,"\n{};",header.trim_end_matches(';'));
+        }
+    }
+    // The first child of a subdivided outer part used to lose all earlier
+    // outer-part declarations. Nested children now retain those same hints,
+    // within the original 1024-byte allowance. Never import prose or bodies
+    // from the parent prompt. Old outer headers may be incomplete.
+    let inherited=parent_without_imports.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER)
+        .or_else(||parent_without_imports.split_once(BLACKCHPOK_STAGED_OWNERSHIP_MARKER));
+    if let Some((_,lines))=inherited{
+        let mut suffix=String::new();
+        for line in lines.lines().skip(1){
+            let t=line.trim();
+            if !t.ends_with(';'){break;}
+            let t=t.trim_end_matches(';').trim();
+            let head=t.strip_prefix("pub(crate) ").or_else(||t.strip_prefix("pub ")).unwrap_or(t);
+            let head=head.strip_prefix("async ").unwrap_or(head);
+            if !["use ","struct ","enum ","trait ","type ","fn ","const ","static ","impl "].iter().any(|p|head.starts_with(*p)){break;}
+            let header=if head.starts_with("use "){
+                // Reject truncated braced imports in old staged headers.
+                if t.contains(['{','}',';','='])||t.ends_with("::"){continue;}
+                t
+            }else{t.split(['{','=',';']).next().unwrap_or(t).trim()};
+            if header.is_empty()||header.len()>160||header.chars().any(char::is_control)
+                ||base.lines().any(|l|l.trim().trim_end_matches(';')==header)||!seen.insert(header){continue;}
+            if base.len()+BLACKCHPOK_INHERITED_OWNERSHIP_MARKER.len()+suffix.len()+header.len()+2>limit{break;}
+            let _=write!(suffix,"\n{header};");
+        }
+        if !suffix.is_empty(){base.push_str(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER);base.push_str(&suffix);}
+    }
+    blackchpok_complete_import_context(&mut base,prior,parent);
+    base
 }
 // Reuse the Model interface and existing private Store, not a second
 // inference path. Storage failure is returned separately to the pipeline;
@@ -183,6 +403,30 @@ impl<M:Model> Model for RecoveryCheckpoint<'_,M>{
             println!("MIGRATION_CAPACITY_RECOVERY\tstate=checkpoint_reused");
             return Ok(saved);
         }
+        // Old complete children remain immutable and reusable under their
+        // exact original key. Never relabel them as enriched-context output.
+        let old_context=context.split_once(BLACKCHPOK_COMPLETE_IMPORTS_MARKER).map_or(context,|(p,_)|p);
+        if old_context!=context{
+            if let Some(saved)=self.io(self.store.load_recovery(self.index,self.parent,part,old_context,strategy))?{
+                println!("MIGRATION_CAPACITY_RECOVERY\tstate=complete_import_checkpoint_reused");
+                return Ok(saved);
+            }
+        }
+        if old_context.starts_with("Recovery subdivision "){
+            let previous=old_context.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER).map_or(old_context,|(p,_)|p);
+            if previous!=old_context{
+                if let Some(saved)=self.io(self.store.load_recovery(self.index,self.parent,part,previous,strategy))?{
+                    println!("MIGRATION_CAPACITY_RECOVERY\tstate=parent_context_checkpoint_reused");
+                    return Ok(saved);
+                }
+            }
+            if let Some((legacy,_))=previous.split_once(RECOVERY_OWNERSHIP_MARKER){
+                if let Some(saved)=self.io(self.store.load_recovery(self.index,self.parent,part,legacy,strategy))?{
+                    println!("MIGRATION_CAPACITY_RECOVERY\tstate=legacy_checkpoint_reused");
+                    return Ok(saved);
+                }
+            }
+        }
         let result=self.model.translate_part(part,strategy,context)?;
         self.io(self.store.save_recovery(self.index,self.parent,part,context,strategy,&result))?;
         Ok(result)
@@ -199,6 +443,9 @@ fn translate_part_recovery(model:&impl Model,part:&str,strategy:GenerationStrate
     required:&str,stop:&impl Fn()->bool,emit:&mut impl FnMut(Phase),depth:u8,
     remaining:&mut u32,allow_compact:bool)->Result<Completion,ModelError>{
     if stop(){return Err(ModelError::Cancelled);}
+    // Legacy outer plans may contain an empty fragment. Never classify
+    // a known empty slice as a broken model configuration or call it.
+    if part.trim().is_empty(){return Err(ModelError::ContextFull);}
     if *remaining==0{
         println!("MIGRATION_CAPACITY_RECOVERY\tstate=attempt_budget_exhausted");
         return Err(ModelError::ContextFull);
@@ -227,13 +474,14 @@ fn translate_part_recovery(model:&impl Model,part:&str,strategy:GenerationStrate
     if depth==0||part.len()<=256{return Err(failure);}
     // Python module_parts' byte limit, without altering persisted v1 parents.
     let limit=(part.len()/2).clamp(128,3600);
-    let ranges=crate::native_migration_parts::bounded_parts(part,limit).ok_or(ModelError::ContextFull)?;
+    let ranges=crate::native_migration_parts::blackchpok_recovery_parts(part,limit).ok_or(ModelError::ContextFull)?;
     let mut result=Completion{text:String::new(),prompt_tokens:0,generated_tokens:0,output_budget:0};
     let total=ranges.len();
     println!("MIGRATION_CAPACITY_RECOVERY\tstate=subdivide\tparts={total}\tdepth={depth}");
     for (i,range) in ranges.into_iter().enumerate(){
-        let context=format!("Recovery subdivision {}/{} of the original part. Return only Rust for these exact Python bytes; preserve ownership and behavior, no duplicate scaffolding. {required}",i+1,total);
-        let c=translate_part_recovery(model,&part[range],GenerationStrategy::Compact,&context,required,stop,emit,depth-1,remaining,false)?;
+        let child=format!("Recovery subdivision {}/{} of the original part. Return only Rust for these exact Python bytes; preserve ownership and behavior, no duplicate scaffolding. {required}",i+1,total);
+        let child=blackchpok_recovery_context(child,context,&result.text);
+        let c=translate_part_recovery(model,&part[range],GenerationStrategy::Compact,&child,required,stop,emit,depth-1,remaining,false)?;
         if result.text.len().saturating_add(c.text.len()).saturating_add(1)>65536{return Err(ModelError::Truncated);}
         if !result.text.is_empty(){result.text.push('\n');}
         result.text.push_str(&c.text);
@@ -306,6 +554,7 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
                 let interface=crate::native_migration_contract::part_hint(parent_hint,part);
                 if !interface.is_empty(){context.push_str("\nRequired Rust interface: ");context.push_str(interface);}
                 let required=format!("{project}\n{interface}");
+                blackchpok_complete_import_context(&mut context,&result.text,"");
                 let checkpoint=RecoveryCheckpoint::new(model,store,index,ordinal+1);
                 let recovered=translate_part_adaptive(&checkpoint,part,strategy,&context,&required,stop,emit,5);
                 let c=match checkpoint.checked(recovered)?{
@@ -491,11 +740,10 @@ pub fn blackchpok_run_ordered(store:&Store,schedule:&SourceSchedule,model:&impl 
 /// Select an exact additive compiler proposal not already known to fail.
 /// The original candidate and complete suggestion group remain authoritative.
 fn fresh_machine_trial(store:&Store,index:usize,image:&str,draft:&str,receipt:&Receipt)->io::Result<Option<usize>>{
-    for ordinal in 0..receipt.suggestions.len(){
-        let Some(candidate)=crate::native_migration_compiler::additive_machine_candidate(draft,receipt,ordinal)else{continue;};
-        if store.known_failure(index,image,&candidate)?.is_none(){return Ok(Some(ordinal));}
-    }
-    Ok(None)
+    let proposals=(0..receipt.suggestions.len()).filter_map(|ordinal|
+        crate::native_migration_compiler::additive_machine_candidate(draft,receipt,ordinal)
+            .map(|candidate|(ordinal,candidate))).collect::<Vec<_>>();
+    store.blackchpok_first_unfailed_proposal(index,image,&proposals)
 }
 fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mut impl Compiler,attempt:u64,
     mut source:impl FnMut(&Source)->Result<String,io::Error>,stop:impl Fn()->bool,
@@ -542,10 +790,10 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                     _=>{report.held+=1;event(Phase::Held);continue;},
                 };
                 if stop(){report.stopped=true;break;}
-                if !resume{store.begin(i)?;}
+                if !resume{evidence!(store.begin(i));}
                 event(Phase::Generating);
                 match translate_source(store,i,&code,model,GenerationStrategy::for_attempt(attempt),&stop,&mut event){
-                    Ok(Some(result))=>{store.finish(i,&result)?;crate::native_migration_contract::emit_static_review(&code,&result.text);report.drafted+=1;event(Phase::Drafted);},
+                    Ok(Some(result))=>{evidence!(store.finish(i,&result));crate::native_migration_contract::emit_static_review(&code,&result.text);report.drafted+=1;event(Phase::Drafted);},
                     Ok(None) if stop()=>{report.stopped=true;break;},
                     Ok(None)=>{report.held+=1;event(Phase::Held);continue;},
                     // A torn part is confined to this file, not a reason to
@@ -563,7 +811,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             None=>{
                 event(Phase::Compiling);
                 match compiler.check(&draft){
-                    Ok(r) if r.state!=State::Blocked=>{store.save_compile_receipt(i,&r)?;r},
+                    Ok(r) if r.state!=State::Blocked=>{evidence!(store.save_compile_receipt(i,&r));r},
                     Ok(_)|Err(CompilerError::Policy)=>{report.held+=1;event(Phase::Held);continue;},
                     Err(CompilerError::CandidateIncomplete)=>{report.held+=1;event(Phase::CompilerIncomplete);continue;},
                     Err(e)=>return Err(Error::Compiler(e)),
@@ -579,12 +827,26 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             report.metadata_ready+=1;report.repaired+=1;event(Phase::MetadataReady);continue;
         }
         let status=evidence!(store.repair_status(i,&image,attempt));
-        let saved=if recover&&status==Status::ReviewRequired{evidence!(store.recoverable_repair(i,&image,attempt))}else{None};
+        let mut saved=if recover&&status==Status::ReviewRequired{evidence!(store.recoverable_repair(i,&image,attempt))}else{None};
         let resume=recover&&status==Status::ReviewRequired&&evidence!(store.retryable_repair_intent(i,&image,attempt));
         match status{
             Status::VerifiedDraft=>{report.failed+=1;event(Phase::Failed);continue;},
             Status::ReviewRequired if !resume&&saved.is_none()=>{report.held+=1;event(Phase::Held);continue;},
             Status::Pending|Status::ReviewRequired=>(),
+        }
+        // A prior round may have saved exact generated bytes but received
+        // CandidateIncomplete after confirmed compiler cleanup. The focus
+        // scheduler advances its global attempt even then. Recover those
+        // bytes under their original identity before spending another
+        // inference. At most one saved repair per visit; normal fairness
+        // and compiler fences still apply.
+        let mut repair_attempt=attempt;
+        if recover&&saved.is_none(){
+            if let Some((earlier,text))=evidence!(store.blackchpok_earlier_recoverable_repair(i,&image,attempt)){
+                repair_attempt=earlier;
+                saved=Some(text);
+                println!("MIGRATION_REPAIR_RECOVERY\tstate=prior_generated\tattempt={earlier}\taccepted=0");
+            }
         }
         // Preserve a previously generated repair on resume. For a new
         // trial, check both the root and latest failed alternative even
@@ -613,7 +875,41 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                 },
                 Err(e)=>return Err(Error::Compiler(e)),
             }
-            prior
+            // Preserve the checks on the actual latest alternative above.
+            // Only substitute an exact strictly reduced failed seed for
+            // ordinary repair; FreshBase still selects the immutable root.
+            let better=if RepairStrategy::for_attempt(attempt).fresh_base(){None}
+                else if let Some((text,meta))=&prior{
+                    // Reuse the exact pinned Python bytes for both static
+                    // seed comparison and subsequent generation. A failed
+                    // source read cannot authorize a replacement seed.
+                    if original.is_none(){
+                        match source(s){
+                            Ok(code) if !code.trim().is_empty()&&!code.contains('\0')=>original=Some(code),
+                            _=>{report.held+=1;event(Phase::Held);continue;},
+                        }
+                    }
+                    evidence!(store.blackchpok_better_failed_seed(i,&image,attempt,
+                        original.as_deref().ok_or(Error::InvalidConfig)?,text,meta))
+                }else{None};
+            if let Some((text,meta))=better{
+                let mut selected_diagnostics=None;
+                let decision=(||{
+                    if dependency_review_required(compiler,&text,&meta)?{return Ok(true);}
+                    interface_review(store,i,compiler,&text,&meta,&mut event,&mut selected_diagnostics)
+                })();
+                match decision{
+                    Ok(true)=>{report.held+=1;event(Phase::DependencyReview);event(Phase::Held);continue;},
+                    Ok(false)=>(),
+                    Err(CompilerError::InvalidReceipt|CompilerError::CandidateIncomplete|CompilerError::Policy)=>{
+                        report.held+=1;event(Phase::EvidenceHeld);continue;
+                    },
+                    Err(e)=>return Err(Error::Compiler(e)),
+                }
+                prior_diagnostics=selected_diagnostics;
+                println!("MIGRATION_REPAIR_SEED\tstate=strict_subset\taccepted=0");
+                Some((text,meta))
+            }else{prior}
         }else{None};
         let repaired=if let Some(text)=saved{
             event(Phase::RepairDrafted);
@@ -628,9 +924,9 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             };
             if stop(){report.stopped=true;break;}
             let machine=evidence!(fresh_machine_trial(store,i,&image,&draft,&receipt));
-            if !resume{store.begin_repair(i,&image,attempt)?;}
+            if !resume{evidence!(store.begin_repair(i,&image,attempt));}
             if let Some(ordinal)=machine{
-                let text=store.save_machine_repair_draft(i,&image,attempt,ordinal)?;
+                let text=evidence!(store.save_machine_repair_draft(i,&image,attempt,ordinal));
                 crate::native_migration_contract::emit_static_review(&code,&text);
                 event(Phase::MachineRepairDrafted);event(Phase::RepairDrafted);
                 text
@@ -641,13 +937,18 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             let linked=prior_diagnostics.as_ref().filter(|v|v.view(&repair_evidence).is_some())
                 .or_else(||root_diagnostics.as_ref().filter(|v|v.view(&repair_evidence).is_some()));
             event(Phase::Repairing);event(strategy_phase(strategy));
-            let repaired=match model.repair_with_interface(&code,&repair_input,&repair_evidence,strategy,linked){
+            // Advisory cross-module history is reconstructed from exact
+            // local receipts. It cannot change the active repair evidence.
+            let learned=store.blackchpok_repair_experience(i,&image).unwrap_or_else(|e|{
+                eprintln!("MIGRATION_REPAIR_EXPERIENCE\tstate=unavailable\tkind={:?}",e.kind());vec![]
+            });
+            let repaired=match model.blackchpok_repair_with_experience(&code,&repair_input,&repair_evidence,strategy,linked,&learned){
                 Ok(r)=>r,
                 Err(e) if model_fatal(e)=>return Err(Error::Model(e)),
                 Err(ModelError::DependencyReady)=>{report.held+=1;event(Phase::DependencyReview);event(Phase::Held);continue;},
                 Err(e)=>{report.held+=1;event(model_phase(e));event(Phase::Held);continue;},
             };
-            store.save_repair_draft(i,&image,attempt,&repaired)?;
+            evidence!(store.save_repair_draft(i,&image,attempt,&repaired));
             crate::native_migration_contract::emit_static_review(&code,&repaired.text);
             event(Phase::RepairDrafted);
             repaired.text
@@ -656,14 +957,14 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
         if let Some(previous)=evidence!(store.known_failure(i,&image,&repaired)){
             // Same candidate + same compiler image + verified failed
             // receipt: do not burn another compile on identical bytes.
-            store.finish_repair(i,&image,attempt,&previous)?;
+            evidence!(store.finish_repair(i,&image,repair_attempt,&previous));
             report.held+=1;event(Phase::DuplicateRepair);continue;
         }
         if stop(){report.stopped=true;break;}
         event(Phase::Compiling);
         match compiler.check(&repaired){
             Ok(r) if r.state!=State::Blocked=>{
-                store.finish_repair(i,&image,attempt,&r)?;
+                evidence!(store.finish_repair(i,&image,repair_attempt,&r));
                 if r.state==State::Compiled{report.repaired+=1;report.metadata_ready+=1;event(Phase::MetadataReady);}
                 else{report.failed+=1;event(Phase::Failed);}
             },
@@ -684,13 +985,44 @@ pub fn blackchpok_run_focused(store:&Store,schedule:&SourceSchedule,index:usize,
 /// Prefer finishing an already generated candidate, then a saved chunk
 /// plan, before starting another file. Keep dependency order within a class.
 pub fn blackchpok_initial_focus(store:&Store,schedule:&SourceSchedule,image:&str)->Result<usize,Error>{
+    blackchpok_initial_focus_with_recovery(store,schedule,image,None)
+}
+/// A newly initialized focus can finish a previously saved repair before
+/// spending more inference on a failed original. Persisted focus remains
+/// authoritative; never select a proof from a future global attempt.
+pub fn blackchpok_initial_focus_with_recovery(store:&Store,schedule:&SourceSchedule,image:&str,attempt:Option<u64>)->Result<usize,Error>{
+    if attempt==Some(0){return Err(Error::InvalidConfig);}
     let order=schedule.indices_for(store.sources()).ok_or(Error::InvalidConfig)?;
     let mut draft=None;let mut chunk=None;let mut pending=None;
     for &i in order{
         let status=match store.status(i){Ok(v)=>v,Err(e) if e.kind()==io::ErrorKind::InvalidData=>continue,Err(e)=>return Err(e.into())};
         match status{
             Status::VerifiedDraft=>match store.compiled_candidate(i,image){
-                Ok(None)=>{draft.get_or_insert(i);},
+                Ok(None)=>{
+                    if let Some(n)=attempt{
+                        let recoverable=(||->io::Result<bool>{
+                            if !store.compile_receipt(i,image)?.is_some_and(|r|r.state==State::Failed){return Ok(false);}
+                            // Respect a held current attempt. The normal
+                            // per-file pipeline owns its evidence policy.
+                            match store.repair_status(i,image,n)?{
+                                Status::VerifiedDraft=>return Ok(false),
+                                Status::ReviewRequired=>{
+                                    if store.recoverable_repair(i,image,n)?.is_some(){return Ok(true);}
+                                    if !store.retryable_repair_intent(i,image,n)?{return Ok(false);}
+                                },
+                                Status::Pending=>(),
+                            }
+                            Ok(store.blackchpok_earlier_recoverable_repair(i,image,n)?.is_some())
+                        })();
+                        match recoverable{
+                            Ok(true)=>return Ok(i),
+                            Ok(false)=>(),
+                            Err(e) if e.kind()==io::ErrorKind::InvalidData=>continue,
+                            Err(e)=>return Err(e.into()),
+                        }
+                    }
+                    draft.get_or_insert(i);
+                },
                 Ok(Some(_))=>(),
                 Err(e) if e.kind()==io::ErrorKind::InvalidData=>(),
                 Err(e)=>return Err(e.into()),
@@ -811,6 +1143,62 @@ mod tests{
     fn checker()->Checker{Checker{image:format!("sha256:{}","a".repeat(64)),calls:0}}
     fn read(_: &Source)->io::Result<String>{Ok("def f(): return 1".into())}
     #[test]
+    fn blackchpok_focus_exit_retains_stage_without_private_error_text(){
+        let mut turn=BlackchpokRepairTurn::default();
+        turn.blackchpok_observe(Phase::Repairing);
+        turn.blackchpok_observe(Phase::RepairDrafted);
+        turn.blackchpok_observe(Phase::Compiling);
+        let e=Error::Compiler(CompilerError::Uncertain);
+        let exit=turn.blackchpok_exit(733,&e);
+        let line=exit.blackchpok_encode();
+        assert_eq!(BlackchpokFocusExit::blackchpok_parse(&line),Some(exit));
+        assert_eq!(exit.reason,"compiler_uncertain");
+        assert!(exit.model_trial&&exit.saved&&exit.repair_compile);
+        let e=Error::Storage(io::Error::other("PRIVATE_PATH_OR_TOKEN"));
+        let line=turn.blackchpok_exit(734,&e).blackchpok_encode();
+        assert!(!line.contains("PRIVATE_PATH_OR_TOKEN"));
+        assert!(line.contains("reason=storage_io"));
+        for altered in [line.replace("storage_io","PRIVATE_PATH_OR_TOKEN"),
+            line.replace("accepted=0","accepted=1"),line.replace("saved=1","saved=0"),
+            line.replace("attempt=734","attempt=0"),format!("{line}\textra=1")]{
+            assert!(BlackchpokFocusExit::blackchpok_parse(&altered).is_none());
+        }
+    }
+    #[test]
+    fn blackchpok_repair_turn_distinguishes_preparation_saved_and_compiled(){
+        let report=Report{held:1,..Default::default()};
+        let mut turn=BlackchpokRepairTurn::default();
+        for phase in [Phase::Compiling,Phase::Repairing,Phase::ModelContextFull,Phase::Held]{
+            turn.blackchpok_observe(phase);
+        }
+        let line=turn.blackchpok_summary(1,&report);
+        assert!(line.contains("\tmodel_trial=1\tmachine_trial=0\tsaved=0\trepair_compile=0"));
+        assert!(line.contains("\tcontext_full=1"));
+        assert!(line.ends_with("\theld=1\tstopped=0\taccepted=0"));
+        let mut recovered=BlackchpokRepairTurn::default();
+        for phase in [Phase::RepairDrafted,Phase::Compiling,Phase::CompilerIncomplete]{
+            recovered.blackchpok_observe(phase);
+        }
+        let line=recovered.blackchpok_summary(2,&report);
+        assert!(line.contains("\tmodel_trial=0\tmachine_trial=0\tsaved=1\trepair_compile=1"));
+        assert!(line.contains("\tcompiler_incomplete=1"));
+        assert!(line.contains("\trepaired=0"));
+        // Exercise the real coordinator event path with deterministic
+        // model/compiler adapters. This is not physical model acceptance.
+        let p=Temp::new();let src=sources();
+        let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let model=Fixture{calls:Cell::new(0),fail:false};
+        let mut compiler=checker();let mut actual=BlackchpokRepairTurn::default();
+        let report=blackchpok_run_focused(&store,&schedule,0,&model,&mut compiler,1,read,||false,
+            |e|actual.blackchpok_observe(e.phase)).unwrap();
+        let line=actual.blackchpok_summary(1,&report);
+        assert!(line.contains("\tmodel_trial=1\tmachine_trial=0\tsaved=1\trepair_compile=1"));
+        assert!(line.contains("\tmetadata_ready=1\trepaired=1\tfailed=0"));
+        assert_eq!((model.calls.get(),compiler.calls),(2,2));
+        assert!(line.ends_with("\taccepted=0"));
+    }
+    #[test]
     fn stop_marker_and_backoff_are_bounded_and_fail_closed(){
         let p=Temp::new();let marker=p.0.join("STOP-MIGRATION");let fence=p.0.join("native-compiler.inflight");
         assert!(!clean_operator_stop(&p.0));
@@ -860,6 +1248,8 @@ mod tests{
         assert_eq!(two.metadata_ready,1);assert_eq!(model.calls.get(),1);
         let inventory=blackchpok_inventory_report(&store,&image).unwrap();
         assert_eq!((inventory.metadata_ready,inventory.pending,inventory.visited),(1,1,1));
+        assert_eq!(inventory.blackchpok_inventory_round_line(2),
+            "PIPELINE_ROUND\tattempt=2\tmetadata_ready=1\theld=0\tfailed=0\tpending=1\taccepted=0");
         assert_eq!(store.status(1).unwrap(),Status::Pending);
         assert_eq!(blackchpok_next_focus(order,(0,2),false).unwrap(),(1,1));
         assert_eq!(blackchpok_next_focus(order,(0,5),true).unwrap(),(1,1));
@@ -1348,6 +1738,68 @@ mod tests{
         assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { false }");
     }
     #[test]
+    fn blackchpok_initial_focus_prefers_verified_saved_repair_not_future_or_torn_bytes(){
+        let p=Temp::new();
+        let src=vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}];
+        let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let mut compiler=checker();let image=compiler.image.clone();
+        let original="fn f()->i32 { false }";
+        for i in 0..2{
+            store.begin(i).unwrap();store.finish(i,&completion(original)).unwrap();
+            store.save_compile_receipt(i,&compiler.check(original).unwrap()).unwrap();
+        }
+        store.begin_repair(1,&image,3).unwrap();
+        store.save_repair_draft(1,&image,3,&completion("fn f()->i32 { 1 }")).unwrap();
+        assert_eq!(blackchpok_initial_focus(&store,&schedule,&image).unwrap(),0);
+        assert_eq!(blackchpok_initial_focus_with_recovery(&store,&schedule,&image,Some(2)).unwrap(),0);
+        assert_eq!(blackchpok_initial_focus_with_recovery(&store,&schedule,&image,Some(3)).unwrap(),1);
+        assert_eq!(blackchpok_initial_focus_with_recovery(&store,&schedule,&image,Some(4)).unwrap(),1);
+        // An existing durable focus checkpoint is never replaced by the
+        // newly computed priority, even if another file has saved output.
+        assert_eq!(store.blackchpok_focus_for_attempt(&image,4,(0,2)).unwrap(),(0,2));
+        let proposed=blackchpok_initial_focus_with_recovery(&store,&schedule,&image,Some(4)).unwrap();
+        assert_eq!(store.blackchpok_focus_for_attempt(&image,4,(proposed,1)).unwrap(),(0,2));
+        // A completed proof no longer requires recovery. Neither the
+        // metadata result nor the priority can be counted as acceptance.
+        let checked=compiler.check("fn f()->i32 { 1 }").unwrap();
+        store.finish_repair(1,&image,3,&checked).unwrap();
+        assert_eq!(blackchpok_initial_focus_with_recovery(&store,&schedule,&image,Some(4)).unwrap(),0);
+        assert!(blackchpok_initial_focus_with_recovery(&store,&schedule,&image,Some(0)).is_err());
+    }
+    #[test]
+    fn blackchpok_later_focus_recovers_saved_repair_after_incomplete_compile(){
+        struct IncompleteOnce{inner:Checker}
+        impl Compiler for IncompleteOnce{
+            fn image(&self)->&str{&self.inner.image}
+            fn check(&mut self,source:&str)->Result<Receipt,CompilerError>{
+                if self.inner.calls==1{self.inner.calls+=1;return Err(CompilerError::CandidateIncomplete);}
+                self.inner.check(source)
+            }
+        }
+        let p=Temp::new();let src=sources();let rev="c".repeat(40);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let model=Fixture{calls:Cell::new(0),fail:false};
+        let mut compiler=IncompleteOnce{inner:checker()};
+        let image=compiler.image().to_owned();
+        let mut phases=vec![];
+        let first=blackchpok_run_focused(&store,&schedule,0,&model,&mut compiler,1,read,||false,|e|phases.push(e.phase)).unwrap();
+        assert_eq!((first.held,model.calls.get(),compiler.inner.calls),(1,2,2));
+        assert!(phases.contains(&Phase::CompilerIncomplete));
+        assert_eq!(store.recoverable_repair(0,&image,1).unwrap().as_deref(),Some("fn f()->i32 { 1 }"));
+        drop(store);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        phases.clear();
+        let next=blackchpok_run_focused(&store,&schedule,0,&model,&mut compiler,7,read,||false,|e|phases.push(e.phase)).unwrap();
+        assert_eq!((next.metadata_ready,next.repaired,model.calls.get(),compiler.inner.calls),(1,1,2,3));
+        assert!(phases.contains(&Phase::RepairDrafted)&&!phases.contains(&Phase::Repairing));
+        assert_eq!(store.repair_receipt(0,&image,1).unwrap().state,State::Compiled);
+        assert_eq!(store.repair_status(0,&image,7).unwrap(),Status::Pending);
+        assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { false }");
+        assert!(store.blackchpok_earlier_recoverable_repair(0,&image,8).unwrap().is_none());
+    }
+    #[test]
     fn corrupt_compiler_receipt_holds_one_file_and_keeps_working(){
         let p=Temp::new();let revision="c".repeat(40);
         let src=vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}];
@@ -1382,6 +1834,52 @@ mod tests{
         let mut context=String::new();
         append_module_context(&mut context,&outline,3..5,&long);
         assert!(context.len()<=2048&&!context.contains("Item999"));
+    }
+    #[test]
+    fn blackchpok_recursive_ownership_hints_are_bounded_and_inherited(){
+        let parent=blackchpok_recovery_context("parent".into(),"","use std::{fmt,io};\nstruct Choice { value: i32 }\nfn earlier() { /* private body */ }\nconst VALUE: i32 = 42;");
+        assert!(parent.contains("use std::{fmt,io};")&&parent.contains("struct Choice;")&&parent.contains("fn earlier();"));
+        assert!(!parent.contains("private body")&&!parent.contains("value: i32")&&!parent.contains("42"));
+        let child=blackchpok_recovery_context("child".into(),&parent,"fn next() { /* another body */ }");
+        assert!(child.contains("fn next();")&&child.contains("struct Choice;"));
+        assert!(!child.contains("another body"));
+        let many=(0..1000).map(|i|format!("struct Item{i};\n")).collect::<String>();
+        let bounded=blackchpok_recovery_context("child".into(),&parent,&many);
+        assert!(bounded.len()<="child".len()+1024&&bounded.contains("Item999")&&!bounded.contains("Item0;"));
+    }
+    #[test]
+    fn blackchpok_complete_grouped_imports_survive_recovery_without_changing_old_prefix(){
+        let prior="use std::{io,fmt};\nuse std::{io,fmt};\nuse std::{nested::{A,B},C};\nuse std::{broken;\nuse std::{x}; fn injected() {}\nconst SECRET:i32=123;";
+        let mut outer="Existing parent prompt".to_owned();
+        blackchpok_complete_import_context(&mut outer,prior,"");
+        let (prefix,imports)=outer.split_once(BLACKCHPOK_COMPLETE_IMPORTS_MARKER).unwrap();
+        assert_eq!(prefix,"Existing parent prompt");
+        assert_eq!(imports.matches("use std::{io,fmt};").count(),1);
+        assert!(imports.contains("use std::{nested::{A,B},C};"));
+        assert!(!imports.contains("broken")&&!imports.contains("injected")&&!imports.contains("SECRET"));
+        assert!(outer.len()-prefix.len()<=512);
+        let old=blackchpok_recovery_context("Recovery subdivision fixture".into(),"Existing parent prompt","fn sibling() {}");
+        let child=blackchpok_recovery_context("Recovery subdivision fixture".into(),&outer,"fn sibling() {}");
+        assert_eq!(child.split_once(BLACKCHPOK_COMPLETE_IMPORTS_MARKER).unwrap().0,old);
+        assert!(child.contains("use std::{io,fmt};"));
+        let nested=blackchpok_recovery_context("Recovery subdivision nested".into(),&child,"");
+        assert!(nested.contains("use std::{io,fmt};"));
+    }
+    #[test]
+    fn blackchpok_parent_part_ownership_survives_nested_capacity_recovery(){
+        let outline=crate::native_migration_parts::planning_outline("class Choice:\n    pass\ndef run():\n    pass\n");
+        let mut outer="Module part 2/2.".to_owned();
+        append_module_context(&mut outer,&outline,3..5,
+            "use std::path::PathBuf;\nuse std::{io,fmt};\nstruct Choice { value: i32 }\nconst LIMIT: i32 = 42;\nfn earlier() { /* body */ }");
+        outer.push_str("\nRequired Rust interface: do not copy this prose.");
+        let first=blackchpok_recovery_context("Recovery subdivision 1/2".into(),&outer,"");
+        assert!(first.contains("struct Choice;")&&first.contains("fn earlier();")&&first.contains("use std::path::PathBuf;"));
+        assert!(!first.contains("value: i32")&&!first.contains("42")&&!first.contains("copy this prose")&&!first.contains("use std::;"));
+        let nested=blackchpok_recovery_context("Recovery subdivision 2/2".into(),&first,"fn sibling() {}");
+        assert!(nested.contains("fn sibling();")&&nested.contains("struct Choice;"));
+        let old=blackchpok_recovery_context("Recovery subdivision 2/2".into(),"","fn sibling() {}");
+        assert_eq!(nested.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER).unwrap().0,old);
+        assert!(nested.len()<="Recovery subdivision 2/2".len()+1024);
     }
     #[test]
     fn short_mixed_module_capacity_failure_recovers_without_changing_v1_plan(){
@@ -1428,23 +1926,44 @@ mod tests{
         let store=Store::open(&p.0,&rev,&src).unwrap();store.begin(0).unwrap();
         {
             let cache=RecoveryCheckpoint::new(&model,&store,0,1);
-            let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"exact context")).unwrap().unwrap();
+            let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"Recovery subdivision fixture")).unwrap().unwrap();
             assert_eq!(result.text,"fn recovered() {}");assert_eq!(model.0.get(),1);
         }
         drop(store);
         let store=Store::open(&p.0,&rev,&src).unwrap();
         let cache=RecoveryCheckpoint::new(&model,&store,0,1);
-        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"exact context")).unwrap().unwrap();
+        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"Recovery subdivision fixture")).unwrap().unwrap();
         assert_eq!(result.text,"fn recovered() {}");assert_eq!(model.0.get(),1);
+        let enriched=blackchpok_recovery_context("Recovery subdivision fixture".into(),"","struct Earlier;");
+        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,&enriched)).unwrap().unwrap();
+        assert_eq!(result.text,"fn recovered() {}");assert_eq!(model.0.get(),1);
+        assert!(store.load_recovery(0,1,part,&enriched,GenerationStrategy::Compact).unwrap().is_none());
+        let outer=format!("parent{BLACKCHPOK_STAGED_OWNERSHIP_MARKER}\nstruct Outer;");
+        let inherited=blackchpok_recovery_context("Recovery subdivision fixture".into(),&outer,"struct Earlier;");
+        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,&inherited)).unwrap().unwrap();
+        assert_eq!(result.text,"fn recovered() {}");assert_eq!(model.0.get(),1);
+        let old_key=blackchpok_recovery_context("Recovery subdivision fixture 2".into(),"","struct Earlier;");
+        let old_result=completion("fn old_enriched() {}");
+        store.save_recovery(0,1,part,&old_key,GenerationStrategy::Compact,&old_result).unwrap();
+        let new_key=blackchpok_recovery_context("Recovery subdivision fixture 2".into(),&outer,"struct Earlier;");
+        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,&new_key)).unwrap().unwrap();
+        assert_eq!(result.text,"fn old_enriched() {}");assert_eq!(model.0.get(),1);
+        assert!(store.load_recovery(0,1,part,&new_key,GenerationStrategy::Compact).unwrap().is_none());
+        let mut import_key=old_key.clone();
+        blackchpok_complete_import_context(&mut import_key,"use std::{io,fmt};","");
+        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,&import_key)).unwrap().unwrap();
+        assert_eq!(result.text,"fn old_enriched() {}");assert_eq!(model.0.get(),1);
+        assert!(store.load_recovery(0,1,part,&import_key,GenerationStrategy::Compact).unwrap().is_none());
         assert!(store.load_recovery(0,1,part,"different context",GenerationStrategy::Compact).unwrap().is_none());
-        assert!(store.load_recovery(0,2,part,"exact context",GenerationStrategy::Compact).unwrap().is_none());
-        assert!(store.load_recovery(0,1,part,"exact context",GenerationStrategy::Direct).unwrap().is_none());
-        assert!(store.load_recovery(0,1,"def g(): pass","exact context",GenerationStrategy::Compact).unwrap().is_none());
+        assert!(store.load_recovery(0,2,part,"Recovery subdivision fixture",GenerationStrategy::Compact).unwrap().is_none());
+        assert!(store.load_recovery(0,1,part,"Recovery subdivision fixture",GenerationStrategy::Direct).unwrap().is_none());
+        assert!(store.load_recovery(0,1,"def g(): pass","Recovery subdivision fixture",GenerationStrategy::Compact).unwrap().is_none());
         assert_ne!(store.status(0).unwrap(),Status::VerifiedDraft);
         let path=std::fs::read_dir(store.root()).unwrap().map(|e|e.unwrap().path())
-            .find(|p|p.file_name().unwrap().to_string_lossy().contains(".recovery-")).unwrap();
+            .find(|p|p.file_name().unwrap().to_string_lossy().contains(".recovery-")
+                &&std::fs::read_to_string(p).is_ok_and(|text|text.contains("fn recovered() {}"))).unwrap();
         std::fs::write(path,b"damaged").unwrap();
-        assert!(matches!(cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"exact context")),Err(Error::Storage(_))));
+        assert!(matches!(cache.checked(cache.translate_part(part,GenerationStrategy::Compact,"Recovery subdivision fixture")),Err(Error::Storage(_))));
         assert_eq!(model.0.get(),1);
     }
     #[test]
@@ -1471,6 +1990,64 @@ mod tests{
         assert!(matches!(translate_part_recovery(&model,"def exact():\n    return 7\n",GenerationStrategy::Compact,
             "required-interface","required-interface",&||false,&mut |_|{},5,&mut remaining,false),Err(ModelError::ContextFull)));
         assert_eq!(model.0.get(),2);
+    }
+    #[test]
+    fn blackchpok_outline_icon_recovery_never_dispatches_blank_child(){
+        struct Split(std::cell::RefCell<Vec<String>>);
+        impl Model for Split{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("whole generation")}
+            fn translate_part(&self,s:&str,_:GenerationStrategy,_:&str)->Result<Completion,ModelError>{
+                assert!(!s.trim().is_empty(),"blank slice would be InvalidConfig in Client");
+                if s.len()>1800{return Err(ModelError::Truncated);}
+                self.0.borrow_mut().push(s.to_owned());
+                Ok(completion("fn fixture() {}"))
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("repair")}
+        }
+        // This exact Python module triggered the owner's repeated exit.
+        let source=include_str!("../blackchpok_ide/outline_icons.py");
+        let outer=crate::native_migration_parts::local_parts(source).unwrap();
+        let part=&source[outer[1].clone()];
+        let limit=(part.len()/2).clamp(128,3600);
+        let legacy=crate::native_migration_parts::bounded_parts(part,limit).unwrap();
+        assert!(legacy.iter().any(|r|part[r.clone()].trim().is_empty()));
+        let recovered=crate::native_migration_parts::blackchpok_recovery_parts(part,limit).unwrap();
+        assert!(recovered.iter().all(|r|!part[r.clone()].trim().is_empty()));
+        assert_eq!(recovered.iter().map(|r|&part[r.clone()]).collect::<String>(),part);
+        let model=Split(std::cell::RefCell::new(Vec::new()));
+        let mut phases=vec![];
+        let result=translate_part_adaptive(&model,part,GenerationStrategy::Direct,"parent","",&||false,&mut|p|phases.push(p),5).unwrap();
+        assert!(!result.text.is_empty());
+        assert!(phases.contains(&Phase::ModelTruncated));
+        assert_eq!(model.0.borrow().concat(),part);
+        assert!(matches!(translate_part_adaptive(&model,"\n\n",GenerationStrategy::Direct,"parent","",&||false,&mut |_|{},5),
+            Err(ModelError::ContextFull)));
+    }
+    #[test]
+    fn blackchpok_invalid_generated_evidence_holds_one_file_and_allows_next(){
+        struct Mixed;
+        impl Model for Mixed{
+            fn translate(&self,s:&str)->Result<Completion,ModelError>{
+                let mut c=completion("fn good()->i32 { 1 }");
+                if s.contains("broken"){c.generated_tokens=c.output_budget+1;}
+                Ok(c)
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("repair")}
+        }
+        let temp=Temp::new();
+        let src=vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}];
+        let store=Store::open(&temp.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let mut compiler=checker();
+        let mut events=vec![];
+        let r=run_mode(&store,&schedule,&Mixed,&mut compiler,1,
+            |s|Ok(if s.path=="a.py"{"def broken(): return 1"}else{"def good(): return 1"}.into()),
+            ||false,|e|events.push(e),true,true,None).unwrap();
+        assert_eq!((r.visited,r.held,r.metadata_ready,compiler.calls),(2,1,1,1));
+        assert!(events.iter().any(|e|e.index==1&&e.phase==Phase::EvidenceHeld));
+        assert!(events.iter().any(|e|e.index==2&&e.phase==Phase::MetadataReady));
+        assert_eq!(store.status(0).unwrap(),Status::ReviewRequired);
+        assert_eq!(store.status(1).unwrap(),Status::VerifiedDraft);
     }
     #[test]
     fn oversized_part_recovers_using_exact_smaller_bytes_and_compact_strategy(){

@@ -103,19 +103,20 @@ impl Publisher{
     pub fn submit(&mut self,progress:Progress,ctx:&egui::Context){
         self.blackchpok_submit_job(ctx,move|halt|send(progress,halt));
     }
-    pub fn blackchpok_submit_review(&mut self,source:BlackchpokReviewSource,ctx:&egui::Context){
-        self.blackchpok_submit_job(ctx,move|halt|blackchpok_send_review(source,halt));
+    pub fn blackchpok_submit_review(&mut self,source:BlackchpokReviewSource,ctx:&egui::Context)->bool{
+        self.blackchpok_submit_job(ctx,move|halt|blackchpok_send_review(source,halt))
     }
-    fn blackchpok_submit_job(&mut self,ctx:&egui::Context,task:impl FnOnce(&AtomicBool)->Status+Send+'static){
-        if !self.ready(){return;}
+    pub fn blackchpok_in_flight(&self)->bool{self.pending.is_some()}
+    fn blackchpok_submit_job(&mut self,ctx:&egui::Context,task:impl FnOnce(&AtomicBool)->Status+Send+'static)->bool{
+        if !self.ready(){return false;}
         self.next=Some(Instant::now()+INTERVAL);
         let (tx,rx)=mpsc::channel();let cancel=Arc::new(AtomicBool::new(false));
         let halt=cancel.clone();let gui=ctx.clone();
         match thread::Builder::new().name("blackchpok-github-sync".into()).spawn(move||{
             let status=task(&halt);let _=tx.send(status);gui.request_repaint();
         }){
-            Ok(_)=>{self.pending=Some(rx);self.cancel=Some(cancel);self.status=Status::Sending;},
-            Err(_)=>self.status=Status::Failed,
+            Ok(_)=>{self.pending=Some(rx);self.cancel=Some(cancel);self.status=Status::Sending;true},
+            Err(_)=>{self.status=Status::Failed;false},
         }
     }
 }
@@ -127,7 +128,7 @@ pub const BLACKCHPOK_PRIVATE_REVIEW_URL:&str="https://github.com/mortalmad92/BLA
 const BLACKCHPOK_TREE_LIMIT:usize=8*1024*1024;
 const BLACKCHPOK_MANIFEST_LIMIT:usize=512*1024;
 const BLACKCHPOK_DRAFT_LIMIT:usize=4*1024*1024;
-#[derive(Clone)]
+#[derive(Clone,PartialEq,Eq)]
 pub struct BlackchpokReviewSource{pub root:PathBuf,pub exe:PathBuf,pub profile:PathBuf,pub revision:String,pub image:String}
 
 fn blackchpok_oid(s:&str,len:usize)->bool{
@@ -413,6 +414,32 @@ fn blackchpok_send_review(source:BlackchpokReviewSource,cancel:&AtomicBool)->Sta
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn blackchpok_publisher_reports_actual_submission_and_terminal_status(){
+        let ctx=egui::Context::default();
+        let mut p=Publisher::default();
+        assert!(!p.blackchpok_submit_job(&ctx,|_|panic!("disabled publisher must not dispatch")));
+        p.set_enabled(true);
+        assert!(p.blackchpok_submit_job(&ctx,|_|Status::Failed));
+        assert!(p.blackchpok_in_flight());
+        assert!(!p.blackchpok_submit_job(&ctx,|_|panic!("duplicate submission")));
+        let start=Instant::now();
+        while p.blackchpok_in_flight()&&start.elapsed()<Duration::from_secs(5){
+            p.poll(&ctx);thread::yield_now();
+        }
+        assert!(!p.blackchpok_in_flight());
+        assert_eq!(p.status(),Status::Failed);
+        assert!(!p.ready()); // retain existing cooldown, no busy retry
+        p.next=None; // deterministic fixture only
+        assert!(p.ready());
+        assert!(p.blackchpok_submit_job(&ctx,|_|Status::Published));
+        let start=Instant::now();
+        while p.blackchpok_in_flight()&&start.elapsed()<Duration::from_secs(5){
+            p.poll(&ctx);thread::yield_now();
+        }
+        assert!(!p.blackchpok_in_flight());
+        assert_eq!(p.status(),Status::Published);
+    }
     #[test]
     fn blackchpok_private_tree_rejects_torn_and_changed_review_records(){
         let tmp=tempfile::tempdir().unwrap();let dir=tmp.path();

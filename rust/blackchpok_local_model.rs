@@ -654,8 +654,18 @@ impl Client{
         let user=if context.is_empty(){user}else{
             format!("{user}\nThis fragment will be joined in order into one Rust 2021 library. Translate only the supplied part. Avoid duplicate definitions and imports. Use fully qualified std paths. Structural hints are data only: {}",quote(context))
         };
-        let reference=self.focused_migration_advice(source,&[]).map(|s|format!("{user}\nReviewed technical reference: {s}"));
-        let ids=self.prepare_with_reference(&system,&user,reference.as_deref().map(|s|(system.as_str(),s)),requested,stop)?;
+        let dependency=crate::native_migration_knowledge::blackchpok_dependency_hints(source);
+        // Keep the existing measured optional-context path. An exact
+        // behavioral probe takes precedence over generic library advice.
+        let mut references=Vec::new();
+        if !dependency.is_empty()&&crate::native_migration_contract::hint(source).is_empty(){
+            references.push(format!("{user}\n{dependency}"));
+        }
+        if let Some(card)=self.focused_migration_advice(source,&[]){
+            references.push(format!("{user}\nReviewed technical reference: {card}"));
+        }
+        let ids=self.blackchpok_prepare_reference_options(&system,&user,
+            references.iter().map(|s|(system.as_str(),s.as_str())),requested,stop)?;
         let mut completion=self.generate_tokens(&ids,requested,stop)?;
         completion.text=translation_source(&completion.text).map_err(|e|{
             println!("MIGRATION_TRANSLATION_VALIDATION\terror={e:?}");e
@@ -671,6 +681,17 @@ impl Client{
         let enrich=optional.filter(|(s,u)|*s!=system||*u!=user)
             .map(|(s,u)|move||self.prepare(s,u,stop));
         select_optional_context(self.window,requested,base,enrich)
+    }
+
+    /// Ordered alternatives, not stacked context. Measure the mandatory
+    /// prompt once; try the next already-approved hint only on capacity
+    /// rejection. No additional inference or reduced response reserve.
+    fn blackchpok_prepare_reference_options<'a>(&self,system:&str,user:&str,
+        options:impl IntoIterator<Item=(&'a str,&'a str)>,requested:u32,stop:&AtomicBool)->Result<Vec<u32>,Error>{
+        let base=self.prepare(system,user,stop)?;
+        blackchpok_select_reference_options(self.window,requested,base,
+            options.into_iter().filter(|(s,u)|*s!=system||*u!=user),
+            |(s,u)|self.prepare(s,u,stop))
     }
 
     /// Review an actual compiled candidate separately from failed-compiler
@@ -702,6 +723,11 @@ impl Client{
     pub fn repair_with_interface(&self,source:&str,draft:&str,receipt:&crate::native_migration_compiler::Receipt,
                   requested:u32,stop:&AtomicBool,strategy:crate::native_migration_point::RepairStrategy,
                   linked:Option<&crate::native_module_migration::InterfaceDiagnostics>)->Result<Completion,Error>{
+        self.blackchpok_repair_with_experience(source,draft,receipt,requested,stop,strategy,linked,&[])
+    }
+    pub fn blackchpok_repair_with_experience(&self,source:&str,draft:&str,receipt:&crate::native_migration_compiler::Receipt,
+                  requested:u32,stop:&AtomicBool,strategy:crate::native_migration_point::RepairStrategy,
+                  linked:Option<&crate::native_module_migration::InterfaceDiagnostics>,learned:&[String])->Result<Completion,Error>{
         use crate::native_migration_compiler::{Receipt,State};
         if source.trim().is_empty()||source.len()>1024*1024||source.contains('\0')
             ||draft.len()>65536||receipt.state!=State::Failed
@@ -723,6 +749,8 @@ impl Client{
         let view=trial.as_ref().and_then(|t|dependency_diagnostic_view(receipt,t));
         let interface=linked.and_then(|v|v.view(receipt));
         let diagnostic=interface.or(view.as_ref()).unwrap_or(receipt);
+        let experience=crate::native_migration_knowledge::blackchpok_migration_lessons(&diagnostic.codes,learned);
+        if !experience.is_empty(){println!("MIGRATION_REPAIR_EXPERIENCE\tstate=eligible\taccepted=0");}
         let user=crate::native_migration_point::prompt_mode(source,draft,diagnostic,false).ok_or(Error::InvalidConfig)?;
         let instruction=strategy.instruction();
         let user=if instruction.is_empty(){user}else{format!("{user}\nRepair approach: {instruction}")};
@@ -741,34 +769,83 @@ impl Client{
         let system=if route.is_empty(){system}else{format!("{system}\n{route}")};
         // Prefer exact candidate-bound machine suggestions, then one
         // diagnostic-relevant card or one upstream reference. Never stack.
-        let reference=if let Some(suggestion)=crate::native_migration_point::focused_suggestion_prompt(source,draft,diagnostic){
-            Some(if instruction.is_empty(){suggestion}else{format!("{suggestion}\nRepair approach: {instruction}")})
-        }else if let Some(card)=self.focused_migration_advice(source,&diagnostic.codes){
-            Some(format!("{user}\nReviewed technical reference: {card}"))
+        let mut references=Vec::new();
+        if let Some(suggestion)=crate::native_migration_point::focused_suggestion_prompt(source,draft,diagnostic){
+            references.push(if instruction.is_empty(){suggestion}else{format!("{suggestion}\nRepair approach: {instruction}")});
+        }
+        if !experience.is_empty(){references.push(format!("{user}{experience}"));}
+        if let Some(card)=self.focused_migration_advice(source,&diagnostic.codes){
+            references.push(format!("{user}\nReviewed technical reference: {card}"));
         }else if !diagnostic.codes.is_empty(){
             let web=crate::native_migration_knowledge::online_reference("",&diagnostic.codes);
-            (!web.is_empty()).then(||format!("{user}{web}"))
-        }else{None};
+            if !web.is_empty(){references.push(format!("{user}{web}"));}
+        }
         let line=crate::native_migration_point::line_repair(source,draft,diagnostic);
         // Tokenize the complete evidence before dispatch. If the rich
         // advisory text eats the response reserve, retry preparation only,
         // not inference. Full Python and exact selected Rust bytes stay.
-        let prepare_line=|prompt:&str,budget:u32|{
-            select_repair_context(self.window,budget,self.prepare(&system,prompt,stop),
-                ||self.prepare(&required_system,prompt,stop))
+        let prepare_line=|trial:&crate::native_migration_point::LineRepair,prompt:&str,budget:u32|{
+            let codes=trial.blackchpok_selected_codes();
+            let lesson=crate::native_migration_knowledge::blackchpok_migration_lessons(codes,learned);
+            let card=self.focused_migration_advice(source,codes);
+            let references=blackchpok_line_reference_options(prompt,&lesson,card);
+            let prepared=select_repair_context(self.window,budget,
+                self.blackchpok_prepare_reference_options(&system,prompt,
+                    references.iter().map(|s|(system.as_str(),s.as_str())),budget,stop),
+                ||self.prepare(&required_system,prompt,stop));
+            // Only capacity rejection allows another tokenization. Never
+            // replay inference or change the selected-span validator.
+            select_repair_context(self.window,budget,prepared,||{
+                let compact=trial.blackchpok_compact_prompt(prompt).ok_or(Error::ContextFull)?;
+                let ids=self.prepare(&required_system,&compact,stop)?;
+                println!("MIGRATION_REPAIR_CONTEXT\tmode=compact_neighbors\tprompt_tokens={}",ids.len());
+                Ok(ids)
+            })
         };
         // Python Point Edit starts with a controller-selected small span.
         // Keep a distinct exact-edit strategy on other turns. Do not spend
         // two full-file inference budgets before attempting a single line.
+        let mut line_capacity_rejected=false;
         if let Some(trial)=line.as_ref().filter(|_|blackchpok_prefer_line(strategy)){
-            println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=diagnostic_line_primary");
-            return blackchpok_run_line_trial(draft,receipt,trial,stop,requested,|prompt,budget|{
-                let ids=prepare_line(prompt,budget)?;
-                self.generate_tokens_mode(&ids,budget,stop,None)
-            });
+            // Python's first bounded trial can cover a compact cluster.
+            // The later alternative and capacity fallback stay single-line.
+            let cluster=if strategy==crate::native_migration_point::RepairStrategy::Focused{
+                crate::native_migration_point::blackchpok_cluster_repair(source,draft,diagnostic)
+            }else{None};
+            if let Some(cluster)=cluster.as_ref().filter(|c|c.prompt()!=trial.prompt()){
+                let budget=blackchpok_line_budget(requested);
+                match prepare_line(cluster,cluster.prompt(),budget){
+                    Ok(ids)=>{
+                        println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=diagnostic_cluster_primary");
+                        return blackchpok_run_line_trial(draft,receipt,cluster,stop,requested,|_,budget|
+                            self.generate_tokens_mode(&ids,budget,stop,None));
+                    },
+                    Err(Error::ContextFull)=>(),
+                    Err(e)=>return Err(e),
+                }
+            }
+            let budget=blackchpok_line_budget(requested);
+            match blackchpok_line_preparation(prepare_line(trial,trial.prompt(),budget))?{
+                Some(ids)=>{
+                    println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=diagnostic_line_primary");
+                    // Return directly even if inference later fails. Only
+                    // preparation rejection can select another protocol.
+                    return blackchpok_run_line_trial(draft,receipt,trial,stop,requested,|_,budget|
+                        self.generate_tokens_mode(&ids,budget,stop,None));
+                },
+                None=>{
+                    println!("MIGRATION_REPAIR_PROTOCOL\tmode=line_capacity_rejected\tnext=exact_preparation");
+                    line_capacity_rejected=true;
+                }
+            }
         }
+        // A line that could not be admitted before inference is not an
+        // eligible corrective schema on this turn. Try the existing exact
+        // protocol with its measured partial view, without attempting the
+        // known oversized line again or validating against its schema.
+        let line=line.filter(|_|!line_capacity_rejected);
         let mut line_attempted=false;
-        let result=retry_point_edit(draft,receipt,stop,line.as_ref(),|corrective|{
+        let result=blackchpok_retry_point_edit(draft,receipt,stop,line.as_ref(),|corrective|{
             if let (Some(reason),Some(line))=(corrective,line.as_ref()){
                 line_attempted=true;
                 // Python's bounded diagnostic-line replacement protocol:
@@ -776,9 +853,20 @@ impl Client{
                 // Do not apply the incompatible exact-edit JSON grammar.
                 let user=format!("{}\nPrevious exact-edit reply rejected: {reason:?}. Use only the line replacement schema above.",line.prompt());
                 let budget=blackchpok_line_budget(requested);
-                let ids=prepare_line(&user,budget)?;
-                println!("MIGRATION_REPAIR_PROTOCOL\tattempt=2\tmode=diagnostic_line");
-                return self.generate_tokens_mode(&ids,budget,stop,None);
+                match blackchpok_line_preparation(prepare_line(line,&user,budget))?{
+                    Some(ids)=>{
+                        println!("MIGRATION_REPAIR_PROTOCOL\tattempt=2\tmode=diagnostic_line");
+                        return self.generate_tokens_mode(&ids,budget,stop,None)
+                            .map(|reply|(reply,BlackchpokRepairSchema::Line));
+                    },
+                    None=>{
+                        // No second inference has started. Keep the one
+                        // corrective attempt, but use the existing exact
+                        // schema and measured partial-view preparation.
+                        // line_attempted also prevents a later third call.
+                        println!("MIGRATION_REPAIR_PROTOCOL\tmode=corrective_line_capacity_rejected\tnext=exact_preparation");
+                    }
+                }
             }
             let correction=|base:&str|if let Some(reason)=corrective{
                 format!("{base}\nPrevious completed answer failed exact Point Edit validation ({reason:?}): {} Return only the specified JSON object, copy the exact digest and unique original substrings, do not use Markdown, overlapping edits, unchanged edits or whole-file replacement.",reason.guidance())
@@ -786,8 +874,8 @@ impl Client{
             // Corrective request targets the output protocol, not another
             // copy of the technical handbook. Exact evidence stays present.
             let base=correction(&user);
-            let rich=if corrective.is_some(){None}else{reference.as_deref()};
-            let primary=self.prepare_with_reference(&system,&base,rich.map(|s|(system.as_str(),s)),requested,stop);
+            let primary=self.blackchpok_prepare_reference_options(&system,&base,
+                references.iter().filter(|_|corrective.is_none()).map(|s|(system.as_str(),s.as_str())),requested,stop);
             // A full failed module can exceed the actual model context.
             // Choose a measured bounded diagnostic view before generation,
             // not a second inference after truncation or cancellation.
@@ -804,6 +892,7 @@ impl Client{
                 Some(POINT_EDIT_GRAMMAR)
             }else{None};
             self.generate_tokens_mode(&ids,requested,stop,grammar)
+                .map(|reply|(reply,BlackchpokRepairSchema::Exact))
         });
         match result{
             Err(Error::ContextFull|Error::Truncated) if !line_attempted&&line.is_some()=>{
@@ -811,7 +900,7 @@ impl Client{
                 let line=line.as_ref().ok_or(Error::ContextFull)?;
                 println!("MIGRATION_REPAIR_PROTOCOL\tattempt=capacity_recovery\tmode=diagnostic_line");
                 blackchpok_run_line_trial(draft,receipt,line,stop,requested,|prompt,budget|{
-                    let ids=prepare_line(prompt,budget)?;
+                    let ids=prepare_line(line,prompt,budget)?;
                     self.generate_tokens_mode(&ids,budget,stop,None)
                 })
             },
@@ -827,6 +916,24 @@ fn blackchpok_prefer_line(strategy:crate::native_migration_point::RepairStrategy
     matches!(strategy,Focused|MinimalAlternative)
 }
 fn blackchpok_line_budget(requested:u32)->u32{requested.min(1024)}
+/// This decision is confined to preparation, never generation. A measured
+/// capacity rejection may select the already existing exact-edit protocol;
+/// cancellation, wrong model and all other failures must propagate.
+fn blackchpok_line_preparation(prepared:Result<Vec<u32>,Error>)->Result<Option<Vec<u32>>,Error>{
+    match prepared{
+        Ok(ids)=>Ok(Some(ids)),
+        Err(Error::ContextFull)=>Ok(None),
+        Err(e)=>Err(e),
+    }
+}
+/// Keep the verified lesson and fixed knowledge card as separate measured
+/// alternatives. Neither changes the exact base, schema or response budget.
+fn blackchpok_line_reference_options(prompt:&str,lesson:&str,card:Option<&str>)->Vec<String>{
+    let mut references=Vec::new();
+    if !lesson.is_empty(){references.push(format!("{prompt}{lesson}"));}
+    if let Some(card)=card{references.push(format!("{prompt}\nReviewed technical reference: {card}"));}
+    references
+}
 fn blackchpok_run_line_trial(draft:&str,receipt:&crate::native_migration_compiler::Receipt,
     line:&crate::native_migration_point::LineRepair,stop:&AtomicBool,requested:u32,
     generate:impl FnOnce(&str,u32)->Result<Completion,Error>)->Result<Completion,Error>{
@@ -871,13 +978,22 @@ fn select_repair_context(window:u32,requested:u32,primary:Result<Vec<u32>,Error>
 /// One measured admission mechanism for all callers of the local client.
 fn select_optional_context(window:u32,requested:u32,base:Vec<u32>,
     enrich:Option<impl FnOnce()->Result<Vec<u32>,Error>>)->Result<Vec<u32>,Error>{
-    let Some(enrich)=enrich else{return Ok(base);};
+    blackchpok_select_reference_options(window,requested,base,enrich,|candidate|candidate())
+}
+/// One measured policy for both single-reference and ordered alternatives.
+/// Capacity rejection alone allows another tokenization; all adapter errors
+/// propagate. The exact original base remains the final fallback.
+fn blackchpok_select_reference_options<T>(window:u32,requested:u32,base:Vec<u32>,
+    options:impl IntoIterator<Item=T>,mut prepare:impl FnMut(T)->Result<Vec<u32>,Error>)->Result<Vec<u32>,Error>{
     if response_room(window,base.len(),requested)!=requested||requested==0{return Ok(base);}
-    match enrich(){
-        Ok(rich) if reference_fits(window,base.len(),rich.len(),requested)=>Ok(rich),
-        Ok(_)|Err(Error::ContextFull)=>Ok(base),
-        Err(e)=>Err(e),
+    for candidate in options.into_iter().take(3){
+        match prepare(candidate){
+            Ok(rich) if reference_fits(window,base.len(),rich.len(),requested)=>return Ok(rich),
+            Ok(_)|Err(Error::ContextFull)=>(),
+            Err(e)=>return Err(e),
+        }
     }
+    Ok(base)
 }
 fn reference_fits(window:u32,base:usize,rich:usize,requested:u32)->bool{
     u32::try_from(base).ok().zip(u32::try_from(rich).ok()).is_some_and(|(b,r)|
@@ -889,23 +1005,27 @@ fn response_room(window:u32,used:usize,requested:u32)->u32{
 /// A completed, protocol-valid but unusable patch gets one distinct corrective
 /// request. Transport, identity, cancellation and truncated replies are never
 /// replayed here. Invalid text is not copied into the next prompt or saved.
-fn retry_point_edit(draft:&str,receipt:&crate::native_migration_compiler::Receipt,stop:&AtomicBool,
-    line:Option<&crate::native_migration_point::LineRepair>,mut generate:impl FnMut(Option<crate::native_migration_point::Rejection>)->Result<Completion,Error>)->Result<Completion,Error>{
+/// Host-selected protocol, never inferred from the model's reply.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum BlackchpokRepairSchema{Exact,Line}
+fn blackchpok_retry_point_edit(draft:&str,receipt:&crate::native_migration_compiler::Receipt,stop:&AtomicBool,
+    line:Option<&crate::native_migration_point::LineRepair>,mut generate:impl FnMut(Option<crate::native_migration_point::Rejection>)->Result<(Completion,BlackchpokRepairSchema),Error>)->Result<Completion,Error>{
     use crate::native_migration_point::{apply_checked,Rejection};
     blackchpok_checked(stop)?;
-    let mut first=generate(None).map_err(|e|{println!("MIGRATION_REPAIR_REQUEST\tattempt=1\terror={e:?}");e})?;
+    let (mut first,schema)=generate(None).map_err(|e|{println!("MIGRATION_REPAIR_REQUEST\tattempt=1\terror={e:?}");e})?;
     blackchpok_checked(stop)?;
+    if schema!=BlackchpokRepairSchema::Exact{return Err(Error::InvalidConfig);}
     let reason=match apply_checked(draft,receipt,&first.text){
         Ok(text)=>{first.text=text;return Ok(first);},
         Err(reason)=>reason,
     };
     println!("MIGRATION_REPAIR_VALIDATION\tattempt=1\treason={reason:?}");
     if reason==Rejection::Evidence{return Err(Error::InvalidConfig);}
-    let mut second=generate(Some(reason)).map_err(|e|{println!("MIGRATION_REPAIR_REQUEST\tattempt=2\terror={e:?}");e})?;
+    let (mut second,schema)=generate(Some(reason)).map_err(|e|{println!("MIGRATION_REPAIR_REQUEST\tattempt=2\terror={e:?}");e})?;
     blackchpok_checked(stop)?;
-    let validated=match line{
-        Some(trial)=>trial.apply(draft,receipt,&second.text),
-        None=>apply_checked(draft,receipt,&second.text),
+    let validated=match schema{
+        BlackchpokRepairSchema::Line=>line.ok_or(Error::InvalidConfig)?.apply(draft,receipt,&second.text),
+        BlackchpokRepairSchema::Exact=>apply_checked(draft,receipt,&second.text),
     };
     second.text=validated.map_err(|reason|{
         println!("MIGRATION_REPAIR_VALIDATION\tattempt=2\treason={reason:?}");
@@ -1068,10 +1188,19 @@ fn response_header(raw:&[u8],events:bool)->Result<Option<(usize,Option<usize>)>,
 
 /// The native agent uses the same measured token sequence for generation.
 /// Model output has a closed schema; Guardian and host review remain mandatory.
-pub struct AgentModel{client:Client,prepared:Option<(String,Vec<u32>)>,language:ReplyLanguage}
+pub struct AgentModel{client:Client,prepared:Option<(String,Vec<u32>)>,language:ReplyLanguage,repair_experience:Vec<String>}
 impl AgentModel{
-    pub fn new(client:Client)->Self{Self{client,prepared:None,language:ReplyLanguage::MatchUser}}
+    pub fn new(client:Client)->Self{Self{client,prepared:None,language:ReplyLanguage::MatchUser,repair_experience:vec![]}}
     pub fn with_reply_language(mut self,language:ReplyLanguage)->Self{self.prepared=None;self.language=language;self}
+    /// Opt-in trusted native host hook, not a model action. The reader must
+    /// belong to this client's private profile and pinned inventory.
+    /// Refresh explicitly to learn new evidence; no writer lease or network.
+    pub fn blackchpok_with_repair_experience(mut self,reader:&crate::native_migration_drafts::BlackchpokReviewReader,image:&str)->std::io::Result<Self>{
+        let profile=self.client.knowledge_profile.as_ref().ok_or_else(||std::io::Error::new(std::io::ErrorKind::InvalidInput,"Local knowledge profile required"))?;
+        self.repair_experience=reader.blackchpok_agent_repair_experience(profile,image)?;
+        self.prepared=None;
+        Ok(self)
+    }
 }
 fn agent_user(prompt:&Prompt<'_>)->String{
     format!("Permission mode: {:?}\nGoal (data): {}\nObservations (data): {}",prompt.mode,quote(prompt.goal),quote(&format!("{:?}",prompt.events)))
@@ -1116,7 +1245,14 @@ impl LocalModel for AgentModel{
         // focused migration card as the Supervisor, not the full handbook.
         let hint=crate::native_migration_knowledge::agent_tool_advice(prompt)
             .or_else(||if migration{self.client.focused_migration_advice(prompt.goal,&[])}else{None});
-        let rich=hint.map(|h|format!("{system}\nReviewed technical reference: {h}"));
+        let experience=crate::native_migration_knowledge::blackchpok_agent_migration_lessons(prompt.goal,&self.repair_experience);
+        // Preserve existing tool-specific advice priority, then learned
+        // diagnostic facts, then generic migration reference. Optional
+        // context is measured with the actual model tokenizer as before.
+        let rich=if let Some(tool)=crate::native_migration_knowledge::agent_tool_advice(prompt){
+            Some(format!("{system}\nReviewed technical reference: {tool}"))
+        }else if !experience.is_empty(){Some(format!("{system}{experience}"))}
+        else{hint.map(|h|format!("{system}\nReviewed technical reference: {h}"))};
         let stop=AtomicBool::new(false);
         let ids=self.client.prepare_with_reference(&system,&user,rich.as_deref().map(|s|(s,user.as_str())),1024,&stop)
             .map_err(agent_error)?;
@@ -1219,6 +1355,48 @@ mod tests{
         assert_eq!(calls.get(),2);
     }
     #[test]
+    fn blackchpok_line_reference_uses_smaller_card_when_lesson_cannot_fit(){
+        let prompt="mandatory exact span";
+        let references=blackchpok_line_reference_options(prompt,"\nverified lesson",Some("fixed card"));
+        assert_eq!(references,vec!["mandatory exact span\nverified lesson",
+            "mandatory exact span\nReviewed technical reference: fixed card"]);
+        assert!(blackchpok_line_reference_options(prompt,"",None).is_empty());
+        let base=vec![7;1000];
+        let mut calls=0;
+        let selected=blackchpok_select_reference_options(4096,1024,base,
+            references.iter(),|candidate|{
+                calls+=1;
+                assert!(candidate.starts_with(prompt));
+                if candidate.ends_with("verified lesson"){Ok(vec![8;1129])}
+                else{Ok(vec![9;1128])}
+            }).unwrap();
+        assert_eq!(calls,2);assert_eq!(selected,vec![9;1128]);
+    }
+    #[test]
+    fn blackchpok_reference_options_preserve_budget_and_fallback_priority(){
+        let base=vec![7;1000];
+        let mut seen=Vec::new();
+        let result=blackchpok_select_reference_options(4096,1024,base.clone(),[1129,1128,1100],|n|{
+            seen.push(n);Ok(vec![8;n])
+        }).unwrap();
+        assert_eq!(seen,vec![1129,1128]);assert_eq!(result,vec![8;1128]);
+        seen.clear();
+        let result=blackchpok_select_reference_options(4096,1024,base.clone(),[1,2,3,4],|n|{
+            seen.push(n);Err(Error::ContextFull)
+        }).unwrap();
+        assert_eq!(seen,vec![1,2,3]);assert_eq!(result,base);
+        seen.clear();
+        let result=blackchpok_select_reference_options(4096,1024,base.clone(),[1,2],|n|{
+            seen.push(n);Err(Error::Cancelled)
+        });
+        assert!(matches!(result,Err(Error::Cancelled)));assert_eq!(seen,vec![1]);
+        let tight=vec![3;3800];seen.clear();
+        assert_eq!(blackchpok_select_reference_options(4096,1024,tight.clone(),[1],|n|{
+            seen.push(n);Ok(vec![8;1])
+        }).unwrap(),tight);
+        assert!(seen.is_empty());
+    }
+    #[test]
     fn shared_context_only_falls_back_on_optional_capacity_not_adapter_errors(){
         let base=vec![7;1000];
         assert_eq!(select_optional_context(4096,1024,base.clone(),Some(||Err(Error::ContextFull))).unwrap(),base);
@@ -1236,35 +1414,52 @@ mod tests{
         let completion=|text:&str|Completion{text:text.into(),prompt_tokens:30,generated_tokens:10,output_budget:100};
         let stop=AtomicBool::new(false);
         let mut calls=vec![];
-        let result=retry_point_edit(draft,&receipt,&stop,None,|corrective|{
+        let result=blackchpok_retry_point_edit(draft,&receipt,&stop,None,|corrective|{
             calls.push(corrective);
-            Ok(completion(if corrective.is_some(){&valid}else{"not JSON"}))
+            Ok((completion(if corrective.is_some(){&valid}else{"not JSON"}),BlackchpokRepairSchema::Exact))
         }).unwrap();
         assert_eq!(calls,vec![None,Some(crate::native_migration_point::Rejection::Json)]);
         assert_eq!(result.text,"fn f()->i32 { 1 }");
         assert_eq!((result.prompt_tokens,result.generated_tokens,result.output_budget),(60,20,200));
         calls.clear();
-        assert!(retry_point_edit(draft,&receipt,&stop,None,|corrective|{
-            calls.push(corrective);Ok(completion(&valid))
+        assert!(blackchpok_retry_point_edit(draft,&receipt,&stop,None,|corrective|{
+            calls.push(corrective);Ok((completion(&valid),BlackchpokRepairSchema::Exact))
         }).is_ok());
         assert_eq!(calls,vec![None]);
         calls.clear();
-        assert!(matches!(retry_point_edit(draft,&receipt,&stop,None,|corrective|{
-            calls.push(corrective);Ok(completion("bad"))
+        assert!(matches!(blackchpok_retry_point_edit(draft,&receipt,&stop,None,|corrective|{
+            calls.push(corrective);Ok((completion("bad"),BlackchpokRepairSchema::Exact))
         }),Err(Error::InvalidResponse)));
         assert_eq!(calls,vec![None,Some(crate::native_migration_point::Rejection::Json)]);
         for error in [Error::Unavailable,Error::WrongModel,Error::ContextFull,Error::Truncated,Error::InvalidResponse]{
             calls.clear();
-            assert!(matches!(retry_point_edit(draft,&receipt,&stop,None,|corrective|{
+            assert!(matches!(blackchpok_retry_point_edit(draft,&receipt,&stop,None,|corrective|{
                 calls.push(corrective);Err(error)
             }),Err(e) if e==error));
             assert_eq!(calls,vec![None]);
         }
         calls.clear();
-        assert!(matches!(retry_point_edit(draft,&receipt,&stop,None,|corrective|{
-            calls.push(corrective);stop.store(true,Ordering::Release);Ok(completion("bad"))
+        assert!(matches!(blackchpok_retry_point_edit(draft,&receipt,&stop,None,|corrective|{
+            calls.push(corrective);stop.store(true,Ordering::Release);Ok((completion("bad"),BlackchpokRepairSchema::Exact))
         }),Err(Error::Cancelled)));
         assert_eq!(calls,vec![None]);
+    }
+    #[test]
+    fn blackchpok_preparation_capacity_can_switch_protocol_but_inference_failure_cannot(){
+        let ids=vec![7;100];
+        assert_eq!(blackchpok_line_preparation(Ok(ids.clone())).unwrap(),Some(ids));
+        assert_eq!(blackchpok_line_preparation(Err(Error::ContextFull)).unwrap(),None);
+        for e in [Error::Cancelled,Error::WrongModel,Error::Truncated,Error::Unavailable]{
+            assert_eq!(blackchpok_line_preparation(Err(e)),Err(e));
+        }
+        // A smaller exact diagnostic view can be admitted while the
+        // line view cannot leave the full response reserve. No generation
+        // is invoked by either preparation decision.
+        let window=12288;
+        let line=select_repair_context(window,1024,Ok(vec![1;10593]),||Err(Error::ContextFull));
+        assert!(blackchpok_line_preparation(line).unwrap().is_none());
+        let exact=select_repair_context(window,4096,Err(Error::ContextFull),||Ok(vec![2;9500])).unwrap();
+        assert!(response_room(window,exact.len(),4096)>=crate::context_policy::MIN_ROOM);
     }
     #[test]
     fn blackchpok_primary_line_trial_bounds_inference_and_preserves_full_preimage(){
@@ -1311,21 +1506,64 @@ mod tests{
         let corrected=format!(r#"{{"sha256":"{}","replacement":"fn second()->i32 {{ 1 }}"}}"#,r.sha256);
         let stop=AtomicBool::new(false);
         let mut calls=vec![];
-        let result=retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
+        let result=blackchpok_retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
             calls.push(reason);
-            Ok(Completion{text:if reason.is_some(){corrected.clone()}else{ambiguous.clone()},
-                prompt_tokens:30,generated_tokens:10,output_budget:100})
+            Ok((Completion{text:if reason.is_some(){corrected.clone()}else{ambiguous.clone()},
+                prompt_tokens:30,generated_tokens:10,output_budget:100},
+                if reason.is_some(){BlackchpokRepairSchema::Line}else{BlackchpokRepairSchema::Exact}))
         }).unwrap();
         assert_eq!(calls,vec![None,Some(crate::native_migration_point::Rejection::Preimage)]);
         assert_eq!(result.text,"fn first()->bool { false }\nfn second()->i32 { 1 }\n");
         assert_eq!((result.prompt_tokens,result.generated_tokens,result.output_budget),(60,20,200));
         calls.clear();
-        let failed=retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
+        let failed=blackchpok_retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
             calls.push(reason);
-            Ok(Completion{text:ambiguous.clone(),prompt_tokens:30,generated_tokens:10,output_budget:100})
+            Ok((Completion{text:ambiguous.clone(),prompt_tokens:30,generated_tokens:10,output_budget:100},
+                if reason.is_some(){BlackchpokRepairSchema::Line}else{BlackchpokRepairSchema::Exact}))
         });
         assert!(matches!(failed,Err(Error::InvalidResponse)));
         assert_eq!(calls.len(),2);
+    }
+    #[test]
+    fn blackchpok_corrective_capacity_switch_keeps_exact_schema_and_two_calls(){
+        use crate::native_migration_compiler::{Receipt,State,Location,sha256};
+        let draft="fn first()->bool { false }\nfn second()->i32 { false }\n";
+        let r=Receipt{sha256:sha256(draft.as_bytes()),image:format!("sha256:{}","a".repeat(64)),
+            state:State::Failed,codes:vec!["E0308".into()],
+            locations:vec![Location{code:"E0308".into(),line:2,column:20}],suggestions:vec![]};
+        let line=crate::native_migration_point::line_repair("def second(): return 1",draft,&r).unwrap();
+        let exact=format!(r#"{{"base_sha256":"{}","edits":[{{"old":{},"new":{}}}]}}"#,
+            r.sha256,quote("fn second()->i32 { false }"),quote("fn second()->i32 { 1 }"));
+        let line_reply=format!(r#"{{"sha256":"{}","replacement":"fn second()->i32 {{ 1 }}"}}"#,r.sha256);
+        let stop=AtomicBool::new(false);
+        let completion=|text:&str|Completion{text:text.into(),prompt_tokens:30,generated_tokens:10,output_budget:100};
+        let mut calls=0;
+        let result=blackchpok_retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
+            calls+=1;
+            if reason.is_none(){return Ok((completion("not JSON"),BlackchpokRepairSchema::Exact));}
+            assert!(blackchpok_line_preparation(Err(Error::ContextFull))?.is_none());
+            Ok((completion(&exact),BlackchpokRepairSchema::Exact))
+        }).unwrap();
+        assert_eq!(calls,2);
+        assert_eq!(result.text,"fn first()->bool { false }\nfn second()->i32 { 1 }\n");
+        assert_eq!((result.prompt_tokens,result.generated_tokens,result.output_budget),(60,20,200));
+        // A reply cannot select a more permissive validator itself.
+        for (reply,schema) in [(&line_reply,BlackchpokRepairSchema::Exact),(&exact,BlackchpokRepairSchema::Line)]{
+            calls=0;
+            assert!(matches!(blackchpok_retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
+                calls+=1;Ok(if reason.is_none(){(completion("bad"),BlackchpokRepairSchema::Exact)}
+                    else{(completion(reply),schema)})
+            }),Err(Error::InvalidResponse)));
+            assert_eq!(calls,2);
+        }
+        // Other preparation/transport errors must propagate; no replay.
+        calls=0;
+        assert!(matches!(blackchpok_retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
+            calls+=1;
+            if reason.is_none(){Ok((completion("bad"),BlackchpokRepairSchema::Exact))}
+            else{blackchpok_line_preparation(Err(Error::Cancelled))?;unreachable!()}
+        }),Err(Error::Cancelled)));
+        assert_eq!(calls,2);
     }
     #[test]
     fn optional_backend_metrics_fail_closed_without_breaking_completion() {
@@ -1568,6 +1806,7 @@ mod tests{
                     assert!(body.contains("Python"));assert!(body.contains("def retention"));assert!(body.contains("migration_retention"));
                     assert_eq!(body.contains("Module part 2/3"),fragment);
                     assert_eq!(body.contains("Avoid duplicate definitions"),fragment);
+                    assert!(body.contains("links only std"));
                     r#"{"prompt":"template"}"#
                 }
                 else if h.starts_with("POST /tokenize "){assert!(body.contains("template"));r#"{"tokens":[1,2,3]}"#}

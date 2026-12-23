@@ -8,6 +8,9 @@ use std::{collections::BTreeMap,fs::{self,File,OpenOptions},io::{self,Read,Write
     path::{Path,PathBuf},sync::{Mutex,atomic::{AtomicUsize,Ordering}},time::{Instant,Duration}};
 const MANIFEST:&str=include_str!("../docs/rust_public_sources.json");
 const MAX_SOURCE:usize=3600;
+// Full published blob admission is separate from the outgoing slice cap.
+// Match the existing native source partitioner's maximum parent size.
+pub const BLACKCHPOK_PUBLIC_PARENT_LIMIT:usize=1024*1024;
 const MAX_DRAFT:usize=12000;
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"Public migration evidence refused")}
 fn model_ok(s:&str)->bool{!s.is_empty()&&s.len()<=160&&s.as_bytes()[0].is_ascii_alphanumeric()
@@ -59,7 +62,13 @@ impl Manifest{
     }
     pub fn eligible(&self,s:&Source)->bool{path_ok(&s.path)&&self.blobs.get(&s.path)==Some(&s.blob)}
     pub fn admit(&self,s:&Source,raw:&[u8])->Option<Fragment>{
-        if !self.eligible(s)||raw.is_empty()||raw.len()>MAX_SOURCE||git_blob(raw)!=s.blob{return None;}
+        if raw.len()>MAX_SOURCE{return None;}
+        self.blackchpok_admit_parent(s,raw)
+    }
+    /// Python public_part checks the full Git object before allowing an
+    /// exact bounded slice. Keep the stricter existing native deny filter.
+    pub fn blackchpok_admit_parent(&self,s:&Source,raw:&[u8])->Option<Fragment>{
+        if !self.eligible(s)||raw.is_empty()||raw.len()>BLACKCHPOK_PUBLIC_PARENT_LIMIT||git_blob(raw)!=s.blob{return None;}
         let text=std::str::from_utf8(raw).ok()?;
         if text.trim().is_empty()||text.contains('\0')||deny(text){return None;}
         Some(Fragment{path:s.path.clone(),blob:s.blob.clone(),digest:sha256(raw),text:text.into()})
@@ -71,9 +80,12 @@ impl Fragment{
     #[cfg(test)]
     fn payload(&self,model:&str)->Result<String,Failure>{self.payload_with_score(model,None)}
     fn payload_with_score(&self,model:&str,score:Option<KnowledgeScore>)->Result<String,Failure>{
-        if !model_ok(model){return Err(Failure::Rejected);}
+        if !model_ok(model)||self.text.len()>MAX_SOURCE{return Err(Failure::Rejected);}
         let mut system=format!("Migration knowledge {VERSION}\n{MIGRATION_RULES}\n{}",crate::native_migration_contract::hint(&self.text));
-        if let Some(card)=focused_advice(&self.text,&[],score){system.push('\n');system.push_str(card);}
+        let dependency=crate::native_migration_knowledge::blackchpok_dependency_hints(&self.text);
+        if !dependency.is_empty()&&crate::native_migration_contract::hint(&self.text).is_empty(){
+            system.push('\n');system.push_str(&dependency);
+        }else if let Some(card)=focused_advice(&self.text,&[],score){system.push('\n');system.push_str(card);}
         let visual=crate::native_migration_knowledge::visual_parity_advice(&self.text);
         if !visual.is_empty(){system.push('\n');system.push_str(visual);}
         // Existing exact public admission is unchanged; only public IDs.
@@ -179,7 +191,19 @@ pub fn blackchpok_set_api_enabled(profile:&Path,routes:&[crate::native_discovery
 struct PointJob{fragment:usize,start:usize,end:usize}
 pub struct Work{profile:PathBuf,root:PathBuf,fragments:Vec<Fragment>,cursor:AtomicUsize,
     specialized:bool,points:Vec<PointJob>,point_cursor:AtomicUsize,
-    calibration:Mutex<BTreeMap<(String,String),Instant>>}
+    calibration:Mutex<BTreeMap<(String,String),Instant>>,lookahead:Option<BlackchpokLookahead>}
+struct BlackchpokLookahead{revision:String,sources:Vec<Source>,order:Vec<usize>,image:String}
+/// Current foreground plus at most four distinct upcoming inventory slots.
+/// Wrap at the end of the same durable schedule, never invent an item.
+fn blackchpok_lookahead_slots(order:&[usize],slot:usize)->Vec<usize>{
+    let Some(rank)=order.iter().position(|&i|i==slot)else{return vec![];};
+    (0..order.len().min(5)).map(|n|order[(rank+n)%order.len()]).collect()
+}
+fn blackchpok_priority_indices(count:usize,start:usize,mut priority:impl FnMut(usize)->usize)->Vec<usize>{
+    let mut indices=(0..count).map(|n|(start+n)%count).collect::<Vec<_>>();
+    indices.sort_by_key(|&i|priority(i)); // stable, retains round-robin within a class
+    indices
+}
 /// Score is only a routing hint, never authorization or code acceptance.
 fn whole_preferred(model:&str,score:Option<KnowledgeScore>)->bool{
     // Observed answers override name hints. A larger unscored model may
@@ -193,7 +217,18 @@ fn point_jobs(fragments:&[Fragment])->Vec<PointJob>{
     let mut jobs=Vec::new();
     for (fragment,f) in fragments.iter().enumerate(){
         let mut ranges=std::collections::BTreeSet::new();
-        if let Some(parts)=crate::native_migration_parts::function_parts(&f.text){
+        if f.text.len()>MAX_SOURCE{
+            // Prefer complete functions when every part fits. Otherwise
+            // reuse the exact bounded nightly partition, as Python does.
+            // Arbitrary slices remain proposals; the stricter assembly
+            // verifier below still requires a complete function partition.
+            let parts=crate::native_migration_parts::function_parts(&f.text)
+                .filter(|parts|parts.iter().all(|p|p.len()<=MAX_SOURCE))
+                .or_else(||crate::native_migration_parts::bounded_parts(&f.text,MAX_SOURCE));
+            if let Some(parts)=parts{
+                ranges.extend(parts.into_iter().map(|r|(r.start,r.end)));
+            }
+        }else if let Some(parts)=crate::native_migration_parts::function_parts(&f.text){
             ranges.extend(parts.into_iter().map(|r|(r.start,r.end)));
         }else if let Ok(plan)=crate::native_module_migration::Plan::shared(){
             let source=Source{path:f.path.clone(),blob:f.blob.clone()};
@@ -210,7 +245,7 @@ fn point_jobs(fragments:&[Fragment])->Vec<PointJob>{
                 }
             }
         }
-        jobs.extend(ranges.into_iter().filter(|&(a,b)|a<b&&f.text.get(a..b).is_some_and(|s|!s.trim().is_empty()))
+        jobs.extend(ranges.into_iter().filter(|&(a,b)|a<b&&b-a<=MAX_SOURCE&&f.text.get(a..b).is_some_and(|s|!s.trim().is_empty()&&!deny(s)))
             .map(|(start,end)|PointJob{fragment,start,end}));
     }
     jobs
@@ -242,7 +277,7 @@ impl Work{
         if !meta.is_dir()||meta.file_type().is_symlink(){return Err(invalid());}
         #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err(invalid());}}
         Ok(Self{profile,root,fragments,cursor:AtomicUsize::new(0),specialized:false,points:vec![],
-            point_cursor:AtomicUsize::new(0),calibration:Mutex::new(BTreeMap::new())})
+            point_cursor:AtomicUsize::new(0),calibration:Mutex::new(BTreeMap::new()),lookahead:None})
     }
     fn identity(f:&Fragment,e:&Endpoint,model:&str)->String{
         format!("BC-PUBLIC-DRAFT-1\n{}\n{}\n{}\n{}\n{}\n",e.url(),model,f.path,f.blob,f.digest)
@@ -255,7 +290,24 @@ impl Work{
     pub fn with_specialization(mut self)->Self{
         self.points=point_jobs(&self.fragments);self.specialized=true;self
     }
+    pub fn blackchpok_with_lookahead(mut self,revision:&str,sources:&[Source],schedule:&crate::blackchpok_rust_migration_plan::SourceSchedule,image:String)->Self{
+        if let Some(order)=schedule.indices_for(sources){
+            self.lookahead=Some(BlackchpokLookahead{revision:revision.to_owned(),sources:sources.to_vec(),order:order.to_vec(),image});
+        }
+        self
+    }
+    /// Scheduling hint only. Missing or corrupt local checkpoint does
+    /// not stop independent approved cloud work or broaden admission.
+    fn blackchpok_lookahead_priorities(&self)->Vec<usize>{
+        let Some(ctx)=&self.lookahead else{return vec![];};
+        let Ok(reader)=crate::native_migration_drafts::BlackchpokReviewReader::blackchpok_open(&self.profile,&ctx.revision,&ctx.sources)else{return vec![];};
+        let Ok(Some(slot))=reader.blackchpok_current_focus(&ctx.image)else{return vec![];};
+        blackchpok_lookahead_slots(&ctx.order,slot).into_iter().map(|i|{
+            ctx.sources.get(i).and_then(|s|self.fragments.iter().position(|f|f.path==s.path&&f.blob==s.blob)).unwrap_or(usize::MAX)
+        }).collect()
+    }
     pub fn count(&self)->usize{self.fragments.len()}
+    pub fn blackchpok_whole_count(&self)->usize{self.fragments.iter().filter(|f|f.text.len()<=MAX_SOURCE).count()}
     pub fn point_count(&self)->usize{self.points.len()}
     fn calibration_due(&self,e:&Endpoint,model:&str)->Result<bool,Failure>{
         let mut history=self.calibration.lock().map_err(|_|Failure::Worker)?;
@@ -264,15 +316,25 @@ impl Work{
         history.insert(key,Instant::now());Ok(true)
     }
     fn run_point(&self,e:&Endpoint,model:&str,score:Option<KnowledgeScore>,transport:&impl Transport,
-        stop:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
+        stop:&(impl Fn()->bool+Sync),large_only:bool)->Result<PublicStep,Failure>{
         if self.points.is_empty(){return Ok(PublicStep::Exhausted);}
         // Shared rotation spreads independent point tasks across workers.
         // Identity also includes model, allowing independent alternatives.
         let start=self.point_cursor.fetch_add(1,Ordering::Relaxed)%self.points.len();
-        for offset in 0..self.points.len(){
-            let job=&self.points[(start+offset)%self.points.len()];
+        let priorities=self.blackchpok_lookahead_priorities();
+        for i in blackchpok_priority_indices(self.points.len(),start,|i|{
+            let job=&self.points[i];
+            match priorities.iter().position(|&f|f==job.fragment){
+                Some(0)=>0, // foreground slices
+                Some(rank) if i==0||self.points[i-1].fragment!=job.fragment=>rank, // first upcoming slice
+                _=>usize::MAX,
+            }
+        }){
+            let job=&self.points[i];
             let parent=&self.fragments[job.fragment];
+            if large_only&&parent.text.len()<=MAX_SOURCE{continue;}
             let text=parent.text.get(job.start..job.end).ok_or(Failure::Worker)?;
+            if text.len()>MAX_SOURCE||text.trim().is_empty()||deny(text){return Err(Failure::Worker);}
             let part=Fragment{path:parent.path.clone(),blob:parent.blob.clone(),digest:sha256(text.as_bytes()),text:text.to_owned()};
             let identity=format!("BC-PUBLIC-POINT-1\n{}\n{model}\n{}\n{}\n{}\n{}\t{}\n{}\n",
                 e.url(),parent.path,parent.blob,parent.digest,job.start,job.end,part.digest);
@@ -294,8 +356,10 @@ impl Work{
             let mut system=format!("Migration knowledge {VERSION}\n{MIGRATION_RULES}");
             let visual=crate::native_migration_knowledge::visual_parity_advice(&parent.text);
             if !visual.is_empty(){system.push('\n');system.push_str(visual);}
-            if let Some(card)=focused_advice(text,&[],score){system.push('\n');system.push_str(card);}
-            let user=format!("Translate only this exact public Python function slice into Rust. Other functions are assigned separately. Preserve its contract and dependencies; do not invent missing definitions. Return only JSON {{\"base_sha256\":\"{}\",\"edits\":[{{\"old\":\"unique exact Python text\",\"new\":\"Rust source\"}}]}}. No tool calls, external actions or unrelated edits. This is a partial proposal, not a whole module. Source data: {}",
+            let dependency=crate::native_migration_knowledge::blackchpok_dependency_hints(&parent.text);
+            if !dependency.is_empty(){system.push('\n');system.push_str(&dependency);}
+            else if let Some(card)=focused_advice(text,&[],score){system.push('\n');system.push_str(card);}
+            let user=format!("Translate only this exact public Python function slice into Rust. Other functions are assigned separately. A bounded slice may be part of a function or module; do not invent surrounding code. Preserve its contract and dependencies; do not invent missing definitions. Return only JSON {{\"base_sha256\":\"{}\",\"edits\":[{{\"old\":\"unique exact Python text\",\"new\":\"Rust source\"}}]}}. No tool calls, external actions or unrelated edits. This is a partial proposal, not a whole module. Source data: {}",
                 part.digest,quote(text));
             let payload=format!(r#"{{"model":"{model}","messages":[{{"role":"system","content":{}}},{{"role":"user","content":{}}}],"max_tokens":4096,"stream":false}}"#,quote(&system),quote(&user));
             if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
@@ -380,6 +444,7 @@ impl Work{
                 // Another pinned revision may own this receipt.
                 return Ok(None);
             };
+            if f.text.len()>MAX_SOURCE{return Err(invalid());}
             let identity=Self::identity(f,&endpoint,rows[2]);
             if sha256(identity.as_bytes())!=base{return Err(invalid());}
             let (intent,draft,_)=self.paths(&identity);
@@ -831,16 +896,18 @@ impl Work{
         }
         let point_first=self.specialized&&!whole_preferred(model,score);
         if point_first{
-            let step=self.run_point(e,model,score,transport,stop)?;
+            let step=self.run_point(e,model,score,transport,stop,false)?;
             if step!=PublicStep::Exhausted{return Ok(step);}
         }
         let start=self.cursor.fetch_add(1,Ordering::Relaxed)%self.fragments.len();
-        for offset in 0..self.fragments.len(){
-            let index=(start+offset)%self.fragments.len();
+        let priorities=self.blackchpok_lookahead_priorities();
+        for index in blackchpok_priority_indices(self.fragments.len(),start,|i|
+            priorities.iter().position(|&f|f==i).unwrap_or(usize::MAX)){
             // Small indivisible approved modules remain useful fallback
             // work; do not guess function boundaries or drop a model.
             if point_first&&self.points.iter().any(|p|p.fragment==index){continue;}
             let f=&self.fragments[index];
+            if f.text.len()>MAX_SOURCE{continue;}
             let identity=Self::identity(f,e,model);
             let (intent,draft,receipt)=self.paths(&identity);
             let present=(exists(&intent)?,exists(&draft)?,exists(&receipt)?);
@@ -881,6 +948,11 @@ impl Work{
             pulse("saved");
             return Ok(PublicStep::Saved);
         }
+        // Strong models retain whole-module priority, then use bounded
+        // parts of larger modules instead of remaining idle.
+        if self.specialized&&!point_first{
+            return self.run_point(e,model,score,transport,stop,true);
+        }
         Ok(PublicStep::Exhausted)
     }
 }
@@ -906,6 +978,93 @@ mod tests{
         assert!(Manifest::embedded().is_ok());
         assert!(answer(br#"{"model":"other","choices":[{"finish_reason":"stop","message":{"content":"fn f() {}"}}]}"#,"m").is_err());
         assert!(answer(br#"{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"fn f() {}","tool_calls":[{}]}}]}"#,"m").is_err());
+    }
+    #[test]
+    fn blackchpok_lookahead_follows_committed_focus_and_preserves_fallback_rotation(){
+        use crate::native_migration_drafts::Store;
+        use crate::blackchpok_rust_migration_plan::SourceSchedule;
+        assert_eq!(blackchpok_lookahead_slots(&[3,1,5,0,2,4],2),vec![2,4,3,1,5]);
+        assert_eq!(blackchpok_lookahead_slots(&[1,0],0),vec![0,1]);
+        assert!(blackchpok_lookahead_slots(&[1,0],9).is_empty());
+        assert_eq!(blackchpok_priority_indices(6,4,|i|if i==2{0}else{usize::MAX}),vec![2,4,5,0,1,3]);
+        let root=std::env::temp_dir().join(format!("bc-lookahead-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let raw=b"def f(): return 1\n";
+        let blob=git_blob(raw);
+        let sources=(0..7).map(|i|Source{path:format!("blackchpok_ide/f{i}.py"),blob:blob.clone()}).collect::<Vec<_>>();
+        let manifest=Manifest{blobs:sources.iter().filter(|s|!s.path.ends_with("f3.py")).map(|s|(s.path.clone(),s.blob.clone())).collect()};
+        let fragments=sources.iter().filter_map(|s|manifest.admit(s,raw)).collect();
+        let rev="c".repeat(40);let image=format!("sha256:{}","a".repeat(64));
+        let w=Work::open(&root,fragments).unwrap().with_specialization()
+            .blackchpok_with_lookahead(&rev,&sources,&SourceSchedule::inventory(&sources),image.clone());
+        assert!(w.blackchpok_lookahead_priorities().is_empty());
+        let store=Store::open(&root,&rev,&sources).unwrap();
+        store.resume_round(&image,1).unwrap();
+        store.blackchpok_focus_for_attempt(&image,1,(2,1)).unwrap();
+        assert_eq!(w.blackchpok_lookahead_priorities(),vec![2,usize::MAX,3,4,5]);
+        store.blackchpok_focus_for_attempt(&image,2,(4,1)).unwrap();
+        assert_eq!(w.blackchpok_lookahead_priorities()[0],2);
+        store.advance_round(&image,1).unwrap();
+        assert_eq!(w.blackchpok_lookahead_priorities(),vec![3,4,5,0,1]);
+        assert_eq!(w.count(),6); // private/non-manifest slot never added
+    }
+    #[test]
+    fn blackchpok_large_public_parent_uses_bounded_exact_parts_without_weakening_admission(){
+        // Python public_part provenance fixture, extended to a large
+        // mixed module. No live provider or private data.
+        let mut text=String::from("import math\n");
+        for i in 0..100{
+            text.push_str(&format!("def part_{i}():\n    return {i} # {}\n","x".repeat(70)));
+        }
+        let raw=text.as_bytes();
+        assert!(raw.len()>MAX_SOURCE);
+        let s=Source{path:"blackchpok_ide/example.py".into(),blob:git_blob(raw)};
+        let m=Manifest{blobs:BTreeMap::from([(s.path.clone(),s.blob.clone())])};
+        assert!(m.admit(&s,raw).is_none()); // finite legacy whole route
+        let f=m.blackchpok_admit_parent(&s,raw).unwrap();
+        assert!(f.payload("m").is_err());
+        assert!(m.blackchpok_admit_parent(&s,format!("{text}# changed").as_bytes()).is_none());
+        let forbidden=format!("{text}\n# credential");
+        let bad=Source{path:s.path.clone(),blob:git_blob(forbidden.as_bytes())};
+        let denied=Manifest{blobs:BTreeMap::from([(bad.path.clone(),bad.blob.clone())])};
+        assert!(denied.blackchpok_admit_parent(&bad,forbidden.as_bytes()).is_none());
+        let jobs=point_jobs(std::slice::from_ref(&f));
+        assert!(jobs.len()>1);
+        assert!(jobs.iter().all(|j|j.end-j.start<=MAX_SOURCE&&!f.text[j.start..j.end].trim().is_empty()));
+        assert_eq!(jobs.iter().map(|j|&f.text[j.start..j.end]).collect::<String>(),text);
+        assert!(crate::native_migration_parts::function_parts(&f.text).is_none());
+        struct T{parts:Vec<String>,calls:Mutex<Vec<String>>}
+        impl Transport for T{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{unreachable!()}
+            fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                let model=body.split('"').nth(3).unwrap();
+                let doc=decode_json(body.as_bytes()).unwrap();
+                let user=doc.field("messages").and_then(Json::rows).unwrap()[1].field("content").and_then(Json::text).unwrap();
+                let old=self.parts.iter().find(|part|user.ends_with(&quote(part))).expect("exact bounded source");
+                assert!(old.len()<=MAX_SOURCE);
+                self.calls.lock().unwrap().push(old.clone());
+                let content=format!(r#"{{"base_sha256":"{}","edits":[{{"old":{},"new":"fn proposal() {{}}"}}]}}"#,sha256(old.as_bytes()),quote(old));
+                Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":{}}}}}]}}"#,quote(&content)).into_bytes())
+            }
+        }
+        let root=std::env::temp_dir().join(format!("bc-public-large-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let e=Endpoint::parse("https://example.org/v1").unwrap();
+        let t=T{parts:jobs.iter().map(|j|f.text[j.start..j.end].to_owned()).collect(),calls:Mutex::new(vec![])};
+        let w=Work::open(&root,vec![f.clone()]).unwrap().with_specialization();
+        assert_eq!(w.blackchpok_whole_count(),0);
+        assert_eq!(w.useful_step(&e,"fixture-14b",&t,&||false),Ok(PublicStep::PointSaved));
+        assert_eq!(w.useful_step(&e,"fixture",&t,&||false),Ok(PublicStep::PointSaved));
+        assert_eq!(t.calls.lock().unwrap().len(),2);
+        drop(w);
+        let w=Work::open(&root,vec![f]).unwrap().with_specialization();
+        assert_eq!(w.replay_saved(&||false,|_,_,_,kind|assert_eq!(kind,"point")).unwrap(),(0,2,0));
+        assert_eq!(w.useful_step(&e,"fixture-14b",&t,&||true),Ok(PublicStep::Exhausted));
+        assert_eq!(t.calls.lock().unwrap().len(),2);
     }
     #[test]
     fn saved_cloud_dots_replay_only_exact_complete_current_evidence(){
@@ -1119,6 +1278,18 @@ mod tests{
         assert!(system.contains(crate::native_migration_knowledge::VISUAL_PARITY_RULES));
         assert!(!system.contains("button.grid(row=1,column=2)"));
         assert!(rows[1].field("content").and_then(Json::text).unwrap().contains("button.grid(row=1,column=2)"));
+    }
+    #[test]
+    fn blackchpok_public_dependency_guidance_is_static_and_advisory(){
+        let text="import json\nimport private_fixture_name\ndef f(): return json.dumps(1)\n";
+        let f=Fragment{path:"fixture.py".into(),blob:git_blob(text.as_bytes()),digest:sha256(text.as_bytes()),text:text.into()};
+        let payload=f.payload("m").unwrap();
+        let j=decode_json(payload.as_bytes()).unwrap();
+        let rows=j.field("messages").and_then(Json::rows).unwrap();
+        let system=rows[0].field("content").and_then(Json::text).unwrap();
+        assert!(system.contains("serde_json")&&system.contains("not approved")&&system.contains("links only std"));
+        assert!(!system.contains("private_fixture_name"));
+        assert!(rows[1].field("content").and_then(Json::text).unwrap().contains("private_fixture_name"));
     }
     #[test]
     fn size_is_initial_hint_and_observed_score_overrides_it(){

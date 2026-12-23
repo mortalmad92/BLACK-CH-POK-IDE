@@ -18,6 +18,10 @@ impl Drop for BlackchpokLookup{
 enum BlackchpokDiscovery{Idle,Checking,Timeout,Failed,Report(BlackchpokReport,Instant)}
 impl BlackchpokDiscovery{
     fn blackchpok_label(self,uk:bool)->(String,egui::Color32){
+        self.blackchpok_label_at(uk,Instant::now())
+    }
+    // Explicit observation time keeps expiry tests independent of OS uptime.
+    fn blackchpok_label_at(self,uk:bool,now:Instant)->(String,egui::Color32){
         use egui::Color32;
         let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
         let amber=Color32::from_rgb(219,161,57);
@@ -25,7 +29,7 @@ impl BlackchpokDiscovery{
             Self::Checking=>(tr("Checking…","Перевірка…").into(),amber),
             Self::Timeout=>(tr("Timed out","Час вичерпано").into(),amber),
             Self::Failed=>(tr("Unavailable","Недоступно").into(),amber),
-            Self::Report(_,at) if at.elapsed()>=Duration::from_secs(300)=>(tr("Stale","Застаріло").into(),Color32::GRAY),
+            Self::Report(_,at) if now.saturating_duration_since(at)>=Duration::from_secs(300)=>(tr("Stale","Застаріло").into(),Color32::GRAY),
             Self::Report(r,_) if r.replies==0=>(tr("No replies","Без відповіді").into(),amber),
             Self::Report(r,_) =>(format!("{}/{}",r.replies,r.sent),Color32::from_rgb(63,177,112)),
             Self::Idle=>(tr("Not checked","Без перевірки").into(),Color32::GRAY),
@@ -203,13 +207,19 @@ impl Panel{
         ctx.request_repaint_after(Duration::from_secs(1));
     }
     fn current(&self)->Option<&Result<Health,Error>>{
-        self.last.as_ref().filter(|(_,at)|at.elapsed()<Duration::from_secs(35)).map(|(v,_)|v)
+        self.blackchpok_current_at(Instant::now())
+    }
+    fn blackchpok_current_at(&self,now:Instant)->Option<&Result<Health,Error>>{
+        self.last.as_ref().filter(|(_,at)|now.saturating_duration_since(*at)<Duration::from_secs(35)).map(|(v,_)|v)
     }
     fn presentation(&self,uk:bool)->(&'static str,egui::Color32){
+        self.blackchpok_presentation_at(uk,Instant::now())
+    }
+    fn blackchpok_presentation_at(&self,uk:bool,now:Instant)->(&'static str,egui::Color32){
         use egui::Color32;
         let tr=|en,ua|if uk{ua}else{en};
         let amber=Color32::from_rgb(219,161,57);
-        match self.current(){
+        match self.blackchpok_current_at(now){
             Some(Ok(h)) if !h.audit_pass=>(tr("Audit blocked","Аудит заблоковано"),amber),
             Some(Ok(h)) if h.mode==Mode::HistoricalReview=>(tr("History only","Лише історія"),amber),
             Some(Ok(h)) if h.authenticated()=>(tr("Online · local verified","Онлайн · локально підтверджено"),Color32::from_rgb(63,177,112)),
@@ -317,8 +327,12 @@ mod tests{
         tx.send(Some(data)).unwrap();
         p.blackchpok_poll_lookup();
         assert!(p.lookup.is_none()&&matches!(p.discovery,BlackchpokDiscovery::Timeout));
-        assert_eq!(BlackchpokDiscovery::Report(data,Instant::now()).blackchpok_label(false).0,"2/4");
-        assert_eq!(BlackchpokDiscovery::Report(data,Instant::now()-Duration::from_secs(301)).blackchpok_label(true).0,"Застаріло");
+        let observed=Instant::now();
+        let report=BlackchpokDiscovery::Report(data,observed);
+        assert_eq!(report.blackchpok_label_at(false,observed).0,"2/4");
+        assert_eq!(report.blackchpok_label_at(false,observed+Duration::from_secs(299)).0,"2/4");
+        assert_eq!(report.blackchpok_label_at(true,observed+Duration::from_secs(300)).0,"Застаріло");
+        assert_eq!(report.blackchpok_label_at(false,observed+Duration::from_secs(301)).0,"Stale");
         assert!(!p.authenticated&&p.current().is_none());
     }
     #[test]
@@ -332,8 +346,12 @@ mod tests{
     #[test]
     fn initial_and_expired_health_never_show_online(){
         let mut p=Panel::default();assert_eq!(p.presentation(false).0,"Not verified");
-        p.last=Some((Err(Error::Unavailable),Instant::now()));assert_eq!(p.presentation(false).0,"Offline");
-        p.last=Some((Err(Error::Unavailable),Instant::now()-Duration::from_secs(36)));assert_eq!(p.presentation(false).0,"Not verified");
+        let observed=Instant::now();
+        p.last=Some((Err(Error::Unavailable),observed));
+        assert_eq!(p.blackchpok_presentation_at(false,observed).0,"Offline");
+        assert_eq!(p.blackchpok_presentation_at(false,observed+Duration::from_secs(34)).0,"Offline");
+        assert_eq!(p.blackchpok_presentation_at(false,observed+Duration::from_secs(35)).0,"Not verified");
+        assert_eq!(p.blackchpok_presentation_at(false,observed+Duration::from_secs(36)).0,"Not verified");
         assert!(!p.authenticated&&p.opened.is_none());
     }
 }

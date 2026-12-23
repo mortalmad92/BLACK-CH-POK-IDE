@@ -12,9 +12,48 @@ fn words(text:&str)->impl Iterator<Item=&str>{
 }
 pub(crate) fn blackchpok_has_stub_marker(draft:&str)->bool{
     words(draft).any(|word|["placeholder","todo","unimplemented","stub","omitted","fixme"]
-        .iter().any(|w|word.eq_ignore_ascii_case(w)))
+        .iter().any(|w|word.eq_ignore_ascii_case(w)))||
+        // SR-07: advisory review of imperative comments that defer actual
+        // implementation even when none of the original marker words occur.
+        // This is not a parser and must never authorize automatic deletion.
+        draft.lines().any(|line|{
+            let line=line.trim_start();
+            let Some(comment)=line.strip_prefix("//")else{return false;};
+            let comment=comment.trim().to_ascii_lowercase();
+            comment.starts_with("implement ")&&
+                (comment.ends_with(" logic")||comment.ends_with(" logic.")||
+                 comment.ends_with(" here")||comment.ends_with(" here."))||
+                comment.starts_with("add implementation here")
+        })
 }
 pub(crate) fn blackchpok_static_findings(source:&str,draft:&str)->Vec<ReviewFinding>{
+    blackchpok_static_review_snapshot(source,draft).0
+}
+/// Reuse the same lexical scan for review and bounded repair guidance.
+/// These names are observations, not proof of a missing implementation.
+/// Never emit them in aggregate telemetry; an incomplete source scan
+/// does not authorize a named repair suggestion.
+pub(crate) fn blackchpok_static_review_details(source:&str,draft:&str)->(Vec<ReviewFinding>,Vec<String>){
+    let (findings,names)=blackchpok_static_review_snapshot(source,draft);
+    let mut hints=Vec::new();
+    let mut hint_bytes=0usize;
+    if !findings.contains(&ReviewFinding::IncompleteSource){
+        for name in names{
+            if hints.len()>=8{break;}
+            if name.len()<=64&&name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')&&
+                hint_bytes.saturating_add(name.len()+2)<=256{
+                hint_bytes+=name.len()+2;
+                hints.push(name);
+            }
+        }
+    }
+    (findings,hints)
+}
+/// Internal, complete lexical name observations for seed comparison.
+/// Do not confuse the bounded eight-name prompt with the review set.
+/// A name can occur in a comment or a different scope, so neither
+/// presence nor a clean comparison establishes functional equivalence.
+pub(crate) fn blackchpok_static_review_snapshot(source:&str,draft:&str)->(Vec<ReviewFinding>,Vec<String>){
     use ReviewFinding::*;
     let mut out=Vec::new();
     if has_stub_marker(draft){out.push(Stub);}
@@ -33,11 +72,20 @@ pub(crate) fn blackchpok_static_findings(source:&str,draft:&str)->Vec<ReviewFind
     let outline=crate::native_migration_parts::planning_outline(source);
     if !outline.lexical_scan_finished{out.push(IncompleteSource);}
     let names=words(draft).collect::<std::collections::BTreeSet<_>>();
-    if draft.trim().is_empty()||outline.declarations.iter().any(|d|{
+    let mut missing=draft.trim().is_empty();
+    let mut absent=Vec::<String>::new();
+    let mut seen=std::collections::BTreeSet::new();
+    for d in &outline.declarations{
         let name=d.name.rsplit('.').next().unwrap_or(&d.name);
-        !name.starts_with("__")&&!names.contains(name)
-    }){out.push(Missing);}
-    out
+        // The naming rule permits a prefixed first-party Rust definition.
+        // This lexical name match remains advisory, not parity evidence.
+        if name.starts_with("__")||names.contains(name)||
+            names.contains(format!("blackchpok_{name}").as_str()){continue;}
+        missing=true;
+        if seen.insert(name){absent.push(name.to_owned());}
+    }
+    if missing{out.push(Missing);}
+    (out,absent)
 }
 /// Privacy-safe, digest-bound review telemetry. No source, model text, names
 /// or paths are emitted. A clean result does not certify parity.
@@ -478,6 +526,39 @@ mod tests{
         assert!(static_findings("value = '''","fn f() {}").contains(&IncompleteSource));
         assert!(!has_stub_marker("fn stub_name() {}"));
         assert!(has_stub_marker("// FIXME"));
+    }
+    #[test]
+    fn blackchpok_missing_symbol_hints_are_bounded_and_preserve_lexical_findings(){
+        let source="class Failure:\n    def read_output(self):\n        return 1\n    def write_input(self):\n        return 2\n";
+        let draft="struct Failure;\nfn blackchpok_read_output()->i32 { 1 }";
+        let (findings,names)=blackchpok_static_review_details(source,draft);
+        assert_eq!(findings,vec![ReviewFinding::Missing]);
+        assert_eq!(findings,blackchpok_static_findings(source,draft));
+        assert_eq!(names,vec!["write_input"]);
+        let source=(0..30).map(|i|format!("def function_{i}(): return {i}\n")).collect::<String>();
+        let (findings,names)=blackchpok_static_review_details(&source,"fn unrelated() {}");
+        assert_eq!(findings,vec![ReviewFinding::Missing]);
+        assert_eq!(names.len(),8);
+        assert!(names.iter().map(|s|s.len()+2).sum::<usize>()<=256);
+        let (all_findings,all_names)=blackchpok_static_review_snapshot(&source,"fn unrelated() {}");
+        assert_eq!(all_findings,findings);
+        assert_eq!(all_names.len(),30);
+        assert!(all_names.iter().any(|name|name=="function_29"));
+        let (findings,names)=blackchpok_static_review_details("def absent(): return 1\nvalue = '''","fn other() {}");
+        assert!(findings.contains(&ReviewFinding::IncompleteSource));
+        assert!(names.is_empty());
+    }
+    #[test]
+    fn blackchpok_review_detects_deferred_logic_and_accepts_prefixed_name_hint(){
+        use ReviewFinding::*;
+        let source="def calculate(): return 1";
+        let draft="fn blackchpok_calculate()->i32 {\n    // Implement calculation logic\n    0\n}";
+        assert_eq!(blackchpok_static_findings(source,draft),vec![Stub]);
+        assert!(blackchpok_static_findings(source,"fn blackchpok_calculate()->i32 { 1 }").is_empty());
+        assert_eq!(blackchpok_static_findings(source,"fn blackchpok_calculate_extra()->i32 { 1 }"),vec![Missing]);
+        assert!(blackchpok_has_stub_marker("// Implement this here."));
+        assert!(!blackchpok_has_stub_marker("// Implements the calculation logic."));
+        assert!(!blackchpok_has_stub_marker("let s = \"Implement calculation logic\";"));
     }
     #[test]
     fn role_rehearsal_wrong_but_compilable_local_and_cloud_repair_resume(){
