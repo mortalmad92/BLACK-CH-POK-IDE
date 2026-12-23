@@ -32,7 +32,7 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - New first-party Rust filenames, modules and own symbols use blackchpok_; keep required trait/ABI/framework names and reviewed legacy aliases compatible.
 - Generated Rust names are host-owned, deterministic, prefixed once; preserve original drafts and receipts. See [NAME_REGISTER.md](docs/NAME_REGISTER.md).
 - Keep Windows/Linux/macOS adapters, independent security verification, pinned contracts, owner identity, data and rollback.
-- Use [NATIVE_MODULE_PLAN.md](docs/NATIVE_MODULE_PLAN.md) and [NATIVE_MODULAR_ARCHITECTURE.md](docs/NATIVE_MODULAR_ARCHITECTURE.md); no arbitrary 300-line cutoff or whole-project rewrite.
+- Use [NATIVE_MODULE_PLAN.md](docs/NATIVE_MODULE_PLAN.md), `--migration-context PYTHON_PATH` and [NATIVE_MODULAR_ARCHITECTURE.md](docs/NATIVE_MODULAR_ARCHITECTURE.md); no arbitrary 300-line cutoff or whole-project rewrite.
 - No private source, prompts, credentials, wallet data or raw logs outside approved scope. No destructive commands or live security changes without authorization.
 - Default autonomous AI: local priority, documented anonymous free routes, real health/admission, quota fences, isolated retries, no random IP scans.
 - Separate owner-configured verified Free Tier (Gemini) and optional paid adapters; paid off/default zero budget, explicit budget/consent, no automatic paid fallback.

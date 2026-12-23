@@ -453,6 +453,80 @@ class ProjectStateTests(unittest.TestCase):
                     self.assertEqual(state_tool.main(command), 1)
                     self.assertEqual(output.getvalue(), "")
 
+    def test_migration_context_uses_existing_map_and_exact_local_blobs(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.DEVNULL).decode().strip()
+
+            git("init")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "core.autocrlf", "false")
+            (root / "docs").mkdir()
+            (root / "sample.py").write_bytes(b"def example():\n    return 1\n")
+            git("add", "sample.py")
+            git("commit", "-m", "source fixture")
+            blob = git("rev-parse", "HEAD:sample.py")
+            head = git("rev-parse", "HEAD")
+            source = {"source_path": "sample.py", "source_blob": blob,
+                      "primary_module": "M01", "secondary_modules": [],
+                      "submodule": "M01.sample"}
+            plan = {"modules": [{"id": "M01", "native_reference_paths": ["rust/sample.rs"]}],
+                    "source_migration_map": {"baseline_commit": head, "inventory_count": 1,
+                        "sources": [source], "submodules": [{"id": "M01.sample", "module": "M01"}]},
+                    "migration_function_routes": [
+                        {"source_path": "sample.py", "source_blob": blob, "source_symbol": "example"},
+                        {"source_path": "sample.py", "source_blob": "a" * 40, "source_symbol": "old"}]}
+            path = root / "docs/NATIVE_MODULE_PLAN.json"
+            path.write_text(json.dumps(plan), encoding="utf-8")
+            before = path.read_bytes()
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(["--migration-context", "sample.py", "--if-digest", "initial"]), 0)
+            response = json.loads(output.getvalue())
+            context = response["context"]
+            self.assertEqual(context["source"], source)
+            self.assertTrue(context["plan_matches_head"])
+            self.assertTrue(context["plan_matches_worktree_raw"])
+            self.assertTrue(context["function_routes"][0]["matches_worktree_raw"])
+            self.assertFalse(context["function_routes"][1]["matches_head"])
+            self.assertNotIn("return 1", output.getvalue())
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(["--migration-context", "sample.py", "--if-digest",
+                                                response["context_sha256"]]), 0)
+            self.assertTrue(json.loads(output.getvalue())["unchanged"])
+            (root / "sample.py").write_bytes(b"def example():\n    return 2\n")
+            changed = state_tool.migration_context(root, "sample.py")
+            self.assertTrue(changed["plan_matches_head"])
+            self.assertFalse(changed["plan_matches_worktree_raw"])
+            self.assertEqual(path.read_bytes(), before)
+            for invalid in ("missing.py", "../sample.py", "sample.rs"):
+                with self.assertRaises(state_tool.StateError):
+                    state_tool.migration_context(root, invalid)
+            plan["source_migration_map"]["sources"].append(source)
+            plan["source_migration_map"]["inventory_count"] = 2
+            path.write_text(json.dumps(plan), encoding="utf-8")
+            with self.assertRaisesRegex(state_tool.StateError, "ambiguous"):
+                state_tool.migration_context(root, "sample.py")
+
+    def test_migration_plan_real_inventory_lookup(self):
+        # Real plan structure only; no checkout mutations and no parity claim.
+        plan = state_tool.load_state(state_tool.ROOT / "docs/NATIVE_MODULE_PLAN.json")
+        inventory = plan["source_migration_map"]
+        self.assertEqual(inventory["inventory_count"], len(inventory["sources"]))
+        modules = state_tool.index_rows(plan["modules"], "migration modules")
+        submodules = state_tool.index_rows(inventory["submodules"], "migration submodules")
+        paths = set()
+        for row in inventory["sources"]:
+            self.assertNotIn(row["source_path"], paths)
+            paths.add(row["source_path"])
+            self.assertIn(row["primary_module"], modules)
+            self.assertTrue(set(row["secondary_modules"]).issubset(modules))
+            self.assertEqual(submodules[row["submodule"]]["module"], row["primary_module"])
+
     def test_rolling_component_exact_candidate_and_conflicts(self):
         import shutil
         import subprocess

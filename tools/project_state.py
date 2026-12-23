@@ -1166,6 +1166,90 @@ def find_work(state, query):
             "note": "Discovery only; inspect work-context and applicable contracts before acting."}
 
 
+def migration_context(root, source_path):
+    """Select existing migration-plan routes and check the exact local preimage.
+
+    This is a read-only navigation aid, not a parser, dispatch decision or parity
+    verdict. Raw worktree bytes are compared without Git filters.
+    """
+    repo_path(source_path, "migration source")
+    require(source_path.endswith(".py"), "migration source: expected Python path")
+    root = Path(root).resolve()
+    plan_path = root / "docs/NATIVE_MODULE_PLAN.json"
+    require(plan_path.resolve(strict=True) == plan_path and plan_path.is_file(),
+            "migration plan: expected regular repository file")
+    raw = plan_path.read_bytes()
+    require(len(raw) <= 2 * 1024 * 1024, "migration plan: exceeds 2 MiB")
+    try:
+        plan = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+    except json.JSONDecodeError as exc:
+        raise StateError("migration plan: invalid JSON") from exc
+    inventory = plan["source_migration_map"]
+    sources = inventory["sources"]
+    require(inventory["inventory_count"] == len(sources),
+            "migration plan: source inventory count mismatch")
+    matches = [row for row in sources if row["source_path"] == source_path]
+    require(len(matches) == 1, "migration source: unknown or ambiguous path")
+    source = matches[0]
+    sha(source["source_blob"], "migration source blob")
+    module_ids = [source["primary_module"], *source["secondary_modules"]]
+    modules = index_rows(plan["modules"], "migration modules")
+    require(all(identifier in modules for identifier in module_ids),
+            "migration source: unknown module")
+    submodules = index_rows(inventory["submodules"], "migration submodules")
+    require(source["submodule"] in submodules and
+            submodules[source["submodule"]]["module"] == source["primary_module"],
+            "migration source: invalid submodule")
+    routes = [row for row in plan["migration_function_routes"]
+              if row["source_path"] == source_path]
+
+    def git(*args, data=None):
+        return subprocess.check_output(["git", "-C", str(root), *args], input=data)
+
+    head = git("rev-parse", "--verify", "HEAD").decode("ascii").strip()
+    sha(head, "migration HEAD")
+    entry = git("--literal-pathspecs", "ls-tree", "-z", head, "--", source_path)
+    head_blob = None
+    if entry:
+        rows = entry.rstrip(b"\0").split(b"\0")
+        require(len(rows) == 1, "migration source: ambiguous tracked path")
+        metadata, name = rows[0].split(b"\t", 1)
+        mode, kind, head_blob = metadata.decode("ascii").split()
+        require(name.decode("utf-8") == source_path and kind == "blob"
+                and mode in ("100644", "100755"),
+                "migration source: expected regular tracked source")
+        sha(head_blob, "migration HEAD blob")
+    candidate = root / source_path
+    worktree_blob = None
+    if candidate.exists() or candidate.is_symlink():
+        require(candidate.resolve(strict=True) == candidate and candidate.is_file(),
+                "migration source: symlinks and nonregular files are not allowed")
+        require(candidate.stat().st_size <= 2 * 1024 * 1024,
+                "migration source: exceeds 2 MiB")
+        content = candidate.read_bytes()
+        require(len(content) <= 2 * 1024 * 1024, "migration source: exceeds 2 MiB")
+        worktree_blob = git("hash-object", "--no-filters", "--stdin", data=content).decode("ascii").strip()
+        sha(worktree_blob, "migration worktree blob")
+    for route in routes:
+        sha(route["source_blob"], "migration function route blob")
+    return {
+        "plan_sha256": hashlib.sha256(raw).hexdigest(),
+        "inventory_baseline": inventory["baseline_commit"],
+        "head": head, "head_blob": head_blob, "worktree_blob_raw": worktree_blob,
+        "plan_matches_head": head_blob == source["source_blob"],
+        "plan_matches_worktree_raw": worktree_blob == source["source_blob"],
+        "source": source, "submodule": submodules[source["submodule"]],
+        "modules": [modules[identifier] for identifier in dict.fromkeys(module_ids)],
+        "function_routes": [
+            {**route, "matches_head": route["source_blob"] == head_blob,
+             "matches_worktree_raw": route["source_blob"] == worktree_blob}
+            for route in routes],
+        "note": ("Candidate routes only. Read actual Python/Rust code, callers and tests. "
+                 "Missing or changed blobs require review; CRLF/filter differences may "
+                 "make raw worktree bytes differ. No parity, acceptance or dispatch inferred."),
+    }
+
+
 def context_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
@@ -1204,6 +1288,8 @@ def main(argv=None):
     actions.add_argument("--resume", action="store_true")
     actions.add_argument("--work-context", metavar="ID", help="Print one work item and its scoped canonical criteria")
     actions.add_argument("--find-work", metavar="QUERY", help="Find up to 20 task IDs by text or scope")
+    actions.add_argument("--migration-context", metavar="PYTHON_PATH",
+                         help="Print existing native migration routes and current source identities")
     actions.add_argument("--sections", metavar="DOCUMENT", help="List Markdown headings and exact line ranges")
     actions.add_argument("--section", nargs=2, metavar=("DOCUMENT", "HEADING_OR_LINE"),
                          help="Print one exact Markdown section with content digest")
@@ -1221,7 +1307,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.if_digest is not None:
-            require(args.record or args.work_context or args.find_work or args.sections or args.section,
+            require(args.record or args.work_context or args.find_work or args.migration_context
+                    or args.sections or args.section,
                     "--if-digest requires a context retrieval action")
         if args.expect_document_sha256 is not None:
             require(args.section and re.fullmatch(r"[0-9a-f]{64}", args.expect_document_sha256),
@@ -1238,6 +1325,8 @@ def main(argv=None):
         elif args.find_work:
             state, _roadmap = check()
             print_context(find_work(state, args.find_work), args.if_digest)
+        elif args.migration_context:
+            print_context(migration_context(ROOT, args.migration_context), args.if_digest)
         elif args.sections:
             print_context(document_context(ROOT, args.sections), args.if_digest)
         elif args.section:

@@ -12,6 +12,8 @@ on:
     paths:
       - docs/project_state.json
       - docs/PROJECT_STATUS.md
+      - docs/MASTER_ROADMAP.md
+      - docs/NATIVE_MODULE_PLAN.json
       - tools/project_state.py
       - tools/test_project_state.py
       - .github/workflows/project-state.yml

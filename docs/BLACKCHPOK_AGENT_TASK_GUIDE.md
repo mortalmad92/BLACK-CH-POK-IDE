@@ -57,6 +57,8 @@ The [exact earlier wording](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob
 - Add `--if-digest initial` to any context retrieval command for a content SHA-256; repeat the same command with `--if-digest SHA256` only if the actual returned context is retained in the authorized working context. An unchanged response omits the payload and reports its exact UTF-8 serialized byte count; changed data returns the full selected context. No persisted cache, private export, token estimate or proof of reading is implied. Always revalidate actual source/dependency identities and owner intent.
 - When selecting a heading by line number, pass `--expect-document-sha256 SHA256` from the matching heading index. A changed document is rejected instead of silently returning a different section.
 
+- For Python/Rust migration start with `python tools/project_state.py --migration-context blackchpok_ide/context_policy.py` (substitute the actual source path). This selects existing source-map, module/dependency and function-route candidates, pins HEAD and compares raw worktree Git blob identity to the recorded plan. It never outputs source code or declares semantic parity. Inspect actual code, callers/tests, any missing or changed routes and relevant Rust candidates before work; CRLF/filter differences need explicit review. Use existing AST analysis for actual Python symbols, not a competing inventory. Conditional retrieval is supported.
+
 ## Required detailed reading by task
 Read applicable sections of the preserved full rules (line ranges refer to the immutable original), plus the linked canonical documents:
 - Python/Rust mapping and Supervisor: lines 63–141, 178–271, 455–517; [overnight evidence](NATIVE_MIGRATION_OVERNIGHT.md).
