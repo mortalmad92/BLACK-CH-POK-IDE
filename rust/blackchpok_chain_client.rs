@@ -491,10 +491,18 @@ fn blackchpok_valid_marker(raw:&[u8],address:&str)->bool{
     fields.len()==2&&fields.get("format").and_then(Json::text)==Some("encrypted-wallet-startup-v1")&&
         fields.get("address").and_then(Json::text)==Some(address)
 }
+fn blackchpok_parse_ledger_anchor(raw:&[u8])->Option<(u64,String)>{
+    let Json::Object(fields)=decode_json(raw).ok()? else{return None};
+    if fields.len()!=2{return None;}
+    let Json::Number(n)=fields.get("height")? else{return None};
+    if n.is_empty()||!n.bytes().all(|b|b.is_ascii_digit()){return None;}
+    let height=n.parse::<u64>().ok()?;
+    let hash=fields.get("block_hash")?.text()?;
+    if !blackchpok_is_hex(hash,64){return None;}
+    Some((height,hash.to_owned()))
+}
 fn blackchpok_valid_anchor(raw:&[u8])->bool{
-    let Ok(Json::Object(fields))=decode_json(raw) else{return false};
-    fields.len()==2&&matches!(fields.get("height"),Some(Json::Number(n)) if !n.is_empty()&&n.bytes().all(|b|b.is_ascii_digit()))&&
-        fields.get("block_hash").and_then(Json::text).is_some_and(|v|blackchpok_is_hex(v,64))
+    blackchpok_parse_ledger_anchor(raw).is_some()
 }
 #[cfg(any(windows,test))]
 #[derive(Clone,PartialEq,Eq)]
@@ -655,6 +663,7 @@ pub fn blackchpok_prepare_native_pinned_history_candidate(
     let startup=blackchpok_load_pin_snapshot(&local).map_err(|_|Error::ControlUnavailable)?
         .ok_or(Error::ControlUnavailable)?;
     let address=&startup.policy.address;
+    let (anchor_height,anchor_hash)=blackchpok_parse_ledger_anchor(&startup.anchor).ok_or(Error::InvalidResponse)?;
     blackchpok_with_pinned_history(raw,||{
         let current=blackchpok_load_pin_snapshot(&local).map_err(|_|Error::ControlUnavailable)?
             .ok_or(Error::ControlUnavailable)?;
@@ -668,8 +677,8 @@ pub fn blackchpok_prepare_native_pinned_history_candidate(
         if after!=startup{return Err(Error::ControlUnavailable);}
         Ok((blackchpok_parse_history_pin(&pin)?,receipt))
     },|archive,receipt,digest|{
-        crate::blackchpok_public_feed::blackchpok_prepare_historical_review_candidate(
-            raw,archive,expected_genesis,network,sequence,issued_ms,expires_ms,receipt,digest,verify)
+        crate::blackchpok_public_feed::blackchpok_prepare_anchored_history_candidate(
+            raw,archive,expected_genesis,network,sequence,issued_ms,expires_ms,receipt,digest,(anchor_height,&anchor_hash),verify)
             .map_err(|_|Error::InvalidResponse)
     })
 }
@@ -1062,6 +1071,16 @@ mod tests{
         let rotation=format!(r#"{{"revision":"{}","checkpoint":"{}","staged_sha256":"{}"}}"#,
             "d".repeat(32),"e".repeat(64),"f".repeat(64));
         assert!(blackchpok_parse_history_pin(raw.replace("null",&rotation).as_bytes()).is_ok());
+    }
+    #[test]
+    fn blackchpok_native_ledger_anchor_rejects_overflow_and_noninteger_height(){
+        let hash="a".repeat(64);
+        let raw=format!(r#"{{"height":7,"block_hash":"{hash}"}}"#);
+        assert_eq!(blackchpok_parse_ledger_anchor(raw.as_bytes()),Some((7,hash)));
+        for height in ["-1","1.0","1e0","true","\"1\"","18446744073709551616"]{
+            assert!(blackchpok_parse_ledger_anchor(raw.replace("\"height\":7",&format!("\"height\":{height}")).as_bytes()).is_none());
+        }
+        assert!(blackchpok_parse_ledger_anchor(raw.replace("\"height\":7","\"height\":7,\"height\":7").as_bytes()).is_none());
     }
     #[test]
     fn blackchpok_history_candidate_rechecks_exact_native_selection(){
