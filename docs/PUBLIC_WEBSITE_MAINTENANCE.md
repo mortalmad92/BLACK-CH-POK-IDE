@@ -16,6 +16,11 @@ Follow the canonical [privacy-by-design and leak-prevention gate](SECURITY_ARCHI
 - Before deploy: verify exact candidate, both languages, internal links, schema/negative tests, no secret leakage, release hash, and owner-approved production deployment. After deploy verify actual site version, links, API status, D1 binding, security headers and freshness; record blockers honestly. A successful upload is not live network acceptance.
 - Do not bypass existing STABLE, Python reference, Guardian, licensing or acceptance rules. Public docs-only publication to main may follow authorized rolling publication; no unrelated source merges.
 
+## Design and performance optimization — owner request 2026-12-23
+- Improve the existing portal in place: clear product hierarchy for IDE, CHPOK Chain and Light Node; concise bilingual content, consistent responsive typography, accessible navigation and honest read-only network status. Preserve the original brand icon, all existing routes, license/support/security information, API contracts and rollback. Visual proposals are review candidates, not approved production designs.
+- Prefer shared lightweight CSS/JS, system fonts, local optimized assets, minimal network requests and reduced-motion support; avoid new frontend dependencies unless justified. Measure mobile/desktop layout, keyboard accessibility, loading and interaction performance against the actual baseline. Never invent live network or performance metrics.
+- Source synchronization is the current prerequisite: neither public Git branch contains the R4 frontend source, and the live origin could not be fetched in this review. Recover the exact existing website source/deployment archive without credentials, pin its identity and preserve a rollback before integrating any visual changes. A standalone design prototype is not a replacement deployment, API implementation or acceptance evidence.
+
 ## Release record (R4 candidate)
 - Previous deployed R3 API and D1 binding confirmed by owner screenshots; configured=false. No real feed yet.
 - R4 candidate: license summary and canonical full-text links, development plan, roadmap, security, update and documentation pages in UA/EN; 20 index pages / 39 files; original icon, explorer, D1 API preserved. Archive SHA256: 1335229139a9f7ad700a6be44d2bbbed24f4222b9c9fd32a96aecc836558cada.
