@@ -4,6 +4,7 @@ import io
 import subprocess
 import sys
 import threading
+import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -18,6 +19,21 @@ class SuiteRunnerTests(unittest.TestCase):
         run_tests.validate_groups()
         names = [name for group in run_tests.GROUPS.values() for name in group]
         self.assertEqual(len(names), len(set(names)))
+
+    def test_bridge_license_is_exact_and_workspace_local(self):
+        root = Path(run_tests.__file__).resolve().parent
+        bridge = root / "rust" / "python_bridge"
+        cargo = tomllib.loads((bridge / "Cargo.toml").read_text(encoding="utf-8"))
+        project = tomllib.loads((bridge / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(cargo["package"]["license-file"], "LICENSE")
+        self.assertEqual(project["project"]["license"], {"file": "LICENSE"})
+        self.assertFalse(cargo["package"]["publish"])
+        self.assertIn("workspace", cargo)
+        local = bridge / "LICENSE"
+        self.assertFalse(local.is_symlink())
+        self.assertEqual(local.resolve(strict=True).parent, bridge.resolve(strict=True))
+        self.assertEqual(local.read_text(encoding="utf-8"),
+                         (root / "LICENSE").read_text(encoding="utf-8"))
 
     def test_manifest_rejects_unclassified_missing_and_duplicate_modules(self):
         with TemporaryDirectory() as directory:

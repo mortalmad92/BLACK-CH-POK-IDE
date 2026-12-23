@@ -6,6 +6,13 @@ remain authoritative. The independent
 Cargo workspace keeps the root dependency-free offline build and Cargo.lock
 unchanged. No package download or extension import occurs at normal startup.
 
+The bridge workspace contains an exact copy of the repository's controlling
+BCCL-1.0 LICENSE because Maturin rejects a Cargo license path outside this
+independent workspace. The root LICENSE remains canonical. Update both copies
+in the same change; CI rejects drift and verifies the full license inside the
+built wheel before installing or retaining it. This is a packaging repair,
+not a license change, distribution approval, or new runtime dependency.
+
 Pinned direct build dependencies: PyO3 0.30.1 and Maturin 1.16.0.
 Upstream licenses: PyO3 and Maturin are MIT/Apache-2.0 dual-licensed; verify
 the exact versions and all transitive dependencies and retain required notices.

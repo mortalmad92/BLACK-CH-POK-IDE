@@ -7,6 +7,8 @@ on:
       - rust/python_bridge/**
       - rust/*.rs
       - Cargo.toml
+      - LICENSE
+      - tests/test_suite_runner.py
       - blackchpok_ide/point_edit.py
       - rag_engine.py
       - blackchpok_ide/bench.py
@@ -22,6 +24,8 @@ on:
       - rust/python_bridge/**
       - rust/*.rs
       - Cargo.toml
+      - LICENSE
+      - tests/test_suite_runner.py
       - blackchpok_ide/point_edit.py
       - rag_engine.py
       - blackchpok_ide/bench.py
@@ -54,6 +58,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Verify workspace-local canonical license
+        run: python -m unittest discover -s tests -p test_suite_runner.py -k test_bridge_license_is_exact_and_workspace_local
       - name: Install pinned Rust
         run: rustup toolchain install 1.85.1 --profile minimal
       - name: Prepare isolated CI build tooling
@@ -72,6 +78,10 @@ jobs:
           RUSTUP_TOOLCHAIN: 1.85.1
           CARGO_NET_OFFLINE: "true"
         run: python -m maturin build --manifest-path rust/python_bridge/Cargo.toml --release --locked --offline --interpreter python --out bridge-wheels
+      - name: Verify full canonical license in wheel
+        shell: bash
+        run: |
+          python -c "import pathlib, zipfile; root=pathlib.Path('LICENSE').read_text(encoding='utf-8'); wheels=list(pathlib.Path('bridge-wheels').glob('*.whl')); assert len(wheels)==1; z=zipfile.ZipFile(wheels[0]); names=[n for n in z.namelist() if n.endswith('.dist-info/licenses/LICENSE') or n.endswith('.dist-info/LICENSE')]; assert len(names)==1, names; assert z.read(names[0]).decode('utf-8').replace(chr(13)+chr(10),chr(10))==root, 'Wheel license differs from canonical LICENSE'; z.close()"
       - name: Verify actual wheel and Python differential behavior
         shell: bash
         run: |

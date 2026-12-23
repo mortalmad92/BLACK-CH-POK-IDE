@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 publish = false
-license-file = "../../LICENSE"
+license-file = "LICENSE"
 
 # Independent optional build: do not change the offline root Cargo.lock.
 [workspace]
