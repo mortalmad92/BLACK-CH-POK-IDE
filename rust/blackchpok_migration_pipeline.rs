@@ -443,6 +443,9 @@ fn translate_part_recovery(model:&impl Model,part:&str,strategy:GenerationStrate
     required:&str,stop:&impl Fn()->bool,emit:&mut impl FnMut(Phase),depth:u8,
     remaining:&mut u32,allow_compact:bool)->Result<Completion,ModelError>{
     if stop(){return Err(ModelError::Cancelled);}
+    // Legacy outer plans may contain an empty fragment. Never classify
+    // a known empty slice as a broken model configuration or call it.
+    if part.trim().is_empty(){return Err(ModelError::ContextFull);}
     if *remaining==0{
         println!("MIGRATION_CAPACITY_RECOVERY\tstate=attempt_budget_exhausted");
         return Err(ModelError::ContextFull);
@@ -471,7 +474,7 @@ fn translate_part_recovery(model:&impl Model,part:&str,strategy:GenerationStrate
     if depth==0||part.len()<=256{return Err(failure);}
     // Python module_parts' byte limit, without altering persisted v1 parents.
     let limit=(part.len()/2).clamp(128,3600);
-    let ranges=crate::native_migration_parts::bounded_parts(part,limit).ok_or(ModelError::ContextFull)?;
+    let ranges=crate::native_migration_parts::blackchpok_recovery_parts(part,limit).ok_or(ModelError::ContextFull)?;
     let mut result=Completion{text:String::new(),prompt_tokens:0,generated_tokens:0,output_budget:0};
     let total=ranges.len();
     println!("MIGRATION_CAPACITY_RECOVERY\tstate=subdivide\tparts={total}\tdepth={depth}");
@@ -787,10 +790,10 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                     _=>{report.held+=1;event(Phase::Held);continue;},
                 };
                 if stop(){report.stopped=true;break;}
-                if !resume{store.begin(i)?;}
+                if !resume{evidence!(store.begin(i));}
                 event(Phase::Generating);
                 match translate_source(store,i,&code,model,GenerationStrategy::for_attempt(attempt),&stop,&mut event){
-                    Ok(Some(result))=>{store.finish(i,&result)?;crate::native_migration_contract::emit_static_review(&code,&result.text);report.drafted+=1;event(Phase::Drafted);},
+                    Ok(Some(result))=>{evidence!(store.finish(i,&result));crate::native_migration_contract::emit_static_review(&code,&result.text);report.drafted+=1;event(Phase::Drafted);},
                     Ok(None) if stop()=>{report.stopped=true;break;},
                     Ok(None)=>{report.held+=1;event(Phase::Held);continue;},
                     // A torn part is confined to this file, not a reason to
@@ -808,7 +811,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             None=>{
                 event(Phase::Compiling);
                 match compiler.check(&draft){
-                    Ok(r) if r.state!=State::Blocked=>{store.save_compile_receipt(i,&r)?;r},
+                    Ok(r) if r.state!=State::Blocked=>{evidence!(store.save_compile_receipt(i,&r));r},
                     Ok(_)|Err(CompilerError::Policy)=>{report.held+=1;event(Phase::Held);continue;},
                     Err(CompilerError::CandidateIncomplete)=>{report.held+=1;event(Phase::CompilerIncomplete);continue;},
                     Err(e)=>return Err(Error::Compiler(e)),
@@ -921,9 +924,9 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             };
             if stop(){report.stopped=true;break;}
             let machine=evidence!(fresh_machine_trial(store,i,&image,&draft,&receipt));
-            if !resume{store.begin_repair(i,&image,attempt)?;}
+            if !resume{evidence!(store.begin_repair(i,&image,attempt));}
             if let Some(ordinal)=machine{
-                let text=store.save_machine_repair_draft(i,&image,attempt,ordinal)?;
+                let text=evidence!(store.save_machine_repair_draft(i,&image,attempt,ordinal));
                 crate::native_migration_contract::emit_static_review(&code,&text);
                 event(Phase::MachineRepairDrafted);event(Phase::RepairDrafted);
                 text
@@ -945,7 +948,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                 Err(ModelError::DependencyReady)=>{report.held+=1;event(Phase::DependencyReview);event(Phase::Held);continue;},
                 Err(e)=>{report.held+=1;event(model_phase(e));event(Phase::Held);continue;},
             };
-            store.save_repair_draft(i,&image,attempt,&repaired)?;
+            evidence!(store.save_repair_draft(i,&image,attempt,&repaired));
             crate::native_migration_contract::emit_static_review(&code,&repaired.text);
             event(Phase::RepairDrafted);
             repaired.text
@@ -954,14 +957,14 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
         if let Some(previous)=evidence!(store.known_failure(i,&image,&repaired)){
             // Same candidate + same compiler image + verified failed
             // receipt: do not burn another compile on identical bytes.
-            store.finish_repair(i,&image,repair_attempt,&previous)?;
+            evidence!(store.finish_repair(i,&image,repair_attempt,&previous));
             report.held+=1;event(Phase::DuplicateRepair);continue;
         }
         if stop(){report.stopped=true;break;}
         event(Phase::Compiling);
         match compiler.check(&repaired){
             Ok(r) if r.state!=State::Blocked=>{
-                store.finish_repair(i,&image,repair_attempt,&r)?;
+                evidence!(store.finish_repair(i,&image,repair_attempt,&r));
                 if r.state==State::Compiled{report.repaired+=1;report.metadata_ready+=1;event(Phase::MetadataReady);}
                 else{report.failed+=1;event(Phase::Failed);}
             },
@@ -1987,6 +1990,64 @@ mod tests{
         assert!(matches!(translate_part_recovery(&model,"def exact():\n    return 7\n",GenerationStrategy::Compact,
             "required-interface","required-interface",&||false,&mut |_|{},5,&mut remaining,false),Err(ModelError::ContextFull)));
         assert_eq!(model.0.get(),2);
+    }
+    #[test]
+    fn blackchpok_outline_icon_recovery_never_dispatches_blank_child(){
+        struct Split(std::cell::RefCell<Vec<String>>);
+        impl Model for Split{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("whole generation")}
+            fn translate_part(&self,s:&str,_:GenerationStrategy,_:&str)->Result<Completion,ModelError>{
+                assert!(!s.trim().is_empty(),"blank slice would be InvalidConfig in Client");
+                if s.len()>1800{return Err(ModelError::Truncated);}
+                self.0.borrow_mut().push(s.to_owned());
+                Ok(completion("fn fixture() {}"))
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("repair")}
+        }
+        // This exact Python module triggered the owner's repeated exit.
+        let source=include_str!("../blackchpok_ide/outline_icons.py");
+        let outer=crate::native_migration_parts::local_parts(source).unwrap();
+        let part=&source[outer[1].clone()];
+        let limit=(part.len()/2).clamp(128,3600);
+        let legacy=crate::native_migration_parts::bounded_parts(part,limit).unwrap();
+        assert!(legacy.iter().any(|r|part[r.clone()].trim().is_empty()));
+        let recovered=crate::native_migration_parts::blackchpok_recovery_parts(part,limit).unwrap();
+        assert!(recovered.iter().all(|r|!part[r.clone()].trim().is_empty()));
+        assert_eq!(recovered.iter().map(|r|&part[r.clone()]).collect::<String>(),part);
+        let model=Split(std::cell::RefCell::new(Vec::new()));
+        let mut phases=vec![];
+        let result=translate_part_adaptive(&model,part,GenerationStrategy::Direct,"parent","",&||false,&mut|p|phases.push(p),5).unwrap();
+        assert!(!result.text.is_empty());
+        assert!(phases.contains(&Phase::ModelTruncated));
+        assert_eq!(model.0.borrow().concat(),part);
+        assert!(matches!(translate_part_adaptive(&model,"\n\n",GenerationStrategy::Direct,"parent","",&||false,&mut |_|{},5),
+            Err(ModelError::ContextFull)));
+    }
+    #[test]
+    fn blackchpok_invalid_generated_evidence_holds_one_file_and_allows_next(){
+        struct Mixed;
+        impl Model for Mixed{
+            fn translate(&self,s:&str)->Result<Completion,ModelError>{
+                let mut c=completion("fn good()->i32 { 1 }");
+                if s.contains("broken"){c.generated_tokens=c.output_budget+1;}
+                Ok(c)
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("repair")}
+        }
+        let temp=Temp::new();
+        let src=vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}];
+        let store=Store::open(&temp.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let mut compiler=checker();
+        let mut events=vec![];
+        let r=run_mode(&store,&schedule,&Mixed,&mut compiler,1,
+            |s|Ok(if s.path=="a.py"{"def broken(): return 1"}else{"def good(): return 1"}.into()),
+            ||false,|e|events.push(e),true,true,None).unwrap();
+        assert_eq!((r.visited,r.held,r.metadata_ready,compiler.calls),(2,1,1,1));
+        assert!(events.iter().any(|e|e.index==1&&e.phase==Phase::EvidenceHeld));
+        assert!(events.iter().any(|e|e.index==2&&e.phase==Phase::MetadataReady));
+        assert_eq!(store.status(0).unwrap(),Status::ReviewRequired);
+        assert_eq!(store.status(1).unwrap(),Status::VerifiedDraft);
     }
     #[test]
     fn oversized_part_recovers_using_exact_smaller_bytes_and_compact_strategy(){
