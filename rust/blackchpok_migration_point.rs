@@ -671,7 +671,15 @@ mod tests{
         assert!(compact.len()<full.len());
         assert!(compact.contains(source)&&compact.contains(&r.sha256));
         assert!(compact.contains("Selected line 3 exact bytes"));
-        assert_eq!(compact.matches("fn f()->i32 { false }").count(),1);
+        // The shared JSON encoder escapes angle brackets and line endings.
+        // Check the complete encoded span, including its original LF, and
+        // verify it appears exactly once rather than testing raw Rust text.
+        let selected="fn f()->i32 { false }\n";
+        let encoded=quote(selected);
+        let field=format!("Selected line 3 exact bytes: {encoded}");
+        assert!(compact.lines().any(|line|line==field.as_str()));
+        assert_eq!(compact.matches(encoded.as_str()).count(),1);
+        assert!(full.contains(&field));
         assert!(compact.contains("// before")&&compact.contains("// after"));
         assert!(compact.ends_with("\nCorrective instruction"));
         assert!(trial.blackchpok_compact_prompt("unrelated prompt").is_none());
