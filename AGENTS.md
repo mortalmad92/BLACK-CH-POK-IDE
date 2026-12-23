@@ -19,6 +19,9 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - Develop the shared programmatic AI augmentation layer for less capable local models on top of the proven Supervisor mechanisms; one shared native Rust implementation per contract, not a second general engine or a requirement to launch migration. See [roadmap](docs/MASTER_ROADMAP.md#continuous-autonomous-software-development--owner-decision-2026-12-23), [architecture](docs/NATIVE_MODULAR_ARCHITECTURE.md#continuous-development-and-live-corrections--owner-contract-2026-12-23) and [Adaptive AI Engine](docs/ADAPTIVE_AI_ENGINE.md#programmatic-agent-augmentation--owner-decision-2026-12-23).
 - "Never stop" means no conversational or artificial idle barrier while authorized actionable work remains. Preserve explicit Stop/Cancel, required consent, hard safety/resource limits and truthful blocked/completed states. Do not keep generating useless work after verified completion, bypass Guardian, or claim 100% from generated code. Continue the current Supervisor-first acceptance sequence; this decision binds all future applicable implementation slices, not immediate deployment.
 
+## Public website and explorer — mandatory owner decision 2026-12-23
+- Read and follow [PUBLIC_WEBSITE_MAINTENANCE.md](docs/PUBLIC_WEBSITE_MAINTENANCE.md) for every applicable product, network, documentation or security change. Maintain both languages, verify actual public data, review at least weekly during active development, urgently address confirmed security issues, version a single tested ZIP and retain source/evidence in STABLE. Never expose secrets or bypass deployment/acceptance gates.
+
 ## Python first — mandatory before any Rust implementation or repair
 - Read the entire relevant pinned Python implementation, callers, tests, contracts, error/recovery paths and UI.
 - Compare with existing Rust first; map Python symbols to Rust as equivalent, partial, missing or conflicting.
