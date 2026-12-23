@@ -247,19 +247,30 @@ fn encode_base64(bytes:&[u8])->String{
     }
     out
 }
-pub(crate) fn blackchpok_strict_base64(s:&str)->Option<Vec<u8>>{
+fn blackchpok_walk_base64(s:&str,mut emit:impl FnMut(u8))->Option<()>{
     if s.is_empty()||s.len()>1024*1024||s.len()%4!=0{return None;}
     let val=|b:u8|match b{b'A'..=b'Z'=>Some(b-b'A'),b'a'..=b'z'=>Some(b-b'a'+26),b'0'..=b'9'=>Some(b-b'0'+52),b'+'=>Some(62),b'/'=>Some(63),_=>None};
-    let mut out=Vec::with_capacity(s.len()/4*3);
     for (i,p) in s.as_bytes().chunks_exact(4).enumerate(){
         let last=i+1==s.len()/4;let a=val(p[0])?;let b=val(p[1])?;
-        out.push((a<<2)|(b>>4));
+        emit((a<<2)|(b>>4));
         if p[2]==b'='{if !last||p[3]!=b'='||b&15!=0{return None;}continue;}
-        let c=val(p[2])?;out.push((b<<4)|(c>>2));
+        let c=val(p[2])?;emit((b<<4)|(c>>2));
         if p[3]==b'='{if !last||c&3!=0{return None;}continue;}
-        out.push((c<<6)|val(p[3])?);
+        emit((c<<6)|val(p[3])?);
     }
+    Some(())
+}
+pub(crate) fn blackchpok_strict_base64(s:&str)->Option<Vec<u8>>{
+    if s.is_empty()||s.len()>1024*1024||s.len()%4!=0{return None;}
+    let mut out=Vec::with_capacity(s.len()/4*3);
+    blackchpok_walk_base64(s,|byte|out.push(byte))?;
     Some(out)
+}
+#[cfg(any(windows,test))]
+pub(crate) fn blackchpok_base64_decoded_len(s:&str)->Option<usize>{
+    let mut len=0;
+    blackchpok_walk_base64(s,|_|len+=1)?;
+    Some(len)
 }
 /// Python web_ai.py gemini_free_catalog: exact generateContent capabilities,
 /// limited pagination, never infer billing. Return escaped continuation only.
@@ -1085,6 +1096,17 @@ mod tests{
         assert_eq!(hints,vec!["https://api.groq.com/openai/v1".to_owned()]);
         assert_eq!(free_access(&Endpoint::parse(&hints[0]).unwrap()),FreeAccess::KeyRequired);
         assert!(directory_candidates("raw.githubusercontent.com",&[0xff]).is_err());
+    }
+    #[test]
+    fn blackchpok_base64_length_and_decoder_share_canonical_contract(){
+        for (encoded,len) in [("YQ==",1),("YWI=",2),("YWJj",3),("AAH//w==",4)]{
+            assert_eq!(blackchpok_base64_decoded_len(encoded),Some(len));
+            assert_eq!(blackchpok_strict_base64(encoded).map(|v|v.len()),Some(len));
+        }
+        for invalid in ["","YQ=","YR==","YWJ=","YQ=A","YQ==AAAA","YQ==\n","!!!!"]{
+            assert_eq!(blackchpok_base64_decoded_len(invalid),None);
+            assert!(blackchpok_strict_base64(invalid).is_none());
+        }
     }
     #[test]
     fn gemini_reference_config_catalog_and_wire(){

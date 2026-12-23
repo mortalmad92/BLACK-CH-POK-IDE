@@ -332,10 +332,53 @@ fn blackchpok_manifest_binds_cipher(pin:&BlackchpokRevisionPin,raw:&[u8],cipher_
     }
 }
 
+// Borrow the exact ASCII fields emitted by the Python key-wrapper writer.
+// Do not copy secret-bearing base64 into the general JSON decoder.
+#[cfg(any(windows,test))]
+fn blackchpok_wrapper_whitespace(input:&str)->&str{
+    input.trim_start_matches(|ch:char|matches!(ch,' '|'\t'|'\r'|'\n'))
+}
+#[cfg(any(windows,test))]
+fn blackchpok_wrapper_token<'a>(input:&mut &'a str,token:char)->Option<()>{
+    *input=blackchpok_wrapper_whitespace(*input).strip_prefix(token)?;
+    Some(())
+}
+#[cfg(any(windows,test))]
+fn blackchpok_wrapper_string<'a>(input:&mut &'a str)->Option<&'a str>{
+    let text=blackchpok_wrapper_whitespace(*input).strip_prefix('"')?;
+    let (value,rest)=text.split_once('"')?;
+    if !value.bytes().all(|b|matches!(b,0x20..=0x7e)&&b!=b'\\'){return None;}
+    *input=rest;
+    Some(value)
+}
+#[cfg(any(windows,test))]
+fn blackchpok_key_wrapper_matches_role(raw:&[u8],role:BlackchpokRevisionRole)->Option<()>{
+    use crate::blackchpok_discovery::blackchpok_base64_decoded_len;
+    if raw.is_empty()||raw.len()>BLACKCHPOK_ENVELOPE_LIMIT{return None;}
+    let mut input=std::str::from_utf8(raw).ok()?;
+    blackchpok_wrapper_token(&mut input,'{')?;
+    let mut format=None;let mut kind=None;let mut key=None;
+    for index in 0..3{
+        if index!=0{blackchpok_wrapper_token(&mut input,',')?;}
+        let name=blackchpok_wrapper_string(&mut input)?;
+        blackchpok_wrapper_token(&mut input,':')?;
+        let value=blackchpok_wrapper_string(&mut input)?;
+        let field=match name{"format"=>&mut format,"kind"=>&mut kind,"key"=>&mut key,_=>return None};
+        if field.replace(value).is_some(){return None;}
+    }
+    blackchpok_wrapper_token(&mut input,'}')?;
+    if !blackchpok_wrapper_whitespace(input).is_empty(){return None;}
+    let expected=match role{BlackchpokRevisionRole::Member=>"wallet",BlackchpokRevisionRole::Owner=>"owner"};
+    if format!=Some("blackchpok-key-v1")||kind!=Some(expected){return None;}
+    let size=blackchpok_base64_decoded_len(key?)?;
+    if !(1..=256*1024).contains(&size){return None;}
+    Some(())
+}
+
 /// Candidate-only composition boundary. The caller supplies an independent
 /// revision pin, ciphertext snapshots and the exact fixed-cost KDF.
-/// Success authenticates two envelopes and their manifest binding ONLY.
-/// It does not validate the embedded key identity, local/cloud file pair,
+/// Success authenticates both envelopes, manifest binding and role-specific
+/// key wrapper. It does not validate embedded key identity, local/cloud file pair,
 /// ledger anchor, native checkpoint freshness, PIN, TOTP or any session.
 /// No decrypted key bytes are returned or passed to a callback.
 #[cfg(windows)]
@@ -354,10 +397,9 @@ pub fn blackchpok_authenticate_revision_envelopes(
         let plain=windows::blackchpok_open_v2_with_derivation(&manifest_envelope,&mut derive)?;
         if !blackchpok_manifest_binds_cipher(pin,plain.blackchpok_bytes(),&digest){return Err(Error::InvalidResponse);}
     }
-    // Do not parse the embedded private key with the general JSON decoder:
-    // its strings are not yet secret-aware. Authenticate the tag and wipe.
-    let _plain=windows::blackchpok_open_v2_with_derivation(&key_envelope,&mut derive)?;
-    Ok(())
+    // Validate the authenticated wrapper without allocating decoded secrets.
+    let plain=windows::blackchpok_open_v2_with_derivation(&key_envelope,&mut derive)?;
+    blackchpok_key_wrapper_matches_role(plain.blackchpok_bytes(),pin.role).ok_or(Error::InvalidResponse)
 }
 
 fn blackchpok_read_replica_pair(local:&Path,cloud:&Path,relative:&Path,expected:Option<&str>,strict_v2:bool)->std::io::Result<(BlackchpokReplicaCheck,Option<Vec<u8>>)> {
@@ -879,6 +921,51 @@ mod tests{
         assert!(blackchpok_manifest_binds_cipher(&owner,raw.as_bytes(),&digest));
         assert!(!blackchpok_manifest_binds_cipher(&member,raw.as_bytes(),&digest));
         assert!(!blackchpok_manifest_binds_cipher(&owner,raw.replace("7eb67c2b","00000000").as_bytes(),&digest));
+    }
+    #[test]
+    fn blackchpok_authenticated_key_wrapper_is_role_bound_and_bounded(){
+        use BlackchpokRevisionRole as R;
+        let member=br#"{"format":"blackchpok-key-v1","kind":"wallet","key":"e30="}"#;
+        let owner=br#"{ "key": "e30=", "kind": "owner", "format": "blackchpok-key-v1" }"#;
+        assert_eq!(blackchpok_key_wrapper_matches_role(member,R::Member),Some(()));
+        assert_eq!(blackchpok_key_wrapper_matches_role(owner,R::Owner),Some(()));
+        assert!(blackchpok_key_wrapper_matches_role(member,R::Owner).is_none());
+        assert!(blackchpok_key_wrapper_matches_role(owner,R::Member).is_none());
+        for invalid in [
+            br#"{"format":"blackchpok-key-v1","kind":"wallet","key":"e31="}"#.as_slice(),
+            br#"{"format":"blackchpok-key-v1","kind":"wallet","key":""}"#,
+            br#"{"format":"blackchpok-key-v1","kind":"wallet","key":null}"#,
+            br#"{"format":"blackchpok-key-v1","kind":"wallet","kind":"owner"}"#,
+            br#"{"format":"blackchpok-key-v1","kind":"wallet","key":"e30=","extra":"x"}"#,
+            br#"{"format":"blackchpok-key-v1","kind":"wallet","key":"e30=",}"#,
+            br#"{"format":"blackchpok-key-v1","kind":"wallet","key":"e30="}{}"#,
+            br#"{"format":"blackchpok-key-v1","kind":"w\u0061llet","key":"e30="}"#,
+            br#"{"format":"blackchpok-key-v2","kind":"wallet","key":"e30="}"#,
+        ]{
+            assert!(blackchpok_key_wrapper_matches_role(invalid,R::Member).is_none());
+        }
+        let oversized=format!(r#"{{"format":"blackchpok-key-v1","kind":"wallet","key":"{}"}}"#,"AAAA".repeat(87_382));
+        assert!(blackchpok_key_wrapper_matches_role(oversized.as_bytes(),R::Member).is_none());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn blackchpok_authenticated_cipher_cannot_override_manifest_role(){
+        // Independent AESGCM fixtures, fixed TEST key, four distinct nonces.
+        // Both manifests bind exact ciphertext; only the first has wallet kind.
+        const GOOD_KEY:&[u8]=b"eyJ2IjoyLCJzYWx0IjoiQVFFQkFRRUJBUUVCQVFFQkFRRUJBUT09Iiwibm9uY2UiOiJBUUVCQVFFQkFRRUJBUUVCIiwiY2lwaGVyIjoiRE9HRFdocm9DUkwyYmtWNmRBWXhzNmdHLzdUNnJuMjVpdlp4M2I4bDNGckZ1QVp0M0xRdFVqUk9rcXNRaWF3YjdweHFOMnlhc2luQVZGbnpYTG5rTFFMQW44QXVZS2p2SlVOUCJ9";
+        const GOOD_MANIFEST:&[u8]=b"eyJ2IjoyLCJzYWx0IjoiQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZz09Iiwibm9uY2UiOiJBZ0lDQWdJQ0FnSUNBZ0lDIiwiY2lwaGVyIjoiNEFwLzFNdTBVQy9wdjRDYVh4aTVlSCtCM3dQL2VRcVVORGVpYWhnRlpMVGgydlJBYlZPRnNhb0Q3ZC9Jd216NUU3aHQvQ2ZJdVFWdHN5dlRmSGdQTmIyaU1neGVTejd3aTl4c3BpMWZhOFRSbE9UUzI3YWMzVXlmMXM3UDVVM2RZNlV1NWtrSlF6REduVGZyemhzeGcyeEs4ZVFyRXpyWXJvK0ZSelNZTmNKUk1rUzkySTUxajI1WGc0NXhMOVdUWnlRNkVBMGM5VTNxOFBiak9tWUQ5ekUzTEpoQ0MxbHE1TXp5Mm5vSlBhRlJDWlhNeEFnPSJ9";
+        const BAD_KEY:&[u8]=b"eyJ2IjoyLCJzYWx0IjoiQXdNREF3TURBd01EQXdNREF3TURBdz09Iiwibm9uY2UiOiJBd01EQXdNREF3TURBd01EIiwiY2lwaGVyIjoibFdsYXVYbi9NMkw4WnlRY29jczNiSGsraHAreDFWZlUrNUF3TENZT2l6bnliVmo4bjZVWWtpYk9OaXhIYVZaL2l2Uk5qczZSZHBjY2dCblloOExQWDFsRHhVb0V5SWpVcitNPSJ9";
+        const BAD_MANIFEST:&[u8]=b"eyJ2IjoyLCJzYWx0IjoiQkFRRUJBUUVCQVFFQkFRRUJBUUVCQT09Iiwibm9uY2UiOiJCQVFFQkFRRUJBUUVCQVFFIiwiY2lwaGVyIjoiSDZXbzUxczQ4T25vUDNrSlNaekNhL2N4ZlFzWnBCV0lZVVpQeVdKNlJ2Mk1Wd3BESVZjUFF0Q0lSSEpmNUgrQVg0ZTAvL3pMcTZiVnhteWdjWnExYk5VWW1tRTlCbFI1RVBweitraHVycHNrN25IUEo2SlRYbGlUTXNQSTRnV2VQeWxFeXZuRXQ4UXJjRDJIY2lKcVoyaldkRFREVHlHM09aaU5KRzRHTG9iQitjK1B0L2FHaytQMHg3RGF0eHJWNjViSzRsU2dGVkJLM3ZQRHdMMUJNcGRucjhUcnE2RDkrY2R6LzloMHZiakZ5RzFSc3RRPSJ9";
+        for (manifest,cipher,expected) in [
+            (GOOD_MANIFEST,GOOD_KEY,Ok(())),(BAD_MANIFEST,BAD_KEY,Err(Error::InvalidResponse))
+        ]{
+            let pin=BlackchpokRevisionPin::blackchpok_new(BlackchpokRevisionRole::Member,
+                &"a".repeat(32),&crate::blackchpok_verification_compiler::blackchpok_sha256(manifest),None).unwrap();
+            assert_eq!(blackchpok_authenticate_revision_envelopes(&pin,manifest,cipher,|_,key|{
+                *key=std::array::from_fn(|i|i as u8);Ok(())
+            }),expected);
+        }
+        assert!(blackchpok_owner_development_grant().is_none());
     }
     #[test]
     fn blackchpok_v2_envelope_rejects_malformed_and_downgraded_input(){
