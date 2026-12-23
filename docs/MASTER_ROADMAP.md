@@ -1,5 +1,25 @@
 # BLACKCHPOK — єдина дорожня карта / Master roadmap
 
+## Current execution priority — owner reprioritization 2026-12-23
+
+**Найближча мета — безпечне відновлення та завершення наскрізного робочого сценарію CHPOK на наявному обліковому записі власника, паралельно зі стабілізацією спільного Rust-ядра й автономної міграції.** Новий порядок замінює лише несумісну попередню черговість, не скасовуючи жодної вимоги, ідеї, тесту, прийнятого модуля, релізного ворота або історичного доказу. Це операційна черга, не новий обсяг приймання і не активація грошей.
+
+| Черга | Пакет | Умова переходу |
+|---|---|---|
+| A | Preserve and unblock | Preserve original wallet, OWNER identity, Python oracle, immutable backups, accepted Rust, active migration evidence and all Git work. Reconcile private candidate overlay without blind merge. Fail closed; no new genesis or account reset. |
+| B | Identity and history — current OWNER-MEMBER-CABINETS | Authenticated read-only MEMBER/OWNER access, independent key/role proof, QR/TOTP/PIN, safe cloud-file import, independent recovery factors, encrypted backups and audited historical migration. Missing anchor, unknown ownership or malformed history remain blockers. No payment authority from archive receipts. |
+| C | Independent Chain, Light Node and payments | One host identity/service ownership across standalone and IDE. Actual status, bootstrap, sync/finality, node presence, partition recovery, separate cabinets and independent mobile transaction-bound approval. Founding single host is degraded, not distributed quorum. Synthetic payments and adversarial tests before activation; verified useful work before reward. |
+| D | Public portal and monetary explorer | Maintain bilingual website, license, roadmap and security under PUBLIC_WEBSITE_MAINTENANCE.md. Read-only filtered authenticated historical/live feed, dedicated publisher, freshness/scope and real observed counts; never publish private material or reconstructed untrusted balances as confirmed. Cloudflare/GitHub are optional services, not consensus dependencies. |
+| E | Shared native developer/runtime | Continue independent Supervisor/Guardian/Point Edit/local-agent fixes in parallel where they unblock A–D or protect running work. After critical chain/account closure, return full effort to automatic Python-to-Rust parity, local model runtime, shared demand-driven augmentation, authorized AI tools, live workspace, long-chat and actual model acceptance. Preserve all prior code and reference. |
+| F | Resilient data and shared knowledge | Extend Agent Knowledge, NEUROMESH, RAG, CodeMesh and transaction-first transfer mechanisms: measured routing, fallback, durable resumable ciphertext, independent replica domains, privacy/licensing/consent, quarantine, verified useful knowledge. Federated learning and rewards remain gated. Measure actual transaction latency/throughput and recovery under load. |
+| G | Remaining platform/product portfolio | Preserve every remaining roadmap item: independent modular hosts, compute/GPU marketplace, remote and multimodal execution, mobile/messaging, plugins, UX, cross-platform installation, accessibility, PQ/security and publication. Security-critical dependencies move forward when needed by A–D. |
+
+### Execution and handoff
+- Existing project_state.json remains the authoritative recorded progress ledger; select highest-priority dependency-ready slice. Close implementation, callers/UI, tests, actual acceptance and evidence separately. Preserve all scope, stages, gates, work items and previous evidence. No invented percentage or deadline.
+- If critical work requires owner-only factors, physical access or trust evidence, continue its safe software prerequisites and independent runtime work. Never request secrets in chat, force activation or launch a competing writer. Preserve running processes and partial/accepted drafts. Maintain explicit next action and blocker.
+- Shared native Rust, naming registry, Python-first V2 preflight, role rehearsals, Guardian, exact-candidate CI and physical acceptance remain mandatory. Existing private review is a source candidate, not a second product branch; integrate evidence-backed slices into STABLE, no new review branches.
+- Mandatory privacy, resilient recovery, post-quantum protection, transaction priority, website maintenance and independent mobile payment authorization apply throughout. Public content must distinguish verified vs planned capability. Update website roadmap links and bilingual release notes in next verified site release.
+
 ## Continuous autonomous software development — owner decision 2026-12-23
 
 **Обов'язкова ціль основного агента BLACK CH·POK IDE: автономний розробник програмного забезпечення, а не чат із циклом «генерація → зупинка → відповідь → очікування».** Користувач задає кінцеву мету, агент самостійно доводить програму від 0% до 100% готовності за зафіксованими критеріями. Чат є каналом керування, уточнень та спостереження, а не бар'єром між робочими кроками. Звичайне спілкування залишається доступним, але не зупиняє активний проєкт.

@@ -37,6 +37,9 @@ Binding companion to repository-root AGENTS.md. Read the relevant section before
 ## Privacy-by-design and leak prevention — mandatory owner decision 2026-12-23
 - Read and apply the canonical [privacy gate](SECURITY_ARCHITECTURE.md#mandatory-privacy-by-design-and-leak-prevention-gate--owner-decision-2026-12-23) before all applicable tasks. Identify data flows, public/private scope, authorization, key separation, metadata and logs; preserve per-wallet isolation, encrypt private data, exclude private payloads from public chain and explorer, and test actual leak paths with synthetic secrets. No unverified security claims or bypass of release gates.
 
+## Current execution priority — owner reprioritization 2026-12-23
+- Follow the [canonical operational order](MASTER_ROADMAP.md#current-execution-priority--owner-reprioritization-2026-12-23) and current project_state.json active work item. Prioritize original account/OWNER/history and independent CHPOK; preserve independent native migration stabilization and every backlog item. No scope reduction, new genesis, unsafe restore, unverified money or production activation. Resolve blockers with dependency-ready work rather than unrelated feature expansion.
+
 ## Required detailed reading by task
 Read applicable sections of the preserved full rules (line ranges refer to the immutable original), plus the linked canonical documents:
 - Python/Rust mapping and Supervisor: lines 63–141, 178–271, 455–517; [overnight evidence](docs/NATIVE_MIGRATION_OVERNIGHT.md).

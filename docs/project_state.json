@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-21T09:26:06Z",
+  "updated_at": "2026-12-23T14:24:00Z",
   "last_code_sha": "5d4357c8d33dae3dc441e453bf7e081a57a57656",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
@@ -7837,8 +7837,8 @@
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "DEFERRED until Phase 1 local agent and NEUROMESH acceptance. Verify exact-head authenticated read-only account windows, full MEMBER/OWNER login and status, Drive/QR/TOTP, then finish permitted cabinet operations and global chat without second writer or weakened authorization.",
-      "blocker": "Read-only account route and shared diagnostics published; full cabinet, send and owner controls unfinished. Actual Drive/TOTP, existing ledger and Windows acceptance pending; no live activation.",
+      "next_action": "ACTIVE: restore existing MEMBER/OWNER authenticated read-only cabinets and original history first. Compare pinned Python and private Rust candidates; finish safe cloud recovery-file import, independent key/role proof, QR/TOTP/PIN and audited history transition prerequisites. Verify status and independent chain ownership, then validator-enforced mobile transaction authorization. Preserve original identity, history and balances; no new genesis, automatic activation or unrelated expansion. Safe shared runtime/migration work may proceed independently.",
+      "blocker": "Existing history and account recovery, independent trust anchor, actual Drive/TOTP, full cabinet and Windows acceptance remain open. Historical review is not authorization; no real payments, balance remap or live activation until verified. No acceptance credit from this priority change.",
       "evidence_ids": [
         "security186-owner-member-implementation",
         "security187-explicit-signing",
@@ -8378,7 +8378,7 @@
       ]
     }
   ],
-  "active_work_item": "LOCAL-TOOL-RELIABILITY",
+  "active_work_item": "OWNER-MEMBER-CABINETS",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",

@@ -9,7 +9,7 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - Read this file, [PROJECT_STATUS.md](docs/PROJECT_STATUS.md), the applicable [MASTER_ROADMAP.md](docs/MASTER_ROADMAP.md) sections and detailed rules below.
 - Pin the actual STABLE revision; inspect current code, callers, tests, dependencies, prior work and local changes.
 - Work in STABLE only; no new development branches or MAIN/COMMUNITY changes without the existing authorization and publication gates.
-- Priority: complete actual autonomous native migration; preserve the running owner's process and immutable results.
+- Priority: follow the [current execution order](docs/MASTER_ROADMAP.md#current-execution-priority--owner-reprioritization-2026-12-23): existing MEMBER/OWNER and history recovery, independent CHPOK/Light Node and safe payments, truthful public feed; stabilize shared native migration/runtime in parallel where dependency-ready, then resume wider roadmap. Preserve running owner processes, all accumulated ideas, immutable results and every acceptance gate.
 - Communicate with the owner in Ukrainian; code identifiers/comments in English, product UI and user-facing errors in UA/EN.
 
 ## Task-specific owner directives
