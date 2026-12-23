@@ -106,6 +106,13 @@ def status(local: Path, address: str) -> dict:
     except (OSError, ValueError, OverflowError, RecursionError):
         review, matches, audit_code = "LEDGER_UNAVAILABLE_OR_INVALID", False, "LEDGER_UNAVAILABLE_OR_INVALID"
         ledger_status = "UNAVAILABLE_OR_INVALID"
+    else:
+        # Like readiness() and recover_pinned(), reject a changed input
+        # rather than returning a mixed-time authenticated snapshot.
+        if ledger_disk.read_bytes(local / "chpok_ledger.json") != raw:
+            raise PermissionError("Historical recovery inputs changed.")
+    if device.load_review_receipt(address) != receipt or checkpoint.load(address) != pin:
+        raise PermissionError("Historical recovery selection changed.")
     return {"status": "REVIEW_ONLY", "receipt_status": review, "ledger_status": ledger_status,
             "backup_selected": pin is not None,
             "selected_archive_matches_live": matches,
