@@ -740,6 +740,31 @@ impl Store{
         Ok(self.repair_receipts(index,image)?.into_iter().map(|(_,r)|r)
             .find(|r|r.state==State::Failed&&Receipt::decode(r.encode().as_bytes(),source,image).is_ok()))
     }
+    /// Resolve an earlier failed receipt only within this exact slot and image.
+    pub(crate) fn blackchpok_failed_seed_attempt(&self,index:usize,image:&str,before:u64,
+        receipt:&crate::native_migration_compiler::Receipt)->io::Result<u64>{
+        use crate::native_migration_compiler::State;
+        if receipt.state!=State::Failed||receipt.image!=image{return Err(invalid());}
+        if self.compile_receipt(index,image)?.as_ref()==Some(receipt){return Ok(0);}
+        self.repair_receipts(index,image)?.into_iter().rev()
+            .find(|(n,r)|*n<before&&r==receipt).map(|(n,_)|n).ok_or_else(invalid)
+    }
+    fn blackchpok_machine_seed(&self,index:usize,image:&str,attempt:u64,seed:u64)
+        ->io::Result<(String,crate::native_migration_compiler::Receipt)>{
+        use crate::native_migration_compiler::{Receipt,State};
+        if seed>=attempt{return Err(invalid());}
+        let (text,meta)=if seed==0{
+            (self.verified_draft(index)?,self.compile_receipt(index,image)?.ok_or_else(invalid)?)
+        }else{
+            let meta=self.repair_receipt(index,image,seed)?;
+            let (_,path,_)=self.repair_paths(index,image,seed)?;
+            let text=String::from_utf8(read(&path,MAX_DRAFT)?.ok_or_else(invalid)?).map_err(|_|invalid())?;
+            (text,meta)
+        };
+        if meta.state!=State::Failed{return Err(invalid());}
+        Receipt::decode(meta.encode().as_bytes(),&text,image).map_err(|_|invalid())?;
+        Ok((text,meta))
+    }
     pub fn begin_repair(&self,index:usize,image:&str,attempt:u64)->io::Result<()>{
         if self.repair_status(index,image,attempt)?!=Status::Pending{return Err(invalid());}
         let (intent,_,_)=self.repair_paths(index,image,attempt)?;
@@ -768,6 +793,21 @@ impl Store{
             let expected=crate::native_migration_compiler::additive_machine_candidate(&original,&meta,ordinal);
             return Ok(expected.filter(|s|s.as_bytes()==raw.as_slice()));
         }
+        // New proofs bind the exact earlier failed attempt and its complete
+        // compiler receipt. Older readers safely hold this unknown format.
+        let seeded=format!("BC-REPAIR-MACHINE-2\n{identity}{}\t{}\t",raw.len(),crate::native_migration_compiler::sha256(&raw));
+        if let Some(tail)=std::str::from_utf8(&proof).ok().and_then(|s|s.strip_prefix(&seeded)).and_then(|s|s.strip_suffix('\n')){
+            let parts:Vec<_>=tail.split('\t').collect();
+            if parts.len()!=3{return Ok(None);}
+            let (Ok(seed),Ok(ordinal))=(parts[0].parse::<u64>(),parts[2].parse::<usize>())else{return Ok(None);};
+            if seed==0||seed>=attempt||seed.to_string()!=parts[0]||ordinal.to_string()!=parts[2]{return Ok(None);}
+            let (source,meta)=match self.blackchpok_machine_seed(index,image,attempt,seed){
+                Ok(v)=>v,Err(e) if e.kind()==io::ErrorKind::InvalidData=>return Ok(None),Err(e)=>return Err(e),
+            };
+            if crate::native_migration_compiler::sha256(meta.encode().as_bytes())!=parts[1]{return Ok(None);}
+            let expected=crate::native_migration_compiler::additive_machine_candidate(&source,&meta,ordinal);
+            return Ok(expected.filter(|s|s.as_bytes()==raw.as_slice()));
+        }
         let prefix=format!("BC-REPAIR-GENERATED-1\n{identity}{}\t{}\t",raw.len(),crate::native_migration_compiler::sha256(&raw));
         let Some(tail)=std::str::from_utf8(&proof).ok().and_then(|s|s.strip_prefix(&prefix)).and_then(|s|s.strip_suffix('\n'))else{return Ok(None);};
         let numbers=tail.split('\t').map(str::parse::<u32>).collect::<Result<Vec<_>,_>>();
@@ -784,18 +824,25 @@ impl Store{
     /// Reconstruct the exact edit from the immutable original receipt on
     /// resume; never invent prompt/output token counters.
     pub(crate) fn save_machine_repair_draft(&self,index:usize,image:&str,attempt:u64,ordinal:usize)->io::Result<String>{
+        self.blackchpok_save_seed_machine_repair(index,image,attempt,0,ordinal)
+    }
+    pub(crate) fn blackchpok_save_seed_machine_repair(&self,index:usize,image:&str,attempt:u64,seed:u64,ordinal:usize)->io::Result<String>{
         let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
         let identity=self.repair_identity(index,image,attempt)?;
-        let original=self.verified_draft(index)?;
-        let meta=self.compile_receipt(index,image)?.ok_or_else(invalid)?;
-        let text=crate::native_migration_compiler::additive_machine_candidate(&original,&meta,ordinal).ok_or_else(invalid)?;
+        let (source,meta)=self.blackchpok_machine_seed(index,image,attempt,seed)?;
+        let text=crate::native_migration_compiler::additive_machine_candidate(&source,&meta,ordinal).ok_or_else(invalid)?;
         let proof_path=self.generated_path(index,image,attempt)?;
         if read(&intent,65536)?.as_deref()!=Some(identity.as_bytes())||
             plain_file(&draft)?||plain_file(&evidence)?||plain_file(&proof_path)?{return Err(invalid());}
         write_new(&draft,text.as_bytes())?;
         if read(&draft,MAX_DRAFT)?.as_deref()!=Some(text.as_bytes()){return Err(invalid());}
-        let proof=format!("BC-REPAIR-MACHINE-1\n{identity}{}\t{}\t{ordinal}\n",text.len(),
-            crate::native_migration_compiler::sha256(text.as_bytes()));
+        let digest=crate::native_migration_compiler::sha256(text.as_bytes());
+        let proof=if seed==0{
+            format!("BC-REPAIR-MACHINE-1\n{identity}{}\t{digest}\t{ordinal}\n",text.len())
+        }else{
+            let receipt_digest=crate::native_migration_compiler::sha256(meta.encode().as_bytes());
+            format!("BC-REPAIR-MACHINE-2\n{identity}{}\t{digest}\t{seed}\t{receipt_digest}\t{ordinal}\n",text.len())
+        };
         write_new(&proof_path,proof.as_bytes())?;
         if self.recoverable_repair(index,image,attempt)?.as_deref()!=Some(text.as_str()){return Err(invalid());}
         Ok(text)
@@ -1300,6 +1347,47 @@ mod tests{
         store.finish_repair(0,&image,1,&checked).unwrap();
         assert_eq!(store.verified_draft(0).unwrap(),original);
         assert_eq!(store.compiled_repair(0,&image).unwrap(),Some(1));
+    }
+    #[test]
+    fn blackchpok_seeded_machine_proof_recovers_and_rejects_tampering(){
+        use crate::native_migration_compiler::{Receipt,State,Suggestion,sha256};
+        let p=Temp::new();let src=sources();let rev="c".repeat(40);
+        let image=format!("sha256:{}","a".repeat(64));
+        let original="fn f(){ let x=0; x=1; }";
+        let seed="fn f(){ let x=0; x=2; }";
+        let fixed="fn f(){ let mut x=0; x=2; }";
+        let c=|text:&str|Completion{text:text.into(),prompt_tokens:10,generated_tokens:10,output_budget:20};
+        let root=Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,
+            codes:vec!["E0384".into()],locations:vec![],suggestions:vec![]};
+        let at=seed.find("x=0").unwrap();
+        let meta=Receipt{sha256:sha256(seed.as_bytes()),suggestions:vec![vec![Suggestion{start:at,end:at,replacement:"mut ".into()}]],..root.clone()};
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        store.begin(0).unwrap();store.finish(0,&c(original)).unwrap();store.save_compile_receipt(0,&root).unwrap();
+        store.begin_repair(0,&image,1).unwrap();store.save_repair_draft(0,&image,1,&c(seed)).unwrap();
+        store.finish_repair(0,&image,1,&meta).unwrap();
+        assert_eq!(store.blackchpok_failed_seed_attempt(0,&image,2,&meta).unwrap(),1);
+        assert!(store.blackchpok_failed_seed_attempt(0,&image,1,&meta).is_err());
+        store.begin_repair(0,&image,2).unwrap();
+        assert!(store.blackchpok_save_seed_machine_repair(0,&image,2,2,0).is_err());
+        assert_eq!(store.blackchpok_save_seed_machine_repair(0,&image,2,1,0).unwrap(),fixed);
+        let path=store.generated_path(0,&image,2).unwrap();let proof=fs::read_to_string(&path).unwrap();
+        assert!(proof.starts_with("BC-REPAIR-MACHINE-2\n"));
+        drop(store);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        assert_eq!(store.recoverable_repair(0,&image,2).unwrap().as_deref(),Some(fixed));
+        let digest=sha256(meta.encode().as_bytes());
+        for tail in [format!("2\t{digest}\t0\n"),format!("0\t{digest}\t0\n"),
+            format!("1\t{}\t0\n","0".repeat(64)),format!("1\t{digest}\t1\n")]{
+            let suffix=format!("1\t{digest}\t0\n");
+            fs::write(&path,format!("{}{tail}",proof.strip_suffix(&suffix).unwrap())).unwrap();
+            assert!(store.recoverable_repair(0,&image,2).unwrap().is_none());
+        }
+        fs::write(&path,&proof).unwrap();
+        let checked=Receipt{sha256:sha256(fixed.as_bytes()),image:image.clone(),state:State::Compiled,codes:vec![],locations:vec![],suggestions:vec![]};
+        store.finish_repair(0,&image,2,&checked).unwrap();
+        assert_eq!(store.verified_draft(0).unwrap(),original);
+        assert_eq!(store.repair_receipt(0,&image,1).unwrap(),meta);
+        assert_eq!(store.compiled_repair(0,&image).unwrap(),Some(2));
     }
     #[test]
     fn compile_and_repair_evidence_preserve_original_and_detect_changes(){

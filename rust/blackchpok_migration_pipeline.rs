@@ -661,10 +661,24 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                 },
             };
             if stop(){report.stopped=true;break;}
-            let machine=evidence!(fresh_machine_trial(store,i,&image,&draft,&receipt));
+            // Retain root machine priority and fresh-base rotation. When
+            // root alternatives are exhausted, use the already reviewed
+            // failed seed before consuming another model response.
+            let mut machine=evidence!(fresh_machine_trial(store,i,&image,&draft,&receipt)).map(|ordinal|(0,ordinal));
+            if machine.is_none()&&!RepairStrategy::for_attempt(attempt).fresh_base(){
+                if let Some((text,meta))=&prior{
+                    if meta.sha256!=receipt.sha256{
+                        if let Some(ordinal)=evidence!(fresh_machine_trial(store,i,&image,text,meta)){
+                            let seed=evidence!(store.blackchpok_failed_seed_attempt(i,&image,attempt,meta));
+                            machine=Some((seed,ordinal));
+                        }
+                    }
+                }
+            }
             if !resume{evidence!(store.begin_repair(i,&image,attempt));}
-            if let Some(ordinal)=machine{
-                let text=evidence!(store.save_machine_repair_draft(i,&image,attempt,ordinal));
+            if let Some((seed,ordinal))=machine{
+                let text=if seed==0{evidence!(store.save_machine_repair_draft(i,&image,attempt,ordinal))}
+                    else{evidence!(store.blackchpok_save_seed_machine_repair(i,&image,attempt,seed,ordinal))};
                 crate::native_migration_contract::emit_static_review(&code,&text);
                 event(Phase::MachineRepairDrafted);event(Phase::RepairDrafted);
                 text
@@ -1006,6 +1020,54 @@ mod tests{
                 run_ready_round_ordered(&store,&schedule,&model,&mut guardian,2,read,||false,|_|{}).unwrap();
                 assert_eq!(guardian.seen,vec![OLD.to_owned(),BOTH.to_owned(),FIRST.to_owned()]);
                 assert_eq!(model.0.get(),0);
+            }
+        }
+    }
+    #[test]
+    fn blackchpok_seeded_machine_trial_avoids_model_and_preserves_fresh_base(){
+        use crate::native_migration_compiler::Suggestion;
+        const OLD:&str="fn f(){ let x=0; x=1; }";
+        const SEED:&str="fn f(){ let x=0; x=2; }";
+        const FIXED:&str="fn f(){ let mut x=0; x=2; }";
+        struct Local(Cell<usize>);
+        impl Model for Local{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("saved original")}
+            fn repair(&self,_:&str,draft:&str,_:&Receipt)->Result<Completion,ModelError>{
+                assert_eq!(draft,OLD);self.0.set(self.0.get()+1);Ok(completion(OLD))
+            }
+        }
+        struct Guardian{image:String,seen:Vec<String>}
+        impl Compiler for Guardian{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,CompilerError>{
+                assert_eq!(code,FIXED);self.seen.push(code.into());
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:State::Compiled,
+                    codes:vec![],locations:vec![],suggestions:vec![]})
+            }
+        }
+        for attempt in [2,3]{
+            let p=Temp::new();let src=sources();let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+            let schedule=SourceSchedule::inventory(&src);let model=Local(Cell::new(0));
+            let image=format!("sha256:{}","a".repeat(64));
+            let mut guardian=Guardian{image:image.clone(),seen:vec![]};
+            let root=Receipt{sha256:sha256(OLD.as_bytes()),image:image.clone(),state:State::Failed,
+                codes:vec!["E0384".into()],locations:vec![],suggestions:vec![]};
+            let at=SEED.find("x=0").unwrap();
+            let meta=Receipt{sha256:sha256(SEED.as_bytes()),suggestions:vec![vec![Suggestion{start:at,end:at,replacement:"mut ".into()}]],..root.clone()};
+            store.begin(0).unwrap();store.finish(0,&completion(OLD)).unwrap();store.save_compile_receipt(0,&root).unwrap();
+            store.begin_repair(0,&image,1).unwrap();store.save_repair_draft(0,&image,1,&completion(SEED)).unwrap();
+            store.finish_repair(0,&image,1,&meta).unwrap();
+            let mut phases=vec![];
+            let report=run_ready_round_ordered(&store,&schedule,&model,&mut guardian,attempt,read,||false,|e|phases.push(e.phase)).unwrap();
+            assert_eq!(store.verified_draft(0).unwrap(),OLD);
+            assert_eq!(store.repair_receipt(0,&image,1).unwrap(),meta);
+            if attempt==2{
+                assert_eq!(report.metadata_ready,1);assert_eq!(model.0.get(),0);
+                assert_eq!(guardian.seen,vec![FIXED.to_owned()]);
+                assert!(phases.contains(&Phase::MachineRepairDrafted));
+            }else{
+                assert_eq!(report.metadata_ready,0);assert_eq!(model.0.get(),1);
+                assert!(guardian.seen.is_empty());assert!(phases.contains(&Phase::DuplicateRepair));
             }
         }
     }
