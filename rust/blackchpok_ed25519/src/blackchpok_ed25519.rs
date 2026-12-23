@@ -115,6 +115,19 @@ pub fn blackchpok_restore_verified_native_publisher_candidate(
     )
 }
 
+/// Windows reservation using the fixed local signature verifier. No
+/// publication authorization or transport is granted by this candidate.
+#[cfg(windows)]
+pub fn blackchpok_reserve_verified_native_publisher_candidate(
+    network:&str,expected_bundle:&str,
+    wire:&blackchpok_point_edit::blackchpok_public_feed::BlackchpokPublicWireRehearsal,
+    now_ms:u64,consent:bool,
+)->Result<String,blackchpok_point_edit::blackchpok_chain_client::Error>{
+    blackchpok_point_edit::blackchpok_chain_client::blackchpok_reserve_native_publisher_candidate(
+        network,expected_bundle,wire,now_ms,consent,blackchpok_verify_ed25519,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -260,6 +260,28 @@ pub(crate) fn blackchpok_writer_options(create: bool) -> OpenOptions {
     options
 }
 
+/// Fixed-name exclusive writer marker in an existing trusted directory.
+/// Never truncate or delete the marker. Windows share_mode(0) holds the
+/// lease until the owned File drops. Reuse handle identity checks to reject
+/// hard links, devices and reparse points. This is a cooperating-writer
+/// lock, not a sandbox against same-user mutation of parent directories.
+#[cfg(windows)]
+pub(crate) fn blackchpok_open_publication_writer(root:&Path)->io::Result<File>{
+    use std::os::windows::fs::OpenOptionsExt;
+    let relative=Path::new(".native_publisher.lock");
+    let existing=blackchpok_checked_read_path(root,relative)?;
+    let path=match &existing{
+        Some(path)=>path.clone(),
+        None=>root.canonicalize()?.join(relative),
+    };
+    let mut options=blackchpok_writer_options(existing.is_none());
+    options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    let file=options.open(path)?;
+    blackchpok_read_identity(&file)?;
+    blackchpok_lock_writer(&file)?;
+    Ok(file)
+}
+
 pub(crate) fn blackchpok_lock_writer(file: &File) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {

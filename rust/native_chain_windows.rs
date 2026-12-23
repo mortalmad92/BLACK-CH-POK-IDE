@@ -1,5 +1,5 @@
 //! Narrow Windows OS adapter for the existing read-only control session.
-//! No wallet/OWNER key access, keyring writes, or homemade cryptography.
+//! No wallet/OWNER key access or homemade cryptography. Publisher-only metadata updates are separately scoped.
 use super::Error;
 use std::{ffi::c_void,ptr};
 type Handle=*mut c_void;
@@ -13,6 +13,7 @@ struct Credential{
 extern "system"{
     fn CredReadW(target:*const u16,kind:u32,flags:u32,result:*mut *mut Credential)->i32;
     fn CredFree(value:*mut c_void);
+    fn CredWriteW(credential:*const Credential,flags:u32)->i32;
     fn RegOpenKeyExW(key:Handle,subkey:*const u16,options:u32,access:u32,result:*mut Handle)->i32;
     fn RegCloseKey(key:Handle)->i32;
     fn RegEnumKeyExW(key:Handle,index:u32,name:*mut u16,name_len:*mut u32,reserved:*mut u32,
@@ -123,6 +124,28 @@ pub(super) fn blackchpok_read_publication_pin(network:&str)->Result<Option<Vec<u
     let account=format!("publisher:{network}");
     let target=format!("BlackChpokIDE.PublicPublisher.v1:{network}");
     blackchpok_read_account(&target,&account,blackchpok_parse_metadata_blob)
+}
+// Only an existing network-bound Publisher record can be advanced.
+// The caller holds the fixed local publisher lease and has validated the
+// transition. The input is ASCII public metadata, never a secret.
+// WinVault does not supply compare-and-swap: the cooperating lease and
+// pre/post reads are required, and cannot protect against other same-user code.
+pub(super) fn blackchpok_advance_publication_pin(network:&str,prior:&[u8],next:&[u8])->Result<(),Error>{
+    if !super::blackchpok_is_hex(network,64)||next.is_empty()||next.len()>1024||
+        !next.iter().all(|b|matches!(b,0x20..=0x7e))||prior==next{return Err(Error::InvalidResponse);}
+    if blackchpok_read_publication_pin(network)?.as_deref()!=Some(prior){return Err(Error::ControlUnavailable);}
+    let mut target=wide(&format!("BlackChpokIDE.PublicPublisher.v1:{network}"));
+    let mut username=wide(&format!("publisher:{network}"));
+    let mut blob=next.iter().flat_map(|&byte|[byte,0]).collect::<Vec<u8>>();
+    let credential=Credential{flags:0,kind:1,target:target.as_mut_ptr(),comment:ptr::null_mut(),
+        last_written:[0;2],blob_size:blob.len() as u32,blob:blob.as_mut_ptr(),
+        persist:2,attribute_count:0,attributes:ptr::null_mut(),target_alias:ptr::null_mut(),username:username.as_mut_ptr()};
+    // SAFETY: CRED_TYPE_GENERIC, local-machine persistence, owned live
+    // NUL-terminated UTF-16 buffers and bounded non-secret credential blob.
+    // No delete, fallback, generic arbitrary-target writer or retry.
+    if unsafe{CredWriteW(&credential,0)}==0{return Err(Error::ControlUnavailable);}
+    if blackchpok_read_publication_pin(network)?.as_deref()!=Some(next){return Err(Error::ControlUnavailable);}
+    Ok(())
 }
 pub(super) fn blackchpok_normcase(path:&str)->Option<String>{
     #[link(name="kernel32")]

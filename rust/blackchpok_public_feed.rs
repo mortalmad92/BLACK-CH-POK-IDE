@@ -609,6 +609,14 @@ struct BlackchpokPublicationPin{
 
 #[cfg(any(windows,test))]
 impl BlackchpokPublicationPin{
+    fn blackchpok_bytes(&self)->Vec<u8>{
+        use std::fmt::Write;
+        let mut key=String::with_capacity(64);
+        for byte in self.publication_public{let _=write!(&mut key,"{byte:02x}");}
+        let sequence=|n:Option<u64>|n.map(|v|v.to_string()).unwrap_or_else(||"null".into());
+        format!(r#"{{"schema":"blackchpok-publication-pin-v1","network":{},"publication_public":{},"bundle_sha256":{},"committed_sequence":{},"pending_sequence":{}}}"#,
+            q(&self.network),q(&key),q(&self.bundle_sha256),sequence(self.committed_sequence),sequence(self.pending_sequence)).into_bytes()
+    }
     fn blackchpok_parse(raw:&[u8],network:&str)->BlackchpokResult<Self>{
         use crate::blackchpok_chain_client::BLACKCHPOK_OWNER_SIGNING_PUBLIC;
         use BlackchpokPublicFeedError::InvalidPublicationJournal as E;
@@ -694,6 +702,44 @@ pub(crate) fn blackchpok_restore_native_pinned_publication(
     blackchpok_verify_pinned_pending(&stored,&pin,&mut verify)?;
     if load()?!=raw{return Err(BlackchpokPublicFeedError::PublicationUnresolved);}
     Ok(stored)
+}
+
+/// Reserve only one new packet against an existing independently selected
+/// pin. Caller MUST hold the native publisher writer lease for this entire
+/// operation. Save immutable bytes first, then compare and advance the pin.
+/// The operation never enrolls, rotates keys, clears pending or sends HTTP.
+/// A failed write/readback is uncertain, not permission to retry or reset.
+#[cfg(any(windows,test))]
+pub(crate) fn blackchpok_reserve_native_pinned_publication(
+    root:&std::path::Path,network:&str,expected_bundle:&str,
+    wire:&BlackchpokPublicWireRehearsal,now_ms:u64,
+    mut load:impl FnMut()->BlackchpokResult<Vec<u8>>,
+    mut advance:impl FnMut(&[u8],&[u8])->BlackchpokResult<()>,
+    mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->BlackchpokResult<String>{
+    use BlackchpokPublicFeedError as E;
+    let prior=load()?;
+    let mut pin=BlackchpokPublicationPin::blackchpok_parse(&prior,network)?;
+    if pin.bundle_sha256!=expected_bundle{return Err(E::PublicationUnresolved);}
+    let mut stored=BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(root,&pin.bundle_sha256,network)?;
+    blackchpok_verify_pinned_pending(&stored,&pin,&mut verify)?;
+    stored.journal.blackchpok_reserve_rehearsal(wire,now_ms)?;
+    stored.pending_body=Some(wire.body.clone());
+    pin.pending_sequence=stored.journal.blackchpok_pending_sequence();
+    // Verify against the independent native key before creating a bundle.
+    // A caller-selected signature callback remains rehearsal-only.
+    blackchpok_verify_pinned_pending(&stored,&pin,&mut verify)?;
+    let digest=stored.blackchpok_save(root)?;
+    pin.bundle_sha256=digest.clone();
+    let next=pin.blackchpok_bytes();
+    if load()?!=prior{return Err(E::PublicationUnresolved);}
+    advance(&prior,&next)?;
+    if load()?!=next{return Err(E::PublicationUnresolved);}
+    // Verify the selected revision again, not just the native write.
+    let restored=BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(root,&digest,network)?;
+    blackchpok_verify_pinned_pending(&restored,&pin,&mut verify)?;
+    if load()?!=next{return Err(E::PublicationUnresolved);}
+    Ok(digest)
 }
 
 impl BlackchpokPublicationJournal{
@@ -1586,6 +1632,60 @@ mod tests{
         },|_,_,_|true),Err(E::PublicationUnresolved)));
         assert_eq!(reads,2);
     }
+    #[test]
+    #[cfg(any(windows,target_os="macos",all(target_os="linux",any(target_arch="x86",target_arch="x86_64"))))]
+    fn blackchpok_native_publisher_reservation_persists_before_pin_and_blocks_replay(){
+        use std::{cell::{Cell,RefCell},fs,sync::atomic::Ordering};
+        use BlackchpokPublicFeedError as E;
+        struct BlackchpokReserveFixture(std::path::PathBuf);
+        impl Drop for BlackchpokReserveFixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let path=std::env::temp_dir().join(format!("blackchpok-publication-reserve-test-{}-{}",std::process::id(),
+            BLACKCHPOK_PUBLICATION_STAGE.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&path).unwrap();
+        let root=BlackchpokReserveFixture(path);
+        let network="b".repeat(64);
+        let now=1_700_000_010_000;
+        let wire=blackchpok_journal_fixture(1);
+        let journal=BlackchpokPublicationJournal::blackchpok_new_rehearsal(&network).unwrap();
+        let digest=journal.blackchpok_save_rehearsal(&root.0,None).unwrap();
+        let original=BlackchpokPublicationPin{network:network.clone(),publication_public:[7;32],
+            bundle_sha256:digest.clone(),committed_sequence:None,pending_sequence:None}.blackchpok_bytes();
+        let state=RefCell::new(original.clone());
+        let writes=Cell::new(0);
+        let load=||Ok(state.borrow().clone());
+        let advance=|prior:&[u8],next:&[u8]|{
+            assert_eq!(state.borrow().as_slice(),prior);
+            let pin=BlackchpokPublicationPin::blackchpok_parse(next,&network).unwrap();
+            let restored=BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(&root.0,&pin.bundle_sha256,&network).unwrap();
+            assert_eq!(restored.blackchpok_pending_body(),Some(wire.body.as_slice()));
+            assert_eq!(pin.committed_sequence,None);
+            assert_eq!(pin.pending_sequence,Some(1));
+            writes.set(writes.get()+1);
+            *state.borrow_mut()=next.to_vec();
+            Ok(())
+        };
+        let verify=|key:&[u8;32],_:&[u8],signature:&[u8;64]|key==&[7;32]&&signature==&[9;64];
+        assert_eq!(blackchpok_reserve_native_pinned_publication(&root.0,&network,&"0".repeat(64),&wire,now,load,advance,verify),Err(E::PublicationUnresolved));
+        assert_eq!(blackchpok_reserve_native_pinned_publication(&root.0,&network,&digest,&wire,now,load,advance,|_,_,_|false),Err(E::InvalidPublicationSignature));
+        assert_eq!(writes.get(),0);
+        assert_eq!(*state.borrow(),original);
+        let reads=Cell::new(0);
+        let racing_load=||{
+            reads.set(reads.get()+1);
+            Ok(if reads.get()==1{original.clone()}else{b"changed".to_vec()})
+        };
+        assert_eq!(blackchpok_reserve_native_pinned_publication(&root.0,&network,&digest,&wire,now,racing_load,advance,verify),Err(E::PublicationUnresolved));
+        assert_eq!(writes.get(),0);
+        let next=blackchpok_reserve_native_pinned_publication(&root.0,&network,&digest,&wire,now,load,advance,verify).unwrap();
+        assert_ne!(next,digest);
+        assert_eq!(writes.get(),1);
+        let pinned=blackchpok_restore_native_pinned_publication(&root.0,&network,load,verify).unwrap();
+        assert_eq!(pinned.blackchpok_pending_body(),Some(wire.body.as_slice()));
+        assert_eq!(blackchpok_reserve_native_pinned_publication(&root.0,&network,&next,&wire,now,load,advance,verify),Err(E::PublicationUnresolved));
+        assert_eq!(writes.get(),1);
+        assert!(root.0.join(blackchpok_publication_bundle_path(&digest).unwrap()).is_file());
+    }
+
     #[test]
     fn blackchpok_public_money_is_exact_and_bounded(){
         for (raw,expected) in [("1.25",1_250_000),("1e-06",1),("0.000001",1),("21000000",BLACKCHPOK_MAX_MICRO)]{

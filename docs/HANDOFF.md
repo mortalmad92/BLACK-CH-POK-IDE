@@ -39,3 +39,10 @@
 - Verification: prior publisher commit agent/source policy CI passed; compiler/provider queued, Point Edit cancelled. One synthetic filesystem Rust test added, not executed; no local compiler. See [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl).
 - Blockers: authorized native enrollment and monotonic pin advance under exclusive ownership, key custody, authenticated expired-state reconciliation, HTTPS, CI/Guardian/physical Windows. Read rechecks are not atomic. No owner-PC update or restart before gates.
 - Priority remains verified public explorer first, then OWNER/MEMBER login. Original-history and account security gates unchanged.
+
+## 2026-12-24 — native Publisher reservation candidate
+
+- Base: `ce988b04c73392aa55e13e3a619eeef2ae1de306`. Existing enrolled Publisher metadata may reserve one verified pending packet after immutable durable save, exact prior-state check and post-write readback. Fixed Windows exclusive writer marker and separate scoped CredWriteW metadata path; shared Rust and isolated fixed verifier wrapper. Python untouched, no dependencies, site or production changes.
+- Verification: previous ce988b0 agent/source policy CI passed, compiler/provider queued. One new filesystem regression test with synthetic pin store and signature callback, not executed; no local Rust toolchain. Microsoft native API docs reviewed. No real store writes, tests/Guardian/physical acceptance or acceptance credit.
+- Blockers: independent enrollment/authorization, key custody/signing, authenticated reconciliation (including expiry and pending-clear), HTTPS, actual native lock/store/CI/model verification. Cooperating lock only; no hostile same-user CAS guarantee. No owner-PC update before gates.
+- Next: validate exact CI; finish safe publisher enrollment and signing, then authenticated transport/reconciliation. Verified website remains first, then OWNER/MEMBER login.

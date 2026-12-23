@@ -698,6 +698,27 @@ pub fn blackchpok_restore_native_publisher_candidate(
             .ok_or(E::PublicationStorageUnavailable),verify).map_err(|_|Error::ControlUnavailable)
 }
 
+/// Reserve an already signed offline Publisher packet using the dedicated
+/// native pin and existing writer lease. This is not authorization to send.
+/// No initial enrollment, key changes, pending-clear or wallet access.
+/// The caller must explicitly authorize this local state transition.
+#[cfg(windows)]
+pub fn blackchpok_reserve_native_publisher_candidate(
+    network:&str,expected_bundle:&str,
+    wire:&crate::blackchpok_public_feed::BlackchpokPublicWireRehearsal,
+    now_ms:u64,consent:bool,verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<String,Error>{
+    use crate::blackchpok_public_feed::BlackchpokPublicFeedError as E;
+    if !consent||!blackchpok_is_hex(network,64)||!blackchpok_is_hex(expected_bundle,64){return Err(Error::ControlUnavailable);}
+    let root=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?.join("public_publisher");
+    let _lease=crate::blackchpok_durable::blackchpok_open_publication_writer(&root).map_err(|_|Error::ControlUnavailable)?;
+    crate::blackchpok_public_feed::blackchpok_reserve_native_pinned_publication(&root,network,expected_bundle,wire,now_ms,
+        ||windows::blackchpok_read_publication_pin(network).map_err(|_|E::PublicationStorageUnavailable)?
+            .ok_or(E::PublicationStorageUnavailable),
+        |prior,next|windows::blackchpok_advance_publication_pin(network,prior,next).map_err(|_|E::PublicationUnresolved),
+        verify).map_err(|_|Error::ControlUnavailable)
+}
+
 /// Redacted local observation. The native pin is sampled again afterwards.
 /// Never grants rights or proves remote durability or successful decryption.
 pub fn blackchpok_inspect_drive_replicas()->BlackchpokVaultStatus{
