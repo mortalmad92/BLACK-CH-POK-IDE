@@ -1371,6 +1371,41 @@ fn heat_tooltip(states:&[(FileDot,String)],range:std::ops::Range<usize>,uk:bool)
         }
     }
 }
+/// One bilingual legend, drawn with exactly the same palette as the map.
+/// Dark unused cells share the waiting color but are not work items.
+fn blackchpok_heat_legend(uk:bool)->[(FileDot,&'static str);6]{
+    use FileDot::*;
+    if uk{[
+        (Passed,"Зелений — перевірку етапу пройдено"),
+        (Active,"Синій — виконується робота"),
+        (Saved,"Жовтий — збережено, ще не перевірено"),
+        (Failed,"Червоний — помилка"),
+        (Held,"Коричневий — відкладено"),
+        (Waiting,"Темний — очікує або клітинка порожня"),
+    ]}else{[
+        (Passed,"Green — checkpoint passed"),
+        (Active,"Blue — work in progress"),
+        (Saved,"Amber — saved, not verified yet"),
+        (Failed,"Red — failed"),
+        (Held,"Brown — held"),
+        (Waiting,"Dark — waiting or unused cell"),
+    ]}
+}
+fn blackchpok_heat_hover(ui:&mut egui::Ui,detail:&str,uk:bool){
+    ui.label(detail);
+    ui.separator();
+    ui.strong(if uk{"Кольори живої карти"}else{"Live map colors"});
+    for (dot,label) in blackchpok_heat_legend(uk){
+        ui.horizontal(|ui|{
+            let (rect,_)=ui.allocate_exact_size(egui::vec2(9.,9.),egui::Sense::hover());
+            ui.painter().rect_filled(rect,1.,heat_color(dot));
+            ui.painter().rect_stroke(rect,1.,egui::Stroke::new(0.5,ui.visuals().text_color()),egui::StrokeKind::Inside);
+            ui.label(label);
+        });
+    }
+    ui.small(if uk{"Точки показують етапи та фрагменти, не рядки коду. Зелений не означає прийняту інтеграцію всього файлу."}
+        else{"Cells show checkpoints and parts, not code lines. Green does not mean the entire file is accepted."});
+}
 fn file_card_percent(file:&FileProgress)->usize{
     // Each final checkpoint is worth 25%; verified saved local chunks
     // provide partial evidence of the first checkpoint only.
@@ -1402,7 +1437,7 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     ui.spacing_mut().item_spacing.x=HEAT_CARD_GAP;
                     for (path,file) in rows.iter().skip(row*cards_per_row).take(cards_per_row).copied(){
                 ui.push_id(file.index,|ui|{
-                    let (rect,_)=ui.allocate_exact_size(egui::vec2(card_width.min(ui.available_width().max(1.)),HEAT_CARD_HEIGHT),egui::Sense::hover());
+                    let (rect,card_hover)=ui.allocate_exact_size(egui::vec2(card_width.min(ui.available_width().max(1.)),HEAT_CARD_HEIGHT),egui::Sense::hover());
                     // Overlay widgets must not grow the virtual row's layout.
                     let mut card=ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     let ui=&mut card;
@@ -1417,9 +1452,10 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     }else{tr("Started","Розпочато").to_owned()};
                     let title_rect=egui::Rect::from_min_max(inner.min,egui::pos2((inner.right()-78.).max(inner.left()),inner.top()+15.));
                     ui.put(title_rect,egui::Label::new(egui::RichText::new(format!("{name} → {target}.rs")).small().color(title_color)).truncate())
-                        .on_hover_text(format!("{path}\n{}",tr("Target name is illustrative; canonical module mapping may differ.","Назва цілі умовна; канонічний модуль може відрізнятися.")));
+                        .on_hover_ui(|ui|blackchpok_heat_hover(ui,&format!("{path}\n{}",tr("Target name is illustrative; canonical module mapping may differ.","Назва цілі умовна; канонічний модуль може відрізнятися.")),uk));
                     ui.put(egui::Rect::from_min_max(egui::pos2(title_rect.right(),inner.top()),egui::pos2(inner.right(),inner.top()+15.)),
-                        egui::Label::new(egui::RichText::new(pct).small().strong().color(title_color)).truncate());
+                        egui::Label::new(egui::RichText::new(pct).small().strong().color(title_color)).truncate())
+                        .on_hover_ui(|ui|blackchpok_heat_hover(ui,&format!("{path}\n{}: {percent}%",tr("Checkpoint progress","Прогрес контрольних етапів")),uk));
                     let mut tasks=Vec::with_capacity(file.chunk_total+8);
                     for (i,stage) in file.stages.iter().enumerate(){
                         let label=match i{0=>tr("Verified draft receipt","Доказ збереження чернетки"),1=>tr("Guardian metadata","Guardian: метадані"),
@@ -1442,7 +1478,9 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     let capacity=HEAT_ROWS*cols;
                     let origin=egui::pos2(inner.left(),inner.top()+16.);
                     let grid=egui::Rect::from_min_size(origin,egui::vec2(cols as f32*(HEAT_CELL+HEAT_GAP)-HEAT_GAP,HEAT_HEIGHT));
-                    let _=grid;
+                    // The cell/label tooltips own their own hit regions. Only
+                    // use the card background response in the empty margins.
+                    let mut cell_hovered=false;
                     for i in 0..capacity{
                         let range=heat_range(i,tasks.len(),capacity);
                         let states=&tasks[range.clone()];
@@ -1452,8 +1490,9 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                         ui.painter().rect_filled(cell,1.,heat_color(dot));
                         let response=ui.interact(cell,ui.id().with(("heat-cell",i)),egui::Sense::hover());
                         if response.hovered(){
+                            cell_hovered=true;
                             let hint=heat_tooltip(states,range.clone(),uk);
-                            response.on_hover_text(format!("{path}\n{hint}"));
+                            response.on_hover_ui(|ui|blackchpok_heat_hover(ui,&format!("{path}\n{hint}"),uk));
                         }
                     }
                     let saved=file.chunks.values().filter(|s|**s==FileDot::Saved).count();
@@ -1461,7 +1500,14 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     let bottom=origin.y+HEAT_HEIGHT+1.;
                     let button_width=if file.export.is_some(){95.}else{0.};
                     ui.put(egui::Rect::from_min_max(egui::pos2(inner.left(),bottom),egui::pos2((inner.right()-button_width).max(inner.left()),inner.bottom())),
-                        egui::Label::new(egui::RichText::new(status).small().color(title_color)).truncate());
+                        egui::Label::new(egui::RichText::new(status).small().color(title_color)).truncate())
+                        .on_hover_ui(|ui|blackchpok_heat_hover(ui,&format!("{path}\n{}",tr("L: saved local parts · C: cloud tasks · passed checkpoints / 4","L: збережені локальні фрагменти · C: хмарні завдання · пройдені етапи / 4")),uk));
+                    if !cell_hovered&&card_hover.hover_pos().is_some_and(|pos|{
+                        // Exclude title/footer (including preview button).
+                        pos.y>=origin.y&&pos.y<bottom&&(!grid.contains(pos)||!cell_hovered)
+                    }){
+                        card_hover.on_hover_ui(|ui|blackchpok_heat_hover(ui,path,uk));
+                    }
                     if file.export.is_some(){
                         let label=if percent==100{tr("Open file","Відкрити файл")}else{tr("Preview .rs","Перегляд .rs")};
                         if ui.put(egui::Rect::from_min_max(egui::pos2(inner.right()-button_width,bottom),inner.right_bottom()),egui::Button::new(label).small())
@@ -3262,6 +3308,23 @@ mod tests{
         let mut t=DrawTiming::default();assert_eq!(t.last_us,None);
         t.record(Duration::from_millis(12));t.record(Duration::from_millis(48));
         assert_eq!(t.samples,2);assert_eq!(t.last_us,Some(48_000));assert_eq!(t.max_us,48_000);assert_eq!(t.slow,1);
+    }
+    #[test]
+    fn blackchpok_live_map_legend_covers_every_color_in_both_languages(){
+        let ua=blackchpok_heat_legend(true);
+        let en=blackchpok_heat_legend(false);
+        let expected=[FileDot::Passed,FileDot::Active,FileDot::Saved,FileDot::Failed,FileDot::Held,FileDot::Waiting];
+        assert_eq!(ua.map(|(dot,_)|dot),expected);
+        assert_eq!(en.map(|(dot,_)|dot),expected);
+        for (a,b) in ua.iter().zip(en.iter()){
+            assert_eq!(heat_color(a.0),heat_color(b.0));
+            assert_ne!(a.1,b.1);
+        }
+        assert!(ua[2].1.contains("не перевірено"));
+        assert!(ua[4].1.contains("відкладено"));
+        assert!(ua[5].1.contains("порожня"));
+        assert!(en[5].1.contains("unused"));
+        assert!(heat_tooltip(&[],0..0,true).contains("Порожня"));
     }
     #[test]
     fn file_map_order_remains_stable_during_live_status_changes(){
