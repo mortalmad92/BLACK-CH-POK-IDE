@@ -64,6 +64,8 @@ pub enum Event {
     KnowledgeScore{endpoint:String,model:String,passed:usize,total:usize,missed:u16,latency_ms:u64},
     Failed{endpoint:String,model:Option<String>,reason:Failure},
     Held{endpoint:String,model:String},
+    /// No eligible public task was found, without a model request.
+    PublicExhausted{endpoint:String,model:String},
     ModelCooldown{endpoint:String,model:String,retry_ms:u64,streak:u32},
     PublicSaved{endpoint:String,model:String},
     PublicPointSaved{endpoint:String,model:String},
@@ -875,7 +877,12 @@ pub(crate) fn blackchpok_route_audit_recovering(route:&Route,transport:&impl Tra
                         if interleave{s.pending.push_front((key,true));}
                         else{s.pending.push_back((key,true));}
                     },
-                    Ok(PublicStep::Exhausted)=>(),
+                    Ok(PublicStep::Exhausted)=>{
+                        if work_first&&!called.load(Ordering::Relaxed)&&!stop()
+                            &&work.allowed(&route.endpoint)&&s.summary.fenced.is_none(){
+                            emit(Event::PublicExhausted{endpoint:endpoint.clone(),model:key.model});
+                        }
+                    },
                     Ok(PublicStep::RejectedCompleted)=>{
                         s.pool.probe(&key,Admission::Unknown,false,millis(start),u64::MAX).map_err(|_|AuditError::Worker)?;
                         emit(Event::PublicFailed{endpoint:endpoint.clone(),model:key.model.clone(),reason:Failure::Rejected});
@@ -927,7 +934,12 @@ pub(crate) fn blackchpok_route_audit_recovering(route:&Route,transport:&impl Tra
                     },
                     Ok(PublicStep::Exhausted)=>{
                         s.pool.finish_probe(&lease,Admission::Unknown,false,millis(start),u64::MAX).map_err(|_|AuditError::Worker)?;
-                        s.summary.held+=1;emit(Event::Held{endpoint:endpoint.clone(),model:key.model});
+                        s.summary.held+=1;
+                        if !called&&!stop()&&work.allowed(&route.endpoint)&&s.summary.fenced.is_none(){
+                            emit(Event::PublicExhausted{endpoint:endpoint.clone(),model:key.model});
+                        }else{
+                            emit(Event::Held{endpoint:endpoint.clone(),model:key.model});
+                        }
                     },
                     other=>{
                         let reason=match other{Err(reason)=>reason,Ok(PublicStep::Saved|PublicStep::PointSaved)=>Failure::Worker,_=>Failure::Rejected};
@@ -1153,9 +1165,14 @@ mod tests{
         let r=parse_manifest(format!("{KILO_FREE_BASE}\tsuffix\t1\t31000\n").as_bytes()).unwrap().remove(0);
         let t=T(Mutex::new(vec![]));let h=Mutex::new(ModelRecovery::default());
         let start=Instant::now();
-        let out=route_audit_recovering(&r,&t,&|_|{},&||start.elapsed()>Duration::from_secs(2),
+        let events=Mutex::new(Vec::new());
+        let out=route_audit_recovering(&r,&t,&|event|events.lock().unwrap().push(event),&||start.elapsed()>Duration::from_secs(2),
             ProbeKind::Health,&W(Mutex::new(BTreeSet::new())),true,Some(0),Some(&h)).unwrap();
         assert_eq!((out.attempted,out.verified),(1,1));
+        let exhausted=events.into_inner().unwrap().into_iter().filter_map(|event|match event{
+            Event::PublicExhausted{model,..}=>Some(model),_=>None
+        }).collect::<BTreeSet<_>>();
+        assert_eq!(exhausted,["a:free".to_owned(),"b:free".to_owned(),"c:free".to_owned()].into_iter().collect());
         assert_eq!(t.0.into_inner().unwrap(),["c:free"]);
         assert!(start.elapsed()<Duration::from_secs(2));
     }
