@@ -18,6 +18,9 @@ impl Drop for BlackchpokLookup{
 enum BlackchpokDiscovery{Idle,Checking,Timeout,Failed,Report(BlackchpokReport,Instant)}
 impl BlackchpokDiscovery{
     fn blackchpok_label(self,uk:bool)->(String,egui::Color32){
+        self.blackchpok_label_at(uk,Instant::now())
+    }
+    fn blackchpok_label_at(self,uk:bool,now:Instant)->(String,egui::Color32){
         use egui::Color32;
         let tr=|en:&'static str,ua:&'static str|if uk{ua}else{en};
         let amber=Color32::from_rgb(219,161,57);
@@ -25,7 +28,7 @@ impl BlackchpokDiscovery{
             Self::Checking=>(tr("Checking…","Перевірка…").into(),amber),
             Self::Timeout=>(tr("Timed out","Час вичерпано").into(),amber),
             Self::Failed=>(tr("Unavailable","Недоступно").into(),amber),
-            Self::Report(_,at) if at.elapsed()>=Duration::from_secs(300)=>(tr("Stale","Застаріло").into(),Color32::GRAY),
+            Self::Report(_,at) if !now.checked_duration_since(at).is_some_and(|age|age<Duration::from_secs(300))=>(tr("Stale","Застаріло").into(),Color32::GRAY),
             Self::Report(r,_) if r.replies==0=>(tr("No replies","Без відповіді").into(),amber),
             Self::Report(r,_) =>(format!("{}/{}",r.replies,r.sent),Color32::from_rgb(63,177,112)),
             Self::Idle=>(tr("Not checked","Без перевірки").into(),Color32::GRAY),
@@ -128,7 +131,7 @@ fn blackchpok_vault_label(status:Option<chain::BlackchpokVaultStatus>,uk:bool)->
     }
 }
 fn blackchpok_fresh_vault(value:Option<(chain::BlackchpokVaultStatus,Instant)>,now:Instant)->Option<chain::BlackchpokVaultStatus>{
-    value.filter(|(_,at)|now.saturating_duration_since(*at)<Duration::from_secs(35)).map(|(status,_)|status)
+    value.filter(|(_,at)|now.checked_duration_since(*at).is_some_and(|age|age<Duration::from_secs(35))).map(|(status,_)|status)
 }
 pub(super) struct Panel{
     lease:Option<BlackchpokLease>,launch_error:Option<BlackchpokStartError>,
@@ -181,9 +184,12 @@ impl Panel{
             matches!(self.current(),Some(Ok(h)) if h.blackchpok_cabinet_ready(self.lease.is_some()))
     }
     fn blackchpok_auto_launch_ready(&self,enabled:bool,supported:bool)->bool{
+        self.blackchpok_auto_launch_ready_at(enabled,supported,Instant::now())
+    }
+    fn blackchpok_auto_launch_ready_at(&self,enabled:bool,supported:bool,now:Instant)->bool{
         enabled&&supported&&self.open&&!self.auto_launch_attempted&&self.lease.is_none()
             &&self.worker.is_none()&&self.launch_error.is_none()
-            &&matches!(self.current(),Some(Err(Error::Unavailable)))
+            &&matches!(self.blackchpok_current_at(now),Some(Err(Error::Unavailable)))
     }
     fn start(&mut self,ctx:&egui::Context,job:Job){
         if self.worker.is_some() || (job==Job::Open && !self.blackchpok_can_open()){return;}
@@ -212,7 +218,7 @@ impl Panel{
         match event{
             Some((Ok(status),started,valid))=>{
                 self.vault_worker=None;
-                if self.open&&valid&&Instant::now().saturating_duration_since(started)<Duration::from_secs(35){
+                if self.open&&valid&&Instant::now().checked_duration_since(started).is_some_and(|age|age<Duration::from_secs(35)){
                     self.vault_result=Some((status,started));
                 }else{self.vault_result=None;}
                 self.vault_next=Instant::now()+Duration::from_secs(10);
@@ -273,13 +279,19 @@ impl Panel{
         ctx.request_repaint_after(Duration::from_secs(1));
     }
     fn current(&self)->Option<&Result<Health,Error>>{
-        self.last.as_ref().filter(|(_,at)|at.elapsed()<Duration::from_secs(35)).map(|(v,_)|v)
+        self.blackchpok_current_at(Instant::now())
+    }
+    fn blackchpok_current_at(&self,now:Instant)->Option<&Result<Health,Error>>{
+        self.last.as_ref().filter(|(_,at)|now.checked_duration_since(*at).is_some_and(|age|age<Duration::from_secs(35))).map(|(v,_)|v)
     }
     fn presentation(&self,uk:bool)->(&'static str,egui::Color32){
+        self.blackchpok_presentation_at(uk,Instant::now())
+    }
+    fn blackchpok_presentation_at(&self,uk:bool,now:Instant)->(&'static str,egui::Color32){
         use egui::Color32;
         let tr=|en,ua|if uk{ua}else{en};
         let amber=Color32::from_rgb(219,161,57);
-        match self.current(){
+        match self.blackchpok_current_at(now){
             Some(Ok(h)) if !h.audit_pass=>(tr("Audit blocked","Аудит заблоковано"),amber),
             Some(Ok(h)) if h.mode==Mode::HistoricalReview=>(tr("History only","Лише історія"),amber),
             Some(Ok(h)) if h.authenticated()=>(tr("Online · local verified","Онлайн · локально підтверджено"),Color32::from_rgb(63,177,112)),
@@ -337,8 +349,8 @@ impl Panel{
                 ui.strong("DHT");ui.colored_label(fg,text);
                 if ui.add_enabled(enabled&&self.lookup.is_none(),egui::Button::new(tr("Check DHT","Перевірити DHT"))).clicked(){self.blackchpok_lookup(ctx);}
                 if let BlackchpokDiscovery::Report(r,at)=self.discovery{
-                    if at.elapsed()<Duration::from_secs(300){
-                        ui.label(format!("{} {} · {} s",tr("Candidates","Кандидати"),r.candidates,at.elapsed().as_secs()));
+                    if let Some(age)=Instant::now().checked_duration_since(at).filter(|age|*age<Duration::from_secs(300)){
+                        ui.label(format!("{} {} · {} s",tr("Candidates","Кандидати"),r.candidates,age.as_secs()));
                     }
                 }
             });
@@ -374,7 +386,8 @@ mod tests{
         use chain::BlackchpokVaultStatus as S;
         let now=Instant::now();
         assert_eq!(blackchpok_fresh_vault(Some((S::Located,now)),now),Some(S::Located));
-        assert_eq!(blackchpok_fresh_vault(Some((S::Located,now-Duration::from_secs(35))),now),None);
+        assert_eq!(blackchpok_fresh_vault(Some((S::Located,now)),now+Duration::from_secs(35)),None);
+        assert_eq!(blackchpok_fresh_vault(Some((S::Located,now+Duration::from_secs(1))),now),None);
         assert!(blackchpok_vault_label(Some(S::Located),false).contains("sync not verified"));
         assert!(blackchpok_vault_label(Some(S::Located),true).contains("не підтверджено"));
         assert!(blackchpok_vault_label(Some(S::Ambiguous),false).contains("selection required"));
@@ -407,8 +420,9 @@ mod tests{
         p.launch_error=None;p.auto_launch_attempted=true;
         assert!(!p.blackchpok_auto_launch_ready(true,true));
         p.auto_launch_attempted=false;
-        p.last=Some((Err(Error::Unavailable),Instant::now()-Duration::from_secs(36)));
-        assert!(!p.blackchpok_auto_launch_ready(true,true));
+        let observed=Instant::now();
+        p.last=Some((Err(Error::Unavailable),observed));
+        assert!(!p.blackchpok_auto_launch_ready_at(true,true,observed+Duration::from_secs(35)));
         p.last=Some((Err(Error::InvalidResponse),Instant::now()));
         assert!(!p.blackchpok_auto_launch_ready(true,true));
         p.last=Some((Err(Error::Unavailable),Instant::now()));
@@ -461,8 +475,11 @@ mod tests{
         tx.send(Some(data)).unwrap();
         p.blackchpok_poll_lookup();
         assert!(p.lookup.is_none()&&matches!(p.discovery,BlackchpokDiscovery::Timeout));
-        assert_eq!(BlackchpokDiscovery::Report(data,Instant::now()).blackchpok_label(false).0,"2/4");
-        assert_eq!(BlackchpokDiscovery::Report(data,Instant::now()-Duration::from_secs(301)).blackchpok_label(true).0,"Застаріло");
+        let observed=Instant::now();
+        let report=BlackchpokDiscovery::Report(data,observed);
+        assert_eq!(report.blackchpok_label_at(false,observed).0,"2/4");
+        assert_eq!(report.blackchpok_label_at(true,observed+Duration::from_secs(300)).0,"Застаріло");
+        assert_eq!(BlackchpokDiscovery::Report(data,observed+Duration::from_secs(1)).blackchpok_label_at(true,observed).0,"Застаріло");
         assert!(!p.authenticated&&p.current().is_none());
     }
     #[test]
@@ -476,8 +493,11 @@ mod tests{
     #[test]
     fn initial_and_expired_health_never_show_online(){
         let mut p=Panel::default();assert_eq!(p.presentation(false).0,"Not verified");
-        p.last=Some((Err(Error::Unavailable),Instant::now()));assert_eq!(p.presentation(false).0,"Offline");
-        p.last=Some((Err(Error::Unavailable),Instant::now()-Duration::from_secs(36)));assert_eq!(p.presentation(false).0,"Not verified");
+        let observed=Instant::now();
+        p.last=Some((Err(Error::Unavailable),observed));assert_eq!(p.blackchpok_presentation_at(false,observed).0,"Offline");
+        assert_eq!(p.blackchpok_presentation_at(false,observed+Duration::from_secs(35)).0,"Not verified");
+        p.last=Some((Err(Error::Unavailable),observed+Duration::from_secs(1)));
+        assert_eq!(p.blackchpok_presentation_at(false,observed).0,"Not verified");
         assert!(!p.authenticated&&p.opened.is_none());
     }
 }
