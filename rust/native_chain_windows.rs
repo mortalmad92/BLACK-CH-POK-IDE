@@ -26,6 +26,12 @@ extern "system"{
     fn BCryptCloseAlgorithmProvider(handle:Handle,flags:u32)->i32;
     fn BCryptHash(handle:Handle,secret:*const u8,secret_len:u32,input:*const u8,input_len:u32,output:*mut u8,output_len:u32)->i32;
     fn BCryptGenRandom(handle:Handle,buffer:*mut u8,len:u32,flags:u32)->i32;
+    fn BCryptSetProperty(handle:Handle,name:*const u16,input:*const u8,len:u32,flags:u32)->i32;
+    fn BCryptGenerateSymmetricKey(handle:Handle,key:*mut Handle,object:*mut u8,object_len:u32,
+        secret:*const u8,secret_len:u32,flags:u32)->i32;
+    fn BCryptDestroyKey(key:Handle)->i32;
+    fn BCryptDecrypt(key:Handle,input:*mut u8,input_len:u32,info:*mut c_void,iv:*mut u8,iv_len:u32,
+        output:*mut u8,output_len:u32,written:*mut u32,flags:u32)->i32;
 }
 const SERVICE:&str="BlackChpokIDE.PortableKeyVault.v1";
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(std::iter::once(0)).collect()}
@@ -123,6 +129,61 @@ struct Algorithm(Handle);
 impl Drop for Algorithm{
     fn drop(&mut self){if !self.0.is_null(){unsafe{BCryptCloseAlgorithmProvider(self.0,0);}}}
 }
+struct BlackchpokAesKey(Handle);
+impl Drop for BlackchpokAesKey{
+    fn drop(&mut self){if !self.0.is_null(){unsafe{BCryptDestroyKey(self.0,0);}}}
+}
+// Plaintext remains in memory, never printable. Best-effort wipe on all exits.
+pub(super) struct BlackchpokVaultPlaintext(Vec<u8>);
+impl Drop for BlackchpokVaultPlaintext{
+    fn drop(&mut self){
+        for byte in &mut self.0{unsafe{ptr::write_volatile(byte,0);}}
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+#[repr(C)]
+struct BlackchpokAuthModeInfo{
+    size:u32,version:u32,nonce:*mut u8,nonce_len:u32,aad:*mut u8,aad_len:u32,
+    tag:*mut u8,tag_len:u32,mac:*mut u8,mac_len:u32,aad_used:u32,data_used:u64,flags:u32,
+}
+/// Windows CNG AES-256-GCM with the exact v2 AAD and 128-bit tag.
+/// Caller must supply the real Argon2id-derived key; never a raw password.
+/// Not connected to the cabinet or credential store until KDF parity is accepted.
+pub(super) fn blackchpok_open_v2_with_derived_key(key:&[u8;32],envelope:&super::BlackchpokVaultEnvelope)
+    ->Result<BlackchpokVaultPlaintext,Error>{
+    if envelope.cipher.len()<=16||envelope.cipher.len()>super::BLACKCHPOK_ENVELOPE_LIMIT{return Err(Error::ControlUnavailable);}
+    let mut handle=ptr::null_mut();
+    let status=unsafe{BCryptOpenAlgorithmProvider(&mut handle,wide("AES").as_ptr(),ptr::null(),0)};
+    if status<0||handle.is_null(){return Err(Error::ControlUnavailable);}
+    let algorithm=Algorithm(handle);
+    let mode=wide("ChainingModeGCM");
+    let status=unsafe{BCryptSetProperty(algorithm.0,wide("ChainingMode").as_ptr(),
+        mode.as_ptr().cast(),(mode.len()*2) as u32,0)};
+    if status<0{return Err(Error::ControlUnavailable);}
+    let mut raw_key=ptr::null_mut();
+    // Windows 7+ CNG owns the allocated key object when object is NULL.
+    let status=unsafe{BCryptGenerateSymmetricKey(algorithm.0,&mut raw_key,ptr::null_mut(),0,key.as_ptr(),32,0)};
+    if status<0||raw_key.is_null(){return Err(Error::ControlUnavailable);}
+    let native_key=BlackchpokAesKey(raw_key);
+    let payload_len=envelope.cipher.len()-16;
+    let mut cipher=envelope.cipher[..payload_len].to_vec();
+    let mut tag=[0u8;16];tag.copy_from_slice(&envelope.cipher[payload_len..]);
+    let mut nonce=envelope.nonce;
+    let mut aad=super::BLACKCHPOK_VAULT_V2_AAD.to_vec();
+    let mut info=BlackchpokAuthModeInfo{
+        size:std::mem::size_of::<BlackchpokAuthModeInfo>() as u32,version:1,
+        nonce:nonce.as_mut_ptr(),nonce_len:12,aad:aad.as_mut_ptr(),aad_len:aad.len() as u32,
+        tag:tag.as_mut_ptr(),tag_len:16,mac:ptr::null_mut(),mac_len:0,aad_used:0,data_used:0,flags:0,
+    };
+    let mut output=BlackchpokVaultPlaintext(vec![0;payload_len]);let mut written=0;
+    // SAFETY: live key, owned buffers, exact lengths; one-shot authenticated
+    // decryption. Failed authentication discards and wipes the output.
+    let status=unsafe{BCryptDecrypt(native_key.0,cipher.as_mut_ptr(),payload_len as u32,
+        (&mut info as *mut BlackchpokAuthModeInfo).cast(),ptr::null_mut(),0,
+        output.0.as_mut_ptr(),payload_len as u32,&mut written,0)};
+    if status<0||written as usize!=payload_len{return Err(Error::ControlUnavailable);}
+    Ok(output)
+}
 impl SessionKey{
     pub(super) fn mac(&self,input:&[u8])->Result<[u8;32],Error>{
         let name=wide("SHA256");let mut handle=ptr::null_mut();
@@ -204,6 +265,23 @@ pub(super) fn blackchpok_drive_registry_roots()->Result<Vec<std::path::PathBuf>,
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn blackchpok_windows_v2_aes_matches_python_fixture_and_rejects_tampering(){
+        use super::*;
+        // Generated independently with Python argon2-cffi and AESGCM, synthetic input.
+        let key=super::super::BLACKCHPOK_V2_FIXTURE_KEY;
+        let mut envelope=super::super::blackchpok_parse_vault_envelope(super::super::BLACKCHPOK_V2_FIXTURE).unwrap();
+        assert_eq!(blackchpok_open_v2_with_derived_key(&key,&envelope).unwrap().0.as_slice(),b"{\"fixture\":true}");
+        let mut wrong=key;wrong[0]^=1;
+        assert!(blackchpok_open_v2_with_derived_key(&wrong,&envelope).is_err());
+        envelope.cipher[0]^=1;
+        assert!(blackchpok_open_v2_with_derived_key(&key,&envelope).is_err());
+        envelope.cipher[0]^=1;
+        let last=envelope.cipher.len()-1;envelope.cipher[last]^=1;
+        assert!(blackchpok_open_v2_with_derived_key(&key,&envelope).is_err());
+        envelope.cipher[last]^=1;envelope.nonce[0]^=1;
+        assert!(blackchpok_open_v2_with_derived_key(&key,&envelope).is_err());
+    }
     #[test]
     fn blackchpok_pin_metadata_and_normcase_preserve_native_contract(){
         use super::*;

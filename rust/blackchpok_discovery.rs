@@ -185,7 +185,7 @@ impl GeminiConfig{
         if cloud.field("provider").and_then(Json::text)!=Some("gemini"){return Err(Failure::Authorization);}
         let enc=cloud.field("api_key_enc").and_then(Json::text).and_then(|s|s.strip_prefix("dpapi:v1:")).ok_or(Failure::Authorization)?;
         let attestation=cloud.field("gemini_free_key").and_then(Json::text).filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))).ok_or(Failure::Authorization)?;
-        Ok(Self{cipher:strict_base64(enc).ok_or(Failure::Authorization)?,attestation:attestation.into()})
+        Ok(Self{cipher:blackchpok_strict_base64(enc).ok_or(Failure::Authorization)?,attestation:attestation.into()})
     }
     /// Explicit owner opt-in only. Never import a legacy Python key silently.
     pub fn owner_path(profile:&std::path::Path)->std::io::Result<std::path::PathBuf>{
@@ -245,7 +245,7 @@ fn encode_base64(bytes:&[u8])->String{
     }
     out
 }
-fn strict_base64(s:&str)->Option<Vec<u8>>{
+pub(crate) fn blackchpok_strict_base64(s:&str)->Option<Vec<u8>>{
     if s.is_empty()||s.len()>1024*1024||s.len()%4!=0{return None;}
     let val=|b:u8|match b{b'A'..=b'Z'=>Some(b-b'A'),b'a'..=b'z'=>Some(b-b'a'+26),b'0'..=b'9'=>Some(b-b'0'+52),b'+'=>Some(62),b'/'=>Some(63),_=>None};
     let mut out=Vec::with_capacity(s.len()/4*3);
@@ -1066,7 +1066,7 @@ mod tests{
     #[test]
     fn owner_credential_encoding_and_curated_directory_are_bounded(){
         for data in [b"a".as_slice(),b"ab",b"abc",b"\0\xff\x01\x02"]{
-            assert_eq!(strict_base64(&encode_base64(data)).as_deref(),Some(data));
+            assert_eq!(blackchpok_strict_base64(&encode_base64(data)).as_deref(),Some(data));
         }
         let raw=b"`https://api.groq.com/openai/v1` https://api.groq.com/openai/v1 https://example.org https://example.org/v1?key=secret http://other.example/v1 https://user@other.example/v1";
         let hints=directory_candidates("raw.githubusercontent.com",raw).unwrap();

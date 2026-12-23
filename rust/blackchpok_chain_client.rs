@@ -230,6 +230,28 @@ pub fn blackchpok_existing_chain_evidence(directory:&Path)->Result<(),Blackchpok
 // Ciphertext comparison for the existing immutable revision layout.
 // No authority is inferred from identical ciphertext or a supplied digest.
 const BLACKCHPOK_ENVELOPE_LIMIT:usize=1024*1024;
+// Exact Python v2 format. A valid envelope is NOT an authenticated payload.
+// Legacy v1 remains readable through its existing Python migration path.
+const BLACKCHPOK_VAULT_V2_AAD:&[u8]=b"BlackChpokIDE:vault:v2:Argon2id:64MiB:3:4:AES-256-GCM";
+struct BlackchpokVaultEnvelope{
+    salt:[u8;16],nonce:[u8;12],cipher:Vec<u8>,
+}
+fn blackchpok_parse_vault_envelope(raw:&[u8])->Option<BlackchpokVaultEnvelope>{
+    use crate::blackchpok_discovery::blackchpok_strict_base64;
+    if raw.is_empty()||raw.len()>BLACKCHPOK_ENVELOPE_LIMIT{return None;}
+    let decoded=blackchpok_strict_base64(std::str::from_utf8(raw).ok()?)?;
+    let Json::Object(fields)=decode_json(&decoded).ok()? else{return None};
+    if fields.len()!=4||fields.get("v")!=Some(&Json::Number("2".into())){return None;}
+    let salt=blackchpok_strict_base64(fields.get("salt")?.text()?)?.try_into().ok()?;
+    let nonce=blackchpok_strict_base64(fields.get("nonce")?.text()?)?.try_into().ok()?;
+    let cipher=blackchpok_strict_base64(fields.get("cipher")?.text()?)?;
+    if cipher.len()<16{return None;}
+    Some(BlackchpokVaultEnvelope{salt,nonce,cipher})
+}
+#[cfg(test)]
+const BLACKCHPOK_V2_FIXTURE:&[u8]=b"eyJ2IjogMiwgInNhbHQiOiAiQUFFQ0F3UUZCZ2NJQ1FvTERBME9Edz09IiwgIm5vbmNlIjogIkFBRUNBd1FGQmdjSUNRb0wiLCAiY2lwaGVyIjogIllHelFZQ3FudXdIYUNHZ2lueTYrVFA4WlB6TFZDUWo4QjRUbjU4ZEpHaGc9In0=";
+#[cfg(all(test,windows))]
+const BLACKCHPOK_V2_FIXTURE_KEY:[u8;32]=[0x8a,0x42,0xf1,0x0f,0x0e,0x33,0xfa,0x16,0x01,0xeb,0xee,0x9b,0x46,0xfe,0x25,0xb4,0xc6,0x20,0x7f,0x34,0xae,0xe1,0x41,0x67,0x32,0x5b,0xe9,0xc5,0xf4,0xd0,0x72,0xf2];
 fn blackchpok_is_hex(value:&str,len:usize)->bool{
     value.len()==len&&value.bytes().all(|b|matches!(b,b'0'..=b'9'|b'a'..=b'f'))
 }
@@ -251,14 +273,14 @@ impl BlackchpokRevisionPin{
         Some(Self{revision:revision.into(),manifest:manifest.into(),cipher:cipher.map(str::to_owned),role})
     }
 }
-fn blackchpok_check_replica_pair(local:&Path,cloud:&Path,relative:&Path,expected:Option<&str>)->std::io::Result<BlackchpokReplicaCheck>{
+fn blackchpok_check_replica_pair(local:&Path,cloud:&Path,relative:&Path,expected:Option<&str>,strict_v2:bool)->std::io::Result<BlackchpokReplicaCheck>{
     use crate::native_durable::blackchpok_read_verified_file;
     use crate::blackchpok_verification_compiler::blackchpok_sha256;
     use BlackchpokReplicaCheck as R;
     let left=blackchpok_read_verified_file(local,relative,BLACKCHPOK_ENVELOPE_LIMIT)?;
     let right=blackchpok_read_verified_file(cloud,relative,BLACKCHPOK_ENVELOPE_LIMIT)?;
     for file in [left.as_ref(),right.as_ref()].into_iter().flatten(){
-        if expected.is_some_and(|digest|blackchpok_sha256(&file.bytes)!=digest){return Ok(R::Conflict);}
+        if (strict_v2&&blackchpok_parse_vault_envelope(&file.bytes).is_none())||expected.is_some_and(|digest|blackchpok_sha256(&file.bytes)!=digest){return Ok(R::Conflict);}
     }
     match (left,right){
         (Some(a),Some(b)) if a.blackchpok_same_file(&b)||a.bytes!=b.bytes=>Ok(R::Conflict),
@@ -270,6 +292,9 @@ fn blackchpok_check_replica_pair(local:&Path,cloud:&Path,relative:&Path,expected
 /// plaintext fallback, unlock or wallet rights. A member ciphertext
 /// still requires authentication against the decrypted manifest.
 pub fn blackchpok_check_pinned_replicas(local:&Path,cloud:&Path,pin:&BlackchpokRevisionPin)->std::io::Result<BlackchpokReplicaCheck>{
+    blackchpok_check_revision(local,cloud,pin,false)
+}
+fn blackchpok_check_revision(local:&Path,cloud:&Path,pin:&BlackchpokRevisionPin,strict_v2:bool)->std::io::Result<BlackchpokReplicaCheck>{
     use crate::native_durable::blackchpok_checked_read_path;
     use BlackchpokReplicaCheck as R;
     let local_resolved=local.canonicalize()?;
@@ -282,8 +307,8 @@ pub fn blackchpok_check_pinned_replicas(local:&Path,cloud:&Path,pin:&BlackchpokR
         blackchpok_checked_read_path(cloud,&unexpected)?.is_some(){
         return Ok(R::Conflict);
     }
-    let manifest=blackchpok_check_replica_pair(local,cloud,&root.join("revision.manifest.enc"),Some(&pin.manifest))?;
-    let key=blackchpok_check_replica_pair(local,cloud,&root.join(if owner{"owner_master.key.enc"}else{"chpok_wallet.key.enc"}),pin.cipher.as_deref())?;
+    let manifest=blackchpok_check_replica_pair(local,cloud,&root.join("revision.manifest.enc"),Some(&pin.manifest),strict_v2)?;
+    let key=blackchpok_check_replica_pair(local,cloud,&root.join(if owner{"owner_master.key.enc"}else{"chpok_wallet.key.enc"}),pin.cipher.as_deref(),strict_v2)?;
     Ok(blackchpok_merge_replica_checks(manifest,key))
 }
 fn blackchpok_merge_replica_checks(a:BlackchpokReplicaCheck,b:BlackchpokReplicaCheck)->BlackchpokReplicaCheck{
@@ -390,11 +415,11 @@ pub fn blackchpok_inspect_drive_replicas()->BlackchpokVaultStatus{
         let snapshot=match blackchpok_load_pin_snapshot(&local){
             Ok(Some(pin))=>pin,Ok(None)=>return S::Located,Err(())=>return S::NativeCheckpointUnavailable,
         };
-        let check=match blackchpok_check_pinned_replicas(&local,&cloud,&snapshot.wallet){
+        let check=match blackchpok_check_revision(&local,&cloud,&snapshot.wallet,true){
             Ok(status)=>status,Err(_)=>return S::InspectionIncomplete,
         };
         let check=if let Some(pin)=snapshot.policy.owner.as_ref(){
-            match blackchpok_check_pinned_replicas(&local,&cloud,pin){
+            match blackchpok_check_revision(&local,&cloud,pin,true){
                 Ok(status)=>blackchpok_merge_replica_checks(check,status),
                 Err(_)=>return S::InspectionIncomplete,
             }
@@ -668,6 +693,37 @@ mod tests{
         for dir in [&local,&cloud]{std::fs::write(dir.join(&rel).join("owner_master.key.enc"),b"owner cipher").unwrap();}
         std::fs::write(cloud.join(&rel).join("chpok_wallet.key.enc"),b"unexpected").unwrap();
         assert_eq!(blackchpok_check_pinned_replicas(&local,&cloud,&pin).unwrap(),R::Conflict);
+    }
+    #[test]
+    fn blackchpok_v2_envelope_rejects_malformed_and_downgraded_input(){
+        let parsed=blackchpok_parse_vault_envelope(BLACKCHPOK_V2_FIXTURE).unwrap();
+        assert_eq!(parsed.salt,core::array::from_fn(|i|i as u8));
+        assert_eq!(parsed.nonce,core::array::from_fn(|i|i as u8));
+        assert_eq!(parsed.cipher.len(),32);
+        for raw in [b"".as_slice(),b"not base64",b"e30=",b"eyJ2IjoxfQ==",b"eyJ2IjoyfQ=="]{
+            assert!(blackchpok_parse_vault_envelope(raw).is_none());
+        }
+        assert!(blackchpok_parse_vault_envelope(&vec![b'A';BLACKCHPOK_ENVELOPE_LIMIT+1]).is_none());
+    }
+    #[cfg(any(windows,target_os="macos",all(target_os="linux",any(target_arch="x86",target_arch="x86_64"))))]
+    #[test]
+    fn blackchpok_replica_shape_never_accepts_identical_malformed_copies(){
+        use BlackchpokReplicaCheck as R;
+        use crate::blackchpok_verification_compiler::blackchpok_sha256;
+        let f=BlackchpokVaultFixture::blackchpok_new();
+        let local=f.blackchpok_dir("local");let cloud=f.blackchpok_dir("cloud");
+        let revision="e".repeat(32);
+        let pin=BlackchpokRevisionPin::blackchpok_new(BlackchpokRevisionRole::Member,&revision,&blackchpok_sha256(BLACKCHPOK_V2_FIXTURE),None).unwrap();
+        let relative=PathBuf::from("encrypted_key_revisions").join(&revision);
+        for dir in [&local,&cloud]{
+            let path=dir.join(&relative);std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("revision.manifest.enc"),BLACKCHPOK_V2_FIXTURE).unwrap();
+            std::fs::write(path.join("chpok_wallet.key.enc"),BLACKCHPOK_V2_FIXTURE).unwrap();
+        }
+        assert_eq!(blackchpok_check_revision(&local,&cloud,&pin,true).unwrap(),R::MatchingCiphertext);
+        for dir in [&local,&cloud]{std::fs::write(dir.join(&relative).join("chpok_wallet.key.enc"),b"same invalid").unwrap();}
+        assert_eq!(blackchpok_check_revision(&local,&cloud,&pin,true).unwrap(),R::Conflict);
+        assert!(!local.join("chpok_wallet.key").exists());
     }
     #[test]
     fn blackchpok_native_pin_metadata_rejects_wrong_scope_and_format(){
