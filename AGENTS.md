@@ -16,6 +16,9 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - Continuous autonomous development, hot corrections, real live IDE activity and shared programmatic AI augmentation: follow the binding [task guide](docs/BLACKCHPOK_AGENT_TASK_GUIDE.md) and architecture. No artificial conversational idle barrier; preserve Stop, safety limits and evidence-based completion.
 - Public website/explorer and resilient recovery/independent payment approval: follow the same [task guide](docs/BLACKCHPOK_AGENT_TASK_GUIDE.md) and its canonical policy links when applicable.
 
+## Transaction-first resilient data delivery — mandatory owner decision 2026-12-23
+- Follow [TRANSACTION_FIRST_DELIVERY.md](docs/TRANSACTION_FIRST_DELIVERY.md): private-by-default knowledge, measured routing, bounded background traffic that yields to CHPOK, independently verified encrypted replicas, crash-safe resumable delivery, honest degraded status and no security downgrade. No new parallel network or unverified production activation.
+
 ## Mandatory privacy and leak prevention — owner decision 2026-12-23
 - Follow the binding privacy-by-design and leak-prevention gate in [SECURITY_ARCHITECTURE.md](docs/SECURITY_ARCHITECTURE.md#mandatory-privacy-by-design-and-leak-prevention-gate--owner-decision-2026-12-23) for every component and development slice. Private data must remain protected and encrypted across software, storage, transport and authorized processing; blockchain enforces cryptographic authorization/integrity, not public storage of private material. Public exports are allowlisted; test for leakage and fail closed before release.
 
