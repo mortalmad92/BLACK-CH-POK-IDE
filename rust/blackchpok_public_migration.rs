@@ -8,6 +8,9 @@ use std::{collections::BTreeMap,fs::{self,File,OpenOptions},io::{self,Read,Write
     path::{Path,PathBuf},sync::{Mutex,atomic::{AtomicUsize,Ordering}},time::{Instant,Duration}};
 const MANIFEST:&str=include_str!("../docs/rust_public_sources.json");
 const MAX_SOURCE:usize=3600;
+// Full published blob admission is separate from the outgoing slice cap.
+// Match the existing native source partitioner's maximum parent size.
+pub const BLACKCHPOK_PUBLIC_PARENT_LIMIT:usize=1024*1024;
 const MAX_DRAFT:usize=12000;
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"Public migration evidence refused")}
 fn model_ok(s:&str)->bool{!s.is_empty()&&s.len()<=160&&s.as_bytes()[0].is_ascii_alphanumeric()
@@ -59,7 +62,13 @@ impl Manifest{
     }
     pub fn eligible(&self,s:&Source)->bool{path_ok(&s.path)&&self.blobs.get(&s.path)==Some(&s.blob)}
     pub fn admit(&self,s:&Source,raw:&[u8])->Option<Fragment>{
-        if !self.eligible(s)||raw.is_empty()||raw.len()>MAX_SOURCE||git_blob(raw)!=s.blob{return None;}
+        if raw.len()>MAX_SOURCE{return None;}
+        self.blackchpok_admit_parent(s,raw)
+    }
+    /// Python public_part checks the full Git object before allowing an
+    /// exact bounded slice. Keep the stricter existing native deny filter.
+    pub fn blackchpok_admit_parent(&self,s:&Source,raw:&[u8])->Option<Fragment>{
+        if !self.eligible(s)||raw.is_empty()||raw.len()>BLACKCHPOK_PUBLIC_PARENT_LIMIT||git_blob(raw)!=s.blob{return None;}
         let text=std::str::from_utf8(raw).ok()?;
         if text.trim().is_empty()||text.contains('\0')||deny(text){return None;}
         Some(Fragment{path:s.path.clone(),blob:s.blob.clone(),digest:sha256(raw),text:text.into()})
@@ -71,7 +80,7 @@ impl Fragment{
     #[cfg(test)]
     fn payload(&self,model:&str)->Result<String,Failure>{self.payload_with_score(model,None)}
     fn payload_with_score(&self,model:&str,score:Option<KnowledgeScore>)->Result<String,Failure>{
-        if !model_ok(model){return Err(Failure::Rejected);}
+        if !model_ok(model)||self.text.len()>MAX_SOURCE{return Err(Failure::Rejected);}
         let mut system=format!("Migration knowledge {VERSION}\n{MIGRATION_RULES}\n{}",crate::native_migration_contract::hint(&self.text));
         let dependency=crate::native_migration_knowledge::blackchpok_dependency_hints(&self.text);
         if !dependency.is_empty()&&crate::native_migration_contract::hint(&self.text).is_empty(){
@@ -196,7 +205,18 @@ fn point_jobs(fragments:&[Fragment])->Vec<PointJob>{
     let mut jobs=Vec::new();
     for (fragment,f) in fragments.iter().enumerate(){
         let mut ranges=std::collections::BTreeSet::new();
-        if let Some(parts)=crate::native_migration_parts::function_parts(&f.text){
+        if f.text.len()>MAX_SOURCE{
+            // Prefer complete functions when every part fits. Otherwise
+            // reuse the exact bounded nightly partition, as Python does.
+            // Arbitrary slices remain proposals; the stricter assembly
+            // verifier below still requires a complete function partition.
+            let parts=crate::native_migration_parts::function_parts(&f.text)
+                .filter(|parts|parts.iter().all(|p|p.len()<=MAX_SOURCE))
+                .or_else(||crate::native_migration_parts::bounded_parts(&f.text,MAX_SOURCE));
+            if let Some(parts)=parts{
+                ranges.extend(parts.into_iter().map(|r|(r.start,r.end)));
+            }
+        }else if let Some(parts)=crate::native_migration_parts::function_parts(&f.text){
             ranges.extend(parts.into_iter().map(|r|(r.start,r.end)));
         }else if let Ok(plan)=crate::native_module_migration::Plan::shared(){
             let source=Source{path:f.path.clone(),blob:f.blob.clone()};
@@ -213,7 +233,7 @@ fn point_jobs(fragments:&[Fragment])->Vec<PointJob>{
                 }
             }
         }
-        jobs.extend(ranges.into_iter().filter(|&(a,b)|a<b&&f.text.get(a..b).is_some_and(|s|!s.trim().is_empty()))
+        jobs.extend(ranges.into_iter().filter(|&(a,b)|a<b&&b-a<=MAX_SOURCE&&f.text.get(a..b).is_some_and(|s|!s.trim().is_empty()&&!deny(s)))
             .map(|(start,end)|PointJob{fragment,start,end}));
     }
     jobs
@@ -259,6 +279,7 @@ impl Work{
         self.points=point_jobs(&self.fragments);self.specialized=true;self
     }
     pub fn count(&self)->usize{self.fragments.len()}
+    pub fn blackchpok_whole_count(&self)->usize{self.fragments.iter().filter(|f|f.text.len()<=MAX_SOURCE).count()}
     pub fn point_count(&self)->usize{self.points.len()}
     fn calibration_due(&self,e:&Endpoint,model:&str)->Result<bool,Failure>{
         let mut history=self.calibration.lock().map_err(|_|Failure::Worker)?;
@@ -267,7 +288,7 @@ impl Work{
         history.insert(key,Instant::now());Ok(true)
     }
     fn run_point(&self,e:&Endpoint,model:&str,score:Option<KnowledgeScore>,transport:&impl Transport,
-        stop:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
+        stop:&(impl Fn()->bool+Sync),large_only:bool)->Result<PublicStep,Failure>{
         if self.points.is_empty(){return Ok(PublicStep::Exhausted);}
         // Shared rotation spreads independent point tasks across workers.
         // Identity also includes model, allowing independent alternatives.
@@ -275,7 +296,9 @@ impl Work{
         for offset in 0..self.points.len(){
             let job=&self.points[(start+offset)%self.points.len()];
             let parent=&self.fragments[job.fragment];
+            if large_only&&parent.text.len()<=MAX_SOURCE{continue;}
             let text=parent.text.get(job.start..job.end).ok_or(Failure::Worker)?;
+            if text.len()>MAX_SOURCE||text.trim().is_empty()||deny(text){return Err(Failure::Worker);}
             let part=Fragment{path:parent.path.clone(),blob:parent.blob.clone(),digest:sha256(text.as_bytes()),text:text.to_owned()};
             let identity=format!("BC-PUBLIC-POINT-1\n{}\n{model}\n{}\n{}\n{}\n{}\t{}\n{}\n",
                 e.url(),parent.path,parent.blob,parent.digest,job.start,job.end,part.digest);
@@ -300,7 +323,7 @@ impl Work{
             let dependency=crate::native_migration_knowledge::blackchpok_dependency_hints(&parent.text);
             if !dependency.is_empty(){system.push('\n');system.push_str(&dependency);}
             else if let Some(card)=focused_advice(text,&[],score){system.push('\n');system.push_str(card);}
-            let user=format!("Translate only this exact public Python function slice into Rust. Other functions are assigned separately. Preserve its contract and dependencies; do not invent missing definitions. Return only JSON {{\"base_sha256\":\"{}\",\"edits\":[{{\"old\":\"unique exact Python text\",\"new\":\"Rust source\"}}]}}. No tool calls, external actions or unrelated edits. This is a partial proposal, not a whole module. Source data: {}",
+            let user=format!("Translate only this exact public Python function slice into Rust. Other functions are assigned separately. A bounded slice may be part of a function or module; do not invent surrounding code. Preserve its contract and dependencies; do not invent missing definitions. Return only JSON {{\"base_sha256\":\"{}\",\"edits\":[{{\"old\":\"unique exact Python text\",\"new\":\"Rust source\"}}]}}. No tool calls, external actions or unrelated edits. This is a partial proposal, not a whole module. Source data: {}",
                 part.digest,quote(text));
             let payload=format!(r#"{{"model":"{model}","messages":[{{"role":"system","content":{}}},{{"role":"user","content":{}}}],"max_tokens":4096,"stream":false}}"#,quote(&system),quote(&user));
             if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
@@ -385,6 +408,7 @@ impl Work{
                 // Another pinned revision may own this receipt.
                 return Ok(None);
             };
+            if f.text.len()>MAX_SOURCE{return Err(invalid());}
             let identity=Self::identity(f,&endpoint,rows[2]);
             if sha256(identity.as_bytes())!=base{return Err(invalid());}
             let (intent,draft,_)=self.paths(&identity);
@@ -836,7 +860,7 @@ impl Work{
         }
         let point_first=self.specialized&&!whole_preferred(model,score);
         if point_first{
-            let step=self.run_point(e,model,score,transport,stop)?;
+            let step=self.run_point(e,model,score,transport,stop,false)?;
             if step!=PublicStep::Exhausted{return Ok(step);}
         }
         let start=self.cursor.fetch_add(1,Ordering::Relaxed)%self.fragments.len();
@@ -846,6 +870,7 @@ impl Work{
             // work; do not guess function boundaries or drop a model.
             if point_first&&self.points.iter().any(|p|p.fragment==index){continue;}
             let f=&self.fragments[index];
+            if f.text.len()>MAX_SOURCE{continue;}
             let identity=Self::identity(f,e,model);
             let (intent,draft,receipt)=self.paths(&identity);
             let present=(exists(&intent)?,exists(&draft)?,exists(&receipt)?);
@@ -886,6 +911,11 @@ impl Work{
             pulse("saved");
             return Ok(PublicStep::Saved);
         }
+        // Strong models retain whole-module priority, then use bounded
+        // parts of larger modules instead of remaining idle.
+        if self.specialized&&!point_first{
+            return self.run_point(e,model,score,transport,stop,true);
+        }
         Ok(PublicStep::Exhausted)
     }
 }
@@ -911,6 +941,62 @@ mod tests{
         assert!(Manifest::embedded().is_ok());
         assert!(answer(br#"{"model":"other","choices":[{"finish_reason":"stop","message":{"content":"fn f() {}"}}]}"#,"m").is_err());
         assert!(answer(br#"{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"fn f() {}","tool_calls":[{}]}}]}"#,"m").is_err());
+    }
+    #[test]
+    fn blackchpok_large_public_parent_uses_bounded_exact_parts_without_weakening_admission(){
+        // Python public_part provenance fixture, extended to a large
+        // mixed module. No live provider or private data.
+        let mut text=String::from("import math\n");
+        for i in 0..100{
+            text.push_str(&format!("def part_{i}():\n    return {i} # {}\n","x".repeat(70)));
+        }
+        let raw=text.as_bytes();
+        assert!(raw.len()>MAX_SOURCE);
+        let s=Source{path:"blackchpok_ide/example.py".into(),blob:git_blob(raw)};
+        let m=Manifest{blobs:BTreeMap::from([(s.path.clone(),s.blob.clone())])};
+        assert!(m.admit(&s,raw).is_none()); // finite legacy whole route
+        let f=m.blackchpok_admit_parent(&s,raw).unwrap();
+        assert!(f.payload("m").is_err());
+        assert!(m.blackchpok_admit_parent(&s,format!("{text}# changed").as_bytes()).is_none());
+        let forbidden=format!("{text}\n# credential");
+        let bad=Source{path:s.path.clone(),blob:git_blob(forbidden.as_bytes())};
+        let denied=Manifest{blobs:BTreeMap::from([(bad.path.clone(),bad.blob.clone())])};
+        assert!(denied.blackchpok_admit_parent(&bad,forbidden.as_bytes()).is_none());
+        let jobs=point_jobs(std::slice::from_ref(&f));
+        assert!(jobs.len()>1);
+        assert!(jobs.iter().all(|j|j.end-j.start<=MAX_SOURCE&&!f.text[j.start..j.end].trim().is_empty()));
+        assert_eq!(jobs.iter().map(|j|&f.text[j.start..j.end]).collect::<String>(),text);
+        assert!(crate::native_migration_parts::function_parts(&f.text).is_none());
+        struct T{parts:Vec<String>,calls:Mutex<Vec<String>>}
+        impl Transport for T{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{unreachable!()}
+            fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                let model=body.split('"').nth(3).unwrap();
+                let doc=decode_json(body.as_bytes()).unwrap();
+                let user=doc.field("messages").and_then(Json::rows).unwrap()[1].field("content").and_then(Json::text).unwrap();
+                let old=self.parts.iter().find(|part|user.ends_with(&quote(part))).expect("exact bounded source");
+                assert!(old.len()<=MAX_SOURCE);
+                self.calls.lock().unwrap().push(old.clone());
+                let content=format!(r#"{{"base_sha256":"{}","edits":[{{"old":{},"new":"fn proposal() {{}}"}}]}}"#,sha256(old.as_bytes()),quote(old));
+                Ok(format!(r#"{{"model":"{model}","choices":[{{"finish_reason":"stop","message":{{"content":{}}}}}]}}"#,quote(&content)).into_bytes())
+            }
+        }
+        let root=std::env::temp_dir().join(format!("bc-public-large-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let e=Endpoint::parse("https://example.org/v1").unwrap();
+        let t=T{parts:jobs.iter().map(|j|f.text[j.start..j.end].to_owned()).collect(),calls:Mutex::new(vec![])};
+        let w=Work::open(&root,vec![f.clone()]).unwrap().with_specialization();
+        assert_eq!(w.blackchpok_whole_count(),0);
+        assert_eq!(w.useful_step(&e,"fixture-14b",&t,&||false),Ok(PublicStep::PointSaved));
+        assert_eq!(w.useful_step(&e,"fixture",&t,&||false),Ok(PublicStep::PointSaved));
+        assert_eq!(t.calls.lock().unwrap().len(),2);
+        drop(w);
+        let w=Work::open(&root,vec![f]).unwrap().with_specialization();
+        assert_eq!(w.replay_saved(&||false,|_,_,_,kind|assert_eq!(kind,"point")).unwrap(),(0,2,0));
+        assert_eq!(w.useful_step(&e,"fixture-14b",&t,&||true),Ok(PublicStep::Exhausted));
+        assert_eq!(t.calls.lock().unwrap().len(),2);
     }
     #[test]
     fn saved_cloud_dots_replay_only_exact_complete_current_evidence(){
