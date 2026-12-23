@@ -4,6 +4,139 @@
 
 use std::{fs::{self, File, OpenOptions}, io, path::Path};
 
+// Read-only bounded evidence for existing protected stores. The caller
+// supplies a trusted root; this is not a hostile same-user sandbox.
+#[derive(Clone,Copy,PartialEq,Eq)]
+struct BlackchpokFileIdentity([u64;8]);
+pub(crate) struct BlackchpokVerifiedRead{
+    pub(crate) bytes:Vec<u8>,
+    identity:BlackchpokFileIdentity,
+}
+impl BlackchpokVerifiedRead{
+    pub(crate) fn blackchpok_same_file(&self,other:&Self)->bool{
+        self.identity.0[..2]==other.identity.0[..2]
+    }
+}
+fn blackchpok_read_denied()->io::Error{
+    io::Error::new(io::ErrorKind::PermissionDenied,"Verified file read refused")
+}
+fn blackchpok_is_link(info:&fs::Metadata)->bool{
+    if info.file_type().is_symlink(){return true;}
+    #[cfg(windows)]{
+        use std::os::windows::fs::MetadataExt;
+        if info.file_attributes()&0x400!=0{return true;}
+    }
+    false
+}
+pub(crate) fn blackchpok_checked_read_path(root:&Path,relative:&Path)->io::Result<Option<std::path::PathBuf>>{
+    use std::path::Component;
+    if relative.as_os_str().is_empty()||relative.components().any(|c|!matches!(c,Component::Normal(_))){
+        return Err(blackchpok_read_denied());
+    }
+    let info=fs::symlink_metadata(root)?;
+    if !info.is_dir()||blackchpok_is_link(&info){return Err(blackchpok_read_denied());}
+    let mut current=root.canonicalize()?;
+    let mut parts=relative.components().peekable();
+    while let Some(part)=parts.next(){
+        current.push(part.as_os_str());
+        let info=match fs::symlink_metadata(&current){
+            Ok(v)=>v,
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),
+            Err(e)=>return Err(e),
+        };
+        if blackchpok_is_link(&info)||(if parts.peek().is_some(){!info.is_dir()}else{!info.is_file()}){
+            return Err(blackchpok_read_denied());
+        }
+    }
+    if current.canonicalize()?!=current{return Err(blackchpok_read_denied());}
+    Ok(Some(current))
+}
+fn blackchpok_open_verified_read(path:&Path)->io::Result<File>{
+    let mut options=OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]{
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ; FILE_FLAG_OPEN_REPARSE_POINT.
+        options.share_mode(1).custom_flags(0x00200000);
+    }
+    #[cfg(all(target_os="linux",any(target_arch="x86",target_arch="x86_64")))]{
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x20000|0x800); // O_NOFOLLOW | O_NONBLOCK
+    }
+    #[cfg(target_os="macos")]{
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x100|0x4); // O_NOFOLLOW | O_NONBLOCK
+    }
+    #[cfg(not(any(windows,target_os="macos",all(target_os="linux",any(target_arch="x86",target_arch="x86_64")))))]
+    {return Err(io::Error::new(io::ErrorKind::Unsupported,"Verified file handle unavailable"));}
+    #[allow(unreachable_code)]
+    options.open(path)
+}
+#[cfg(windows)]
+fn blackchpok_read_identity(file:&File)->io::Result<BlackchpokFileIdentity>{
+    use std::{ffi::c_void,os::windows::io::AsRawHandle};
+    #[repr(C)]
+    struct Info{attributes:u32,created:[u32;2],accessed:[u32;2],written:[u32;2],
+        volume:u32,size_hi:u32,size_lo:u32,links:u32,index_hi:u32,index_lo:u32}
+    #[link(name="kernel32")]
+    extern "system"{
+        fn GetFileInformationByHandle(handle:*mut c_void,info:*mut Info)->i32;
+        fn GetFileType(handle:*mut c_void)->u32;
+    }
+    let mut info=std::mem::MaybeUninit::<Info>::uninit();
+    let handle=file.as_raw_handle();
+    // SAFETY: live owned File handle and valid writable Win32 output.
+    if unsafe{GetFileType(handle)}!=1||unsafe{GetFileInformationByHandle(handle,info.as_mut_ptr())}==0{
+        return Err(blackchpok_read_denied());
+    }
+    let info=unsafe{info.assume_init()};
+    let join=|hi:u32,lo:u32|(u64::from(hi)<<32)|u64::from(lo);
+    let index=join(info.index_hi,info.index_lo);
+    if info.attributes&(0x10|0x400)!=0||info.links!=1||index==0{return Err(blackchpok_read_denied());}
+    Ok(BlackchpokFileIdentity([u64::from(info.volume),index,join(info.size_hi,info.size_lo),
+        join(info.written[1],info.written[0]),u64::from(info.links),u64::from(info.attributes),
+        join(info.created[1],info.created[0]),0]))
+}
+#[cfg(unix)]
+fn blackchpok_unix_identity(info:&fs::Metadata)->io::Result<BlackchpokFileIdentity>{
+    use std::os::unix::fs::MetadataExt;
+    if !info.is_file()||info.nlink()!=1||info.ino()==0{return Err(blackchpok_read_denied());}
+    Ok(BlackchpokFileIdentity([info.dev(),info.ino(),info.len(),info.mtime() as u64,
+        info.mtime_nsec() as u64,info.ctime() as u64,info.ctime_nsec() as u64,u64::from(info.mode())]))
+}
+#[cfg(unix)]
+fn blackchpok_read_identity(file:&File)->io::Result<BlackchpokFileIdentity>{
+    blackchpok_unix_identity(&file.metadata()?)
+}
+#[cfg(not(any(windows,unix)))]
+fn blackchpok_read_identity(_:&File)->io::Result<BlackchpokFileIdentity>{Err(blackchpok_read_denied())}
+
+/// Only a missing path returns None. Unstable identities, links, oversized
+/// content and provider failures are errors, never a missing-copy signal.
+pub(crate) fn blackchpok_read_verified_file(root:&Path,relative:&Path,limit:usize)->io::Result<Option<BlackchpokVerifiedRead>>{
+    use std::io::Read;
+    if limit==0||limit>1024*1024{return Err(blackchpok_read_denied());}
+    let Some(path)=blackchpok_checked_read_path(root,relative)? else{return Ok(None)};
+    #[cfg(unix)]
+    let before=blackchpok_unix_identity(&fs::symlink_metadata(&path)?)?;
+    let mut file=blackchpok_open_verified_read(&path)?;
+    let identity=blackchpok_read_identity(&file)?;
+    #[cfg(unix)]
+    if before!=identity{return Err(blackchpok_read_denied());}
+    let size=identity.0[2];
+    if size==0||size>limit as u64{return Err(blackchpok_read_denied());}
+    let mut bytes=Vec::with_capacity(size as usize);
+    (&mut file).take(limit as u64+1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64!=size||blackchpok_read_identity(&file)?!=identity||
+        blackchpok_checked_read_path(root,relative)?.as_ref()!=Some(&path){
+        return Err(blackchpok_read_denied());
+    }
+    let current=blackchpok_open_verified_read(&path)?;
+    if blackchpok_read_identity(&current)?!=identity{return Err(blackchpok_read_denied());}
+    Ok(Some(BlackchpokVerifiedRead{bytes,identity}))
+}
+
+
 /// Open read/write with an exclusive Windows share mode. On Unix acquire
 /// a nonblocking advisory flock separately, using the lifetime of the File.
 pub(crate) fn blackchpok_writer_options(create: bool) -> OpenOptions {
@@ -209,6 +342,37 @@ pub(crate) fn blackchpok_publish_existing_edit(source: &Path, destination: &Path
 #[cfg(test)]
 mod staged_publication_tests{
     use super::*;
+    #[cfg(any(windows,target_os="macos",all(target_os="linux",any(target_arch="x86",target_arch="x86_64"))))]
+    #[test]
+    fn blackchpok_verified_reader_preserves_bounded_exact_bytes(){
+        let dir=std::env::temp_dir().join(format!("blackchpok-read-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _guard=Cleanup(dir.clone());
+        let name=Path::new("fixture.enc");
+        assert!(blackchpok_read_verified_file(&dir,name,32).unwrap().is_none());
+        fs::write(dir.join(name),b"ciphertext fixture").unwrap();
+        let first=blackchpok_read_verified_file(&dir,name,32).unwrap().unwrap();
+        let second=blackchpok_read_verified_file(&dir,name,32).unwrap().unwrap();
+        assert_eq!(first.bytes,b"ciphertext fixture");
+        assert!(first.blackchpok_same_file(&second));
+        assert!(blackchpok_read_verified_file(&dir,name,3).is_err());
+        assert!(blackchpok_read_verified_file(&dir,Path::new("../fixture.enc"),32).is_err());
+        fs::create_dir(dir.join("directory")).unwrap();
+        assert!(blackchpok_read_verified_file(&dir,Path::new("directory"),32).is_err());
+        let link=dir.join("alias.enc");
+        if fs::hard_link(dir.join(name),&link).is_ok(){
+            assert!(blackchpok_read_verified_file(&dir,name,32).is_err());
+            fs::remove_file(link).unwrap();
+        }
+        #[cfg(unix)]{
+            std::os::unix::fs::symlink(dir.join(name),dir.join("symbolic.enc")).unwrap();
+            assert!(blackchpok_read_verified_file(&dir,Path::new("symbolic.enc"),32).is_err());
+        }
+        assert_eq!(fs::read(dir.join(name)).unwrap(),b"ciphertext fixture");
+    }
     #[test]
     fn no_replace_preserves_existing_and_platform_source_semantics(){
         let dir=std::env::temp_dir().join(format!("chpok-publish-{}-{}",std::process::id(),
