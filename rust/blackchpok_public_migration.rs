@@ -12,6 +12,7 @@ const MAX_SOURCE:usize=3600;
 // Match the existing native source partitioner's maximum parent size.
 pub const BLACKCHPOK_PUBLIC_PARENT_LIMIT:usize=1024*1024;
 const MAX_DRAFT:usize=12000;
+const BLACKCHPOK_ASSEMBLY_LIMIT:usize=65536;
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"Public migration evidence refused")}
 /// Shared exact compiler-derived proof for both public repair modes.
 fn blackchpok_machine_proof(ordinal:usize,receipt:&crate::native_migration_compiler::Receipt,code:&str)->String{
@@ -261,6 +262,11 @@ fn point_jobs(fragments:&[Fragment])->Vec<PointJob>{
 pub struct AssemblySummary{pub compiled:usize,pub failed:usize,pub held:usize,pub incomplete:usize,pub reused:usize,pub repaired:usize,pub repair_failed:usize,pub repair_held:usize}
 #[derive(Clone)]
 struct PointAlternative{key:String,code:String}
+/// Count the exact bytes emitted by assembly, including the existing
+/// newline separator when a proposal does not already end in LF.
+fn blackchpok_assembly_part_bytes(alt:&PointAlternative)->usize{
+    alt.code.len()+usize::from(!alt.code.ends_with('\n'))
+}
 /// Enumerate minimal substitutions before wider combinations. Each
 /// nonzero digit selects another exact alternative for that part.
 /// No Cartesian allocation, integer product or permanent attempt limit.
@@ -593,18 +599,30 @@ impl Work{
             let Some(groups)=parts.iter().map(|p|alternatives.get(&(i,p.start,p.end))).collect::<Option<Vec<_>>>()else{
                 out.incomplete+=1;continue;
             };
+            // A single oversized combination is not proof that the
+            // remaining verified alternatives are unusable. Reject only
+            // impossible groups up front, and screen each choice before
+            // allocation, evidence writes or compiler work.
+            let sizes=groups.iter().map(|g|g.iter().map(blackchpok_assembly_part_bytes).collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            let minimum=sizes.iter().map(|g|g.iter().copied().min().unwrap_or(usize::MAX))
+                .fold(0usize,usize::saturating_add);
+            if minimum>BLACKCHPOK_ASSEMBLY_LIMIT{out.held+=1;continue;}
             let choices=BlackchpokAssemblyChoices::blackchpok_new(groups.iter().map(|g|g.len()).collect());
             let mut failed:Option<(String,String,Receipt,String)>=None;
             for indices in choices{
                 if stop(){return Ok(out);}
-                let mut code=String::new();
+                let bytes=indices.iter().zip(&sizes).map(|(&n,g)|g[n]).fold(0usize,usize::saturating_add);
+                if bytes>BLACKCHPOK_ASSEMBLY_LIMIT{out.held+=1;continue;}
+                let mut code=String::with_capacity(bytes);
                 let mut evidence=format!("BC-PUBLIC-ASSEMBLY-1\n{}\n{}\n{}\n",f.path,f.blob,f.digest);
                 for ((range,group),&n) in parts.iter().zip(&groups).zip(&indices){
                     let alt=&group[n];
                     code.push_str(&alt.code);if !code.ends_with('\n'){code.push('\n');}
                     evidence.push_str(&format!("{}\t{}\t{}\t{}\n",range.start,range.end,alt.key,sha256(alt.code.as_bytes())));
                 }
-                if code.len()>65536{out.held+=1;break;}
+                debug_assert_eq!(code.len(),bytes);
+                if code.len()>BLACKCHPOK_ASSEMBLY_LIMIT{out.held+=1;continue;}
                 evidence.push_str(&format!("{}\t{}\naccepted=0\n",code.len(),sha256(code.as_bytes())));
                 let key=sha256(evidence.as_bytes());
                 let draft=self.root.join(format!("assembly-{key}.rs"));
@@ -1640,6 +1658,75 @@ mod tests{
         assert_eq!(changed(&huge[0]),0);
         assert!(huge[1..].iter().all(|row|changed(row)==1));
         assert_eq!(huge[128][127],1);
+    }
+    #[test]
+    fn blackchpok_oversized_assembly_does_not_starve_verified_shorter_alternative(){
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        let text=(0..6).map(|n|format!("def f{n}():\n    return {n}\n")).collect::<String>();
+        let f=Fragment{path:"blackchpok_ide/example.py".into(),blob:git_blob(text.as_bytes()),digest:sha256(text.as_bytes()),text};
+        let root=std::env::temp_dir().join(format!("bc-public-size-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let endpoint=Endpoint::parse("https://example.org/v1").unwrap();
+        let work=Work::open(&root,vec![f.clone()]).unwrap();
+        let parts=crate::native_migration_parts::function_parts(&f.text).unwrap();
+        assert_eq!(parts.len(),6);
+        let save=|work:&Work,identity:&str,code:&str|{
+            let key=sha256(identity.as_bytes());
+            write_new(&work.root.join(format!("{key}.point.pending")),identity.as_bytes()).unwrap();
+            write_new(&work.root.join(format!("{key}.point.rs")),code.as_bytes()).unwrap();
+            write_new(&work.root.join(format!("{key}.point.evidence")),
+                format!("{identity}{}\t{}\n",code.len(),sha256(code.as_bytes())).as_bytes()).unwrap();
+        };
+        let identity=|index:usize,model:&str|{
+            let range=&parts[index];
+            format!("BC-PUBLIC-POINT-1\n{}\n{model}\n{}\n{}\n{}\n{}\t{}\n{}\n",
+                endpoint.url(),f.path,f.blob,f.digest,range.start,range.end,sha256(f.text[range.clone()].as_bytes()))
+        };
+        let mut ordered=[identity(5,"model-a"),identity(5,"model-b")];
+        ordered.sort_by_key(|s|sha256(s.as_bytes()));
+        let long=(0..6).map(|n|format!("fn f{n}()->i32 {{ {n} }} // {}\n","x".repeat(11000))).collect::<Vec<_>>();
+        for (n,code) in long.iter().enumerate(){
+            let id=if n==5{ordered[0].clone()}else{identity(n,"model-a")};
+            assert!(code.len()<=MAX_DRAFT);
+            save(&work,&id,code);
+        }
+        struct Check{calls:usize,image:String,expected:String}
+        impl crate::native_migration_pipeline::Compiler for Check{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,Error>{
+                self.calls+=1;assert_eq!(code,self.expected);
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:State::Compiled,
+                    codes:vec![],locations:vec![],suggestions:vec![]})
+            }
+        }
+        let short="fn f5()->i32 { 5 }";
+        let expected=format!("{}{short}\n",long[..5].concat());
+        assert!(long.concat().len()>BLACKCHPOK_ASSEMBLY_LIMIT);
+        assert!(expected.len()<=BLACKCHPOK_ASSEMBLY_LIMIT);
+        let mut checker=Check{calls:0,image:format!("sha256:{}","a".repeat(64)),expected};
+        let blocked=work.compile_point_assemblies(&mut checker,||false,|_,_|panic!("no feasible assembly")).unwrap();
+        assert_eq!((blocked.held,blocked.compiled,checker.calls),(1,0,0));
+        assert!(!fs::read_dir(&work.root).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with("assembly-")));
+        // A later peer proposal reduces the exact byte count. Restart
+        // must preserve the original proposals and try the feasible one.
+        save(&work,&ordered[1],short);
+        drop(work);
+        let work=Work::open(&root,vec![f]).unwrap();
+        let result=work.compile_point_assemblies(&mut checker,||false,|_,state|assert_eq!(state,State::Compiled)).unwrap();
+        assert_eq!((result.held,result.compiled,checker.calls),(1,1,1));
+        let reused=work.compile_point_assemblies(&mut checker,||false,|_,_|{}).unwrap();
+        assert_eq!((reused.held,reused.reused,checker.calls),(1,1,1));
+        let mut manifests=0;
+        for entry in fs::read_dir(&work.root).unwrap(){
+            let entry=entry.unwrap();let name=entry.file_name();let name=name.to_string_lossy();
+            if name.starts_with("assembly-")&&name.ends_with(".evidence"){manifests+=1;}
+        }
+        assert_eq!(manifests,1);
+        assert_eq!(fs::read_to_string(work.root.join(format!("{}.point.rs",sha256(ordered[0].as_bytes())))).unwrap(),long[5]);
+        assert_eq!(fs::read_to_string(work.root.join(format!("{}.point.rs",sha256(ordered[1].as_bytes())))).unwrap(),short);
     }
     #[test]
     fn specialized_models_calibrate_then_generate_distinct_point_and_whole_candidates(){
