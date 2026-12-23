@@ -389,6 +389,70 @@ class ProjectStateTests(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
             self.assertEqual(path.read_bytes(), content.encode("utf-8"))
 
+    def test_context_delta_is_exact_and_read_only(self):
+        value = {"text": "Українська", "scope": ["IDE-01"]}
+        initial = state_tool.context_delta(value, "initial")
+        self.assertFalse(initial["unchanged"])
+        self.assertEqual(initial["context"], value)
+        self.assertEqual(initial["payload_bytes"], len(state_tool.context_json(value).encode("utf-8")))
+        hit = state_tool.context_delta(value, initial["context_sha256"])
+        self.assertTrue(hit["unchanged"])
+        self.assertNotIn("context", hit)
+        self.assertEqual(hit["omitted_payload_bytes"], initial["payload_bytes"])
+        changed = state_tool.context_delta({**value, "scope": ["IDE-02"]}, initial["context_sha256"])
+        self.assertFalse(changed["unchanged"])
+        self.assertEqual(changed["omitted_payload_bytes"], 0)
+        with self.assertRaises(state_tool.StateError):
+            state_tool.context_delta(value, "invalid")
+
+    def test_find_work_is_bounded_and_deterministic(self):
+        fixture = self.fixture()
+        fixture["work_items"][0]["next_action"] = "Complete Rust migration"
+        for n in range(25):
+            fixture["work_items"].append({
+                **fixture["work_items"][0], "id": f"TASK-{n:02d}",
+                "title": "Rust migration", "status": "todo"})
+        result = state_tool.find_work(fixture, "RUST migration")
+        self.assertEqual(result["total"], 26)
+        self.assertEqual(len(result["results"]), 20)
+        self.assertEqual(result["results"][0]["id"], "FIXTURE")
+        self.assertNotIn("next_action", result["results"][0])
+        self.assertNotIn("evidence_ids", result["results"][0])
+        self.assertEqual(result, state_tool.find_work(fixture, "RUST migration"))
+        self.assertEqual(state_tool.find_work(fixture, "unmatched")["total"], 0)
+        for query in ("", " ", "x" * 241, " ".join(str(n) for n in range(13))):
+            with self.assertRaises(state_tool.StateError):
+                state_tool.find_work(fixture, query)
+
+    def test_conditional_section_cli_rejects_stale_document(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+            (root / "docs").mkdir()
+            path = root / "docs/example.md"
+            path.write_text("# Example\nfirst\n", encoding="utf-8")
+            command = ["--section", "docs/example.md", "1"]
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(command + ["--if-digest", "initial"]), 0)
+            initial = json.loads(output.getvalue())
+            digest = initial["context_sha256"]
+            source = initial["context"]["sha256"]
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(command + ["--if-digest", digest,
+                    "--expect-document-sha256", source]), 0)
+            self.assertTrue(json.loads(output.getvalue())["unchanged"])
+            path.write_text("# Example\nchanged\n", encoding="utf-8")
+            with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
+                self.assertEqual(state_tool.main(command + ["--expect-document-sha256", source]), 1)
+                self.assertEqual(output.getvalue(), "")
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(command + ["--if-digest", digest]), 0)
+            self.assertFalse(json.loads(output.getvalue())["unchanged"])
+            for command in (["--check", "--if-digest", "initial"],
+                            ["--sections", "docs/example.md", "--expect-document-sha256", source]):
+                with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
+                    self.assertEqual(state_tool.main(command), 1)
+                    self.assertEqual(output.getvalue(), "")
+
     def test_rolling_component_exact_candidate_and_conflicts(self):
         import shutil
         import subprocess

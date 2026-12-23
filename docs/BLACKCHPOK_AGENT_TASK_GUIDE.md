@@ -53,6 +53,10 @@ The [exact earlier wording](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob
 - Use `python tools/project_state.py --sections docs/MASTER_ROADMAP.md` to discover exact headings/line ranges, then `--section docs/MASTER_ROADMAP.md "exact heading"` (or the start line from the same document digest). The output contains one heading body, not nested sections; retrieve applicable children separately, and follow historical/contract links when needed. This is a read-only local view, not a policy filter or proof of review.
 - Reuse retrieved content only when the verified document digest and applicable scope remain unchanged; do not reuse a line number against a different digest. These commands complement existing `--resume`, `--record`, `--details` and CI. No requirement, evidence or acceptance is modified by retrieval.
 
+- Use `python tools/project_state.py --find-work "rust migration"` to find matching work IDs (up to 20, total reported); this is discovery, not task authorization or a complete dependency graph. Inspect the selected `--work-context` and applicable policies before implementation.
+- Add `--if-digest initial` to any context retrieval command for a content SHA-256; repeat the same command with `--if-digest SHA256` only if the actual returned context is retained in the authorized working context. An unchanged response omits the payload and reports its exact UTF-8 serialized byte count; changed data returns the full selected context. No persisted cache, private export, token estimate or proof of reading is implied. Always revalidate actual source/dependency identities and owner intent.
+- When selecting a heading by line number, pass `--expect-document-sha256 SHA256` from the matching heading index. A changed document is rejected instead of silently returning a different section.
+
 ## Required detailed reading by task
 Read applicable sections of the preserved full rules (line ranges refer to the immutable original), plus the linked canonical documents:
 - Python/Rust mapping and Supervisor: lines 63–141, 178–271, 455–517; [overnight evidence](NATIVE_MIGRATION_OVERNIGHT.md).

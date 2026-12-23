@@ -1141,10 +1141,56 @@ def document_context(root, document, selector=None):
     return result
 
 
-def print_context(value):
+def find_work(state, query):
+    """Find candidate tasks without loading unrelated evidence into the output."""
+    require(isinstance(query, str) and 0 < len(query) <= 240,
+            "work search: query must contain 1–240 characters")
+    terms = sorted(set(query.casefold().split()))
+    require(0 < len(terms) <= 12, "work search: use 1–12 search terms")
+    matches = []
+    for row in state["work_items"]:
+        fields = (row["id"], row["title"], " ".join(row["scope"]),
+                  row["next_action"], row["blocker"])
+        text = " ".join(fields).casefold()
+        if not all(term in text for term in terms):
+            continue
+        primary = " ".join(fields[:3]).casefold()
+        active = row["id"] == state["active_work_item"]
+        score = sum(term in primary for term in terms)
+        item = {"id": row["id"], "title": row["title"], "status": row["status"],
+                "scope": row["scope"], "active": active}
+        matches.append((not active, -score, row["id"], item))
+    matches.sort(key=lambda match: match[:3])
+    return {"query": query, "total": len(matches), "limit": 20,
+            "results": [match[3] for match in matches[:20]],
+            "note": "Discovery only; inspect work-context and applicable contracts before acting."}
+
+
+def context_json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def context_delta(value, known_digest):
+    """Conditional retrieval, not a cache of source or proof of inspection."""
+    require(known_digest == "initial" or
+            (isinstance(known_digest, str) and re.fullmatch(r"[0-9a-f]{64}", known_digest)),
+            "context digest: expected initial or lowercase SHA-256")
+    payload = context_json(value).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()
+    unchanged = known_digest == digest
+    result = {"context_sha256": digest, "unchanged": unchanged,
+              "payload_bytes": len(payload), "omitted_payload_bytes": len(payload) if unchanged else 0}
+    if not unchanged:
+        result["context"] = value
+    return result
+
+
+def print_context(value, known_digest=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    print(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    if known_digest is not None:
+        value = context_delta(value, known_digest)
+    print(context_json(value))
 
 
 def main(argv=None):
@@ -1157,6 +1203,7 @@ def main(argv=None):
                          help="Print one exact work_items/evidence/requirements/stages/gates/rust_puzzles record")
     actions.add_argument("--resume", action="store_true")
     actions.add_argument("--work-context", metavar="ID", help="Print one work item and its scoped canonical criteria")
+    actions.add_argument("--find-work", metavar="QUERY", help="Find up to 20 task IDs by text or scope")
     actions.add_argument("--sections", metavar="DOCUMENT", help="List Markdown headings and exact line ranges")
     actions.add_argument("--section", nargs=2, metavar=("DOCUMENT", "HEADING_OR_LINE"),
                          help="Print one exact Markdown section with content digest")
@@ -1164,24 +1211,41 @@ def main(argv=None):
     actions.add_argument("--check-component", action="store_true")
     actions.add_argument("--check-component-ci", action="store_true")
     actions.add_argument("--progress", action="store_true")
+    parser.add_argument("--if-digest", metavar="INITIAL_OR_SHA256",
+                        help="Conditional context retrieval: initial or retained response digest")
+    parser.add_argument("--expect-document-sha256", metavar="SHA256",
+                        help="Reject section lookup if the document digest changed")
     parser.add_argument("--component-run", type=int)
     parser.add_argument("--component-base")
     parser.add_argument("--component-head")
     args = parser.parse_args(argv)
     try:
+        if args.if_digest is not None:
+            require(args.record or args.work_context or args.find_work or args.sections or args.section,
+                    "--if-digest requires a context retrieval action")
+        if args.expect_document_sha256 is not None:
+            require(args.section and re.fullmatch(r"[0-9a-f]{64}", args.expect_document_sha256),
+                    "--expect-document-sha256 requires --section and a lowercase SHA-256")
         if args.progress:
             state, _roadmap = check()
             print(json.dumps(release_progress(state), ensure_ascii=True, sort_keys=True))
         elif args.record:
             state, roadmap = check()
-            print_context(select_record(state, roadmap, *args.record))
+            print_context(select_record(state, roadmap, *args.record), args.if_digest)
         elif args.work_context:
             state, roadmap = check()
-            print_context(select_work_context(state, roadmap, args.work_context))
+            print_context(select_work_context(state, roadmap, args.work_context), args.if_digest)
+        elif args.find_work:
+            state, _roadmap = check()
+            print_context(find_work(state, args.find_work), args.if_digest)
         elif args.sections:
-            print_context(document_context(ROOT, args.sections))
+            print_context(document_context(ROOT, args.sections), args.if_digest)
         elif args.section:
-            print_context(document_context(ROOT, *args.section))
+            selected = document_context(ROOT, *args.section)
+            if args.expect_document_sha256 is not None:
+                require(selected["sha256"] == args.expect_document_sha256,
+                        "document changed; retrieve the current heading index")
+            print_context(selected, args.if_digest)
         elif args.details:
             state, roadmap = check()
             if hasattr(sys.stdout, "reconfigure"):
